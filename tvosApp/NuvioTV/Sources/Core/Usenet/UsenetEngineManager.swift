@@ -30,6 +30,8 @@ struct UsenetStreamStats: Equatable, Sendable {
     var kind = ""
     var fileSize: Int64 = 0
     var speedLimitMbps = 0
+    /// Read-ahead requests per connection at once; 1 when pipelining is off.
+    var pipelineDepth = 1
 
     var downloadRateFormatted: String {
         ByteCountFormatter.string(fromByteCount: Int64(downloadRate), countStyle: .file) + "/s"
@@ -50,6 +52,7 @@ struct UsenetStreamStats: Equatable, Sendable {
         if configuredConnections > totalConnections { connections += " (\(configuredConnections) set)" }
         var parts = [host, connections, downloadRateFormatted]
         if speedLimitMbps > 0 { parts.append("max \(speedLimitMbps) Mbit/s") }
+        if pipelineDepth > 1 { parts.append("pipeline ×\(pipelineDepth)") }
         return parts.joined(separator: " · ")
     }
 
@@ -133,9 +136,10 @@ final class UsenetEngineManager: ObservableObject {
         }
 
         let speedLimit = UsenetSettings.speedLimitMbps()
+        let pipelineDepth = UsenetSettings.pipelineDepth()
         // The connections the stream list opened ahead for these servers, when there are.
-        let pool = await takeConnectedAhead(servers: servers, speedLimitMbps: speedLimit)
-            ?? UsenetConnectionPool(servers: servers, speedLimitMbps: speedLimit)
+        let pool = await takeConnectedAhead(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
+            ?? UsenetConnectionPool(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
         let prepared = takePrepared(spec)
         var health: UsenetHealthCheck.Result?
         var uploadIDs = Set<String>()
@@ -198,7 +202,8 @@ final class UsenetEngineManager: ObservableObject {
                 fileName: source.name,
                 kind: source.kind.rawValue,
                 fileSize: source.totalSize,
-                speedLimitMbps: pool.speedLimitMbps
+                speedLimitMbps: pool.speedLimitMbps,
+                pipelineDepth: pool.pipelineDepth
             )
             isStreaming = true
             Self.remember(source: spec.url.absoluteString, playback: url.absoluteString)
@@ -346,6 +351,7 @@ final class UsenetEngineManager: ObservableObject {
     private struct ConnectedAhead {
         let servers: [UsenetServerConfig]
         let speedLimitMbps: Int
+        let pipelineDepth: Int
         let pool: UsenetConnectionPool
         /// When it closes, unless a stream takes it or the stream list asks again.
         var until: Date
@@ -371,15 +377,17 @@ final class UsenetEngineManager: ObservableObject {
         let servers = UsenetSettings.servers(for: spec)
         guard let first = servers.first else { return }
         let speedLimit = UsenetSettings.speedLimitMbps()
+        let pipelineDepth = UsenetSettings.pipelineDepth()
         let until = Date().addingTimeInterval(Self.connectAheadLifetime)
-        if var ready = connectedAhead, ready.servers == servers, ready.speedLimitMbps == speedLimit {
+        if var ready = connectedAhead, ready.servers == servers,
+           ready.speedLimitMbps == speedLimit, ready.pipelineDepth == pipelineDepth {
             ready.until = until
             connectedAhead = ready
             return
         }
         if let old = connectedAhead { Task { await old.pool.shutdown() } }
-        let pool = UsenetConnectionPool(servers: servers, speedLimitMbps: speedLimit)
-        connectedAhead = ConnectedAhead(servers: servers, speedLimitMbps: speedLimit, pool: pool, until: until)
+        let pool = UsenetConnectionPool(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
+        connectedAhead = ConnectedAhead(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth, pool: pool, until: until)
         let count = min(Self.connectAheadCount, first.maxConnections)
         let host = first.host
         Task {
@@ -417,12 +425,12 @@ final class UsenetEngineManager: ObservableObject {
 
     /// The pool connected ahead when it is for exactly these servers and speed limit, for the
     /// stream starting. One for other servers is closed.
-    private func takeConnectedAhead(servers: [UsenetServerConfig], speedLimitMbps: Int) async -> UsenetConnectionPool? {
+    private func takeConnectedAhead(servers: [UsenetServerConfig], speedLimitMbps: Int, pipelineDepth: Int) async -> UsenetConnectionPool? {
         guard let ready = connectedAhead else { return nil }
         connectedAhead = nil
         connectedAheadKeeper?.cancel()
         connectedAheadKeeper = nil
-        guard ready.servers == servers, ready.speedLimitMbps == speedLimitMbps else {
+        guard ready.servers == servers, ready.speedLimitMbps == speedLimitMbps, ready.pipelineDepth == pipelineDepth else {
             await ready.pool.shutdown()
             return nil
         }
