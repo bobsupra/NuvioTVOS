@@ -562,7 +562,7 @@ final class StreamsRepository: ObservableObject {
         }
 
         // Create every group as loading *before* any request so chips appear immediately.
-        let initialGroups = currentOwnedGroups() + targets.map {
+        var addonGroups = targets.map {
             AddonStreamGroup(
                 addonId: $0.addonId,
                 displayName: $0.displayName,
@@ -570,11 +570,21 @@ final class StreamsRepository: ObservableObject {
                 isLoading: true,
                 error: nil
             )
-        } + pluginTargets.map {
+        }
+        var lastGroups: [AddonStreamGroup] = []
+        if startingAIO {
+            // The group waiting for AIOStreams goes where its addon was placed among
+            // the add-ons (Settings → Add-ons); never moved, last as before.
+            let waiting = AddonStreamGroup(addonId: Self.startingAIOGroupID, displayName: "AIOStreams", streams: [], isLoading: true, error: nil)
+            if let index = Self.startingAIOIndex(targets: targets) {
+                addonGroups.insert(waiting, at: index)
+            } else {
+                lastGroups = [waiting]
+            }
+        }
+        let initialGroups = currentOwnedGroups() + addonGroups + pluginTargets.map {
             AddonStreamGroup(addonId: $0.groupID, displayName: $0.displayName, streams: [], isLoading: true, error: nil)
-        } + (startingAIO
-            ? [AddonStreamGroup(addonId: Self.startingAIOGroupID, displayName: "AIOStreams", streams: [], isLoading: true, error: nil)]
-            : [])
+        } + lastGroups
         state = StreamsDiscoveryState(
             requestKey: requestKey,
             revision: state.revision &+ 1,
@@ -768,6 +778,24 @@ final class StreamsRepository: ObservableObject {
 
     // The AIOStreams addon while AIOStreams starts.
     private static let startingAIOGroupID = "aio.experiment.starting"
+
+    /// Where the group waiting for AIOStreams goes among `targets`: before the
+    /// first one at or after the add-on AIOStreams was placed before; nil when
+    /// it was never moved (or that add-on is gone), so it stays last.
+    private static func startingAIOIndex(targets: [StreamAddonTarget]) -> Int? {
+        let defaults = ProfileSettings.current
+        guard let placedBefore = AIOStreamsHost.addonPlacedBefore(in: defaults) else { return nil }
+        let configured = CinemetaCatalogRepository.configuredStreamAddonPreferences(in: defaults)
+            .compactMap { CinemetaCatalogRepository.normalizedManifestURL(from: $0.url)?.absoluteString }
+        guard let position = configured.firstIndex(of: placedBefore) else { return nil }
+        let atOrAfter = Set(configured[position...])
+        if let index = targets.firstIndex(where: { atOrAfter.contains($0.manifestURL.absoluteString) }) {
+            return index
+        }
+        // Every add-on from there on gives no group: after the last add-on that does.
+        let installed = Set(configured)
+        return targets.lastIndex(where: { installed.contains($0.manifestURL.absoluteString) }).map { $0 + 1 } ?? 0
+    }
 
     /// Waits (up to 20 s) for AIOStreams to start, then asks its addon like
     /// any other; the group replaces the waiting one.

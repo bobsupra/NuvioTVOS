@@ -206,6 +206,40 @@ final class AIOStreamsHostTests: XCTestCase {
         XCTAssertEqual(createComponents.queryItems?.first(where: { $0.name == "path" })?.value, "/stremio/configure")
     }
 
+    /// The AIOStreams addon's place among the add-ons (Settings → Add-ons): before the
+    /// add-on it was moved before, or the next enabled one; never moved, after everything.
+    func testAddonPlacementAmongAddOns() throws {
+        let a = URL(string: "https://a.example/manifest.json")!
+        let b = URL(string: "https://b.example/manifest.json")!
+        let c = URL(string: "https://c.example/manifest.json")!
+        let configured = [a, b, c]
+        // Never moved, or the add-on it stood before is gone: after everything.
+        XCTAssertNil(AIOStreamsHost.addonInsertionIndex(installed: configured, configured: configured, placedBefore: nil))
+        XCTAssertNil(AIOStreamsHost.addonInsertionIndex(installed: configured, configured: configured,
+                                                        placedBefore: "https://gone.example/manifest.json"))
+        XCTAssertEqual(AIOStreamsHost.addonInsertionIndex(installed: configured, configured: configured,
+                                                          placedBefore: a.absoluteString), 0)
+        XCTAssertEqual(AIOStreamsHost.addonInsertionIndex(installed: configured, configured: configured,
+                                                          placedBefore: c.absoluteString), 2)
+        // b turned off: before the next enabled add-on (c).
+        XCTAssertEqual(AIOStreamsHost.addonInsertionIndex(installed: [a, c], configured: configured,
+                                                          placedBefore: b.absoluteString), 1)
+        // b and c off: after the enabled ones (still before the plugins).
+        XCTAssertEqual(AIOStreamsHost.addonInsertionIndex(installed: [a], configured: configured,
+                                                          placedBefore: b.absoluteString), 1)
+
+        // Kept in the profile's settings, but never one of the synced keys.
+        let suite = "nuvio.tests.aioPlacement.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        XCTAssertNil(AIOStreamsHost.addonPlacedBefore(in: defaults))
+        AIOStreamsHost.setAddonPlacedBefore(b.absoluteString, in: defaults)
+        XCTAssertEqual(AIOStreamsHost.addonPlacedBefore(in: defaults), b.absoluteString)
+        AIOStreamsHost.setAddonPlacedBefore(nil, in: defaults)
+        XCTAssertNil(AIOStreamsHost.addonPlacedBefore(in: defaults))
+        XCTAssertFalse(SettingsKey.all.contains(AIOStreamsHost.addonPlacementKey))
+    }
+
     /// Two answers merged: what the second repeats is left out, nothing of the first.
     func testMergingTwoAnswersKeepsEachStreamOnce() {
         let hash = "abcdef0123456789abcdef0123456789abcdef01"
