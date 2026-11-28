@@ -148,10 +148,36 @@ enum PluginAIOBridge {
     }
 
     /// A plugin's streams as Stremio stream objects, once it has finished. Each
-    /// request goes into the AIOStreams log with its times (TMDB lookup, waiting
+    /// search goes into the AIOStreams log with its times (TMDB lookup, waiting
     /// for a free plugin slot, the plugin itself): nuvio-main.mjs logs next to it
     /// how many of them AIOStreams took.
+    ///
+    /// The same search asked again while it runs (Nuvio's search ahead when the
+    /// details open, then the stream list; AIOStreams asking twice) joins the one
+    /// running. A search stops as soon as nobody waits for it any more: the
+    /// loopback server cancels a request whose client hung up (AIOStreams gave up
+    /// on the add-on), so it doesn't keep a plugin slot that later searches wait for.
     static func streams(_ scraper: PluginScraperRecord, type: String, id: String) async -> [[String: Any]] {
+        let key = "\(scraper.id)\n\(type)\n\(id)"
+        let (task, joined) = await RunningSearches.shared.join(key) {
+            StreamList(objects: await search(scraper, type: type, id: id))
+        }
+        if joined {
+            AIOStreamsHost.note("AIOStreams asked \(scraper.name) for \(type) \(id) again: joined the search already running")
+        }
+        let leave = LeaveOnce { cancelled in
+            Task { await RunningSearches.shared.leave(key, task: task, cancelled: cancelled) }
+        }
+        let list = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            leave.run(cancelled: true)
+        }
+        leave.run(cancelled: false)
+        return Task.isCancelled ? [] : list.objects
+    }
+
+    private static func search(_ scraper: PluginScraperRecord, type: String, id: String) async -> [[String: Any]] {
         let begin = Date()
         func report(_ outcome: String, tmdb: TimeInterval, wait: TimeInterval, run: TimeInterval) {
             AIOStreamsHost.note(String(
@@ -179,7 +205,12 @@ enum PluginAIOBridge {
             : PluginStreamDiscovery.request(type: type, videoID: id, resolvedTMDBID: resolvedTMDB, scraperDeclaresSeries: declaresSeries)
         let settings = PluginSettingsVault.settings(scraperID: scraper.id)
         let waitStart = Date()
-        await PluginConcurrency.shared.acquire()
+        let ahead = await PluginConcurrency.shared.queued
+        guard await PluginConcurrency.shared.acquire() else {
+            report("AIOStreams stopped waiting while it was in the queue for a free plugin slot (\(ahead) ahead of it)",
+                   tmdb: tmdb, wait: Date().timeIntervalSince(waitStart), run: 0)
+            return []
+        }
         defer { Task { await PluginConcurrency.shared.release() } }
         let wait = Date().timeIntervalSince(waitStart)
         let runStart = Date()
@@ -198,13 +229,75 @@ enum PluginAIOBridge {
             report(raw == objects.count ? "\(objects.count) streams" : "\(objects.count) of \(raw) streams", tmdb: tmdb, wait: wait, run: Date().timeIntervalSince(runStart))
             return objects
         } catch is CancellationError {
-            report("cancelled", tmdb: tmdb, wait: wait, run: Date().timeIntervalSince(runStart))
+            report("cancelled, AIOStreams stopped waiting", tmdb: tmdb, wait: wait, run: Date().timeIntervalSince(runStart))
             return []
         } catch {
             PluginLogStore.shared.append(scraper.id, level: .error, message: "getStreams for AIOStreams failed: \(error.localizedDescription)")
             report("failed (\(error.localizedDescription))", tmdb: tmdb, wait: wait, run: Date().timeIntervalSince(runStart))
             return []
         }
+    }
+
+    /// A plugin's stream objects, handed between the requests that share a search.
+    struct StreamList: @unchecked Sendable {
+        let objects: [[String: Any]]
+    }
+
+    /// Runs `body` once, with the first value given.
+    final class LeaveOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done = false
+        private let body: @Sendable (Bool) -> Void
+
+        init(_ body: @escaping @Sendable (Bool) -> Void) {
+            self.body = body
+        }
+
+        func run(cancelled: Bool) {
+            let first = lock.withLock { () -> Bool in
+                defer { done = true }
+                return !done
+            }
+            if first { body(cancelled) }
+        }
+    }
+
+    /// The plugin searches running for AIOStreams, by plugin, type and id, with how
+    /// many requests wait for each. When the last one stops waiting before the
+    /// search has finished, the search is cancelled.
+    actor RunningSearches {
+        static let shared = RunningSearches()
+
+        private struct Entry {
+            let task: Task<StreamList, Never>
+            var waiters: Int
+        }
+        private var entries: [String: Entry] = [:]
+
+        func join(_ key: String, start: @escaping @Sendable () async -> StreamList) -> (task: Task<StreamList, Never>, joined: Bool) {
+            if var entry = entries[key] {
+                entry.waiters += 1
+                entries[key] = entry
+                return (entry.task, true)
+            }
+            let task = Task { await start() }
+            entries[key] = Entry(task: task, waiters: 1)
+            return (task, false)
+        }
+
+        func leave(_ key: String, task: Task<StreamList, Never>, cancelled: Bool) {
+            guard var entry = entries[key], entry.task == task else { return }
+            entry.waiters -= 1
+            guard entry.waiters <= 0 else {
+                entries[key] = entry
+                return
+            }
+            entries[key] = nil
+            if cancelled { task.cancel() }
+        }
+
+        /// How many searches run (for tests).
+        var count: Int { entries.count }
     }
 
     /// A `getStreams` result as Stremio stream objects; what has nothing to play is left out.
