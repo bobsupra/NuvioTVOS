@@ -122,7 +122,7 @@ enum PluginStreamDiscovery {
             : request(type: type, videoID: videoID, resolvedTMDBID: resolvedTMDB, scraperDeclaresSeries: declaresSeries)
         let settings = PluginSettingsVault.settings(scraperID: target.scraper.id)
         // At most ten plugins run at once, as on Android TV.
-        await PluginConcurrency.shared.acquire()
+        guard await PluginConcurrency.shared.acquire() else { return group([], error: nil) }
         defer { Task { await PluginConcurrency.shared.release() } }
         let scraperID = target.scraper.id
         let displayName = target.displayName
@@ -316,31 +316,61 @@ final class PluginPartialStreams: @unchecked Sendable {
 }
 
 /// Limits how many plugin calls run at once (ten, as on Android TV).
+///
+/// A caller that is cancelled while it waits leaves the queue at once without a
+/// slot, so searches nobody waits for any more (AIOStreams gave up, the details
+/// closed) don't hold up the ones after them.
 actor PluginConcurrency {
     static let shared = PluginConcurrency(limit: 10)
 
     private let limit: Int
     private var running = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(id: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+    private var nextWaiterID = 0
 
     init(limit: Int) {
         self.limit = limit
     }
 
-    func acquire() async {
+    /// Takes a slot, waiting for one when all are taken. False when the task was
+    /// cancelled first: then no slot is taken and `release()` must not be called.
+    func acquire() async -> Bool {
+        guard !Task.isCancelled else { return false }
         if running < limit {
             running += 1
-            return
+            return true
         }
-        await withCheckedContinuation { waiting.append($0) }
+        nextWaiterID += 1
+        let id = nextWaiterID
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Cancelled before it got in line: no slot.
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else {
+                    waiting.append((id, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.leave(id) }
+        }
     }
 
     func release() {
         if waiting.isEmpty {
             running = max(0, running - 1)
         } else {
-            waiting.removeFirst().resume()
+            // The slot passes straight to the next one in line.
+            waiting.removeFirst().continuation.resume(returning: true)
         }
+    }
+
+    /// How many calls wait for a slot (for the log).
+    var queued: Int { waiting.count }
+
+    private func leave(_ id: Int) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).continuation.resume(returning: false)
     }
 }
 

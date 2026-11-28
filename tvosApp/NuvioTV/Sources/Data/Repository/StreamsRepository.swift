@@ -19,6 +19,10 @@ final class StreamsRepository: ObservableObject {
     /// Bounded per-add-on stream request timeout (seconds). Dead providers
     /// finish as failed without blocking the rest or smart autoplay forever.
     nonisolated static let streamRequestTimeout: TimeInterval = 15
+    /// The AIOStreams running here waits up to 20 s for its own add-ons (the
+    /// "Nuvio plugins" card); Nuvio waits a little longer, so AIOStreams' answer
+    /// with what it has still arrives instead of nothing.
+    nonisolated static let builtInAIORequestTimeout: TimeInterval = 25
 
     @Published private(set) var state = StreamsDiscoveryState()
 
@@ -1014,6 +1018,11 @@ final class StreamsRepository: ObservableObject {
         }
     }
 
+    /// How long a stream request to `url` may take.
+    nonisolated static func requestTimeout(forStreamURL url: URL) -> TimeInterval {
+        AIOStreamsHost.isAIOAddon(url) ? builtInAIORequestTimeout : streamRequestTimeout
+    }
+
     nonisolated static func fetchStreams(
         from url: URL,
         addonName: String,
@@ -1021,7 +1030,7 @@ final class StreamsRepository: ObservableObject {
         session: URLSession = .shared
     ) async throws -> [NuvioStream] {
         var request = URLRequest(url: url)
-        request.timeoutInterval = streamRequestTimeout
+        request.timeoutInterval = requestTimeout(forStreamURL: url)
         request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {

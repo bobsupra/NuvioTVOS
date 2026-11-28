@@ -70,7 +70,7 @@ enum PluginSubtitleDiscovery {
             : PluginStreamDiscovery.request(type: query.type, videoID: query.videoID, resolvedTMDBID: resolvedTMDB)
         let settings = PluginSettingsVault.settings(scraperID: scraper.id)
 
-        await PluginConcurrency.shared.acquire()
+        guard await PluginConcurrency.shared.acquire() else { return Outcome(subtitles: [], error: nil) }
         defer { Task { await PluginConcurrency.shared.release() } }
         do {
             let result = try await PluginRuntime.call(

@@ -364,7 +364,7 @@ enum PluginAddonService {
             arguments.append(context)
         }
         let settings = PluginSettingsVault.settings(scraperID: scraper.id)
-        await PluginConcurrency.shared.acquire()
+        guard await PluginConcurrency.shared.acquire() else { return .failure("Cancelled") }
         defer { Task { await PluginConcurrency.shared.release() } }
         do {
             let result = try await PluginRuntime.call(
