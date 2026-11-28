@@ -18292,6 +18292,11 @@ private struct AddonsSettingsSection: View {
     @State private var addons: [AddonItem] = AddonsSettingsSection.initialLocalAddons()
     @State private var syncedAddons: [SyncedAddon] = []
     @State private var syncRefreshGeneration: UInt = 0
+    /// The AIOStreams running in Nuvio on this Apple TV: its addon is listed with
+    /// the others so it can be moved (it used to be always last, unlisted).
+    @ObservedObject private var aio = AIOStreamsHost.shared
+    @State private var aioPlacedBefore: String? = AIOStreamsHost.addonPlacedBefore(in: ProfileSettings.current)
+    @State private var aioManifestAddon: SyncedAddon?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
@@ -18325,58 +18330,68 @@ private struct AddonsSettingsSection: View {
                     }
                 )
 
-                ForEach(Array(syncedAddons.enumerated()), id: \.element.id) { index, addon in
-                    VStack(alignment: .leading, spacing: 12) {
-                        SyncedAddonSettingsRow(
-                            addon: addon,
-                            accentColor: accentColor,
-                            canMoveUp: index > 0,
-                            canMoveDown: index < syncedAddons.count - 1,
-                            onEnabledChange: { isEnabled in setAddonEnabled(at: index, isEnabled: isEnabled) },
-                            onRename: {
-                                if renamingAddonID == addon.id {
-                                    renamingAddonID = nil
-                                    renamingText = ""
-                                } else {
-                                    renamingAddonID = addon.id
-                                    renamingText = addon.customName ?? addon.name
-                                }
-                            },
-                            onDelete: {
-                                if renamingAddonID == addon.id {
-                                    renamingAddonID = nil
-                                    renamingText = ""
-                                }
-                                removeAddon(at: index)
-                            },
-                            onMove: { up in
-                                if renamingAddonID == addon.id {
-                                    renamingAddonID = nil
-                                    renamingText = ""
-                                }
-                                moveAddon(at: index, up: up)
-                            }
-                        )
-
-                        if renamingAddonID == addon.id {
-                            HStack(spacing: 14) {
-                                SettingsTextFieldRow(
-                                    title: L10n.string("tvos_settings_rename_addon", fallback: "Rename Add-on"),
-                                    subtitle: L10n.string("tvos_settings_rename_addon_subtitle", fallback: "Custom title for this add-on"),
-                                    placeholder: addon.name,
-                                    text: $renamingText,
-                                    fieldWidth: 500,
-                                    onCommit: { saveRenamedAddon(at: index) }
+                // One list with the AIOStreams row among the synced ones, each with its own
+                // identity, so a moved row keeps the focus (as moved add-ons always did).
+                ForEach(addonListEntries, id: \.self) { entry in
+                    switch entry {
+                    case .aio:
+                        aioAddonRow
+                    case .synced(let addonID):
+                        if let index = syncedAddons.firstIndex(where: { $0.id == addonID }) {
+                            let addon = syncedAddons[index]
+                            VStack(alignment: .leading, spacing: 12) {
+                                SyncedAddonSettingsRow(
+                                    addon: addon,
+                                    accentColor: accentColor,
+                                    canMoveUp: displayedPosition(ofSynced: index) > 0,
+                                    canMoveDown: displayedPosition(ofSynced: index) < displayedRowCount - 1,
+                                    onEnabledChange: { isEnabled in setAddonEnabled(at: index, isEnabled: isEnabled) },
+                                    onRename: {
+                                        if renamingAddonID == addon.id {
+                                            renamingAddonID = nil
+                                            renamingText = ""
+                                        } else {
+                                            renamingAddonID = addon.id
+                                            renamingText = addon.customName ?? addon.name
+                                        }
+                                    },
+                                    onDelete: {
+                                        if renamingAddonID == addon.id {
+                                            renamingAddonID = nil
+                                            renamingText = ""
+                                        }
+                                        removeSyncedAddon(at: index)
+                                    },
+                                    onMove: { up in
+                                        if renamingAddonID == addon.id {
+                                            renamingAddonID = nil
+                                            renamingText = ""
+                                        }
+                                        moveSyncedAddon(at: index, up: up)
+                                    }
                                 )
-                                AddonReorderButton(systemImage: "checkmark", disabled: false) {
-                                    saveRenamedAddon(at: index)
-                                }
-                                AddonReorderButton(systemImage: "xmark", disabled: false) {
-                                    renamingAddonID = nil
-                                    renamingText = ""
+
+                                if renamingAddonID == addon.id {
+                                    HStack(spacing: 14) {
+                                        SettingsTextFieldRow(
+                                            title: L10n.string("tvos_settings_rename_addon", fallback: "Rename Add-on"),
+                                            subtitle: L10n.string("tvos_settings_rename_addon_subtitle", fallback: "Custom title for this add-on"),
+                                            placeholder: addon.name,
+                                            text: $renamingText,
+                                            fieldWidth: 500,
+                                            onCommit: { saveRenamedAddon(at: index) }
+                                        )
+                                        AddonReorderButton(systemImage: "checkmark", disabled: false) {
+                                            saveRenamedAddon(at: index)
+                                        }
+                                        AddonReorderButton(systemImage: "xmark", disabled: false) {
+                                            renamingAddonID = nil
+                                            renamingText = ""
+                                        }
+                                    }
+                                    .padding(.leading, 20)
                                 }
                             }
-                            .padding(.leading, 20)
                         }
                     }
                 }
@@ -18413,6 +18428,9 @@ private struct AddonsSettingsSection: View {
         .task(id: "\(syncRefreshGeneration)\n\(streamAddonManifestURL)\n\(streamAddonManifestURLs)\n\(streamAddonManifestStates)") {
             await loadSyncedAddons()
         }
+        .task(id: "\(aio.manifestURL ?? "")\n\(aio.phase == .running)") {
+            await loadAIOManifest()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NuvioSyncManager.homeContentSyncedNotification).receive(on: RunLoop.main)) { _ in
             syncRefreshGeneration &+= 1
         }
@@ -18426,6 +18444,131 @@ private struct AddonsSettingsSection: View {
         guard syncedAddons.indices.contains(index), syncedAddons.indices.contains(target) else { return }
         syncedAddons.swapAt(index, target)
         persistSyncedAddons()
+    }
+
+    // MARK: AIOStreams on this Apple TV
+
+    /// The addon of the AIOStreams running in Nuvio here, once it is set up —
+    /// unless the same configuration was also added by hand and is on (then the
+    /// streams come from that row, as `AIOStreamsHost.aioAddonURLs` does).
+    private var aioRowURL: URL? {
+        guard let manifest = aio.manifestURL, let url = URL(string: manifest) else { return nil }
+        if let uuid = AIOStreamsHost.uuid(fromManifest: manifest),
+           syncedAddons.contains(where: { $0.isEnabled && $0.url.absoluteString.contains("/stremio/\(uuid)/") }) {
+            return nil
+        }
+        return url
+    }
+
+    /// The AIOStreams row's place among the synced rows: before the add-on it was
+    /// put before; never moved (or that add-on is gone), after all of them.
+    private var aioIndex: Int {
+        guard let aioPlacedBefore,
+              let index = syncedAddons.firstIndex(where: { $0.url.absoluteString == aioPlacedBefore }) else {
+            return syncedAddons.count
+        }
+        return index
+    }
+
+    private enum AddonListEntry: Hashable {
+        case synced(String)
+        case aio
+    }
+
+    private var addonListEntries: [AddonListEntry] {
+        var entries = syncedAddons.map { AddonListEntry.synced($0.id) }
+        if aioRowURL != nil { entries.insert(.aio, at: min(aioIndex, entries.count)) }
+        return entries
+    }
+
+    private var displayedRowCount: Int {
+        syncedAddons.count + (aioRowURL == nil ? 0 : 1)
+    }
+
+    private func displayedPosition(ofSynced index: Int) -> Int {
+        index + (aioRowURL != nil && aioIndex <= index ? 1 : 0)
+    }
+
+    @ViewBuilder
+    private var aioAddonRow: some View {
+        if let url = aioRowURL {
+            let addon: SyncedAddon = {
+                var addon = (aioManifestAddon?.url == url ? aioManifestAddon : nil)
+                    ?? SyncedAddon(url: url, isEnabled: aio.addonEnabled, customName: "AIOStreams")
+                addon.isEnabled = aio.addonEnabled
+                return addon
+            }()
+            SyncedAddonSettingsRow(
+                addon: addon,
+                accentColor: accentColor,
+                badge: L10n.string("tvos_settings_aio_addon_badge", fallback: "This Apple TV"),
+                subtitle: aioRowSubtitle,
+                canMoveUp: aioIndex > 0,
+                canMoveDown: aioIndex < syncedAddons.count,
+                onEnabledChange: { aio.setAddonEnabled($0) },
+                onMove: { up in moveAIOAddon(up: up) }
+            )
+        }
+    }
+
+    private var aioRowSubtitle: String {
+        switch aio.phase {
+        case .running:
+            return L10n.string("tvos_settings_aio_addon_running", fallback: "AIOStreams running in Nuvio on this Apple TV — its place sets the stream order")
+        case .starting:
+            return L10n.string("tvos_settings_aio_addon_starting", fallback: "AIOStreams is starting on this Apple TV")
+        default:
+            return L10n.string("tvos_settings_aio_addon_stopped", fallback: "AIOStreams on this Apple TV — not running now (Settings → AIOStreams)")
+        }
+    }
+
+    /// The addon's name, version and logo from its manifest while AIOStreams runs.
+    private func loadAIOManifest() async {
+        guard let url = aioRowURL, aio.phase == .running else { return }
+        guard let manifest = await StremioManifest.fetch(from: url), !Task.isCancelled else { return }
+        var addon = SyncedAddon(url: url, isEnabled: aio.addonEnabled)
+        addon.apply(manifest)
+        aioManifestAddon = addon
+    }
+
+    /// Puts the AIOStreams row before the synced add-on at `index` (past the end:
+    /// after all of them). Kept on this Apple TV only, per profile.
+    private func placeAIOAddon(at index: Int) {
+        let before = syncedAddons.indices.contains(index) ? syncedAddons[index].url.absoluteString : nil
+        aioPlacedBefore = before
+        AIOStreamsHost.setAddonPlacedBefore(before, in: ProfileSettings.current)
+    }
+
+    private func moveAIOAddon(up: Bool) {
+        let index = aioIndex
+        placeAIOAddon(at: up ? max(0, index - 1) : min(syncedAddons.count, index + 1))
+    }
+
+    /// Moves a synced add-on past the AIOStreams row by moving that row instead
+    /// (the synced order stays as it is); otherwise as before, with the AIOStreams
+    /// row kept where it is shown.
+    private func moveSyncedAddon(at index: Int, up: Bool) {
+        guard aioRowURL != nil else {
+            moveAddon(at: index, up: up)
+            return
+        }
+        let aioAt = aioIndex
+        if up, aioAt == index {
+            placeAIOAddon(at: index + 1)
+        } else if !up, aioAt == index + 1 {
+            placeAIOAddon(at: index)
+        } else {
+            moveAddon(at: index, up: up)
+            placeAIOAddon(at: aioAt)
+        }
+    }
+
+    /// Uninstalling the add-on the AIOStreams row stood before keeps the row in
+    /// its place (before the next one) instead of sending it to the end.
+    private func removeSyncedAddon(at index: Int) {
+        let aioAt = aioRowURL != nil ? aioIndex : nil
+        removeAddon(at: index)
+        if aioAt == index { placeAIOAddon(at: index) }
     }
 
     private func setAddonEnabled(at index: Int, isEnabled: Bool) {
@@ -18525,6 +18668,7 @@ private struct AddonsSettingsSection: View {
     /// manifest as the fetches come back.
     private func loadSyncedAddons() async {
         let activeProfileID = ProfileSettings.activeProfileID
+        aioPlacedBefore = AIOStreamsHost.addonPlacedBefore(in: ProfileSettings.current)
         let preferences = CinemetaCatalogRepository.configuredStreamAddonPreferences
         // Keep already-resolved names/descriptions (e.g. across a reorder) so
         // rows don't flash back to host-derived names.
@@ -18893,6 +19037,10 @@ struct StremioManifestCatalogExtra: Decodable {
 private struct SyncedAddonSettingsRow: View {
     let addon: SyncedAddon
     let accentColor: Color
+    /// The label beside the name; nil = "Synced".
+    var badge: String? = nil
+    /// The line under the name; nil = the add-on's description (or host).
+    var subtitle: String? = nil
     var canMoveUp: Bool = false
     var canMoveDown: Bool = false
     var onEnabledChange: ((Bool) -> Void)? = nil
@@ -18944,11 +19092,11 @@ private struct SyncedAddonSettingsRow: View {
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundColor(.white.opacity(0.4))
                         }
-                        Text(L10n.string("tvos_settings_synced", fallback: "Synced"))
+                        Text(badge ?? L10n.string("tvos_settings_synced", fallback: "Synced"))
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(accentColor)
                     }
-                    Text(addon.subtitle)
+                    Text(subtitle ?? addon.subtitle)
                         .font(.system(size: 16, weight: .medium))
                         .foregroundColor(.white.opacity(addon.isEnabled ? 0.56 : 0.36))
                         .lineLimit(2)

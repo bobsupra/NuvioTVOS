@@ -255,6 +255,42 @@ final class AIOStreamsHost: ObservableObject {
         }
     }
 
+    // MARK: - Its place among the add-ons
+
+    /// Where this Apple TV's AIOStreams addon goes among the profile's add-ons
+    /// (the order streams are asked in, and Settings → Add-ons): before the
+    /// add-on with this manifest URL. Unset, or that add-on no longer
+    /// installed: after all add-ons and plugins, as before. Kept in the
+    /// profile's settings but outside `SettingsKey.all`, so it never reaches
+    /// the account or iCloud — the addon only exists on this Apple TV.
+    nonisolated static let addonPlacementKey = "nuvio.aio.addonPlacedBefore"
+
+    nonisolated static func addonPlacedBefore(in defaults: UserDefaults) -> String? {
+        guard let value = defaults.string(forKey: addonPlacementKey), !value.isEmpty else { return nil }
+        return value
+    }
+
+    nonisolated static func setAddonPlacedBefore(_ manifestURL: String?, in defaults: UserDefaults) {
+        if let manifestURL, !manifestURL.isEmpty {
+            defaults.set(manifestURL, forKey: addonPlacementKey)
+        } else {
+            defaults.removeObject(forKey: addonPlacementKey)
+        }
+    }
+
+    /// Where the addon goes in `installed` (the enabled add-ons, in order):
+    /// before the add-on it was placed before — or, that one turned off, before
+    /// the next enabled one after it in `configured` (all add-ons, in order).
+    /// Nil: no place chosen or the add-on is gone, so after everything.
+    nonisolated static func addonInsertionIndex(installed: [URL], configured: [URL], placedBefore: String?) -> Int? {
+        guard let placedBefore,
+              let position = configured.firstIndex(where: { $0.absoluteString == placedBefore }) else { return nil }
+        for url in configured[position...] {
+            if let index = installed.firstIndex(where: { $0.absoluteString == url.absoluteString }) { return index }
+        }
+        return installed.count
+    }
+
     /// Posted when the addon appears, changes or goes away: Home loads its
     /// catalogs again (NuvioSyncManager), as AIOStreams starts after Nuvio.
     nonisolated static let addonChangedNotification = Notification.Name("nuvio.aio.experiment.addonChanged")

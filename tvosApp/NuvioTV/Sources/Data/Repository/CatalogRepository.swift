@@ -2174,14 +2174,29 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     static func configuredStreamAddonManifestURLs(in defaults: UserDefaults) -> [URL] {
-        let installed = configuredStreamAddonPreferences(in: defaults).compactMap { preference -> URL? in
+        let preferences = configuredStreamAddonPreferences(in: defaults)
+        let installed = preferences.compactMap { preference -> URL? in
             guard preference.enabled else { return nil }
             return normalizedManifestURL(from: preference.url)
         }
         // Plugins with catalogs, metadata or ratings act as add-ons that exist
         // only on this Apple TV, and the AIOStreams addon
         // running on it; never part of the synced add-on list.
-        return installed + PluginAddonRegistry.shared.manifestURLs + AIOStreamsHost.aioAddonURLs(besides: installed)
+        let plugins = PluginAddonRegistry.shared.manifestURLs
+        let aio = AIOStreamsHost.aioAddonURLs(besides: installed)
+        // The AIOStreams addon at the place it was moved to in Settings → Add-ons;
+        // never moved, after everything as before.
+        if !aio.isEmpty,
+           let index = AIOStreamsHost.addonInsertionIndex(
+               installed: installed,
+               configured: preferences.compactMap { normalizedManifestURL(from: $0.url) },
+               placedBefore: AIOStreamsHost.addonPlacedBefore(in: defaults)
+           ) {
+            var ordered = installed
+            ordered.insert(contentsOf: aio, at: index)
+            return ordered + plugins
+        }
+        return installed + plugins + aio
     }
 
     static func configuredStreamAddonPreferences(in defaults: UserDefaults = ProfileSettings.current) -> [StreamAddonPreference] {
