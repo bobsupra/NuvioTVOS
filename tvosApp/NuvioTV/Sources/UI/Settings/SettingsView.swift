@@ -1179,11 +1179,13 @@ final class SubtitleStylePresetStore: @unchecked Sendable {
 enum SubtitleLanguagePreferences {
     static let disabledValues = ["System", "None"]
     static let supportedLanguages = [
-        "English", "Arabic", "Bulgarian", "Chinese", "Croatian", "Czech",
-        "Danish", "Dutch", "Finnish", "French", "German", "Greek", "Hebrew",
-        "Hindi", "Hungarian", "Indonesian", "Italian", "Japanese", "Korean",
-        "Norwegian", "Polish", "Portuguese", "Romanian", "Russian", "Spanish",
-        "Swedish", "Thai", "Turkish", "Ukrainian", "Vietnamese"
+        "English", "Albanian", "Arabic", "Bengali", "Bosnian", "Bulgarian",
+        "Chinese", "Croatian", "Czech", "Danish", "Dutch", "Finnish", "French",
+        "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Indonesian",
+        "Italian", "Japanese", "Korean", "Lithuanian", "Norwegian", "Polish",
+        "Portuguese", "Romanian", "Russian", "Serbian", "Slovak", "Slovenian",
+        "Spanish", "Swedish", "Tamil", "Thai", "Turkish", "Ukrainian",
+        "Vietnamese"
     ]
     static let settingsOptions = ["System"] + supportedLanguages
     static let audioSettingsOptions = ["System", "Original"] + supportedLanguages
@@ -1191,7 +1193,10 @@ enum SubtitleLanguagePreferences {
     private static let languageCodes: [String: [String]] = [
         "Arabic": ["ara", "ar"],
         "Bulgarian": ["bul", "bg"],
+        "Albanian": ["alb", "sqi", "sq"],
         "Chinese": ["chi", "zho", "zh", "cn"],
+        "Bengali": ["ben", "bn"],
+        "Bosnian": ["bos", "bs"],
         "Croatian": ["hrv", "hr"],
         "Czech": ["cze", "ces", "cs"],
         "Danish": ["dan", "da"],
@@ -1210,13 +1215,18 @@ enum SubtitleLanguagePreferences {
         "Korean": ["kor", "ko"],
         "Norwegian": ["nor", "nb", "no"],
         "Polish": ["pol", "pl"],
+        "Lithuanian": ["lit", "lt"],
         "Portuguese": ["por", "pt", "pob", "pb"],
         "Romanian": ["rum", "ron", "ro"],
         "Russian": ["rus", "ru"],
         "Spanish": ["spa", "es"],
         "Swedish": ["swe", "sv"],
+        "Serbian": ["srp", "sr"],
+        "Slovak": ["slo", "slk", "sk"],
+        "Slovenian": ["slv", "sl"],
         "Thai": ["tha", "th"],
         "Turkish": ["tur", "tr"],
+        "Tamil": ["tam", "ta"],
         "Ukrainian": ["ukr", "uk"],
         "Vietnamese": ["vie", "vi"]
     ]
@@ -1224,6 +1234,7 @@ enum SubtitleLanguagePreferences {
     private static let languageAliases: [String: [String]] = [
         "Chinese": ["chinese", "mandarin", "cantonese"],
         "Dutch": ["dutch", "nederlands"],
+        "Bengali": ["bangla"],
         "Greek": ["greek", "ellinika"],
         "Norwegian": ["norwegian", "norsk", "bokmal", "bokmaal"],
         "Portuguese": ["portuguese", "portugues", "português", "brazilian", "brasil"],
@@ -1356,6 +1367,23 @@ enum SubtitleLanguagePreferences {
 
     static func preferredAudioLanguage(
         meta: NuvioMeta? = nil,
+    /// Expands display language names into ISO 639 codes alongside the original tag
+    /// so engines with smaller English-name synonym tables still match at first frame.
+    static func aetherLanguageTags(for languages: [String]) -> [String] {
+        var seen: Set<String> = []
+        var tags: [String] = []
+        for language in languages {
+            let trimmed = language.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !isDisabled(trimmed) else { continue }
+            for candidate in [trimmed] + exactCodes(for: trimmed) {
+                if seen.insert(candidate.lowercased()).inserted {
+                    tags.append(candidate)
+                }
+            }
+        }
+        return tags
+    }
+
         defaults: UserDefaults = ProfileSettings.current
     ) -> String? {
         let preferred: String
