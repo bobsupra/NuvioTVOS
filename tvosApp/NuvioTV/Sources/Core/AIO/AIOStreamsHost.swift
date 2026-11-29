@@ -465,7 +465,8 @@ final class AIOStreamsHost: ObservableObject {
             return token
         }
         let token = Self.makeKeptSetupToken()
-        guard Self.storeKeychainData(Data(token.utf8), account: Self.keptSetupTokenAccount) else {
+        guard Self.storeKeychainData(Data(token.utf8), account: Self.keptSetupTokenAccount,
+                                     accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly) else {
             Self.note("could not keep the configuration page address in Keychain; it changes this time")
             return nil
         }
@@ -1219,7 +1220,11 @@ final class AIOStreamsHost: ObservableObject {
     }
 
     /// Update an existing item in place, or add it only when no item exists.
-    private nonisolated static func storeKeychainData(_ data: Data, account: String) -> Bool {
+    private nonisolated static func storeKeychainData(
+        _ data: Data,
+        account: String,
+        accessible: CFString = kSecAttrAccessibleAfterFirstUnlock
+    ) -> Bool {
         let query = keychainQuery(account: account)
         let attributes: [String: Any] = [kSecValueData as String: data]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
@@ -1227,7 +1232,7 @@ final class AIOStreamsHost: ObservableObject {
         guard status == errSecItemNotFound else { return false }
         var item = query
         item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        item[kSecAttrAccessible as String] = accessible
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
