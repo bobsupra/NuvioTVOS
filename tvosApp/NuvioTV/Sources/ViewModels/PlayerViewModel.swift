@@ -864,6 +864,10 @@ class PlayerViewModel: ObservableObject {
     /// pause metadata sheet arming behind it.
     @Published private(set) var isAwaitingStreamStart = false
     private(set) var loadWatchdogTask: Task<Void, Never>?
+    /// The position first seen for the current load, so the watchdog can require it to move. A
+    /// resume reports its start position before a frame decodes, and AetherEngine reports
+    /// "playing" while it still waits for its first segment, so neither shows the load started.
+    private var loadStartPositionSample: (generation: UInt64, anchor: Double, last: Double)?
     private var isFailingOver = false
     private var toastClearTask: Task<Void, Never>?
     private var loadWatchdogGeneration: UInt64?
@@ -3360,6 +3364,33 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// What counts as "this load started" for the load watchdog: a frame, or a position that moves.
+    nonisolated static func loadHasStarted(firstFrameReady: Bool, renderedFirstFrame: Bool,
+                                           positionAdvanced: Bool, pausedWithDuration: Bool) -> Bool {
+        firstFrameReady || renderedFirstFrame || positionAdvanced || pausedWithDuration
+    }
+
+    /// One "has the position moved" step. A jump of more than 5 s from the previous sample is a
+    /// seek (a resume lands on its start position before anything plays), not progress, so it
+    /// moves the anchor; playback has advanced once the position is more than 1 s past the anchor.
+    nonisolated static func loadPositionStep(anchor: Double, last: Double, current: Double)
+        -> (anchor: Double, advanced: Bool) {
+        guard current.isFinite else { return (anchor, false) }
+        let newAnchor = abs(current - last) > 5 ? current : anchor
+        return (newAnchor, current - newAnchor > 1.0)
+    }
+
+    /// Records this tick's position for `generation` and says whether playback has moved.
+    private func noteLoadPosition(_ seconds: Double, generation: UInt64) -> Bool {
+        guard let sample = loadStartPositionSample, sample.generation == generation else {
+            loadStartPositionSample = (generation, seconds, seconds)
+            return false
+        }
+        let step = Self.loadPositionStep(anchor: sample.anchor, last: sample.last, current: seconds)
+        loadStartPositionSample = (generation, step.anchor, seconds)
+        return step.advanced
+    }
+
     /// Playback has demonstrably begun for the current load — disarm the
     /// watchdog. Idempotent.
     private func markLoadStarted() {
@@ -4215,9 +4246,12 @@ class PlayerViewModel: ObservableObject {
             }
         }
 
+        let positionAdvanced = c.hasCoherentTimeSample
+            && noteLoadPosition(latestTime.current, generation: sampledLoadGeneration)
         let isPresentingFrames = sessionCoordinator.hasDispatchedCurrentLoad(generation: sampledLoadGeneration)
             && (hasPresentedCurrentLoad || c.isPlayerPlaying || hasRenderedFirstFrame || time.current > 0.5)
-            && (c.hasFirstFrameReadyForDisplay || (c.isPlayerPlaying && !c.isPlayerLoading && (c.videoFrameSize != .zero || c.durationMs > 0)))
+            && (c.hasFirstFrameReadyForDisplay || (c.isPlayerPlaying && !c.isPlayerLoading && positionAdvanced
+                && (c.videoFrameSize != .zero || c.durationMs > 0)))
         if isPresentingFrames {
             if !hasRenderedFirstFrame {
                 hasRenderedFirstFrame = true
@@ -4261,10 +4295,13 @@ class PlayerViewModel: ObservableObject {
         }
         // First real frames/audio — disarm the load watchdog. Keyed off the raw
         // engine status so the mapping below can't hide the start.
-        let engineHasStarted = engineStatus == .playing
-            || (engineStatus == .paused && time.duration > 0 && !c.isPlayerLoading)
-            || hasRenderedFirstFrame
-            || time.current > 0.5
+        // A frame or a moving position only: "playing" and a resume's start position both
+        // come before the first frame (`loadStartPositionSample`).
+        let engineHasStarted = Self.loadHasStarted(
+            firstFrameReady: c.hasFirstFrameReadyForDisplay,
+            renderedFirstFrame: hasRenderedFirstFrame,
+            positionAdvanced: positionAdvanced,
+            pausedWithDuration: engineStatus == .paused && time.duration > 0 && !c.isPlayerLoading)
         if sessionCoordinator.hasDispatchedCurrentLoad(generation: sampledLoadGeneration)
             && (hasPresentedCurrentLoad || hasRenderedFirstFrame || engineStatus == .playing || time.current > 0.5)
             && engineHasStarted {
