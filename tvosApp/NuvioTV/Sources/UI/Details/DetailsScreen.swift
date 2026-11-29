@@ -12834,6 +12834,9 @@ private struct TvStreamPickerOverlay: View {
     @State private var showingP2PConsent = false
     @State private var pendingTorrentSelection: (stream: NuvioStream, player: ExternalPlayer?)? = nil
     @ObservedObject private var usenetAvailability = UsenetAvailabilityChecker.shared
+    /// The cards' actions go through this, so a card that skips redrawing still reaches
+    /// the list's current `select` (`TvStreamCard` is Equatable).
+    @State private var cardActions = TvStreamCardActions()
 
 
     private let filterAllKey = "filter::all"
@@ -13637,6 +13640,8 @@ private struct TvStreamPickerOverlay: View {
     }
 
     private var streamPanel: some View {
+        cardActions.select = { stream, player in select(stream, player: player) }
+        let actions = cardActions
         // Resolve once per panel body — focus changes hit the cache path only.
         let style = streamListStyle
         let rowsToShow = Array(activeSourceRowsWithFocusIDs.prefix(visibleStreamLimit))
@@ -13718,10 +13723,11 @@ private struct TvStreamPickerOverlay: View {
                                     focusID: lastPlayedRowFocusID,
                                     lastPlayedAt: lastPlayedAt,
                                     externalFocus: $focusedItem,
-                                    action: { select(lastPlayedStream, player: nil) },
-                                    onSelectPlayer: { player in select(lastPlayedStream, player: player) },
+                                    action: { actions.select(lastPlayedStream, nil) },
+                                    onSelectPlayer: { player in actions.select(lastPlayedStream, player) },
                                     availability: usenetAvailability.state(for: lastPlayedStream)
                                 )
+                                .equatable()
                                 .id(lastPlayedRowFocusID)
                             }
                             if recommendedStream != nil || !recommendationPicks.isEmpty {
@@ -13784,10 +13790,11 @@ private struct TvStreamPickerOverlay: View {
                                     lastPlayedAt: lastPlayedSourceRowFocusID == rowFocusID
                                         ? lastPlayedSourceMatch?.updatedAt : nil,
                                     externalFocus: $focusedItem,
-                                    action: { select(stream, player: nil) },
-                                    onSelectPlayer: { player in select(stream, player: player) },
+                                    action: { actions.select(stream, nil) },
+                                    onSelectPlayer: { player in actions.select(stream, player) },
                                     availability: usenetAvailability.state(for: stream)
                                 )
+                                .equatable()
                                 .id(rowFocusID)
                                 .onAppear {
                                     if let index = rowsToShow.firstIndex(where: { $0.id == row.id }),
@@ -14527,7 +14534,32 @@ private actor TvStreamCardPresentationBuilder {
     }
 }
 
-private struct TvStreamCard: View {
+/// The stream list's `select`, kept current by the list (see `TvStreamCard`'s `==`).
+@MainActor
+private final class TvStreamCardActions {
+    var select: (NuvioStream, ExternalPlayer?) -> Void = { _, _ in }
+}
+
+private struct TvStreamCard: View, Equatable {
+    /// The list redraws for every add-on answer, Usenet check, badge batch and focus move,
+    /// and its cards' actions are new closures each time, so every card was computed and
+    /// laid out again. A card whose content is unchanged now keeps its last drawing; the
+    /// actions are left out, as they go through the list's `TvStreamCardActions`.
+    static func == (lhs: TvStreamCard, rhs: TvStreamCard) -> Bool {
+        lhs.stream == rhs.stream
+            && lhs.focusID == rhs.focusID
+            && lhs.lastPlayedAt == rhs.lastPlayedAt
+            && lhs.importedBadges == rhs.importedBadges
+            && lhs.nuvioBadges == rhs.nuvioBadges
+            && lhs.fileSizeLabel == rhs.fileSizeLabel
+            && lhs.badgePlacement == rhs.badgePlacement
+            && lhs.showAddonLogo == rhs.showAddonLogo
+            && lhs.style == rhs.style
+            && lhs.previewFocused == rhs.previewFocused
+            && lhs.availability == rhs.availability
+            && (lhs.onSelectPlayer == nil) == (rhs.onSelectPlayer == nil)
+    }
+
     let stream: NuvioStream
     private let focusID: String
     private let lastPlayedAt: Date?
