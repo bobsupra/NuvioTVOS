@@ -4638,7 +4638,7 @@ private struct ProfileScopedRootBackground: View {
 /// `alignment` controls which edge of a taller/wider image stays visible when
 /// aspect-filled (Android Modern Home uses top-trailing for hero art so faces
 /// and subjects aren't cropped off the top).
-private struct CrossfadingBackdrop: View {
+struct CrossfadingBackdrop: View {
     let url: String?
     let placeholder: Color
     /// Crop anchor for `.fill`. Collection folder heroes use `.topTrailing`
@@ -4742,6 +4742,115 @@ extension CrossfadingBackdrop: Equatable {
         lhs.url == rhs.url
             && lhs.placeholder == rhs.placeholder
             && lhs.alignment == rhs.alignment
+    }
+}
+
+/// Shared full-screen or top-right masked backdrop + gradient scrims used by
+/// both Home and collection folder Rows mode.
+struct HomeHeroBackdropView: View, Equatable {
+    let url: String?
+    var alignment: Alignment = .center
+    let fullscreenHeroBackdrop: Bool
+    let homeLayout: String
+    let amoled: Bool
+    let bodyColor: String
+
+    var body: some View {
+        let backdropColor = Color.nuvioBackground(amoled: amoled, body: bodyColor)
+        ZStack(alignment: .topLeading) {
+            GeometryReader { proxy in
+                if fullscreenHeroBackdrop {
+                    CrossfadingBackdrop(
+                        url: url,
+                        placeholder: backdropColor,
+                        alignment: alignment
+                    )
+                    .equatable()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                } else {
+                    let backdropWidth = proxy.size.width * 0.65
+                    let backdropHeight: CGFloat = homeLayout == "Compact" ? 440 : 560
+                    ZStack(alignment: .topTrailing) {
+                        backdropColor
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        CrossfadingBackdrop(
+                            url: url,
+                            placeholder: backdropColor,
+                            alignment: .topTrailing
+                        )
+                        .equatable()
+                        .frame(width: backdropWidth, height: backdropHeight, alignment: .topTrailing)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .black.opacity(0.30), location: 0.28),
+                                    .init(color: .black, location: 0.65)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: 0.48),
+                                    .init(color: .black.opacity(0.40), location: 0.78),
+                                    .init(color: .clear, location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .clipped()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                }
+            }
+            .ignoresSafeArea()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if fullscreenHeroBackdrop {
+                GeometryReader { proxy in
+                    LinearGradient(
+                        stops: [
+                            .init(color: backdropColor.opacity(0.96), location: 0),
+                            .init(color: backdropColor.opacity(0.85), location: 0.22),
+                            .init(color: backdropColor.opacity(0.52), location: 0.46),
+                            .init(color: backdropColor.opacity(0.14), location: 0.76),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: proxy.size.width * 0.58, height: proxy.size.height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .ignoresSafeArea()
+
+                GeometryReader { proxy in
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: backdropColor.opacity(0.20), location: 0.42),
+                                .init(color: backdropColor.opacity(0.58), location: 0.78),
+                                .init(color: backdropColor, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: proxy.size.height * 0.40)
+                    }
+                }
+                .ignoresSafeArea()
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -7964,102 +8073,16 @@ struct TVHomeView: View {
         ZStack(alignment: .topLeading) {
             // Keep TVHomeView mounted in TabView across tab switches so that
             // tab transitions are instantaneous (0ms) and focus/scroll state is preserved.
-            // 1. Bottom Layer: Crossfading Backdrop
-            // When fullscreenHeroBackdrop is true: full bleed backdrop across entire screen.
-            // When fullscreenHeroBackdrop is false: contained top-right hero art with soft dissolve masks.
-            let backdropColor = Color.nuvioBackground(amoled: amoled, body: bodyColor)
-            GeometryReader { proxy in
-                if fullscreenHeroBackdrop {
-                    CrossfadingBackdrop(
-                        url: showsLoading || homeLayout == "Grid View" ? nil : homeBackdropURL,
-                        placeholder: backdropColor,
-                        alignment: focusedCollectionFolder != nil ? .topTrailing : .center
-                    )
-                    .equatable()
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                } else {
-                    let backdropWidth = proxy.size.width * 0.65
-                    let backdropHeight: CGFloat = homeLayout == "Compact" ? 440 : 560
-                    ZStack(alignment: .topTrailing) {
-                        backdropColor
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        CrossfadingBackdrop(
-                            url: showsLoading || homeLayout == "Grid View" ? nil : homeBackdropURL,
-                            placeholder: backdropColor,
-                            alignment: .topTrailing
-                        )
-                        .equatable()
-                        .frame(width: backdropWidth, height: backdropHeight, alignment: .topTrailing)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0),
-                                    .init(color: .black.opacity(0.30), location: 0.28),
-                                    .init(color: .black, location: 0.65)
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black, location: 0.48),
-                                    .init(color: .black.opacity(0.40), location: 0.78),
-                                    .init(color: .clear, location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .clipped()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                }
-            }
-            .ignoresSafeArea()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            
-            // 2. Gradients overlay for backdrop blending and readability (Fullscreen mode)
-            if fullscreenHeroBackdrop {
-                GeometryReader { proxy in
-                    LinearGradient(
-                        stops: [
-                            .init(color: backdropColor.opacity(0.96), location: 0),
-                            .init(color: backdropColor.opacity(0.85), location: 0.22),
-                            .init(color: backdropColor.opacity(0.52), location: 0.46),
-                            .init(color: backdropColor.opacity(0.14), location: 0.76),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: proxy.size.width * 0.58, height: proxy.size.height)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-                .ignoresSafeArea()
-
-                GeometryReader { proxy in
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: backdropColor.opacity(0.20), location: 0.42),
-                                .init(color: backdropColor.opacity(0.58), location: 0.78),
-                                .init(color: backdropColor, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: proxy.size.height * 0.40)
-                    }
-                }
-                .ignoresSafeArea()
-            }
+            // 1 & 2. Crossfading Backdrop + readability gradient scrims
+            HomeHeroBackdropView(
+                url: showsLoading || homeLayout == "Grid View" ? nil : homeBackdropURL,
+                alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
+                fullscreenHeroBackdrop: fullscreenHeroBackdrop,
+                homeLayout: homeLayout,
+                amoled: amoled,
+                bodyColor: bodyColor
+            )
+            .equatable()
 
             // 3. Scrollable catalog rows overlay, with pinned Hero at the top
             VStack(alignment: .leading, spacing: 0) {
@@ -11918,7 +11941,7 @@ struct TVHomeView: View {
         sections.map { section in
             let folders = section.collectionFolders
                 .map {
-                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab)"
+                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero)"
                 }
                 .joined(separator: ",")
             return "\(section.id)|\(section.title)|\(section.isPinnedCollection)|\(folders)"
@@ -13780,13 +13803,24 @@ struct TVHomeView: View {
                 serverAccessByID: serverAccessByID
             )
             guard !metas.isEmpty || !folders.isEmpty else { continue }
-            sections.append(TVHomeSection(
-                id: sectionID,
-                title: libraryName,
-                items: metas,
-                posterShape: metas.isEmpty ? folders.first?.tileShape.rawValue : nil,
-                collectionFolders: folders
-            ))
+            if !metas.isEmpty && !folders.isEmpty {
+                sections.append(TVHomeSection(id: sectionID, title: libraryName, items: metas))
+                sections.append(TVHomeSection(
+                    id: "\(sectionID)_boxsets",
+                    title: libraryName,
+                    items: [],
+                    posterShape: folders.first?.tileShape.rawValue,
+                    collectionFolders: folders
+                ))
+            } else {
+                sections.append(TVHomeSection(
+                    id: sectionID,
+                    title: libraryName,
+                    items: metas,
+                    posterShape: metas.isEmpty ? folders.first?.tileShape.rawValue : nil,
+                    collectionFolders: folders
+                ))
+            }
         }
         return sections
     }
@@ -17064,7 +17098,8 @@ final class TVHomeStore: ObservableObject {
                     folder: folder,
                     sources: folder.resolvedSources,
                     viewMode: collection.viewMode,
-                    showAllTab: collection.showAllTab
+                    showAllTab: collection.showAllTab,
+                    showFocusedHero: collection.showFocusedHero
                 )
             }
             return TVHomeSection(
@@ -17167,15 +17202,17 @@ let TVHomeRowPrefetchThreshold = 18
 /// of the hero frame — where a poster description's last line ends — matching
 /// Android Modern Home. A large top padding (copied from poster heroes) was
 /// making this line sit too high.
-private struct TVCollectionFolderHeroView: View, Equatable {
+struct TVCollectionFolderHeroView: View, Equatable {
     let folder: TVCollectionFolderItem
+    var leadingPadding: CGFloat = TVLayout.rowLeading
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
 
     static func == (lhs: TVCollectionFolderHeroView, rhs: TVCollectionFolderHeroView) -> Bool {
         lhs.folder.id == rhs.folder.id &&
         lhs.folder.title == rhs.folder.title &&
         lhs.folder.coverEmoji == rhs.folder.coverEmoji &&
-        lhs.folder.preferredTitleLogoURLString == rhs.folder.preferredTitleLogoURLString
+        lhs.folder.preferredTitleLogoURLString == rhs.folder.preferredTitleLogoURLString &&
+        lhs.leadingPadding == rhs.leadingPadding
     }
 
     private var emoji: String? {
@@ -17218,7 +17255,7 @@ private struct TVCollectionFolderHeroView: View, Equatable {
                     }
                 }
             }
-            .padding(.leading, TVLayout.rowLeading)
+            .padding(.leading, leadingPadding)
             // Match the gap under poster-hero descriptions so the first catalog
             // title sits the same distance below (Android-style).
             .padding(.bottom, TVHomeLayout.heroBottomPadding)
@@ -17229,7 +17266,7 @@ private struct TVCollectionFolderHeroView: View, Equatable {
     }
 }
 
-private struct TVHeroView: View {
+struct TVHeroView: View {
     let meta: NuvioMeta
     /// Continue Watching entry for this title, when one exists. Lets the hero
     /// say which episode is in progress, how much is left, and show the
@@ -17238,6 +17275,7 @@ private struct TVHeroView: View {
     /// Home supplies this only for a matched Continue Watching / Upcoming item.
     /// Calendar cards intentionally do not carry spoiler reveal evidence.
     var continueIsNextEpisodeSpoilerRevealable: Bool = false
+    var leadingPadding: CGFloat = TVLayout.rowLeading
     let onSelect: () -> Void
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
     @AppStorage(SettingsKey.hideUnwatchedEpisodeDescriptions) private var hideUnwatchedEpisodeDescriptions = false
@@ -17326,7 +17364,7 @@ private struct TVHeroView: View {
             }
         }
         .foregroundColor(.white)
-        .padding(.leading, TVLayout.rowLeading)
+        .padding(.leading, leadingPadding)
         .padding(.top, homeLayout == "Compact" ? 82 : 140)
         .padding(.bottom, TVHomeLayout.heroBottomPadding)
         .frame(height: heroHeight, alignment: .bottomLeading)
@@ -17365,6 +17403,12 @@ extension TVHeroView: Equatable {
             && lhs.meta.rating == rhs.meta.rating
             && lhs.meta.runtime == rhs.meta.runtime
             && lhs.meta.genres == rhs.meta.genres
+            && lhs.meta.released == rhs.meta.released
+            && lhs.meta.releaseInfo == rhs.meta.releaseInfo
+            && lhs.meta.imdbId == rhs.meta.imdbId
+            && lhs.meta.tmdbId == rhs.meta.tmdbId
+            && lhs.meta.status == rhs.meta.status
+            && lhs.leadingPadding == rhs.leadingPadding
             && lhs.continueItem?.meta.id == rhs.continueItem?.meta.id
             && lhs.continueItem?.episodeLabel == rhs.continueItem?.episodeLabel
             && lhs.continueItem?.remainingText == rhs.continueItem?.remainingText
@@ -18654,7 +18698,7 @@ private struct TVGridHeroSlideshowView: View {
     }
 }
 
-private struct CachedHeroLogo: View {
+struct CachedHeroLogo: View {
     let url: String
     let title: String
     /// The title's whole name under its logo: AniList's logo is the series', so a second
@@ -18785,7 +18829,7 @@ private struct CachedHeroLogo: View {
     }
 }
 
-private struct TVHeroMetaLine: View {
+struct TVHeroMetaLine: View {
     let meta: NuvioMeta
     /// "S1 E3 · Title" for a series in progress; replaces the type/runtime
     /// items so the line reads "S1 E3 · Title • Crime • 2026–".

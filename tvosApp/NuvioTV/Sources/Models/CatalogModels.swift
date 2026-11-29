@@ -5943,11 +5943,12 @@ struct NuvioCollection: Decodable, Identifiable, Equatable {
     /// Tabs vs Rows when browsing a folder inside this collection.
     var viewMode: CollectionFolderViewMode
     var showAllTab: Bool
+    var showFocusedHero: Bool
     var folders: [NuvioCollectionFolder]
 
     enum CodingKeys: String, CodingKey {
-        case id, title, templateID, pinToTop, folders, viewMode, showAllTab
-        case pin_to_top, view_mode, show_all_tab
+        case id, title, templateID, pinToTop, folders, viewMode, showAllTab, showFocusedHero
+        case pin_to_top, view_mode, show_all_tab, show_focused_hero
     }
 
     init(from decoder: Decoder) throws {
@@ -5963,6 +5964,9 @@ struct NuvioCollection: Decodable, Identifiable, Equatable {
         viewMode = CollectionFolderViewMode.fromStored(modeRaw)
         showAllTab = try c.decodeIfPresent(Bool.self, forKey: .showAllTab)
             ?? c.decodeIfPresent(Bool.self, forKey: .show_all_tab)
+            ?? true
+        showFocusedHero = try c.decodeIfPresent(Bool.self, forKey: .showFocusedHero)
+            ?? c.decodeIfPresent(Bool.self, forKey: .show_focused_hero)
             ?? true
         folders = try c.decodeIfPresent([NuvioCollectionFolder].self, forKey: .folders) ?? []
     }
@@ -6084,23 +6088,32 @@ struct NuvioCollectionFolder: Decodable, Identifiable, Equatable {
         id: String,
         title: String,
         coverImageUrl: String? = nil,
+        coverEmoji: String? = nil,
+        focusGifUrl: String? = nil,
+        focusGifEnabled: Bool = true,
+        hideTitle: Bool = false,
         heroBackdropUrl: String? = nil,
-        tileShape: CollectionTileShape = .square
+        heroVideoUrl: String? = nil,
+        titleLogoUrl: String? = nil,
+        presentationStyle: String? = nil,
+        tileShape: CollectionTileShape = .square,
+        sources: [NuvioCollectionSource] = [],
+        catalogSources: [NuvioCollectionCatalogSource] = []
     ) {
         self.id = id
         self.title = title
         self.coverImageUrl = coverImageUrl
-        self.coverEmoji = nil
-        self.focusGifUrl = nil
-        self.focusGifEnabled = true
-        self.hideTitle = false
+        self.coverEmoji = coverEmoji
+        self.focusGifUrl = focusGifUrl
+        self.focusGifEnabled = focusGifEnabled
+        self.hideTitle = hideTitle
         self.heroBackdropUrl = heroBackdropUrl
-        self.heroVideoUrl = nil
-        self.titleLogoUrl = nil
-        self.presentationStyle = nil
+        self.heroVideoUrl = heroVideoUrl
+        self.titleLogoUrl = titleLogoUrl
+        self.presentationStyle = presentationStyle
         self.tileShape = tileShape
-        self.sources = []
-        self.catalogSources = []
+        self.sources = sources
+        self.catalogSources = catalogSources
     }
 
     /// Provider-aware sources used by the folder browser. Modern payloads keep
@@ -6668,13 +6681,15 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
     /// Parent collection view mode (Tabs / Rows / Follow layout).
     let viewMode: CollectionFolderViewMode
     let showAllTab: Bool
+    let showFocusedHero: Bool
 
     init(
         collectionId: String,
         folder: NuvioCollectionFolder,
         sources: [NuvioCollectionSource],
         viewMode: CollectionFolderViewMode = .tabbedGrid,
-        showAllTab: Bool = true
+        showAllTab: Bool = true,
+        showFocusedHero: Bool = true
     ) {
         self.collectionId = collectionId
         self.folderId = folder.id
@@ -6693,6 +6708,11 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
         self.sources = sources
         self.viewMode = viewMode
         self.showAllTab = showAllTab
+        self.showFocusedHero = showFocusedHero
+    }
+
+    func showsFocusedHero(homeLayout: String) -> Bool {
+        viewMode.usesCatalogRows(homeLayout: homeLayout) && showFocusedHero
     }
 
     /// Focus GIF overlay URL when the toggle is on and a URL is set.
@@ -6739,6 +6759,7 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
             && lhs.sources == rhs.sources
             && lhs.viewMode == rhs.viewMode
             && lhs.showAllTab == rhs.showAllTab
+            && lhs.showFocusedHero == rhs.showFocusedHero
     }
 }
 

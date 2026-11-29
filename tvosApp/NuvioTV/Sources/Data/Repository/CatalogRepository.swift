@@ -1751,7 +1751,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     func getMetadata(id: String, type: String) async throws -> NuvioMeta {
-        if let jellyfinMeta = await JellyfinLibraryIndex.shared.meta(forContentId: id) {
+        if let jellyfinMeta = await JellyfinLibraryIndex.shared.metaForDetails(forContentId: id) {
             return jellyfinMeta
         }
         if let plexMeta = await PlexLibraryIndex.shared.meta(forContentId: id) {

@@ -141,7 +141,15 @@ enum JellyfinLibraryResolver {
         // A series with no episodes yet resolved (all orphaned, or the
         // library genuinely has none) isn't worth a Home card with no
         // playable file.
-        let titles = titlesByContentId.values.filter {
+        var orderedContentIDs: [String] = []
+        var seenContentIDs = Set<String>()
+        for item in items {
+            let contentId = JellyfinLibraryIndex.contentId(serverID: serverID, itemId: item.id)
+            if titlesByContentId[contentId] != nil, seenContentIDs.insert(contentId).inserted {
+                orderedContentIDs.append(contentId)
+            }
+        }
+        let titles = orderedContentIDs.compactMap { titlesByContentId[$0] }.filter {
             $0.type == "movie"
                 || $0.type == "boxset"
                 || ($0.type == "series" && (includeSeriesWithoutEpisodes || !$0.items.isEmpty))

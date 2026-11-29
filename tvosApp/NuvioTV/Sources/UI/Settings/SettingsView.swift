@@ -22263,6 +22263,7 @@ private struct CollectionEditorSheet: View {
     @State private var focusGlowEnabled = true
     @State private var viewMode = "TABBED_GRID"
     @State private var showAllTab = true
+    @State private var showFocusedHero = true
     @State private var sidebarLayoutLocked = false
     @State private var folders: [[String: Any]] = []
     @State private var sourcePicker: FolderSourcePicker?
@@ -22395,6 +22396,14 @@ private struct CollectionEditorSheet: View {
                         }
                         .disabled(sidebarLayoutLocked)
                         .opacity(sidebarLayoutLocked ? 0.45 : 1)
+
+                        SettingsToggleRow(
+                            title: L10n.string("tvos_settings_show_focused_hero", fallback: "Show focused-title hero"),
+                            subtitle: L10n.string("tvos_settings_show_focused_hero_subtitle", fallback: "Show focused title backdrop, logo, and details above Rows"),
+                            isOn: $showFocusedHero,
+                            accentColor: accentColor,
+                            enabled: !sidebarLayoutLocked
+                        )
 
                         if sidebarLayoutLocked {
                             Text(L10n.string(
@@ -22530,6 +22539,7 @@ private struct CollectionEditorSheet: View {
         focusGlowEnabled = (existing["focusGlowEnabled"] as? Bool) ?? true
         viewMode = (existing["viewMode"] as? String) ?? "TABBED_GRID"
         showAllTab = (existing["showAllTab"] as? Bool) ?? true
+        showFocusedHero = (existing["showFocusedHero"] as? Bool) ?? true
         folders = (existing["folders"] as? [[String: Any]]) ?? []
         if folders.isEmpty {
             folders = [Self.makeEmptyFolder(title: "")]
@@ -22576,6 +22586,7 @@ private struct CollectionEditorSheet: View {
             "focusGlowEnabled": focusGlowEnabled,
             "viewMode": viewMode,
             "showAllTab": showAllTab,
+            "showFocusedHero": showFocusedHero,
             "folders": savedFolders
         ]
         if let backdrop = existing?["backdropImageUrl"] as? String {

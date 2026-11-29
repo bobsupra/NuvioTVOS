@@ -378,6 +378,11 @@ final class JellyfinSessionManager: ObservableObject {
         connectionStates[serverID] ?? .disconnected
     }
 
+    func isConnectedToActiveProfile(for serverID: String) -> Bool {
+        connectionProfileIDs[serverID] == (ProfileSettings.activeProfileID ?? "default")
+            && connectionState(for: serverID).isConnected
+    }
+
     func syncState(for serverID: String) -> JellyfinSyncState {
         if let syncProfileID = syncProfileIDs[serverID], syncProfileID != (ProfileSettings.activeProfileID ?? "default") {
             return .idle
