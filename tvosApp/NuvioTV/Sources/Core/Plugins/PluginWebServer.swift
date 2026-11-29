@@ -209,8 +209,9 @@ final class PluginHTTPServerCore: @unchecked Sendable {
             parameters.allowLocalEndpointReuse = true
             let localPort = port.flatMap { NWEndpoint.Port(rawValue: $0) } ?? .any
             parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: localPort)
+            // No `newConnectionLimit`: it counts every connection since the start and
+            // stops accepting at zero. `accept` caps the connections open at once.
             let listener = try NWListener(using: parameters)
-            listener.newConnectionLimit = 32
             self.listener = listener
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 guard let self, !self.stopped, let listener, self.listener === listener else { return }
@@ -248,8 +249,11 @@ final class PluginHTTPServerCore: @unchecked Sendable {
         }
     }
 
+    /// Connections open at once; one more is refused straight away.
+    static let maxOpenConnections = 16
+
     private func accept(_ connection: NWConnection) {
-        guard !stopped, connections.count < 16 else {
+        guard !stopped, connections.count < Self.maxOpenConnections else {
             connection.cancel()
             return
         }
