@@ -213,22 +213,22 @@ final class IPTVChannelFilterTests: XCTestCase {
         XCTAssertFalse(coordinator.isPanelOpen)
     }
 
-    func testInlinePreviewPolicySelectsAetherForStalkerAndMPEGTSAndAVPlayerForHLS() {
+    func testInlinePreviewPolicySelectsAetherConsistentlyAcrossLiveStreams() {
         let hlsURL = URL(string: "https://example.com/live/stream.m3u8")!
         let tsURL = URL(string: "http://example.com/live/user/pass/1234.ts")!
         let extensionlessURL = URL(string: "http://portal.example.com:8080/play/live.php?stream=42&play_token=abc")!
 
         XCTAssertEqual(
             IPTVInlinePreviewPolicy.backend(for: hlsURL, sourceKind: .m3u, xtreamOutput: nil),
-            .avPlayer
+            .aether
         )
         XCTAssertEqual(
             IPTVInlinePreviewPolicy.backend(for: hlsURL, sourceKind: .stalker, xtreamOutput: nil),
-            .avPlayer
+            .aether
         )
         XCTAssertEqual(
             IPTVInlinePreviewPolicy.backend(for: hlsURL, sourceKind: .xtream, xtreamOutput: .hls),
-            .avPlayer
+            .aether
         )
         XCTAssertEqual(
             IPTVInlinePreviewPolicy.backend(for: tsURL, sourceKind: .m3u, xtreamOutput: nil),
@@ -244,8 +244,17 @@ final class IPTVChannelFilterTests: XCTestCase {
         )
         XCTAssertEqual(
             IPTVInlinePreviewPolicy.backend(for: extensionlessURL, sourceKind: .m3u, xtreamOutput: nil),
-            .avPlayer
+            .aether
         )
+    }
+
+    func testLiveHLSUsesManagedIngestWhileVODAndTrailersKeepNativeRemoteHLS() {
+        XCTAssertFalse(AetherPlaybackController.shouldUseNativeRemoteHLS(isRemoteHLS: true, isLive: true, isTrailer: false))
+        XCTAssertTrue(AetherPlaybackController.shouldUseNativeRemoteHLS(isRemoteHLS: true, isLive: false, isTrailer: false))
+        XCTAssertTrue(AetherPlaybackController.shouldUseNativeRemoteHLS(isRemoteHLS: true, isLive: false, isTrailer: true))
+        XCTAssertTrue(AetherPlaybackController.shouldUseNativeRemoteHLS(isRemoteHLS: true, isLive: true, isTrailer: true))
+        XCTAssertFalse(AetherPlaybackController.shouldUseNativeRemoteHLS(isRemoteHLS: false, isLive: false, isTrailer: false))
+        XCTAssertFalse(AetherPlaybackController.shouldUseNativeRemoteHLS(isRemoteHLS: false, isLive: true, isTrailer: false))
     }
 
     func testSelectedSourceStoreRoundTripsAndClears() {

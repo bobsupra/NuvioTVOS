@@ -4,6 +4,60 @@ import Foundation
 // ec9c1a5e94555179a5d57926057e1287d9cc090f. See ThirdParty/OpenIPTV-LICENSE.txt.
 enum IPTVXtreamOutput: String, Codable, CaseIterable { case mpegTS = "ts", hls = "m3u8" }
 
+/// Per-provider live stream transport preference (Automatic / HLS / MPEG-TS).
+enum IPTVTransportPreference: String, Codable, CaseIterable, Equatable, Sendable {
+    case automatic = "auto"
+    case hls = "hls"
+    case mpegTS = "ts"
+
+    var xtreamOutput: IPTVXtreamOutput {
+        switch self {
+        case .hls: return .hls
+        case .automatic, .mpegTS: return .mpegTS
+        }
+    }
+
+    /// Rewrites compatible IPTV stream URLs (`.ts` / `.m3u8` path extensions or `output=`
+    /// query parameters) to honor an explicit per-provider transport preference while
+    /// preserving percent-encoded path credentials untouched.
+    func resolvedStreamURL(from url: URL) -> URL {
+        guard self != .automatic,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+
+        if var queryItems = components.queryItems,
+           let index = queryItems.firstIndex(where: { $0.name.lowercased() == "output" }),
+           let current = queryItems[index].value?.lowercased() {
+            switch self {
+            case .hls where current == "ts" || current == "mpegts":
+                queryItems[index].value = "m3u8"
+                components.queryItems = queryItems
+                return components.url ?? url
+            case .mpegTS where current == "m3u8" || current == "hls":
+                queryItems[index].value = "ts"
+                components.queryItems = queryItems
+                return components.url ?? url
+            default:
+                break
+            }
+        }
+
+        let encodedPath = components.percentEncodedPath
+        let lowerPath = encodedPath.lowercased()
+        switch self {
+        case .hls where lowerPath.hasSuffix(".ts"):
+            components.percentEncodedPath = String(encodedPath.dropLast(3)) + ".m3u8"
+            return components.url ?? url
+        case .mpegTS where lowerPath.hasSuffix(".m3u8"):
+            components.percentEncodedPath = String(encodedPath.dropLast(5)) + ".ts"
+            return components.url ?? url
+        default:
+            return url
+        }
+    }
+}
+
 struct IPTVXtreamCredentials: Equatable {
     let server: URL
     let username: String

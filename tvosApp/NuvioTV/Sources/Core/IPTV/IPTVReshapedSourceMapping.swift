@@ -90,9 +90,11 @@ enum IPTVReshapedSourceMapping {
         let name = resolvedName(nonemptyString(fields["name"]), endpoint: endpoint)
         let existing = existingSources.first(where: { canonicalIdentity(for: $0) == identity })
         let id = existing?.id ?? UUID()
-        let xtreamOutput = kind == .xtream ? existing?.xtreamOutput ?? .mpegTS : .mpegTS
+        let transportPreference = existing?.transportPreference ?? .automatic
+        let xtreamOutput = kind == .xtream ? transportPreference.xtreamOutput : .mpegTS
         return IPTVSource(id: id, name: name, playlistURL: endpoint, kind: kind,
-                          username: username, password: password, mac: mac, xtreamOutput: xtreamOutput)
+                          username: username, password: password, mac: mac,
+                          xtreamOutput: xtreamOutput, transportPreference: transportPreference)
     }
 
     /// Updates represented fields on an existing source dictionary while retaining its

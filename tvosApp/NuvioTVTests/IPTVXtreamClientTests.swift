@@ -41,4 +41,20 @@ final class IPTVXtreamClientTests: XCTestCase {
         IPTVAuthenticatedSession.RedirectGuard().urlSession(URLSession.shared, task: task, willPerformHTTPRedirection: response, newRequest: URLRequest(url: destination)) { returned = $0 }
         XCTAssertNil(returned)
     }
+
+    func testTransportPreferenceRewritesCompatibleURLsAndPreservesCredentials() throws {
+        let tsURL = try XCTUnwrap(URL(string: "https://example.test/base/live/user%2Fname/p%3Fword/42.ts"))
+        let hlsURL = try XCTUnwrap(URL(string: "https://example.test/base/live/user%2Fname/p%3Fword/42.m3u8"))
+        let queryTS = try XCTUnwrap(URL(string: "https://example.test/get.php?stream=42&output=ts"))
+        let queryHLS = try XCTUnwrap(URL(string: "https://example.test/get.php?stream=42&output=m3u8"))
+
+        XCTAssertEqual(IPTVTransportPreference.automatic.resolvedStreamURL(from: tsURL), tsURL)
+        XCTAssertEqual(IPTVTransportPreference.automatic.resolvedStreamURL(from: hlsURL), hlsURL)
+
+        XCTAssertEqual(IPTVTransportPreference.hls.resolvedStreamURL(from: tsURL), hlsURL)
+        XCTAssertEqual(IPTVTransportPreference.hls.resolvedStreamURL(from: queryTS), queryHLS)
+
+        XCTAssertEqual(IPTVTransportPreference.mpegTS.resolvedStreamURL(from: hlsURL), tsURL)
+        XCTAssertEqual(IPTVTransportPreference.mpegTS.resolvedStreamURL(from: queryHLS), queryTS)
+    }
 }
