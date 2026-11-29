@@ -5982,6 +5982,13 @@ enum CollectionTileShape: String, CaseIterable, Identifiable, Hashable, Codable 
             }
         }
     }
+
+    static func fromAspectRatio(_ ratio: Double?, fallback: CollectionTileShape = .poster) -> CollectionTileShape {
+        guard let ratio, ratio.isFinite, ratio > 0 else { return fallback }
+        if ratio >= 1.2 { return .landscape }
+        if ratio >= 0.85 { return .square }
+        return .poster
+    }
 }
 
 struct NuvioCollectionFolder: Decodable, Identifiable, Equatable {
@@ -6047,6 +6054,29 @@ struct NuvioCollectionFolder: Decodable, Identifiable, Equatable {
             ?? []
     }
 
+    init(
+        id: String,
+        title: String,
+        coverImageUrl: String? = nil,
+        heroBackdropUrl: String? = nil,
+        tileShape: CollectionTileShape = .square
+    ) {
+        self.id = id
+        self.title = title
+        self.coverImageUrl = coverImageUrl
+        self.coverEmoji = nil
+        self.focusGifUrl = nil
+        self.focusGifEnabled = true
+        self.hideTitle = false
+        self.heroBackdropUrl = heroBackdropUrl
+        self.heroVideoUrl = nil
+        self.titleLogoUrl = nil
+        self.presentationStyle = nil
+        self.tileShape = tileShape
+        self.sources = []
+        self.catalogSources = []
+    }
+
     /// Provider-aware sources used by the folder browser. Modern payloads keep
     /// the heterogeneous `sources` array; legacy payloads are promoted from
     /// `catalogSources` exactly as the Compose client does.
@@ -6102,6 +6132,8 @@ fileprivate extension KeyedDecodingContainer {
 
 struct NuvioCollectionSource: Decodable, Hashable {
     var provider: String
+    var jellyfinServerID: String?
+    var jellyfinItemID: String?
     var addonId: String?
     var type: String?
     var catalogId: String?
@@ -6119,16 +6151,18 @@ struct NuvioCollectionSource: Decodable, Hashable {
     var filters: NuvioTmdbCollectionFilters?
 
     enum CodingKeys: String, CodingKey {
-        case provider, addonId, type, catalogId, genre, tmdbSourceType, title
+        case provider, jellyfinServerID, jellyfinItemID, addonId, type, catalogId, genre, tmdbSourceType, title
         case tmdbId, traktListId, mdblistId, mdblistSlug, mdblistUrl
         case mediaType, sortBy, sortHow, filters
-        case addon_id, catalog_id, tmdb_source_type, tmdb_id, trakt_list_id
+        case jellyfin_server_id, jellyfin_item_id, addon_id, catalog_id, tmdb_source_type, tmdb_id, trakt_list_id
         case mdblist_id, mdblist_slug, mdblist_url
         case media_type, sort_by, sort_how
     }
 
     init(
         provider: String = "addon",
+        jellyfinServerID: String? = nil,
+        jellyfinItemID: String? = nil,
         addonId: String? = nil,
         type: String? = nil,
         catalogId: String? = nil,
@@ -6146,6 +6180,8 @@ struct NuvioCollectionSource: Decodable, Hashable {
         filters: NuvioTmdbCollectionFilters? = nil
     ) {
         self.provider = provider
+        self.jellyfinServerID = jellyfinServerID
+        self.jellyfinItemID = jellyfinItemID
         self.addonId = addonId
         self.type = type
         self.catalogId = catalogId
@@ -6166,6 +6202,10 @@ struct NuvioCollectionSource: Decodable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? "addon"
+        jellyfinServerID = try c.decodeIfPresent(String.self, forKey: .jellyfinServerID)
+            ?? c.decodeIfPresent(String.self, forKey: .jellyfin_server_id)
+        jellyfinItemID = try c.decodeIfPresent(String.self, forKey: .jellyfinItemID)
+            ?? c.decodeIfPresent(String.self, forKey: .jellyfin_item_id)
         addonId = try c.decodeIfPresent(String.self, forKey: .addonId)
             ?? c.decodeIfPresent(String.self, forKey: .addon_id)
         type = try c.decodeIfPresent(String.self, forKey: .type)
@@ -6201,6 +6241,8 @@ struct NuvioCollectionSource: Decodable, Hashable {
 
     var routeKey: String {
         switch normalizedProvider {
+        case "jellyfin":
+            return "jellyfin_\(jellyfinServerID ?? "")_\(jellyfinItemID ?? "")"
         case "tmdb":
             return "tmdb_\(tmdbSourceType ?? "")_\(tmdbId.map(String.init) ?? "")_\(mediaType ?? "")_\(sortBy ?? "")_\(filters?.routeKey ?? "")"
         case "trakt":

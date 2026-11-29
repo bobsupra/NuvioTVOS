@@ -1813,7 +1813,7 @@ final class StreamsDiscoveryTests: XCTestCase {
     }
 
     @MainActor
-    func testJellyfinMetadataCanUseAnAlreadyIndexedTitle() throws {
+    func testJellyfinMetadataCanUseAnAlreadyIndexedTitle() async throws {
         let previousCredentialStorage = JellyfinCredentialStore.storage
         JellyfinCredentialStore.storage = MemoryJellyfinCredentialStorage()
         defer { JellyfinCredentialStore.storage = previousCredentialStorage }
@@ -1896,10 +1896,12 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertEqual(firstMeta.videos?.first?.id, "\(firstTitle.contentId):1:1")
         XCTAssertEqual(secondMeta.videos?.first?.id, "\(secondTitle.contentId):1:1")
 
-        let rawIDMeta = try XCTUnwrap(JellyfinLibraryIndex.shared.meta(forContentId: "shared-item"))
+        let rawIDResult = await JellyfinLibraryIndex.shared.meta(forContentId: "shared-item")
+        let rawIDMeta = try XCTUnwrap(rawIDResult)
         XCTAssertEqual(rawIDMeta.name, "First title")
         XCTAssertEqual(rawIDMeta.videos?.first?.id, "shared-item:1:1")
-        XCTAssertEqual(JellyfinLibraryIndex.shared.meta(forContentId: secondTitle.contentId)?.name, "Second title")
+        let secondMetaByID = await JellyfinLibraryIndex.shared.meta(forContentId: secondTitle.contentId)
+        XCTAssertEqual(secondMetaByID?.name, "Second title")
 
         let duplicateContentIDTitle = indexedTitle(
             serverID: secondServerID,
