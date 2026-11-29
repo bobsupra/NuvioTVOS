@@ -2048,6 +2048,9 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
     /// True when a Debrid cache check could not determine this torrent's status.
     /// The stream remains playable on demand; this only adds a picker label.
     let debridCacheStatusUnavailable: Bool?
+    /// AIOStreams' own reading of the release (`streamData.parsedFile`): release group,
+    /// resolution, source, audio, languages… as words. Only badge rules read it; it isn't shown.
+    let releaseInfo: String?
 
     var isNotPlayable: Bool {
         notPlayable == true
@@ -2071,7 +2074,8 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
         httpHeaders: [String: String]? = nil,
         trickplayURL: URL? = nil,
         notPlayable: Bool? = nil,
-        debridCacheStatusUnavailable: Bool? = nil
+        debridCacheStatusUnavailable: Bool? = nil,
+        releaseInfo: String? = nil
     ) {
         let parsed = TorrentSourceParser.parse(
             url: url,
@@ -2096,6 +2100,7 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
         self.trickplayURL = trickplayURL
         self.notPlayable = notPlayable
         self.debridCacheStatusUnavailable = debridCacheStatusUnavailable
+        self.releaseInfo = releaseInfo
     }
 
     /// Explicit availability notice from a source add-on. Ordinary titles, filenames, and add-on names
@@ -2268,7 +2273,7 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
             fileIdx: fileIdx, sources: sources, filename: filename, videoSize: videoSize,
             videoHash: videoHash, bingeGroup: bingeGroup, isCached: isCached,
             httpHeaders: httpHeaders, trickplayURL: trickplayURL, notPlayable: notPlayable,
-            debridCacheStatusUnavailable: debridCacheStatusUnavailable
+            debridCacheStatusUnavailable: debridCacheStatusUnavailable, releaseInfo: releaseInfo
         )
     }
 
@@ -2279,7 +2284,7 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
             fileIdx: fileIdx, sources: sources, filename: filename, videoSize: videoSize,
             videoHash: videoHash, bingeGroup: bingeGroup, isCached: isCached,
             httpHeaders: httpHeaders, trickplayURL: trickplayURL, notPlayable: notPlayable,
-            debridCacheStatusUnavailable: unavailable
+            debridCacheStatusUnavailable: unavailable, releaseInfo: releaseInfo
         )
     }
 
@@ -2310,7 +2315,8 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
             httpHeaders: httpHeaders,
             trickplayURL: trickplayURL,
             notPlayable: notPlayable,
-            debridCacheStatusUnavailable: debridCacheStatusUnavailable
+            debridCacheStatusUnavailable: debridCacheStatusUnavailable,
+            releaseInfo: releaseInfo
         )
     }
 }

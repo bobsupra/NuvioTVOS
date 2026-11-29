@@ -703,6 +703,10 @@ final class AIOStreamsHost: ObservableObject {
             // to spare a shared instance. The "Nuvio plugins" card makes one addon per plugin,
             // so a plugin repository alone could be more: no limit worth the name here.
             "MAX_ADDONS": "1000",
+            // Each stream also carries AIOStreams' own reading of its release (`streamData`:
+            // resolution, source, audio, languages…). Nuvio's badge rules match it too, so a
+            // formatter that shows less still gets its badges (`StreamBadgeMatcher`).
+            "PROVIDE_STREAM_DATA": "true",
             // Every request in the log costs work on the TV: warnings and errors unless asked.
             "LOG_LEVEL": detailedLog ? "info" : "warn",
             // process.exit() would close Nuvio: nuvio-main.mjs turns it into a stop.
