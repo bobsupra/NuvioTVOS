@@ -3845,6 +3845,7 @@ struct ContentView: View {
         let debrid = DebridResolver(store: store)
         let useTopResult = (store.object(forKey: SettingsKey.smartStreamUseTopResult) as? Bool) ?? false
         let preserveAddonOrder = (store.object(forKey: SettingsKey.preserveAddonStreamOrder) as? Bool) ?? false
+        let preferAV1Sources = (store.object(forKey: SettingsKey.preferAV1Sources) as? Bool) ?? false
         let preferBingeGroup = (store.object(forKey: SettingsKey.streamAutoPlayPreferBingeGroup) as? Bool) ?? true
         let reuseBingeGroup = (store.object(forKey: SettingsKey.streamAutoPlayReuseBingeGroup) as? Bool) ?? true
         let includeDebridOrTorrent = debrid.isEnabled || TorrentSettings.isEnabled()
@@ -3861,7 +3862,8 @@ struct ContentView: View {
             preserveAddonStreams: preserveAddonOrder,
             episodeTarget: resolvedEpisodeTarget,
             preferredTags: preferredTags,
-            subtitleLanguages: subtitleLanguages
+            subtitleLanguages: subtitleLanguages,
+            preferAV1Sources: preferAV1Sources
         )
         guard !ranked.isEmpty else { return nil }
         // Failing over from a Usenet stream: Usenet again before anything else.
@@ -4008,6 +4010,7 @@ struct ContentView: View {
             contentType: type
         )
         let preserveAddonOrder = (store.object(forKey: SettingsKey.preserveAddonStreamOrder) as? Bool) ?? false
+        let preferAV1Sources = (store.object(forKey: SettingsKey.preferAV1Sources) as? Bool) ?? false
         let sortOption = StreamSortOption.configured(in: store)
         return StreamPickerListBuilder.displayedStreams(
             streams: streams,
@@ -4018,7 +4021,8 @@ struct ContentView: View {
             cachedOnly: cachedOnly,
             preserveAddonStreams: preserveAddonOrder,
             includeUnknownCacheStatus: true,
-            episodeTarget: episodeTarget
+            episodeTarget: episodeTarget,
+            preferAV1Sources: preferAV1Sources
         )
     }
 

@@ -398,6 +398,7 @@ enum SettingsKey {
     static let backgroundStreamPreFetch = "nuvio.tv.settings.playback.backgroundStreamPreFetch"
     static let cachedOnlyStreams = "nuvio.tv.settings.playback.cachedOnlyStreams"
     static let preferHardwareDecodedStreams = "nuvio.tv.settings.playback.preferHardwareDecodedStreams"
+    static let preferAV1Sources = "nuvio.tv.settings.playback.preferAV1Sources"
     static let preserveAddonStreamOrder = "nuvio.tv.settings.playback.preserveAddonStreamOrder"
     static let streamSortOption = "nuvio.tv.settings.playback.streamSortOption"
     /// Local picker preference; the shared stream sort contract does not know this mode.
@@ -580,7 +581,7 @@ enum SettingsKey {
         plexServers, plexAccountName, plexLocalRowEnabled,
         playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, dolbyVisionOnHDR10Mode, preferHDR10Plus, lowResUpscaling, upscaleScaler, hdr10ToneMapTargetPeakNits, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
-        cachedOnlyStreams, preferHardwareDecodedStreams, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
+        cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
         streamListHideAddonName, streamListHideDescription, streamListSymbolIcons,
         streamListDetailSize, streamListBadgeSize, streamListLogoSize, streamListSpacing, streamListHeight,
@@ -12947,6 +12948,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.smartSubtitleMatching) private var smartSubtitleMatching = true
     @AppStorage(SettingsKey.cachedOnlyStreams) private var cachedOnlyStreams = false
     @AppStorage(SettingsKey.preferHardwareDecodedStreams) private var preferHardwareDecodedStreams = true
+    @AppStorage(SettingsKey.preferAV1Sources) private var preferAV1Sources = false
     @AppStorage(SettingsKey.preserveAddonStreamOrder) private var preserveAddonStreamOrder = false
     @AppStorage(SettingsKey.streamSortOption) private var streamSortOption = StreamSortOption.quality.rawValue
     @AppStorage(SettingsKey.recommendedStreamSort) private var recommendedStreamSort = false
@@ -13684,6 +13686,30 @@ private struct PlaybackSettingsView: View {
                     isOn: $preferHardwareDecodedStreams,
                     accentColor: accentColor
                 )
+
+                let supportsNativeAV1 = AppleTVCapability.current.supportsAV1HardwareDecode
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_prefer_av1_sources", fallback: "Prefer AV1 Sources"),
+                    subtitle: supportsNativeAV1
+                        ? L10n.string(
+                            "tvos_settings_prefer_av1_sources_subtitle",
+                            fallback: "Prioritize AV1 streams over HEVC and H.264 when this Apple TV natively supports hardware AV1 decoding"
+                        )
+                        : L10n.string(
+                            "tvos_settings_prefer_av1_sources_unsupported_subtitle",
+                            fallback: "Requires an Apple TV with native hardware AV1 decoding. This Apple TV does not support hardware AV1 decode, so AV1 sources will not be prioritized here."
+                        ),
+                    isOn: Binding(
+                        get: { supportsNativeAV1 && preferAV1Sources },
+                        set: { newValue in
+                            guard supportsNativeAV1 else { return }
+                            preferAV1Sources = newValue
+                        }
+                    ),
+                    accentColor: accentColor
+                )
+                .disabled(!supportsNativeAV1)
+                .opacity(supportsNativeAV1 ? 1 : 0.46)
 
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_preserve_addon_order", fallback: "Preserve Addon Results & Order"),

@@ -1180,6 +1180,7 @@ struct DetailsScreen: View {
         let preferredTags = LastStreamQualityStore.load(metaId: meta.id, profileId: activeProfileId)
         let store = ProfileSettings.current
         let preserveAddonOrder = store.object(forKey: SettingsKey.preserveAddonStreamOrder) as? Bool ?? false
+        let preferAV1Sources = store.object(forKey: SettingsKey.preferAV1Sources) as? Bool ?? false
         let sortOption = StreamSortOption.configured(in: store)
         let preferBingeGroup = (ProfileSettings.current.object(forKey: SettingsKey.streamAutoPlayPreferBingeGroup) as? Bool) ?? true
         let reuseBingeGroup = (ProfileSettings.current.object(forKey: SettingsKey.streamAutoPlayReuseBingeGroup) as? Bool) ?? true
@@ -1214,7 +1215,8 @@ struct DetailsScreen: View {
                     includeUnknownCacheStatus: true,
                     episodeTarget: episodeTarget,
                     preferredTags: automaticPreferredTags,
-                    subtitleLanguages: automaticSubtitleLanguages
+                    subtitleLanguages: automaticSubtitleLanguages,
+                    preferAV1Sources: preferAV1Sources
                 ).first
                 guard !Task.isCancelled, let candidate else { return nil }
                 if isLoadingStreams,
@@ -1557,6 +1559,7 @@ struct DetailsScreen: View {
         let cachedOnlyPreference = store.object(forKey: SettingsKey.cachedOnlyStreams) as? Bool ?? false
         let cachedOnly = SmartPlaybackSelector.effectiveCachedOnly(cachedOnlyPreference, contentType: meta.type)
         let preserveAddonOrder = store.object(forKey: SettingsKey.preserveAddonStreamOrder) as? Bool ?? false
+        let preferAV1Sources = store.object(forKey: SettingsKey.preferAV1Sources) as? Bool ?? false
         let preferBingeGroup = store.object(forKey: SettingsKey.streamAutoPlayPreferBingeGroup) as? Bool ?? true
         let reuseBingeGroup = store.object(forKey: SettingsKey.streamAutoPlayReuseBingeGroup) as? Bool ?? true
         let preferredTags = LastStreamQualityStore.load(metaId: meta.id, profileId: ProfileSettings.activeProfileID)
@@ -1572,7 +1575,8 @@ struct DetailsScreen: View {
             includeUnknownCacheStatus: true,
             episodeTarget: streamEpisodeTarget(for: episode, meta: meta),
             preferredTags: (preferBingeGroup || reuseBingeGroup) ? preferredTags : nil,
-            subtitleLanguages: subtitleLanguages
+            subtitleLanguages: subtitleLanguages,
+            preferAV1Sources: preferAV1Sources
         )
     }
 
@@ -3735,7 +3739,9 @@ enum SmartPlaybackSelector {
         shouldMatchSubtitles: Bool,
         includeDebrid: Bool = false,
         preferredTags: StreamQualityTags? = nil,
-        cachedOnly: Bool = false
+        cachedOnly: Bool = false,
+        preferAV1Sources: Bool? = nil,
+        capability: AppleTVCapability = .current
     ) -> NuvioStream? {
         rankedStreams(
             from: streams,
@@ -3744,7 +3750,9 @@ enum SmartPlaybackSelector {
             shouldMatchSubtitles: shouldMatchSubtitles,
             includeDebrid: includeDebrid,
             preferredTags: preferredTags,
-            cachedOnly: cachedOnly
+            cachedOnly: cachedOnly,
+            preferAV1Sources: preferAV1Sources,
+            capability: capability
         ).first
     }
 
@@ -3756,7 +3764,9 @@ enum SmartPlaybackSelector {
         shouldMatchSubtitles: Bool,
         includeDebrid: Bool = false,
         preferredTags: StreamQualityTags? = nil,
-        cachedOnly: Bool = false
+        cachedOnly: Bool = false,
+        preferAV1Sources: Bool? = nil,
+        capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         let playable = streams.enumerated().compactMap { index, stream -> (index: Int, stream: NuvioStream)? in
             guard stream.unavailabilityReason == nil else { return nil }
@@ -3769,7 +3779,7 @@ enum SmartPlaybackSelector {
             if includeDebrid, stream.isDebridResolvable { return (index, stream) }
             return nil
         }
-        let compatible = playable.filter { isPlatformPlaybackCompatible($0.stream) }
+        let compatible = playable.filter { isPlatformPlaybackCompatible($0.stream, capability: capability) }
         let cacheEligible = cachedOnly ? compatible.filter { $0.stream.isLikelyCached } : compatible
         var candidates = cacheEligible.filter { !isPromotionalStream($0.stream) }
         if candidates.isEmpty { candidates = cacheEligible }
@@ -3783,6 +3793,7 @@ enum SmartPlaybackSelector {
         let candidatePool = validCandidates.isEmpty ? candidates : validCandidates
 
         let preferHardware = ProfileSettings.current.object(forKey: SettingsKey.preferHardwareDecodedStreams) as? Bool ?? true
+        let effectivePreferAV1 = capability.shouldPreferAV1Sources(preferenceOverride: preferAV1Sources)
 
         let ranked = candidatePool.map { index, stream -> (index: Int, stream: NuvioStream, score: Int) in
             let tags = StreamQualityTags.parse(stream: stream)
@@ -3802,8 +3813,10 @@ enum SmartPlaybackSelector {
                 return 0
             }()
             let hardwareBoost: Int
-            if preferHardware, resolution >= 2160, !AppleTVCapability.current.supportsAV1HardwareDecode {
-                if tags.isHardwareAccelerated() {
+            if effectivePreferAV1 {
+                hardwareBoost = tags.isAV1 ? 25_000 : 0
+            } else if preferHardware, resolution >= 2160, !capability.supportsAV1HardwareDecode {
+                if tags.isHardwareAccelerated(on: capability) {
                     hardwareBoost = 25_000
                 } else if tags.isAV1 {
                     hardwareBoost = -25_000
@@ -3829,7 +3842,8 @@ enum SmartPlaybackSelector {
         preserveAddonStreams: Bool = false,
         includeUnavailable: Bool = false,
         includeUnknownCacheStatus: Bool = false,
-        filterPromotional: Bool = true
+        filterPromotional: Bool = true,
+        capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         let playable = streams.filter { stream in
             if stream.unavailabilityReason != nil { return includeUnavailable }
@@ -3839,7 +3853,9 @@ enum SmartPlaybackSelector {
             }
             return includeDebrid && stream.isDebridResolvable
         }
-        let compatible = playable.filter { $0.unavailabilityReason != nil || $0.isNotPlayable || isPlatformPlaybackCompatible($0) }
+        let compatible = playable.filter {
+            $0.unavailabilityReason != nil || $0.isNotPlayable || isPlatformPlaybackCompatible($0, capability: capability)
+        }
         var result = compatible
         if cachedOnly {
             result = result.filter {
@@ -4030,16 +4046,19 @@ enum SmartPlaybackSelector {
         return false
     }
 
-    private static func isPlatformPlaybackCompatible(_ stream: NuvioStream) -> Bool {
+    private static func isPlatformPlaybackCompatible(
+        _ stream: NuvioStream,
+        capability: AppleTVCapability = .current
+    ) -> Bool {
         #if targetEnvironment(simulator)
         // AV1 falls back to software decoding in the tvOS simulator. Its
         // decoded frames then use MoltenVK/libplacebo's PBO upload path, which
         // MTLSimDriver can terminate as XPC API misuse. Prefer another stream;
         // physical Apple TV keeps AV1 available through its real Metal driver.
-        if isAV1LabeledStream(stream) { return false }
+        if !capability.supportsAV1HardwareDecode, isAV1LabeledStream(stream) { return false }
         #endif
         // Apple TV HD cannot hardware-decode 4K/HDR/Dolby Vision sources.
-        return AppleTVCapability.current.isPlayable(
+        return capability.isPlayable(
             tags: StreamQualityTags.parse(stream: stream)
         )
     }
@@ -4274,7 +4293,9 @@ enum StreamPickerListBuilder {
         preserveAddonStreams: Bool = false,
         includeUnknownCacheStatus: Bool = false,
         selectionMode: SelectionMode = .manual,
-        episodeTarget: StreamEpisodeTarget? = nil
+        episodeTarget: StreamEpisodeTarget? = nil,
+        preferAV1Sources: Bool? = nil,
+        capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         let source = sourceStreams(streams: streams, groups: groups, selectedAddonId: selectedAddonId)
         return displayedStreams(
@@ -4286,7 +4307,9 @@ enum StreamPickerListBuilder {
             preserveAddonStreams: preserveAddonStreams,
             includeUnknownCacheStatus: includeUnknownCacheStatus,
             selectionMode: selectionMode,
-            subtitleLanguages: []
+            subtitleLanguages: [],
+            preferAV1Sources: preferAV1Sources,
+            capability: capability
         )
     }
 
@@ -4298,7 +4321,9 @@ enum StreamPickerListBuilder {
         preserveAddonStreams: Bool,
         includeUnknownCacheStatus: Bool,
         selectionMode: SelectionMode,
-        subtitleLanguages: [String]
+        subtitleLanguages: [String],
+        preferAV1Sources: Bool? = nil,
+        capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         return tiers.flatMap { tier in
             let playable = SmartPlaybackSelector.playableStreams(
@@ -4308,13 +4333,16 @@ enum StreamPickerListBuilder {
                 preserveAddonStreams: preserveAddonStreams || sortOption == .recommended,
                 includeUnavailable: true,
                 includeUnknownCacheStatus: includeUnknownCacheStatus,
-                filterPromotional: selectionMode == .automatic
+                filterPromotional: selectionMode == .automatic,
+                capability: capability
             )
             return sorted(
                 playable,
                 by: sortOption,
                 preserveAddonStreams: preserveAddonStreams,
-                subtitleLanguages: sortOption == .quality || sortOption == .recommended ? subtitleLanguages : []
+                subtitleLanguages: sortOption == .quality || sortOption == .recommended ? subtitleLanguages : [],
+                preferAV1Sources: preferAV1Sources,
+                capability: capability
             )
         }
     }
@@ -4332,7 +4360,9 @@ enum StreamPickerListBuilder {
         includeUnknownCacheStatus: Bool = false,
         episodeTarget: StreamEpisodeTarget? = nil,
         preferredTags: StreamQualityTags? = nil,
-        subtitleLanguages: [String] = []
+        subtitleLanguages: [String] = [],
+        preferAV1Sources: Bool? = nil,
+        capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         let source = sourceStreams(streams: streams, groups: groups, selectedAddonId: nil)
         let displayed = displayedStreams(
@@ -4344,7 +4374,9 @@ enum StreamPickerListBuilder {
             preserveAddonStreams: preserveAddonStreams,
             includeUnknownCacheStatus: includeUnknownCacheStatus,
             selectionMode: .automatic,
-            subtitleLanguages: subtitleLanguages
+            subtitleLanguages: subtitleLanguages,
+            preferAV1Sources: preferAV1Sources,
+            capability: capability
         )
         var result = displayed.filter { $0.unavailabilityReason == nil && !$0.isNotPlayable }
 
@@ -4431,7 +4463,8 @@ enum StreamPickerListBuilder {
         includeDebrid: Bool,
         cachedOnly: Bool = false,
         preserveAddonStreams: Bool = false,
-        episodeTarget: StreamEpisodeTarget? = nil
+        episodeTarget: StreamEpisodeTarget? = nil,
+        preferAV1Sources: Bool = false
     ) -> StreamPickerListCacheKey {
         StreamPickerListCacheKey(
             revision: revision,
@@ -4440,7 +4473,8 @@ enum StreamPickerListBuilder {
             includeDebrid: includeDebrid,
             cachedOnly: cachedOnly,
             preserveAddonStreams: preserveAddonStreams,
-            episodeTarget: episodeTarget
+            episodeTarget: episodeTarget,
+            preferAV1Sources: preferAV1Sources
         )
     }
 
@@ -4449,15 +4483,18 @@ enum StreamPickerListBuilder {
     /// unless `preserveAddonStreams` is true, which strictly preserves the add-on's exact output order.
     /// `.quality` (Android's QUALITY_DESC) orders:
     ///   1. Resolution DESC (2160 > 1440 > 1080 > 720 > 576 > 480 > 360 > 0)
-    ///   2. Release Quality DESC (Remux > BluRay > Web-DL > WebRip > HDRip > HD-Rip > DVDRip > HDTV > Cam/TS/TC/SCR > UNKNOWN)
-    ///   3. Size bytes DESC
-    ///   4. Apple TV hardware acceleration (AV1 check for 4K)
-    ///   5. Stable original offset
+    ///   2. AV1 preference (when enabled and device supports native AV1 hardware decode)
+    ///   3. Release Quality DESC (Remux > BluRay > Web-DL > WebRip > HDRip > HD-Rip > DVDRip > HDTV > Cam/TS/TC/SCR > UNKNOWN)
+    ///   4. Size bytes DESC
+    ///   5. Apple TV hardware acceleration (AV1 check for 4K)
+    ///   6. Stable original offset
     static func sorted(
         _ streams: [NuvioStream],
         by option: StreamSortOption,
         preserveAddonStreams: Bool = false,
-        subtitleLanguages: [String] = []
+        subtitleLanguages: [String] = [],
+        preferAV1Sources: Bool? = nil,
+        capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         if preserveAddonStreams && option == .default {
             return streams
@@ -4471,7 +4508,9 @@ enum StreamPickerListBuilder {
                 playableOnly,
                 by: option,
                 preserveAddonStreams: preserveAddonStreams,
-                subtitleLanguages: subtitleLanguages
+                subtitleLanguages: subtitleLanguages,
+                preferAV1Sources: preferAV1Sources,
+                capability: capability
             )
             var result = sortedPlayable
             for item in actionItemIndices {
@@ -4484,7 +4523,9 @@ enum StreamPickerListBuilder {
             streams,
             by: option,
             preserveAddonStreams: preserveAddonStreams,
-            subtitleLanguages: subtitleLanguages
+            subtitleLanguages: subtitleLanguages,
+            preferAV1Sources: preferAV1Sources,
+            capability: capability
         )
     }
 
@@ -4492,18 +4533,23 @@ enum StreamPickerListBuilder {
         _ streams: [NuvioStream],
         by option: StreamSortOption,
         preserveAddonStreams: Bool = false,
-        subtitleLanguages: [String] = []
+        subtitleLanguages: [String] = [],
+        preferAV1Sources: Bool? = nil,
+        capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         // Parse sort facts once per stream, not on every O(n log n) comparison.
         // Keep mode-specific work out of modes that do not use it.
+        let effectivePreferAV1 = capability.shouldPreferAV1Sources(preferenceOverride: preferAV1Sources)
         let needsResolution = !preserveAddonStreams || option == .quality || option == .default || option == .recommended
-        let needsHardwareCheck = option == .quality && !AppleTVCapability.current.supportsAV1HardwareDecode
+        let needsHardwareCheck = option == .quality && !capability.supportsAV1HardwareDecode
+            && (ProfileSettings.current.object(forKey: SettingsKey.preferHardwareDecodedStreams) as? Bool ?? true)
         let preferRecommendedHardware = option == .recommended
             && (ProfileSettings.current.object(forKey: SettingsKey.preferHardwareDecodedStreams) as? Bool ?? true)
         let entries = streams.enumerated().map { entry in
             let stream = entry.element
             let resolutionValue = needsResolution ? resolution(for: stream) : 0
-            let tags = option == .recommended ? StreamQualityTags.parse(stream: stream) : StreamQualityTags()
+            let needsTags = option == .recommended || (effectivePreferAV1 && option == .quality)
+            let tags = needsTags ? StreamQualityTags.parse(stream: stream) : StreamQualityTags()
             let hasKnownCodec = tags.isAV1 || tags.isHEVC || tags.isAVC
             let isBad = (!preserveAddonStreams || option == .default || option == .recommended)
                 && (SmartPlaybackSelector.isLowQualityOrTicketStream(stream) || resolutionValue == 0)
@@ -4512,14 +4558,15 @@ enum StreamPickerListBuilder {
                 element: stream,
                 resolution: resolutionValue,
                 isBad: isBad,
+                isAV1: effectivePreferAV1 && tags.isAV1,
                 quality: option == .quality || option == .recommended ? streamQuality(for: stream) : DebridStreamQuality.unknown,
                 size: option == .quality || option == .size || option == .recommended ? sizeBytes(for: stream) : 0,
                 recommendedTags: tags,
-                recommendedHardware: hasKnownCodec ? (tags.isHardwareAccelerated() ? 1 : -1) : 0,
+                recommendedHardware: hasKnownCodec ? (tags.isHardwareAccelerated(on: capability) ? 1 : -1) : 0,
                 recommendedCached: option == .recommended && stream.isLikelyCached,
                 recommendedAudio: option == .recommended ? recommendedAudioRank(for: stream) : 0,
                 hardwareAccelerated: needsHardwareCheck && resolutionValue >= 2160
-                    ? StreamQualityTags.parse(stream: stream).isHardwareAccelerated() : false,
+                    ? StreamQualityTags.parse(stream: stream).isHardwareAccelerated(on: capability) : false,
                 subtitleRank: subtitleLanguages.isEmpty ? Int.max : subtitleRank(stream, languages: subtitleLanguages)
             )
         }
@@ -4532,6 +4579,7 @@ enum StreamPickerListBuilder {
                 if available0 != available1 { return available0 && !available1 }
                 if $0.isBad != $1.isBad { return !$0.isBad && $1.isBad }
                 if $0.resolution != $1.resolution { return $0.resolution > $1.resolution }
+                if effectivePreferAV1, $0.isAV1 != $1.isAV1 { return $0.isAV1 && !$1.isAV1 }
                 let hdr0 = $0.recommendedTags.isDolbyVision ? 2 : ($0.recommendedTags.isHDR ? 1 : 0)
                 let hdr1 = $1.recommendedTags.isDolbyVision ? 2 : ($1.recommendedTags.isHDR ? 1 : 0)
                 if hdr0 != hdr1 { return hdr0 > hdr1 }
@@ -4573,19 +4621,23 @@ enum StreamPickerListBuilder {
                 if res0 != res1 {
                     return res0 > res1
                 }
-                // Tier 2: Release Quality DESC (Android DebridStreamSortKey.QUALITY)
+                // Tier 2: Prefer AV1 sources on devices with native hardware AV1 decode
+                if effectivePreferAV1, $0.isAV1 != $1.isAV1 {
+                    return $0.isAV1 && !$1.isAV1
+                }
+                // Tier 3: Release Quality DESC (Android DebridStreamSortKey.QUALITY)
                 let q0 = $0.quality
                 let q1 = $1.quality
                 if q0 != q1 {
                     return q0 > q1
                 }
-                // Tier 3: Size bytes DESC (Android DebridStreamSortKey.SIZE)
+                // Tier 4: Size bytes DESC (Android DebridStreamSortKey.SIZE)
                 let s0 = $0.size
                 let s1 = $1.size
                 if s0 != s1 {
                     return s0 > s1
                 }
-                // Tier 4: Hardware decode capability check (Apple TV AV1 decode at 4K)
+                // Tier 5: Hardware decode capability check (Apple TV AV1 decode at 4K)
                 if res0 >= 2160, needsHardwareCheck {
                     let hw0 = $0.hardwareAccelerated
                     let hw1 = $1.hardwareAccelerated
@@ -4596,7 +4648,7 @@ enum StreamPickerListBuilder {
                 if $0.subtitleRank != $1.subtitleRank {
                     return $0.subtitleRank < $1.subtitleRank
                 }
-                // Tier 5: Preserved original offset
+                // Tier 6: Preserved original offset
                 return $0.offset < $1.offset
             }.map(\.element)
         case .size:
@@ -4711,6 +4763,7 @@ struct StreamPickerListCacheKey: Equatable {
     var cachedOnly: Bool = false
     var preserveAddonStreams: Bool = false
     var episodeTarget: StreamEpisodeTarget? = nil
+    var preferAV1Sources: Bool = false
 }
 
 private enum TvDetailsFocusSection: Hashable {
@@ -12764,6 +12817,7 @@ private struct TvStreamPickerOverlay: View {
     @State private var filterRowEdges = FilterRowEdges(leading: false, trailing: false)
     @AppStorage(SettingsKey.cachedOnlyStreams) private var cachedOnly = false
     @AppStorage(SettingsKey.preserveAddonStreamOrder) private var preserveAddonOrder = false
+    @AppStorage(SettingsKey.preferAV1Sources) private var preferAV1Sources = false
     @AppStorage(SettingsKey.hideUnwatchedEpisodeTitles) private var hideUnwatchedEpisodeTitles = false
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
     @State private var revealableNextEpisodeKey: String?
@@ -12859,6 +12913,10 @@ private struct TvStreamPickerOverlay: View {
         DebridResolver(store: ProfileSettings.current).isEnabled && SmartPlaybackSelector.effectiveCachedOnly(true, contentType: meta.type)
     }
 
+    private var effectivePreferAV1Sources: Bool {
+        AppleTVCapability.current.shouldPreferAV1Sources(preferenceOverride: preferAV1Sources)
+    }
+
     /// Inputs that may change the visible stream list (not focus).
     private var listCacheKey: StreamPickerListCacheKey {
         StreamPickerListBuilder.cacheKey(
@@ -12868,7 +12926,8 @@ private struct TvStreamPickerOverlay: View {
             includeDebrid: includeDebrid,
             cachedOnly: effectiveCachedOnly,
             preserveAddonStreams: preserveAddonOrder,
-            episodeTarget: episodeTarget
+            episodeTarget: episodeTarget,
+            preferAV1Sources: effectivePreferAV1Sources
         )
     }
 
@@ -13205,7 +13264,8 @@ private struct TvStreamPickerOverlay: View {
             cachedOnly: effectiveCachedOnly,
             preserveAddonStreams: preserveAddonOrder,
             includeUnknownCacheStatus: true,
-            episodeTarget: episodeTarget
+            episodeTarget: episodeTarget,
+            preferAV1Sources: effectivePreferAV1Sources
         )
         let sourceStreams = StreamPickerListBuilder.sourceStreams(
             streams: streams,
