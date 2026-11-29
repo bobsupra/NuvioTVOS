@@ -3646,6 +3646,34 @@ final class ExternalPlayerTests: XCTestCase {
         XCTAssertTrue(ExternalPlayer.builtIn.isInstalled)
     }
 
+    /// Every stream card's Play with menu reads these: each player's app is
+    /// looked up once, and its menu icon drawn once, until Nuvio is active again.
+    @MainActor
+    func testExternalPlayersAreLookedUpAndTheirIconsDrawnOnce() {
+        let cache = ExternalPlayerInstallCache()
+        var asked: [String] = []
+        cache.probe = { url in
+            asked.append(url.scheme ?? "")
+            return url.scheme == ExternalPlayer.infuse.probeScheme
+        }
+        for _ in 0..<3 {
+            XCTAssertTrue(cache.isInstalled(.builtIn))
+            XCTAssertTrue(cache.isInstalled(.infuse))
+            XCTAssertFalse(cache.isInstalled(.vlc))
+        }
+        XCTAssertEqual(asked, ["infuse", "vlc"])
+
+        let icon = cache.menuIcon(.vlc)
+        XCTAssertNotNil(icon)
+        XCTAssertTrue(icon === cache.menuIcon(.vlc), "the faded icon is drawn once")
+        XCTAssertEqual(asked, ["infuse", "vlc"])
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(cache.isInstalled(.vlc))
+        XCTAssertEqual(asked, ["infuse", "vlc", "vlc"], "asked again once Nuvio is active again")
+        XCTAssertFalse(icon === cache.menuIcon(.vlc))
+    }
+
     /// The first return within six hours of opening an external player skips
     /// Choose Profile on Return; later returns and stale marks don't.
     func testOnlyTheFirstRecentReturnFromAnExternalPlayerCounts() throws {
