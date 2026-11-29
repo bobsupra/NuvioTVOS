@@ -121,6 +121,36 @@ final class PluginAIOQueueTests: XCTestCase {
         await fulfillment(of: [cancelled], timeout: 5)
     }
 
+    /// The server kept answering only its first 32 connections (a `newConnectionLimit`
+    /// counts them all, not those open at once), then AIOStreams' plugin requests and
+    /// `plugins.json` waited without an answer until Nuvio restarted.
+    func testServerKeepsAnsweringAfterManyConnections() async throws {
+        final class Box: @unchecked Sendable { var url: URL? }
+        let box = Box()
+        let ready = expectation(description: "server ready")
+        let core = PluginHTTPServerCore(token: "many", idleTimeout: nil) { _ in .json(["ok": true]) }
+        core.start(preferredPort: nil, host: "127.0.0.1", onState: { state in
+            if case .ready(let url) = state {
+                box.url = url
+                ready.fulfill()
+            }
+        }, onActivity: {})
+        await fulfillment(of: [ready], timeout: 5)
+        defer { core.stop() }
+        let base = try XCTUnwrap(box.url)
+
+        let session = URLSession(configuration: .ephemeral)
+        let connections = PluginHTTPServerCore.maxOpenConnections * 3
+        for index in 0..<connections {
+            var request = URLRequest(url: base.appendingPathComponent("stremio/health"))
+            request.timeoutInterval = 3
+            // A new connection each time, as AIOStreams opens them (`agent: false`).
+            request.setValue("close", forHTTPHeaderField: "Connection")
+            let (_, response) = try await session.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, "request \(index + 1) of \(connections)")
+        }
+    }
+
     func testNuvioWaitsLongerForTheBuiltInAIOStreams() {
         let aio = URL(string: "http://127.0.0.1:\(AIOStreamsHost.aioPort)/stremio/u/p/stream/series/tt1:1:1.json")!
         let other = URL(string: "https://torrentio.strem.fun/stream/series/tt1:1:1.json")!
