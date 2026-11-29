@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum PlayerStatus: Equatable {
     case idle
@@ -22,6 +25,154 @@ struct SubtitleTrack: Identifiable, Equatable {
     /// because subtitle providers do not expose container disposition metadata.
     var isForced: Bool = false
     var isNativelyRenderedSubtitle: Bool = false
+    /// Container/backend codec name (e.g. "subrip", "hdmv_pgs_subtitle", "ass").
+    var codec: String = ""
+}
+
+enum SubtitleFormatPreference: String, CaseIterable, Identifiable, Equatable {
+    case auto = "Auto"
+    case text = "Text"
+    case srt = "SRT"
+    case ass = "ASS"
+    case vtt = "VTT"
+    case pgs = "PGS"
+
+    var id: String { rawValue }
+
+    static func fromStored(_ raw: String?) -> SubtitleFormatPreference {
+        let normalized = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "text": return .text
+        case "srt", "subrip": return .srt
+        case "ass", "ssa": return .ass
+        case "vtt", "webvtt": return .vtt
+        case "pgs", "sup", "pgssub": return .pgs
+        default: return .auto
+        }
+    }
+
+    var displayTitle: String {
+        switch self {
+        case .auto:
+            return L10n.string("tvos_settings_option_auto", fallback: "Auto")
+        case .text:
+            return L10n.string("tvos_playback_subtitle_format_text", fallback: "Text (SRT / ASS / VTT)")
+        case .srt:
+            return "SRT"
+        case .ass:
+            return "ASS / SSA"
+        case .vtt:
+            return "WebVTT"
+        case .pgs:
+            return "PGS"
+        }
+    }
+
+    private enum DetectedFormat {
+        case srt
+        case ass
+        case vtt
+        case otherText
+        case pgs
+        case otherBitmap
+        case unknown
+    }
+
+    func matches(_ track: SubtitleTrack) -> Bool {
+        guard self != .auto else { return false }
+        let detected = Self.detectFormat(
+            codec: track.codec,
+            urlString: track.externalFilename,
+            label: track.name
+        )
+        return matches(detected)
+    }
+
+    func matches(_ subtitle: NuvioSubtitle) -> Bool {
+        guard self != .auto else { return false }
+        let detected = Self.detectFormat(
+            codec: "",
+            urlString: subtitle.url,
+            label: subtitle.label
+        )
+        return matches(detected)
+    }
+
+    private func matches(_ detected: DetectedFormat) -> Bool {
+        switch self {
+        case .auto:
+            return false
+        case .text:
+            switch detected {
+            case .srt, .ass, .vtt, .otherText:
+                return true
+            case .pgs, .otherBitmap, .unknown:
+                return false
+            }
+        case .srt:
+            return detected == .srt
+        case .ass:
+            return detected == .ass
+        case .vtt:
+            return detected == .vtt
+        case .pgs:
+            return detected == .pgs
+        }
+    }
+
+    private static func detectFormat(codec: String, urlString: String, label: String?) -> DetectedFormat {
+        let lowerCodec = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !lowerCodec.isEmpty {
+            if let classified = classifyToken(lowerCodec) {
+                return classified
+            }
+        }
+
+        let cleanURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanURL.isEmpty {
+            let ext = (URL(string: cleanURL)?.pathExtension ?? (cleanURL as NSString).pathExtension).lowercased()
+            if !ext.isEmpty, let classified = classifyToken(ext) {
+                return classified
+            }
+        }
+
+        if let label {
+            let tokens = label.lowercased()
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+            for token in tokens {
+                if let classified = classifyToken(token) {
+                    return classified
+                }
+            }
+        }
+        return .unknown
+    }
+
+    private static func classifyToken(_ raw: String) -> DetectedFormat? {
+        if raw == "subrip" || raw == "srt" {
+            return .srt
+        }
+        if raw == "ass" || raw == "ssa" {
+            return .ass
+        }
+        if raw == "webvtt" || raw == "vtt" {
+            return .vtt
+        }
+        if raw == "sup" || raw.contains("pgs") || raw.contains("hdmv") {
+            return .pgs
+        }
+        if raw.contains("dvd_sub") || raw.contains("dvdsub") || raw.contains("dvb_sub")
+            || raw.contains("dvbsub") || raw.contains("vobsub") || raw.contains("xsub") {
+            return .otherBitmap
+        }
+        if raw == "mov_text" || raw == "tx3g" || raw == "ttml" || raw == "sami" || raw == "smi"
+            || raw == "text" || raw == "eia_608" || raw == "eia_708" || raw == "cea708"
+            || raw == "cea_708" || raw.contains("teletext") {
+            return .otherText
+        }
+        return nil
+    }
 }
 
 struct AudioTrack: Identifiable, Equatable {
@@ -187,19 +338,78 @@ enum QualityOption: Identifiable, Equatable {
 /// engine. `.builtIn` plays in-app; the rest build a deep link that opens an
 /// installed tvOS app with the stream URL (and optional subtitle URLs).
 enum ExternalPlayer: String, CaseIterable, Identifiable {
+    // The built-in player first, then the apps from A to Z. This is the order
+    // of the Play with menu and of Settings > External Player. Settings store
+    // the raw value, so the order can change without touching saved choices.
     case builtIn = "Nuvio (Built-in)"
     case infuse = "Infuse"
-    case vlc = "VLC"
-    case outplayer = "Outplayer"
-    case nplayer = "nPlayer"
-    case vidhub = "VidHub"
-    case senplayer = "SenPlayer"
     case nativePlayer = "Native Player"
+    case nplayer = "nPlayer"
+    case outplayer = "Outplayer"
+    case senplayer = "SenPlayer"
+    case vidhub = "VidHub"
+    case vlc = "VLC"
 
     var id: String { rawValue }
 
     /// Every option's display label, in the order shown in Settings.
     static var settingsOptions: [String] { allCases.map(\.rawValue) }
+
+    /// The player's app icon in Images.xcassets. The built-in player shows
+    /// Nuvio's Home Screen icon: the chosen Nuvio icon with Nuvio Branding on,
+    /// the app's own icon with it off.
+    var iconAssetName: String {
+        switch self {
+        case .builtIn:
+            guard NuvioBranding.isOn else { return "player_nuvio" }
+            return Self.builtInIconAssetName(for: NuvioBranding.appIcon)
+        case .infuse: return "player_infuse"
+        case .nativePlayer: return "player_nativeplayer"
+        case .nplayer: return "player_nplayer"
+        case .outplayer: return "player_outplayer"
+        case .senplayer: return "player_senplayer"
+        case .vidhub: return "player_vidhub"
+        case .vlc: return "player_vlc"
+        }
+    }
+
+    /// The built-in player's icon tile for a Nuvio app icon, such as
+    /// `player_nuvio_arcticblue` for Arctic Blue.
+    static func builtInIconAssetName(for icon: NuvioAppIcon) -> String {
+        "player_nuvio_" + icon.rawValue.replacingOccurrences(of: "_", with: "")
+    }
+
+    /// A URL scheme the player's app registers, used to check whether the app
+    /// is installed. `canOpenURL` answers only for schemes listed under
+    /// LSApplicationQueriesSchemes in Info.plist. Nil for the built-in player.
+    var probeScheme: String? {
+        switch self {
+        case .builtIn: return nil
+        case .infuse: return "infuse"
+        case .nativePlayer: return "nativeplayer"
+        case .nplayer: return "nplayer-http"
+        case .outplayer: return "outplayer"
+        case .senplayer: return "senplayer"
+        case .vidhub: return "vidhub"
+        case .vlc: return "vlc"
+        }
+    }
+
+    #if canImport(UIKit)
+    /// Whether the player's app is on this Apple TV. The built-in player
+    /// always is. Asked once (`ExternalPlayerInstallCache`).
+    @MainActor var isInstalled: Bool {
+        ExternalPlayerInstallCache.shared.isInstalled(self)
+    }
+
+    /// The icon for the Play with menu, faded when the player's app is not on
+    /// this Apple TV. The fade is drawn into the image, because tvOS menus
+    /// draw an item's image without its view modifiers. Drawn once
+    /// (`ExternalPlayerInstallCache`).
+    @MainActor var menuIcon: UIImage? {
+        ExternalPlayerInstallCache.shared.menuIcon(self)
+    }
+    #endif
 
     /// System SF Symbol icon name for the player option.
     var systemImage: String {
@@ -377,6 +587,28 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
         return (path as NSString).pathExtension.lowercased()
     }
 
+    /// The title an external player shows. An episode gets its season,
+    /// number and title after the show's name, as in "Severance · S2 · E3 ·
+    /// Who Is Alive?", so the player doesn't show the same name for every
+    /// episode. A movie keeps its name.
+    static func displayTitle(name: String, season: Int?, episode: Int?, episodeTitle: String?) -> String {
+        guard let season, let episode, season >= 0, episode > 0 else { return name }
+        let code = "S\(season) · E\(episode)"
+        // The episode line can already start with its code, as in "S2 · E3 · ...".
+        let title = (episodeTitle ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(
+                of: #"^(?:S\d{1,3}\s*[·•xX:-]?\s*E\d{1,4}\s*[·•:-]?\s*)+"#,
+                with: "",
+                options: .regularExpression
+            )
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPlaceholder = title.isEmpty
+            || title.caseInsensitiveCompare(name) == .orderedSame
+            || title.range(of: #"^(?:Season|Episode)\s+\d+$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        return isPlaceholder ? "\(name) · \(code)" : "\(name) · \(code) · \(title)"
+    }
+
     /// Builds a sanitized, scraper-friendly media filename for external players
     /// (e.g. Infuse, Outplayer, VidHub, SenPlayer) to enable accurate metadata matching (TMDb / TheTVDB)
     /// and prevent displaying raw stream hashes/tokens.
@@ -466,7 +698,8 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
     }
 }
 
-/// The callback returned by Infuse after an external playback handoff.
+/// The return link an external player (Infuse, SenPlayer, Native Player)
+/// opens when its player closes after a handoff.
 struct ExternalPlaybackCallback: Equatable {
     let id: String
     let isError: Bool
@@ -504,6 +737,86 @@ struct ExternalPlaybackCallback: Equatable {
     }
 }
 
+/// What a return link says about the playback. Times are in seconds.
+struct ExternalPlaybackReport: Equatable {
+    /// How much of the video was watched, from 0 to 1.
+    let progress: Double
+    /// Where the player was when it closed.
+    let position: Double?
+    /// The video's length.
+    let duration: Double?
+    /// Whether `duration` came from the player, sent or worked out from its
+    /// position and progress, rather than from the title's listed runtime.
+    let durationIsFromPlayer: Bool
+    /// Whether the player closed where it was asked to start, so nothing
+    /// played.
+    var isAtStart = false
+}
+
+extension ExternalPlaybackCallback {
+    /// Below this, a progress rounded to four places is too coarse to work out
+    /// a duration from.
+    private static let smallestProgressForDuration = 0.01
+    /// Listed runtimes are whole minutes, and a player can report a little
+    /// past the end, so a position up to this far past the listed runtime
+    /// counts as the end.
+    private static let overrunAllowance: Double = 120
+    /// A position this close to where the player was asked to start means it
+    /// closed before anything played.
+    private static let startTolerance: Double = 2
+
+    /// Reads the link. `listedDuration` is the title's listed runtime, or the
+    /// length Plex has for a Plex stream, and `startPosition` where the player
+    /// was asked to start, in seconds.
+    ///
+    /// The players send different values. Infuse sends only `position`.
+    /// Native Player sends `position` and `progress` but no `duration`, and
+    /// its progress is position / duration to four places, so the duration is
+    /// position / progress. A listed runtime can be minutes off the real
+    /// length, so it is only the fallback.
+    func report(listedDuration: Double?, startPosition: Double?) -> ExternalPlaybackReport? {
+        let played = position.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        let sent = duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let listed = listedDuration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let isAtStart = played.map { abs($0 - (startPosition ?? 0)) <= Self.startTolerance } ?? false
+        func make(_ progress: Double, _ position: Double?, _ duration: Double?, fromPlayer: Bool) -> ExternalPlaybackReport {
+            ExternalPlaybackReport(
+                progress: progress,
+                position: position,
+                duration: duration,
+                durationIsFromPlayer: fromPlayer,
+                isAtStart: isAtStart
+            )
+        }
+
+        if let progress {
+            var fromPlayer = sent
+            if fromPlayer == nil, let played, played > 0, progress >= Self.smallestProgressForDuration {
+                fromPlayer = played / progress
+            }
+            let length = fromPlayer ?? listed
+            return make(progress, played ?? length.map { $0 * progress }, length, fromPlayer: fromPlayer != nil)
+        }
+
+        guard let played else { return nil }
+        if let sent {
+            // A player can report the end a second past the duration.
+            guard played <= sent + 1 else { return nil }
+            return make(min(played / sent, 1), min(played, sent), sent, fromPlayer: true)
+        }
+        guard let listed else { return nil }
+        if played <= listed {
+            return make(played / listed, played, listed, fromPlayer: false)
+        }
+        // Just past the listed runtime counts as played to the end, unless the
+        // player closed where it started. Further past, the listed runtime is
+        // off by more than rounding and how much is left is unknown, so
+        // nothing is recorded.
+        guard played <= listed + Self.overrunAllowance, !isAtStart else { return nil }
+        return make(1, played, played, fromPlayer: false)
+    }
+}
+
 /// Minimal durable state for one in-flight Infuse handoff. A single slot is
 /// intentional: a second handoff supersedes the first and callback IDs prevent
 /// stale callbacks from consuming the new session.
@@ -516,6 +829,36 @@ struct ExternalPlaybackSession: Codable, Equatable {
     let duration: Double?
     let profileID: String?
     var collectionContext: CollectionPlaybackContext? = nil
+    /// Where the player was asked to start, in seconds.
+    var startPosition: Double? = nil
+}
+
+/// Choose Profile on Return doesn't ask on the first return within `window`
+/// of Nuvio opening an external player: that return continues the same
+/// viewing. The time is kept in the standard defaults, so it also counts when
+/// tvOS closed Nuvio while the player was up.
+enum ExternalPlayerReturn {
+    static let key = "nuvio.tv.device.externalPlayerOpenedAt"
+    /// Long enough for a long film. A return later than this asks again.
+    static let window: TimeInterval = 6 * 60 * 60
+
+    static func markOpened(at date: Date = Date(), defaults: UserDefaults = .standard) {
+        defaults.set(date, forKey: key)
+    }
+
+    /// Forgets the time, for a player that didn't open after all.
+    static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+
+    /// Whether this return follows an external player Nuvio opened within
+    /// `window`. Only the first return after opening one counts.
+    static func consumeRecentReturn(now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        guard let opened = defaults.object(forKey: key) as? Date else { return false }
+        clear(defaults: defaults)
+        let elapsed = now.timeIntervalSince(opened)
+        return elapsed >= 0 && elapsed < window
+    }
 }
 
 enum ExternalPlaybackSessionStore {
@@ -533,7 +876,8 @@ enum ExternalPlaybackSessionStore {
             episode: session.episode,
             duration: session.duration,
             profileID: session.profileID,
-            collectionContext: session.collectionContext
+            collectionContext: session.collectionContext,
+            startPosition: session.startPosition
         )
         guard let data = try? JSONEncoder().encode(compactSession) else { return }
         defaults.set(data, forKey: key)
@@ -620,7 +964,9 @@ extension SubtitleLanguagePreferences {
 /// seamless in-place advance. Built by the app layer's resolver (reusing the
 /// same add-on fetch + smart-stream selection the details screen uses).
 struct PreparedNextStream {
-    let url: URL
+    /// A `nuvio-usenet://` URL when the Usenet stream was only got ready ahead: the player
+    /// starts it (`UsenetEngineManager.startStream`) when it plays it.
+    var url: URL
     /// Stable torrent file identity for the resolved URL, when the resolver
     /// can prove the selected file index is unchanged.
     var cacheFileIdentity: PlaybackCacheFileIdentity? = nil
@@ -670,3 +1016,64 @@ struct PlayerTime: Equatable {
         }
     }
 }
+
+#if canImport(UIKit)
+/// Which players' apps are on this Apple TV, and their Play with menu icons.
+/// Every stream card's Play with menu reads them each time the card updates,
+/// and `canOpenURL` is a synchronous call to the system, so each player is
+/// asked once and its icon drawn once. Both are asked again when Nuvio is
+/// active again: an app may have been installed or removed meanwhile.
+@MainActor
+final class ExternalPlayerInstallCache {
+    static let shared = ExternalPlayerInstallCache()
+
+    /// Whether an app opens the URL; tests replace it.
+    var probe: @MainActor (URL) -> Bool = { UIApplication.shared.canOpenURL($0) }
+
+    private var installed: [ExternalPlayer: Bool] = [:]
+    private var icons: [ExternalPlayer: UIImage] = [:]
+    private var activeObserver: NSObjectProtocol?
+
+    init() {
+        // UIKit posts it on the main thread; nil runs the block there at once.
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reset() }
+        }
+    }
+
+    func isInstalled(_ player: ExternalPlayer) -> Bool {
+        guard let scheme = player.probeScheme, let url = URL(string: "\(scheme)://") else { return true }
+        if let known = installed[player] { return known }
+        let answer = probe(url)
+        installed[player] = answer
+        return answer
+    }
+
+    func menuIcon(_ player: ExternalPlayer) -> UIImage? {
+        if let icon = icons[player] { return icon }
+        guard let icon = UIImage(named: player.iconAssetName) else { return nil }
+        let drawn: UIImage
+        if isInstalled(player) {
+            drawn = icon.withRenderingMode(.alwaysOriginal)
+        } else {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = icon.scale
+            drawn = UIGraphicsImageRenderer(size: icon.size, format: format).image { _ in
+                icon.draw(at: .zero, blendMode: .normal, alpha: 0.35)
+            }.withRenderingMode(.alwaysOriginal)
+        }
+        icons[player] = drawn
+        return drawn
+    }
+
+    /// Forget the answers and icons, so they are asked and drawn again.
+    func reset() {
+        installed.removeAll()
+        icons.removeAll()
+    }
+}
+#endif

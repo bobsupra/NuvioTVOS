@@ -16,7 +16,8 @@ enum UsenetNNTPError: Error, Sendable, Equatable {
     case badGreeting(Int)
     /// AUTHINFO USER/PASS rejected.
     case authenticationFailed(Int)
-    /// BODY/ARTICLE returned a 4xx/5xx — typically 430 (no such article / taken down).
+    /// BODY/ARTICLE said the article is gone (`UsenetNNTPConnection.missingArticleCodes`) —
+    /// typically 430 (no such article) or 451 (taken down).
     case articleUnavailable(code: Int)
     /// The server closed the stream mid-response.
     case connectionClosed
@@ -167,12 +168,25 @@ actor UsenetNNTPConnection {
     /// Hard cap on a single line so a misbehaving server that never sends a newline can't grow
     /// memory without bound. NNTP status/yEnc lines are short; 4 MB is a very generous ceiling.
     private static let maxLineBytes = 4 * 1024 * 1024
+    /// Answers for an article that is gone: 420/423 (no current article / none with that
+    /// number), 430 (no such article) and 451, which some providers give for an article
+    /// taken down (DMCA), often on BODY only, after STAT still said 223.
+    static let missingArticleCodes: Set<Int> = [420, 423, 430, 451]
 
     private var connection: NWConnection?
     private var framer = UsenetLineFramer()
     private var lineQueue: [Data] = []
     private var lineCursor = 0
     private(set) var isClosed = false
+
+    // Pipelining: commands go out as soon as they are made and the server answers them in
+    // order, so each takes a ticket when it sends and reads its answer when its turn comes.
+    private var sentTickets = 0
+    private var readTicket = 0
+    private var turnWaiters: [Int: CheckedContinuation<Bool, Never>] = [:]
+
+    /// Commands sent whose answer hasn't been read yet.
+    var pendingAnswers: Int { sentTickets - readTicket }
     init(config: UsenetServerConfig) {
         self.config = config
     }
@@ -267,14 +281,17 @@ actor UsenetNNTPConnection {
         guard Self.isValidMessageID(messageID) else {
             throw UsenetNNTPError.articleUnavailable(code: 430)
         }
-        try await send("BODY <\(messageID)>")
+        return try await inTurn("BODY <\(messageID)>") { try await self.readBodyAnswer() }
+    }
+
+    private func readBodyAnswer() async throws -> Data {
         let status = try await readStatus()
         switch status.code {
         case 222:
             return try await readBodyRaw()
-        case 420, 423, 430:
-            // No such article / no article with that number — genuinely, permanently missing.
-            throw UsenetNNTPError.articleUnavailable(code: status.code)
+        case let code where Self.missingArticleCodes.contains(code):
+            // No such article / no article with that number / taken down — permanently missing.
+            throw UsenetNNTPError.articleUnavailable(code: code)
         case 480, 481, 482, 483, 502:
             // Authentication or permission problem — a per-segment retry won't help; surface it
             // so the job fails cleanly instead of silently punching holes.
@@ -291,12 +308,15 @@ actor UsenetNNTPConnection {
     /// Whether the server still has an article, without downloading it (`STAT`).
     func stat(messageID: String) async throws -> Bool {
         guard Self.isValidMessageID(messageID) else { return false }
-        try await send("STAT <\(messageID)>")
+        return try await inTurn("STAT <\(messageID)>") { try await self.readStatAnswer() }
+    }
+
+    private func readStatAnswer() async throws -> Bool {
         let status = try await readStatus()
         switch status.code {
         case 223:
             return true
-        case 420, 423, 430:
+        case let code where Self.missingArticleCodes.contains(code):
             return false
         case 480, 481, 482, 483, 502:
             throw UsenetNNTPError.authenticationFailed(status.code)
@@ -305,6 +325,73 @@ actor UsenetNNTPConnection {
         default:
             throw UsenetNNTPError.protocolError("unexpected STAT response \(status.code)")
         }
+    }
+
+    // MARK: - Turns
+
+    /// Sends `command` right away and reads its answer once the answers to the commands sent
+    /// before it are read. An answer that says the article is gone leaves the connection in step;
+    /// any other failure (or a cancelled wait) closes it, failing the commands queued behind.
+    private func inTurn<T>(_ command: String, read: () async throws -> T) async throws -> T {
+        let ticket = sentTickets
+        sentTickets += 1
+        do {
+            try await send(command)
+            try await waitForTurn(ticket)
+        } catch {
+            failPipeline()
+            throw error
+        }
+        do {
+            let answer = try await read()
+            passTurn()
+            return answer
+        } catch UsenetNNTPError.articleUnavailable(let code) {
+            passTurn()
+            throw UsenetNNTPError.articleUnavailable(code: code)
+        } catch {
+            failPipeline()
+            throw error
+        }
+    }
+
+    private func waitForTurn(_ ticket: Int) async throws {
+        guard readTicket != ticket else { return }
+        guard !isClosed else { throw UsenetNNTPError.connectionClosed }
+        let proceed = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                if readTicket == ticket {
+                    continuation.resume(returning: true)
+                } else if isClosed || Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else {
+                    turnWaiters[ticket] = continuation
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelTurn(ticket) }
+        }
+        if Task.isCancelled { throw CancellationError() }
+        guard proceed else { throw UsenetNNTPError.connectionClosed }
+    }
+
+    /// A read-ahead the player no longer needs, waiting behind other answers: rather than
+    /// downloading what nobody reads, the connection closes (the caller does that on throw).
+    private func cancelTurn(_ ticket: Int) {
+        turnWaiters.removeValue(forKey: ticket)?.resume(returning: false)
+    }
+
+    private func passTurn() {
+        readTicket += 1
+        turnWaiters.removeValue(forKey: readTicket)?.resume(returning: true)
+    }
+
+    private func failPipeline() {
+        close()
+        readTicket = sentTickets
+        let waiters = turnWaiters
+        turnWaiters = [:]
+        for waiter in waiters.values { waiter.resume(returning: false) }
     }
 
     /// A syntactically safe message-ID: no whitespace/control bytes and no angle brackets (we add

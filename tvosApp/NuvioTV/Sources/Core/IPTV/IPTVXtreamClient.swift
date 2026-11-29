@@ -4,6 +4,60 @@ import Foundation
 // ec9c1a5e94555179a5d57926057e1287d9cc090f. See ThirdParty/OpenIPTV-LICENSE.txt.
 enum IPTVXtreamOutput: String, Codable, CaseIterable { case mpegTS = "ts", hls = "m3u8" }
 
+/// Per-provider live stream transport preference (Automatic / HLS / MPEG-TS).
+enum IPTVTransportPreference: String, Codable, CaseIterable, Equatable, Sendable {
+    case automatic = "auto"
+    case hls = "hls"
+    case mpegTS = "ts"
+
+    var xtreamOutput: IPTVXtreamOutput {
+        switch self {
+        case .hls: return .hls
+        case .automatic, .mpegTS: return .mpegTS
+        }
+    }
+
+    /// Rewrites compatible IPTV stream URLs (`.ts` / `.m3u8` path extensions or `output=`
+    /// query parameters) to honor an explicit per-provider transport preference while
+    /// preserving percent-encoded path credentials untouched.
+    func resolvedStreamURL(from url: URL) -> URL {
+        guard self != .automatic,
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url
+        }
+
+        if var queryItems = components.queryItems,
+           let index = queryItems.firstIndex(where: { $0.name.lowercased() == "output" }),
+           let current = queryItems[index].value?.lowercased() {
+            switch self {
+            case .hls where current == "ts" || current == "mpegts":
+                queryItems[index].value = "m3u8"
+                components.queryItems = queryItems
+                return components.url ?? url
+            case .mpegTS where current == "m3u8" || current == "hls":
+                queryItems[index].value = "ts"
+                components.queryItems = queryItems
+                return components.url ?? url
+            default:
+                break
+            }
+        }
+
+        let encodedPath = components.percentEncodedPath
+        let lowerPath = encodedPath.lowercased()
+        switch self {
+        case .hls where lowerPath.hasSuffix(".ts"):
+            components.percentEncodedPath = String(encodedPath.dropLast(3)) + ".m3u8"
+            return components.url ?? url
+        case .mpegTS where lowerPath.hasSuffix(".m3u8"):
+            components.percentEncodedPath = String(encodedPath.dropLast(5)) + ".ts"
+            return components.url ?? url
+        default:
+            return url
+        }
+    }
+}
+
 struct IPTVXtreamCredentials: Equatable {
     let server: URL
     let username: String
@@ -72,18 +126,19 @@ struct IPTVXtreamClient {
         guard let url = Self.apiURL(credentials: credentials, action: action) else { throw IPTVXtreamError.invalidConfiguration }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
         request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw IPTVXtreamError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw IPTVXtreamError.httpStatus(http.statusCode) }
-        guard http.expectedContentLength <= Int64(Self.maxBytes) else { throw IPTVXtreamError.tooLarge }
-        var data = Data()
-        for try await byte in bytes {
-            if data.count.isMultiple(of: 4096) { try Task.checkCancellation() }
-            guard data.count < Self.maxBytes else { throw IPTVXtreamError.tooLarge }
-            data.append(byte)
+        do {
+            return try await IPTVBoundedDataDownloader.download(
+                request,
+                in: session,
+                maximumBytes: Self.maxBytes
+            ).data
+        } catch IPTVBoundedDownloadError.invalidResponse {
+            throw IPTVXtreamError.invalidResponse
+        } catch IPTVBoundedDownloadError.httpStatus(let status) {
+            throw IPTVXtreamError.httpStatus(status)
+        } catch IPTVBoundedDownloadError.tooLarge {
+            throw IPTVXtreamError.tooLarge
         }
-        try Task.checkCancellation()
-        return data
     }
 
     static func apiURL(credentials: IPTVXtreamCredentials, action: String?) -> URL? {

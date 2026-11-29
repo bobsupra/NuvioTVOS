@@ -11,13 +11,33 @@ struct IPTVSource: Codable, Identifiable, Equatable {
     var password: String?
     var mac: String?
     var xtreamOutput: IPTVXtreamOutput
+    var transportPreference: IPTVTransportPreference
 
-    init(id: UUID, name: String, playlistURL: String, kind: Kind = .m3u, username: String? = nil, password: String? = nil, mac: String? = nil, xtreamOutput: IPTVXtreamOutput = .mpegTS) {
+    init(
+        id: UUID,
+        name: String,
+        playlistURL: String,
+        kind: Kind = .m3u,
+        username: String? = nil,
+        password: String? = nil,
+        mac: String? = nil,
+        xtreamOutput: IPTVXtreamOutput = .mpegTS,
+        transportPreference: IPTVTransportPreference? = nil
+    ) {
         self.id = id; self.name = name; self.playlistURL = playlistURL
-        self.kind = kind; self.username = username; self.password = password; self.mac = mac; self.xtreamOutput = xtreamOutput
+        self.kind = kind; self.username = username; self.password = password; self.mac = mac
+        if let transportPreference {
+            self.transportPreference = transportPreference
+            self.xtreamOutput = transportPreference.xtreamOutput
+        } else {
+            self.xtreamOutput = xtreamOutput
+            self.transportPreference = (kind == .xtream && xtreamOutput == .hls) ? .hls : .automatic
+        }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, playlistURL, kind, username, password, mac, xtreamOutput }
+    private enum CodingKeys: String, CodingKey {
+        case id, name, playlistURL, kind, username, password, mac, xtreamOutput, transportPreference
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -28,7 +48,14 @@ struct IPTVSource: Codable, Identifiable, Equatable {
         username = try c.decodeIfPresent(String.self, forKey: .username)
         password = try c.decodeIfPresent(String.self, forKey: .password)
         mac = try c.decodeIfPresent(String.self, forKey: .mac)
-        xtreamOutput = try c.decodeIfPresent(IPTVXtreamOutput.self, forKey: .xtreamOutput) ?? .mpegTS
+        if let decodedPreference = try c.decodeIfPresent(IPTVTransportPreference.self, forKey: .transportPreference) {
+            transportPreference = decodedPreference
+            xtreamOutput = decodedPreference.xtreamOutput
+        } else {
+            let legacyOutput = try c.decodeIfPresent(IPTVXtreamOutput.self, forKey: .xtreamOutput) ?? .mpegTS
+            xtreamOutput = legacyOutput
+            transportPreference = (kind == .xtream && legacyOutput == .hls) ? .hls : .automatic
+        }
     }
 }
 

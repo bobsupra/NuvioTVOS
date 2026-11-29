@@ -350,6 +350,13 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
         return "tt\(candidate.dropFirst(2))"
     }
 
+    /// The IMDb id some add-ons put after their own prefix ("cotonet:tt16418808"): the
+    /// first segment of the colon-separated id, after the first one, that is as a whole an
+    /// IMDb id. A leading IMDb id is left to the caller's own rules.
+    static func imdbIDAfterAddonPrefix(in id: String) -> String? {
+        id.split(separator: ":").dropFirst().lazy.compactMap { canonicalImdbID(from: String($0)) }.first
+    }
+
     /// Canonical stream lookup id: the additive-imdb id when known (what stream
     /// add-ons declare in their `idPrefixes`), otherwise the meta id. Items can
     /// carry non-canonical ids ("tmdb:123", "simkl:42") which stream add-ons do
@@ -924,6 +931,8 @@ enum CustomPosterScreen: String, CaseIterable, Hashable, Identifiable, Sendable 
     case tvRecommendations = "tv_recommendations"
 
     var id: String { rawValue }
+
+    static let tvOSScreens: [CustomPosterScreen] = allCases.filter { $0 != .tvRecommendations }
 
     var title: String {
         switch self {
@@ -2039,6 +2048,9 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
     /// True when a Debrid cache check could not determine this torrent's status.
     /// The stream remains playable on demand; this only adds a picker label.
     let debridCacheStatusUnavailable: Bool?
+    /// AIOStreams' own reading of the release (`streamData.parsedFile`): release group,
+    /// resolution, source, audio, languages… as words. Only badge rules read it; it isn't shown.
+    let releaseInfo: String?
 
     var isNotPlayable: Bool {
         notPlayable == true
@@ -2062,7 +2074,8 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
         httpHeaders: [String: String]? = nil,
         trickplayURL: URL? = nil,
         notPlayable: Bool? = nil,
-        debridCacheStatusUnavailable: Bool? = nil
+        debridCacheStatusUnavailable: Bool? = nil,
+        releaseInfo: String? = nil
     ) {
         let parsed = TorrentSourceParser.parse(
             url: url,
@@ -2087,6 +2100,7 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
         self.trickplayURL = trickplayURL
         self.notPlayable = notPlayable
         self.debridCacheStatusUnavailable = debridCacheStatusUnavailable
+        self.releaseInfo = releaseInfo
     }
 
     /// Explicit availability notice from a source add-on. Ordinary titles, filenames, and add-on names
@@ -2259,7 +2273,7 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
             fileIdx: fileIdx, sources: sources, filename: filename, videoSize: videoSize,
             videoHash: videoHash, bingeGroup: bingeGroup, isCached: isCached,
             httpHeaders: httpHeaders, trickplayURL: trickplayURL, notPlayable: notPlayable,
-            debridCacheStatusUnavailable: debridCacheStatusUnavailable
+            debridCacheStatusUnavailable: debridCacheStatusUnavailable, releaseInfo: releaseInfo
         )
     }
 
@@ -2270,7 +2284,7 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
             fileIdx: fileIdx, sources: sources, filename: filename, videoSize: videoSize,
             videoHash: videoHash, bingeGroup: bingeGroup, isCached: isCached,
             httpHeaders: httpHeaders, trickplayURL: trickplayURL, notPlayable: notPlayable,
-            debridCacheStatusUnavailable: unavailable
+            debridCacheStatusUnavailable: unavailable, releaseInfo: releaseInfo
         )
     }
 
@@ -2301,7 +2315,8 @@ struct NuvioStream: Identifiable, Codable, Equatable, Sendable {
             httpHeaders: httpHeaders,
             trickplayURL: trickplayURL,
             notPlayable: notPlayable,
-            debridCacheStatusUnavailable: debridCacheStatusUnavailable
+            debridCacheStatusUnavailable: debridCacheStatusUnavailable,
+            releaseInfo: releaseInfo
         )
     }
 }
@@ -2595,7 +2610,7 @@ enum TrailerLanguagePreference {
     static func isTmdbTrailerIntegrationActive(in store: UserDefaults) -> Bool {
         let tmdbEnabled = (store.object(forKey: SettingsKey.tmdbEnabled) as? Bool) ?? false
         let tmdbUseTrailers = (store.object(forKey: SettingsKey.tmdbUseTrailers) as? Bool) ?? true
-        let apiKey = store.string(forKey: SettingsKey.tmdbApiKey)?
+        let apiKey = ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: store)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return tmdbEnabled && tmdbUseTrailers && !apiKey.isEmpty
     }
@@ -2703,9 +2718,29 @@ struct TrailerPlaybackSource {
         )
     }
 
+    /// Highest `videokbrate` asked of Plex's trailer source. That host serves one MP4 per
+    /// rate, and for 8000 (what Trailerio's links ask for) it serves the largest file it has,
+    /// which for some trailers is the master: 838 MB, about 50 Mbps, for Fraggle Rock: A
+    /// Holiday Gift's two-minute trailer, which stalls on most connections. At 7000 the same
+    /// trailer is 38.6 MB.
+    static let plexTrailerMaxKbps = 7000
+
+    /// `urlString` with `videokbrate` lowered to `plexTrailerMaxKbps` when it is a Plex
+    /// trailer source (internetvideoarchive.net) link asking for more; unchanged otherwise.
+    static func withoutMasterFile(_ urlString: String) -> String {
+        guard var components = URLComponents(string: urlString),
+              components.host?.hasSuffix("internetvideoarchive.net") == true,
+              var items = components.queryItems,
+              let index = items.firstIndex(where: { $0.name == "videokbrate" }),
+              let rate = items[index].value.flatMap(Int.init), rate > plexTrailerMaxKbps else { return urlString }
+        items[index].value = String(plexTrailerMaxKbps)
+        components.queryItems = items
+        return components.url?.absoluteString ?? urlString
+    }
+
     /// Creates an AVPlayerItem for the trailer stream.
     func makePlayerItem(preferredForwardBufferDuration: TimeInterval? = nil) -> AVPlayerItem? {
-        guard let url = URL(string: videoUrl) else { return nil }
+        guard let url = URL(string: Self.withoutMasterFile(videoUrl)) else { return nil }
         var options: [String: Any] = [:]
         if let userAgent = requestHeaders["User-Agent"], !userAgent.isEmpty {
             options[AVURLAssetHTTPUserAgentKey] = userAgent
@@ -3033,6 +3068,17 @@ enum ContinueWatchingFeatureFlags {
 /// setting. Selection follows the full guide order and the furthest watched
 /// episode, so out-of-order watch history never reveals several later cards.
 enum EpisodeSpoilerPolicy {
+    /// An episode's title, or nil when Hide Unwatched Titles is on and the episode is still
+    /// protected. `isProtected` is only checked with the setting on.
+    static func revealedTitle(
+        of episode: NuvioVideo,
+        hidesUnwatchedTitles: Bool,
+        isProtected: @autoclosure () -> Bool
+    ) -> String? {
+        if hidesUnwatchedTitles && isProtected() { return nil }
+        return episode.title
+    }
+
     static func completedLedgerEpisodeKeysByContentID() -> [String: Set<String>] {
         completedLedgerEpisodeKeysByContentID(from: WatchProgressLedger.records())
     }
@@ -5897,11 +5943,12 @@ struct NuvioCollection: Decodable, Identifiable, Equatable {
     /// Tabs vs Rows when browsing a folder inside this collection.
     var viewMode: CollectionFolderViewMode
     var showAllTab: Bool
+    var showFocusedHero: Bool
     var folders: [NuvioCollectionFolder]
 
     enum CodingKeys: String, CodingKey {
-        case id, title, templateID, pinToTop, folders, viewMode, showAllTab
-        case pin_to_top, view_mode, show_all_tab
+        case id, title, templateID, pinToTop, folders, viewMode, showAllTab, showFocusedHero
+        case pin_to_top, view_mode, show_all_tab, show_focused_hero
     }
 
     init(from decoder: Decoder) throws {
@@ -5917,6 +5964,9 @@ struct NuvioCollection: Decodable, Identifiable, Equatable {
         viewMode = CollectionFolderViewMode.fromStored(modeRaw)
         showAllTab = try c.decodeIfPresent(Bool.self, forKey: .showAllTab)
             ?? c.decodeIfPresent(Bool.self, forKey: .show_all_tab)
+            ?? true
+        showFocusedHero = try c.decodeIfPresent(Bool.self, forKey: .showFocusedHero)
+            ?? c.decodeIfPresent(Bool.self, forKey: .show_focused_hero)
             ?? true
         folders = try c.decodeIfPresent([NuvioCollectionFolder].self, forKey: .folders) ?? []
     }
@@ -5961,6 +6011,13 @@ enum CollectionTileShape: String, CaseIterable, Identifiable, Hashable, Codable 
             default: return fallback
             }
         }
+    }
+
+    static func fromAspectRatio(_ ratio: Double?, fallback: CollectionTileShape = .poster) -> CollectionTileShape {
+        guard let ratio, ratio.isFinite, ratio > 0 else { return fallback }
+        if ratio >= 1.2 { return .landscape }
+        if ratio >= 0.85 { return .square }
+        return .poster
     }
 }
 
@@ -6027,6 +6084,38 @@ struct NuvioCollectionFolder: Decodable, Identifiable, Equatable {
             ?? []
     }
 
+    init(
+        id: String,
+        title: String,
+        coverImageUrl: String? = nil,
+        coverEmoji: String? = nil,
+        focusGifUrl: String? = nil,
+        focusGifEnabled: Bool = true,
+        hideTitle: Bool = false,
+        heroBackdropUrl: String? = nil,
+        heroVideoUrl: String? = nil,
+        titleLogoUrl: String? = nil,
+        presentationStyle: String? = nil,
+        tileShape: CollectionTileShape = .square,
+        sources: [NuvioCollectionSource] = [],
+        catalogSources: [NuvioCollectionCatalogSource] = []
+    ) {
+        self.id = id
+        self.title = title
+        self.coverImageUrl = coverImageUrl
+        self.coverEmoji = coverEmoji
+        self.focusGifUrl = focusGifUrl
+        self.focusGifEnabled = focusGifEnabled
+        self.hideTitle = hideTitle
+        self.heroBackdropUrl = heroBackdropUrl
+        self.heroVideoUrl = heroVideoUrl
+        self.titleLogoUrl = titleLogoUrl
+        self.presentationStyle = presentationStyle
+        self.tileShape = tileShape
+        self.sources = sources
+        self.catalogSources = catalogSources
+    }
+
     /// Provider-aware sources used by the folder browser. Modern payloads keep
     /// the heterogeneous `sources` array; legacy payloads are promoted from
     /// `catalogSources` exactly as the Compose client does.
@@ -6082,6 +6171,8 @@ fileprivate extension KeyedDecodingContainer {
 
 struct NuvioCollectionSource: Decodable, Hashable {
     var provider: String
+    var jellyfinServerID: String?
+    var jellyfinItemID: String?
     var addonId: String?
     var type: String?
     var catalogId: String?
@@ -6099,16 +6190,18 @@ struct NuvioCollectionSource: Decodable, Hashable {
     var filters: NuvioTmdbCollectionFilters?
 
     enum CodingKeys: String, CodingKey {
-        case provider, addonId, type, catalogId, genre, tmdbSourceType, title
+        case provider, jellyfinServerID, jellyfinItemID, addonId, type, catalogId, genre, tmdbSourceType, title
         case tmdbId, traktListId, mdblistId, mdblistSlug, mdblistUrl
         case mediaType, sortBy, sortHow, filters
-        case addon_id, catalog_id, tmdb_source_type, tmdb_id, trakt_list_id
+        case jellyfin_server_id, jellyfin_item_id, addon_id, catalog_id, tmdb_source_type, tmdb_id, trakt_list_id
         case mdblist_id, mdblist_slug, mdblist_url
         case media_type, sort_by, sort_how
     }
 
     init(
         provider: String = "addon",
+        jellyfinServerID: String? = nil,
+        jellyfinItemID: String? = nil,
         addonId: String? = nil,
         type: String? = nil,
         catalogId: String? = nil,
@@ -6126,6 +6219,8 @@ struct NuvioCollectionSource: Decodable, Hashable {
         filters: NuvioTmdbCollectionFilters? = nil
     ) {
         self.provider = provider
+        self.jellyfinServerID = jellyfinServerID
+        self.jellyfinItemID = jellyfinItemID
         self.addonId = addonId
         self.type = type
         self.catalogId = catalogId
@@ -6146,6 +6241,10 @@ struct NuvioCollectionSource: Decodable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? "addon"
+        jellyfinServerID = try c.decodeIfPresent(String.self, forKey: .jellyfinServerID)
+            ?? c.decodeIfPresent(String.self, forKey: .jellyfin_server_id)
+        jellyfinItemID = try c.decodeIfPresent(String.self, forKey: .jellyfinItemID)
+            ?? c.decodeIfPresent(String.self, forKey: .jellyfin_item_id)
         addonId = try c.decodeIfPresent(String.self, forKey: .addonId)
             ?? c.decodeIfPresent(String.self, forKey: .addon_id)
         type = try c.decodeIfPresent(String.self, forKey: .type)
@@ -6181,6 +6280,8 @@ struct NuvioCollectionSource: Decodable, Hashable {
 
     var routeKey: String {
         switch normalizedProvider {
+        case "jellyfin":
+            return "jellyfin_\(jellyfinServerID ?? "")_\(jellyfinItemID ?? "")"
         case "tmdb":
             return "tmdb_\(tmdbSourceType ?? "")_\(tmdbId.map(String.init) ?? "")_\(mediaType ?? "")_\(sortBy ?? "")_\(filters?.routeKey ?? "")"
         case "trakt":
@@ -6580,13 +6681,15 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
     /// Parent collection view mode (Tabs / Rows / Follow layout).
     let viewMode: CollectionFolderViewMode
     let showAllTab: Bool
+    let showFocusedHero: Bool
 
     init(
         collectionId: String,
         folder: NuvioCollectionFolder,
         sources: [NuvioCollectionSource],
         viewMode: CollectionFolderViewMode = .tabbedGrid,
-        showAllTab: Bool = true
+        showAllTab: Bool = true,
+        showFocusedHero: Bool = true
     ) {
         self.collectionId = collectionId
         self.folderId = folder.id
@@ -6605,6 +6708,11 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
         self.sources = sources
         self.viewMode = viewMode
         self.showAllTab = showAllTab
+        self.showFocusedHero = showFocusedHero
+    }
+
+    func showsFocusedHero(homeLayout: String) -> Bool {
+        viewMode.usesCatalogRows(homeLayout: homeLayout) && showFocusedHero
     }
 
     /// Focus GIF overlay URL when the toggle is on and a URL is set.
@@ -6651,6 +6759,7 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
             && lhs.sources == rhs.sources
             && lhs.viewMode == rhs.viewMode
             && lhs.showAllTab == rhs.showAllTab
+            && lhs.showFocusedHero == rhs.showFocusedHero
     }
 }
 
@@ -13489,9 +13598,19 @@ enum ProfileSettings {
         SettingsKey.simklAccessToken,
         SettingsKey.simklRefreshToken,
         SettingsKey.simklPlanToWatchHomeCatalogs,
+        // WeTrakr
+        SettingsKey.wetrakrAccessToken,
+        SettingsKey.wetrakrRefreshToken,
         // MDBList
         SettingsKey.mdbListApiKey,
-        SettingsKey.mdbListEnabled
+        SettingsKey.mdbListEnabled,
+        // Provider credentials stay local to the profile that entered them.
+        SettingsKey.tmdbApiKey,
+        SettingsKey.debridApiKey,
+        SettingsKey.torboxAccessToken,
+        SettingsKey.premiumizeAccessToken,
+        SettingsKey.realDebridAccessToken,
+        SettingsKey.seekrApiKey
     ]
 
     private static var profileLocalTraktKeys: Set<String> { profileLocalIntegrationKeys }
@@ -13536,6 +13655,18 @@ enum ProfileSettings {
         return suite
     }
 
+    /// Resolves a cached profile suite without treating `.standard` as the
+    /// active profile. Credential services also pass explicit IDs while a
+    /// profile is being activated, before its suite marker is written.
+    static func credentialScope(for store: UserDefaults) -> String {
+        if store === UserDefaults.standard { return "default" }
+        storesLock.lock()
+        defer { storesLock.unlock() }
+        if let activeProfileID, current === store { return activeProfileID }
+        if let match = stores.first(where: { $0.value === store }) { return match.key }
+        return "default"
+    }
+
     private static let storesLock = NSLock()
     nonisolated(unsafe) private static var stores: [String: UserDefaults] = [:]
 
@@ -13573,6 +13704,12 @@ enum ProfileSettings {
         migrateTraktIsolationIfNeeded(in: suite, isPrimary: primary)
         migrateSimklIsolationIfNeeded(in: suite, profileScope: id, isPrimary: primary)
         migrateMdbListIsolationIfNeeded(in: suite, profileScope: id, isPrimary: primary)
+        ProviderCredentialStore.migrateLegacyCredentials(in: suite, profileScope: id)
+        if primary {
+            migrateOAuthMirrorsFromStandard(in: suite, profileScope: id)
+        }
+        _ = SimklAuthStore.state(in: suite, profileScope: id, tokenStorage: SimklKeychainTokenStorage())
+        _ = WeTrakrAuthStore.state(in: suite, profileScope: id, tokenStorage: WeTrakrKeychainTokenStorage())
         migrateTrailerSoundIfNeeded(in: suite)
         AISubtitleKeyStore.migrateLegacyKey(from: suite, profileScope: id)
         if needsSeed {
@@ -13658,6 +13795,10 @@ enum ProfileSettings {
         return store.string(forKey: profileScopeKey) == "1"
     }
 
+    static func isPrimaryCredentialScope(_ profileScope: String) -> Bool {
+        isPrimaryProfileStore(store(for: profileScope))
+    }
+
     /// Deletes the given profiles' settings suites and the pre-profile copies
     /// in `.standard`, so sign-out leaves no add-ons, API keys, or preferences
     /// behind. Points `current` back at `.standard` first so nothing keeps
@@ -13667,10 +13808,22 @@ enum ProfileSettings {
         activeProfileID = nil
         IPTVSourceStore.removeAllSources(profileIDs: profileIds)
         let simklTokenStorage = SimklKeychainTokenStorage()
+        let wetrakrTokenStorage = WeTrakrKeychainTokenStorage()
         let mdbListTokenStorage = MdbListKeychainTokenStorage()
         for id in Set(profileIds) where !id.isEmpty {
-            HomeCatalogPayloadStore.removeAll(in: store(for: id), profileID: id)
-            simklTokenStorage.setAccessToken(nil, for: id)
+            let profileDefaults = store(for: id)
+            _ = ProviderCredentialStore.removeAll(in: profileDefaults, profileScope: id)
+            HomeCatalogPayloadStore.removeAll(in: profileDefaults, profileID: id)
+            SimklAuthStore.clearAuth(
+                profileScope: id,
+                store: profileDefaults,
+                tokenStorage: simklTokenStorage
+            )
+            WeTrakrAuthStore.clearAuth(
+                profileScope: id,
+                store: profileDefaults,
+                tokenStorage: wetrakrTokenStorage
+            )
             MdbListAuthStore.clearAuth(
                 profileScope: id,
                 store: store(for: id),
@@ -13701,6 +13854,11 @@ enum ProfileSettings {
             store: .standard,
             tokenStorage: simklTokenStorage
         )
+        WeTrakrAuthStore.clearAuth(
+            profileScope: "default",
+            store: .standard,
+            tokenStorage: wetrakrTokenStorage
+        )
         MdbListAuthStore.clearAuth(
             profileScope: "default",
             store: .standard,
@@ -13713,6 +13871,10 @@ enum ProfileSettings {
         // Interrupted Jellyfin syncs keep the server's library listing in checkpoint pages.
         JellyfinSyncCheckpoints.eraseAll()
         LargePayloadStore.purgeLegacyOversizedPreferences(in: .standard)
+        _ = ProviderCredentialStore.removeAll(in: .standard, profileScope: "default")
+        if let primaryProfileId = Set(profileIds).first(where: { isPrimaryCredentialScope($0) }) {
+            _ = ProviderCredentialStore.removeAll(in: .standard, profileScope: primaryProfileId)
+        }
         for key in SettingsKey.all {
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -13740,7 +13902,9 @@ enum ProfileSettings {
         }
         clearTraktProfileState(in: destination)
         clearSimklProfileState(in: destination, profileScope: profileId)
+        clearWeTrakrProfileState(in: destination, profileScope: profileId)
         clearMdbListProfileState(in: destination, profileScope: profileId)
+        _ = ProviderCredentialStore.removeAll(in: destination, profileScope: profileId)
         // Secrets never cross profile boundaries. Keep AI translation disabled
         // until this profile explicitly supplies its own Keychain credential.
         destination.set(false, forKey: SettingsKey.aiSubtitlesEnabled)
@@ -13832,6 +13996,47 @@ enum ProfileSettings {
         RemoteTrackingState.normalizeMoreLikeThisSource(in: store)
     }
 
+    private static func clearWeTrakrProfileState(in store: UserDefaults, profileScope: String) {
+        store.removeObject(forKey: SettingsKey.wetrakrClientID)
+        store.removeObject(forKey: SettingsKey.wetrakrClientSecret)
+        store.removeObject(forKey: SettingsKey.wetrakrConnected)
+        store.removeObject(forKey: SettingsKey.wetrakrAccessToken)
+        store.removeObject(forKey: SettingsKey.wetrakrRefreshToken)
+        WeTrakrAuthStore.clearAuth(
+            profileScope: profileScope,
+            store: store,
+            tokenStorage: WeTrakrKeychainTokenStorage()
+        )
+        RemoteTrackingState.normalizeWatchProgressSource(in: store)
+        RemoteTrackingState.normalizeLibrarySource(in: store)
+    }
+
+    private static func migrateOAuthMirrorsFromStandard(in profileStore: UserDefaults, profileScope: String) {
+        let keychain = SystemProviderCredentialKeychain.shared
+        let tokenMirrors: [(account: String, key: String, service: String, authMarker: String)] = [
+            ("accessToken.\(profileScope)", SettingsKey.simklAccessToken, "com.nuvio.tv.simkl.auth", "nuvio.tv.simkl.auth.hasAccessToken"),
+            ("refreshToken.\(profileScope)", SettingsKey.simklRefreshToken, "com.nuvio.tv.simkl.auth", "nuvio.tv.simkl.auth.hasAccessToken"),
+            ("accessToken.\(profileScope)", SettingsKey.wetrakrAccessToken, "com.nuvio.tv.wetrakr.auth", "nuvio.tv.wetrakr.auth.hasAccessToken"),
+            ("refreshToken.\(profileScope)", SettingsKey.wetrakrRefreshToken, "com.nuvio.tv.wetrakr.auth", "nuvio.tv.wetrakr.auth.hasAccessToken")
+        ]
+        for mirror in tokenMirrors {
+            guard profileStore.bool(forKey: mirror.authMarker),
+                  let legacy = UserDefaults.standard.string(forKey: mirror.key),
+                  !legacy.isEmpty else { continue }
+            switch keychain.read(service: mirror.service, account: mirror.account) {
+            case .value:
+                UserDefaults.standard.removeObject(forKey: mirror.key)
+            case .missing:
+                guard keychain.write(legacy, service: mirror.service, account: mirror.account),
+                      case .value(let durable) = keychain.read(service: mirror.service, account: mirror.account),
+                      durable == legacy else { continue }
+                UserDefaults.standard.removeObject(forKey: mirror.key)
+            case .failed:
+                continue
+            }
+        }
+    }
+
     private static func migrateMdbListIsolationIfNeeded(
         in store: UserDefaults,
         profileScope: String,
@@ -13845,7 +14050,12 @@ enum ProfileSettings {
     }
 
     private static func clearMdbListProfileState(in store: UserDefaults, profileScope: String) {
-        store.removeObject(forKey: SettingsKey.mdbListApiKey)
+        _ = ProviderCredentialStore.set(
+            nil,
+            forKey: SettingsKey.mdbListApiKey,
+            in: store,
+            profileScope: profileScope
+        )
         store.removeObject(forKey: SettingsKey.mdbListEnabled)
         MdbListAuthStore.clearAuth(
             profileScope: profileScope,
@@ -14006,6 +14216,8 @@ struct DetailsUiState {
     /// An anime's reviews from AniList and MAL (`AnimeReviews`), shown with the comments.
     var aniListReviews: [TraktCommentReview] = []
     var malReviews: [TraktCommentReview] = []
+    /// IMDb parental guide advisories (violence, profanity, nudity, etc.), loaded when enabled in Details Page settings.
+    var parentalGuide: [PlayerContentWarning] = []
     var isLoadingEnrichment: Bool = false
 }
 

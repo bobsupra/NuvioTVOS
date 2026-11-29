@@ -65,7 +65,7 @@ enum TopShelfCustomPosters {
         let store = ProfileSettings.current
         let pattern = store.string(forKey: SettingsKey.customPosterURLPattern) ?? ""
         guard !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return (nil, nil) }
-        let screens = "all"
+        let screens = store.string(forKey: SettingsKey.customPosterEnabledScreens)
         func resolved(_ shape: String) -> String? {
             CustomPosterURLResolver.resolve(
                 pattern: pattern, meta: meta, screen: screen, enabledScreens: screens, shape: shape)
@@ -476,12 +476,15 @@ private final class TopShelfRatingsConfigurationObserver: @unchecked Sendable {
         ) { [weak self] _ in
             self?.settingsDidChange()
         }
+        // UserDefaults writes can hold a store lock; this Task hops to MainActor without blocking the posting thread.
         let defaultsObserver = center.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: nil,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
-            self?.settingsDidChange()
+            Task { @MainActor [weak self] in
+                self?.settingsDidChange()
+            }
         }
         lock.withLock { observers = [configurationObserver, defaultsObserver] }
         // Refresh once after the bridge is installed so records written by the previous

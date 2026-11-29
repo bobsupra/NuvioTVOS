@@ -301,6 +301,42 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         ), "A stopped coordinator load cannot receive grace")
     }
 
+    @MainActor
+    func testLoopbackStreamSourceURLReceivesStartupWatchdogGraceOnlyWhenOwnedBySession() {
+        let coordinator = PlaybackSessionCoordinator(
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        defer { coordinator.stopAll() }
+
+        let localStreamURL = URL(string: "http://127.0.0.1:8888/stream/session-1")!
+        let unrelatedLoopbackURL = URL(string: "http://127.0.0.1:8888/stream/other-session")!
+        let witness = coordinator.mpvController.loadfileOpenWitness
+
+        // Unowned loopback URL keeps the no-grace policy.
+        coordinator.load(PlaybackLoadRequest(videoURL: unrelatedLoopbackURL))
+        witness.reset()
+        witness.arm(entryID: 50)
+        XCTAssertFalse(coordinator.shouldGrantStartupWatchdogGrace(
+            generation: coordinator.loadGeneration,
+            graceAlreadyGranted: false
+        ), "Unrelated 127.0.0.1 URLs without local stream ownership must not receive startup grace")
+
+        // Owned local torrent/Usenet loopback URL gets startup grace like remote HTTP.
+        coordinator.torrentStreamSourceURL = localStreamURL
+        coordinator.load(PlaybackLoadRequest(videoURL: localStreamURL))
+        witness.reset()
+        witness.arm(entryID: 51)
+        XCTAssertTrue(coordinator.shouldGrantStartupWatchdogGrace(
+            generation: coordinator.loadGeneration,
+            graceAlreadyGranted: false
+        ), "Owned local torrent/Usenet loopback stream must receive startup watchdog grace")
+        XCTAssertFalse(coordinator.shouldGrantStartupWatchdogGrace(
+            generation: coordinator.loadGeneration,
+            graceAlreadyGranted: true
+        ), "One load can receive only one coordinator grace window")
+    }
+
     func testDebridAndTorrentAcceptISOExtensions() {
         XCTAssertTrue(DebridVideo.isPlayable("Movie.1080p.BluRay.iso"))
         XCTAssertTrue(DebridVideo.isPlayable("Disc.IMG"))
@@ -3026,6 +3062,292 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     }
 
     @MainActor
+    func testPreferredSubtitleFormatPicksSRTAheadOfPGSAndRespectsLanguageAndForcedPolicies() throws {
+        let savedSubtitleLanguages = ProfileSettings.current.string(forKey: SettingsKey.subtitleLanguages)
+        let savedAudioLanguage = ProfileSettings.current.string(forKey: SettingsKey.audioLanguage)
+        let savedSmartMatching = ProfileSettings.current.object(forKey: SettingsKey.smartSubtitleMatching)
+        let savedForcedSubtitles = ProfileSettings.current.object(forKey: SettingsKey.forcedSubtitles)
+        let savedPreferExternal = ProfileSettings.current.object(forKey: SettingsKey.preferExternalSubtitles)
+        let savedFormat = ProfileSettings.current.string(forKey: SettingsKey.preferredSubtitleFormat)
+        addTeardownBlock {
+            if let savedSubtitleLanguages {
+                ProfileSettings.current.set(savedSubtitleLanguages, forKey: SettingsKey.subtitleLanguages)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.subtitleLanguages)
+            }
+            if let savedAudioLanguage {
+                ProfileSettings.current.set(savedAudioLanguage, forKey: SettingsKey.audioLanguage)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.audioLanguage)
+            }
+            if let savedSmartMatching {
+                ProfileSettings.current.set(savedSmartMatching, forKey: SettingsKey.smartSubtitleMatching)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.smartSubtitleMatching)
+            }
+            if let savedForcedSubtitles {
+                ProfileSettings.current.set(savedForcedSubtitles, forKey: SettingsKey.forcedSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.forcedSubtitles)
+            }
+            if let savedPreferExternal {
+                ProfileSettings.current.set(savedPreferExternal, forKey: SettingsKey.preferExternalSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.preferExternalSubtitles)
+            }
+            if let savedFormat {
+                ProfileSettings.current.set(savedFormat, forKey: SettingsKey.preferredSubtitleFormat)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.preferredSubtitleFormat)
+            }
+        }
+
+        ProfileSettings.current.set(SubtitleLanguagePreferences.encode(["English"]), forKey: SettingsKey.subtitleLanguages)
+        ProfileSettings.current.set("Japanese", forKey: SettingsKey.audioLanguage)
+        ProfileSettings.current.set(true, forKey: SettingsKey.smartSubtitleMatching)
+        ProfileSettings.current.set(false, forKey: SettingsKey.forcedSubtitles)
+        ProfileSettings.current.set(false, forKey: SettingsKey.preferExternalSubtitles)
+        ProfileSettings.current.set(SubtitleFormatPreference.srt.rawValue, forKey: SettingsKey.preferredSubtitleFormat)
+
+        let pgsTrack = SubtitleTrack(id: "2", name: "English", language: "eng", isSelected: false, codec: "hdmv_pgs_subtitle")
+        let srtTrack = SubtitleTrack(id: "3", name: "English", language: "eng", isSelected: false, codec: "subrip")
+        let assTrack = SubtitleTrack(id: "4", name: "English", language: "eng", isSelected: false, codec: "ass")
+
+        // Format classifier coverage
+        XCTAssertTrue(SubtitleFormatPreference.srt.matches(srtTrack))
+        XCTAssertFalse(SubtitleFormatPreference.srt.matches(pgsTrack))
+        XCTAssertTrue(SubtitleFormatPreference.text.matches(srtTrack))
+        XCTAssertTrue(SubtitleFormatPreference.text.matches(assTrack))
+        XCTAssertFalse(SubtitleFormatPreference.text.matches(pgsTrack))
+        XCTAssertTrue(SubtitleFormatPreference.pgs.matches(pgsTrack))
+
+        // SRT is picked ahead of PGS even if backend auto-selected PGS first (exercising syncTracks + PlaybackTrackInfo.detail -> SubtitleTrack.codec).
+        let coordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil },
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+        }
+        coordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/format-srt-over-pgs.mkv")!))
+        coordinator.mpvController.audioTracks = [
+            PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "Japanese", lang: "jpn", selected: true, externalFilename: "")
+        ]
+        coordinator.mpvController.subtitleTracks = [
+            PlaybackTrackInfo(index: 0, id: 2, type: "sub", title: "English", lang: "eng", selected: true, externalFilename: "", detail: "hdmv_pgs_subtitle"),
+            PlaybackTrackInfo(index: 1, id: 3, type: "sub", title: "English", lang: "eng", selected: false, externalFilename: "", detail: "subrip")
+        ]
+        model.syncTracks()
+        XCTAssertEqual(model.subtitles.first(where: { $0.isSelected })?.id, "3")
+
+        // Falls back normally when SRT is unavailable.
+        let fallbackCoordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil },
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let fallbackModel = PlayerViewModel(sessionCoordinator: fallbackCoordinator)
+        defer {
+            fallbackModel.shutdown()
+            fallbackCoordinator.stopAll()
+        }
+        fallbackCoordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/format-fallback.mkv")!))
+        fallbackCoordinator.mpvController.audioTracks = [
+            PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "Japanese", lang: "jpn", selected: true, externalFilename: "")
+        ]
+        fallbackCoordinator.mpvController.subtitleTracks = [
+            PlaybackTrackInfo(index: 0, id: 2, type: "sub", title: "English", lang: "eng", selected: false, externalFilename: "", detail: "hdmv_pgs_subtitle")
+        ]
+        fallbackModel.syncTracks()
+        XCTAssertEqual(fallbackModel.subtitles.first(where: { $0.isSelected })?.id, "2")
+
+        // Respects language priority over format preference (Czech PGS beats English SRT).
+        ProfileSettings.current.set(SubtitleLanguagePreferences.encode(["Czech", "English"]), forKey: SettingsKey.subtitleLanguages)
+        let langPriorityCoordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil },
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let langPriorityModel = PlayerViewModel(sessionCoordinator: langPriorityCoordinator)
+        defer {
+            langPriorityModel.shutdown()
+            langPriorityCoordinator.stopAll()
+        }
+        langPriorityCoordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/format-lang-priority.mkv")!))
+        langPriorityCoordinator.mpvController.audioTracks = [
+            PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "Japanese", lang: "jpn", selected: true, externalFilename: "")
+        ]
+        langPriorityCoordinator.mpvController.subtitleTracks = [
+            PlaybackTrackInfo(index: 0, id: 3, type: "sub", title: "English", lang: "eng", selected: false, externalFilename: "", detail: "subrip"),
+            PlaybackTrackInfo(index: 1, id: 5, type: "sub", title: "Czech", lang: "cze", selected: false, externalFilename: "", detail: "pgssub")
+        ]
+        langPriorityModel.syncTracks()
+        XCTAssertEqual(langPriorityModel.subtitles.first(where: { $0.isSelected })?.id, "5")
+
+        // Respects forced-subtitle policy (forced SRT beats forced PGS; never picks full SRT).
+        ProfileSettings.current.set(SubtitleLanguagePreferences.encode(["English"]), forKey: SettingsKey.subtitleLanguages)
+        ProfileSettings.current.set("English", forKey: SettingsKey.audioLanguage)
+        ProfileSettings.current.set(true, forKey: SettingsKey.forcedSubtitles)
+        let forcedCoordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil },
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let forcedModel = PlayerViewModel(sessionCoordinator: forcedCoordinator)
+        defer {
+            forcedModel.shutdown()
+            forcedCoordinator.stopAll()
+        }
+        forcedCoordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/format-forced.mkv")!))
+        forcedCoordinator.mpvController.audioTracks = [
+            PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "English", lang: "eng", selected: true, externalFilename: "")
+        ]
+        forcedCoordinator.mpvController.subtitleTracks = [
+            PlaybackTrackInfo(index: 0, id: 3, type: "sub", title: "English", lang: "eng", selected: false, externalFilename: "", isForced: false, detail: "subrip"),
+            PlaybackTrackInfo(index: 1, id: 6, type: "sub", title: "English Forced", lang: "eng", selected: false, externalFilename: "", isForced: true, detail: "hdmv_pgs_subtitle"),
+            PlaybackTrackInfo(index: 2, id: 7, type: "sub", title: "English Forced", lang: "eng", selected: false, externalFilename: "", isForced: true, detail: "subrip")
+        ]
+        forcedModel.syncTracks()
+        XCTAssertEqual(forcedModel.subtitles.first(where: { $0.isSelected })?.id, "7")
+
+        // Preloading external subtitles also honors preferred format.
+        let extVTT = NuvioSubtitle(url: "https://example.test/en.vtt", language: "eng", label: "English")
+        let extSRT = NuvioSubtitle(url: "https://example.test/en.srt", language: "eng", label: "English")
+        XCTAssertEqual(
+            PlayerViewModel.smartMatchedSubtitles(in: [extVTT, extSRT], preferredFormat: .srt).map(\.url),
+            [extSRT.url]
+        )
+    }
+
+    @MainActor
+    func testForcedSubtitlePolicyAppliesWithUntaggedAudioAndEarlyExternalSubtitles() throws {
+        let savedSubtitleLanguages = ProfileSettings.current.string(forKey: SettingsKey.subtitleLanguages)
+        let savedAudioLanguage = ProfileSettings.current.string(forKey: SettingsKey.audioLanguage)
+        let savedSmartMatching = ProfileSettings.current.object(forKey: SettingsKey.smartSubtitleMatching)
+        let savedForcedSubtitles = ProfileSettings.current.object(forKey: SettingsKey.forcedSubtitles)
+        let savedPreferExternal = ProfileSettings.current.object(forKey: SettingsKey.preferExternalSubtitles)
+        addTeardownBlock {
+            if let savedSubtitleLanguages {
+                ProfileSettings.current.set(savedSubtitleLanguages, forKey: SettingsKey.subtitleLanguages)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.subtitleLanguages)
+            }
+            if let savedAudioLanguage {
+                ProfileSettings.current.set(savedAudioLanguage, forKey: SettingsKey.audioLanguage)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.audioLanguage)
+            }
+            if let savedSmartMatching {
+                ProfileSettings.current.set(savedSmartMatching, forKey: SettingsKey.smartSubtitleMatching)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.smartSubtitleMatching)
+            }
+            if let savedForcedSubtitles {
+                ProfileSettings.current.set(savedForcedSubtitles, forKey: SettingsKey.forcedSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.forcedSubtitles)
+            }
+            if let savedPreferExternal {
+                ProfileSettings.current.set(savedPreferExternal, forKey: SettingsKey.preferExternalSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.preferExternalSubtitles)
+            }
+        }
+
+        // 1. Untagged ("und") audio track uses content metadata language so preferred-language films get forced subs instead of full.
+        let untaggedAudio = AudioTrack(id: "1", name: "AAC 5.1", language: "und", isSelected: true)
+        XCTAssertEqual(
+            PlayerViewModel.automaticSubtitlePolicy(
+                selectedAudio: untaggedAudio,
+                preferredAudioLanguage: "English",
+                preferredSubtitleLanguages: ["English"],
+                allowForcedSubtitles: true,
+                contentLanguage: "en"
+            ),
+            .forced(language: "English")
+        )
+        // Foreign content language still receives full subtitles when audio is untagged.
+        XCTAssertEqual(
+            PlayerViewModel.automaticSubtitlePolicy(
+                selectedAudio: untaggedAudio,
+                preferredAudioLanguage: "English",
+                preferredSubtitleLanguages: ["English"],
+                allowForcedSubtitles: true,
+                contentLanguage: "ja"
+            ),
+            .preferredLanguages(["English"])
+        )
+
+        // 2. Even if an add-on full subtitle queued before audioTracks with Original audio, once English audio + forced subtitle arrive, forced wins over full.
+        ProfileSettings.current.set(SubtitleLanguagePreferences.encode(["English"]), forKey: SettingsKey.subtitleLanguages)
+        ProfileSettings.current.set("Original", forKey: SettingsKey.audioLanguage)
+        ProfileSettings.current.set(true, forKey: SettingsKey.smartSubtitleMatching)
+        ProfileSettings.current.set(true, forKey: SettingsKey.forcedSubtitles)
+        ProfileSettings.current.set(false, forKey: SettingsKey.preferExternalSubtitles)
+
+        let coordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil },
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+        }
+        coordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/forced-early-ext.mkv")!))
+        model.activeMeta = NuvioMeta(id: "tt-forced-early-ext", name: "English Movie", type: "movie")
+
+        let fullAddon = NuvioSubtitle(url: "https://example.test/en-full.srt", language: "eng", label: "English")
+        model.mergeExternalSubtitles([fullAddon])
+
+        coordinator.mpvController.audioTracks = [
+            PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "English", lang: "eng", selected: true, externalFilename: "")
+        ]
+        coordinator.mpvController.subtitleTracks = [
+            PlaybackTrackInfo(index: 0, id: 2, type: "sub", title: "English", lang: "eng", selected: true, externalFilename: "", isForced: false),
+            PlaybackTrackInfo(index: 1, id: 3, type: "sub", title: "English Forced", lang: "eng", selected: false, externalFilename: "", isForced: true)
+        ]
+        model.syncTracks()
+
+        XCTAssertEqual(model.subtitles.first(where: { $0.isSelected })?.id, "3")
+        XCTAssertFalse(model.isExternalSubtitleSelected(fullAddon))
+
+        // 3. If no forced track exists while an early external full subtitle is still pending (or off already appears selected mid-load), forced policy clears pending external selection, locks preference, and keeps subtitles off instead of falling back to full.
+        let noForcedCoordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil },
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let noForcedModel = PlayerViewModel(sessionCoordinator: noForcedCoordinator)
+        defer {
+            noForcedModel.shutdown()
+            noForcedCoordinator.stopAll()
+        }
+        noForcedCoordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/forced-no-forced-track.mkv")!))
+        noForcedModel.activeMeta = NuvioMeta(id: "tt-forced-no-track", name: "English Movie", type: "movie")
+        noForcedModel.mergeExternalSubtitles([fullAddon])
+
+        noForcedCoordinator.mpvController.audioTracks = [
+            PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "English", lang: "eng", selected: true, externalFilename: "")
+        ]
+        noForcedModel.syncTracks()
+        XCTAssertFalse(noForcedModel.didApplySubtitlePreference)
+
+        noForcedCoordinator.mpvController.subtitleTracks = [
+            PlaybackTrackInfo(index: 0, id: 2, type: "sub", title: "English", lang: "eng", selected: false, externalFilename: "", isForced: false)
+        ]
+        noForcedModel.syncTracks()
+
+        XCTAssertTrue(noForcedModel.didApplySubtitlePreference)
+        XCTAssertEqual(noForcedModel.subtitles.first(where: { $0.isSelected })?.id, "off")
+        XCTAssertFalse(noForcedModel.hasSelectedExternalSubtitle)
+    }
+
+    @MainActor
     func testAetherOverlayStatePublishesClockIndependently() {
         let state = AetherSubtitleOverlayState()
         state.updateSourceTime(12.5)
@@ -3285,6 +3607,60 @@ private final class TraktHistoryURLProtocolStub: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+/// Trakt for a drain of the history queue: the movie history is empty until a play is
+/// posted, then holds each posted play at `watchedAt`. Records the IMDb id of every post.
+private final class TraktQueueDrainMock: @unchecked Sendable {
+    private let lock = NSLock()
+    private let watchedAt: String
+    private var _postedIMDbIDs: [String] = []
+
+    init(watchedAt: String) {
+        self.watchedAt = watchedAt
+    }
+
+    var postedIMDbIDs: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return _postedIMDbIDs
+    }
+
+    func handle(_ request: URLRequest) throws -> TraktStubReply {
+        lock.lock(); defer { lock.unlock() }
+        let path = request.url?.path ?? ""
+        let method = request.httpMethod ?? "GET"
+
+        if method == "GET", path == "/users/me/history/movies" {
+            let rows: [[String: Any]] = _postedIMDbIDs.enumerated().map { index, imdb in
+                [
+                    "id": 700 + index,
+                    "watched_at": watchedAt,
+                    "movie": ["title": "Posted", "year": 2026, "ids": ["imdb": imdb]]
+                ]
+            }
+            return TraktStubReply(
+                statusCode: 200,
+                headers: ["Content-Type": "application/json", "x-pagination-page-count": "1"],
+                data: try JSONSerialization.data(withJSONObject: rows)
+            )
+        }
+
+        if method == "POST", path == "/sync/history" {
+            let data = try XCTUnwrap(GeminiURLProtocolStub.body(from: request))
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let items = (object["movies"] as? [[String: Any]]) ?? (object["shows"] as? [[String: Any]]) ?? []
+            let ids = try XCTUnwrap(items.first?["ids"] as? [String: Any])
+            _postedIMDbIDs.append(try XCTUnwrap(ids["imdb"] as? String))
+            let added: [String: Any] = ["added": ["movies": 1, "episodes": 1], "not_found": ["movies": [], "shows": []]]
+            return TraktStubReply(
+                statusCode: 201,
+                headers: ["Content-Type": "application/json"],
+                data: try JSONSerialization.data(withJSONObject: added)
+            )
+        }
+
+        throw URLError(.unsupportedURL)
+    }
 }
 
 private final class TraktCompletionHistoryMock: @unchecked Sendable {
@@ -4238,6 +4614,128 @@ final class TraktCompletionHistoryTests: XCTestCase {
         XCTAssertEqual(aggregate.count, 1)
         XCTAssertEqual(aggregate.first?.watchCountsBySource[TraktWatchProgressSource.trakt.rawValue], 2)
         XCTAssertEqual(aggregate.first?.watchedAt, later)
+    }
+
+    /// A finished playback Trakt has no id for stopped the queue for good, ahead of every
+    /// later one, and an add-on's prefix ("cotonet:tt…") hid the IMDb id of the next.
+    @MainActor
+    func testCompletionBehindOneTraktCannotIdentifyIsSentByItsPrefixedIMDbID() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        let unknown = NuvioMeta(id: "kitsu:4242", name: "Unknown To Trakt", type: "movie", year: 2026)
+        let prefixed = NuvioMeta(id: "cotonet:tt7654321", name: "Prefixed Movie", type: "movie", year: 2026)
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            unknown, completionID: "unknown-completion", source: .trakt, completionAccounts: accounts
+        ))
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            prefixed, completionID: "prefixed-completion", source: .trakt, completionAccounts: accounts
+        ))
+        let prefixedEvent = try XCTUnwrap(
+            WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id)
+                .first { $0.meta.id == prefixed.id }
+        )
+
+        let mock = TraktQueueDrainMock(
+            watchedAt: TraktHistoryService.completionMinuteTimestamp(prefixedEvent.watchedAt)
+        )
+        let session = makeQueueDrainSession(mock: mock)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertTrue(flushed)
+        XCTAssertTrue(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).isEmpty)
+        XCTAssertEqual(mock.postedIMDbIDs, ["tt7654321"])
+    }
+
+    /// The same for marks made by hand, such as Mark as watched.
+    @MainActor
+    func testMarkBehindOneTraktCannotIdentifyIsSentByItsPrefixedIMDbID() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let unknown = NuvioMeta(id: "kitsu:4243", name: "Unknown Show", type: "series")
+        let prefixed = NuvioMeta(id: "ptgdrive:tt7654322", name: "Prefixed Show", type: "series")
+        XCTAssertTrue(WatchedStore.markWatched(unknown, season: 1, episode: 1))
+        XCTAssertTrue(WatchedStore.markWatched(prefixed, season: 1, episode: 2))
+
+        let mock = TraktQueueDrainMock(watchedAt: "")
+        let session = makeQueueDrainSession(mock: mock)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertTrue(flushed)
+        XCTAssertTrue(WatchedStore.pendingProviderMutations(provider: .trakt, profileId: profile.id).isEmpty)
+        XCTAssertEqual(mock.postedIMDbIDs, ["tt7654322"])
+    }
+
+    /// Home reloads Trakt's Continue Watching once a drain has sent writes, as after a direct
+    /// history write. Before, it caught up only on the next launch. A drain that sends nothing
+    /// asks for no reload, so the sync a reload starts doesn't set off another one.
+    @MainActor
+    func testDrainThatSendsAWriteReloadsContinueWatchingAndAnEmptyOneDoesNot() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        XCTAssertTrue(WatchedStore.markWatched(
+            NuvioMeta(id: "tt7654323", name: "Plain Show", type: "series"),
+            season: 1,
+            episode: 3
+        ))
+        let mock = TraktQueueDrainMock(watchedAt: "")
+        let session = makeQueueDrainSession(mock: mock)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+        // The mark posts its own notifications; let those go out before counting.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let reloads = RequestCounter()
+        let observer = NotificationCenter.default.addObserver(
+            forName: TraktSettingsStore.continueWatchingChangedNotification,
+            object: nil,
+            queue: nil
+        ) { _ in reloads.increment() }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let sent = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+        XCTAssertTrue(sent)
+        XCTAssertEqual(mock.postedIMDbIDs, ["tt7654323"])
+        XCTAssertGreaterThanOrEqual(reloads.value, 1)
+
+        let afterSending = reloads.value
+        let nothingLeft = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+        XCTAssertTrue(nothingLeft)
+        XCTAssertEqual(reloads.value, afterSending, "a drain that sends nothing asks for no reload")
+    }
+
+    private func makeQueueDrainSession(mock: TraktQueueDrainMock) -> URLSession {
+        TraktHistoryURLProtocolStub.handler = { try mock.handle($0) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        return URLSession(configuration: configuration)
     }
 
     @MainActor
@@ -7369,5 +7867,275 @@ final class LibraryStoreSyncTests: XCTestCase {
         let selectedSub = model.subtitles.first(where: { $0.isSelected })
         XCTAssertEqual(selectedSub?.name, "Spanish")
         XCTAssertEqual(selectedSub?.id, "7")
+    }
+
+    @MainActor
+    func testLateExternalEnglishSubtitlesBeforeAudioTracksAreSelectedWhenForeignAudioArrives() throws {
+        let savedSubtitleLanguages = ProfileSettings.current.string(forKey: SettingsKey.subtitleLanguages)
+        let savedAudioLanguage = ProfileSettings.current.string(forKey: SettingsKey.audioLanguage)
+        let savedSmartMatching = ProfileSettings.current.object(forKey: SettingsKey.smartSubtitleMatching)
+        let savedForcedSubtitles = ProfileSettings.current.object(forKey: SettingsKey.forcedSubtitles)
+        let savedPreferExternal = ProfileSettings.current.object(forKey: SettingsKey.preferExternalSubtitles)
+        addTeardownBlock {
+            if let savedSubtitleLanguages {
+                ProfileSettings.current.set(savedSubtitleLanguages, forKey: SettingsKey.subtitleLanguages)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.subtitleLanguages)
+            }
+            if let savedAudioLanguage {
+                ProfileSettings.current.set(savedAudioLanguage, forKey: SettingsKey.audioLanguage)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.audioLanguage)
+            }
+            if let savedSmartMatching {
+                ProfileSettings.current.set(savedSmartMatching, forKey: SettingsKey.smartSubtitleMatching)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.smartSubtitleMatching)
+            }
+            if let savedForcedSubtitles {
+                ProfileSettings.current.set(savedForcedSubtitles, forKey: SettingsKey.forcedSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.forcedSubtitles)
+            }
+            if let savedPreferExternal {
+                ProfileSettings.current.set(savedPreferExternal, forKey: SettingsKey.preferExternalSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.preferExternalSubtitles)
+            }
+        }
+
+        ProfileSettings.current.set(SubtitleLanguagePreferences.encode(["English"]), forKey: SettingsKey.subtitleLanguages)
+        ProfileSettings.current.set("English", forKey: SettingsKey.audioLanguage)
+        ProfileSettings.current.set(true, forKey: SettingsKey.smartSubtitleMatching)
+        ProfileSettings.current.set(true, forKey: SettingsKey.forcedSubtitles)
+        ProfileSettings.current.set(false, forKey: SettingsKey.preferExternalSubtitles)
+
+        let coordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil },
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+        }
+        coordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/early-ext-before-audio.mkv")!))
+        model.activeMeta = NuvioMeta(id: "tt-early-ext", name: "Early Ext", type: "movie")
+
+        // External subtitles arrive before the demuxer publishes audio tracks.
+        let englishAddon = NuvioSubtitle(url: "https://example.test/en.srt", language: "eng", label: "English")
+        model.mergeExternalSubtitles([englishAddon])
+
+        // Demuxer opens with Japanese audio and only a non-English embedded subtitle.
+        coordinator.mpvController.audioTracks = [
+            PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "Japanese", lang: "jpn", selected: true, externalFilename: "")
+        ]
+        coordinator.mpvController.subtitleTracks = [
+            PlaybackTrackInfo(index: 0, id: 2, type: "sub", title: "Spanish", lang: "spa", selected: false, externalFilename: "")
+        ]
+
+        // Running preference matching must pick up the already-fetched English external subtitle instead of locking to Off.
+        model.syncTracks()
+
+        XCTAssertTrue(model.isExternalSubtitleSelected(englishAddon))
+        XCTAssertTrue(model.pendingExternalSubtitles.contains(where: { $0.url == englishAddon.url }))
+    }
+
+    @MainActor
+    func testHandoffBeforeSubtitleSelectionDoesNotLockMPVToOff() throws {
+        let savedSubtitleLanguages = ProfileSettings.current.string(forKey: SettingsKey.subtitleLanguages)
+        let savedAudioLanguage = ProfileSettings.current.string(forKey: SettingsKey.audioLanguage)
+        let savedSmartMatching = ProfileSettings.current.object(forKey: SettingsKey.smartSubtitleMatching)
+        let savedForcedSubtitles = ProfileSettings.current.object(forKey: SettingsKey.forcedSubtitles)
+        addTeardownBlock {
+            if let savedSubtitleLanguages {
+                ProfileSettings.current.set(savedSubtitleLanguages, forKey: SettingsKey.subtitleLanguages)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.subtitleLanguages)
+            }
+            if let savedAudioLanguage {
+                ProfileSettings.current.set(savedAudioLanguage, forKey: SettingsKey.audioLanguage)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.audioLanguage)
+            }
+            if let savedSmartMatching {
+                ProfileSettings.current.set(savedSmartMatching, forKey: SettingsKey.smartSubtitleMatching)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.smartSubtitleMatching)
+            }
+            if let savedForcedSubtitles {
+                ProfileSettings.current.set(savedForcedSubtitles, forKey: SettingsKey.forcedSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.forcedSubtitles)
+            }
+        }
+
+        ProfileSettings.current.set(SubtitleLanguagePreferences.encode(["English"]), forKey: SettingsKey.subtitleLanguages)
+        ProfileSettings.current.set("Japanese", forKey: SettingsKey.audioLanguage)
+        ProfileSettings.current.set(true, forKey: SettingsKey.smartSubtitleMatching)
+        ProfileSettings.current.set(false, forKey: SettingsKey.forcedSubtitles)
+
+        let aether = try XCTUnwrap(AetherPlaybackController())
+        let coordinator = PlaybackSessionCoordinator(
+            aetherController: aether,
+            aetherControllerFactory: { aether },
+            engineSettingProvider: { "Auto" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+        }
+        coordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/handoff-no-sub.mkv")!))
+        model.subtitles = [SubtitleTrack(id: "off", name: "Off", language: "", isSelected: true)]
+
+        coordinator.handoffToMPV(reason: "Fallback before sub selection", resumeSeconds: 0)
+
+        coordinator.mpvController.audioTracks = [
+            PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "Japanese", lang: "jpn", selected: true, externalFilename: "")
+        ]
+        coordinator.mpvController.subtitleTracks = [
+            PlaybackTrackInfo(index: 0, id: 2, type: "sub", title: "English", lang: "eng", selected: false, externalFilename: "")
+        ]
+
+        model.syncTracks()
+
+        XCTAssertEqual(model.subtitles.first(where: { $0.isSelected })?.id, "2")
+    }
+
+    @MainActor
+    func testFailedExternalSubtitleFallsBackToNextCandidate() throws {
+        let savedSubtitleLanguages = ProfileSettings.current.string(forKey: SettingsKey.subtitleLanguages)
+        let savedSmartMatching = ProfileSettings.current.object(forKey: SettingsKey.smartSubtitleMatching)
+        let savedForcedSubtitles = ProfileSettings.current.object(forKey: SettingsKey.forcedSubtitles)
+        addTeardownBlock {
+            if let savedSubtitleLanguages {
+                ProfileSettings.current.set(savedSubtitleLanguages, forKey: SettingsKey.subtitleLanguages)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.subtitleLanguages)
+            }
+            if let savedSmartMatching {
+                ProfileSettings.current.set(savedSmartMatching, forKey: SettingsKey.smartSubtitleMatching)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.smartSubtitleMatching)
+            }
+            if let savedForcedSubtitles {
+                ProfileSettings.current.set(savedForcedSubtitles, forKey: SettingsKey.forcedSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.forcedSubtitles)
+            }
+        }
+
+        ProfileSettings.current.set(SubtitleLanguagePreferences.encode(["English"]), forKey: SettingsKey.subtitleLanguages)
+        ProfileSettings.current.set(true, forKey: SettingsKey.smartSubtitleMatching)
+        ProfileSettings.current.set(false, forKey: SettingsKey.forcedSubtitles)
+
+        let coordinator = PlaybackSessionCoordinator(aetherControllerFactory: { nil })
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+        }
+
+        let badSub = NuvioSubtitle(url: "https://example.test/broken.srt", language: "eng", label: "English 1")
+        let goodSub = NuvioSubtitle(url: "https://example.test/working.srt", language: "eng", label: "English 2")
+        model.audioTracks = [AudioTrack(id: "1", name: "Japanese", language: "jpn", isSelected: true)]
+        model.subtitles = [SubtitleTrack(id: "off", name: "Off", language: "", isSelected: true)]
+        model.mergeExternalSubtitles([badSub, goodSub])
+        XCTAssertTrue(model.isExternalSubtitleSelected(badSub))
+
+        model.handleExternalSubtitleLoadFailed(badSub.url)
+
+        XCTAssertTrue(model.failedExternalSubtitleURLs.contains(badSub.url))
+        XCTAssertFalse(model.isExternalSubtitleSelected(badSub))
+        XCTAssertTrue(model.isExternalSubtitleSelected(goodSub))
+    }
+
+    @MainActor
+    func testPreferExternalSubtitlesChoosesExternalOverEmbeddedOfSameLanguage() throws {
+        let savedSubtitleLanguages = ProfileSettings.current.string(forKey: SettingsKey.subtitleLanguages)
+        let savedSmartMatching = ProfileSettings.current.object(forKey: SettingsKey.smartSubtitleMatching)
+        let savedForcedSubtitles = ProfileSettings.current.object(forKey: SettingsKey.forcedSubtitles)
+        let savedPreferExternal = ProfileSettings.current.object(forKey: SettingsKey.preferExternalSubtitles)
+        addTeardownBlock {
+            if let savedSubtitleLanguages {
+                ProfileSettings.current.set(savedSubtitleLanguages, forKey: SettingsKey.subtitleLanguages)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.subtitleLanguages)
+            }
+            if let savedSmartMatching {
+                ProfileSettings.current.set(savedSmartMatching, forKey: SettingsKey.smartSubtitleMatching)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.smartSubtitleMatching)
+            }
+            if let savedForcedSubtitles {
+                ProfileSettings.current.set(savedForcedSubtitles, forKey: SettingsKey.forcedSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.forcedSubtitles)
+            }
+            if let savedPreferExternal {
+                ProfileSettings.current.set(savedPreferExternal, forKey: SettingsKey.preferExternalSubtitles)
+            } else {
+                ProfileSettings.current.removeObject(forKey: SettingsKey.preferExternalSubtitles)
+            }
+        }
+
+        ProfileSettings.current.set(SubtitleLanguagePreferences.encode(["English"]), forKey: SettingsKey.subtitleLanguages)
+        ProfileSettings.current.set(true, forKey: SettingsKey.smartSubtitleMatching)
+        ProfileSettings.current.set(false, forKey: SettingsKey.forcedSubtitles)
+        ProfileSettings.current.set(true, forKey: SettingsKey.preferExternalSubtitles)
+
+        let fileEnglish = SubtitleTrack(id: "2", name: "English", language: "eng", isSelected: true)
+        let extEnglish = NuvioSubtitle(url: "https://example.test/ext-en.srt", language: "eng", label: "English")
+
+        XCTAssertEqual(
+            PlayerViewModel.betterRankedAddonSubtitle(
+                selected: fileEnglish,
+                available: [extEnglish],
+                onTheirWay: [],
+                preferredLanguages: ["English"],
+                preferExternal: true
+            )?.url,
+            extEnglish.url
+        )
+
+        let aether = try XCTUnwrap(AetherPlaybackController())
+        let coordinator = PlaybackSessionCoordinator(
+            aetherController: aether,
+            aetherControllerFactory: { aether },
+            engineSettingProvider: { "Auto" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+        }
+        coordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/prefer-external.mkv")!))
+        model.activeMeta = NuvioMeta(id: "tt-prefer-ext", name: "Prefer Ext", type: "movie")
+        model.audioTracks = [AudioTrack(id: "1", name: "Japanese", language: "jpn", isSelected: true)]
+        model.subtitles = [SubtitleTrack(id: "off", name: "Off", language: "", isSelected: false), fileEnglish]
+
+        model.mergeExternalSubtitles([extEnglish])
+        XCTAssertTrue(model.isExternalSubtitleSelected(extEnglish))
+
+        let reg = AetherExternalSubtitleRegistration.make(subtitles: [extEnglish])
+        XCTAssertEqual(
+            reg.preferredInitialTrackID(
+                for: ["English"],
+                preferExternalSubtitles: true,
+                preferredAudioLanguages: ["Japanese"]
+            ),
+            AetherEngine.externalSubtitleTrackIDBase
+        )
+        XCTAssertNil(
+            reg.preferredInitialTrackID(
+                for: ["English"],
+                preferExternalSubtitles: false,
+                preferredAudioLanguages: ["Japanese"]
+            )
+        )
     }
 }

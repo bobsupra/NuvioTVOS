@@ -19,6 +19,7 @@ import AetherEngine
 @main
 struct NuvioTVApp: App {
     init() {
+        TVHomeDebugTrace.enabled = ProcessInfo.processInfo.arguments.contains("-TVHomeDebugTrace")
         let totalRam = ProcessInfo.processInfo.physicalMemory
         let isLegacyDevice = totalRam <= 2_500_000_000 // <= 2.5 GB (Apple TV HD)
         let memCapacity = isLegacyDevice ? (12 * 1024 * 1024) : (32 * 1024 * 1024)
@@ -72,6 +73,7 @@ struct NuvioTVApp: App {
                 ContentView()
                     .environmentObject(atvloadlyService)
                     .overlay { CardDisintegrationOverlay() }
+                    .overlay { LaunchSplashOverlay() }
             }
         }
     }
@@ -649,6 +651,11 @@ struct ContentView: View {
     @State private var partyLaunchID = UUID()
     @State private var partyDetailsOrigin: PartyDetailsOrigin?
     @State private var resolvedInitialScreen = false
+    /// Settings > Look > Appearance > Nuvio Branding: the Nuvio sign-in and
+    /// profile loading screens in place of the app's own.
+    /// Not `@AppStorage`: that redraws the root on every UserDefaults write (see `StoredFlag`).
+    @StateObject private var nuvioBrandingFlag = StoredFlag(NuvioBranding.key)
+    private var nuvioBranding: Bool { nuvioBrandingFlag.value }
     /// `nil` until tvOS has actually backgrounded the app, so the initial
     /// `.active` callback is never treated as a resume.
     @State private var backgroundedAt: Date?
@@ -687,6 +694,7 @@ struct ContentView: View {
     @State private var playbackCurrentEpisode: NuvioVideo?
     @State private var playbackIsActionPlaybackSession = false
     @State private var playbackOrigin: PlaybackOrigin = .main
+    @State private var playbackLiveProgrammes: [IPTVProgramme] = []
     @State private var playerDismissalHandoffGeneration: UInt = 0
     @State private var playerDismissalHandoffTarget: TVScreen?
     @State private var playbackLibraryWatchedContext: LibraryWatchedContext?
@@ -779,7 +787,7 @@ struct ContentView: View {
                 // bootstrap and raised the "Syncing your account" gate on every
                 // single relaunch, not just on a real sign-in.
                 if resolvedInitialScreen {
-                    LoginView(auth: authManager) {
+                    let onLoginContinue: () -> Void = {
                         // Successful authentication owns the initial account pull.
                         // Profile selection remains a later, deliberate switch and
                         // is no longer needed to kick-start a missed bootstrap.
@@ -789,6 +797,14 @@ struct ContentView: View {
                         withAnimation(.easeInOut(duration: 0.28)) {
                             awaitingPostLoginSync = syncManager.isPullingAccountProfiles
                             activeScreen = .profileSelection
+                        }
+                    }
+
+                    Group {
+                        if nuvioBranding {
+                            NuvioLoginView(auth: authManager, onContinue: onLoginContinue)
+                        } else {
+                            LoginView(auth: authManager, onContinue: onLoginContinue)
                         }
                     }
                     .transition(.opacity)
@@ -854,12 +870,24 @@ struct ContentView: View {
             // can settle before the user sees it. This applies equally to an
             // automatic cold launch and a newly selected profile.
             if isPreparingProfile {
-                ZStack {
-                    ProfileScopedRootBackground()
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(.white)
-                        .scaleEffect(1.8)
+                Group {
+                    if nuvioBranding {
+                        let profile = profileViewModel.activeProfile
+                        ProfileLoadingSplash(
+                            profile: profile,
+                            profileColor: profile.map {
+                                UserProfileView.profileColor(for: $0, in: profileViewModel.profiles)
+                            } ?? Color(hex: "#1E88E5")
+                        )
+                    } else {
+                        ZStack {
+                            ProfileScopedRootBackground()
+                            ProgressView()
+                                .progressViewStyle(.circular)
+                                .tint(.white)
+                                .scaleEffect(1.8)
+                        }
+                    }
                 }
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
@@ -893,7 +921,7 @@ struct ContentView: View {
             AtvloadlyNoticeCountdownDriver(release: atvloadlyNoticeRelease)
 
             // A quick Back during a transition (nothing focused) stays in the app.
-            RemoteBackGuard()
+            RemoteBackGuard(allowsAppExit: !isOverlayPresented)
                 .allowsHitTesting(false)
                 .frame(width: 0, height: 0)
         }
@@ -1014,7 +1042,7 @@ struct ContentView: View {
                 watchPartyOwner.attach(authManager: authManager, profiles: profileViewModel)
             }
             syncManager.attach(authManager: authManager, profileViewModel: profileViewModel)
-            ICloudSettingsSyncManager.shared.start()
+            ICloudSettingsSyncManager.shared.startForAppLaunch()
             setupPictureInPicture()
             guard !resolvedInitialScreen else { return }
             resolvedInitialScreen = true
@@ -1024,11 +1052,13 @@ struct ContentView: View {
                 // Auto-select-last-profile (Settings → Profile) skips the
                 // who's-watching stop on launch; navigation is otherwise
                 // driven only by an explicit pick via `profileChosen`.
-                let autoSelectLast = (UserDefaults.standard.object(
-                    forKey: SettingsKey.profileAutoSelectLast
-                ) as? Bool) ?? (ProfileSettings.current.object(
-                    forKey: SettingsKey.profileAutoSelectLast
-                ) as? Bool) ?? true
+                // Choose Profile on Return keeps the stop: tvOS often closes
+                // Nuvio while it is in the background, so coming back is
+                // often a fresh launch.
+                // Asked before Remember Last Profile is read, so a launch
+                // always uses up the return an external player left.
+                let asksOnReturn = Self.asksWhoIsWatchingOnReturn()
+                let autoSelectLast = Self.remembersLastProfile && !asksOnReturn
                 // Signed in with the startup pull still running, so real
                 // profiles are expected to land shortly and the local
                 // placeholder must not be mistaken for the account.
@@ -1129,6 +1159,30 @@ struct ContentView: View {
         }
     }
 
+    /// Settings → Profile → Remember Last Profile and Choose Profile on Return.
+    /// Settings saves them in the standard defaults; older builds saved them in
+    /// the profile's. Kept out of ContentView's body, which is as long as the
+    /// compiler will check.
+    private static var remembersLastProfile: Bool {
+        (UserDefaults.standard.object(forKey: SettingsKey.profileAutoSelectLast) as? Bool)
+            ?? (ProfileSettings.current.object(forKey: SettingsKey.profileAutoSelectLast) as? Bool)
+            ?? true
+    }
+
+    /// Choose Profile on Return, except on the first return after an external
+    /// player that Nuvio opened. A call uses that return up, so call it once
+    /// per launch or return.
+    private static func asksWhoIsWatchingOnReturn() -> Bool {
+        let fromExternalPlayer = ExternalPlayerReturn.consumeRecentReturn()
+        return requiresProfileSelectionOnEveryReturn && !fromExternalPlayer
+    }
+
+    private static var requiresProfileSelectionOnEveryReturn: Bool {
+        (UserDefaults.standard.object(forKey: SettingsKey.profileRequireSelectionAfterBackground) as? Bool)
+            ?? (ProfileSettings.current.object(forKey: SettingsKey.profileRequireSelectionAfterBackground) as? Bool)
+            ?? false
+    }
+
     /// Mirrors the cold-start profile decision when returning to the foreground.
     /// Normally, the who's-watching screen appears after a ten-minute background
     /// grace period. When remembering the last profile is disabled, the profile
@@ -1139,16 +1193,8 @@ struct ContentView: View {
         guard resolvedInitialScreen, !isOnProfileSelection else { return }
         if case .login = activeScreen { return }
 
-        let autoSelectLast = (UserDefaults.standard.object(
-            forKey: SettingsKey.profileAutoSelectLast
-        ) as? Bool) ?? (ProfileSettings.current.object(
-            forKey: SettingsKey.profileAutoSelectLast
-        ) as? Bool) ?? true
-        let requireSelectionOnEveryReturn = (UserDefaults.standard.object(
-            forKey: SettingsKey.profileRequireSelectionAfterBackground
-        ) as? Bool) ?? (ProfileSettings.current.object(
-            forKey: SettingsKey.profileRequireSelectionAfterBackground
-        ) as? Bool) ?? false
+        let autoSelectLast = Self.remembersLastProfile
+        let requireSelectionOnEveryReturn = Self.asksWhoIsWatchingOnReturn()
         let shouldRequireSelection: Bool
         if requireSelectionOnEveryReturn {
             shouldRequireSelection = true
@@ -1603,20 +1649,29 @@ struct ContentView: View {
         // session still makes retries/idempotent duplicate callbacks harmless.
         guard !callback.isError else { return }
 
-        let callbackDuration = callback.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let duration = callbackDuration
-            ?? session.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        let progress = callback.progress ?? callback.position.flatMap { position in
-            guard let duration, position.isFinite, position >= 0 else { return nil }
-            let normalizedProgress = position / duration
-            guard callbackDuration != nil,
-                  position > duration,
-                  position - duration <= 1 else {
-                return normalizedProgress
+        guard let report = callback.report(
+            listedDuration: session.duration,
+            startPosition: session.startPosition
+        ) else { return }
+        let progress = report.progress
+        let duration = report.duration
+        // Plex hears about built-in playback while it plays, and nothing while
+        // another app plays. Tell it where that app stopped, so its resume
+        // point and watched state match. A player closed before anything
+        // played says nothing new, and Plex may have a later position from
+        // another Plex app.
+        if progress > 0, !report.isAtStart, let position = report.position {
+            let sourceURL = session.sourceURL
+            let reportedDuration = report.duration
+            Task { @MainActor in
+                await PlexPlaybackSync.shared.externalPlaybackEnded(
+                    url: sourceURL,
+                    position: position,
+                    duration: reportedDuration
+                )
             }
-            return 1
         }
-        guard let progress, progress.isFinite, (0...1).contains(progress) else { return }
+
         // External callbacks can underreport EOF position; allow up to two minutes of grace,
         // with an 80% floor, while built-in playback keeps its stream-timed threshold.
         let callbackCompletionCutoff: (Double) -> Double = { completionFraction in
@@ -1646,7 +1701,7 @@ struct ContentView: View {
                 let reportDuration = duration ?? 100
                 let reportPosition = isComplete
                     ? reportDuration
-                    : (duration.map { $0 * progress } ?? (100 * progress))
+                    : (duration.map { report.position ?? $0 * progress } ?? (100 * progress))
                 let action: TraktScrobbleAction = isComplete ? .stop : .pause
                 let store = ProfileSettings.current
                 if let localCheckpointDuration = duration ?? (isComplete ? reportDuration : nil) {
@@ -1709,7 +1764,7 @@ struct ContentView: View {
                 episode: session.episode
             )
         } else if let duration, progress > 0 {
-            let position = duration * progress
+            let position = report.position ?? duration * progress
             if position >= WatchProgressLedger.minimumTrackableSeconds {
                 ContinueWatchingDismissStore.clear(contentId: session.meta.id)
             }
@@ -1846,9 +1901,48 @@ struct ContentView: View {
                 TVHomeDebugTrace.log("profileGate.liftTask aborted: readiness still waiting gen=\(generation)")
                 return
             }
+            await waitForSidebarCollapseIfNeeded()
+            guard !Task.isCancelled,
+                  isPreparingProfile,
+                  generation == profileGateGeneration,
+                  identity == currentHomeContentIdentity,
+                  profileGateReadinessIdentity == identity else {
+                return
+            }
             TVHomeDebugTrace.log("profileGate.liftTask executing normal lift for gen=\(generation)")
             liftProfileGate(generation: generation)
         }
+    }
+
+    /// Waits briefly (up to 0.45s) for tvOS 27's `TabView(.sidebarAdaptable)`
+    /// sidebar collapse animation to finish so the profile curtain never lifts
+    /// while the sidebar is still mid-collapse.
+    private func waitForSidebarCollapseIfNeeded() async {
+        let deadline = Date().addingTimeInterval(0.45)
+        while Date() < deadline {
+            guard !Task.isCancelled else { return }
+            let isExpanded = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows)
+                .first(where: \.isKeyWindow)
+                .map { Self.hasExpandedAdaptiveSidebar(in: $0) } ?? false
+            if !isExpanded { return }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
+    private static func hasExpandedAdaptiveSidebar(in root: UIView) -> Bool {
+        var stack: [UIView] = [root]
+        while let view = stack.popLast() {
+            let name = String(describing: type(of: view))
+            if name.contains("ListRepresentable") {
+                if !view.isHidden && view.alpha > 0.01 && view.bounds.width > 1 {
+                    return true
+                }
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        return false
     }
 
     /// Used when the user backs out or the scoped deadline reaches an empty load.
@@ -2221,7 +2315,8 @@ struct ContentView: View {
         startupBenchmarkToken: UUID? = nil,
         sourceID: String? = nil,
         collectionContext: CollectionPlaybackContext? = nil,
-        isActionPlaybackSession: Bool = false
+        isActionPlaybackSession: Bool = false,
+        liveProgrammes: [IPTVProgramme] = []
     ) {
         // Usenet streams arrive as nuvio-usenet:// URLs: start the local
         // engine first, then play its 127.0.0.1 URL like any other stream.
@@ -2234,7 +2329,8 @@ struct ContentView: View {
                         resumeFrom: resumeFrom, httpHeaders: httpHeaders, origin: origin, customPlayer: customPlayer,
                         cacheFileIdentity: cacheFileIdentity, filename: filename, videoSize: videoSize,
                         videoHash: videoHash, startupBenchmarkToken: startupBenchmarkToken, sourceID: sourceID,
-                        collectionContext: collectionContext, isActionPlaybackSession: isActionPlaybackSession
+                        collectionContext: collectionContext, isActionPlaybackSession: isActionPlaybackSession,
+                        liveProgrammes: liveProgrammes
                     )
                 } catch {
                     PlaybackStartupTiming.cancel(token: startupBenchmarkToken)
@@ -2301,9 +2397,12 @@ struct ContentView: View {
                 sourceURL: url.absoluteString,
                 season: meta.isSeries ? numbers?.season : nil,
                 episode: meta.isSeries ? numbers?.episode : nil,
-                duration: Self.runtimeSeconds(meta.runtime),
+                // Plex has a Plex stream's exact length. A listed runtime
+                // can be minutes off.
+                duration: PlexPlaybackSync.shared.duration(for: url) ?? Self.runtimeSeconds(meta.runtime),
                 profileID: profileID,
-                collectionContext: provenance
+                collectionContext: provenance,
+                startPosition: resumeFrom
             )
             successCallback = URL(string: "nuvio-tv://external-playback/\(id)")
             errorCallback = URL(string: "nuvio-tv://external-playback/error/\(id)")
@@ -2316,11 +2415,12 @@ struct ContentView: View {
         // Hand off to the external app only when it is actually installed
         // (`canOpenURL` needs its scheme in LSApplicationQueriesSchemes); if it
         // isn't, fall through to the built-in player instead of a dead launch.
+        let episodeTitle = isActionPlaybackSession ? nil : (playbackCurrentEpisode?.title ?? (meta.isSeries ? subtitle : nil))
         let mediaFilename = filename ?? ExternalPlayer.mediaFilename(
             meta: meta,
             season: meta.isSeries ? numbers?.season : nil,
             episode: meta.isSeries ? numbers?.episode : nil,
-            episodeTitle: isActionPlaybackSession ? nil : (playbackCurrentEpisode?.title ?? (meta.isSeries ? subtitle : nil))
+            episodeTitle: episodeTitle
         )
 
         if !isStandalonePlaybackSession,
@@ -2330,7 +2430,12 @@ struct ContentView: View {
                filename: mediaFilename,
                subtitleURLs: subtitleURLs,
                position: resumeFrom,
-               title: meta.name,
+               title: ExternalPlayer.displayTitle(
+                   name: meta.name,
+                   season: meta.isSeries ? numbers?.season : nil,
+                   episode: meta.isSeries ? numbers?.episode : nil,
+                   episodeTitle: episodeTitle
+               ),
                successURL: successCallback,
                errorURL: errorCallback
            ),
@@ -2339,7 +2444,12 @@ struct ContentView: View {
             if let externalSession {
                 ExternalPlaybackSessionStore.save(externalSession)
             }
-            UIApplication.shared.open(launchURL, options: [:], completionHandler: nil)
+            ExternalPlayerReturn.markOpened()
+            UIApplication.shared.open(launchURL, options: [:]) { opened in
+                // Nuvio stays in front when the player doesn't open, so its
+                // next return isn't from the player.
+                if !opened { ExternalPlayerReturn.clear() }
+            }
             return
         }
 
@@ -2357,7 +2467,8 @@ struct ContentView: View {
             videoHash: videoHash,
             startupBenchmarkToken: startupBenchmarkToken,
             sourceID: sourceID,
-            collectionContext: provenance
+            collectionContext: provenance,
+            liveProgrammes: liveProgrammes
         )
     }
 
@@ -2863,7 +2974,8 @@ struct ContentView: View {
         startupBenchmarkToken: UUID? = nil,
         sourceID: String? = nil,
         collectionContext: CollectionPlaybackContext? = nil,
-        party: WatchPartyAppOwner.Presentation? = nil
+        party: WatchPartyAppOwner.Presentation? = nil,
+        liveProgrammes: [IPTVProgramme] = []
     ) {
         if party == nil {
             partyLaunchID = UUID()
@@ -2879,6 +2991,7 @@ struct ContentView: View {
             PictureInPictureManager.shared.invalidateSession()
         }
         playbackOrigin = origin
+        playbackLiveProgrammes = liveProgrammes
         playbackCollectionContext = collectionContext
         playbackLibraryWatchedContext = DetailsNavigationContextTransition.playbackContext(
             origin: origin,
@@ -2934,6 +3047,9 @@ struct ContentView: View {
                 self.playbackIsActionPlaybackSession = false
                 self.playerSurfaceID = UUID()
                 self.playbackOrigin = context.playbackOrigin
+                if context.playbackOrigin != .liveTV {
+                    self.playbackLiveProgrammes = []
+                }
                 self.playbackCollectionContext = self.collectionContext(
                     id: context.meta.id, type: context.meta.type, resuming: true
                 )
@@ -3430,11 +3546,20 @@ struct ContentView: View {
                     filename: meta.name
                 )
             },
-            onPlayLiveChannel: { url, meta, headers in
+            onPlayLiveChannel: { url, meta, headers, liveProgrammes in
                 playbackEpisodes = []
                 playbackCurrentEpisode = nil
-                presentPlayback(url: url, meta: meta, subtitle: "", externalSubtitles: [],
-                                resumeFrom: nil, httpHeaders: headers, origin: .liveTV, filename: meta.name)
+                presentPlayback(
+                    url: url,
+                    meta: meta,
+                    subtitle: "",
+                    externalSubtitles: [],
+                    resumeFrom: nil,
+                    httpHeaders: headers,
+                    origin: .liveTV,
+                    filename: meta.name,
+                    liveProgrammes: liveProgrammes
+                )
             },
             onOpenCalendarEntry: { entry in
                 openCalendarEntry(entry)
@@ -3739,8 +3864,11 @@ struct ContentView: View {
             subtitleLanguages: subtitleLanguages
         )
         guard !ranked.isEmpty else { return nil }
+        // Failing over from a Usenet stream: Usenet again before anything else.
+        let candidates = UsenetEngineManager.includesUsenet(excludingURLs)
+            ? UsenetEngineManager.usenetFirst(ranked) : ranked
 
-        for candidate in ranked {
+        for candidate in candidates {
             // Direct URL already known-bad this session.
             if let urlString = candidate.directURL?.trimmingCharacters(in: .whitespacesAndNewlines),
                !urlString.isEmpty,
@@ -3770,7 +3898,16 @@ struct ContentView: View {
                         break
                     }
                 }
-                if resolvedURL == nil, TorrentSettings.isEnabled(), let infoHash = candidate.effectiveInfoHash, !infoHash.isEmpty {
+                if resolvedURL == nil,
+                   TorrentSettings.isEnabled(),
+                   let infoHash = candidate.effectiveInfoHash,
+                   !infoHash.isEmpty,
+                   !TorrentEngineManager.isExcluded(
+                       infoHash: infoHash,
+                       fileIdx: candidate.effectiveFileIdx,
+                       filename: candidate.filename,
+                       excludedPlaybackURLs: excludingURLs
+                   ) {
                     do {
                         resolvedURL = try await TorrentEngineManager.shared.startStream(
                             infoHash: infoHash,
@@ -3821,7 +3958,7 @@ struct ContentView: View {
 
             guard let urlString = candidate.directURL, let rawURL = URL(string: urlString),
                   resolvedEpisodeTarget?.match(url: rawURL) != .mismatch,
-                  let url = await Self.playableURL(for: rawURL) else { continue }
+                  let url = await Self.playableURL(for: rawURL, automatic: true) else { continue }
             PlaybackStartupTiming.markSourcePicked(stream: candidate, token: startupToken)
             LastStreamQualityStore.save(
                 metaId: metaIdForTags,
@@ -3920,11 +4057,22 @@ struct ContentView: View {
     }
 
     /// A Usenet stream URL becomes the on-device engine's local URL (nil when
-    /// it can't start); every other URL is returned unchanged.
-    private static func playableURL(for url: URL) async -> URL? {
+    /// it can't start); every other URL is returned unchanged. `automatic`: picked for the
+    /// viewer (failover, the next episode), so an upload that failed already is passed by.
+    /// Getting the next episode ready while Usenet plays (`UsenetPreparation.isAhead`), it is
+    /// only got ready and comes back as it is, for the player to start when the episode begins.
+    private static func playableURL(for url: URL, automatic: Bool = false) async -> URL? {
         guard let spec = UsenetStreamSpec(url: url) else { return url }
+        if UsenetPreparation.isAhead {
+            do {
+                try await UsenetEngineManager.shared.prepare(spec, skippingFailedUploads: automatic)
+                return url
+            } catch {
+                return nil
+            }
+        }
         do {
-            return try await UsenetEngineManager.shared.startStream(spec)
+            return try await UsenetEngineManager.shared.startStream(spec, skippingFailedUploads: automatic)
         } catch {
             usenetLog.error("usenet: source not started: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -4161,6 +4309,7 @@ struct ContentView: View {
             sourceID: isStandalonePlaybackSession ? nil : playbackSourceID,
             episodes: isStandalonePlaybackSession ? [] : playbackEpisodes,
             currentEpisode: isStandalonePlaybackSession ? nil : playbackCurrentEpisode,
+            liveProgrammes: isStandalonePlaybackSession ? [] : playbackLiveProgrammes,
             initialStartupBenchmarkToken: startupBenchmarkToken,
             autoPlayNextEnabled: party == nil && autoPlayNext,
             autoPlayNextCountdownSeconds: autoPlayNextCountdown,
@@ -4489,7 +4638,7 @@ private struct ProfileScopedRootBackground: View {
 /// `alignment` controls which edge of a taller/wider image stays visible when
 /// aspect-filled (Android Modern Home uses top-trailing for hero art so faces
 /// and subjects aren't cropped off the top).
-private struct CrossfadingBackdrop: View {
+struct CrossfadingBackdrop: View {
     let url: String?
     let placeholder: Color
     /// Crop anchor for `.fill`. Collection folder heroes use `.topTrailing`
@@ -4593,6 +4742,115 @@ extension CrossfadingBackdrop: Equatable {
         lhs.url == rhs.url
             && lhs.placeholder == rhs.placeholder
             && lhs.alignment == rhs.alignment
+    }
+}
+
+/// Shared full-screen or top-right masked backdrop + gradient scrims used by
+/// both Home and collection folder Rows mode.
+struct HomeHeroBackdropView: View, Equatable {
+    let url: String?
+    var alignment: Alignment = .center
+    let fullscreenHeroBackdrop: Bool
+    let homeLayout: String
+    let amoled: Bool
+    let bodyColor: String
+
+    var body: some View {
+        let backdropColor = Color.nuvioBackground(amoled: amoled, body: bodyColor)
+        ZStack(alignment: .topLeading) {
+            GeometryReader { proxy in
+                if fullscreenHeroBackdrop {
+                    CrossfadingBackdrop(
+                        url: url,
+                        placeholder: backdropColor,
+                        alignment: alignment
+                    )
+                    .equatable()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                } else {
+                    let backdropWidth = proxy.size.width * 0.65
+                    let backdropHeight: CGFloat = homeLayout == "Compact" ? 440 : 560
+                    ZStack(alignment: .topTrailing) {
+                        backdropColor
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        CrossfadingBackdrop(
+                            url: url,
+                            placeholder: backdropColor,
+                            alignment: .topTrailing
+                        )
+                        .equatable()
+                        .frame(width: backdropWidth, height: backdropHeight, alignment: .topTrailing)
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: 0),
+                                    .init(color: .black.opacity(0.30), location: 0.28),
+                                    .init(color: .black, location: 0.65)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .mask(
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: 0.48),
+                                    .init(color: .black.opacity(0.40), location: 0.78),
+                                    .init(color: .clear, location: 1.0)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .clipped()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                }
+            }
+            .ignoresSafeArea()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if fullscreenHeroBackdrop {
+                GeometryReader { proxy in
+                    LinearGradient(
+                        stops: [
+                            .init(color: backdropColor.opacity(0.96), location: 0),
+                            .init(color: backdropColor.opacity(0.85), location: 0.22),
+                            .init(color: backdropColor.opacity(0.52), location: 0.46),
+                            .init(color: backdropColor.opacity(0.14), location: 0.76),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: proxy.size.width * 0.58, height: proxy.size.height)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .ignoresSafeArea()
+
+                GeometryReader { proxy in
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: backdropColor.opacity(0.20), location: 0.42),
+                                .init(color: backdropColor.opacity(0.58), location: 0.78),
+                                .init(color: backdropColor, location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: proxy.size.height * 0.40)
+                    }
+                }
+                .ignoresSafeArea()
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -5163,6 +5421,81 @@ private struct TVSidebarWatchdogView: View {
 }
 #endif
 
+/// Settings → Appearance → Sidebar → Press Back Twice to Exit. A Back press
+/// that nothing on screen handles reaches this handler, and without one tvOS
+/// leaves the app. The first press shows a reminder. While it shows, the
+/// handler is off, so a second press leaves the usual way and tvOS keeps the
+/// app's state. The state lives here, so a press redraws the reminder and not
+/// the tab view this wraps: until that redraw, the handler stays on and would
+/// take the second press too.
+private struct TVExitGuard: ViewModifier {
+    /// How long the reminder shows and waits for the second press.
+    private static let seconds: Double = 3
+
+    let isEnabled: Bool
+    @State private var isHintVisible = false
+    @State private var hideTask: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onExitCommand(perform: isEnabled && !isHintVisible ? showHint : nil)
+            .overlay(alignment: .bottom) {
+                if isHintVisible {
+                    TVExitHint()
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { hideHint() }
+            }
+            .onChange(of: isEnabled) { _, enabled in
+                if !enabled { hideHint() }
+            }
+    }
+
+    private func showHint() {
+        hideTask?.cancel()
+        withAnimation(.easeOut(duration: 0.2)) { isHintVisible = true }
+        // RemoteBackGuard swallows a Back that comes right after another, and
+        // the second press of a double press does. It lets Back through while
+        // the reminder shows.
+        BackGuardHostView.passBackUntil = CACurrentMediaTime() + Self.seconds
+        UIAccessibility.post(notification: .announcement, argument: TVExitHint.message)
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(Self.seconds))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { isHintVisible = false }
+        }
+    }
+
+    private func hideHint() {
+        hideTask?.cancel()
+        hideTask = nil
+        isHintVisible = false
+        BackGuardHostView.passBackUntil = -.infinity
+    }
+}
+
+/// The reminder for Settings → Appearance → Sidebar → Press Back Twice to Exit.
+private struct TVExitHint: View {
+    static var message: String {
+        L10n.string("tvos_exit_press_back_again", fallback: "Press Back again to exit")
+    }
+
+    var body: some View {
+        Text(Self.message)
+            .font(.appFont(size: 26, weight: .semibold))
+            .foregroundColor(.white)
+            .padding(.horizontal, 34)
+            .padding(.vertical, 18)
+            .background(Capsule().fill(Color.black.opacity(0.72)))
+            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+            .padding(.bottom, 64)
+            .allowsHitTesting(false)
+    }
+}
+
 private struct TVMainTabSettings: Equatable {
     let profileID: String?
     let amoled: Bool
@@ -5172,6 +5505,7 @@ private struct TVMainTabSettings: Equatable {
     let showSurpriseMeTab: Bool
     let useTopNavigation: Bool
     let useNuvioRail: Bool
+    let doubleBackToExit: Bool
     let showWatchPartyTab: Bool
     let nativeIPTVEnabled: Bool
     let searchStyle: String
@@ -5189,6 +5523,7 @@ private struct TVMainTabSettings: Equatable {
             showSurpriseMeTab: defaults.object(forKey: SettingsKey.showSurpriseMeTab) as? Bool ?? false,
             useTopNavigation: defaults.object(forKey: SettingsKey.useTopNavigation) as? Bool ?? false,
             useNuvioRail: defaults.object(forKey: SettingsKey.useNuvioRail) as? Bool ?? false,
+            doubleBackToExit: defaults.object(forKey: SettingsKey.doubleBackToExit) as? Bool ?? false,
             showWatchPartyTab: defaults.object(forKey: SettingsKey.showWatchPartyTab) as? Bool ?? true,
             nativeIPTVEnabled: defaults.object(forKey: SettingsKey.nativeIPTVEnabled) as? Bool ?? false,
             searchStyle: defaults.string(forKey: SettingsKey.searchStyle) ?? "Netflix",
@@ -5223,6 +5558,7 @@ private struct TVMainTabSettingsObserver: View {
     @AppStorage(SettingsKey.showSurpriseMeTab) private var showSurpriseMeTab = false
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
+    @AppStorage(SettingsKey.doubleBackToExit) private var doubleBackToExit = false
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
     @AppStorage(SettingsKey.searchStyle) private var searchStyle = "Netflix"
@@ -5239,6 +5575,7 @@ private struct TVMainTabSettingsObserver: View {
             showSurpriseMeTab: showSurpriseMeTab,
             useTopNavigation: useTopNavigation,
             useNuvioRail: useNuvioRail,
+            doubleBackToExit: doubleBackToExit,
             showWatchPartyTab: showWatchPartyTab,
             nativeIPTVEnabled: nativeIPTVEnabled,
             searchStyle: searchStyle,
@@ -5316,7 +5653,7 @@ private struct TVMainTabView: View {
     let onLongPressContinueWatching: (ContinueWatchingItem) -> Void
     let onOpenCloudLibrary: () -> Void
     let onPlayCloudFile: (URL, NuvioMeta) -> Void
-    let onPlayLiveChannel: (URL, NuvioMeta, [String: String]) -> Void
+    let onPlayLiveChannel: (URL, NuvioMeta, [String: String], [IPTVProgramme]) -> Void
     var onOpenCalendarEntry: ((CalendarEntry) -> Void)? = nil
     @State private var observedTabSettings: TVMainTabSettings?
     @State private var tabSettingsReadThrough = TVMainTabSettingsReadThrough()
@@ -5334,6 +5671,7 @@ private struct TVMainTabView: View {
     @State private var showingReauthSheet = false
     @State private var liveTVLoadedCache = IPTVLiveView.LoadedCache()
     @State private var lastNonHomeTab: TVTab?
+    @Environment(\.isEnabled) private var tabViewIsEnabled
 
     private var displayedProfile: Profile? {
         activeProfile
@@ -5355,6 +5693,7 @@ private struct TVMainTabView: View {
     private var showSurpriseMeTab: Bool { tabSettings.showSurpriseMeTab }
     private var useTopNavigation: Bool { tabSettings.useTopNavigation }
     private var useNuvioRail: Bool { tabSettings.useNuvioRail }
+    private var doubleBackToExit: Bool { tabSettings.doubleBackToExit }
     private var showWatchPartyTab: Bool { tabSettings.showWatchPartyTab }
     private var nativeIPTVEnabled: Bool { tabSettings.nativeIPTVEnabled }
     private var searchStyle: String { tabSettings.searchStyle }
@@ -5413,6 +5752,10 @@ private struct TVMainTabView: View {
         .onChange(of: nativeIPTVEnabled) { _, enabled in
             if !enabled, selectedTab == .liveTV { selectedTab = .home }
         }
+        // Settings → Appearance → Sidebar → Press Back Twice to Exit. Not
+        // with the top tab bar: there tvOS moves focus to the bar on Back,
+        // and the guard would take that press too.
+        .modifier(TVExitGuard(isEnabled: doubleBackToExit && !useTopNavigation && !isFullScreenOverlayPresented))
     }
 
     /// Search screen chosen in Settings → Layout & Discovery → Search Style.
@@ -5536,6 +5879,14 @@ private struct TVMainTabView: View {
             .id(activeProfile?.id ?? "none")
         )
         .equatable()
+        // tvOS 27.2+ TabView(.sidebarAdaptable) injects isEnabled=false into tab
+        // content while the sidebar starts open, preventing @FocusState from
+        // moving focus to Home. Forward tabViewIsEnabled instead so ContentView's
+        // modal/notice/rail disable locks still apply without stalling startup focus.
+        .environment(
+            \.isEnabled,
+            tabViewIsEnabled && (!useNuvioRail || selectedTab == .home || selectedTab == .profile)
+        )
     }
 
     private var libraryTabContent: some View {
@@ -5562,7 +5913,9 @@ private struct TVMainTabView: View {
     private var calendarTabContent: some View {
         CalendarView(
             onOpenEntry: { entry in onOpenCalendarEntry?(entry) },
-            onOpenSettings: { selectedTab = .settings }
+            onOpenSettings: { selectedTab = .settings },
+            isCovered: isFullScreenOverlayPresented,
+            detailsClosedGeneration: detailsDidDisappearGeneration
         )
             .id(activeProfile?.id ?? "none")
     }
@@ -5867,11 +6220,13 @@ private struct TVMainTabView: View {
                 selection: selectedTab,
                 focus: $railFocus,
                 profileFocus: $railProfileFocus,
+                isDisabled: isProfileFocusPending,
                 avatarId: displayedProfile?.avatarId ?? ProfileAvatarCatalog.defaultId,
                 profileName: profileTabTitle,
                 profiles: profiles,
                 activeProfileId: displayedProfile?.id,
                 needsAttention: sessionNeedsReauthentication,
+                backgroundColor: Color.nuvioBackground(amoled: amoled, body: bodyColor),
                 onSelect: { selectedTab = $0 },
                 onProfile: {
                     guard !isProfileFocusPending else { return }
@@ -5884,6 +6239,18 @@ private struct TVMainTabView: View {
                     onPickProfile(profile)
                 }
             )
+            .onAppear {
+                if isProfileFocusPending {
+                    railFocus = nil
+                    railProfileFocus = nil
+                }
+            }
+            .onChange(of: isProfileFocusPending) { _, pending in
+                if pending {
+                    railFocus = nil
+                    railProfileFocus = nil
+                }
+            }
         }
     }
 
@@ -5930,6 +6297,10 @@ private struct TVMainTabView: View {
         }
     }
 
+    private var topBarItemsSignature: String {
+        "\(selectedTab.rawValue)|\(showWatchPartyTab)|\(nativeIPTVEnabled)|\(showCalendarTab)|\(showSurpriseMeTab)|\(sessionNeedsReauthentication)|\(collectionDestinations.count)"
+    }
+
     private var tabs: some View {
         tabShell
         .background(
@@ -5943,7 +6314,8 @@ private struct TVMainTabView: View {
                 title: profileTabTitle,
                 avatar: profileTabAvatar.image,
                 avatarSymbol: ProfileAvatarCatalog.symbolName(for: displayedProfile?.avatarId),
-                needsReauth: sessionNeedsReauthentication
+                needsReauth: sessionNeedsReauthentication,
+                tabItemsSignature: topBarItemsSignature
             )
         )
         .background(NativeTopBarClock(enabled: useTopNavigation))
@@ -5976,6 +6348,13 @@ private struct TVMainTabView: View {
             if observedTabSettings?.profileID != newProfileID { observedTabSettings = nil }
             liveTVLoadedCache.clear()
             refreshCollectionDestinations()
+        }
+        // A title the last launch left playing (killed or crashed) gets its missing Trakt pause.
+        .task(id: activeProfile?.id) {
+            guard activeProfile != nil else { return }
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            await TraktOpenPlaybackRecovery.recoverIfNeeded()
         }
         .task(id: collectionDestinations.map(\.revision)) {
             await collectionSidebarArtwork.load(collectionDestinations)
@@ -6029,11 +6408,13 @@ private struct TVNuvioRail: View {
     let selection: TVTab
     var focus: FocusState<TVTab?>.Binding
     var profileFocus: FocusState<String?>.Binding
+    var isDisabled: Bool = false
     let avatarId: String
     let profileName: String
     let profiles: [Profile]
     let activeProfileId: String?
     let needsAttention: Bool
+    let backgroundColor: Color
     let onSelect: (TVTab) -> Void
     /// Opens the full who's-watching screen.
     let onProfile: () -> Void
@@ -6047,8 +6428,8 @@ private struct TVNuvioRail: View {
     @State private var showsProfiles = false
     @FocusState private var entryStripFocused: Bool
 
-    static let collapsedWidth: CGFloat = 128
-    static let expandedWidth: CGFloat = 360
+    static let collapsedWidth: CGFloat = 96
+    static let expandedWidth: CGFloat = 340
     /// The desktop sidebar's timing: 200 ms, fast out, slow in.
     static let motion = Animation.timingCurve(0.4, 0, 0.2, 1, duration: 0.2)
 
@@ -6074,14 +6455,14 @@ private struct TVNuvioRail: View {
                 if profiles.count > 1 { showsProfiles.toggle() } else { onProfile() }
             } label: {
                 TVNuvioRailRow(isFocused: avatarFocused, isExpanded: isExpanded, label: profileName, labelIsProminent: true) {
-                    ProfileAvatarView(avatarId: avatarId, size: 56, isFocused: false, showsFocusOutline: false)
+                    ProfileAvatarView(avatarId: avatarId, size: 46, isFocused: false, showsFocusOutline: false)
                 }
             }
             .buttonStyle(TVNuvioRailButtonStyle())
             .focused(focus, equals: .profile)
             .focusEffectDisabledIfAvailable()
             .accessibilityLabel(TVTab.profile.title)
-            .padding(.top, 64)
+            .padding(.top, 56)
 
             if showsProfiles {
                 VStack(alignment: .leading, spacing: 4) {
@@ -6096,9 +6477,9 @@ private struct TVNuvioRail: View {
                                 isExpanded: isExpanded,
                                 label: ProfileDisplayName.resolve(profile: profile, settingsName: ""),
                                 labelIsProminent: isActive,
-                                iconSize: 44
+                                iconSize: 38
                             ) {
-                                ProfileAvatarView(avatarId: profile.avatarId, size: 40, isFocused: false, showsFocusOutline: false)
+                                ProfileAvatarView(avatarId: profile.avatarId, size: 34, isFocused: false, showsFocusOutline: false)
                                     .opacity(isActive || profileFocus.wrappedValue == profile.id ? 1 : 0.7)
                             }
                         }
@@ -6109,29 +6490,29 @@ private struct TVNuvioRail: View {
                         .accessibilityAddTraits(isActive ? .isSelected : [])
                     }
                 }
-                .padding(.leading, 10)
+                .padding(.leading, 7)
                 .padding(.top, 8)
                 .transition(.opacity)
             }
 
             Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(tabs) { tab in
                     let isFocused = focus.wrappedValue == tab
                     let isSelected = tab == selection
                     Button { onSelect(tab) } label: {
                         TVNuvioRailRow(isFocused: isFocused, isExpanded: isExpanded, label: tab.title, labelIsProminent: isSelected) {
                             Image(systemName: Self.filledSymbol(tab.symbol))
-                                .font(.system(size: 28, weight: .semibold))
+                                .font(.system(size: 24, weight: .semibold))
                                 .foregroundStyle(isSelected ? Color.black : Color.white.opacity(isFocused ? 1 : 0.62))
-                                .frame(width: 64, height: 64)
+                                .frame(width: 52, height: 52)
                                 .background(
-                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 15, style: .continuous)
                                         .fill(isSelected ? Color.white : Color.clear)
                                 )
                                 .overlay(alignment: .topTrailing) {
                                     if tab == .settings && needsAttention {
-                                        Circle().fill(Color.orange).frame(width: 14, height: 14).offset(x: 3, y: -3)
+                                        Circle().fill(Color.orange).frame(width: 12, height: 12).offset(x: 2, y: -2)
                                     }
                                 }
                         }
@@ -6145,39 +6526,41 @@ private struct TVNuvioRail: View {
             }
             Spacer(minLength: 0)
             // Balances the profile row so the sections sit at the screen's centre.
-            Color.clear.frame(height: showsProfiles ? 0 : 144)
+            Color.clear.frame(height: showsProfiles ? 0 : 128)
         }
         // tvOS only moves Left onto a row that is level with the focused
         // item, so from the top of a page it would not reach the sidebar. This
         // full-height strip is level with everything. It takes the focus and
         // passes it to the current section.
+        .disabled(isDisabled)
         .background(alignment: .leading) {
             Color.clear
-                .frame(width: 80)
+                .frame(width: 64)
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
-                .focusable(!hasFocus)
+                .focusable(!hasFocus && !isDisabled)
                 .focused($entryStripFocused)
                 .focusEffectDisabledIfAvailable()
                 .accessibilityHidden(true)
         }
         .onChange(of: entryStripFocused) { _, focused in
-            guard focused, let landingTab else { return }
+            guard focused, !isDisabled, let landingTab else { return }
             cameFromContent = false
             DispatchQueue.main.async { focus.wrappedValue = landingTab }
         }
-        .padding(.leading, 24)
+        .padding(.leading, 16)
         .frame(width: isExpanded ? Self.expandedWidth : Self.collapsedWidth, alignment: .leading)
         .frame(maxHeight: .infinity)
         // A solid panel with a hard edge, as on desktop: the page never shows
         // through the labels.
-        .background(Color.black)
+        .background(backgroundColor)
         .animation(Self.motion, value: isExpanded)
         .animation(Self.motion, value: showsProfiles)
         .focusSection()
-        .defaultFocus(focus, landingTab, priority: .userInitiated)
         // tvOS moves focus to the row nearest the one it came from. Arriving
         // from the content, it goes to the current section instead.
+        // Do NOT attach `.defaultFocus(..., priority: .userInitiated)` here: on a
+        // fresh launch that steals initial focus from Home and pops the sidebar open.
         .onChange(of: hasFocus) { _, isInside in
             guard !isInside else { return }
             // Focus is briefly nowhere while it moves between rows, so only a
@@ -6206,10 +6589,10 @@ private struct TVNuvioRailRow<Icon: View>: View {
     let isExpanded: Bool
     let label: String
     let labelIsProminent: Bool
-    var iconSize: CGFloat = 64
+    var iconSize: CGFloat = 52
     @ViewBuilder let icon: () -> Icon
 
-    private var slot: CGFloat { iconSize + 16 }
+    private var slot: CGFloat { iconSize + 12 }
 
     var body: some View {
         // The row's own frame is only the icon slot. tvOS looks for the next
@@ -6217,22 +6600,22 @@ private struct TVNuvioRailRow<Icon: View>: View {
         // sidebar would make Right skip everything the sidebar covers. The
         // platter and the label are drawn outside that frame.
         icon().frame(width: iconSize, height: iconSize)
-            .padding(8)
+            .padding(6)
             .background(alignment: .leading) {
                 // Closed, the platter is no wider than the icon, so a ring
                 // marks the focused row.
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
                     .fill(Color.white.opacity(isFocused ? 0.14 : 0))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
                             .strokeBorder(Color.white.opacity(isFocused && !isExpanded ? 0.9 : 0), lineWidth: 3)
                     )
-                    .frame(width: isExpanded ? TVNuvioRail.expandedWidth - 48 : slot)
+                    .frame(width: isExpanded ? TVNuvioRail.expandedWidth - 32 : slot)
             }
             .overlay(alignment: .leading) {
                 if isExpanded {
                     Text(label)
-                        .font(.system(size: iconSize < 64 ? 25 : 29, weight: .semibold))
+                        .font(.system(size: iconSize < 52 ? 24 : 28, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(isFocused || labelIsProminent ? 1 : 0.6))
                         .lineLimit(1)
                         .fixedSize()
@@ -7453,6 +7836,10 @@ struct TVHomeView: View {
     /// Row the settled focus lives in; the hero only shows Continue Watching
     /// context (episode line, time left) for cards focused in that row.
     @State private var focusedSectionId: String?
+    /// Today card whose hero metadata enrichment is in flight without a dedicated
+    /// landscape backdrop yet; holds the previous backdrop instead of flashing a
+    /// zoomed portrait poster until enrichment resolves.
+    @State private var heroBackdropEnrichmentPendingMetaID: String?
     @State private var landscapeFocusedId: String?
     @State private var lastAccountRefreshRequestedAt: Date?
     @State private var focusWork = TVHomeFocusWork()
@@ -7548,6 +7935,10 @@ struct TVHomeView: View {
     @State private var isGridHeroFocused = false
     @State private var nativeProfileFocusedCardKey: String?
     @State private var didNativeFocusGridHero = false
+    /// Becomes true once any Home card or hero receives native focus (or Home
+    /// yields to another tab/overlay), preventing startup sidebar handoff from
+    /// ever fighting manual sidebar access later.
+    @State private var hasReceivedNativeHomeFocusSinceLaunch = false
     @State private var gridHeroFocusRequestGeneration = 0
     /// Suppress the one focus/layout animation caused by returning to Home from
     /// another tab. Normal left/right focus animations remain enabled.
@@ -7631,15 +8022,38 @@ struct TVHomeView: View {
         rowFocusRequest = TVHomeRowFocusRequest(cardKey: key, generation: rowFocusRequest.generation &+ 1)
     }
 
+    /// Forces a fresh native focus request for `key` even when SwiftUI's focus
+    /// state already holds `key` (for example, while the tvOS sidebar still
+    /// owns UIKit focus on initial launch).
+    private func forceSetFocusedCardID(_ key: String) {
+        if usesRowFocus {
+            rowFocusRequest = TVHomeRowFocusRequest(
+                cardKey: key,
+                generation: rowFocusRequest.generation &+ 1
+            )
+        } else if focusedCardID == key {
+            focusedCardID = nil
+            DispatchQueue.main.async {
+                if focusedCardID == nil {
+                    focusedCardID = key
+                }
+            }
+        } else {
+            focusedCardID = key
+        }
+    }
+
     /// A card's focus callback, where Home's focus state already says so (with the rows' focus,
     /// nothing to do: `noteRowCardFocus` has it).
     private func noteCardFocusEcho(_ key: String) {
+        hasReceivedNativeHomeFocusSinceLaunch = true
         guard !usesRowFocus else { return }
         focusedCardID = key
     }
 
     /// A row's card took focus. Does what a change of Home's focus state did.
     private func noteRowCardFocus(_ key: String) {
+        hasReceivedNativeHomeFocusSinceLaunch = true
         guard usesRowFocus else { return }
         focusWork.rowFocusBlurGeneration &+= 1
         let old = focusWork.rowFocusedCardID
@@ -7672,102 +8086,16 @@ struct TVHomeView: View {
         ZStack(alignment: .topLeading) {
             // Keep TVHomeView mounted in TabView across tab switches so that
             // tab transitions are instantaneous (0ms) and focus/scroll state is preserved.
-            // 1. Bottom Layer: Crossfading Backdrop
-            // When fullscreenHeroBackdrop is true: full bleed backdrop across entire screen.
-            // When fullscreenHeroBackdrop is false: contained top-right hero art with soft dissolve masks.
-            let backdropColor = Color.nuvioBackground(amoled: amoled, body: bodyColor)
-            GeometryReader { proxy in
-                if fullscreenHeroBackdrop {
-                    CrossfadingBackdrop(
-                        url: showsLoading || isGridLayout ? nil : homeBackdropURL,
-                        placeholder: backdropColor,
-                        alignment: focusedCollectionFolder != nil ? .topTrailing : .center
-                    )
-                    .equatable()
-                    .frame(width: proxy.size.width, height: proxy.size.height)
-                    .clipped()
-                } else {
-                    let backdropWidth = proxy.size.width * 0.65
-                    let backdropHeight: CGFloat = homeLayout == "Compact" ? 440 : 560
-                    ZStack(alignment: .topTrailing) {
-                        backdropColor
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        CrossfadingBackdrop(
-                            url: showsLoading || isGridLayout ? nil : homeBackdropURL,
-                            placeholder: backdropColor,
-                            alignment: .topTrailing
-                        )
-                        .equatable()
-                        .frame(width: backdropWidth, height: backdropHeight, alignment: .topTrailing)
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .clear, location: 0),
-                                    .init(color: .black.opacity(0.30), location: 0.28),
-                                    .init(color: .black, location: 0.65)
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .mask(
-                            LinearGradient(
-                                stops: [
-                                    .init(color: .black, location: 0),
-                                    .init(color: .black, location: 0.48),
-                                    .init(color: .black.opacity(0.40), location: 0.78),
-                                    .init(color: .clear, location: 1.0)
-                                ],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
-                        )
-                        .clipped()
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                }
-            }
-            .ignoresSafeArea()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            
-            // 2. Gradients overlay for backdrop blending and readability (Fullscreen mode)
-            if fullscreenHeroBackdrop {
-                GeometryReader { proxy in
-                    LinearGradient(
-                        stops: [
-                            .init(color: backdropColor.opacity(0.96), location: 0),
-                            .init(color: backdropColor.opacity(0.85), location: 0.22),
-                            .init(color: backdropColor.opacity(0.52), location: 0.46),
-                            .init(color: backdropColor.opacity(0.14), location: 0.76),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: proxy.size.width * 0.58, height: proxy.size.height)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-                .ignoresSafeArea()
-
-                GeometryReader { proxy in
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: backdropColor.opacity(0.20), location: 0.42),
-                                .init(color: backdropColor.opacity(0.58), location: 0.78),
-                                .init(color: backdropColor, location: 1)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: proxy.size.height * 0.40)
-                    }
-                }
-                .ignoresSafeArea()
-            }
+            // 1 & 2. Crossfading Backdrop + readability gradient scrims
+            HomeHeroBackdropView(
+                url: showsLoading || isGridLayout ? nil : homeBackdropURL,
+                alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
+                fullscreenHeroBackdrop: fullscreenHeroBackdrop,
+                homeLayout: homeLayout,
+                amoled: amoled,
+                bodyColor: bodyColor
+            )
+            .equatable()
 
             // 3. Scrollable catalog rows overlay, with pinned Hero at the top
             VStack(alignment: .leading, spacing: 0) {
@@ -7783,7 +8111,7 @@ struct TVHomeView: View {
                         // an explicit default target during the initial focus
                         // pass. The async write below remains a fallback.
                         .focusSection()
-                        .defaultFocusIfAvailable($isLoadingFocusActive, enabled: !useTopNavigation)
+                        .defaultFocusIfAvailable($isLoadingFocusActive, enabled: !useTopNavigation, priority: .userInitiated)
                         .onAppear {
                             if !useTopNavigation {
                                 requestLoadingFocus()
@@ -8516,15 +8844,22 @@ struct TVHomeView: View {
         .onChange(of: profileGateGeneration) { _, _ in
             nativeProfileFocusedCardKey = nil
             didNativeFocusGridHero = false
+            hasReceivedNativeHomeFocusSinceLaunch = false
             reportProfileGateReadiness()
         }
-        .onChange(of: contentIdentity) { _, _ in
+        .onChange(of: contentIdentity) { oldIdentity, newIdentity in
             if observedHomeSettings?.profileID != settingsProfileID { observedHomeSettings = nil }
             nativeProfileFocusedCardKey = nil
             didNativeFocusGridHero = false
+            if oldIdentity.profileId != newIdentity.profileId {
+                hasReceivedNativeHomeFocusSinceLaunch = false
+            }
             reportProfileGateReadiness()
         }
         .onChange(of: isFullScreenOverlayPresented) { oldVal, isPresented in
+            if isPresented {
+                hasReceivedNativeHomeFocusSinceLaunch = true
+            }
             if oldVal && !isPresented && isActive {
                 handleMainHomePublication()
                 if !schedulePendingManualCatalogRefresh() { checkAndTriggerAutoRefresh() }
@@ -8542,6 +8877,9 @@ struct TVHomeView: View {
             }
         }
         .onChange(of: isActive) { oldVal, active in
+            if !active {
+                hasReceivedNativeHomeFocusSinceLaunch = true
+            }
             if !oldVal && active && !isFullScreenOverlayPresented {
                 handleMainHomePublication()
                 if !schedulePendingManualCatalogRefresh() {
@@ -8864,6 +9202,7 @@ struct TVHomeView: View {
                             onFocusChange: { isFocused in
                                 isGridHeroFocused = isFocused
                                 if isFocused {
+                                    hasReceivedNativeHomeFocusSinceLaunch = true
                                     focusedCardID = nil
                                     focusedSectionId = nil
                                     let animation = (isFastScrolling || fastNavigation)
@@ -9582,6 +9921,7 @@ struct TVHomeView: View {
                     let folder = section.collectionFolders[folderIndex]
                     focusedCollectionFolder = folder
                     focusedMeta = nil
+                    heroBackdropEnrichmentPendingMetaID = nil
                     focusWork.pendingFocusedFolder = folder
                     focusWork.pendingFocusedMeta = nil
                     rowScrollStore.setIndex(folderIndex, for: section.id)
@@ -9592,14 +9932,21 @@ struct TVHomeView: View {
                     TVHomeCardIdentity.key(rowID: section.id, item: $0) == target
                 }) {
                     let item = section.items[itemIndex]
-                    let settledMeta = collectionHome?.preparedHero(for: item) ?? item
+                    let prepared = collectionHome?.preparedHero(for: item) ?? item
+                    let settledMeta = cachedEnrichedHeroMeta(for: prepared)
                     focusedMeta = settledMeta
                     focusedCollectionFolder = nil
                     focusWork.pendingFocusedMeta = settledMeta
                     focusWork.pendingFocusedFolder = nil
                     rowScrollStore.setIndex(itemIndex, for: section.id)
                     if settledMeta.needsHeroMetadataEnrichment {
+                        heroBackdropEnrichmentPendingMetaID = Self.shouldDeferPosterBackdropFallback(
+                            for: settledMeta,
+                            in: section.id
+                        ) ? settledMeta.id : nil
                         enrichSettledCatalogMeta(settledMeta, in: section.id)
+                    } else {
+                        heroBackdropEnrichmentPendingMetaID = nil
                     }
                     scheduleLandscapeFocus(cardKey: target)
                     return
@@ -9795,6 +10142,13 @@ struct TVHomeView: View {
         return nil
     }
 
+    private var isStartupSidebarFocusHandoffPending: Bool {
+        !useTopNavigation
+            && isActive
+            && !isFullScreenOverlayPresented
+            && (isProfileFocusPending || !hasReceivedNativeHomeFocusSinceLaunch)
+    }
+
     private var profileGateReadiness: TVProfileGateReadiness {
         guard isProfileFocusPending else {
             return .waiting(hasFocusableContent: false, targetSignature: nil)
@@ -9802,6 +10156,12 @@ struct TVHomeView: View {
         if isFullScreenOverlayPresented { return .overlay }
         let target = profileGateStartupFocusTarget
         if let target {
+            if !useTopNavigation && !hasNativeProfileFocus(for: target) {
+                return .waiting(
+                    hasFocusableContent: true,
+                    targetSignature: target.signature
+                )
+            }
             return .ready(
                 targetSignature: target.signature,
                 storeLoaded: store.isLoaded(for: contentIdentity)
@@ -9819,7 +10179,7 @@ struct TVHomeView: View {
     }
 
     private var profileGateFocusRequestSignature: String {
-        "\(isProfileFocusPending)|\(isActive)|\(profileGateGeneration)|\(contentIdentity.profileId)|"
+        "\(isStartupSidebarFocusHandoffPending)|\(isProfileFocusPending)|\(isActive)|\(profileGateGeneration)|\(contentIdentity.profileId)|"
             + "\(contentIdentity.catalogRevision)|\(store.isLoaded(for: contentIdentity))|"
             + "\(profileGateFailedLoadIdentity == contentIdentity)|\(isLoading)|"
             + "\(profileGateStartupFocusTarget?.signature ?? "none")|\(isFullScreenOverlayPresented)"
@@ -9832,6 +10192,7 @@ struct TVHomeView: View {
     }
 
     private func acknowledgeNativeProfileCardFocus(_ cardKey: String) {
+        hasReceivedNativeHomeFocusSinceLaunch = true
         guard isProfileFocusPending else { return }
         didNativeFocusGridHero = false
         nativeProfileFocusedCardKey = cardKey
@@ -9857,7 +10218,7 @@ struct TVHomeView: View {
         case .card(let key, _, _):
             return nativeProfileFocusedCardKey == key
         case .gridHero:
-            return didNativeFocusGridHero
+            return didNativeFocusGridHero || isGridHeroFocused
         }
     }
 
@@ -9865,12 +10226,11 @@ struct TVHomeView: View {
         for sections: [TVHomeSection],
         using proxy: ScrollViewProxy
     ) async {
-        guard isProfileFocusPending,
-              isActive,
-              !isFullScreenOverlayPresented,
+        guard isStartupSidebarFocusHandoffPending,
               let target = profileGateStartupFocusTarget else {
             TVHomeDebugTrace.log(
-                "home.maintainProfileGateFocus skip isProfileFocusPending=\(isProfileFocusPending) "
+                "home.maintainProfileGateFocus skip handoffPending=\(isStartupSidebarFocusHandoffPending) "
+                    + "isProfileFocusPending=\(isProfileFocusPending) "
                     + "isActive=\(isActive) overlayPresented=\(isFullScreenOverlayPresented) "
                     + "target=\(profileGateStartupFocusTarget?.signature ?? "nil")"
             )
@@ -9881,21 +10241,25 @@ struct TVHomeView: View {
         TVHomeDebugTrace.log("home.maintainProfileGateFocus start identity=\(identity.profileId):\(identity.catalogRevision) gen=\(gateGeneration) target=\(target.signature)")
         await Task.yield()
         var attempt = 0
+        var postGateAttempts = 0
         while !Task.isCancelled {
             guard !Task.isCancelled,
-                  isProfileFocusPending,
-                  isActive,
+                  isStartupSidebarFocusHandoffPending,
                   contentIdentity == identity,
                   profileGateGeneration == gateGeneration,
-                  !isFullScreenOverlayPresented,
                   profileGateStartupFocusTarget == target else {
-                TVHomeDebugTrace.log("home.maintainProfileGateFocus loop end attempt=\(attempt) pending=\(isProfileFocusPending) active=\(isActive) targetMatch=\(profileGateStartupFocusTarget == target)")
+                TVHomeDebugTrace.log("home.maintainProfileGateFocus loop end attempt=\(attempt) handoff=\(isStartupSidebarFocusHandoffPending) active=\(isActive) targetMatch=\(profileGateStartupFocusTarget == target)")
                 return
             }
-            if hasNativeProfileFocus(for: target) {
+            if hasNativeProfileFocus(for: target) || (!isProfileFocusPending && hasReceivedNativeHomeFocusSinceLaunch) {
                 TVHomeDebugTrace.log("home.maintainProfileGateFocus target acknowledged attempt=\(attempt) target=\(target.signature)")
+                if !isProfileFocusPending { return }
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 continue
+            }
+            if !isProfileFocusPending {
+                guard postGateAttempts < 12 else { return }
+                postGateAttempts += 1
             }
 
             switch target {
@@ -9919,13 +10283,11 @@ struct TVHomeView: View {
                 focusedRowIndex = sectionIndex
                 focusedSectionId = sectionID
                 rowScrollStore.setIndex(0, for: sectionID)
-                if currentFocusedCardID != key {
-                    var transaction = Transaction()
-                    transaction.animation = nil
-                    withTransaction(transaction) {
-                        proxy.scrollTo(sectionID, anchor: .top)
-                        setFocusedCardID(key)
-                    }
+                var transaction = Transaction()
+                transaction.animation = nil
+                withTransaction(transaction) {
+                    proxy.scrollTo(sectionID, anchor: .top)
+                    forceSetFocusedCardID(key)
                 }
             }
 
@@ -10945,6 +11307,14 @@ struct TVHomeView: View {
             && usesRemoteProgress
             && !didRemoteContinueWatchingAnswer
             && continueWatching.isEmpty
+        let resolvedCalendarTodayMetas: [NuvioMeta] = homeCalendarToday
+            ? calendarToday.metas.map { meta in
+                if let cwMeta = continueWatchingByMetaId[meta.id]?.meta {
+                    return meta.fillingMissingHeroMetadata(from: cwMeta)
+                }
+                return meta
+            }
+            : []
         let signature = TVHomeFocusWork.VisibleSectionsSignature(
             cwVisible: continueWatchingVisible,
             cwPlaceholder: showsResumePlaceholder,
@@ -10959,7 +11329,7 @@ struct TVHomeView: View {
             hideUnreleased: hideUnreleased,
             cwLandscape: continueWatchingLandscape,
             landscapePosters: landscapePosters,
-            calendarToday: homeCalendarToday ? calendarToday.metas : []
+            calendarToday: resolvedCalendarTodayMetas
         )
 
         if let cached = focusWork.cachedVisibleSections, cached.signature == signature {
@@ -10982,13 +11352,13 @@ struct TVHomeView: View {
         let calendarTodaySection = TVHomeSection(
             id: TVHomeSection.calendarTodayId,
             title: L10n.string("calendar_home_today_row", fallback: "Today"),
-            items: calendarToday.metas,
+            items: resolvedCalendarTodayMetas,
             posterShape: continueWatchingLandscape ? "landscape" : "poster"
         )
         let showsResumeSection = continueWatchingVisible && (!continueWatching.isEmpty || showsResumePlaceholder)
         let pinnedSections = (showsResumeSection ? [resumeSection] : [])
             + ((upcomingMetas.isEmpty || !continueWatchingVisible) ? [] : [upcomingSection])
-            + ((calendarToday.isEmpty || !homeCalendarToday) ? [] : [calendarTodaySection])
+            + ((resolvedCalendarTodayMetas.isEmpty || !homeCalendarToday) ? [] : [calendarTodaySection])
             + [localTitlesSection].compactMap { $0 }
             + jellyfinSections
             + plexSections
@@ -11200,7 +11570,43 @@ struct TVHomeView: View {
             return folder.preferredHeroBackdropURLString
                 ?? preferredBackdropURL(for: visibleHero)
         }
-        return preferredBackdropURL(for: visibleFocusedMeta) ?? preferredBackdropURL(for: visibleHero)
+        return Self.resolvedHomeBackdropURL(
+            focusedMeta: visibleFocusedMeta,
+            fallbackHero: visibleHero,
+            deferringPosterFallbackForMetaID: heroBackdropEnrichmentPendingMetaID
+        )
+    }
+
+    nonisolated static func hasDedicatedBackdrop(for meta: NuvioMeta) -> Bool {
+        for candidate in [meta.backgroundUrl, meta.landscapePosterUrl] {
+            let url = candidate?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !url.isEmpty { return true }
+        }
+        return false
+    }
+
+    nonisolated static func shouldDeferPosterBackdropFallback(
+        for meta: NuvioMeta,
+        in sectionId: String
+    ) -> Bool {
+        guard sectionId == TVHomeSection.calendarTodayId,
+              meta.needsHeroMetadataEnrichment else {
+            return false
+        }
+        return !hasDedicatedBackdrop(for: meta)
+    }
+
+    nonisolated static func resolvedHomeBackdropURL(
+        focusedMeta: NuvioMeta?,
+        fallbackHero: NuvioMeta?,
+        deferringPosterFallbackForMetaID: String?
+    ) -> String? {
+        if let focusedMeta,
+           deferringPosterFallbackForMetaID == focusedMeta.id,
+           !hasDedicatedBackdrop(for: focusedMeta) {
+            return nil
+        }
+        return preferredBackdropURL(for: focusedMeta) ?? preferredBackdropURL(for: fallbackHero)
     }
 
     nonisolated static func preferredBackdropURL(for meta: NuvioMeta?) -> String? {
@@ -11560,6 +11966,7 @@ struct TVHomeView: View {
               store.lastFocusedCardID == nil else { return }
         focusedMeta = store.hero
         focusedCollectionFolder = nil
+        heroBackdropEnrichmentPendingMetaID = nil
         focusWork.pendingFocusedMeta = focusedMeta
         landscapeFocusedId = nil
         focusWork.pendingLandscapeFocusedId = nil
@@ -11619,7 +12026,7 @@ struct TVHomeView: View {
         sections.map { section in
             let folders = section.collectionFolders
                 .map {
-                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab)"
+                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero)"
                 }
                 .joined(separator: ",")
             return "\(section.id)|\(section.title)|\(section.isPinnedCollection)|\(folders)"
@@ -11702,6 +12109,7 @@ struct TVHomeView: View {
                 if focusedMeta != nil {
                     focusedMeta = nil
                 }
+                heroBackdropEnrichmentPendingMetaID = nil
                 TVHomeDebugTrace.log(
                     "hero.publish folder=\(folder.id) elapsedMs=\(TVHomeDebugTrace.elapsedMilliseconds(since: started))"
                 )
@@ -11712,7 +12120,8 @@ struct TVHomeView: View {
                   pendingMeta.id == targetMetaId,
                   focusWork.pendingSectionId == targetSectionId else { return }
 
-            let settledMeta = collectionHome?.preparedHero(for: pendingMeta) ?? pendingMeta
+            let prepared = collectionHome?.preparedHero(for: pendingMeta) ?? pendingMeta
+            let settledMeta = cachedEnrichedHeroMeta(for: prepared)
             focusWork.pendingFocusedMeta = settledMeta
 
             // Leaving a folder hero: clear only after settle so backdrop stays frozen.
@@ -11720,7 +12129,8 @@ struct TVHomeView: View {
             if focusedCollectionFolder != nil {
                 focusedCollectionFolder = nil
             }
-            if focusedMeta?.id != settledMeta.id {
+            if focusedMeta?.id != settledMeta.id
+                || (focusedMeta?.backgroundUrl == nil && settledMeta.backgroundUrl != nil) {
                 focusedMeta = settledMeta
             }
 
@@ -11730,7 +12140,14 @@ struct TVHomeView: View {
                     + "elapsedMs=\(TVHomeDebugTrace.elapsedMilliseconds(since: started))"
             )
 
-            guard isActive, !isFullScreenOverlayPresented else { return }
+            guard isActive, !isFullScreenOverlayPresented else {
+                heroBackdropEnrichmentPendingMetaID = nil
+                return
+            }
+            heroBackdropEnrichmentPendingMetaID = Self.shouldDeferPosterBackdropFallback(
+                for: settledMeta,
+                in: targetSectionId
+            ) ? settledMeta.id : nil
             if focusWork.isWithinStartupGrace || isFastScrolling {
                 focusWork.deferredPostGraceSettledWork = true
                 return
@@ -11990,6 +12407,20 @@ struct TVHomeView: View {
         }
     }
 
+    @MainActor
+    private func cachedEnrichedHeroMeta(for meta: NuvioMeta) -> NuvioMeta {
+        let metadataContext = CinemetaCatalogRepository.metadataCacheContext
+        if AnimeSource.isAnimeTitleID(meta.id) {
+            let enrichmentKey = "\(metadataContext)\u{1f}anilist\u{1f}\(meta.id)"
+            return focusWork.enrichedHeroMetadata[enrichmentKey] ?? meta
+        }
+        let enrichmentKey = "\(metadataContext)\u{1f}\(meta.type.lowercased())\u{1f}\(meta.id)"
+        if let cached = focusWork.enrichedHeroMetadata[enrichmentKey] {
+            return meta.fillingMissingHeroMetadata(from: cached)
+        }
+        return meta
+    }
+
     /// Fetches (or reuses the cached) full `/meta` record for a catalog card
     /// focus has rested on and merges the missing fields into it. Debounced by
     /// `scheduleHeroSettle`, so rapid navigation never generates a request per
@@ -12008,6 +12439,9 @@ struct TVHomeView: View {
         let metadataContext = CinemetaCatalogRepository.metadataCacheContext
         let enrichmentKey = "\(metadataContext)\u{1f}\(settledMeta.type.lowercased())\u{1f}\(settledMeta.id)"
         if let cached = focusWork.enrichedHeroMetadata[enrichmentKey] {
+            if heroBackdropEnrichmentPendingMetaID == settledMeta.id {
+                heroBackdropEnrichmentPendingMetaID = nil
+            }
             let merged = settledMeta.fillingMissingHeroMetadata(from: cached)
             guard focusWork.pendingFocusedMeta?.id == settledMeta.id,
                   focusWork.pendingSectionId == sectionId,
@@ -12025,18 +12459,20 @@ struct TVHomeView: View {
         let targetType = settledMeta.type
         focusWork.heroEnrichmentTask?.cancel()
         focusWork.heroEnrichmentTask = Task { @MainActor in
-            guard let fetched = await Task.detached(priority: .utility, operation: {
+            let fetched = await Task.detached(priority: .utility, operation: {
                 await Self.fetchMetadataWithTimeout(
                     repository: repository,
                     id: targetId,
                     type: targetType,
                     timeoutSeconds: 2.0
                 )
-            }).value else {
-                return
-            }
+            }).value
             guard !Task.isCancelled,
                   metadataContext == CinemetaCatalogRepository.metadataCacheContext else { return }
+            if heroBackdropEnrichmentPendingMetaID == settledMeta.id {
+                heroBackdropEnrichmentPendingMetaID = nil
+            }
+            guard let fetched else { return }
             focusWork.enrichedHeroMetadata[enrichmentKey] = fetched
             let merged = settledMeta.fillingMissingHeroMetadata(from: fetched)
             guard focusWork.pendingFocusedMeta?.id == settledMeta.id,
@@ -12055,14 +12491,21 @@ struct TVHomeView: View {
         let metadataContext = CinemetaCatalogRepository.metadataCacheContext
         let enrichmentKey = "\(metadataContext)\u{1f}anilist\u{1f}\(settledMeta.id)"
         if let cached = focusWork.enrichedHeroMetadata[enrichmentKey] {
+            if heroBackdropEnrichmentPendingMetaID == settledMeta.id {
+                heroBackdropEnrichmentPendingMetaID = nil
+            }
             publishAniListHero(cached, for: settledMeta, in: sectionId)
             return
         }
         focusWork.heroEnrichmentTask?.cancel()
         focusWork.heroEnrichmentTask = Task { @MainActor in
-            guard let artwork = await AniListService.heroArtwork(for: settledMeta),
-                  !Task.isCancelled,
+            let artwork = await AniListService.heroArtwork(for: settledMeta)
+            guard !Task.isCancelled,
                   metadataContext == CinemetaCatalogRepository.metadataCacheContext else { return }
+            if heroBackdropEnrichmentPendingMetaID == settledMeta.id {
+                heroBackdropEnrichmentPendingMetaID = nil
+            }
+            guard let artwork else { return }
             let hero = AniListMetaBuilder.applying(artwork, to: settledMeta)
             focusWork.enrichedHeroMetadata[enrichmentKey] = hero
             publishAniListHero(hero, for: settledMeta, in: sectionId)
@@ -13341,7 +13784,7 @@ struct TVHomeView: View {
             return
         }
 
-        let indexedTitles = JellyfinLibraryIndex.shared.titles()
+        let indexedTitles = JellyfinLibraryIndex.shared.titles(includeBoxSets: true)
         guard !indexedTitles.isEmpty else {
             focusWork.cachedVisibleSections = nil
             jellyfinSections = []
@@ -13392,8 +13835,9 @@ struct TVHomeView: View {
         episodeTitleTemplate: String,
         locale: Locale
     ) -> [TVHomeSection] {
-        let firstTitleByID = jellyfinFirstTitleByID(indexedTitles)
-        let legacyTitles = indexedTitles.filter { $0.libraryID == nil || $0.libraryName == nil }
+        let playableTitles = indexedTitles.filter { $0.type != "boxset" }
+        let firstTitleByID = jellyfinFirstTitleByID(playableTitles)
+        let legacyTitles = playableTitles.filter { $0.libraryID == nil || $0.libraryName == nil }
         var sections: [TVHomeSection] = []
         let legacyMetas = jellyfinMetas(
             legacyTitles,
@@ -13428,19 +13872,40 @@ struct TVHomeView: View {
             guard !Task.isCancelled else { return [] }
             guard let titles = groupedTitles[key],
                   let libraryName = titles.first?.libraryName else { continue }
+            let playableTitles = titles.filter { $0.type != "boxset" }
+            let boxSetTitles = titles.filter { $0.type == "boxset" }
             let metas = jellyfinMetas(
-                titles,
+                playableTitles,
                 firstTitleByID: firstTitleByID,
                 serverAccessByID: serverAccessByID,
                 episodeTitleTemplate: episodeTitleTemplate,
                 locale: locale
             )
-            guard !metas.isEmpty else { continue }
-            sections.append(TVHomeSection(
-                id: TVHomeSection.jellyfinLibraryId(serverID: key.serverID, libraryID: key.libraryID),
-                title: libraryName,
-                items: metas
-            ))
+            let sectionID = TVHomeSection.jellyfinLibraryId(serverID: key.serverID, libraryID: key.libraryID)
+            let folders = jellyfinFolders(
+                boxSetTitles,
+                collectionID: sectionID,
+                serverAccessByID: serverAccessByID
+            )
+            guard !metas.isEmpty || !folders.isEmpty else { continue }
+            if !metas.isEmpty && !folders.isEmpty {
+                sections.append(TVHomeSection(id: sectionID, title: libraryName, items: metas))
+                sections.append(TVHomeSection(
+                    id: "\(sectionID)_boxsets",
+                    title: libraryName,
+                    items: [],
+                    posterShape: folders.first?.tileShape.rawValue,
+                    collectionFolders: folders
+                ))
+            } else {
+                sections.append(TVHomeSection(
+                    id: sectionID,
+                    title: libraryName,
+                    items: metas,
+                    posterShape: metas.isEmpty ? folders.first?.tileShape.rawValue : nil,
+                    collectionFolders: folders
+                ))
+            }
         }
         return sections
     }
@@ -13461,8 +13926,48 @@ struct TVHomeView: View {
                 for: matchingTitle,
                 requestedContentId: $0.contentId,
                 serverAccessByID: serverAccessByID,
+                artworkTitle: $0,
                 episodeTitleTemplate: episodeTitleTemplate,
                 locale: locale
+            )
+        }
+    }
+
+    nonisolated private static func jellyfinFolders(
+        _ titles: [JellyfinIndexedTitle],
+        collectionID: String,
+        serverAccessByID: [String: JellyfinServerAccess]
+    ) -> [TVCollectionFolderItem] {
+        titles.sorted {
+            if $0.collectionOrder != $1.collectionOrder {
+                return ($0.collectionOrder ?? Int.max) < ($1.collectionOrder ?? Int.max)
+            }
+            if $0.name != $1.name { return $0.name < $1.name }
+            return $0.contentId < $1.contentId
+        }.compactMap { title in
+            guard let meta = JellyfinLibraryIndex.meta(
+                for: title,
+                requestedContentId: title.contentId,
+                serverAccessByID: serverAccessByID,
+                artworkTitle: title
+            ) else { return nil }
+            let shape = CollectionTileShape.fromAspectRatio(title.primaryImageAspectRatio)
+            let folder = NuvioCollectionFolder(
+                id: title.itemId,
+                title: title.name,
+                coverImageUrl: meta.posterUrl,
+                heroBackdropUrl: meta.backgroundUrl,
+                tileShape: shape
+            )
+            let source = NuvioCollectionSource(
+                provider: "jellyfin",
+                jellyfinServerID: title.serverID,
+                jellyfinItemID: title.itemId
+            )
+            return TVCollectionFolderItem(
+                collectionId: collectionID,
+                folder: folder,
+                sources: [source]
             )
         }
     }
@@ -13471,7 +13976,7 @@ struct TVHomeView: View {
     /// IDs and raw Jellyfin item IDs while allowing Home to reuse one index.
     nonisolated static func jellyfinFirstTitleByID(_ titles: [JellyfinIndexedTitle]) -> [String: JellyfinIndexedTitle] {
         var firstTitleByID: [String: JellyfinIndexedTitle] = [:]
-        for title in titles {
+        for title in titles where title.type != "boxset" {
             if firstTitleByID[title.contentId] == nil {
                 firstTitleByID[title.contentId] = title
             }
@@ -16678,7 +17183,8 @@ final class TVHomeStore: ObservableObject {
                     folder: folder,
                     sources: folder.resolvedSources,
                     viewMode: collection.viewMode,
-                    showAllTab: collection.showAllTab
+                    showAllTab: collection.showAllTab,
+                    showFocusedHero: collection.showFocusedHero
                 )
             }
             return TVHomeSection(
@@ -16781,15 +17287,17 @@ let TVHomeRowPrefetchThreshold = 18
 /// of the hero frame — where a poster description's last line ends — matching
 /// Android Modern Home. A large top padding (copied from poster heroes) was
 /// making this line sit too high.
-private struct TVCollectionFolderHeroView: View, Equatable {
+struct TVCollectionFolderHeroView: View, Equatable {
     let folder: TVCollectionFolderItem
+    var leadingPadding: CGFloat = TVLayout.rowLeading
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
 
     static func == (lhs: TVCollectionFolderHeroView, rhs: TVCollectionFolderHeroView) -> Bool {
         lhs.folder.id == rhs.folder.id &&
         lhs.folder.title == rhs.folder.title &&
         lhs.folder.coverEmoji == rhs.folder.coverEmoji &&
-        lhs.folder.preferredTitleLogoURLString == rhs.folder.preferredTitleLogoURLString
+        lhs.folder.preferredTitleLogoURLString == rhs.folder.preferredTitleLogoURLString &&
+        lhs.leadingPadding == rhs.leadingPadding
     }
 
     private var emoji: String? {
@@ -16832,7 +17340,7 @@ private struct TVCollectionFolderHeroView: View, Equatable {
                     }
                 }
             }
-            .padding(.leading, TVLayout.rowLeading)
+            .padding(.leading, leadingPadding)
             // Match the gap under poster-hero descriptions so the first catalog
             // title sits the same distance below (Android-style).
             .padding(.bottom, TVHomeLayout.heroBottomPadding)
@@ -16843,7 +17351,7 @@ private struct TVCollectionFolderHeroView: View, Equatable {
     }
 }
 
-private struct TVHeroView: View {
+struct TVHeroView: View {
     let meta: NuvioMeta
     /// Continue Watching entry for this title, when one exists. Lets the hero
     /// say which episode is in progress, how much is left, and show the
@@ -16852,6 +17360,7 @@ private struct TVHeroView: View {
     /// Home supplies this only for a matched Continue Watching / Upcoming item.
     /// Calendar cards intentionally do not carry spoiler reveal evidence.
     var continueIsNextEpisodeSpoilerRevealable: Bool = false
+    var leadingPadding: CGFloat = TVLayout.rowLeading
     let onSelect: () -> Void
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
     @AppStorage(SettingsKey.hideUnwatchedEpisodeDescriptions) private var hideUnwatchedEpisodeDescriptions = false
@@ -16940,7 +17449,7 @@ private struct TVHeroView: View {
             }
         }
         .foregroundColor(.white)
-        .padding(.leading, TVLayout.rowLeading)
+        .padding(.leading, leadingPadding)
         .padding(.top, homeLayout == "Compact" ? 82 : 140)
         .padding(.bottom, TVHomeLayout.heroBottomPadding)
         .frame(height: heroHeight, alignment: .bottomLeading)
@@ -16979,6 +17488,12 @@ extension TVHeroView: Equatable {
             && lhs.meta.rating == rhs.meta.rating
             && lhs.meta.runtime == rhs.meta.runtime
             && lhs.meta.genres == rhs.meta.genres
+            && lhs.meta.released == rhs.meta.released
+            && lhs.meta.releaseInfo == rhs.meta.releaseInfo
+            && lhs.meta.imdbId == rhs.meta.imdbId
+            && lhs.meta.tmdbId == rhs.meta.tmdbId
+            && lhs.meta.status == rhs.meta.status
+            && lhs.leadingPadding == rhs.leadingPadding
             && lhs.continueItem?.meta.id == rhs.continueItem?.meta.id
             && lhs.continueItem?.episodeLabel == rhs.continueItem?.episodeLabel
             && lhs.continueItem?.remainingText == rhs.continueItem?.remainingText
@@ -18301,7 +18816,7 @@ private struct TVGridHeroSlideshowView: View {
     }
 }
 
-private struct CachedHeroLogo: View {
+struct CachedHeroLogo: View {
     let url: String
     let title: String
     /// The title's whole name under its logo: AniList's logo is the series', so a second
@@ -18310,6 +18825,9 @@ private struct CachedHeroLogo: View {
     var logoMaxHeight: CGFloat = 136
 
     @State private var image: UIImage?
+    /// The part of `image` that is logo, without its transparent margins.
+    @State private var visibleRect: CGRect?
+    @State private var outgoingVisibleRect: CGRect?
     @State private var loadedURL: String?
     @State private var outgoingImage: UIImage?
     @State private var outgoingOpacity = 0.0
@@ -18319,30 +18837,55 @@ private struct CachedHeroLogo: View {
         image != nil || outgoingImage != nil
     }
 
+    private static let logoMaxWidth: CGFloat = 520
+
+    /// `image` offset so that its `visible` part fills a frame of the size HeroLogoLayout
+    /// gives that shape.
+    @ViewBuilder
+    private func logo(_ image: UIImage, visible: CGRect?) -> some View {
+        let whole = CGRect(origin: .zero, size: image.size)
+        let shown = visible.flatMap { $0.isEmpty ? nil : $0 } ?? whole
+        if shown.width > 0, shown.height > 0 {
+            let size = HeroLogoLayout.size(
+                aspect: shown.width / shown.height,
+                maxWidth: Self.logoMaxWidth,
+                maxHeight: logoMaxHeight
+            )
+            let scale = size.width / shown.width
+            Image(uiImage: image)
+                .resizable()
+                .frame(width: whole.width * scale, height: whole.height * scale)
+                .offset(x: -shown.minX * scale, y: -shown.minY * scale)
+                // No clip needed: the image outside the visible part is transparent.
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
+        } else {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+        }
+    }
+
     var body: some View {
-        // Size to the logo's intrinsic aspect (capped at 520×136) instead of a
-        // fixed 114pt slot. A short/wide wordmark centered in a tall frame left
-        // a dead band under the title before the first catalog row; text
-        // fallback must not reserve that slot either.
+        // Each logo is trimmed of its transparent margins and drawn at the same visual
+        // area within 520×logoMaxHeight (HeroLogoLayout), so logos from different
+        // sources match in size and share one baseline and left edge. The frame is the
+        // logo's own size, so a short wordmark leaves no dead band under the title
+        // before the first catalog row; text fallback must not reserve that slot either.
         Group {
             if showsLogoImage {
                 VStack(alignment: .leading, spacing: 10) {
                     ZStack(alignment: .bottomLeading) {
                         if let outgoingImage {
-                            Image(uiImage: outgoingImage)
-                                .resizable()
-                                .scaledToFit()
+                            logo(outgoingImage, visible: outgoingVisibleRect)
                                 .opacity(outgoingOpacity)
                         }
                         if let image {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFit()
+                            logo(image, visible: visibleRect)
                                 .opacity(imageOpacity)
                                 .id(loadedURL)
                         }
                     }
-                    .frame(maxWidth: 520, maxHeight: logoMaxHeight, alignment: .bottomLeading)
+                    .frame(maxWidth: Self.logoMaxWidth, maxHeight: logoMaxHeight, alignment: .bottomLeading)
 
                     if let nameBelow, !nameBelow.isEmpty {
                         // Whole, on up to two lines; a very long name gets a smaller font
@@ -18378,13 +18921,16 @@ private struct CachedHeroLogo: View {
                 outgoingOpacity = 0
                 return
             }
+            let visible = await HeroLogoLayout.visibleRect(of: loaded, for: url)
             guard !Task.isCancelled else { return }
             let previousImage = image
             if previousImage != nil {
                 outgoingImage = previousImage
+                outgoingVisibleRect = visibleRect
                 outgoingOpacity = 1
             }
             image = loaded
+            visibleRect = visible
             loadedURL = url
             imageOpacity = previousImage == nil ? 1 : 0
 
@@ -18401,7 +18947,7 @@ private struct CachedHeroLogo: View {
     }
 }
 
-private struct TVHeroMetaLine: View {
+struct TVHeroMetaLine: View {
     let meta: NuvioMeta
     /// "S1 E3 · Title" for a series in progress; replaces the type/runtime
     /// items so the line reads "S1 E3 · Title • Crime • 2026–".

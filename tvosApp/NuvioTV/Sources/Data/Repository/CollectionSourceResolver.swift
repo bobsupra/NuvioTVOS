@@ -7,6 +7,9 @@ enum CollectionSourceError: LocalizedError {
     case missingTraktClientID
     case missingTraktListID
     case missingMdbListSource
+    case invalidJellyfinSource
+    case unavailableJellyfinServer
+    case staleJellyfinSource
     case unsupportedProvider(String)
     case requestFailed(String, Int)
     case invalidResponse(String)
@@ -25,6 +28,12 @@ enum CollectionSourceError: LocalizedError {
             return "This Trakt source has no public list ID."
         case .missingMdbListSource:
             return "This MDBList source has no list URL or list ID."
+        case .invalidJellyfinSource:
+            return "This Jellyfin folder source is incomplete."
+        case .unavailableJellyfinServer:
+            return "The Jellyfin server for this folder is no longer available."
+        case .staleJellyfinSource:
+            return "The active Jellyfin profile changed while this folder was loading."
         case .unsupportedProvider(let provider):
             return "The collection source provider “\(provider)” is not supported."
         case .requestFailed(let provider, let status):
@@ -44,6 +53,9 @@ struct CollectionSourceResolver {
     var settings: UserDefaults = ProfileSettings.current
 
     func browse(_ source: NuvioCollectionSource, cursor: Int = 0) async throws -> CatalogPage {
+        if source.normalizedProvider == "jellyfin" {
+            return try await browseJellyfin(source, cursor: max(cursor, 0))
+        }
         let page: CatalogPage
         switch source.normalizedProvider {
         case "addon":
@@ -79,6 +91,8 @@ struct CollectionSourceResolver {
     ) -> String {
         if let title = nonEmpty(source.title) { return title }
         switch source.normalizedProvider {
+        case "jellyfin":
+            return nonEmpty(source.title) ?? "Jellyfin"
         case "tmdb":
             return (nonEmpty(source.tmdbSourceType) ?? "TMDB").capitalized
         case "trakt":
@@ -114,10 +128,117 @@ struct CollectionSourceResolver {
         }
     }
 
+    private func browseJellyfin(_ source: NuvioCollectionSource, cursor: Int) async throws -> CatalogPage {
+        func hasMorePages(after page: JellyfinItemsPage) -> Bool {
+            if let total = page.totalRecordCount {
+                return page.nextStartIndex < total
+            }
+            return page.items.count == 100
+        }
+
+        guard let serverID = nonEmpty(source.jellyfinServerID),
+              let itemID = nonEmpty(source.jellyfinItemID) else {
+            throw CollectionSourceError.invalidJellyfinSource
+        }
+
+        let context = await MainActor.run { () -> (String, String, URL, String, String)? in
+            guard let server = JellyfinServerStore.shared.server(id: serverID),
+                  let baseURL = server.baseURL,
+                  !server.userId.isEmpty,
+                  JellyfinSessionManager.shared.isConnectedToActiveProfile(for: serverID) else { return nil }
+            let profileID = ProfileSettings.activeProfileID ?? "default"
+            let profileScope = ProfileSettings.activeProfileScope
+            let token = JellyfinCredentialStore.token(forServerID: serverID, profileScope: profileScope)
+            guard !token.isEmpty else { return nil }
+            return (profileID, profileScope, baseURL, server.userId, token)
+        }
+        guard let (profileID, profileScope, baseURL, userID, token) = context else {
+            throw CollectionSourceError.unavailableJellyfinServer
+        }
+
+        let client = JellyfinClient(baseURL: baseURL, accessToken: token, session: session)
+        var requestCursor = cursor
+        var latestPage: JellyfinItemsPage?
+        var resolution = JellyfinLibraryResolution(titles: [], unmatched: [], completedAt: Date())
+        let scanLimit = 25
+        for _ in 0..<scanLimit {
+            try Task.checkCancellation()
+            let page = try await client.itemsPage(
+                userId: userID,
+                parentId: itemID,
+                includeItemTypes: "Movie,Series",
+                recursive: false,
+                startingAt: requestCursor
+            )
+            latestPage = page
+            let videoItems = page.items.filter { $0.type == "Movie" || $0.type == "Series" }
+            resolution = JellyfinLibraryResolver.resolve(
+                videoItems,
+                serverID: serverID,
+                includeSeriesWithoutEpisodes: true
+            )
+            if !resolution.titles.isEmpty { break }
+
+            guard hasMorePages(after: page) else { break }
+            guard !page.items.isEmpty, page.nextStartIndex > requestCursor else {
+                throw CollectionSourceError.invalidResponse("Jellyfin")
+            }
+            requestCursor = page.nextStartIndex
+        }
+        guard let page = latestPage else { throw CollectionSourceError.invalidResponse("Jellyfin") }
+        let hasMore = hasMorePages(after: page)
+        if resolution.titles.isEmpty && hasMore {
+            throw CollectionSourceError.invalidResponse("Jellyfin")
+        }
+
+        try Task.checkCancellation()
+        let resolvedTitles = resolution.titles
+        let indexedTitles = await MainActor.run { () -> [JellyfinIndexedTitle]? in
+            guard !Task.isCancelled,
+                  (ProfileSettings.activeProfileID ?? "default") == profileID,
+                  ProfileSettings.activeProfileScope == profileScope,
+                  JellyfinSessionManager.shared.isConnectedToActiveProfile(for: serverID),
+                  let server = JellyfinServerStore.shared.server(id: serverID),
+                  server.baseURL == baseURL,
+                  server.userId == userID,
+                  JellyfinCredentialStore.token(forServerID: serverID, profileScope: profileScope) == token else {
+                return nil
+            }
+            let index = JellyfinLibraryIndex.shared
+            index.storeOnDemandTitles(
+                resolvedTitles,
+                forServerID: serverID,
+                baseURL: baseURL,
+                userID: userID,
+                profileScope: profileScope,
+                accessToken: token
+            )
+            return index.titles().filter { $0.serverID == serverID }
+        }
+        guard let indexedTitles else { throw CollectionSourceError.staleJellyfinSource }
+
+        let access = JellyfinServerAccess(baseURL: baseURL, accessToken: token)
+        let items = resolvedTitles.compactMap { title -> NuvioMeta? in
+            let canonical = indexedTitles.first(where: { $0.contentId == title.contentId }) ?? title
+            return JellyfinLibraryIndex.meta(
+                for: canonical,
+                requestedContentId: title.contentId,
+                serverAccessByID: [serverID: access],
+                artworkTitle: title
+            )
+        }
+        return CatalogPage(
+            items: items,
+            hasMore: hasMore,
+            page: cursor,
+            nextSkip: hasMore ? page.nextStartIndex : nil
+        )
+    }
+
     // MARK: - TMDB
 
     private func browseTmdb(_ source: NuvioCollectionSource, page: Int) async throws -> CatalogPage {
-        guard let apiKey = nonEmpty(settings.string(forKey: SettingsKey.tmdbApiKey)) else {
+        guard let apiKey = nonEmpty(ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: settings)) else {
             throw CollectionSourceError.missingTmdbAPIKey
         }
 
@@ -603,7 +724,7 @@ struct CollectionSourceResolver {
         source: NuvioCollectionSource,
         page: Int
     ) async throws -> (items: [MdbListCollectionRawItem], hasMore: Bool) {
-        let apiKey = settings.string(forKey: SettingsKey.mdbListApiKey)?
+        let apiKey = ProviderCredentialStore.string(forKey: SettingsKey.mdbListApiKey, in: settings)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let targetUrl: URL

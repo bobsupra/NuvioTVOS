@@ -126,6 +126,28 @@ extension VideoProcessingRouteDecision.Reason {
         case .stageFailedEarlier: return "the processing disabled itself for this title earlier in this process"
         }
     }
+
+    /// Concise status label for playback debug overlays; nil when the setting itself is off.
+    var shortSummary: String? {
+        switch self {
+        case .preferenceOff: return nil
+        case .unsupportedOS: return "needs tvOS 26+"
+        case .dolbyVision: return "Dolby Vision"
+        case .notHDR10: return "not HDR10"
+        case .hdr10Plus: return "HDR10+"
+        case .displayNotHDR10: return "display not HDR10"
+        case .noStaticMetadata: return "no HDR10 peak metadata"
+        case let .peakAtOrBelowTarget(source, target):
+            return "\(Int(source.rounded())) ≤ \(Int(target.rounded())) nits"
+        case let .targetTooLow(source, target):
+            return "target \(Int(target.rounded())) too low for \(Int(source.rounded())) nits"
+        case .notFourTwoZero: return "non-4:2:0 video"
+        case .geometryUnknown: return "unknown frame size"
+        case .wirelessAirPlayRoute: return "wireless AirPlay"
+        case .demuxedAudioLive: return "live demuxed audio"
+        case .stageFailedEarlier: return "disabled earlier"
+        }
+    }
 }
 
 /// The plans whose processing disabled itself, remembered for the process so the reload that returns the

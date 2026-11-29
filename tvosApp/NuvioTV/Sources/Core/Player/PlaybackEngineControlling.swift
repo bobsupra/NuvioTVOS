@@ -39,6 +39,8 @@ struct PlaybackDebugInfo: Equatable {
     var dynamicRange: String = ""
     var resolution: String = ""
     var frameRate: String = ""
+    var videoUpscaling: String? = nil
+    var videoToneMapping: String? = nil
     var audio: String = ""
     var audioSourceCodec: String? = nil
     var audioSourceChannels: Int? = nil
@@ -103,6 +105,8 @@ struct PlaybackDebugInfo: Equatable {
         dynamicRange: String = "",
         resolution: String = "",
         frameRate: String = "",
+        videoUpscaling: String? = nil,
+        videoToneMapping: String? = nil,
         audio: String = "",
         audioSourceCodec: String? = nil,
         audioSourceChannels: Int? = nil,
@@ -154,6 +158,8 @@ struct PlaybackDebugInfo: Equatable {
         self.dynamicRange = dynamicRange
         self.resolution = resolution
         self.frameRate = frameRate
+        self.videoUpscaling = videoUpscaling
+        self.videoToneMapping = videoToneMapping
         self.audio = audio
         self.audioSourceCodec = audioSourceCodec
         self.audioSourceChannels = audioSourceChannels
@@ -218,6 +224,7 @@ protocol PlaybackEngineControlling: AnyObject {
     var onPlaybackSuspended: ((Int64, Int64) -> Void)? { get set }
     var onFirstFrameReady: (() -> Void)? { get set }
     var onAwaitingDisplaySwitchChanged: ((Bool) -> Void)? { get set }
+    var onExternalSubtitleLoadFailed: ((String) -> Void)? { get set }
 
     var audioTracks: [PlaybackTrackInfo] { get }
     var subtitleTracks: [PlaybackTrackInfo] { get }
@@ -277,6 +284,10 @@ extension PlaybackEngineControlling {
     var selectedDiscTitleId: Int? { nil }
     var isAwaitingDisplaySwitch: Bool { false }
     var onAwaitingDisplaySwitchChanged: ((Bool) -> Void)? {
+        get { nil }
+        set {}
+    }
+    var onExternalSubtitleLoadFailed: ((String) -> Void)? {
         get { nil }
         set {}
     }
@@ -422,6 +433,17 @@ enum PlaybackSystemMonitor {
             }
         }
         return "HDMI · 0 changes"
+    }
+
+    /// Returns true when the active AVAudioSession output route is wired or Bluetooth headphones.
+    static var isHeadphoneAudioRouteActive: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { output in
+            let portType = output.portType
+            return portType == .headphones
+                || portType == .bluetoothA2DP
+                || portType == .bluetoothLE
+                || portType == .bluetoothHFP
+        }
     }
 
     /// Clean, user-facing active audio route title (e.g. "HomePod", "TV Speakers", "AirPods").

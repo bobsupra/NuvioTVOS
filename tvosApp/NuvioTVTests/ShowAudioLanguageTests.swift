@@ -173,4 +173,88 @@ final class ShowAudioLanguageTests: XCTestCase {
         wait(for: [expectation], timeout: 2.0)
         NotificationCenter.default.removeObserver(observer)
     }
+
+    func testTamilPreferredAudioLanguageSupport() {
+        XCTAssertTrue(SubtitleLanguagePreferences.supportedLanguages.contains("Tamil"))
+        XCTAssertTrue(SubtitleLanguagePreferences.audioSettingsOptions.contains("Tamil"))
+        XCTAssertTrue(SubtitleLanguagePreferences.settingsOptions.contains("Tamil"))
+        XCTAssertEqual(SubtitleLanguagePreferences.exactCodes(for: "Tamil"), ["tam", "ta"])
+        XCTAssertEqual(SubtitleLanguagePreferences.mpvLanguageList(for: ["Tamil"]), "tam,ta")
+        XCTAssertEqual(SubtitleLanguagePreferences.aetherLanguageTags(for: ["Tamil"]), ["Tamil", "tam", "ta"])
+
+        XCTAssertTrue(SubtitleLanguagePreferences.matches("ta", target: "Tamil"))
+        XCTAssertTrue(SubtitleLanguagePreferences.matches("tam", target: "Tamil"))
+        XCTAssertTrue(SubtitleLanguagePreferences.matches("ta-IN", target: "Tamil"))
+        XCTAssertTrue(SubtitleLanguagePreferences.matches("Tamil", target: "Tamil"))
+        XCTAssertEqual(SubtitleLanguagePreferences.humanLanguageName(from: "ta"), "Tamil")
+        XCTAssertEqual(SubtitleLanguagePreferences.humanLanguageName(from: "tam"), "Tamil")
+
+        testDefaults.set("Tamil", forKey: SettingsKey.audioLanguage)
+        XCTAssertEqual(
+            SubtitleLanguagePreferences.preferredAudioLanguage(meta: nil, defaults: testDefaults),
+            "Tamil"
+        )
+
+        testDefaults.set("Original", forKey: SettingsKey.audioLanguage)
+        let tamilMeta = NuvioMeta(
+            id: "ttTamilMovie",
+            name: "Tamil Movie",
+            type: "movie",
+            language: "ta"
+        )
+        XCTAssertEqual(
+            SubtitleLanguagePreferences.preferredAudioLanguage(meta: tamilMeta, defaults: testDefaults),
+            "Tamil"
+        )
+
+        let tamilTrack = AudioTrack(
+            id: "6",
+            name: "Tamil Audio",
+            language: "tam",
+            isSelected: true,
+            languageName: "",
+            detail: "AAC"
+        )
+        XCTAssertEqual(PlayerViewModel.detectedLanguage(for: tamilTrack), "Tamil")
+        XCTAssertEqual(AppLanguage.fromStored("Tamil"), .tamil)
+    }
+
+    func testAppLanguageAlignedPreferredAudioLanguagesSupport() {
+        let addedLanguages: [(name: String, codes: [String], appLanguage: AppLanguage)] = [
+            ("Albanian", ["alb", "sqi", "sq"], .albanian),
+            ("Bengali", ["ben", "bn"], .bengali),
+            ("Bosnian", ["bos", "bs"], .bosnian),
+            ("Lithuanian", ["lit", "lt"], .lithuanian),
+            ("Serbian", ["srp", "sr"], .serbianLatin),
+            ("Slovak", ["slo", "slk", "sk"], .slovak),
+            ("Slovenian", ["slv", "sl"], .slovenian)
+        ]
+
+        for item in addedLanguages {
+            XCTAssertTrue(SubtitleLanguagePreferences.supportedLanguages.contains(item.name), item.name)
+            XCTAssertTrue(SubtitleLanguagePreferences.audioSettingsOptions.contains(item.name), item.name)
+            XCTAssertTrue(SubtitleLanguagePreferences.settingsOptions.contains(item.name), item.name)
+            XCTAssertEqual(SubtitleLanguagePreferences.exactCodes(for: item.name), item.codes, item.name)
+            XCTAssertEqual(
+                SubtitleLanguagePreferences.aetherLanguageTags(for: [item.name]),
+                [item.name] + item.codes,
+                item.name
+            )
+            for code in item.codes {
+                XCTAssertTrue(SubtitleLanguagePreferences.matches(code, target: item.name), "\(item.name): \(code)")
+                XCTAssertEqual(SubtitleLanguagePreferences.humanLanguageName(from: code), item.name, "\(item.name): \(code)")
+            }
+            XCTAssertEqual(AppLanguage.fromStored(item.name), item.appLanguage, item.name)
+
+            testDefaults.set(item.name, forKey: SettingsKey.audioLanguage)
+            XCTAssertEqual(
+                SubtitleLanguagePreferences.preferredAudioLanguage(meta: nil, defaults: testDefaults),
+                item.name,
+                item.name
+            )
+        }
+
+        XCTAssertTrue(SubtitleLanguagePreferences.matches("Bangla", target: "Bengali"))
+        XCTAssertEqual(SubtitleLanguagePreferences.humanLanguageName(from: "Bangla"), "Bengali")
+    }
 }

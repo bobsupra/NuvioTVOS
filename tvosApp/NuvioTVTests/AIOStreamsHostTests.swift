@@ -191,6 +191,73 @@ final class AIOStreamsHostTests: XCTestCase {
         )
     }
 
+    func testConfigurationPairingURLKeepsExistingPathBehindFreshSetupToken() throws {
+        let manifest = "http://127.0.0.1:\(AIOStreamsHost.aioPort)/stremio/12345678-1234-1234-1234-1234567890ab/enc%2Bpass/manifest.json"
+        let pairing = try XCTUnwrap(AIOStreamsHost.configurationSetupURL(
+            host: "192.168.1.50", manifestURL: manifest, token: "fresh-setup-token"
+        ))
+        let components = try XCTUnwrap(URLComponents(string: pairing))
+        XCTAssertEqual(components.path, "/__nuvio/aio/setup")
+        XCTAssertEqual(components.queryItems?.first(where: { $0.name == "token" })?.value, "fresh-setup-token")
+        XCTAssertEqual(components.queryItems?.first(where: { $0.name == "path" })?.value,
+                       "/stremio/12345678-1234-1234-1234-1234567890ab/enc%2Bpass/configure")
+        let create = try XCTUnwrap(AIOStreamsHost.configurationSetupURL(host: "192.168.1.50", manifestURL: nil, token: "t"))
+        let createComponents = try XCTUnwrap(URLComponents(string: create))
+        XCTAssertEqual(createComponents.queryItems?.first(where: { $0.name == "path" })?.value, "/stremio/configure")
+    }
+
+    /// Keep the configuration page address: the token Nuvio keeps is what the setup gate
+    /// takes (`validKeptToken` in aio-setup-gate.mjs: base64url, 43 to 128 characters),
+    /// new each time it is made, and the same token gives the same address.
+    func testKeptSetupTokenFitsTheSetupGate() throws {
+        let token = AIOStreamsHost.makeKeptSetupToken()
+        XCTAssertEqual(token.count, 43)
+        XCTAssertTrue(AIOStreamsHost.isKeptSetupToken(token))
+        XCTAssertNil(token.rangeOfCharacter(from: CharacterSet(charactersIn: "+/=")))
+        XCTAssertNotEqual(token, AIOStreamsHost.makeKeptSetupToken())
+        XCTAssertFalse(AIOStreamsHost.isKeptSetupToken("short"))
+        XCTAssertFalse(AIOStreamsHost.isKeptSetupToken(String(repeating: "a", count: 42) + "="))
+
+        let manifest = "http://127.0.0.1:\(AIOStreamsHost.aioPort)/stremio/u/p/manifest.json"
+        let first = try XCTUnwrap(AIOStreamsHost.configurationSetupURL(host: "192.168.1.50", manifestURL: manifest, token: token))
+        let again = try XCTUnwrap(AIOStreamsHost.configurationSetupURL(host: "192.168.1.50", manifestURL: manifest, token: token))
+        XCTAssertEqual(first, again)
+    }
+
+    /// The AIOStreams addon's place among the add-ons (Settings → Add-ons): before the
+    /// add-on it was moved before, or the next enabled one; never moved, after everything.
+    func testAddonPlacementAmongAddOns() throws {
+        let a = URL(string: "https://a.example/manifest.json")!
+        let b = URL(string: "https://b.example/manifest.json")!
+        let c = URL(string: "https://c.example/manifest.json")!
+        let configured = [a, b, c]
+        // Never moved, or the add-on it stood before is gone: after everything.
+        XCTAssertNil(AIOStreamsHost.addonInsertionIndex(installed: configured, configured: configured, placedBefore: nil))
+        XCTAssertNil(AIOStreamsHost.addonInsertionIndex(installed: configured, configured: configured,
+                                                        placedBefore: "https://gone.example/manifest.json"))
+        XCTAssertEqual(AIOStreamsHost.addonInsertionIndex(installed: configured, configured: configured,
+                                                          placedBefore: a.absoluteString), 0)
+        XCTAssertEqual(AIOStreamsHost.addonInsertionIndex(installed: configured, configured: configured,
+                                                          placedBefore: c.absoluteString), 2)
+        // b turned off: before the next enabled add-on (c).
+        XCTAssertEqual(AIOStreamsHost.addonInsertionIndex(installed: [a, c], configured: configured,
+                                                          placedBefore: b.absoluteString), 1)
+        // b and c off: after the enabled ones (still before the plugins).
+        XCTAssertEqual(AIOStreamsHost.addonInsertionIndex(installed: [a], configured: configured,
+                                                          placedBefore: b.absoluteString), 1)
+
+        // Kept in the profile's settings, but never one of the synced keys.
+        let suite = "nuvio.tests.aioPlacement.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        XCTAssertNil(AIOStreamsHost.addonPlacedBefore(in: defaults))
+        AIOStreamsHost.setAddonPlacedBefore(b.absoluteString, in: defaults)
+        XCTAssertEqual(AIOStreamsHost.addonPlacedBefore(in: defaults), b.absoluteString)
+        AIOStreamsHost.setAddonPlacedBefore(nil, in: defaults)
+        XCTAssertNil(AIOStreamsHost.addonPlacedBefore(in: defaults))
+        XCTAssertFalse(SettingsKey.all.contains(AIOStreamsHost.addonPlacementKey))
+    }
+
     /// Two answers merged: what the second repeats is left out, nothing of the first.
     func testMergingTwoAnswersKeepsEachStreamOnce() {
         let hash = "abcdef0123456789abcdef0123456789abcdef01"

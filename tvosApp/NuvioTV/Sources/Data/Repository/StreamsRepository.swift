@@ -19,6 +19,10 @@ final class StreamsRepository: ObservableObject {
     /// Bounded per-add-on stream request timeout (seconds). Dead providers
     /// finish as failed without blocking the rest or smart autoplay forever.
     nonisolated static let streamRequestTimeout: TimeInterval = 15
+    /// The AIOStreams running here waits up to 20 s for its own add-ons (the
+    /// "Nuvio plugins" card); Nuvio waits a little longer, so AIOStreams' answer
+    /// with what it has still arrives instead of nothing.
+    nonisolated static let builtInAIORequestTimeout: TimeInterval = 25
 
     @Published private(set) var state = StreamsDiscoveryState()
 
@@ -562,7 +566,7 @@ final class StreamsRepository: ObservableObject {
         }
 
         // Create every group as loading *before* any request so chips appear immediately.
-        let initialGroups = currentOwnedGroups() + targets.map {
+        var addonGroups = targets.map {
             AddonStreamGroup(
                 addonId: $0.addonId,
                 displayName: $0.displayName,
@@ -570,11 +574,21 @@ final class StreamsRepository: ObservableObject {
                 isLoading: true,
                 error: nil
             )
-        } + pluginTargets.map {
+        }
+        var lastGroups: [AddonStreamGroup] = []
+        if startingAIO {
+            // The group waiting for AIOStreams goes where its addon was placed among
+            // the add-ons (Settings → Add-ons); never moved, last as before.
+            let waiting = AddonStreamGroup(addonId: Self.startingAIOGroupID, displayName: "AIOStreams", streams: [], isLoading: true, error: nil)
+            if let index = Self.startingAIOIndex(targets: targets) {
+                addonGroups.insert(waiting, at: index)
+            } else {
+                lastGroups = [waiting]
+            }
+        }
+        let initialGroups = currentOwnedGroups() + addonGroups + pluginTargets.map {
             AddonStreamGroup(addonId: $0.groupID, displayName: $0.displayName, streams: [], isLoading: true, error: nil)
-        } + (startingAIO
-            ? [AddonStreamGroup(addonId: Self.startingAIOGroupID, displayName: "AIOStreams", streams: [], isLoading: true, error: nil)]
-            : [])
+        } + lastGroups
         state = StreamsDiscoveryState(
             requestKey: requestKey,
             revision: state.revision &+ 1,
@@ -701,7 +715,7 @@ final class StreamsRepository: ObservableObject {
 
     /// Other ids of a title for add-ons that don't take its own but offer `resource`: an AniList
     /// title's Kitsu, MAL, AniDB, IMDb and TMDB ids; a Cinemeta anime's AniList, Kitsu, MAL and
-    /// AniDB ones.
+    /// AniDB ones; the IMDb id of a title whose id has an add-on's prefix.
     nonisolated static func aniListAlternatives(
         for videoId: String,
         type: String,
@@ -716,13 +730,35 @@ final class StreamsRepository: ObservableObject {
         if AniListMetaBuilder.isAniListID(videoId) || AnimeSource.isOtherSourceTitle(videoId) {
             return await AniListStreamIds.alternatives(for: videoId)
         }
+        // An add-on's prefix before the IMDb id: add-ons that take IMDb ids are asked by the
+        // IMDb id, and add-ons that take only anime ids as for the Cinemeta title.
+        if let imdbID = imdbRequestID(forAddonPrefixed: videoId) {
+            return [imdbID] + (await AniListStreamIds.cinemetaAlternatives(for: imdbID))
+        }
         // A Cinemeta anime, for add-ons that take only anime ids (kitsu:, anilist:, mal:, anidb:).
         return await AniListStreamIds.cinemetaAlternatives(for: videoId)
     }
 
-    /// The id plugins are asked by: the title's own, or an AniList title's IMDb id (plugins
-    /// take IMDb and TMDB ids), as add-ons that don't take anilist: ids are asked by it.
+    /// The IMDb id in a title id that has an add-on's prefix before it, with the episode kept:
+    /// "addon:tt0944947" gives "tt0944947", and "addon:tt0944947:1:2" gives "tt0944947:1:2".
+    /// nil for any other id, an IMDb id without a prefix included.
+    nonisolated static func imdbRequestID(forAddonPrefixed videoId: String) -> String? {
+        let parts = videoId.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2 || parts.count == 4,
+              !parts[0].isEmpty,
+              NuvioMeta.canonicalImdbID(from: parts[0]) == nil,
+              let imdbID = NuvioMeta.canonicalImdbID(from: parts[1]) else { return nil }
+        guard parts.count == 4 else { return imdbID }
+        guard let season = Int(parts[2]), season >= 0,
+              let episode = Int(parts[3]), episode > 0 else { return nil }
+        return "\(imdbID):\(season):\(episode)"
+    }
+
+    /// The id plugins are asked by: the title's own; an AniList title's IMDb id (plugins take
+    /// IMDb and TMDB ids), as add-ons that don't take anilist: ids are asked by it; or the IMDb
+    /// id of a title whose id has an add-on's prefix.
     nonisolated static func pluginVideoId(for videoId: String) async -> String {
+        if let imdbID = imdbRequestID(forAddonPrefixed: videoId) { return imdbID }
         guard AniListMetaBuilder.isAniListID(videoId) || AnimeSource.isOtherSourceTitle(videoId) else { return videoId }
         return await AniListStreamIds.alternatives(for: videoId).first { $0.hasPrefix("tt") } ?? videoId
     }
@@ -746,6 +782,24 @@ final class StreamsRepository: ObservableObject {
 
     // The AIOStreams addon while AIOStreams starts.
     private static let startingAIOGroupID = "aio.experiment.starting"
+
+    /// Where the group waiting for AIOStreams goes among `targets`: before the
+    /// first one at or after the add-on AIOStreams was placed before; nil when
+    /// it was never moved (or that add-on is gone), so it stays last.
+    private static func startingAIOIndex(targets: [StreamAddonTarget]) -> Int? {
+        let defaults = ProfileSettings.current
+        guard let placedBefore = AIOStreamsHost.addonPlacedBefore(in: defaults) else { return nil }
+        let configured = CinemetaCatalogRepository.configuredStreamAddonPreferences(in: defaults)
+            .compactMap { CinemetaCatalogRepository.normalizedManifestURL(from: $0.url)?.absoluteString }
+        guard let position = configured.firstIndex(of: placedBefore) else { return nil }
+        let atOrAfter = Set(configured[position...])
+        if let index = targets.firstIndex(where: { atOrAfter.contains($0.manifestURL.absoluteString) }) {
+            return index
+        }
+        // Every add-on from there on gives no group: after the last add-on that does.
+        let installed = Set(configured)
+        return targets.lastIndex(where: { installed.contains($0.manifestURL.absoluteString) }).map { $0 + 1 } ?? 0
+    }
 
     /// Waits (up to 20 s) for AIOStreams to start, then asks its addon like
     /// any other; the group replaces the waiting one.
@@ -992,6 +1046,11 @@ final class StreamsRepository: ObservableObject {
         }
     }
 
+    /// How long a stream request to `url` may take.
+    nonisolated static func requestTimeout(forStreamURL url: URL) -> TimeInterval {
+        AIOStreamsHost.isAIOAddon(url) ? builtInAIORequestTimeout : streamRequestTimeout
+    }
+
     nonisolated static func fetchStreams(
         from url: URL,
         addonName: String,
@@ -999,7 +1058,7 @@ final class StreamsRepository: ObservableObject {
         session: URLSession = .shared
     ) async throws -> [NuvioStream] {
         var request = URLRequest(url: url)
-        request.timeoutInterval = streamRequestTimeout
+        request.timeoutInterval = requestTimeout(forStreamURL: url)
         request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -1439,10 +1498,12 @@ struct StreamAddonStreamDTO: Decodable {
     var nzbUrl: String? = nil
     var servers: [String]? = nil
     var fileMustInclude: [String]? = nil
+    /// AIOStreams' own reading of the release (Nuvio's built-in AIOStreams sends it).
+    var streamData: StreamAddonStreamDataDTO? = nil
 
     enum CodingKeys: String, CodingKey {
         case url, externalUrl, name, title, description, subtitles, behaviorHints, infoHash, fileIdx, sources, clientResolve, notPlayable, action
-        case nzbUrl, servers, fileMustInclude
+        case nzbUrl, servers, fileMustInclude, streamData
     }
 
     init(
@@ -1505,6 +1566,7 @@ struct StreamAddonStreamDTO: Decodable {
         } else if let single = try? container.decodeIfPresent(String.self, forKey: .fileMustInclude) {
             self.fileMustInclude = [single]
         }
+        self.streamData = try? container.decodeIfPresent(StreamAddonStreamDataDTO.self, forKey: .streamData)
 
         if let b = try? container.decodeIfPresent(Bool.self, forKey: .notPlayable) {
             self.notPlayable = b
@@ -1593,7 +1655,8 @@ struct StreamAddonStreamDTO: Decodable {
             trickplayURL: (cleaned(behaviorHints?.trickplayUrl)
                 ?? cleaned(behaviorHints?.storyboard)
                 ?? cleaned(behaviorHints?.trickplay)).flatMap(URL.init(string:)),
-            notPlayable: isNotPlayable ? true : nil
+            notPlayable: isNotPlayable ? true : nil,
+            releaseInfo: streamData?.releaseInfo
         )
     }
 
@@ -1745,6 +1808,80 @@ struct StreamAddonSubtitleDTO: Decodable {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// AIOStreams' `streamData` (`PROVIDE_STREAM_DATA`): its own reading of the release.
+/// Only the words badge rules look for are kept, each field read on its own.
+struct StreamAddonStreamDataDTO: Decodable {
+    struct ParsedFile: Decodable {
+        var releaseGroup: String?
+        var resolution: String?
+        var quality: String?
+        var encode: String?
+        var network: String?
+        var visualTags: [String]?
+        var audioTags: [String]?
+        var audioChannels: [String]?
+        var languages: [String]?
+        var subtitles: [String]?
+        var editions: [String]?
+        var dubbed: Bool?
+        var uncensored: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case releaseGroup, resolution, quality, encode, network, visualTags, audioTags
+            case audioChannels, languages, subtitles, editions, dubbed, uncensored
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            func text(_ key: CodingKeys) -> String? { try? container.decodeIfPresent(String.self, forKey: key) }
+            func list(_ key: CodingKeys) -> [String]? {
+                (try? container.decodeIfPresent([String?].self, forKey: key))?.compactMap { $0 }
+            }
+            func flag(_ key: CodingKeys) -> Bool? { try? container.decodeIfPresent(Bool.self, forKey: key) }
+            releaseGroup = text(.releaseGroup)
+            resolution = text(.resolution)
+            quality = text(.quality)
+            encode = text(.encode)
+            network = text(.network)
+            visualTags = list(.visualTags)
+            audioTags = list(.audioTags)
+            audioChannels = list(.audioChannels)
+            languages = list(.languages)
+            subtitles = list(.subtitles)
+            editions = list(.editions)
+            dubbed = flag(.dubbed)
+            uncensored = flag(.uncensored)
+        }
+    }
+
+    var parsedFile: ParsedFile?
+
+    enum CodingKeys: String, CodingKey {
+        case parsedFile
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        parsedFile = try? container.decodeIfPresent(ParsedFile.self, forKey: .parsedFile)
+    }
+
+    /// The words, such as "SubsPlease 1080p WEB-DL AVC Crunchyroll AAC 2.0 Japanese English".
+    var releaseInfo: String? {
+        guard let file = parsedFile else { return nil }
+        var words = [file.releaseGroup, file.resolution, file.quality, file.encode, file.network].compactMap { $0 }
+        for list in [file.visualTags, file.audioTags, file.audioChannels, file.languages, file.subtitles, file.editions] {
+            words += list ?? []
+        }
+        if file.dubbed == true { words.append("Dubbed") }
+        if file.uncensored == true { words.append("Uncensored") }
+        let text = words
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return text.isEmpty ? nil : text
     }
 }
 

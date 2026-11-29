@@ -127,6 +127,17 @@ final class PlexSessionManager: ObservableObject {
         return clients[serverID]
     }
 
+    /// Waits until `serverID` has a connected client, or `timeout` passes.
+    /// True when there is one.
+    func waitForClient(serverID: String, timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while client(forServerID: serverID) == nil {
+            guard Date() < deadline, !Task.isCancelled else { return false }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return true
+    }
+
     // MARK: - Account
 
     /// Re-reads the account's servers from plex.tv, adding new ones.
@@ -252,11 +263,26 @@ final class PlexSessionManager: ObservableObject {
     }
 
     func autoSyncConnectedServers(minimumInterval: TimeInterval) {
-        for server in PlexServerStore.shared.servers {
+        for var server in PlexServerStore.shared.servers {
             guard server.syncAutomatically,
-                  !server.selectedLibraryIDs.isEmpty,
-                  connectionState(for: server.id).isConnected else { continue }
+                  case .connected(let libraries) = connectionState(for: server.id) else { continue }
             if case .syncing = syncState(for: server.id) { continue }
+            // A server just added: its movie and TV libraries, so the Library's
+            // Servers tab fills without a trip to Settings.
+            if Self.picksVideoLibrariesOnFirstSync(server) {
+                let video = Self.videoLibraryIDs(libraries)
+                guard !video.isEmpty else { continue }
+                server.selectedLibraryIDs = video
+                PlexServerStore.shared.upsert(server)
+            }
+            guard !server.selectedLibraryIDs.isEmpty else { continue }
+            if Self.needsFirstSyncHere(
+                server,
+                indexedTitles: PlexLibraryIndex.shared.titlesByServerID[server.id]?.count ?? 0
+            ) {
+                sync(server, force: true)
+                continue
+            }
             guard Self.isSyncDue(
                 lastSyncDate: server.lastSyncDate,
                 lastAttemptDate: server.lastSyncAttemptDate,
@@ -264,6 +290,25 @@ final class PlexSessionManager: ObservableObject {
             ) else { continue }
             sync(server)
         }
+    }
+
+    /// A server added since its last sync anywhere, with no library picked yet.
+    /// One whose libraries were all unpicked later keeps its sync dates.
+    nonisolated static func picksVideoLibrariesOnFirstSync(_ server: PlexServerConfig) -> Bool {
+        server.selectedLibraryIDs.isEmpty && server.lastSyncDate == nil && server.lastSyncAttemptDate == nil
+    }
+
+    /// The movie and TV libraries; music and photos are never synced.
+    nonisolated static func videoLibraryIDs(_ libraries: [PlexLibrary]) -> [String] {
+        libraries.filter { $0.type == "movie" || $0.type == "show" }.map(\.id)
+    }
+
+    /// Nothing indexed on this Apple TV for a server that never synced, or that
+    /// had titles when it last did, as after a fresh install with the servers
+    /// restored by settings sync. The restored change markers describe another
+    /// index, so this sync lists every library again.
+    nonisolated static func needsFirstSyncHere(_ server: PlexServerConfig, indexedTitles: Int) -> Bool {
+        indexedTitles == 0 && (server.lastSyncDate == nil || (server.lastSyncTitleCount ?? 0) > 0)
     }
 
     /// Due once `minimumInterval` has passed since the later of the last
@@ -459,7 +504,16 @@ final class PlexSessionManager: ObservableObject {
                     throw failure
                 }
                 let titles = outcome.titles
-                if titles != previousTitles {
+                let (titlesChanged, episodeCount) = await Task.detached(priority: .utility) {
+                    let changed = titles != previousTitles
+                    let episodes = titles.reduce(0) { count, title in
+                        title.type == "series" ? count + title.items.count : count
+                    }
+                    return (changed, episodes)
+                }.value
+                try Task.checkCancellation()
+                guard self.activeProfileID == profileID else { return }
+                if titlesChanged {
                     try await PlexLibraryIndex.shared.replace(titles: titles, forServerID: server.id)
                     // Saving can take seconds: a disconnect, a Plex Home
                     // switch or a profile switch may have come in meanwhile.
@@ -481,7 +535,7 @@ final class PlexSessionManager: ObservableObject {
                 }
                 self.syncStates[server.id] = .done(PlexSyncReport(
                     titles: titles.count,
-                    episodes: titles.filter { $0.type == "series" }.reduce(0) { $0 + $1.items.count },
+                    episodes: episodeCount,
                     oversizedLibraries: outcome.oversizedLibraries,
                     failedLibraries: outcome.failures
                 ))

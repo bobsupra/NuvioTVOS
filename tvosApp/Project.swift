@@ -49,8 +49,8 @@ let signingXCConfig: Path = .relativeToManifest("Configurations/Signing.xcconfig
 // MARK: - Shared values
 
 let bundleID = "com.pyksel.nuviotvos"
-let marketingVersion = "3.5.3"
-let projectVersion = "84"
+let marketingVersion = "3.5.4"
+let projectVersion = "85"
 // LibTrueHD 3.0.0 requires tvOS 18; APAC rendering itself is gated to tvOS 26+.
 let tvOSDeployment = "18.0"
 
@@ -68,11 +68,14 @@ let projectBaseSettings: SettingsDictionary = [
     "CLANG_ENABLE_MODULES": "YES",
     "CLANG_ENABLE_OBJC_ARC": "YES",
     "GCC_C_LANGUAGE_STANDARD": "gnu99",
-    // Inert on a tvOS-only project, but the original set it project-wide and
-    // without it the extension floats up to the current SDK version.
-    "IPHONEOS_DEPLOYMENT_TARGET": "15.1",
+    // Inert on a tvOS-only project, but kept aligned with the tvOS target so
+    // Xcode's recommended deployment-target check stays satisfied.
+    "IPHONEOS_DEPLOYMENT_TARGET": .string(tvOSDeployment),
     "GCC_NO_COMMON_BLOCKS": "YES",
     "ENABLE_STRICT_OBJC_MSGSEND": "YES",
+    // Thin Aether Simulator Frameworks reads Vendor/FFmpegBuild/Sources without
+    // declared script input/output file lists.
+    "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
     "LD_RUNPATH_SEARCH_PATHS": ["/usr/lib/swift", "$(inherited)"],
     "LIBRARY_SEARCH_PATHS": "$(inherited)",
     "SDKROOT": "appletvos",
@@ -134,7 +137,11 @@ let appTarget: Target = .target(
     // NuvioTV/AppDelegate.swift is deliberately NOT globbed. It carries
     // @UIApplicationMain while NuvioTVApp.swift carries @main; compiling both
     // is a duplicate-entry-point error. The pbxproj excluded it the same way.
-    sources: ["NuvioTV/Sources/**/*.swift"],
+    sources: [
+        "NuvioTV/Sources/**/*.swift",
+        // node-yencode's yEnc decoder (NEON), for UsenetYEnc: NuvioTV/YEnc/README.md.
+        .glob("NuvioTV/YEnc/*.cc", compilerFlags: "-Wno-unused-function"),
+    ],
     resources: [
         "NuvioTV/Images.xcassets",
         "NuvioTV/Resources/AppLanguageCatalog.json",
@@ -142,6 +149,7 @@ let appTarget: Target = .target(
         "NuvioTV/Resources/AudioLicenses/*.txt",
         "NuvioTV/Fonts/inter_variable.ttf",
         "NuvioTV/SplashScreen.storyboard",
+        "NuvioTV/NuvioLaunchBanner.png",
         "NuvioTV/Resources/SceneModels/SFace.mlpackage",
         "NuvioTV/Resources/SceneModels/YuNet.mlpackage",
         "NuvioTV/Resources/SceneModels/SFace-LICENSE.txt",
@@ -179,11 +187,16 @@ let appTarget: Target = .target(
     settings: .settings(
         base: [
             "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
-            "ENABLE_BITCODE": "NO",
+            // Settings > Look > Appearance > App Icon: the six Nuvio icons, used
+            // while Nuvio Branding is on (`NuvioAppIcon`).
+            "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES": "NuvioIconOriginal NuvioIconArcticBlue NuvioIconEmerald NuvioIconRoseGold NuvioIconCopper NuvioIconGraphite",
             "FRAMEWORK_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/../Vendor/LibTorrent"],
             "HEADER_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/../Vendor/LibTorrent"],
             "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],
-            "OTHER_LDFLAGS": ["$(inherited)", "-ObjC", "-lc++", "-framework", "SystemConfiguration"],
+            "OTHER_LDFLAGS": ["$(inherited)", "-ObjC", "-lc++", "-lz", "-framework", "SystemConfiguration"],
+            // The yEnc decoder in NuvioTV/YEnc is ARM64 only (its x86 SIMD files are not
+            // vendored); an x86_64 simulator build decodes in Swift (UsenetYEnc).
+            "EXCLUDED_SOURCE_FILE_NAMES[arch=x86_64]": "NuvioYEnc.cc platform.cc decoder.cc decoder_neon64.cc",
             "SWIFT_OBJC_BRIDGING_HEADER": "NuvioTV/NuvioTV-Bridging-Header.h",
             "VERSIONING_SYSTEM": "apple-generic",
         ],

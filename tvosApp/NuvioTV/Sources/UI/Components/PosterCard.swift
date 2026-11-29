@@ -224,6 +224,10 @@ struct PosterCard: View {
     var layoutMode: String = "Modern"
     var showPosterLabels: Bool = false
     var smoothFocusAnimations: Bool = true
+    /// Whether growing into the backdrop animates, when it differs from
+    /// `smoothFocusAnimations`: Home's rows animate it even with Fast Horizontal
+    /// Navigation, which stops the focus-move animations.
+    var expandsWithAnimation: Bool? = nil
     var focusHighlighterEnabled: Bool = false
     /// Keeps the last-selected card visually outlined while an overlay owns
     /// tvOS focus. The parent supplies this for exactly one saved card.
@@ -241,7 +245,6 @@ struct PosterCard: View {
     var isWatched: Bool? = nil
     let onClick: () -> Void
 
-    private let landscapeTransitionDuration: TimeInterval = 0.3
     @Environment(\.cardAppearance) private var cardAppearance
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
@@ -395,11 +398,11 @@ struct PosterCard: View {
             isEnabled: isEffectivelyAlwaysLandscape
         )
         .zIndex(showsFocusedAppearance ? 1 : 0)
-        // Critically damped — no overshoot when expanding to landscape on Home.
+        // Critically damped, no overshoot, and the row's own curve for the same change.
         .animation(
-            effectiveSmoothFocus
-                ? .spring(response: landscapeTransitionDuration, dampingFraction: 1.0)
-                : nil,
+            effectiveLandscape
+                ? (animatesBackdropExpansion ? TVHomeLayout.backdropExpandAnimation : nil)
+                : (effectiveSmoothFocus ? TVHomeLayout.backdropCollapseAnimation : nil),
             value: effectiveLandscape
         )
     }
@@ -713,10 +716,20 @@ struct PosterCard: View {
                             .fill(continueBadgeFill)
                     }
                 }
-                .padding(.top, 16)
+                .padding(.top, continueBadgeTopInset)
                 .padding(.bottom, 16)
                 .padding(.horizontal, effectiveLandscape ? 16 : 8)
         }
+    }
+
+    /// Art from Settings → Custom Poster URL often has its own tags printed
+    /// along the top (quality, "New Season", rankings). Over that art the
+    /// badge sits below that strip instead of covering it.
+    private var continueBadgeTopInset: CGFloat {
+        let showsCustomArt = effectiveLandscape
+            ? usesLoadedCustomLandscapeArtwork
+            : customPortraitArtworkURL != nil
+        return showsCustomArt ? 52 : 16
     }
 
     private var continueBadgeFill: Color {
@@ -810,6 +823,10 @@ struct PosterCard: View {
 
     private var effectiveSmoothFocus: Bool {
         smoothFocusAnimations
+    }
+
+    private var animatesBackdropExpansion: Bool {
+        expandsWithAnimation ?? smoothFocusAnimations
     }
 
     private var effectiveFocusHighlighter: Bool {
@@ -1266,6 +1283,7 @@ extension PosterCard: Equatable {
             && lhs.layoutMode == rhs.layoutMode
             && lhs.showPosterLabels == rhs.showPosterLabels
             && lhs.smoothFocusAnimations == rhs.smoothFocusAnimations
+            && lhs.expandsWithAnimation == rhs.expandsWithAnimation
             && lhs.focusHighlighterEnabled == rhs.focusHighlighterEnabled
             && lhs.retainFocusAppearance == rhs.retainFocusAppearance
             && lhs.allowsFocus == rhs.allowsFocus
@@ -1313,7 +1331,12 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         view.playerLayer.videoGravity = videoGravity
         view.playerLayer.player = player
         context.coordinator.observe(layer: view.playerLayer, player: player)
-        onLayerAvailable?(view.playerLayer)
+        if let onLayerAvailable {
+            let layer = view.playerLayer
+            DispatchQueue.main.async {
+                onLayerAvailable(layer)
+            }
+        }
         return view
     }
 
@@ -1324,7 +1347,12 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
             context.coordinator.observe(layer: uiView.playerLayer, player: player)
-            onLayerAvailable?(uiView.playerLayer)
+            if let onLayerAvailable {
+                let layer = uiView.playerLayer
+                DispatchQueue.main.async {
+                    onLayerAvailable(layer)
+                }
+            }
         } else {
             context.coordinator.checkReadiness(layer: uiView.playerLayer, player: player)
         }
@@ -1706,14 +1734,11 @@ struct PosterGridCard: View {
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
 
     private var customPosterArtworkURL: String? {
-        let screens = customPosterURLPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? customPosterEnabledScreens
-            : "all"
-        return CustomPosterURLResolver.resolve(
+        CustomPosterURLResolver.resolve(
             pattern: customPosterURLPattern,
             meta: meta,
             screen: customPosterScreen,
-            enabledScreens: screens,
+            enabledScreens: customPosterEnabledScreens,
             shape: meta.tileShape == .square ? "square" : "poster"
         )
     }
@@ -3741,10 +3766,14 @@ extension View {
     }
 
     @ViewBuilder
-    func defaultFocusIfAvailable(_ binding: FocusState<Bool>.Binding, enabled: Bool) -> some View {
+    func defaultFocusIfAvailable(
+        _ binding: FocusState<Bool>.Binding,
+        enabled: Bool,
+        priority: DefaultFocusEvaluationPriority = .automatic
+    ) -> some View {
         if enabled {
             if #available(tvOS 17.0, *) {
-                self.defaultFocus(binding, true)
+                self.defaultFocus(binding, true, priority: priority)
             } else {
                 self
             }

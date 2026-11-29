@@ -1813,7 +1813,7 @@ final class StreamsDiscoveryTests: XCTestCase {
     }
 
     @MainActor
-    func testJellyfinMetadataCanUseAnAlreadyIndexedTitle() throws {
+    func testJellyfinMetadataCanUseAnAlreadyIndexedTitle() async throws {
         let previousCredentialStorage = JellyfinCredentialStore.storage
         JellyfinCredentialStore.storage = MemoryJellyfinCredentialStorage()
         defer { JellyfinCredentialStore.storage = previousCredentialStorage }
@@ -1896,10 +1896,12 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertEqual(firstMeta.videos?.first?.id, "\(firstTitle.contentId):1:1")
         XCTAssertEqual(secondMeta.videos?.first?.id, "\(secondTitle.contentId):1:1")
 
-        let rawIDMeta = try XCTUnwrap(JellyfinLibraryIndex.shared.meta(forContentId: "shared-item"))
+        let rawIDResult = await JellyfinLibraryIndex.shared.meta(forContentId: "shared-item")
+        let rawIDMeta = try XCTUnwrap(rawIDResult)
         XCTAssertEqual(rawIDMeta.name, "First title")
         XCTAssertEqual(rawIDMeta.videos?.first?.id, "shared-item:1:1")
-        XCTAssertEqual(JellyfinLibraryIndex.shared.meta(forContentId: secondTitle.contentId)?.name, "Second title")
+        let secondMetaByID = await JellyfinLibraryIndex.shared.meta(forContentId: secondTitle.contentId)
+        XCTAssertEqual(secondMetaByID?.name, "Second title")
 
         let duplicateContentIDTitle = indexedTitle(
             serverID: secondServerID,
@@ -2124,6 +2126,57 @@ final class StreamsDiscoveryTests: XCTestCase {
             streamURLComponents.queryItems?.first(where: { $0.name == "api_key" })?.value,
             testToken
         )
+    }
+
+    func testAddonPrefixedIMDbIDIsTheIMDbIDWithTheEpisodeKept() {
+        XCTAssertEqual(StreamsRepository.imdbRequestID(forAddonPrefixed: "addon:tt0944947"), "tt0944947")
+        XCTAssertEqual(StreamsRepository.imdbRequestID(forAddonPrefixed: "addon:tt0944947:1:2"), "tt0944947:1:2")
+        XCTAssertEqual(StreamsRepository.imdbRequestID(forAddonPrefixed: "addon:TT0944947:0:3"), "tt0944947:0:3")
+        // An IMDb id without a prefix, other id schemes and anything that isn't an episode stay as they are.
+        XCTAssertNil(StreamsRepository.imdbRequestID(forAddonPrefixed: "tt0944947"))
+        XCTAssertNil(StreamsRepository.imdbRequestID(forAddonPrefixed: "tt0944947:1:2"))
+        XCTAssertNil(StreamsRepository.imdbRequestID(forAddonPrefixed: "kitsu:47759:1"))
+        XCTAssertNil(StreamsRepository.imdbRequestID(forAddonPrefixed: "tmdb:1399:1:1"))
+        XCTAssertNil(StreamsRepository.imdbRequestID(forAddonPrefixed: "addon:tt0944947:special"))
+        XCTAssertNil(StreamsRepository.imdbRequestID(forAddonPrefixed: "addon:tt0944947:1:0"))
+        XCTAssertNil(StreamsRepository.imdbRequestID(forAddonPrefixed: ":tt0944947"))
+    }
+
+    func testAddOnsThatTakeIMDbIDsAreAskedByTheIMDbIDOfAnAddonPrefixedTitle() async throws {
+        func manifest(_ json: String) throws -> StreamAddonManifest {
+            try JSONDecoder().decode(StreamAddonManifest.self, from: Data(json.utf8))
+        }
+        let imdbOnly = try manifest(#"{"id":"imdb","resources":["stream","subtitles"],"types":["movie","series"],"idPrefixes":["tt"]}"#)
+        let ownPrefix = try manifest(#"{"id":"own","resources":["stream"],"types":["movie","series"],"idPrefixes":["addon:"]}"#)
+
+        for (type, videoId, imdbID) in [("series", "addon:tt0944947:1:2", "tt0944947:1:2"), ("movie", "addon:tt0133093", "tt0133093")] {
+            for resource in ["stream", "subtitles"] {
+                let alternatives = await StreamsRepository.aniListAlternatives(
+                    for: videoId, type: type, resource: resource, manifests: [imdbOnly, ownPrefix]
+                )
+                XCTAssertEqual(alternatives.first, imdbID, "\(videoId) \(resource)")
+                XCTAssertEqual(
+                    AniListStreamIds.requestID(for: imdbOnly, resource: resource, type: type, videoId: videoId, alternatives: alternatives),
+                    imdbID
+                )
+            }
+            // An add-on that takes the prefixed id is still asked by it.
+            let alternatives = await StreamsRepository.aniListAlternatives(
+                for: videoId, type: type, resource: "stream", manifests: [imdbOnly, ownPrefix]
+            )
+            XCTAssertEqual(
+                AniListStreamIds.requestID(for: ownPrefix, resource: "stream", type: type, videoId: videoId, alternatives: alternatives),
+                videoId
+            )
+            let pluginID = await StreamsRepository.pluginVideoId(for: videoId)
+            XCTAssertEqual(pluginID, imdbID)
+        }
+
+        // An IMDb id is asked as it is, and needs no other id.
+        let plain = await StreamsRepository.aniListAlternatives(
+            for: "tt0944947:1:2", type: "series", resource: "stream", manifests: [imdbOnly]
+        )
+        XCTAssertEqual(plain, [])
     }
 }
 

@@ -1184,6 +1184,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 
     // State (polled from the view model every 250ms)
     var onFirstFrameReady: (() -> Void)?
+    var onExternalSubtitleLoadFailed: ((String) -> Void)?
     var isPlayerLoading: Bool = true
     var loadingStepMessage: String? {
         isPlayerLoading ? L10n.string("player_loading_buffering", fallback: "Buffering…") : nil
@@ -1571,6 +1572,8 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         ), lastSubmittedLoadRequest != nil {
             let resume = wasPlayingBeforeBackground && watchPartyRemoteIntent == nil
             wasPlayingBeforeBackground = false
+            // suspendPlayback set vid=no, and mpv keeps that option for the reloaded file.
+            setStringProperty("vid", "auto")
             reloadLastSubmittedRequest(atMs: isLive ? nil : targetForPlan, resumePlaying: resume)
             onDidRestorePlayback?()
             return
@@ -3022,7 +3025,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
                                          channelCount: 0, fallback: "Subtitle \(subIdx + 1)")
                 subs.append(PlaybackTrackInfo(index: subIdx, id: id, type: type, title: display, lang: lang,
                                       selected: selected, externalFilename: externalFilename,
-                                      isForced: isForced))
+                                      isForced: isForced, detail: codec))
                 subIdx += 1
             }
         }
@@ -4277,6 +4280,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
                   self.loadGeneration == pending.loadGeneration else { return }
             if let message {
                 self.appendPlaybackLog(prefix: pending.command, level: "error", text: message)
+                if pending.command == "sub-add" {
+                    self.onExternalSubtitleLoadFailed?(pending.url)
+                }
             } else {
                 self.completeTrackCommand(pending)
             }
@@ -4432,6 +4438,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
               seconds <= Double(Int64.max) / 1000 else { return nil }
         return Int64(seconds * 1000)
     }
+
+    /// Test-only read of mpv's selected video track.
+    var videoTrackSelectionForTesting: String? { getString("vid") }
 
     private func getString(_ name: String) -> String? {
         guard mpv != nil else { return nil }

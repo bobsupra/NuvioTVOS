@@ -147,7 +147,26 @@ struct PlaybackDebugHUDView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 hudRow(label: "Video", value: info.video.isEmpty ? "Unavailable" : info.video)
+                if let upscaling = info.videoUpscaling, !upscaling.isEmpty {
+                    hudRow(
+                        label: "Upscaling",
+                        value: upscaling,
+                        hasDot: true,
+                        dotColor: upscaling.hasPrefix("Disabled") ? .yellow : .green
+                    )
+                }
                 hudRow(label: "HDR", value: info.hdr.isEmpty ? "Unavailable" : info.hdr)
+                if let toneMapping = info.videoToneMapping, !toneMapping.isEmpty {
+                    let toneMapDot: Color = toneMapping.hasPrefix("Disabled")
+                        ? .yellow
+                        : (toneMapping == "Off" || toneMapping.hasPrefix("Skipped") ? .gray : .green)
+                    hudRow(
+                        label: "Tone map",
+                        value: toneMapping,
+                        hasDot: true,
+                        dotColor: toneMapDot
+                    )
+                }
                 hudRow(label: "V bitrate", value: info.vBitrate.isEmpty ? "Unavailable" : info.vBitrate)
                 hudRow(
                     label: "DV",
