@@ -5415,6 +5415,49 @@ private struct PlaybackLogsPage: View {
     @State private var entries: [PlaybackDiagnosticLogEntry] = []
     @State private var isRefreshPaused = false
     @State private var didScrollToLatest = false
+    @State private var exportServer = PlaybackDiagnosticExportServer()
+    @State private var exportURL: URL?
+    @State private var exportQRImage: UIImage?
+    @State private var exportMessage = ""
+
+    private func startDiagnosticsExport() {
+        exportServer.stop()
+        exportURL = nil
+        exportQRImage = nil
+        exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
+        let report = PlaybackDiagnosticsSnapshotStore.shared.makeExportReport(timeline: nil)
+        guard let data = report.encoded() else {
+            exportMessage = L10n.string("diagnostic_export_prepare_failed", fallback: "The diagnostic report could not be prepared.")
+            return
+        }
+        exportServer.start(report: data) { state in
+            Task { @MainActor in
+                switch state {
+                case .starting:
+                    exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
+                case .ready(let url):
+                    exportURL = url
+                    exportQRImage = QRCode.image(from: url.absoluteString)
+                    exportMessage = L10n.string("diagnostic_export_ready", fallback: "Scan on the same local network to download redacted JSON (credentials and tokens removed).")
+                case .failed:
+                    exportURL = nil
+                    exportQRImage = nil
+                    exportMessage = L10n.string("diagnostic_export_failed", fallback: "Local download could not start. Check the Apple TV network connection.")
+                case .stopped:
+                    exportURL = nil
+                    exportQRImage = nil
+                    exportMessage = ""
+                }
+            }
+        }
+    }
+
+    private func stopDiagnosticsExport() {
+        exportServer.stop()
+        exportURL = nil
+        exportQRImage = nil
+        exportMessage = ""
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -5428,11 +5471,52 @@ private struct PlaybackLogsPage: View {
                 }
                 .buttonStyle(PosterCardButtonStyle())
 
+                Button(exportURL == nil ? L10n.string("player_logs_export", fallback: "Export diagnostics") : L10n.string("diagnostic_history_stop_download", fallback: "Stop Download")) {
+                    if exportURL == nil {
+                        startDiagnosticsExport()
+                    } else {
+                        stopDiagnosticsExport()
+                    }
+                }
+                .buttonStyle(PosterCardButtonStyle())
+
                 Button(L10n.string("player_logs_clear", fallback: "Clear logs")) {
+                    stopDiagnosticsExport()
                     PlaybackDiagnosticLogStore.shared.clear()
+                    PlaybackDiagnosticsSnapshotStore.shared.clear()
                     entries = []
                 }
                 .buttonStyle(PosterCardButtonStyle())
+            }
+
+            if !exportMessage.isEmpty || exportURL != nil {
+                HStack(spacing: 20) {
+                    if let image = exportQRImage {
+                        Image(uiImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 148, height: 148)
+                            .padding(8)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                            .accessibilityLabel("Playback diagnostics download QR code")
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let url = exportURL {
+                            Text(url.absoluteString)
+                                .font(.system(size: 18, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.92))
+                        }
+                        if !exportMessage.isEmpty {
+                            Text(exportMessage)
+                                .font(.system(size: 19))
+                                .foregroundColor(.white.opacity(0.72))
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
             }
 
             Text(L10n.string("player_logs_description", fallback: "Recent playback events are shown here. For crash details, collect the Apple TV unified log in Console (subsystem com.pyksel.nuviotvos, category playback-diagnostics)."))
@@ -5480,6 +5564,10 @@ private struct PlaybackLogsPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onDisappear { stopDiagnosticsExport() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            stopDiagnosticsExport()
+        }
     }
 }
 
