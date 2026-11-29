@@ -669,7 +669,16 @@ extension AetherEngine {
         let inPlaceHandover = pendingInPlaceItemHandover
         pendingInPlaceItemHandover = false
         if loadGeneration == bypassGeneration { recordStartupCheckpoint(.sessionConstructed) }   // #361
+#if os(tvOS)
+        // Remote HLS bypass does not probe the video format before mounting AVPlayerItem,
+        // so keeping a persistent BGRA output attached risks altering HDR/DV compositing on tvOS.
+        let allowsVideoFrameCapture = NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(
+            sourceVideoFormat: sourceVideoFormat,
+            isRemoteBypass: true
+        )
+#else
         let allowsVideoFrameCapture = true
+#endif
         host.load(url: playbackURL,
                   startPosition: startPosition,
                   perFrameHDR: true,
@@ -2097,8 +2106,13 @@ extension AetherEngine {
             dolbyVisionProfile: sourceDVProfile,
             baseLayerCompatibilityID: sourceDVBLCompatID
         )
-        // Retain 10-bit YUV for HDR sources so thumbnail tone mapping sees the decoded precision.
-        let allowsVideoFrameCapture = true
+        // Keep the persistent passive-thumbnail tap off HDR10, HLG, and Dolby Vision on tvOS:
+        // attaching an AVPlayerItemVideoOutput for the full session can interfere with
+        // AVFoundation's HDR/Dolby Vision compositing. Seek previews use extractor/cache paths
+        // and Scene Analysis uses on-demand transient capture.
+        let allowsVideoFrameCapture = NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(
+            sourceVideoFormat: sourceVideoFormat
+        )
         let videoFrameCapturePixelFormat = sourceVideoFormat == .sdr
             ? kCVPixelFormatType_32BGRA
             : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange

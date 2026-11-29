@@ -15,4 +15,15 @@ enum NativeVideoOutputPolicy {
         }
         return true
     }
+
+    /// Whether a persistent `AVPlayerItemVideoOutput` for passive playback thumbnail capture
+    /// may stay attached on tvOS. Keeping an output attached during HDR or Dolby Vision
+    /// playback can interfere with AVFoundation's HDR/Dolby Vision compositing, and remote
+    /// HLS bypass mounts without probing the source format first.
+    static func allowsPersistentVideoFrameCapture(
+        sourceVideoFormat: VideoFormat,
+        isRemoteBypass: Bool = false
+    ) -> Bool {
+        !isRemoteBypass && sourceVideoFormat == .sdr
+    }
 }

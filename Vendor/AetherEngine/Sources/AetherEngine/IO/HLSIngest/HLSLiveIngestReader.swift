@@ -375,9 +375,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         do {
             let (resolvedURL, seedPlaylist) = try await resolveMediaPlaylistURL()
             var mediaURL = resolvedURL
-            // A media playlist the host's URL led to directly (through redirects, as an IPTV panel's
-            // tokenized session URL), which that URL can lead to afresh when the session expires.
-            let mediaURLIsReresolvable = seedPlaylist != nil && mediaURL != playlistURL
+            // Either a redirected media playlist (seedPlaylist != nil) or a master-selected variant
+            // whose URL differs from the original portal entry (`playlistURL`) can be resolved afresh
+            // through `playlistURL` when the tokenized session URL expires or is refused (509/4xx).
+            let mediaURLIsReresolvable = mediaURL != playlistURL
             let joinPoint = self.joinPoint
             var tracker = HLSPlaylistTracker.joining(cushion: joinCushionSeconds, at: joinPoint)
             // AE#1090: set by a join behind the live edge, dropped when the tracker loses that position.
@@ -819,7 +820,24 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
             startLock.withLock { _playlistRetryAfter = nil }
             do {
                 let (playlist, finalURL) = try await fetchPlaylist(url)
-                guard case .media(let media) = playlist else {
+                let media: HLSMediaPlaylist
+                let refreshedURL: URL
+                switch playlist {
+                case .media(let parsedMedia):
+                    media = parsedMedia
+                    refreshedURL = finalURL
+                case .master(let master) where canReresolve && url == playlistURL:
+                    guard let best = master.variants.max(by: { $0.bandwidth < $1.bandwidth }),
+                          let variantURL = HLSPlaylistParser.resolve(uri: best.uri, against: finalURL) else {
+                        throw HLSIngestError.playlistInvalid(reason: "no usable variant on refresh")
+                    }
+                    let (variantPlaylist, variantFinalURL) = try await fetchPlaylist(variantURL)
+                    guard case .media(let parsedMedia) = variantPlaylist else {
+                        throw HLSIngestError.playlistInvalid(reason: "expected media playlist on variant refresh")
+                    }
+                    media = parsedMedia
+                    refreshedURL = variantFinalURL
+                case .master:
                     throw HLSIngestError.playlistInvalid(reason: "expected media playlist on refresh")
                 }
                 if failures > 0 || url != mediaURL {
@@ -830,7 +848,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                         category: .engine
                     )
                 }
-                return (media, finalURL)
+                return (media, refreshedURL)
             } catch let error as HLSIngestError {
                 guard case .playlistUnreachable(let status) = error else { throw error }
                 if Self.isGoneStatus(status) {

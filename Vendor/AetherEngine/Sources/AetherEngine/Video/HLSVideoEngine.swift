@@ -1667,6 +1667,24 @@ public final class HLSVideoEngine: @unchecked Sendable {
         isTVOS && !effectiveDvMode && !servesAsProfile5 && panelPresentsHDR
     }
 
+    var isForcedProfile5DolbyVisionActive: Bool {
+        savedVideoConfig?.doviConfig == .rewriteToProfile5
+    }
+
+    var isFELFoldUnseenOnCurrentPanel: Bool {
+        #if os(tvOS)
+        let isTVOS = true
+        #else
+        let isTVOS = false
+        #endif
+        return Self.felFoldIsUnseen(
+            isTVOS: isTVOS,
+            effectiveDvMode: effectiveDvMode,
+            servesAsProfile5: isForcedProfile5DolbyVisionActive,
+            panelPresentsHDR: panelPresentsHDRFlag.withLock { $0 }
+        )
+    }
+
     /// Pre-opened demuxer reused by `start()` to skip `avformat_find_stream_info` (~1-3 s on slow CDN).
     /// Consumed in `start()`; unconsumed instances are closed by `stop()`.
     private var preopenedDemuxer: Demuxer?

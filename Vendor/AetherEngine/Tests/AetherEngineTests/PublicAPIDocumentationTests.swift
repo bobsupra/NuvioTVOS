@@ -88,6 +88,9 @@ final class PublicAPIDocumentationTests: XCTestCase {
         "closeAuxiliaryScrubExtractorsAndWait": "Nuvio scrub preview extractor synchronous teardown",
         "sourceElType": "Nuvio Dolby Vision enhancement layer query",
         "isDualLayerOutputRouteActive": "Nuvio dual-layer route activity query",
+        "activeDolbyVisionDeliveryLabel": "Nuvio debug HUD Dolby Vision route label",
+        "activeDolbyVisionFELStateLabel": "Nuvio debug HUD Profile 7 FEL fold state label",
+        "videoProcessingSkipReason": "Nuvio debug HUD HDR10 tone-mapping skip reason",
     ]
 
     private static let declarationPattern = try! NSRegularExpression(

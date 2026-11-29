@@ -629,12 +629,13 @@ final class NativeAVPlayerHost {
     /// keeps transport intent, clocks and the old item alive until replaceCurrentItem hands
     /// AVPlayer the fresh one.
     func load(url: URL, startPosition: Double?, perFrameHDR: Bool = true, skipInitialSeek: Bool = false,
-              inPlaceSwap: Bool = false, diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
+              inPlaceSwap: Bool = false, preservesLiveRejoinBudget: Bool = false,
+              diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
               contract: SessionLoadContract) {
         let outgoingDiagnostics = inPlaceSwap ? itemDiagnostics : nil
-        unloadCurrentItem(inPlaceSwap: inPlaceSwap)
+        unloadCurrentItem(inPlaceSwap: inPlaceSwap, preservesLiveRejoinBudget: preservesLiveRejoinBudget)
 
-        if inPlaceSwap {
+        if inPlaceSwap || preservesLiveRejoinBudget {
             liveHLSStarvationPolicy.resetObservation()
         } else {
             sessionOriginalURL = url
@@ -1298,12 +1299,17 @@ final class NativeAVPlayerHost {
         guard playerItem === item, sessionContract.isLive, surfaceEndFailures,
               hasEverPlayed, playIntent, !seekInFlight, !mountSeekPending,
               !didReachEnd, failure == nil, let originalURL = sessionOriginalURL else { return false }
+        let shouldResume = playIntent
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sessionID) rejoining native remote HLS "
             + "attempt=\(liveHLSStarvationPolicy.rejoinCount)/\(NativeLiveHLSStarvationPolicy.maximumRejoins) "
             + "reason=\(reason)", category: .engine)
-        swapItem(url: originalURL, startPosition: nil, skipInitialSeek: true)
-        if playIntent { play() }
+        // Detach the dead live item before reconnecting to the original portal URL so
+        // single-connection IPTV providers do not see overlapping live sessions.
+        load(url: originalURL, startPosition: nil, skipInitialSeek: true,
+             inPlaceSwap: false, preservesLiveRejoinBudget: true,
+             diagnosticContext: sourceDiagnosticContext, contract: sessionContract)
+        if shouldResume { play() }
         return true
     }
 
@@ -2809,7 +2815,7 @@ final class NativeAVPlayerHost {
         return true
     }
 
-    private func unloadCurrentItem(inPlaceSwap: Bool = false) {
+    private func unloadCurrentItem(inPlaceSwap: Bool = false, preservesLiveRejoinBudget: Bool = false) {
         videoFrameTask?.cancel(); videoFrameTask = nil
         liveHLSStarvationTask?.cancel(); liveHLSStarvationTask = nil
         if let output = diagnosticVideoOutput { playerItem?.remove(output) }
@@ -2823,7 +2829,9 @@ final class NativeAVPlayerHost {
         sessionID = 0
         if !inPlaceSwap {
             resetDiagnosticCounters()
-            sessionOriginalURL = nil
+            if !preservesLiveRejoinBudget {
+                sessionOriginalURL = nil
+            }
         }
         if let to = timeObserver {
             avPlayer.removeTimeObserver(to)

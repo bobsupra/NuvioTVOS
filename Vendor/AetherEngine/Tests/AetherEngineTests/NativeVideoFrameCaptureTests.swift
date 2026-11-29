@@ -243,6 +243,19 @@ struct NativeVideoFrameCaptureTests {
             sourceVideoFormat: .hdr10, dolbyVisionProfile: nil, baseLayerCompatibilityID: nil))
     }
 
+    @Test("tvOS persistent frame capture stays SDR-only and off remote HLS bypass")
+    func persistentVideoFrameCaptureOnlyAllowsLoopbackSDR() {
+        #expect(NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(sourceVideoFormat: .sdr))
+        #expect(!NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(sourceVideoFormat: .hdr10))
+        #expect(!NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(sourceVideoFormat: .hdr10Plus))
+        #expect(!NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(sourceVideoFormat: .hlg))
+        #expect(!NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(sourceVideoFormat: .dolbyVision))
+        #expect(!NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(
+            sourceVideoFormat: .sdr, isRemoteBypass: true))
+        #expect(!NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(
+            sourceVideoFormat: .dolbyVision, isRemoteBypass: true))
+    }
+
     @Test("source-known P5 analysis fails closed without a resident decoder source")
     func profile5AnalysisDoesNotFallBackToNativeOutput() async throws {
         let engine = try AetherEngine()
