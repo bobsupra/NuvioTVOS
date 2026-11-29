@@ -46,7 +46,7 @@ import v8 from 'node:v8';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { installFfprobeBridge } from './ffprobe-bridge.mjs';
-import { createAIOConfigurationProxy } from './aio-setup-gate.mjs';
+import { createAIOConfigurationProxy, validKeptToken } from './aio-setup-gate.mjs';
 
 const aioRoot = process.env.AIO_ROOT;
 const aioPort = Number(process.env.PORT || 8770);
@@ -685,8 +685,11 @@ function startControl() {
         if (!setupGate) return send(503, { error: 'configuration page unavailable' });
         const revision = Number(request.headers['x-nuvio-setup-generation']);
         if (!Number.isSafeInteger(revision) || revision < 1) return send(400, { error: 'invalid setup generation' });
+        // Keep the configuration page address: Nuvio sends the token it keeps.
+        const keptToken = request.headers['x-nuvio-setup-token'];
+        if (keptToken !== undefined && !validKeptToken(keptToken)) return send(400, { error: 'invalid setup token' });
         const previousSetup = setupGate.setup;
-        const setup = setupGate.begin(revision);
+        const setup = setupGate.begin(revision, keptToken ?? null);
         if (!setup) return send(409, { error: 'stale setup generation' });
         if (setupGate.setup !== previousSetup) sessionCredentials = null;
         return send(200, setup);

@@ -219,6 +219,8 @@ AIOStreams is AGPL-3.0. Nuvio neither ships nor modifies it: the unmodified offi
   - *Use the AIOStreams Addon* turns it on and off.
   - When the addon appears, changes or goes away, Home loads its catalogs again (`addonChangedNotification`), because AIOStreams starts after Nuvio.
 - The sheet shows the page address as text and as a QR code.
+  - The page opens from another device only while the sheet is open and Nuvio is active (`aio-setup-gate.mjs`). The address carries a setup token that the browser exchanges for a cookie; closing the sheet ends the session, and it renews every 15 minutes.
+  - The token is new each time the sheet opens, unless *Keep the configuration page address* is on. Nuvio then keeps one token in the Keychain and sends it with `POST /setup` (`x-nuvio-setup-token`), so the address stays the same and a bookmark works. Turning it off deletes the token; on again makes a new one. It stays on this Apple TV.
 
 ### In the Nuvio account (*Save to Nuvio Account*)
 

@@ -206,6 +206,24 @@ final class AIOStreamsHostTests: XCTestCase {
         XCTAssertEqual(createComponents.queryItems?.first(where: { $0.name == "path" })?.value, "/stremio/configure")
     }
 
+    /// Keep the configuration page address: the token Nuvio keeps is what the setup gate
+    /// takes (`validKeptToken` in aio-setup-gate.mjs: base64url, 43 to 128 characters),
+    /// new each time it is made, and the same token gives the same address.
+    func testKeptSetupTokenFitsTheSetupGate() throws {
+        let token = AIOStreamsHost.makeKeptSetupToken()
+        XCTAssertEqual(token.count, 43)
+        XCTAssertTrue(AIOStreamsHost.isKeptSetupToken(token))
+        XCTAssertNil(token.rangeOfCharacter(from: CharacterSet(charactersIn: "+/=")))
+        XCTAssertNotEqual(token, AIOStreamsHost.makeKeptSetupToken())
+        XCTAssertFalse(AIOStreamsHost.isKeptSetupToken("short"))
+        XCTAssertFalse(AIOStreamsHost.isKeptSetupToken(String(repeating: "a", count: 42) + "="))
+
+        let manifest = "http://127.0.0.1:\(AIOStreamsHost.aioPort)/stremio/u/p/manifest.json"
+        let first = try XCTUnwrap(AIOStreamsHost.configurationSetupURL(host: "192.168.1.50", manifestURL: manifest, token: token))
+        let again = try XCTUnwrap(AIOStreamsHost.configurationSetupURL(host: "192.168.1.50", manifestURL: manifest, token: token))
+        XCTAssertEqual(first, again)
+    }
+
     /// The AIOStreams addon's place among the add-ons (Settings → Add-ons): before the
     /// add-on it was moved before, or the next enabled one; never moved, after everything.
     func testAddonPlacementAmongAddOns() throws {
