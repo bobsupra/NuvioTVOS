@@ -165,6 +165,27 @@ final class PlaybackClock: ObservableObject {
     @Published var wheelAngle: Double = 0
 }
 
+/// Isolated debug HUD state so periodic telemetry refreshes only re-render the
+/// debug overlay itself rather than invalidating the full PlayerView tree.
+@MainActor
+final class PlaybackDebugHUDStore: ObservableObject {
+    @Published var info: PlaybackDebugInfo?
+    @Published var reason: String = ""
+    @Published var isVisible: Bool = false
+
+    func update(info: PlaybackDebugInfo?, reason: String, isVisible: Bool) {
+        if self.info != info {
+            self.info = info
+        }
+        if self.reason != reason {
+            self.reason = reason
+        }
+        if self.isVisible != isVisible {
+            self.isVisible = isVisible
+        }
+    }
+}
+
 struct PlayerToastItem: Equatable, Sendable, ExpressibleByStringLiteral {
     var message: String
     var avatarURL: String? = nil
@@ -536,10 +557,15 @@ class PlayerViewModel: ObservableObject {
     }
     /// Short on-screen note after engine selection (native DV vs HDR fallback).
     @Published private(set) var hdrModeToast: String?
-    @Published private(set) var playbackDebugInfo: PlaybackDebugInfo?
-    @Published private(set) var playbackDebugReason = ""
-    @Published private(set) var isPlaybackDebugHUDVisible = false
+    /// Isolated store observed only by the debug HUD container so telemetry updates
+    /// never trigger full PlayerView re-renders.
+    let debugHUDStore = PlaybackDebugHUDStore()
+    var playbackDebugInfo: PlaybackDebugInfo? { debugHUDStore.info }
+    var playbackDebugReason: String { debugHUDStore.reason }
+    var isPlaybackDebugHUDVisible: Bool { debugHUDStore.isVisible }
     @Published private(set) var isPlaybackDebugEnabled = false
+    private var lastPlaybackDebugHUDRefreshUptime: TimeInterval = 0
+    private static let playbackDebugHUDRefreshInterval: TimeInterval = 1.0
     @Published private(set) var trailerDiagnostics: String?
     @Published private(set) var trailerQualityLabel: String?
     private var trailerProviderKind: TrailerProviderKind?
@@ -1068,7 +1094,10 @@ class PlayerViewModel: ObservableObject {
             }
             if self.isPlaybackDebugEnabled == true {
                 self.playbackDebugHUDBackend = nil
-                self.isPlaybackDebugHUDVisible = true
+                self.lastPlaybackDebugHUDRefreshUptime = 0
+                if !self.debugHUDStore.isVisible {
+                    self.debugHUDStore.isVisible = true
+                }
             }
 
             self.didApplySavedAudioSelection = false
@@ -1685,6 +1714,7 @@ class PlayerViewModel: ObservableObject {
         isTrailerPlaybackSession = isTrailerPlayback
         trailerEndConfirmation.reset()
         isPlaybackDebugEnabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
+        lastPlaybackDebugHUDRefreshUptime = 0
         if isPlaybackDebugEnabled {
             var info = PlaybackDebugInfo(
                 player: "Selecting player…",
@@ -1696,15 +1726,15 @@ class PlayerViewModel: ObservableObject {
                 audio: "Detecting"
             )
             enrichDebugInfoWithSource(&info)
-            playbackDebugInfo = info
-            playbackDebugReason = "Waiting for playback metadata"
-            isPlaybackDebugHUDVisible = true
+            debugHUDStore.update(
+                info: info,
+                reason: "Waiting for playback metadata",
+                isVisible: true
+            )
             playbackDebugHUDBackend = nil
             didShowPlaybackDebugHUDForStream = false
         } else {
-            playbackDebugInfo = nil
-            playbackDebugReason = ""
-            isPlaybackDebugHUDVisible = false
+            debugHUDStore.update(info: nil, reason: "", isVisible: false)
             playbackDebugHUDBackend = nil
             didShowPlaybackDebugHUDForStream = false
         }
@@ -3631,51 +3661,52 @@ class PlayerViewModel: ObservableObject {
         let newValue = !current
         ProfileSettings.current.set(newValue, forKey: SettingsKey.playbackDebug)
         isPlaybackDebugEnabled = newValue
+        lastPlaybackDebugHUDRefreshUptime = 0
         if newValue {
-            isPlaybackDebugHUDVisible = true
-            updatePlaybackDebugHUD(from: engine)
+            updatePlaybackDebugHUD(from: engine, force: true)
         } else {
-            isPlaybackDebugHUDVisible = false
-            playbackDebugInfo = nil
-            playbackDebugReason = ""
+            debugHUDStore.update(info: nil, reason: "", isVisible: false)
         }
     }
 
-    private func updatePlaybackDebugHUD(from controller: PlaybackEngineControlling) {
+    private func updatePlaybackDebugHUD(from controller: PlaybackEngineControlling, force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let backendChanged = playbackDebugHUDBackend != activeEngineKind
+        if !force && !backendChanged && isPlaybackDebugEnabled {
+            guard now - lastPlaybackDebugHUDRefreshUptime >= Self.playbackDebugHUDRefreshInterval else {
+                return
+            }
+        }
+
         let enabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
         if isPlaybackDebugEnabled != enabled {
             isPlaybackDebugEnabled = enabled
             if !enabled {
-                isPlaybackDebugHUDVisible = false
-                playbackDebugInfo = nil
-                playbackDebugReason = ""
+                lastPlaybackDebugHUDRefreshUptime = 0
+                debugHUDStore.update(info: nil, reason: "", isVisible: false)
                 return
             }
         }
         guard isPlaybackDebugEnabled else { return }
 
+        lastPlaybackDebugHUDRefreshUptime = now
         var info = controller.playbackDebugInfo
         enrichDebugInfoWithSource(&info)
-        if playbackDebugInfo != info {
-            playbackDebugInfo = info
-        }
-        playbackDebugReason = sessionCoordinator.lastPolicyReason
-        isPlaybackDebugHUDVisible = true
+        let reason = sessionCoordinator.lastPolicyReason
+        debugHUDStore.update(info: info, reason: reason, isVisible: true)
 
         let playbackStarted = controller.isPlayerPlaying
             || controller.hasCoherentTimeSample
             || (status == .paused && !controller.isPlayerLoading)
         guard playbackStarted else { return }
 
-        let backendChanged = playbackDebugHUDBackend != activeEngineKind
         guard backendChanged || !didShowPlaybackDebugHUDForStream else { return }
 
         playbackDebugHUDBackend = activeEngineKind
         didShowPlaybackDebugHUDForStream = true
-        playbackDebugReason = sessionCoordinator.lastPolicyReason
-        isPlaybackDebugHUDVisible = true
+        debugHUDStore.update(info: info, reason: reason, isVisible: true)
 
-        print("[PlaybackDebug] \(([info.screenLines, ["POLICY   \(playbackDebugReason)"]].flatMap { $0 }).joined(separator: " | "))")
+        print("[PlaybackDebug] \(([info.screenLines, ["POLICY   \(reason)"]].flatMap { $0 }).joined(separator: " | "))")
     }
 
     private func enrichDebugInfoWithSource(_ info: inout PlaybackDebugInfo) {

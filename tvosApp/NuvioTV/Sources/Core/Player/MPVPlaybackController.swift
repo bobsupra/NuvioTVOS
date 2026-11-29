@@ -2313,7 +2313,8 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             ? String(format: "meas %.2f Mbit/s", aBit / 1_000_000.0)
             : "--"
 
-        let routeStr = PlaybackSystemMonitor.audioRouteInfo()
+        let sys = PlaybackSystemMonitor.cachedTelemetrySnapshot()
+        let routeStr = sys.audioRoute
             .replacingOccurrences(of: " · 0 changes", with: "")
 
         let cacheDur = getDouble("demuxer-cache-duration")
@@ -2332,16 +2333,15 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             ? ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)
             : "--"
 
-        let cpuPercent = PlaybackSystemMonitor.cpuUsage()
+        let cpuPercent = sys.cpuPercent
         let appCpuStr = cpuPercent > 0 ? String(format: "%.0f %%", cpuPercent) : "--"
 
-        let mem = PlaybackSystemMonitor.memoryUsage()
-        let resident = mem.residentMB > 0 ? String(format: "%.0f MB", mem.residentMB) : "--"
-        let available = mem.availableMB > 0 ? String(format: "%.0f MB", mem.availableMB) : "--"
-        let footprint = mem.virtualMB > 0 ? String(format: "%.0f MB", mem.virtualMB) : "--"
+        let resident = sys.residentMB > 0 ? String(format: "%.0f MB", sys.residentMB) : "--"
+        let available = sys.availableMB > 0 ? String(format: "%.0f MB", sys.availableMB) : "--"
+        let footprint = sys.footprintMB > 0 ? String(format: "%.0f MB", sys.footprintMB) : "--"
         let memStr = "resident \(resident) · available \(available) · footprint \(footprint)"
 
-        let thermal = PlaybackSystemMonitor.thermalInfo()
+        let isThermalElevated = sys.isThermalElevated
         // The monitor estimates temperature from thermal state; it is not a sensor.
         let socTempStr = "--"
         let cpuClockStr = "--"
@@ -2383,7 +2383,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             appCpuPercent: cpuPercent,
             memory: memStr,
             socTemp: socTempStr,
-            isThermalElevated: thermal.isElevated,
+            isThermalElevated: isThermalElevated,
             cpuClock: cpuClockStr
         )
     }
