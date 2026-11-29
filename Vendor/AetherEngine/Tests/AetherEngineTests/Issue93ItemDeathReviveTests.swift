@@ -105,6 +105,13 @@ struct Issue93ItemDeathReviveTests {
         #expect(!NativeAVPlayerHost.shouldCountEndFailureForRevive(
             surfaceEndFailures: false, hasEverPlayed: false, hasPresentedFrame: false))
     }
+
+    @Test("in-place recovery swap death before the first frame still counts toward revive")
+    func inPlaceSwapDeathIsCounted() {
+        #expect(NativeAVPlayerHost.shouldCountEndFailureForRevive(
+            surfaceEndFailures: false, hasEverPlayed: false, hasPresentedFrame: false,
+            isInPlaceSwap: true))
+    }
 }
 
 /// #93: item death parks AVPlayer at `.paused` whatever the viewer wanted, so the stage-2 reload runs

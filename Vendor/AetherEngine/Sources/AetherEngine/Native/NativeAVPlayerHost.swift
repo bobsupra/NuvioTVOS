@@ -57,6 +57,10 @@ final class NativeAVPlayerHost {
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
     /// #50: latched on first .playing; discriminates startup failures (never played) from mid-playback transients. .failed and timeControlStatus KVOs are unsynchronized, so instantaneous status is unreliable. Reset with the item on a reused host.
     private var hasEverPlayed = false
+    /// True when the active item was mounted via an in-place recovery swap (`inPlaceSwap: true`),
+    /// where no cold-startup watchdogs are armed; ensures `failedToPlayToEndTime` before the first
+    /// frame still escalates to item-death revive instead of being silently dropped.
+    private var isInPlaceSwapItem = false
     @Published private(set) var didReachEnd: Bool = false
 
     /// #315: `AVPlayerLayer.isReadyForDisplay` for the item this host holds, which is the only
@@ -634,6 +638,7 @@ final class NativeAVPlayerHost {
               contract: SessionLoadContract) {
         let outgoingDiagnostics = inPlaceSwap ? itemDiagnostics : nil
         unloadCurrentItem(inPlaceSwap: inPlaceSwap, preservesLiveRejoinBudget: preservesLiveRejoinBudget)
+        isInPlaceSwapItem = inPlaceSwap
 
         if inPlaceSwap || preservesLiveRejoinBudget {
             liveHLSStarvationPolicy.resetObservation()
@@ -1037,7 +1042,8 @@ final class NativeAVPlayerHost {
                     self.handleItemFailed(desc, item: current)
                 } else if Self.shouldCountEndFailureForRevive(
                     surfaceEndFailures: false, hasEverPlayed: self.hasEverPlayed,
-                    hasPresentedFrame: current.presentationSize != .zero) {
+                    hasPresentedFrame: current.presentationSize != .zero,
+                    isInPlaceSwap: self.isInPlaceSwapItem) {
                     // #93 round 3: loopback path. Count the death for the engine's revive
                     // escalation; a startup death before the first frame stays with the startup watchdogs.
                     self.endFailureCount += 1
@@ -1344,9 +1350,10 @@ final class NativeAVPlayerHost {
     /// and the first `.playing` (an HDMI re-handshake while the host waits for the display switch)
     /// was owned by neither side and parked the session forever.
     nonisolated static func shouldCountEndFailureForRevive(
-        surfaceEndFailures: Bool, hasEverPlayed: Bool, hasPresentedFrame: Bool
+        surfaceEndFailures: Bool, hasEverPlayed: Bool, hasPresentedFrame: Bool,
+        isInPlaceSwap: Bool = false
     ) -> Bool {
-        !surfaceEndFailures && (hasEverPlayed || hasPresentedFrame)
+        !surfaceEndFailures && (hasEverPlayed || hasPresentedFrame || isInPlaceSwap)
     }
 
     /// Pure decision for the rate-change mirror: an explicit rate write (`setRateCalled`, e.g. AVKit's
@@ -2897,6 +2904,7 @@ final class NativeAVPlayerHost {
         readinessDeadlineSeconds = nil
         // Re-arm #50 hasEverPlayed: reused host must not inherit prior session's established state.
         hasEverPlayed = false
+        isInPlaceSwapItem = false
         // #93 recovery reload: same content, same position, playback must continue. Skip the
         // pause + nil-item gap below (PiP content-source invalidation + transport bounce); the
         // old item keeps playing until replaceCurrentItem swaps in the fresh one, and playIntent
