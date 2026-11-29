@@ -26292,6 +26292,13 @@ private struct AIOStreamsHostSheet: View {
                     accentColor: accentColor
                 )
 
+                SettingsToggleRow(
+                    title: "Keep the configuration page address",
+                    subtitle: "The address and QR code stay the same while the Apple TV keeps its network address, so a bookmark on your computer keeps working (a fixed address for the Apple TV in your router keeps it so). The page still opens only while this window is open. Turning it off makes a new address.",
+                    isOn: Binding(get: { aio.keepSetupAddress }, set: { aio.setKeepSetupAddress($0) }),
+                    accentColor: accentColor
+                )
+
                 Text("Version")
                     .font(.system(size: 22, weight: .bold))
                     .foregroundColor(.white)
