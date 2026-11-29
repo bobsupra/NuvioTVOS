@@ -1498,10 +1498,12 @@ struct StreamAddonStreamDTO: Decodable {
     var nzbUrl: String? = nil
     var servers: [String]? = nil
     var fileMustInclude: [String]? = nil
+    /// AIOStreams' own reading of the release (Nuvio's built-in AIOStreams sends it).
+    var streamData: StreamAddonStreamDataDTO? = nil
 
     enum CodingKeys: String, CodingKey {
         case url, externalUrl, name, title, description, subtitles, behaviorHints, infoHash, fileIdx, sources, clientResolve, notPlayable, action
-        case nzbUrl, servers, fileMustInclude
+        case nzbUrl, servers, fileMustInclude, streamData
     }
 
     init(
@@ -1564,6 +1566,7 @@ struct StreamAddonStreamDTO: Decodable {
         } else if let single = try? container.decodeIfPresent(String.self, forKey: .fileMustInclude) {
             self.fileMustInclude = [single]
         }
+        self.streamData = try? container.decodeIfPresent(StreamAddonStreamDataDTO.self, forKey: .streamData)
 
         if let b = try? container.decodeIfPresent(Bool.self, forKey: .notPlayable) {
             self.notPlayable = b
@@ -1652,7 +1655,8 @@ struct StreamAddonStreamDTO: Decodable {
             trickplayURL: (cleaned(behaviorHints?.trickplayUrl)
                 ?? cleaned(behaviorHints?.storyboard)
                 ?? cleaned(behaviorHints?.trickplay)).flatMap(URL.init(string:)),
-            notPlayable: isNotPlayable ? true : nil
+            notPlayable: isNotPlayable ? true : nil,
+            releaseInfo: streamData?.releaseInfo
         )
     }
 
@@ -1804,6 +1808,80 @@ struct StreamAddonSubtitleDTO: Decodable {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// AIOStreams' `streamData` (`PROVIDE_STREAM_DATA`): its own reading of the release.
+/// Only the words badge rules look for are kept, each field read on its own.
+struct StreamAddonStreamDataDTO: Decodable {
+    struct ParsedFile: Decodable {
+        var releaseGroup: String?
+        var resolution: String?
+        var quality: String?
+        var encode: String?
+        var network: String?
+        var visualTags: [String]?
+        var audioTags: [String]?
+        var audioChannels: [String]?
+        var languages: [String]?
+        var subtitles: [String]?
+        var editions: [String]?
+        var dubbed: Bool?
+        var uncensored: Bool?
+
+        enum CodingKeys: String, CodingKey {
+            case releaseGroup, resolution, quality, encode, network, visualTags, audioTags
+            case audioChannels, languages, subtitles, editions, dubbed, uncensored
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            func text(_ key: CodingKeys) -> String? { try? container.decodeIfPresent(String.self, forKey: key) }
+            func list(_ key: CodingKeys) -> [String]? {
+                (try? container.decodeIfPresent([String?].self, forKey: key))?.compactMap { $0 }
+            }
+            func flag(_ key: CodingKeys) -> Bool? { try? container.decodeIfPresent(Bool.self, forKey: key) }
+            releaseGroup = text(.releaseGroup)
+            resolution = text(.resolution)
+            quality = text(.quality)
+            encode = text(.encode)
+            network = text(.network)
+            visualTags = list(.visualTags)
+            audioTags = list(.audioTags)
+            audioChannels = list(.audioChannels)
+            languages = list(.languages)
+            subtitles = list(.subtitles)
+            editions = list(.editions)
+            dubbed = flag(.dubbed)
+            uncensored = flag(.uncensored)
+        }
+    }
+
+    var parsedFile: ParsedFile?
+
+    enum CodingKeys: String, CodingKey {
+        case parsedFile
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        parsedFile = try? container.decodeIfPresent(ParsedFile.self, forKey: .parsedFile)
+    }
+
+    /// The words, such as "SubsPlease 1080p WEB-DL AVC Crunchyroll AAC 2.0 Japanese English".
+    var releaseInfo: String? {
+        guard let file = parsedFile else { return nil }
+        var words = [file.releaseGroup, file.resolution, file.quality, file.encode, file.network].compactMap { $0 }
+        for list in [file.visualTags, file.audioTags, file.audioChannels, file.languages, file.subtitles, file.editions] {
+            words += list ?? []
+        }
+        if file.dubbed == true { words.append("Dubbed") }
+        if file.uncensored == true { words.append("Uncensored") }
+        let text = words
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return text.isEmpty ? nil : text
     }
 }
 

@@ -1560,12 +1560,14 @@ enum StreamBadgeMatcher {
         // Exclude stream.url, stream.infoHash, and stream.sources. Transport URLs, hashes,
         // and tracker hints contain random tokens, hex strings, or route parameters (e.g. /4k/)
         // that trigger false-positive matches for resolution or source badges. Match solely
-        // against clean release metadata, identical to Android TV's badgeMatchCandidates.
+        // against clean release metadata, identical to Android TV's badgeMatchCandidates,
+        // plus AIOStreams' own reading of the release, which a formatter may not show.
         let values = [
             stream.filename,
             stream.name,
             stream.description,
-            stream.addonName
+            stream.addonName,
+            stream.releaseInfo
         ].compactMap { value -> String? in
             guard let value else { return nil }
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
