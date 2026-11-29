@@ -40,6 +40,7 @@ struct PlaybackDebugInfo: Equatable {
     var resolution: String = ""
     var frameRate: String = ""
     var videoUpscaling: String? = nil
+    var videoToneMapping: String? = nil
     var audio: String = ""
     var audioSourceCodec: String? = nil
     var audioSourceChannels: Int? = nil
@@ -105,6 +106,7 @@ struct PlaybackDebugInfo: Equatable {
         resolution: String = "",
         frameRate: String = "",
         videoUpscaling: String? = nil,
+        videoToneMapping: String? = nil,
         audio: String = "",
         audioSourceCodec: String? = nil,
         audioSourceChannels: Int? = nil,
@@ -157,6 +159,7 @@ struct PlaybackDebugInfo: Equatable {
         self.resolution = resolution
         self.frameRate = frameRate
         self.videoUpscaling = videoUpscaling
+        self.videoToneMapping = videoToneMapping
         self.audio = audio
         self.audioSourceCodec = audioSourceCodec
         self.audioSourceChannels = audioSourceChannels

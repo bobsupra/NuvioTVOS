@@ -32073,7 +32073,7 @@
     "tvos_settings_trakt_watch_stats_subtitle": "Watched activity returned from your Trakt account",
     "tvos_settings_traktlistid": "traktListId",
     "tvos_settings_truehd_spatial_audio": "Atmos & DTS:X Spatial Audio (Beta)",
-    "tvos_settings_truehd_spatial_audio_subtitle": "AetherEngine only. Renders TrueHD Atmos and DTS:X heights to your speaker layout (lossless 24-bit LPCM over HDMI/direct routes, APAC over AirPlay). Requires tvOS 26+; applies to the next playback.",
+    "tvos_settings_truehd_spatial_audio_subtitle": "Renders TrueHD Atmos and DTS:X to your speaker layout. HDMI and other direct outputs use lossless 24-bit LPCM. AirPlay uses lossy APAC. Requires AetherEngine and tvOS 26+. Applies to the next playback.",
     "tvos_settings_turn_off_pin_protection": "Turn Off PIN Protection",
     "tvos_settings_type_or_pick_an_emoji": "Type or pick an emoji",
     "tvos_settings_unable_to_start_account_linking": "Unable to start account linking.",

@@ -1,6 +1,7 @@
 import Foundation
 import UIKit
 import AVFoundation
+import AVKit
 import MediaPlayer
 import Combine
 import ImageIO
@@ -2769,6 +2770,9 @@ enum AetherDiscStartupWatchdogGracePolicy {
 
 @MainActor
 final class AetherPlaybackController: UIViewController, PlaybackEngineControlling, ScrubThumbnailProviding {
+    /// Forces AVKit to stay linked so `UIWindow.avDisplayManager` is always available at runtime.
+    private static let avKitLinkAnchor: AnyClass = AVDisplayManager.self
+
     private struct StartupBenchmarkLoadOwner {
         let loadGeneration: UInt64
         let engineGenerationFloor: UInt64
@@ -4065,7 +4069,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             compatID: dvCompatID,
             conversion: engine.dolbyVisionConversion,
             felComposedFrameCount: engine.dolbyVisionFELComposedFrameCount,
-            elType: engine.sourceElType
+            elType: engine.sourceElType,
+            felStateLabel: engine.activeDolbyVisionFELStateLabel,
+            deliveryLabel: engine.activeDolbyVisionDeliveryLabel
         ) ?? (isDV ? "Dolby Vision" : "None")
 
         // DV HDR Metadata line
@@ -4124,6 +4130,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
         // Display refresh rate
         var displayStr = PlaybackSystemMonitor.displayRefreshRate(nominalFps: fpsVal)
+        if let systemMatch = systemMatchContentEnabled() {
+            displayStr += systemMatch ? " · Match On" : " · Match Off"
+        }
         if engine.isAwaitingDisplaySwitch {
             displayStr += " · Mode switch in flight"
         }
@@ -4224,6 +4233,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             resolution: resolutionStr,
             frameRate: fpsStr,
             videoUpscaling: Self.upscaleSummary(engine.activeUpscale),
+            videoToneMapping: Self.videoProcessingSummary(
+                engine.activeVideoProcessing,
+                skipReason: engine.videoProcessingSkipReason,
+                configuredTargetNits: Self.resolvedVideoProcessingOptions(
+                    choice: ProfileSettings.current.string(forKey: SettingsKey.hdr10ToneMapTargetPeakNits)
+                )?.targetPeakNits,
+                isPlainHDR10Source: engine.sourceVideoFormat == .hdr10 && !isDV
+            ),
             audio: audioFormatted,
             audioSourceCodec: audioSource.codec,
             audioSourceChannels: audioSource.channels,
@@ -4270,7 +4287,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             if engine.isDualLayerOutputRouteActive {
                 lines.append("DV ROUTE  Profile 7 FEL · Composed (Metal)")
             } else if engine.sourceElType == "FEL" {
-                lines.append("DV ROUTE  Profile 7 FEL · Curve Fold (P8.1)")
+                let felState = engine.activeDolbyVisionFELStateLabel ?? "FEL Curve Fold"
+                let deliverySuffix = engine.activeDolbyVisionDeliveryLabel.map { " · \($0)" } ?? ""
+                lines.append("DV ROUTE  Profile 7 FEL · \(felState)\(deliverySuffix)")
             }
         }
         if engine.isAwaitingDisplaySwitch {
@@ -5151,49 +5170,64 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return "[Script Info]\nScriptType: v4.00+\nPlayResX: \(playResX)\nPlayResY: \(playResY)\n\n\(cleanHeader)"
     }
 
-    static func dolbyVisionRouteDescription(
+    nonisolated static func dolbyVisionRouteDescription(
         sourceProfile: Int?,
         compatID: Int? = nil,
         conversion: DolbyVisionConversion?,
         felComposedFrameCount: Int?,
-        elType: String? = nil
+        elType: String? = nil,
+        felStateLabel: String? = nil,
+        deliveryLabel: String? = nil
     ) -> String? {
+        let baseDescription: String?
         if let felComposedFrameCount {
             let el = elType ?? "FEL"
-            return felComposedFrameCount > 0
+            baseDescription = felComposedFrameCount > 0
                 ? "P7 \(el) · \(felComposedFrameCount) frames composed"
                 : "P7 \(el) route · awaiting composition"
-        }
-        if conversion == .profile7ToProfile81 {
+        } else if conversion == .profile7ToProfile81 {
             if let elType {
                 if elType == "FEL" {
-                    return "P7→8.1 (FEL Curve Fold)"
+                    let felLabel = felStateLabel ?? "FEL Curve Fold"
+                    baseDescription = "P7→8.1 (\(felLabel))"
+                } else {
+                    baseDescription = "P7→8.1 libdovi (\(elType))"
                 }
-                return "P7→8.1 libdovi (\(elType))"
+            } else {
+                baseDescription = "P7→8.1 libdovi"
             }
-            return "P7→8.1 libdovi"
-        }
-        guard let sourceProfile, sourceProfile > 0 else { return nil }
-        switch sourceProfile {
-        case 7:
-            let elPart = elType.map { " \($0)" } ?? ""
-            if let compatID, compatID == 6 {
-                return "P7\(elPart) (Blu-ray)"
-            }
-            return "P7\(elPart)"
-        case 8:
-            if let compatID {
-                switch compatID {
-                case 1: return "P8.1 (HDR10)"
-                case 2: return "P8.2 (SDR)"
-                case 4: return "P8.4 (HLG)"
-                default: return "P8.\(compatID)"
+        } else if let sourceProfile, sourceProfile > 0 {
+            switch sourceProfile {
+            case 7:
+                let elPart = elType.map { " \($0)" } ?? ""
+                if let compatID, compatID == 6 {
+                    baseDescription = "P7\(elPart) (Blu-ray)"
+                } else {
+                    baseDescription = "P7\(elPart)"
                 }
+            case 8:
+                if let compatID {
+                    switch compatID {
+                    case 1: baseDescription = "P8.1 (HDR10)"
+                    case 2: baseDescription = "P8.2 (SDR)"
+                    case 4: baseDescription = "P8.4 (HLG)"
+                    default: baseDescription = "P8.\(compatID)"
+                    }
+                } else {
+                    baseDescription = "P8"
+                }
+            default:
+                baseDescription = "P\(sourceProfile) (Single Track)"
             }
-            return "P8"
-        default:
-            return "P\(sourceProfile) (Single Track)"
+        } else {
+            baseDescription = nil
         }
+
+        guard let baseDescription else { return nil }
+        if let deliveryLabel, !deliveryLabel.isEmpty {
+            return "\(baseDescription) · \(deliveryLabel)"
+        }
+        return baseDescription
     }
 
     static func audioSourceDiagnostics(
@@ -5306,11 +5340,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         resetAISubtitleStartupHold()
         loadGeneration = generation
         let isRemote = PlaybackBackendPolicy.isRemoteHTTP(request.videoURL.absoluteString)
+        let isTrailer = request.streamDescription == PlaybackMarkers.trailerSubtitle
+            || request.videoURL.host?.contains("googlevideo.com") == true
         let isRemoteHLS = PlaybackBackendPolicy.isHLS(request.videoURL.absoluteString)
             || request.videoURL.pathExtension.lowercased() == "m3u8"
             || request.videoURL.absoluteString.contains(".m3u8")
-            || request.videoURL.host?.contains("googlevideo.com") == true
-            || request.streamDescription == PlaybackMarkers.trailerSubtitle
+            || isTrailer
         // The hybrid cache is a local HTTP range server on 127.0.0.1.
         // Holding the source connection open (AE#377) avoids AVIOReader repeatedly
         // terminating and renegotiating range requests every 8–16 MB, preventing
@@ -5420,9 +5455,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         subtitleTranslationState.reset()
         videoFrameSize = .zero
 
-        let frameRateMode = ProfileSettings.current.string(forKey: SettingsKey.frameRateMatching) ?? "Always"
-        let matchContent = request.matchContentEnabled
-            && frameRateMode.caseInsensitiveCompare("Off") != .orderedSame
+        let matchContent = Self.resolvedMatchContentEnabled(
+            systemMatchContent: systemMatchContentEnabled(),
+            fallback: true
+        )
 
         // Supported HDR formats do not establish the display's current output mode.
         // Use current EDR headroom as the positive HDR signal for this load.
@@ -5441,11 +5477,19 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         let dualLayerRouteRaw = ProfileSettings.current.string(forKey: SettingsKey.dualLayerRoute) ?? "softwareHost"
         let dualLayerRoute: DualLayerRoute = dualLayerRouteRaw == "avPlayerOutput" ? .avPlayerOutput : .softwareHost
-        let foldsDolbyVisionFEL = ProfileSettings.current.object(forKey: SettingsKey.foldsDolbyVisionFEL) as? Bool ?? false
+        let foldsDolbyVisionFEL = Self.resolvedFoldsDolbyVisionFEL(
+            ProfileSettings.current.object(forKey: SettingsKey.foldsDolbyVisionFEL) as? Bool
+        )
         let sourceSupportsHDR10PlusPreflight = ["file", "http", "https"].contains(
             request.videoURL.scheme?.lowercased() ?? "")
-        let prefersHDR10PlusForThisLoad = !panelPresentsDV
-            && !isLive && !isRemoteHLS && sourceSupportsHDR10PlusPreflight
+        let dvOnHDR10Mode = ProfileSettings.current.string(forKey: SettingsKey.dolbyVisionOnHDR10Mode)
+        let dvOnHDR10Config = Self.resolvedDolbyVisionOnHDR10Configuration(
+            mode: dvOnHDR10Mode,
+            panelPresentsDolbyVision: panelPresentsDV,
+            isLive: isLive,
+            isRemoteHLS: isRemoteHLS,
+            sourceSupportsHDR10PlusPreflight: sourceSupportsHDR10PlusPreflight
+        )
         let upscaleScalerChoice = ProfileSettings.current.string(forKey: SettingsKey.upscaleScaler)
         let lowResUpscalingSetting = ProfileSettings.current.object(forKey: SettingsKey.lowResUpscaling) as? Bool ?? true
         let upscaleConfig = Self.resolvedUpscaleConfiguration(
@@ -5456,6 +5500,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let upscalesLowResolutionVideo = upscaleConfig.upscalesLowResolutionVideo
         let upscaleScaler = upscaleConfig.scaler
         let upscalesFullHDVideo = upscaleConfig.upscalesFullHDVideo
+        let hdr10ToneMapChoice = ProfileSettings.current.string(forKey: SettingsKey.hdr10ToneMapTargetPeakNits)
+        let videoProcessing = Self.resolvedVideoProcessingOptions(choice: hdr10ToneMapChoice)
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
         let initialAudioShaping = currentAudioShaping()
         // Bound find_stream_info probe budget for remote VOD streams (#68, #461).
@@ -5472,17 +5518,25 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let seekPreviewEnabled = ProfileSettings.current.object(forKey: SettingsKey.seekPreviewEnabled) as? Bool ?? true
         let generatesBackgroundScrubPreviews = seekPreviewEnabled && request.trickplayURL == nil
 
+        let useNativeRemoteHLS = Self.shouldUseNativeRemoteHLS(
+            isRemoteHLS: isRemoteHLS,
+            isLive: isLive,
+            isTrailer: isTrailer
+        )
         let options = LoadOptions(
             httpHeaders: request.httpHeaders,
             discImageHint: PlaybackBackendPolicy.isDiscImage(
                 request.videoURL.absoluteString, filename: request.filename),
-            dolbyVisionHandling: prefersHDR10PlusForThisLoad ? .hdr10BaseLayerOnly : .automatic,
+            forceDolbyVisionOnNonDVDisplay: dvOnHDR10Config.forceDolbyVisionOnNonDVDisplay,
+            preferHDR10PlusOverForcedDolbyVision: dvOnHDR10Config.preferHDR10PlusOverForcedDolbyVision,
+            dolbyVisionHandling: dvOnHDR10Config.dolbyVisionHandling,
             preferDualLayerDolbyVision: preferDualLayerDolbyVision,
             dualLayerRoute: dualLayerRoute,
             foldsDolbyVisionFEL: foldsDolbyVisionFEL,
             upscalesLowResolutionVideo: upscalesLowResolutionVideo,
             upscaleScaler: upscaleScaler,
             upscalesFullHDVideo: upscalesFullHDVideo,
+            videoProcessing: videoProcessing,
             matchContentEnabled: matchContent,
             panelIsInHDRMode: panelInHDR,
             panelPresentsDolbyVision: panelPresentsDV,
@@ -5495,7 +5549,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             liveStartupSingleSegmentMinimumSeconds: isLive ? 1.5 : nil,
             liveEdgeCushionSeconds: isLive ? 3.0 : nil,
             liveJoinStartsImmediately: true,
-            nativeRemoteHLS: isRemoteHLS,
+            nativeRemoteHLS: useNativeRemoteHLS,
             // AetherEngine honors this for ASS/SSA codec tracks only; other text
             // subtitle decoders keep their normal styled/plain cue path.
             preserveASSMarkup: true,
@@ -5512,8 +5566,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             probesize: probeBudgetBytes,
             maxAnalyzeDuration: maxAnalyzeDurationMicroseconds,
             skipsContainerAttachments: skipsContainerAttachments,
-            preferredAudioLanguages: request.preferredAudioLanguages,
-            preferredSubtitleLanguages: request.preferredSubtitleLanguages,
+            preferredAudioLanguages: SubtitleLanguagePreferences.aetherLanguageTags(for: request.preferredAudioLanguages),
+            preferredSubtitleLanguages: SubtitleLanguagePreferences.aetherLanguageTags(for: request.preferredSubtitleLanguages),
             externalSubtitles: externalRegistration.tracks,
             initialSubtitleTrackID: externalRegistration.preferredInitialTrackID(
                 for: request.preferredSubtitleLanguages,
@@ -5565,6 +5619,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 self.isAwaitingEngineLoad = false
                 self.engineLoadInitialPhase = nil
                 self.sourceProbe = probe
+                self.publishDiagnosticsSnapshot()
                 self.isPlayerLoading = false
                 self.setSpeed(request.playbackRate)
                 #if os(tvOS) || os(iOS)
@@ -6129,6 +6184,81 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             + "consumerReadBytes=\(consumerBytes) localHLSServerBytesSent=\(telemetry?.serverBytesSentLifetime ?? 0) "
             + "producerRestarts=\(telemetry?.producerRestartCount ?? 0) cacheBytes=\(telemetry?.cachedBytes ?? 0)"
         PlaybackDiagnosticLogStore.shared.append(source: "AetherState", message: message)
+        publishDiagnosticsSnapshot(phaseLabel: phaseLabel)
+    }
+
+    private func publishDiagnosticsSnapshot(
+        phaseLabel: String? = nil,
+        errorSummary: String? = nil
+    ) {
+        let resolvedPhase: String
+        if let phaseLabel {
+            resolvedPhase = phaseLabel
+        } else {
+            switch engine.playbackPhase {
+            case .idle: resolvedPhase = "idle"
+            case .loading: resolvedPhase = "loading"
+            case .playing: resolvedPhase = "playing"
+            case .paused: resolvedPhase = "paused"
+            case .seeking: resolvedPhase = "seeking"
+            case .rebuffering: resolvedPhase = "rebuffering"
+            case .stalled(let reconnecting): resolvedPhase = "stalled(reconnecting=\(reconnecting))"
+            case .ended: resolvedPhase = "ended"
+            case .error: resolvedPhase = "error"
+            }
+        }
+        let telemetry = engine.liveTelemetry
+        let width = Int(engine.sourceVideoWidth > 0 ? engine.sourceVideoWidth : sourceProbe?.videoWidth ?? 0)
+        let height = Int(engine.sourceVideoHeight > 0 ? engine.sourceVideoHeight : sourceProbe?.videoHeight ?? 0)
+        let resolution = (width > 0 && height > 0) ? "\(width)x\(height)" : nil
+        let videoCodec = engine.sourceVideoCodecName ?? sourceProbe?.videoCodecName
+        let selectedSourceAudio = engine.audioTracks.first(where: { $0.id == engine.activeAudioTrackIndex })
+            ?? engine.audioTracks.first
+        let bufferedAhead: Double?
+        if bufferedMs > positionMs {
+            bufferedAhead = Double(bufferedMs - positionMs) / 1000.0
+        } else if let fwd = telemetry?.forwardBufferSeconds, fwd >= 0 {
+            bufferedAhead = fwd
+        } else {
+            bufferedAhead = nil
+        }
+        let decoder: String
+        if let active = engine.activeVideoDecoder, !active.isEmpty {
+            decoder = active
+        } else if engine.playbackBackend == .native {
+            decoder = "videotoolbox"
+        } else {
+            decoder = engine.playbackBackend.rawValue
+        }
+        let hdrFormat = Self.dynamicRangeLabel(
+            engine.sourceVideoFormat,
+            dolbyVisionProfile: engine.sourceDVProfile ?? sourceProbe?.dvProfile,
+            compatID: engine.sourceDVBLCompatID
+        )
+        let summaryError = errorSummary ?? (currentErrorMessage.isEmpty ? nil : currentErrorMessage)
+        PlaybackDiagnosticsSnapshotStore.shared.updateSession(
+            PlaybackDiagnosticSessionSnapshot(
+                updatedAt: Date(),
+                engine: "aether",
+                route: engine.videoRoute.rawValue,
+                isLive: engine.isLive || activePlaybackRequest?.isLiveStream == true,
+                transportPreference: nil,
+                playbackPhase: resolvedPhase,
+                videoCodec: videoCodec,
+                audioCodec: selectedSourceAudio?.codec,
+                resolution: resolution,
+                frameRate: engine.sourceVideoFrameRate ?? sourceProbe?.videoFrameRate,
+                hdrFormat: hdrFormat,
+                decoder: decoder,
+                positionSeconds: Double(positionMs) / 1000.0,
+                durationSeconds: durationMs > 0 ? Double(durationMs) / 1000.0 : nil,
+                bufferedAheadSeconds: bufferedAhead,
+                isBuffering: engine.isBuffering,
+                stallCount: telemetry?.producerRestartCount,
+                droppedFrames: telemetry?.droppedFrameCount,
+                lastErrorSummary: summaryError
+            )
+        )
     }
 
     #if os(tvOS) || os(iOS)
@@ -6313,5 +6443,159 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             return "\(scalerName)\(fallbackSuffix) · \(srcW)×\(srcH) → \(dstW)×\(dstH)"
         }
         return "\(scalerName)\(fallbackSuffix)"
+    }
+
+    nonisolated static var supportsHDR10ToneMapping: Bool {
+        if #available(tvOS 26.0, *) { return true }
+        return false
+    }
+
+    /// Resolves AetherEngine's opt-in BT.2390 HDR10 tone-mapping target peak from the stored preference.
+    nonisolated static func resolvedVideoProcessingOptions(
+        choice: String?,
+        isSupported: Bool = supportsHDR10ToneMapping
+    ) -> VideoProcessingOptions? {
+        guard isSupported,
+              let raw = choice?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              raw.caseInsensitiveCompare("off") != .orderedSame,
+              let targetPeakNits = Double(raw),
+              targetPeakNits.isFinite,
+              (100.0...4_000.0).contains(targetPeakNits) else {
+            return nil
+        }
+        return VideoProcessingOptions(targetPeakNits: targetPeakNits)
+    }
+
+    nonisolated static func videoProcessingSummary(
+        _ status: VideoProcessingStatus?,
+        skipReason: String? = nil,
+        configuredTargetNits: Double? = nil,
+        isPlainHDR10Source: Bool = false
+    ) -> String? {
+        if let status {
+            return formatVideoProcessingSummary(
+                stages: status.stages,
+                sourcePeakNits: status.sourcePeakNits,
+                sourcePeak: status.sourcePeak,
+                targetPeakNits: status.targetPeakNits,
+                disabledReason: status.disabledReason
+            )
+        }
+        if let skipReason, !skipReason.isEmpty {
+            if let configuredTargetNits, configuredTargetNits > 0 {
+                return "Skipped (\(skipReason)) · target \(Int(configuredTargetNits.rounded())) nits"
+            }
+            return "Skipped (\(skipReason))"
+        }
+        if isPlainHDR10Source {
+            return configuredTargetNits == nil ? "Off" : nil
+        }
+        return nil
+    }
+
+    nonisolated static func formatVideoProcessingSummary(
+        stages: [VideoProcessingStage],
+        sourcePeakNits: Double,
+        sourcePeak: ToneMapSourcePeak,
+        targetPeakNits: Double,
+        disabledReason: String?
+    ) -> String {
+        if let disabledReason, !disabledReason.isEmpty {
+            return "Disabled (\(disabledReason))"
+        }
+        let stageLabel = stages.contains(.toneMap) ? "BT.2390" : "Processed"
+        let sourceNits = Int(sourcePeakNits.rounded())
+        let targetNits = Int(targetPeakNits.rounded())
+        if sourceNits > 0, targetNits > 0 {
+            return "\(stageLabel) · \(sourceNits) → \(targetNits) nits (\(sourcePeak.rawValue))"
+        }
+        return stageLabel
+    }
+
+    struct DolbyVisionOnHDR10Configuration: Equatable {
+        let dolbyVisionHandling: DolbyVisionHandling
+        let forceDolbyVisionOnNonDVDisplay: Bool
+        let preferHDR10PlusOverForcedDolbyVision: Bool
+    }
+
+    private func systemMatchContentEnabled() -> Bool? {
+        let windowScenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let candidateWindow = view.window
+            ?? windowScenes.first(where: { $0.activationState == .foregroundActive })?.windows.first(where: \.isKeyWindow)
+            ?? windowScenes.flatMap(\.windows).first(where: \.isKeyWindow)
+            ?? windowScenes.flatMap(\.windows).first
+        guard let window = candidateWindow,
+              window.responds(to: NSSelectorFromString("avDisplayManager")) else {
+            return nil
+        }
+        _ = Self.avKitLinkAnchor
+        return window.avDisplayManager.isDisplayCriteriaMatchingEnabled
+    }
+
+    nonisolated static func resolvedMatchContentEnabled(
+        systemMatchContent: Bool?,
+        fallback: Bool = true
+    ) -> Bool {
+        systemMatchContent ?? fallback
+    }
+
+    nonisolated static func resolvedFoldsDolbyVisionFEL(_ storedValue: Bool?) -> Bool {
+        storedValue ?? true
+    }
+
+    /// Resolves Dolby Vision handling and AetherEngine's forced Profile 5 route on HDR10-only panels.
+    /// Defaults to "hdr10PlusFirst" (matching Sodalite on tvOS) so non-DV panels receive DV RPU mapping
+    /// unless the stream carries native HDR10+ (ST 2094-40) metadata.
+    nonisolated static func resolvedDolbyVisionOnHDR10Configuration(
+        mode: String?,
+        panelPresentsDolbyVision: Bool,
+        isLive: Bool,
+        isRemoteHLS: Bool,
+        sourceSupportsHDR10PlusPreflight: Bool
+    ) -> DolbyVisionOnHDR10Configuration {
+        guard !panelPresentsDolbyVision else {
+            return DolbyVisionOnHDR10Configuration(
+                dolbyVisionHandling: .automatic,
+                forceDolbyVisionOnNonDVDisplay: false,
+                preferHDR10PlusOverForcedDolbyVision: false
+            )
+        }
+        let normalized = mode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "hdr10plusfirst"
+        switch normalized {
+        case "on":
+            return DolbyVisionOnHDR10Configuration(
+                dolbyVisionHandling: .automatic,
+                forceDolbyVisionOnNonDVDisplay: true,
+                preferHDR10PlusOverForcedDolbyVision: false
+            )
+        case "off":
+            let prefersHDR10PlusBaseLayer = !isLive && !isRemoteHLS && sourceSupportsHDR10PlusPreflight
+            return DolbyVisionOnHDR10Configuration(
+                dolbyVisionHandling: prefersHDR10PlusBaseLayer ? .hdr10BaseLayerOnly : .automatic,
+                forceDolbyVisionOnNonDVDisplay: false,
+                preferHDR10PlusOverForcedDolbyVision: false
+            )
+        default:
+            return DolbyVisionOnHDR10Configuration(
+                dolbyVisionHandling: .automatic,
+                forceDolbyVisionOnNonDVDisplay: true,
+                preferHDR10PlusOverForcedDolbyVision: true
+            )
+        }
+    }
+
+    /// Routes live HLS streams through AetherEngine's managed HLS ingest (`HLSLiveIngestReader`)
+    /// so HD/FHD (H.264) and HEVC channels share identical single-connection budgeting and
+    /// automatic redirected-playlist renewal through the original portal entry. Non-TS live HLS
+    /// (fMP4 / SAMPLE-AES) falls back to `nativeRemoteHLS` inside AetherEngine.
+    nonisolated static func shouldUseNativeRemoteHLS(
+        isRemoteHLS: Bool,
+        isLive: Bool,
+        isTrailer: Bool
+    ) -> Bool {
+        guard isRemoteHLS else { return false }
+        if isTrailer { return true }
+        return !isLive
     }
 }

@@ -375,9 +375,11 @@ enum SettingsKey {
     static let preferDualLayerDolbyVision = "nuvio.tv.settings.playback.preferDualLayerDolbyVision"
     static let dualLayerRoute = "nuvio.tv.settings.playback.dualLayerRoute"
     static let foldsDolbyVisionFEL = "nuvio.tv.settings.playback.foldsDolbyVisionFEL"
+    static let dolbyVisionOnHDR10Mode = "nuvio.tv.settings.playback.dolbyVisionOnHDR10Mode"
     static let preferHDR10Plus = "nuvio.tv.settings.playback.preferHDR10Plus"
     static let lowResUpscaling = "nuvio.tv.settings.playback.lowResUpscaling"
     static let upscaleScaler = "nuvio.tv.settings.playback.upscaleScaler"
+    static let hdr10ToneMapTargetPeakNits = "nuvio.tv.settings.playback.hdr10ToneMapTargetPeakNits"
     static let losslessAudioBridge = "nuvio.tv.settings.playback.losslessAudioBridge"
     static let preserveSubwooferBassInStereo = "nuvio.tv.settings.playback.preserveSubwooferBassInStereo"
     static let loudnessNormalizer = "nuvio.tv.settings.playback.loudnessNormalizer"
@@ -576,7 +578,7 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexAccountName, plexLocalRowEnabled,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, preferHDR10Plus, lowResUpscaling, upscaleScaler, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, dolbyVisionOnHDR10Mode, preferHDR10Plus, lowResUpscaling, upscaleScaler, hdr10ToneMapTargetPeakNits, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
@@ -1191,12 +1193,12 @@ enum SubtitleLanguagePreferences {
     static let audioSettingsOptions = ["System", "Original"] + supportedLanguages
 
     private static let languageCodes: [String: [String]] = [
-        "Arabic": ["ara", "ar"],
-        "Bulgarian": ["bul", "bg"],
         "Albanian": ["alb", "sqi", "sq"],
-        "Chinese": ["chi", "zho", "zh", "cn"],
+        "Arabic": ["ara", "ar"],
         "Bengali": ["ben", "bn"],
         "Bosnian": ["bos", "bs"],
+        "Bulgarian": ["bul", "bg"],
+        "Chinese": ["chi", "zho", "zh", "cn"],
         "Croatian": ["hrv", "hr"],
         "Czech": ["cze", "ces", "cs"],
         "Danish": ["dan", "da"],
@@ -1213,28 +1215,28 @@ enum SubtitleLanguagePreferences {
         "Italian": ["ita", "it"],
         "Japanese": ["jpn", "ja"],
         "Korean": ["kor", "ko"],
+        "Lithuanian": ["lit", "lt"],
         "Norwegian": ["nor", "nb", "no"],
         "Polish": ["pol", "pl"],
-        "Lithuanian": ["lit", "lt"],
         "Portuguese": ["por", "pt", "pob", "pb"],
         "Romanian": ["rum", "ron", "ro"],
         "Russian": ["rus", "ru"],
-        "Spanish": ["spa", "es"],
-        "Swedish": ["swe", "sv"],
         "Serbian": ["srp", "sr"],
         "Slovak": ["slo", "slk", "sk"],
         "Slovenian": ["slv", "sl"],
+        "Spanish": ["spa", "es"],
+        "Swedish": ["swe", "sv"],
+        "Tamil": ["tam", "ta"],
         "Thai": ["tha", "th"],
         "Turkish": ["tur", "tr"],
-        "Tamil": ["tam", "ta"],
         "Ukrainian": ["ukr", "uk"],
         "Vietnamese": ["vie", "vi"]
     ]
 
     private static let languageAliases: [String: [String]] = [
+        "Bengali": ["bangla"],
         "Chinese": ["chinese", "mandarin", "cantonese"],
         "Dutch": ["dutch", "nederlands"],
-        "Bengali": ["bangla"],
         "Greek": ["greek", "ellinika"],
         "Norwegian": ["norwegian", "norsk", "bokmal", "bokmaal"],
         "Portuguese": ["portuguese", "portugues", "português", "brazilian", "brasil"],
@@ -1365,8 +1367,6 @@ enum SubtitleLanguagePreferences {
         return codes.isEmpty ? nil : codes.joined(separator: ",")
     }
 
-    static func preferredAudioLanguage(
-        meta: NuvioMeta? = nil,
     /// Expands display language names into ISO 639 codes alongside the original tag
     /// so engines with smaller English-name synonym tables still match at first frame.
     static func aetherLanguageTags(for languages: [String]) -> [String] {
@@ -1384,6 +1384,8 @@ enum SubtitleLanguagePreferences {
         return tags
     }
 
+    static func preferredAudioLanguage(
+        meta: NuvioMeta? = nil,
         defaults: UserDefaults = ProfileSettings.current
     ) -> String? {
         let preferred: String
@@ -13932,15 +13934,21 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.binauralAudio) private var binauralAudio = "headphones"
     @AppStorage(SettingsKey.preferDualLayerDolbyVision) private var preferDualLayerDolbyVision = false
     @AppStorage(SettingsKey.dualLayerRoute) private var dualLayerRoute = "softwareHost"
-    @AppStorage(SettingsKey.foldsDolbyVisionFEL) private var foldsDolbyVisionFEL = false
+    @AppStorage(SettingsKey.foldsDolbyVisionFEL) private var foldsDolbyVisionFEL = true
+    @AppStorage(SettingsKey.dolbyVisionOnHDR10Mode) private var dolbyVisionOnHDR10Mode = "hdr10PlusFirst"
     @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = true
     @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
+    @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
     @AppStorage(SettingsKey.hybridDiskCacheEnabled) private var hybridDiskCacheEnabled = false
     @AppStorage(SettingsKey.hybridDiskCacheLimitGB) private var hybridDiskCacheLimitGB = 20
 
+    @State private var displayHasDolbyVision = false
+
     private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
+    private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
+    private let hdr10ToneMapTargets = ["off", "300", "400", "600", "800", "1000", "1500"]
     private let loudnessTargetPresets = ["standard", "night", "boost"]
     private let binauralAudioModes = ["off", "headphones", "always"]
     private let diskCacheLimitOptions = ["5 GB", "10 GB", "20 GB", "30 GB", "50 GB"]
@@ -13958,7 +13966,7 @@ private struct AudioVideoProcessingSettingsSection: View {
                     title: L10n.string("tvos_settings_truehd_spatial_audio", fallback: "Atmos & DTS:X Spatial Audio (Beta)"),
                     subtitle: L10n.string(
                         "tvos_settings_truehd_spatial_audio_subtitle",
-                        fallback: "AetherEngine only. Renders TrueHD Atmos and DTS:X heights to your speaker layout (lossless 24-bit LPCM over HDMI/direct routes, APAC over AirPlay). Requires tvOS 26+; applies to the next playback."
+                        fallback: "Renders TrueHD Atmos and DTS:X to your speaker layout. HDMI and other direct outputs use lossless 24-bit LPCM. AirPlay uses lossy APAC. Requires AetherEngine and tvOS 26+. Applies to the next playback."
                     ),
                     selection: Binding(
                         get: {
@@ -14135,11 +14143,51 @@ private struct AudioVideoProcessingSettingsSection: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_settings_folds_dolby_vision_fel_subtitle",
-                        fallback: "AetherEngine only. On performs full scene-by-scene Profile 7 FEL curve reshaping for HDR displays. Off uses fast Profile 8.1 fallback for instantaneous seeks on 4K remuxes."
+                        fallback: "AetherEngine only. On (default) folds Profile 7 FEL enhancement-layer luma curves scene-by-scene into the Profile 8.1 RPU on the native route. Off uses plain Profile 8.1 conversion for faster seeks on 4K remuxes."
                     ),
                     isOn: $foldsDolbyVisionFEL,
                     accentColor: accentColor
                 )
+
+                SettingsOptionRow(
+                    title: L10n.string(
+                        "tvos_settings_dv_on_hdr10_displays",
+                        fallback: "Dolby Vision on HDR10 Displays"
+                    ),
+                    subtitle: displayHasDolbyVision
+                        ? L10n.string(
+                            "tvos_settings_dv_on_hdr10_displays_dv_tv_subtitle",
+                            fallback: "AetherEngine only. Your display supports Dolby Vision natively, so this setting is not needed."
+                        )
+                        : L10n.string(
+                            "tvos_settings_dv_on_hdr10_displays_subtitle",
+                            fallback: "AetherEngine only. On HDR10-only TVs (such as Samsung), applies Dolby Vision dynamic metadata through Apple TV instead of falling back to static HDR10. HDR10+ First (default) preserves native HDR10+ when present. Applies next playback."
+                        ),
+                    selection: Binding(
+                        get: {
+                            dolbyVisionOnHDR10Modes.contains(dolbyVisionOnHDR10Mode)
+                                ? dolbyVisionOnHDR10Mode
+                                : "hdr10PlusFirst"
+                        },
+                        set: { newValue in
+                            dolbyVisionOnHDR10Mode = newValue
+                        }
+                    ),
+                    options: dolbyVisionOnHDR10Modes,
+                    accentColor: accentColor,
+                    optionLabel: { mode in
+                        switch mode {
+                        case "on":
+                            return L10n.string("tvos_settings_on", fallback: "On")
+                        case "off":
+                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
+                        default:
+                            return L10n.string("tvos_settings_dv_on_hdr10_hdr10plus_first", fallback: "HDR10+ First")
+                        }
+                    }
+                )
+                .disabled(displayHasDolbyVision)
+                .opacity(displayHasDolbyVision ? 0.46 : 1)
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_settings_upscale_scaler", fallback: "Upscaling Mode"),
@@ -14178,6 +14226,35 @@ private struct AudioVideoProcessingSettingsSection: View {
                         }
                     }
                 )
+
+                SettingsOptionRow(
+                    title: L10n.string("tvos_settings_hdr10_tone_mapping", fallback: "HDR10 Tone Mapping (BT.2390)"),
+                    subtitle: L10n.string(
+                        "tvos_settings_hdr10_tone_mapping_subtitle",
+                        fallback: "AetherEngine only (tvOS 26+). Maps high-nit HDR10 masters to your TV's peak brightness and rewrites HDR10 metadata so the TV does not dim midtones. Skips Dolby Vision and HDR10+; uses software output (E-AC-3 Atmos plays as surround bed). Applies next playback."
+                    ),
+                    selection: Binding(
+                        get: {
+                            guard AetherPlaybackController.supportsHDR10ToneMapping else { return "off" }
+                            return hdr10ToneMapTargets.contains(hdr10ToneMapTargetPeakNits)
+                                ? hdr10ToneMapTargetPeakNits
+                                : "off"
+                        },
+                        set: { newValue in
+                            hdr10ToneMapTargetPeakNits = newValue
+                        }
+                    ),
+                    options: hdr10ToneMapTargets,
+                    accentColor: accentColor,
+                    optionLabel: { option in
+                        if option == "off" {
+                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
+                        }
+                        return "\(option) nits"
+                    }
+                )
+                .disabled(!AetherPlaybackController.supportsHDR10ToneMapping)
+                .opacity(AetherPlaybackController.supportsHDR10ToneMapping ? 1 : 0.46)
             }
 
             SettingsGroup(
@@ -14215,6 +14292,11 @@ private struct AudioVideoProcessingSettingsSection: View {
                     )
                 }
             }
+        }
+        .task {
+            #if canImport(AetherEngine)
+            displayHasDolbyVision = AetherEngine.displayCapabilities.supportsDolbyVision
+            #endif
         }
     }
 }
