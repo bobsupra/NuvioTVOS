@@ -653,7 +653,9 @@ struct ContentView: View {
     @State private var resolvedInitialScreen = false
     /// Settings > Look > Appearance > Nuvio Branding: the Nuvio sign-in and
     /// profile loading screens in place of the app's own.
-    @AppStorage(NuvioBranding.key, store: .standard) private var nuvioBranding = false
+    /// Not `@AppStorage`: that redraws the root on every UserDefaults write (see `StoredFlag`).
+    @StateObject private var nuvioBrandingFlag = StoredFlag(NuvioBranding.key)
+    private var nuvioBranding: Bool { nuvioBrandingFlag.value }
     /// `nil` until tvOS has actually backgrounded the app, so the initial
     /// `.active` callback is never treated as a resume.
     @State private var backgroundedAt: Date?
