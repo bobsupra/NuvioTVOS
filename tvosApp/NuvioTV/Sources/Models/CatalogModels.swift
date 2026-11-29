@@ -2712,9 +2712,29 @@ struct TrailerPlaybackSource {
         )
     }
 
+    /// Highest `videokbrate` asked of Plex's trailer source. That host serves one MP4 per
+    /// rate, and for 8000 (what Trailerio's links ask for) it serves the largest file it has,
+    /// which for some trailers is the master: 838 MB, about 50 Mbps, for Fraggle Rock: A
+    /// Holiday Gift's two-minute trailer, which stalls on most connections. At 7000 the same
+    /// trailer is 38.6 MB.
+    static let plexTrailerMaxKbps = 7000
+
+    /// `urlString` with `videokbrate` lowered to `plexTrailerMaxKbps` when it is a Plex
+    /// trailer source (internetvideoarchive.net) link asking for more; unchanged otherwise.
+    static func withoutMasterFile(_ urlString: String) -> String {
+        guard var components = URLComponents(string: urlString),
+              components.host?.hasSuffix("internetvideoarchive.net") == true,
+              var items = components.queryItems,
+              let index = items.firstIndex(where: { $0.name == "videokbrate" }),
+              let rate = items[index].value.flatMap(Int.init), rate > plexTrailerMaxKbps else { return urlString }
+        items[index].value = String(plexTrailerMaxKbps)
+        components.queryItems = items
+        return components.url?.absoluteString ?? urlString
+    }
+
     /// Creates an AVPlayerItem for the trailer stream.
     func makePlayerItem(preferredForwardBufferDuration: TimeInterval? = nil) -> AVPlayerItem? {
-        guard let url = URL(string: videoUrl) else { return nil }
+        guard let url = URL(string: Self.withoutMasterFile(videoUrl)) else { return nil }
         var options: [String: Any] = [:]
         if let userAgent = requestHeaders["User-Agent"], !userAgent.isEmpty {
             options[AVURLAssetHTTPUserAgentKey] = userAgent
