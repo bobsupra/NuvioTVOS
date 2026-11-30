@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Same poster geometry as the See All catalog, Grid Home, and Search. Seven
 /// columns fit only because of `pageInset` — the old 80pt inset left room for six.
-enum LibraryGridMetrics {
+enum LibraryGridMetrics: ScalablePosterMetrics {
     static let posterWidth: CGFloat = 210
     static let posterHeight: CGFloat = 315
     static let posterGap: CGFloat = 28
@@ -257,6 +257,8 @@ public struct LibraryView: View {
     @StateObject private var viewModel: LibraryViewModel
     @StateObject private var cloudViewModel: CloudLibraryViewModel
     @StateObject private var serverViewModel = ServerLibraryViewModel()
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
     let onContentClick: (String, String) -> Void
     var onLibraryContentClick: ((String, String, LibraryWatchedContext) -> Void)? = nil
     var onLongPress: ((NuvioMeta) -> Void)? = nil
@@ -1090,8 +1092,9 @@ public struct LibraryView: View {
     }
 
     private var gridColumns: [GridItem] {
-        [GridItem(
-            .adaptive(minimum: LibraryGridMetrics.posterWidth, maximum: LibraryGridMetrics.posterWidth),
+        let width = LibraryGridMetrics.scaledWidth(cardSizeScale)
+        return [GridItem(
+            .adaptive(minimum: width, maximum: width),
             spacing: LibraryGridMetrics.posterGap,
             alignment: .top
         )]
@@ -1124,6 +1127,8 @@ struct LibraryItemButton: View {
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     private var customPosterArtworkURL: String? {
         CustomPosterURLResolver.resolve(
@@ -1141,9 +1146,9 @@ struct LibraryItemButton: View {
                 CachedPosterArtwork(
                     urlString: customPosterArtworkURL ?? item.poster,
                     fallbackURLString: customPosterArtworkURL == nil ? nil : item.poster,
-                    width: LibraryGridMetrics.posterWidth,
-                    height: LibraryGridMetrics.posterHeight,
-                    maximumWidth: LibraryGridMetrics.posterWidth
+                    width: LibraryGridMetrics.scaledWidth(cardSizeScale),
+                    height: LibraryGridMetrics.scaledHeight(cardSizeScale),
+                    maximumWidth: LibraryGridMetrics.scaledWidth(cardSizeScale)
                 ) {
                     ZStack {
                         Rectangle()
@@ -1153,7 +1158,7 @@ struct LibraryItemButton: View {
                             .foregroundColor(.white.opacity(0.25))
                     }
                 }
-                .frame(width: LibraryGridMetrics.posterWidth, height: LibraryGridMetrics.posterHeight)
+                .frame(width: LibraryGridMetrics.scaledWidth(cardSizeScale), height: LibraryGridMetrics.scaledHeight(cardSizeScale))
                 .clipShape(RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous))
                 .modifier(
                     LiquidGlassCardModifier(
@@ -1186,7 +1191,7 @@ struct LibraryItemButton: View {
                             .foregroundColor(.white.opacity(0.45))
                             .lineLimit(1)
                     }
-                    .frame(width: LibraryGridMetrics.posterWidth, alignment: .leading)
+                    .frame(width: LibraryGridMetrics.scaledWidth(cardSizeScale), alignment: .leading)
                 }
             }
             .scaleEffect(showsFocusedAppearance ? 1.06 : 1.0)

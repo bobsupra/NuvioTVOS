@@ -114,6 +114,21 @@ enum AppCardStyle {
         CardSizeOption.from(rawValue: rawValue).scale
     }
 
+    /// A base dimension scaled by the card-size multiplier, rounded to whole points. The single
+    /// definition every grid/card metric uses instead of its own `round(base * scale)` helper.
+    static func scaled(_ base: CGFloat, by scale: CGFloat) -> CGFloat {
+        round(base * scale)
+    }
+
+    /// How many columns of scaled cards fit the width `standardCount` standard cards occupy, so
+    /// larger cards reflow into fewer columns (and smaller into more) without overflowing.
+    static func columnsFitting(standardCount: Int, baseWidth: CGFloat, gap: CGFloat, scale: CGFloat) -> Int {
+        let bound = baseWidth * CGFloat(standardCount) + gap * CGFloat(standardCount - 1)
+        let step = scaled(baseWidth, by: scale) + gap
+        guard step > 0 else { return 1 }
+        return max(1, Int((bound + gap) / step))
+    }
+
     static func posterWidth(base: CGFloat = 210, for sizeRawValue: String?) -> CGFloat {
         round(base * cardSizeScale(for: sizeRawValue))
     }
@@ -249,6 +264,7 @@ struct PosterCard: View {
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
     private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
     private var focusedPosterBackdropEnabled: Bool { cardAppearance.focusedPosterBackdropEnabled }
     private var continueWatchingBlurNextUp: Bool { cardAppearance.continueWatchingBlurNextUp }
@@ -904,12 +920,12 @@ struct PosterCard: View {
 
     private var cardWidth: CGFloat {
         if effectiveLandscape {
-            return effectiveHomeLayout == "Compact" ? 454 : 560
+            return round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
         }
         if tileShape == .square || meta.tileShape == .square {
-            return effectiveHomeLayout == "Compact" ? 255 : 315
+            return round((effectiveHomeLayout == "Compact" ? 255 : 315) * cardSizeScale)
         }
-        return effectiveHomeLayout == "Compact" ? 170 : 210
+        return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
     }
 
     /// Keep the focusable surface aligned with the standard portrait column
@@ -917,16 +933,16 @@ struct PosterCard: View {
     /// but tvOS should use the leading edge for vertical row matching.
     private var layoutWidth: CGFloat {
         if effectiveLandscape {
-            return effectiveHomeLayout == "Compact" ? 170 : 210
+            return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
         }
         if tileShape == .square || meta.tileShape == .square {
             return cardWidth
         }
-        return effectiveHomeLayout == "Compact" ? 170 : 210
+        return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
     }
 
     private var cardHeight: CGFloat {
-        effectiveHomeLayout == "Compact" ? 255 : 315
+        round((effectiveHomeLayout == "Compact" ? 255 : 315) * cardSizeScale)
     }
 
     private var totalCardHeight: CGFloat {
@@ -973,16 +989,17 @@ struct PosterCard: View {
         customPosterURLPattern: String = "",
         customPosterScreen: CustomPosterScreen = .home,
         customPosterEnabledScreens: String = "all",
+        cardSizeScale: CGFloat = 1.0,
         displayScale: CGFloat = 2.0
     ) -> PosterArtworkCache.PrefetchRequest? {
         let effectiveLayout = homeLayout == "Classic" ? "Modern" : homeLayout
-        let cardHeight: CGFloat = effectiveLayout == "Compact" ? 255 : 315
+        let cardHeight: CGFloat = round((effectiveLayout == "Compact" ? 255 : 315) * cardSizeScale)
         let isAlwaysLandscape = tileShape == .landscape
         let width: CGFloat
         let rawURL: String?
 
         if isAlwaysLandscape {
-            width = effectiveLayout == "Compact" ? 454 : 560
+            width = round((effectiveLayout == "Compact" ? 454 : 560) * cardSizeScale)
             if continueEpisodeText != nil,
                let continueEpisodeArtworkURL, !continueEpisodeArtworkURL.isEmpty {
                 rawURL = continueEpisodeArtworkURL
@@ -1010,7 +1027,7 @@ struct PosterCard: View {
                 shape: "square"
             ) ?? meta.posterUrl
         } else {
-            width = effectiveLayout == "Compact" ? 170 : 210
+            width = round((effectiveLayout == "Compact" ? 170 : 210) * cardSizeScale)
             rawURL = CustomPosterURLResolver.resolve(
                 pattern: customPosterURLPattern,
                 meta: meta,
@@ -1100,11 +1117,11 @@ struct PosterCard: View {
     }
 
     private var artworkDecodeWidth: CGFloat {
-        effectiveLandscape ? (effectiveHomeLayout == "Compact" ? 454 : 560) : cardWidth
+        effectiveLandscape ? round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale) : cardWidth
     }
 
     private var landscapeArtworkDecodeWidth: CGFloat {
-        effectiveHomeLayout == "Compact" ? 454 : 560
+        round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
     }
 
     private var focusedBorderWidth: CGFloat {

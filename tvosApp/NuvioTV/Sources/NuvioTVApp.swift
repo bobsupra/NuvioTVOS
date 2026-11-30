@@ -6832,6 +6832,7 @@ enum TVHomePrefetchPlanner {
         customPosterURLPattern: String = "",
         customPosterScreen: CustomPosterScreen = .home,
         customPosterEnabledScreens: String = "all",
+        cardSizeScale: CGFloat = 1.0,
         displayScale: CGFloat = 2.0
     ) -> [PosterArtworkCache.PrefetchRequest] {
         guard let rowIndex = sections.firstIndex(where: { $0.id == focusedSectionID }) else {
@@ -6884,6 +6885,7 @@ enum TVHomePrefetchPlanner {
                 customPosterURLPattern: customPosterURLPattern,
                 customPosterScreen: customPosterScreen,
                 customPosterEnabledScreens: customPosterEnabledScreens,
+                cardSizeScale: cardSizeScale,
                 displayScale: displayScale
             ), seen.insert(request).inserted else {
                 continue
@@ -7768,6 +7770,7 @@ struct TVHomeView: View {
     @AppStorage(SettingsKey.ambientMode) private var ambientModeEnabled = false
     @State private var ambientSlides: [AmbientModeOverlay.Slide] = []
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.cardAppearance) private var cardAppearance
 
     private var settingsProfileID: String? {
         let id = contentIdentity.profileId
@@ -9228,6 +9231,7 @@ struct TVHomeView: View {
                                 title: section.title,
                                 showsSectionTitle: true,
                                 horizontalEdgeInset: heroBleed,
+                                cardSizeRaw: cardAppearance.cardSize,
                                 folders: section.collectionFolders,
                                 initialScrollIndex: rowScrollStore.index(for: section.id),
                                 onScrollIndexChange: { rowScrollStore.setIndex($0, for: section.id) },
@@ -9272,6 +9276,7 @@ struct TVHomeView: View {
                                 showAddonName: catalogAddonNames,
                                 showsSectionTitle: true,
                                 horizontalEdgeInset: heroBleed,
+                                cardSizeRaw: cardAppearance.cardSize,
                                 items: section.items,
                                 progressByItemId: isCalendarToday ? [:] : continueWatchingByMetaId,
                                 revealableNextEpisodeMetaIDs: isCalendarToday ? [] : revealableNextEpisodeMetaIDs,
@@ -10726,6 +10731,7 @@ struct TVHomeView: View {
                 title: section.title,
                 showsSectionTitle: true,
                 horizontalEdgeInset: horizontalEdgeInset,
+                cardSizeRaw: cardAppearance.cardSize,
                 folders: section.collectionFolders,
                 initialScrollIndex: rowScrollStore.index(for: section.id),
                 onScrollIndexChange: { newIndex in
@@ -10820,6 +10826,7 @@ struct TVHomeView: View {
                 showAddonName: catalogAddonNames,
                 showsSectionTitle: true,
                 horizontalEdgeInset: horizontalEdgeInset,
+                cardSizeRaw: cardAppearance.cardSize,
                 items: section.items,
                 progressByItemId: (section.id == TVHomeSection.continueWatchingId || section.id == TVHomeSection.upcomingId)
                     ? continueWatchingByMetaId : [:],
@@ -11191,19 +11198,19 @@ struct TVHomeView: View {
 
     /// Catalog poster row estimate (title + strip + labels padding).
     private var estimatedCatalogRowHeight: CGFloat {
-        let imageHeight: CGFloat = homeLayout == "Compact" ? 255 : 315
-        let stripHeight = imageHeight + (posterLabels ? 48 : 0) + TVHomeLayout.stripVerticalPadding * 2
         // One 30pt Inter title line plus the row's 10pt internal spacing.
-        return stripHeight + TVHomeLayout.rowTitleBlock
+        TVCollectionFolderCardLayout.stripHeight(
+            layoutMode: homeLayout, scale: cardAppearance.sizeScale, showsLabels: posterLabels
+        ) + TVHomeLayout.rowTitleBlock
     }
 
     /// Collection folder row estimate. Curated templates may hide every folder
     /// label even when poster labels are enabled globally.
     private func estimatedCollectionRowHeight(for section: TVHomeSection) -> CGFloat {
-        let imageHeight: CGFloat = homeLayout == "Compact" ? 255 : 315
         let showsLabels = posterLabels && section.collectionFolders.contains { !$0.hideTitle }
-        let stripHeight = imageHeight + (showsLabels ? 48 : 0) + TVHomeLayout.stripVerticalPadding * 2
-        return stripHeight + TVHomeLayout.rowTitleBlock
+        return TVCollectionFolderCardLayout.stripHeight(
+            layoutMode: homeLayout, scale: cardAppearance.sizeScale, showsLabels: showsLabels
+        ) + TVHomeLayout.rowTitleBlock
     }
 
     private func estimatedHeight(for section: TVHomeSection) -> CGFloat {
@@ -12286,6 +12293,7 @@ struct TVHomeView: View {
             customPosterURLPattern: appearance.customPosterURLPattern,
             customPosterScreen: collectionHome == nil ? .home : .collections,
             customPosterEnabledScreens: appearance.customPosterEnabledScreens,
+            cardSizeScale: AppCardStyle.cardSizeScale(for: appearance.cardSize),
             displayScale: UIScreen.main.scale
         )
         focusWork.posterPrefetchTask?.cancel()

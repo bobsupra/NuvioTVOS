@@ -2455,6 +2455,31 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertEqual(TVHomeGridLayout.horizontalGridRows(rowCount: 2).count, 2)
     }
 
+    func testCardSizeScalingAndGridColumnsFitting() {
+        XCTAssertEqual(AppCardStyle.defaultCardSizeRaw, "Standard")
+        XCTAssertEqual(AppCardStyle.cardSizeScale(for: nil), 1.00)
+        XCTAssertEqual(AppCardStyle.cardSizeScale(for: "Compact"), 0.85)
+        XCTAssertEqual(AppCardStyle.cardSizeScale(for: "Large"), 1.18)
+
+        XCTAssertEqual(AppCardStyle.scaled(210, by: 1.00), 210)
+        XCTAssertEqual(AppCardStyle.scaled(210, by: 0.85), 179)
+        XCTAssertEqual(AppCardStyle.scaled(210, by: 1.18), 248)
+
+        XCTAssertEqual(AppCardStyle.columnsFitting(standardCount: 5, baseWidth: 210, gap: 28, scale: 1.00), 5)
+        XCTAssertEqual(AppCardStyle.columnsFitting(standardCount: 5, baseWidth: 210, gap: 28, scale: 1.18), 4)
+        XCTAssertEqual(AppCardStyle.columnsFitting(standardCount: 5, baseWidth: 210, gap: 28, scale: 0.85), 5)
+
+        let compactStrip = TVCollectionFolderCardLayout.stripHeight(layoutMode: "Modern", scale: 0.85, showsLabels: false)
+        let standardStrip = TVCollectionFolderCardLayout.stripHeight(layoutMode: "Modern", scale: 1.00, showsLabels: false)
+        let largeStrip = TVCollectionFolderCardLayout.stripHeight(layoutMode: "Modern", scale: 1.18, showsLabels: false)
+        XCTAssertLessThan(compactStrip, standardStrip)
+        XCTAssertGreaterThan(largeStrip, standardStrip)
+        XCTAssertEqual(
+            TVHomeGridLayout.gridContentWidth(itemsPerRow: 7, scale: 1.18),
+            7 * 248 + 6 * TVHomeGridLayout.itemSpacing
+        )
+    }
+
     func testGridRowsSettingKeyAndDefaults() {
         XCTAssertEqual(SettingsKey.gridRows, "nuvio.tv.settings.layout.gridRows")
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.gridRows))
