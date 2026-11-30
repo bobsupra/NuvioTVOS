@@ -3215,6 +3215,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.amoledSurfaces) private var amoledSurfaces = false
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
+    @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
     @AppStorage(SettingsKey.showCalendarTab) private var showCalendarTab = true
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
@@ -3232,6 +3233,7 @@ private struct AppearanceSettingsView: View {
     @ObservedObject private var localeManager = AppLocaleManager.shared
 
     private let cardRadiusOptions = CardCornerRadiusOption.allCases.map(\.rawValue)
+    private let cardSizeOptions = CardSizeOption.allCases.map(\.rawValue)
 
     private var customPosterStatusSummary: String {
         let trimmedPattern = customPosterURLPattern.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3268,9 +3270,27 @@ private struct AppearanceSettingsView: View {
                 CardStyleLivePreview(
                     customPosterURLPattern: customPosterURLPattern,
                     cornerRadiusOption: CardCornerRadiusOption.from(rawValue: cardCornerRadius),
-                    isLiquidGlass: liquidGlassCards
+                    isLiquidGlass: liquidGlassCards,
+                    sizeScale: AppCardStyle.cardSizeScale(for: cardSize)
                 )
                 .id(customPosterURLPattern)
+
+                SettingsOptionRow(
+                    title: L10n.string("settings_poster_card_size", fallback: "Card Size"),
+                    subtitle: L10n.string(
+                        "tvos_card_size_subtitle",
+                        fallback: "Scale posters and cards across Home, Search, Library, and Discover"
+                    ),
+                    selection: $cardSize,
+                    options: cardSizeOptions,
+                    accentColor: accentColor
+                )
+                .settingsEntryAnchor()
+                .onAppear {
+                    if CardSizeOption(rawValue: cardSize) == nil {
+                        cardSize = CardSizeOption.from(rawValue: cardSize).rawValue
+                    }
+                }
 
                 SettingsOptionRow(
                     title: L10n.string("settings_poster_card_radius", fallback: "Corner Radius"),
@@ -3521,6 +3541,9 @@ private struct AppearanceSettingsView: View {
         .onChange(of: cardCornerRadius) { _, _ in
             ProfileSettings.notifySettingsChanged()
         }
+        .onChange(of: cardSize) { _, _ in
+            ProfileSettings.notifySettingsChanged()
+        }
         .onChange(of: theme) { _, _ in
             ProfileSettings.notifySettingsChanged()
         }
@@ -3665,6 +3688,11 @@ private struct CardStyleLivePreview: View {
     let customPosterURLPattern: String
     let cornerRadiusOption: CardCornerRadiusOption
     let isLiquidGlass: Bool
+    var sizeScale: CGFloat = 1.0
+
+    private var portraitW: CGFloat { round(210 * sizeScale) }
+    private var portraitH: CGFloat { round(315 * sizeScale) }
+    private var landscapeW: CGFloat { round(560 * sizeScale) }
 
     @State private var selectedTitle = PreviewTitle.random()
     @State private var loadedMetadata: NuvioMeta?
@@ -3739,13 +3767,13 @@ private struct CardStyleLivePreview: View {
                     CachedPosterArtwork(
                         urlString: customPortraitArtworkURL ?? previewMetadata.posterUrl,
                         fallbackURLString: customPortraitArtworkURL == nil ? nil : previewMetadata.posterUrl,
-                        width: 140,
-                        height: 210,
-                        maximumWidth: 140
+                        width: portraitW,
+                        height: portraitH,
+                        maximumWidth: portraitW
                     ) {
                         Rectangle().fill(Color.white.opacity(0.07))
                     }
-                    .frame(width: 140, height: 210)
+                    .frame(width: portraitW, height: portraitH)
                     .clipShape(RoundedRectangle(cornerRadius: portraitRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: portraitRadius, style: .continuous)
@@ -3769,7 +3797,7 @@ private struct CardStyleLivePreview: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.white.opacity(0.78))
                         .lineLimit(1)
-                        .frame(width: 140, alignment: .leading)
+                        .frame(width: portraitW, alignment: .leading)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -3781,13 +3809,13 @@ private struct CardStyleLivePreview: View {
                     CachedPosterArtwork(
                         urlString: customLandscapeArtworkURL ?? originalLandscapeArtworkURL,
                         fallbackURLString: customLandscapeArtworkURL == nil ? nil : originalLandscapeArtworkURL,
-                        width: 373,
-                        height: 210,
-                        maximumWidth: 373
+                        width: landscapeW,
+                        height: portraitH,
+                        maximumWidth: landscapeW
                     ) {
                         Rectangle().fill(Color.white.opacity(0.07))
                     }
-                    .frame(width: 373, height: 210)
+                    .frame(width: landscapeW, height: portraitH)
                     .clipShape(RoundedRectangle(cornerRadius: portraitRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: portraitRadius, style: .continuous)
@@ -3807,7 +3835,7 @@ private struct CardStyleLivePreview: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.white.opacity(0.78))
                         .lineLimit(1)
-                        .frame(width: 373, alignment: .leading)
+                        .frame(width: landscapeW, alignment: .leading)
                 }
             }
             .padding(.vertical, 16)

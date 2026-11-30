@@ -66,6 +66,8 @@ struct CollectionFolderBrowseView: View {
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
     @AppStorage(SettingsKey.fullscreenHeroBackdrop) private var fullscreenHeroBackdrop = true
     @AppStorage(SettingsKey.fastNavigation) private var fastNavigation = false
+    @Environment(\.cardAppearance) private var cardAppearanceEnv
+    private var cardSizeScale: CGFloat { cardAppearanceEnv.sizeScale }
 
     private let pageSize = 40
 
@@ -125,8 +127,9 @@ struct CollectionFolderBrowseView: View {
     }
 
     private var columns: [GridItem] {
-        [GridItem(
-            .adaptive(minimum: CollectionFolderGridMetrics.posterWidth, maximum: CollectionFolderGridMetrics.posterWidth),
+        let width = CollectionFolderGridMetrics.scaledWidth(cardSizeScale)
+        return [GridItem(
+            .adaptive(minimum: width, maximum: width),
             spacing: CollectionFolderGridMetrics.posterGap,
             alignment: .top
         )]
@@ -495,6 +498,7 @@ struct CollectionFolderBrowseView: View {
                                 items: row.items,
                                 isLoadingMore: row.isLoadingMore,
                                 layoutMode: collectionRowLayoutMode,
+                                cardSizeRaw: cardAppearanceEnv.cardSize,
                                 showPosterLabels: posterLabels,
                                 externalFocus: $focusedItemID,
                                 onFocus: { item in
@@ -705,6 +709,7 @@ struct CollectionFolderBrowseView: View {
                                 items: row.items,
                                 isLoadingMore: row.isLoadingMore,
                                 layoutMode: collectionRowLayoutMode,
+                                cardSizeRaw: cardAppearanceEnv.cardSize,
                                 showPosterLabels: posterLabels,
                                 externalFocus: $focusedItemID,
                                 onFocus: { item in
@@ -1154,6 +1159,9 @@ private struct CollectionFolderHomeStyleRow: View {
     let items: [NuvioMeta]
     var isLoadingMore: Bool = false
     var layoutMode: String = "Modern"
+    /// Passed in (not read from the environment) so the `.equatable()` wrapper invalidates the
+    /// cached row — and its strip height — when the card-size setting changes live.
+    var cardSizeRaw: String = AppCardStyle.defaultCardSizeRaw
     var showPosterLabels: Bool = false
     var externalFocus: FocusState<String?>.Binding? = nil
     let onFocus: (NuvioMeta) -> Void
@@ -1174,10 +1182,10 @@ private struct CollectionFolderHomeStyleRow: View {
     @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
     @AppStorage(SettingsKey.focusedPosterBackdropDelay) private var focusedPosterBackdropDelay = 3
     @AppStorage(SettingsKey.landscapePosters) private var landscapePosters = false
+    private var cardSizeScale: CGFloat { AppCardStyle.cardSizeScale(for: cardSizeRaw) }
 
     private var stripHeight: CGFloat {
-        let imageHeight: CGFloat = layoutMode == "Compact" ? 255 : 315
-        return imageHeight + (showPosterLabels ? 48 : 0) + TVHomeLayout.stripVerticalPadding * 2
+        TVCollectionFolderCardLayout.stripHeight(layoutMode: layoutMode, scale: cardSizeScale, showsLabels: showPosterLabels)
     }
 
     var body: some View {
@@ -1234,7 +1242,7 @@ private struct CollectionFolderHomeStyleRow: View {
             let rowFastNavigation = fastNavigation
             let baseTileShape = items.first(where: { $0.tileShape != .poster })?.tileShape ?? .poster
             let rowTileShape = (baseTileShape == .poster && landscapePosters) ? .landscape : baseTileShape
-            let posterCardWidth = TVCollectionFolderCardLayout.cardWidth(shape: rowTileShape, layoutMode: rowHomeLayout)
+            let posterCardWidth = TVCollectionFolderCardLayout.cardWidth(shape: rowTileShape, layoutMode: rowHomeLayout, scale: cardSizeScale)
             let rowCardSpacing: CGFloat = rowHomeLayout == "Compact" ? 22.0 : 28.0
             let rowStep = posterCardWidth + rowCardSpacing
 
@@ -1354,6 +1362,7 @@ extension CollectionFolderHomeStyleRow: Equatable {
             && lhs.items == rhs.items
             && lhs.isLoadingMore == rhs.isLoadingMore
             && lhs.layoutMode == rhs.layoutMode
+            && lhs.cardSizeRaw == rhs.cardSizeRaw
             && lhs.showPosterLabels == rhs.showPosterLabels
     }
 }
@@ -1437,6 +1446,7 @@ struct CollectionFolderResultCard: View {
     private var smoothFocus: Bool { cardAppearance.smoothFocus }
     private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
     private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
@@ -1465,9 +1475,9 @@ struct CollectionFolderResultCard: View {
                 CachedPosterArtwork(
                     urlString: customPosterArtworkURL ?? meta.posterUrl,
                     fallbackURLString: customPosterArtworkURL == nil ? nil : meta.posterUrl,
-                    width: CollectionFolderGridMetrics.posterWidth,
-                    height: CollectionFolderGridMetrics.posterHeight,
-                    maximumWidth: CollectionFolderGridMetrics.posterWidth
+                    width: CollectionFolderGridMetrics.scaledWidth(cardSizeScale),
+                    height: CollectionFolderGridMetrics.scaledHeight(cardSizeScale),
+                    maximumWidth: CollectionFolderGridMetrics.scaledWidth(cardSizeScale)
                 ) {
                     ZStack {
                         Rectangle().fill(Color.white.opacity(0.07))
@@ -1477,8 +1487,8 @@ struct CollectionFolderResultCard: View {
                     }
                 }
                 .frame(
-                    width: CollectionFolderGridMetrics.posterWidth,
-                    height: CollectionFolderGridMetrics.posterHeight
+                    width: CollectionFolderGridMetrics.scaledWidth(cardSizeScale),
+                    height: CollectionFolderGridMetrics.scaledHeight(cardSizeScale)
                 )
                 .clipShape(shape)
                 .modifier(
@@ -1513,7 +1523,7 @@ struct CollectionFolderResultCard: View {
                             .foregroundColor(.white.opacity(0.45))
                             .lineLimit(1)
                     }
-                    .frame(width: CollectionFolderGridMetrics.posterWidth, alignment: .leading)
+                    .frame(width: CollectionFolderGridMetrics.scaledWidth(cardSizeScale), alignment: .leading)
                 }
             }
             .scaleEffect(focused ? 1.06 : 1.0)

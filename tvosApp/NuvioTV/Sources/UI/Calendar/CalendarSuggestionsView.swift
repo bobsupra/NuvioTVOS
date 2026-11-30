@@ -24,6 +24,8 @@ struct CalendarSuggestionsView: View {
     @State private var manualFollowItems: [String: CalendarItem]
     @State private var changed = 0
     @State private var confirmingRemove = false
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     init(manualFollowItems: [String: CalendarItem], automaticFollowItems: [String: CalendarItem],
          resolvedManualFollowItems: [String: CalendarItem], nextDates: [String: CalendarDay] = [:],
@@ -41,11 +43,14 @@ struct CalendarSuggestionsView: View {
         _manualFollowItems = State(initialValue: manualFollowItems)
     }
 
-    private let columns = [GridItem(
-        .adaptive(minimum: LibraryGridMetrics.posterWidth, maximum: LibraryGridMetrics.posterWidth),
-        spacing: LibraryGridMetrics.posterGap,
-        alignment: .top
-    )]
+    private var columns: [GridItem] {
+        let width = LibraryGridMetrics.scaledWidth(cardSizeScale)
+        return [GridItem(
+            .adaptive(minimum: width, maximum: width),
+            spacing: LibraryGridMetrics.posterGap,
+            alignment: .top
+        )]
+    }
 
     private var toAdd: [CalendarSuggestionItem] {
         results.filter { selected.contains($0.key) && $0.isAddable && manualFollowKey(for: $0) == nil }
@@ -472,6 +477,8 @@ private struct CalendarHoldButtonStyle: ButtonStyle {
 private struct CalendarSuggestionCard: View {
     @Environment(\.isFocused) private var isFocused
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
     let result: CalendarSuggestionItem
     let isSelected: Bool
     let hasManualFollow: Bool
@@ -493,7 +500,7 @@ private struct CalendarSuggestionCard: View {
                         }
                     }
                 }
-                .frame(width: LibraryGridMetrics.posterWidth, height: LibraryGridMetrics.posterHeight)
+                .frame(width: LibraryGridMetrics.scaledWidth(cardSizeScale), height: LibraryGridMetrics.scaledHeight(cardSizeScale))
                 .clipShape(RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous))
                 .opacity(showsFollowStatus ? 1 : (hasManualFollow || !result.isAddable ? 0.45 : 1))
 
@@ -517,7 +524,7 @@ private struct CalendarSuggestionCard: View {
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundColor(.white)
                 .lineLimit(2)
-                .frame(width: LibraryGridMetrics.posterWidth, alignment: .leading)
+                .frame(width: LibraryGridMetrics.scaledWidth(cardSizeScale), alignment: .leading)
             Text(subtitle)
                 .font(.system(size: 16))
                 .foregroundColor(.white.opacity(0.6))
