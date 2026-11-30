@@ -64,6 +64,9 @@ struct PlayerPanelRow: View {
     var trailing: String?
     var selected: Bool = false
     var isFocused: Bool = false
+    /// Formatter emoji in the title and subtitle become system symbols, as in the stream list
+    /// (Settings > Layout > Stream List > Symbols Instead of Emoji).
+    var symbols: Bool = false
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
 
@@ -74,13 +77,13 @@ struct PlayerPanelRow: View {
     var body: some View {
         HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
+                StreamSymbolText.text(title, symbols: symbols)
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(isFocused ? .black : .white)
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
+                    StreamSymbolText.text(subtitle, symbols: symbols)
                         .font(.system(size: 18, weight: .medium))
                         .foregroundStyle(isFocused ? .black.opacity(0.55) : .white.opacity(0.55))
                         .lineLimit(4)
@@ -408,6 +411,7 @@ struct PlayerSourcesPanel: View {
     @State private var visibleSourceLimit: Int = 20
     @State private var didSeedSourceFocus = false
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
+    @AppStorage(SettingsKey.streamListSymbolIcons) private var streamListSymbolIcons = false
 
     private var rowCornerRadius: CGFloat {
         AppCardStyle.cornerRadius(for: cardCornerRadiusSetting, fallback: 18)
@@ -492,7 +496,8 @@ struct PlayerSourcesPanel: View {
                                         subtitle: stream.panelSubtitle,
                                         trailing: stream.panelResolutionLabel,
                                         selected: selected,
-                                        isFocused: focusedID == stream.id
+                                        isFocused: focusedID == stream.id,
+                                        symbols: streamListSymbolIcons
                                     )
                                 }
                                 .buttonStyle(PosterCardButtonStyle())
