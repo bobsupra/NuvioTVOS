@@ -4572,7 +4572,12 @@ enum ContinueWatchingStore {
     private static func persistEpisodeResumePoints(_ points: [EpisodeResumePoint]) {
         guard let data = try? makeEncoder().encode(points) else { return }
         if LargePayloadStore.write(data, key: episodeResumeStorageKey, directory: episodeResumeDirectoryName) {
-            UserDefaults.standard.removeObject(forKey: episodeResumeStorageKey)
+            // Only when a legacy copy is really there. Removing a key that does not exist still
+            // posts `UserDefaults.didChangeNotification`, and this runs on every progress save:
+            // each one woke every settings observer in the app for nothing.
+            if UserDefaults.standard.object(forKey: episodeResumeStorageKey) != nil {
+                UserDefaults.standard.removeObject(forKey: episodeResumeStorageKey)
+            }
         }
     }
 
@@ -5592,7 +5597,8 @@ enum LibraryStore {
     @discardableResult
     private static func writeData(_ data: Data, forKey key: String) -> Bool {
         let written = LargePayloadStore.write(data, key: key, directory: storageDirectoryName)
-        if written {
+        // Removing a key that is not there still posts `UserDefaults.didChangeNotification`.
+        if written, UserDefaults.standard.object(forKey: key) != nil {
             UserDefaults.standard.removeObject(forKey: key)
         }
         return written
@@ -6837,7 +6843,8 @@ enum CollectionsStore {
     @discardableResult
     private static func writeData(_ data: Data, forKey key: String) -> Bool {
         let written = LargePayloadStore.write(data, key: key, directory: storageDirectoryName)
-        if written {
+        // Removing a key that is not there still posts `UserDefaults.didChangeNotification`.
+        if written, UserDefaults.standard.object(forKey: key) != nil {
             UserDefaults.standard.removeObject(forKey: key)
         }
         return written

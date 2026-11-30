@@ -634,14 +634,15 @@ struct PosterCard: View {
                         .frame(maxWidth: cardWidth * 0.82, alignment: .leading)
                         .padding(EdgeInsets(top: 22, leading: 22, bottom: 54, trailing: 22))
                 } else if let logoURL = landscapeLogoURL {
-                    AsyncImage(url: logoURL) { phase in
-                        if case .success(let image) = phase {
-                            image
-                                .resizable()
-                                .scaledToFit()
-                        } else {
-                            fallbackTitle
-                        }
+                    CachedRemoteImage(
+                        url: logoURL,
+                        displayLength: max(landscapeLogoWidth, landscapeLogoHeight)
+                    ) { image in
+                        image
+                            .resizable()
+                            .scaledToFit()
+                    } placeholder: {
+                        fallbackTitle
                     }
                     .frame(width: landscapeLogoWidth, height: landscapeLogoHeight, alignment: .leading)
                     .padding(22)
@@ -2766,6 +2767,74 @@ actor PosterArtworkCache {
     }
 }
 
+/// A remote image drawn through `PosterArtworkCache`, for the places `AsyncImage` was used on
+/// rows that scroll.
+///
+/// `AsyncImage` keeps nothing. Each time a row came back into view every image in it was
+/// requested again and decoded at its full size as the view committed, on the main thread, with
+/// the placeholder showing in between. This reads the decoded, display-sized image from memory
+/// at once when it is there. Otherwise it loads it off the main thread through the same disk
+/// cache, request de-duplication and decode limit as the posters.
+struct CachedRemoteImage<Content: View, Placeholder: View>: View {
+    private let url: URL
+    private let maxPixelSize: Int
+    private let content: (Image) -> Content
+    private let placeholder: () -> Placeholder
+
+    @State private var loaded: LoadedImage?
+
+    private struct LoadedImage {
+        let request: Request
+        let image: UIImage
+    }
+
+    private struct Request: Hashable {
+        let url: URL
+        let maxPixelSize: Int
+    }
+
+    /// - Parameter displayLength: the longer side the image is shown at, in points.
+    init(
+        url: URL,
+        displayLength: CGFloat,
+        @ViewBuilder content: @escaping (Image) -> Content,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
+        self.url = url
+        self.maxPixelSize = max(160, Int((max(displayLength, 1) * UIScreen.main.scale).rounded(.up)))
+        self.content = content
+        self.placeholder = placeholder
+    }
+
+    private var request: Request {
+        Request(url: url, maxPixelSize: maxPixelSize)
+    }
+
+    private var resolvedImage: UIImage? {
+        if let loaded, loaded.request == request { return loaded.image }
+        return PosterArtworkCache.shared.cachedImage(for: url, maxPixelSize: maxPixelSize)
+    }
+
+    var body: some View {
+        Group {
+            if let image = resolvedImage {
+                content(Image(uiImage: image))
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: request) {
+            let pending = request
+            guard resolvedImage == nil else { return }
+            guard let image = await PosterArtworkCache.shared.image(
+                for: pending.url,
+                maxPixelSize: pending.maxPixelSize
+            ), !Task.isCancelled else { return }
+            loaded = LoadedImage(request: pending, image: image)
+        }
+    }
+}
+
 /// Coil naturally keeps decode work bounded. Match that behavior so mounting a
 /// newly visible Home shelf cannot fan out into a burst of AppleJPEG workers.
 private actor PosterDecodeLimiter {
@@ -2839,12 +2908,18 @@ actor PosterDiskCache {
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    func data(for url: URL) -> (data: Data, isFresh: Bool)? {
+    /// Reads do not take the actor's turn. Isolated, a card's cached poster waited behind every
+    /// queued `store` (an atomic write each) and behind `trim`, which walks the whole directory,
+    /// so a row scrolled into view during a prefetch burst showed placeholders for art already
+    /// on disk. A read touches only the immutable `directory`; a file is replaced by an atomic
+    /// rename and a mapped file outlives its removal, so it sees a whole file or none.
+    /// `async` keeps the read off the caller's actor (the cards ask from the main actor).
+    nonisolated func data(for url: URL) async -> (data: Data, isFresh: Bool)? {
         let file = fileURL(for: url)
         guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             return nil
         }
-        guard let attributes = try? fileManager.attributesOfItem(atPath: file.path),
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
               let modified = attributes[.modificationDate] as? Date else {
             return (data, false)
         }
@@ -2861,7 +2936,7 @@ actor PosterDiskCache {
         trim()
     }
 
-    private func fileURL(for url: URL) -> URL {
+    nonisolated private func fileURL(for url: URL) -> URL {
         // A poster URL can carry query parameters and characters a file name
         // cannot, so hash it rather than sanitising it.
         let digest = SHA256.hash(data: Data("\(Self.storageVersion):\(url.absoluteString)".utf8))
