@@ -1149,8 +1149,12 @@ struct PlayerControls: View {
         playerButtonOrder = order
     }
 
+    /// Whether `subtitlePanelOptions` would list anything, without building the list. The body
+    /// asks on every pass; the list costs a locale lookup and a track search per add-on subtitle.
+    /// Every add-on subtitle is an option, and with none of them no track is filtered out.
     private var canShowSubtitlePicker: Bool {
-        !subtitlePanelOptions(for: viewModel).isEmpty
+        !viewModel.availableExternalSubtitles.isEmpty
+            || viewModel.subtitles.contains { $0.id != "off" }
     }
 
     private var canShowAudioPicker: Bool {

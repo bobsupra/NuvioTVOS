@@ -14821,7 +14821,7 @@ private struct PlaybackSettingsView: View {
 private struct AudioVideoProcessingSettingsSection: View {
     let accentColor: Color
 
-    @AppStorage(SettingsKey.trueHDSpatialAudio) private var trueHDSpatialAudio = true
+    @AppStorage(SettingsKey.trueHDSpatialAudio) private var trueHDSpatialAudio = SpatialAudioSettings.defaultEnabled
     @AppStorage(SettingsKey.trueHDSpatialAudioLayout) private var trueHDSpatialAudioLayout = SpatialAudioSettings.defaultLayout.rawValue
     @AppStorage(SettingsKey.losslessAudioBridge) private var losslessAudioBridge = false
     @AppStorage(SettingsKey.preserveSubwooferBassInStereo) private var preserveSubwooferBassInStereo = false
@@ -14832,7 +14832,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.dualLayerRoute) private var dualLayerRoute = "softwareHost"
     @AppStorage(SettingsKey.foldsDolbyVisionFEL) private var foldsDolbyVisionFEL = true
     @AppStorage(SettingsKey.dolbyVisionOnHDR10Mode) private var dolbyVisionOnHDR10Mode = "hdr10PlusFirst"
-    @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = true
+    @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = AetherPlaybackController.defaultUpscalingEnabled
     @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
     @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
     @AppStorage(SettingsKey.hybridDiskCacheEnabled) private var hybridDiskCacheEnabled = false

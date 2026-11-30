@@ -572,6 +572,14 @@ enum LastPlaybackStreamStore {
     private static let storageDirectoryName = "lastPlaybackStream"
     private static let maxEntries = 300
     private static let lock = NSLock()
+    /// What the last `save` wrote and when, guarded by `lock`.
+    ///
+    /// The player repeats one save every five seconds for as long as a title plays, and only
+    /// `savedAt` differs between them. Each repeat read and decoded the whole file, encoded it
+    /// again and rewrote it atomically, on the main thread. A repeat of the same record inside
+    /// `repeatSaveWindow` is skipped: `savedAt` only feeds a time-to-live measured in hours.
+    private static var lastSave: (signature: String, at: Date)?
+    private static let repeatSaveWindow: TimeInterval = 60
     /// Maximum time-to-live (2 hours) for cached remote/debrid stream URLs.
     /// Local files (SMB, localhost, private LAN) do not expire based on this TTL.
     public static let remoteStreamTTL: TimeInterval = 7200
@@ -686,12 +694,28 @@ enum LastPlaybackStreamStore {
         lock.lock()
         defer { lock.unlock() }
 
-        var records = loadRecords(profileId: profileId)
         let keys = candidateKeys(for: trimmedMetaId, meta: meta)
+        let headerSignature = httpHeaders.sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }.joined(separator: "\n")
+        // Every field of `Record` but `savedAt` belongs here: a save that changes any of them
+        // (the source the link was played from, say) is not a repeat and must be written.
+        let signature = [
+            storageKey(for: profileId), keys.joined(separator: ","), cleanUrl,
+            season.map(String.init) ?? "-", episode.map(String.init) ?? "-", headerSignature,
+            record.sourceID ?? "-"
+        ].joined(separator: "|")
+        if let lastSave, lastSave.signature == signature {
+            let elapsed = savedAt.timeIntervalSince(lastSave.at)
+            if elapsed >= 0, elapsed < repeatSaveWindow { return }
+        }
+
+        var records = loadRecords(profileId: profileId)
         for key in keys {
             records[key] = record
         }
         persistRecords(records, profileId: profileId)
+        // After `persistRecords`, which forgets the previous one.
+        lastSave = (signature, savedAt)
 
         let store = defaults(for: profileId)
         for key in keys {
@@ -868,6 +892,8 @@ enum LastPlaybackStreamStore {
     }
 
     private static func persistRecords(_ records: [String: Record], profileId: String?) {
+        // Every writer comes through here with `lock` held: the file no longer matches `lastSave`.
+        lastSave = nil
         let key = storageKey(for: profileId)
         if records.isEmpty {
             LargePayloadStore.remove(key: key, directory: storageDirectoryName)
