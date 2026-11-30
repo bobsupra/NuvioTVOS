@@ -595,6 +595,10 @@ enum LastPlaybackStreamStore {
         let season: Int?
         let episode: Int?
         let savedAt: Date?
+        /// The source the link was played from (`NuvioStream.id`). A resolved debrid
+        /// link matches no source in the list, so the player's Sources panel needs this
+        /// to mark the one playing. Nil in records saved before it was stored.
+        let sourceID: String?
     }
 
     public static func candidateKeys(for metaId: String, meta: NuvioMeta? = nil) -> [String] {
@@ -659,6 +663,7 @@ enum LastPlaybackStreamStore {
         metaId: String,
         url: String,
         httpHeaders: [String: String] = [:],
+        sourceID: String? = nil,
         season: Int?,
         episode: Int?,
         meta: NuvioMeta? = nil,
@@ -674,7 +679,8 @@ enum LastPlaybackStreamStore {
             httpHeaders: httpHeaders.isEmpty ? nil : httpHeaders,
             season: season,
             episode: episode,
-            savedAt: savedAt
+            savedAt: savedAt,
+            sourceID: (sourceID ?? "").isEmpty ? nil : sourceID
         )
 
         lock.lock()
@@ -758,6 +764,32 @@ enum LastPlaybackStreamStore {
                     persistRecords(updated, profileId: profileId)
                     return (record.url, record.httpHeaders ?? [:])
                 }
+            }
+        }
+        return nil
+    }
+
+    /// The source the saved link for this title or episode was played from, or nil
+    /// when its record has none. Ask after `load` returned the link: it finds the
+    /// same record, and it neither expires nor removes anything.
+    static func sourceID(
+        metaId: String,
+        season: Int?,
+        episode: Int?,
+        meta: NuvioMeta? = nil,
+        profileId: String? = nil
+    ) -> String? {
+        let trimmedMetaId = metaId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedMetaId.isEmpty else { return nil }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        let records = loadRecords(profileId: profileId)
+        for key in candidateKeys(for: trimmedMetaId, meta: meta) {
+            if let record = records[key],
+               matchesEpisode(recordSeason: record.season, recordEpisode: record.episode, requestedSeason: season, requestedEpisode: episode) {
+                return record.sourceID
             }
         }
         return nil

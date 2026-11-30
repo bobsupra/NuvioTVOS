@@ -2124,6 +2124,15 @@ struct ContentView: View {
                     externalSubtitles: [],
                     resumeFrom: startFromBeginning ? nil : Self.resumePosition(for: item),
                     httpHeaders: httpHeaders,
+                    // The saved link is the resolved one, which matches no source, so
+                    // without this the player's Sources panel can't mark the source playing.
+                    sourceID: LastPlaybackStreamStore.sourceID(
+                        metaId: item.meta.id,
+                        season: item.season,
+                        episode: item.episode,
+                        meta: item.meta,
+                        profileId: profileId
+                    ),
                     collectionContext: provenance
                 )
                 return

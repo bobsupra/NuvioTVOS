@@ -375,4 +375,61 @@ final class ReuseLastLinkTests: XCTestCase {
 
         _ = WatchProgressLedger.remove(keys: ["tt1122334"])
     }
+
+    // MARK: - LastPlaybackStreamStore source
+
+    func testSavedLinkKeepsTheSourceItWasPlayedFrom() {
+        let metaId = "tt-reuse-test-source"
+        let resolvedURL = "https://debrid.example.com/cached/movie.mkv"
+        let sourceID = "https://addon.example.com/playback/abc/movie.mkv"
+
+        LastPlaybackStreamStore.save(
+            metaId: metaId,
+            url: resolvedURL,
+            sourceID: sourceID,
+            season: nil,
+            episode: nil,
+            profileId: testProfileID
+        )
+        XCTAssertEqual(
+            LastPlaybackStreamStore.load(metaId: metaId, season: nil, episode: nil, profileId: testProfileID)?.url,
+            resolvedURL
+        )
+        XCTAssertEqual(
+            LastPlaybackStreamStore.sourceID(metaId: metaId, season: nil, episode: nil, profileId: testProfileID),
+            sourceID
+        )
+        XCTAssertNil(
+            LastPlaybackStreamStore.sourceID(metaId: metaId, season: 1, episode: 1, profileId: testProfileID),
+            "A movie's link must not answer for an episode"
+        )
+
+        // Saving the link again without a source, as the player does when it has
+        // none, must not leave the old source behind.
+        LastPlaybackStreamStore.save(
+            metaId: metaId,
+            url: resolvedURL,
+            season: nil,
+            episode: nil,
+            profileId: testProfileID
+        )
+        XCTAssertNil(LastPlaybackStreamStore.sourceID(metaId: metaId, season: nil, episode: nil, profileId: testProfileID))
+    }
+
+    func testSavedEpisodeLinkKeepsItsSourcePerEpisode() {
+        let metaId = "tt-reuse-test-series-source"
+        LastPlaybackStreamStore.save(
+            metaId: metaId,
+            url: "https://debrid.example.com/cached/s02e05.mkv",
+            sourceID: "infohash-abc:4",
+            season: 2,
+            episode: 5,
+            profileId: testProfileID
+        )
+        XCTAssertEqual(
+            LastPlaybackStreamStore.sourceID(metaId: metaId, season: 2, episode: 5, profileId: testProfileID),
+            "infohash-abc:4"
+        )
+        XCTAssertNil(LastPlaybackStreamStore.sourceID(metaId: metaId, season: 2, episode: 6, profileId: testProfileID))
+    }
 }
