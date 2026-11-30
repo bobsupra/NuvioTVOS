@@ -3,7 +3,7 @@ import UIKit
 
 /// Same poster geometry as the See All catalog and Grid Home. Seven columns fit
 /// only because of `pageInset` — the old 80pt inset left room for six.
-private enum SearchGridMetrics {
+private enum SearchGridMetrics: ScalablePosterMetrics {
     static let posterWidth: CGFloat = 210
     static let posterHeight: CGFloat = 315
     static let posterGap: CGFloat = 28
@@ -24,6 +24,8 @@ struct SearchView: View {
     let showDiscover: Bool
     let onContentClick: (String, String) -> Void
     var onLongPress: ((NuvioMeta) -> Void)? = nil
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     @FocusState private var searchBarFocused: Bool
     @FocusState private var focusedResultID: String?
@@ -297,8 +299,8 @@ struct SearchView: View {
                 ForEach(visibleResults) { item in
                     PosterGridCard(
                         meta: item,
-                        width: SearchGridMetrics.posterWidth,
-                        height: SearchGridMetrics.posterHeight,
+                        width: SearchGridMetrics.scaledWidth(cardSizeScale),
+                        height: SearchGridMetrics.scaledHeight(cardSizeScale),
                         externalFocus: $focusedResultID,
                         retainFocusAppearance: overlayRestoreResultID == item.id,
                         onLongPress: onLongPress.map { cb in { cb(item) } },
@@ -332,8 +334,9 @@ struct SearchView: View {
     }
 
     private var gridColumns: [GridItem] {
-        [GridItem(
-            .adaptive(minimum: SearchGridMetrics.posterWidth, maximum: SearchGridMetrics.posterWidth),
+        let width = SearchGridMetrics.scaledWidth(cardSizeScale)
+        return [GridItem(
+            .adaptive(minimum: width, maximum: width),
             spacing: SearchGridMetrics.posterGap,
             alignment: .top
         )]

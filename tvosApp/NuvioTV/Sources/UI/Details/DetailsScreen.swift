@@ -12838,6 +12838,7 @@ private struct TvStreamPickerOverlay: View {
     @AppStorage(SettingsKey.streamListSymbolIcons) private var streamListSymbolIcons = false
     @AppStorage(SettingsKey.streamListDetailSize) private var streamListDetailSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListBadgeSize) private var streamListBadgeSize = StreamListStyle.Step.standard.rawValue
+    @AppStorage(SettingsKey.streamListBadgeSpacing) private var streamListBadgeSpacing = StreamListStyle.Spacing.standard.rawValue
     @AppStorage(SettingsKey.streamListLogoSize) private var streamListLogoSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListSpacing) private var streamListSpacing = StreamListStyle.Spacing.standard.rawValue
     @AppStorage(SettingsKey.streamListHeight) private var streamListHeight = StreamListStyle.Height.standard.rawValue
@@ -12948,7 +12949,8 @@ private struct TvStreamPickerOverlay: View {
             badgeSize: streamListBadgeSize,
             logoSize: streamListLogoSize,
             spacing: streamListSpacing,
-            height: streamListHeight
+            height: streamListHeight,
+            badgeSpacing: streamListBadgeSpacing
         )
     }
 
@@ -13359,9 +13361,16 @@ private struct TvStreamPickerOverlay: View {
         // Preserve completed cards as add-ons publish progressively. Larger
         // batches reduce whole-overlay SwiftUI invalidations while still giving
         // cancellation a chance between chunks when a new revision arrives.
-        for startIndex in stride(from: 0, to: missingIndices.count, by: 16) {
+        // The first batch is the cards on screen, so their badges come first.
+        var startIndex = 0
+        var batchSize = 6
+        while startIndex < missingIndices.count {
+            defer {
+                startIndex = min(startIndex + batchSize, missingIndices.count)
+                batchSize = 16
+            }
             guard !Task.isCancelled else { return }
-            let endIndex = min(startIndex + 16, missingIndices.count)
+            let endIndex = min(startIndex + batchSize, missingIndices.count)
             let batchIndices = Array(missingIndices[startIndex..<endIndex])
             let batch = batchIndices.map { streamsToBuild[$0] }
             let batchFocusIDs = batchIndices.map { pickerRowFocusIDs[$0] }
@@ -14576,19 +14585,40 @@ private struct TvStreamCardPresentation {
 private actor TvStreamCardPresentationBuilder {
     static let shared = TvStreamCardPresentationBuilder()
 
+    private final class Results: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [TvStreamCardPresentation?]
+        init(count: Int) { items = Array(repeating: nil, count: count) }
+        func set(_ item: TvStreamCardPresentation, at index: Int) {
+            lock.lock()
+            items[index] = item
+            lock.unlock()
+        }
+        var all: [TvStreamCardPresentation?] {
+            lock.lock()
+            defer { lock.unlock() }
+            return items
+        }
+    }
+
+    /// The cards of a batch are matched on all cores at once: a pack's badge rules can take
+    /// a few milliseconds a card, and the batch's badges show when its last card is done.
     func build(
         streams: [NuvioStream],
         rowFocusIDs: [String],
         settings: StreamBadgeSettingsSnapshot
     ) -> [String: TvStreamCardPresentation] {
+        guard !Task.isCancelled else { return [:] }
+        let count = min(streams.count, rowFocusIDs.count)
+        let results = Results(count: count)
+        DispatchQueue.concurrentPerform(iterations: count) { index in
+            results.set(TvStreamCardPresentation(stream: streams[index], badgeSettings: settings), at: index)
+        }
+        guard !Task.isCancelled else { return [:] }
         var presentations: [String: TvStreamCardPresentation] = [:]
-        presentations.reserveCapacity(streams.count)
-        for (stream, rowFocusID) in zip(streams, rowFocusIDs) {
-            guard !Task.isCancelled else { return [:] }
-            presentations[rowFocusID] = TvStreamCardPresentation(
-                stream: stream,
-                badgeSettings: settings
-            )
+        presentations.reserveCapacity(count)
+        for (index, item) in results.all.enumerated() {
+            if let item { presentations[rowFocusIDs[index]] = item }
         }
         return presentations
     }
@@ -14698,7 +14728,8 @@ private struct TvStreamCard: View, Equatable {
             fileSizeLabel: fileSizeLabel,
             isScrolling: isFocused || previewFocused,
             scale: style.badgeScale,
-            flatArtwork: badgePlacement == .bottom
+            flatArtwork: badgePlacement == .bottom,
+            gap: style.badgeGapFactor
         )
     }
 
@@ -15026,6 +15057,8 @@ private struct TvStreamImportedBadgeRow: View {
     /// The stream list's text size (Settings → Playback → Stream List).
     var scale: CGFloat = 1
     var flatArtwork = false
+    /// The space between badges against the default (`StreamListStyle.badgeGapFactor`).
+    var gap: CGFloat = 1
 
     @State private var contentWidth: CGFloat = 0
     @State private var animationStart = Date()
@@ -15086,13 +15119,13 @@ private struct TvStreamImportedBadgeRow: View {
     }
 
     private var badgeContent: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 10 * gap) {
             ForEach(nuvioBadges, id: \.self) { badge in
                 NuvioStreamBadgeView(badge: badge, scale: scale)
             }
 
             ForEach(Array(badges.enumerated()), id: \.offset) { _, badge in
-                TvStreamImportedBadge(badge: badge, scale: scale, flatArtwork: flatArtwork)
+                TvStreamImportedBadge(badge: badge, scale: scale, flatArtwork: flatArtwork, gap: gap)
             }
 
             if let fileSizeLabel {
@@ -15126,15 +15159,18 @@ private struct TvStreamImportedBadge: View {
     let badge: StreamBadgeFilter
     let scale: CGFloat
     let flatArtwork: Bool
+    /// Without a backing the side padding is the space between badges, so it follows the gap.
+    let gap: CGFloat
     /// The image, kept on this Apple TV by `StreamBadgeImageStore` (it used to be downloaded
     /// again by `AsyncImage`, with a spinner, every time the card came on screen).
     @State private var image: UIImage?
     @State private var failed = false
 
-    init(badge: StreamBadgeFilter, scale: CGFloat, flatArtwork: Bool) {
+    init(badge: StreamBadgeFilter, scale: CGFloat, flatArtwork: Bool, gap: CGFloat = 1) {
         self.badge = badge
         self.scale = scale
         self.flatArtwork = flatArtwork
+        self.gap = gap
         _image = State(initialValue: Self.imageURL(of: badge).flatMap {
             StreamBadgeImageStore.shared.cachedImage(for: $0)
         })
@@ -15172,8 +15208,8 @@ private struct TvStreamImportedBadge: View {
                 fallbackText
             }
         }
-        .frame(minWidth: 54 * scale, maxWidth: 150 * scale, minHeight: 30 * scale, maxHeight: 30 * scale)
-        .padding(.horizontal, 6 * scale)
+        .frame(minWidth: showBacking || gap >= 1 ? 54 * scale : 0, maxWidth: 150 * scale, minHeight: 30 * scale, maxHeight: 30 * scale)
+        .padding(.horizontal, 6 * scale * (showBacking ? 1 : gap))
         .padding(.vertical, 4 * scale)
         .background(showBacking ? background : .clear)
         .overlay {

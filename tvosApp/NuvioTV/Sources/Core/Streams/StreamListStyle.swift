@@ -120,6 +120,8 @@ struct StreamListStyle: Equatable {
     /// The description (file name and details) against the name.
     var detailSize: Step = .standard
     var badgeSize: Step = .standard
+    /// The space between two badges on a card.
+    var badgeSpacing: Spacing = .standard
     var logoSize: Step = .standard
     var cardSize: CardSize = .standard
     var spacing: Spacing = .standard
@@ -159,7 +161,8 @@ struct StreamListStyle: Equatable {
         badgeSize: String = Step.standard.rawValue,
         logoSize: String = Step.standard.rawValue,
         spacing: String = Spacing.standard.rawValue,
-        height: String = Height.standard.rawValue
+        height: String = Height.standard.rawValue,
+        badgeSpacing: String = Spacing.standard.rawValue
     ) {
         self.textScale = Self.textScales.contains(textScale) ? textScale : 100
         self.cardSize = CardSize(rawValue: cardSize) ?? .standard
@@ -177,6 +180,7 @@ struct StreamListStyle: Equatable {
         self.logoSize = Step(rawValue: logoSize) ?? .standard
         self.spacing = Spacing(rawValue: spacing) ?? .standard
         self.height = Height(rawValue: height) ?? .standard
+        self.badgeSpacing = Spacing(rawValue: badgeSpacing) ?? .standard
     }
 
     static func current(in settings: UserDefaults = ProfileSettings.current) -> StreamListStyle {
@@ -205,7 +209,8 @@ struct StreamListStyle: Equatable {
             badgeSize: string(SettingsKey.streamListBadgeSize),
             logoSize: string(SettingsKey.streamListLogoSize),
             spacing: string(SettingsKey.streamListSpacing),
-            height: string(SettingsKey.streamListHeight))
+            height: string(SettingsKey.streamListHeight),
+            badgeSpacing: string(SettingsKey.streamListBadgeSpacing))
     }
 
     /// Display-only cleanup; the underlying stream remains available unchanged for sorting,
@@ -312,6 +317,15 @@ struct StreamListStyle: Equatable {
     /// How much larger than at the default the badges are drawn.
     var badgeScale: CGFloat {
         scale * Self.factor(badgeSize, small: 0.8, large: 1.25)
+    }
+
+    /// The space between badges against the default (Settings › Manage Badges).
+    var badgeGapFactor: CGFloat {
+        switch badgeSpacing {
+        case .tight: return 0.25
+        case .standard: return 1
+        case .loose: return 1.8
+        }
     }
 
     /// The description's space between lines.
