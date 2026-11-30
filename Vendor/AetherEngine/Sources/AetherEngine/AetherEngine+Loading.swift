@@ -2121,6 +2121,12 @@ extension AetherEngine {
         let allowsVideoFrameCapture = true
         let videoFrameCapturePixelFormat = kCVPixelFormatType_32BGRA
 #endif
+        // The persistent output converts every decoded frame, so it asks for thumbnail size.
+        let videoFrameCaptureSize = NativeVideoOutputPolicy.persistentCaptureSize(
+            sourceWidth: sourceVideoWidth,
+            sourceHeight: sourceVideoHeight,
+            pixelAspectRatio: sourceVideoPixelAspectRatio
+        )
         // #361: recorded here rather than after the loader returns, because on the paths that await
         // their host's load the session is ready before the return and this checkpoint would arrive
         // behind one it must precede. The generation guard is what keeps a superseded loader from
@@ -2145,7 +2151,8 @@ extension AetherEngine {
                       nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery,
                       allowsNativeVideoOutput: allowsNativeVideoOutput,
                       allowsVideoFrameCapture: allowsVideoFrameCapture,
-                      videoFrameCapturePixelFormat: videoFrameCapturePixelFormat))
+                      videoFrameCapturePixelFormat: videoFrameCapturePixelFormat,
+                      videoFrameCaptureSize: videoFrameCaptureSize))
         forceNativeLegibleDeselectedUntilHostSelects()
         // Sodalite#175: from the session's own pick, since a track-switch reload has no active index yet.
         let sessionAudioPick = nativeVideoSession.map(\.activeAudioSourceStreamIndex).flatMap { $0 >= 0 ? Int($0) : nil }

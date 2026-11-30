@@ -256,6 +256,45 @@ struct NativeVideoFrameCaptureTests {
             sourceVideoFormat: .dolbyVision, isRemoteBypass: true))
     }
 
+    @Test("the persistent output asks for thumbnail size in the source's aspect, never larger than the source")
+    func persistentCaptureSizeIsScaledToThumbnailWidth() {
+        let maxWidth = CGFloat(NativeVideoOutputPolicy.persistentCaptureMaxWidth)
+        #expect(NativeVideoOutputPolicy.persistentCaptureSize(
+            sourceWidth: 3840, sourceHeight: 2160, pixelAspectRatio: 1) == CGSize(width: maxWidth, height: 270))
+        #expect(NativeVideoOutputPolicy.persistentCaptureSize(
+            sourceWidth: 1920, sourceHeight: 800, pixelAspectRatio: 1) == CGSize(width: maxWidth, height: 200))
+        // Anamorphic: 720x576 shown 16:9 is 1024 wide.
+        #expect(NativeVideoOutputPolicy.persistentCaptureSize(
+            sourceWidth: 720, sourceHeight: 576, pixelAspectRatio: 64.0 / 45.0) == CGSize(width: maxWidth, height: 270))
+        // A source narrower than the cap keeps its own size.
+        #expect(NativeVideoOutputPolicy.persistentCaptureSize(
+            sourceWidth: 320, sourceHeight: 240, pixelAspectRatio: 1) == CGSize(width: 320, height: 240))
+        // Unknown size or ratio leaves the output as it was.
+        #expect(NativeVideoOutputPolicy.persistentCaptureSize(
+            sourceWidth: 0, sourceHeight: 0, pixelAspectRatio: 1) == nil)
+        #expect(NativeVideoOutputPolicy.persistentCaptureSize(
+            sourceWidth: 1920, sourceHeight: 1080, pixelAspectRatio: .nan) == CGSize(width: maxWidth, height: 270))
+    }
+
+    @Test("a sized capture contract survives an item swap and a new session resets it")
+    func captureSizeSurvivesSwapAndResets() throws {
+        let host = NativeAVPlayerHost()
+        defer { host.tearDown() }
+        let url = URL(string: "http://127.0.0.1:1/capture-test.m3u8")!
+        let size = CGSize(width: 480, height: 270)
+
+        host.load(url: url, startPosition: nil, contract: .init(videoFrameCaptureSize: size))
+        #expect(hasVideoFrameOutput(try #require(host.avPlayer.currentItem)))
+        #expect(host.sessionContract.videoFrameCaptureSize == size)
+
+        host.swapItem(url: url, startPosition: nil)
+        #expect(hasVideoFrameOutput(try #require(host.avPlayer.currentItem)))
+        #expect(host.sessionContract.videoFrameCaptureSize == size)
+
+        host.load(url: url, startPosition: nil, contract: .init())
+        #expect(host.sessionContract.videoFrameCaptureSize == nil)
+    }
+
     @Test("source-known P5 analysis fails closed without a resident decoder source")
     func profile5AnalysisDoesNotFallBackToNativeOutput() async throws {
         let engine = try AetherEngine()

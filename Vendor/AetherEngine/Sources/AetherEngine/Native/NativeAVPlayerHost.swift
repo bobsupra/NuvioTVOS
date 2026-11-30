@@ -599,6 +599,11 @@ final class NativeAVPlayerHost {
         var allowsVideoFrameCapture: Bool = true
         /// Pixel format requested for thumbnail reads; tvOS DV sessions request x420.
         var videoFrameCapturePixelFormat: OSType = kCVPixelFormatType_32BGRA
+        /// Size the persistent thumbnail output asks AVFoundation for, in pixels. nil vends the
+        /// source's own size. The output converts every decoded frame to its pixel format for as
+        /// long as it is attached, so at source size a 4K session writes about 33 MB of BGRA per
+        /// frame to serve a still a few hundred pixels wide. See `NativeVideoOutputPolicy.persistentCaptureSize`.
+        var videoFrameCaptureSize: CGSize?
     }
 
     /// AE#446 round 5: a fresh item is about to attach, invoked before anything can fetch a playlist
@@ -772,6 +777,11 @@ final class NativeAVPlayerHost {
             ]
             if contract.videoFrameCapturePixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange {
                 pixelBufferAttributes[kCVPixelBufferIOSurfacePropertiesKey as String] = [String: String]()
+            }
+            // The output scales to exactly this size, so the caller passes one in the source's aspect.
+            if let size = contract.videoFrameCaptureSize, size.width >= 2, size.height >= 2 {
+                pixelBufferAttributes[kCVPixelBufferWidthKey as String] = Int(size.width)
+                pixelBufferAttributes[kCVPixelBufferHeightKey as String] = Int(size.height)
             }
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttributes)
             item.add(output)

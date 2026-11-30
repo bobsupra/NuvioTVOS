@@ -20,6 +20,17 @@ struct PumpRelaxationRateProbeTests {
         return nil
     }
 
+    @Test("The verdict is held for the session, so a producer built after a restart starts refused")
+    func verdictOutlivesTheProducerThatMeasuredIt() {
+        let verdict = PumpRelaxationVerdict()
+        #expect(!verdict.isRefused)
+        verdict.refuse()
+        #expect(verdict.isRefused)
+        // Nothing clears it: the device and the bridge are no cheaper after a seek.
+        verdict.refuse()
+        #expect(verdict.isRefused)
+    }
+
     @Test("A relaxed pump that keeps up is never refused, however long it runs")
     func keepingUpIsNeverRefused() {
         var probe = PumpRelaxationRateProbe()

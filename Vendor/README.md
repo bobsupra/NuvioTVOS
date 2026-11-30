@@ -17,6 +17,10 @@ Local pin of [AetherEngine 7.76.0](https://github.com/superuser404notfound/Aethe
 
 Nuvio's custom remote playback startup patches, frame extraction, disc image hints, Dav1d decode tuning policy, HDR tone-mapping scrub preview pipeline, and local spatial audio bridge failure reporting are fully preserved.
 
+Two local performance patches must survive a rebase as well, both listed in `Vendor/AetherEngine/CHANGELOG.md` under Unreleased:
+- The persistent thumbnail output (`captureCurrentVideoFrame`) asks AVFoundation for a picture 480 pixels wide (`NativeVideoOutputPolicy.persistentCaptureSize`, `SessionLoadContract.videoFrameCaptureSize`) instead of converting every decoded frame at source size.
+- The pump's "relaxed QoS is slower than real time" verdict (AE#850) is held per session (`PumpRelaxationVerdict`, handed to every producer in `HLSVideoEngine.makeProducer`), so a seek or revive does not re-measure it.
+
 Retain the local spatial-bridge patch that reports persistent APAC encoding failures independently of successful TrueHD decoding, along with its regression tests. The patch is merged with the 7.40 bed-split renderer and its telemetry reporting.
 
 Nuvio also retains its supplemental-codecs guard for non-Dolby-Vision displays, including the upstream Profile 7 to Profile 8.1 conversion. Explicit host DV assertions still enable the guarded route. The tagged API, architecture, and format docs are included for upstream documentation-consistency tests.
@@ -46,4 +50,4 @@ Local pin of [FFmpegBuild 3.19.3](https://github.com/superuser404notfound/FFmpeg
 
 Keep the AetherEngine patch surface minimal so rebases stay manageable.
 
-The Nuvio host enables TrueHD Atmos and DTS:X spatial rendering by default on tvOS 26+ using the user's chosen `SpatialSpeakerLayout` (default `9.1.6`, delivering multichannel 24-bit LPCM for direct routes such as AirPods Pro and HDMI, and APAC over AirPlay), and defaults `AudioShaping.binaural` headphone virtualization to `Headphones Only`. LibTrueHD remains pinned to 3.2.0. DTS:X standard-presentation heights come from FFmpegBuild's patched `dca` decoder; object presentations continue to use the ordinary audio bridge. Spatial rendering requires tvOS 26 or later and a supported 48 kHz VOD source. TrueHD uses the source's channel presentation split into a speaker bed. The engine retains its ordinary audio bridge for other content, including ordinary DTS-HD MA.
+The Nuvio host offers TrueHD Atmos and DTS:X spatial rendering as an opt-in on tvOS 26+ (off by default: the render runs on the engine's segment pump and leaves an A15 Apple TV 4K about 1.2x real time, AE#850) using the user's chosen `SpatialSpeakerLayout` (default `9.1.6`, delivering multichannel 24-bit LPCM for direct routes such as AirPods Pro and HDMI, and APAC over AirPlay), and defaults `AudioShaping.binaural` headphone virtualization to `Headphones Only`. LibTrueHD remains pinned to 3.2.0. DTS:X standard-presentation heights come from FFmpegBuild's patched `dca` decoder; object presentations continue to use the ordinary audio bridge. Spatial rendering requires tvOS 26 or later and a supported 48 kHz VOD source. TrueHD uses the source's channel presentation split into a speaker bed. The engine retains its ordinary audio bridge for other content, including ordinary DTS-HD MA.

@@ -1212,8 +1212,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var pumpQoSNextCheckNanos: UInt64 = 0
     private var pumpRelaxationRate = PumpRelaxationRateProbe()
     /// AE#850: set once the relaxed class has measured below real time. It outlives pump restarts:
-    /// a seek does not make the decode, the bridge or the device any cheaper.
+    /// a seek does not make the decode, the bridge or the device any cheaper. A restart is a new
+    /// producer, so the part that outlives it is `relaxationVerdict`; this is the pump's own copy.
     private var pumpRelaxationRefused = false
+    /// The session's verdict, shared by every producer `HLSVideoEngine` builds. Set once before
+    /// `start()`; nil for hosts that drive a producer without one (tests).
+    var relaxationVerdict: PumpRelaxationVerdict?
 
     let stateLock = NSLock()
     private var pumpStarted = false
@@ -3220,6 +3224,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         guard !isLive, !pumpUnwinding else { return }
         let target = cache.targetIndex
         let lead = pumpEpochHighestStored >= 0 ? String(pumpEpochHighestStored - target) : "n/a"
+        // An earlier producer of this session already measured the relaxed class below real time.
+        if !pumpRelaxationRefused, relaxationVerdict?.isRefused == true { pumpRelaxationRefused = true }
         // A consumer that has fetched has still not necessarily started rendering: AVPlayer keeps
         // filling its startup buffer after the first segment, and demoting there cost 80 ms of
         // time-to-first-frame under load with the forward buffer already 9 segments deep.
@@ -3255,6 +3261,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let content = Double(dts) * sourceVideoTbSeconds
         guard let rate = pumpRelaxationRate.observe(wallSeconds: wall, contentSeconds: content) else { return }
         pumpRelaxationRefused = true
+        relaxationVerdict?.refuse()
         EngineLog.emit(
             "[HLSSegmentProducer] pump qos: utility produced at \(String(format: "%.2f", rate))x real time, "
             + "below \(String(format: "%.2f", PumpRelaxationRateProbe.requiredRate))x, "
