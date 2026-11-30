@@ -1079,8 +1079,16 @@ struct StreamBadgeImport: Codable, Equatable, Identifiable {
 }
 
 struct StreamBadgeRules: Codable, Equatable {
-    static let importLimit = 3
+    static let importLimit = 5
     var imports: [StreamBadgeImport] = []
+    /// The packs, groups and badges picked in Manage Badges. Kept per profile beside the
+    /// rules (`StreamBadgeSettingsStore`) and never written into the rules' JSON, which the
+    /// account syncs to Nuvio on other devices. nil: the active pack's badges, in its order.
+    var mix: StreamBadgeMix? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case imports
+    }
 
     var activeImport: StreamBadgeImport? {
         imports.first(where: { $0.isActive })
@@ -1107,7 +1115,7 @@ struct StreamBadgeRules: Codable, Equatable {
                 result.append(normalized)
             }
         }
-        return StreamBadgeRules(imports: result)
+        return StreamBadgeRules(imports: result, mix: mix)
     }
 
     func upserting(_ item: StreamBadgeImport, activate: Bool = true) -> StreamBadgeRules {
@@ -1162,6 +1170,229 @@ struct StreamBadgeRules: Codable, Equatable {
         StreamBadgeRules(
             imports: imports.filter { $0.sourceUrl.caseInsensitiveCompare(sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)) != .orderedSame }
         ).normalized()
+    }
+}
+
+/// Manage Badges: badges from several packs at once. Which packs are on, the groups'
+/// order (the badges' order on a card), groups and badges turned off, and how many
+/// badges a card shows at most.
+struct StreamBadgeMix: Codable, Equatable {
+    /// The packs that are on (their URLs), in the order they were turned on.
+    var packs: [String] = []
+    /// Groups top first (`groupKey`). Groups not listed follow, pack by pack, in each
+    /// pack's own order.
+    var groupOrder: [String] = []
+    var hiddenGroups: [String] = []
+    /// A group's badges in their order (`badgeKey`), by group key. Badges not listed
+    /// follow in the pack's order.
+    var badgeOrder: [String: [String]] = [:]
+    /// Badges turned off: `groupKey`, a line break, `badgeKey`.
+    var hiddenBadges: [String] = []
+    /// At most this many badges on a card, the last groups' first to go; 0: all.
+    var perCard: Int = 0
+    /// Packs that have been on: a pack on for the first time beside another comes with its
+    /// groups off, so only the groups picked are matched.
+    var seenPacks: [String] = []
+
+    static let perCardChoices = [0, 3, 4, 5, 6, 8, 10]
+
+    init(
+        packs: [String] = [],
+        groupOrder: [String] = [],
+        hiddenGroups: [String] = [],
+        badgeOrder: [String: [String]] = [:],
+        hiddenBadges: [String] = [],
+        perCard: Int = 0,
+        seenPacks: [String]? = nil
+    ) {
+        self.packs = packs
+        self.groupOrder = groupOrder
+        self.hiddenGroups = hiddenGroups
+        self.badgeOrder = badgeOrder
+        self.hiddenBadges = hiddenBadges
+        self.perCard = perCard
+        self.seenPacks = seenPacks ?? packs
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        packs = (try? container.decodeIfPresent([String].self, forKey: .packs)) ?? []
+        groupOrder = (try? container.decodeIfPresent([String].self, forKey: .groupOrder)) ?? []
+        hiddenGroups = (try? container.decodeIfPresent([String].self, forKey: .hiddenGroups)) ?? []
+        badgeOrder = (try? container.decodeIfPresent([String: [String]].self, forKey: .badgeOrder)) ?? [:]
+        hiddenBadges = (try? container.decodeIfPresent([String].self, forKey: .hiddenBadges)) ?? []
+        perCard = max(0, (try? container.decodeIfPresent(Int.self, forKey: .perCard)) ?? 0)
+        seenPacks = (try? container.decodeIfPresent([String].self, forKey: .seenPacks)) ?? packs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case packs, groupOrder, hiddenGroups, badgeOrder, hiddenBadges, perCard, seenPacks
+    }
+
+    static func groupKey(pack: String, groupId: String) -> String {
+        "\(pack.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())#\(groupId)"
+    }
+
+    static func hiddenBadgeKey(group: String, badge: String) -> String {
+        "\(group)\n\(badge)"
+    }
+
+    func isOn(pack url: String) -> Bool {
+        packs.contains { $0.caseInsensitiveCompare(url) == .orderedSame }
+    }
+
+    /// The mix with `pack` on. On for the first time beside a pack that is on, it comes with
+    /// its groups off: only the groups picked are matched, and a pack can have many.
+    func turningOn(pack: StreamBadgeImport) -> StreamBadgeMix {
+        let url = pack.sourceUrl
+        guard !isOn(pack: url) else { return self }
+        var next = self
+        let firstTime = !seenPacks.contains { $0.caseInsensitiveCompare(url) == .orderedSame }
+        if firstTime {
+            if !packs.isEmpty {
+                for group in StreamBadgeLayout.groups(of: pack, mix: self) where !next.hiddenGroups.contains(group.key) {
+                    next.hiddenGroups.append(group.key)
+                }
+            }
+            next.seenPacks.append(url)
+        }
+        next.packs.append(url)
+        return next
+    }
+
+    /// The mix with all of `pack`'s groups on or off.
+    func settingAllGroups(of pack: StreamBadgeImport, isOn: Bool) -> StreamBadgeMix {
+        let keys = Set(StreamBadgeLayout.groups(of: pack, mix: self).map(\.key))
+        var next = self
+        next.hiddenGroups.removeAll { keys.contains($0) }
+        if !isOn { next.hiddenGroups.append(contentsOf: StreamBadgeLayout.groups(of: pack, mix: self).map(\.key)) }
+        return next
+    }
+
+    /// The mix with `url` and everything kept for its groups left out.
+    func removingPack(_ url: String) -> StreamBadgeMix {
+        let prefix = Self.groupKey(pack: url, groupId: "")
+        var next = self
+        next.packs.removeAll { $0.caseInsensitiveCompare(url) == .orderedSame }
+        next.seenPacks.removeAll { $0.caseInsensitiveCompare(url) == .orderedSame }
+        next.groupOrder.removeAll { $0.hasPrefix(prefix) }
+        next.hiddenGroups.removeAll { $0.hasPrefix(prefix) }
+        next.hiddenBadges.removeAll { $0.hasPrefix(prefix) }
+        next.badgeOrder = next.badgeOrder.filter { !$0.key.hasPrefix(prefix) }
+        return next
+    }
+}
+
+/// The groups of the packs that are on, in the mix's order, each with its badges.
+enum StreamBadgeLayout {
+    struct Badge: Identifiable, Equatable {
+        /// Unique in its group: the filter's id, else its name.
+        let key: String
+        let filter: StreamBadgeFilter
+        let isOn: Bool
+        var id: String { key }
+    }
+
+    struct Group: Identifiable, Equatable {
+        /// `StreamBadgeMix.groupKey`.
+        let key: String
+        let packURL: String
+        let groupId: String
+        let name: String
+        let badges: [Badge]
+        let isOn: Bool
+        var id: String { key }
+        var onCount: Int { badges.filter(\.isOn).count }
+    }
+
+    static func groups(rules: StreamBadgeRules, mix: StreamBadgeMix) -> [Group] {
+        var natural: [Group] = []
+        for url in mix.packs {
+            guard let pack = rules.imports.first(where: { $0.sourceUrl.caseInsensitiveCompare(url) == .orderedSame }) else { continue }
+            natural += groups(of: pack, mix: mix)
+        }
+        var rank: [String: Int] = [:]
+        for (index, key) in mix.groupOrder.enumerated() where rank[key] == nil {
+            rank[key] = index
+        }
+        return natural.enumerated().sorted { lhs, rhs in
+            switch (rank[lhs.element.key], rank[rhs.element.key]) {
+            case let (left?, right?): return left < right
+            case (.some, .none): return true
+            case (.none, .some): return false
+            case (.none, .none): return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+
+    /// A pack's groups in the order their badges first appear, each with its badges.
+    static func groups(of pack: StreamBadgeImport, mix: StreamBadgeMix) -> [Group] {
+        var ids: [String] = []
+        var filtersByGroup: [String: [StreamBadgeFilter]] = [:]
+        for filter in pack.filters {
+            if filtersByGroup[filter.groupId] == nil { ids.append(filter.groupId) }
+            filtersByGroup[filter.groupId, default: []].append(filter)
+        }
+        let hiddenGroups = Set(mix.hiddenGroups)
+        let hiddenBadges = Set(mix.hiddenBadges)
+        return ids.map { groupId in
+            let key = StreamBadgeMix.groupKey(pack: pack.sourceUrl, groupId: groupId)
+            let named = pack.groups.first { $0.id == groupId }?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let name = !named.isEmpty ? named : (groupId.isEmpty ? "Other" : groupId)
+            var used = Set<String>()
+            var badges = (filtersByGroup[groupId] ?? []).map { filter -> Badge in
+                let base = filter.id.isEmpty ? "name:\(filter.name)" : "id:\(filter.id)"
+                var badgeKey = base
+                var copy = 2
+                while !used.insert(badgeKey).inserted {
+                    badgeKey = "\(base)#\(copy)"
+                    copy += 1
+                }
+                let isOn = filter.isEnabled
+                    && !hiddenBadges.contains(StreamBadgeMix.hiddenBadgeKey(group: key, badge: badgeKey))
+                return Badge(key: badgeKey, filter: filter, isOn: isOn)
+            }
+            if let order = mix.badgeOrder[key], !order.isEmpty {
+                var rank: [String: Int] = [:]
+                for (index, badgeKey) in order.enumerated() where rank[badgeKey] == nil {
+                    rank[badgeKey] = index
+                }
+                badges = badges.enumerated().sorted { lhs, rhs in
+                    switch (rank[lhs.element.key], rank[rhs.element.key]) {
+                    case let (left?, right?): return left < right
+                    case (.some, .none): return true
+                    case (.none, .some): return false
+                    case (.none, .none): return lhs.offset < rhs.offset
+                    }
+                }.map(\.element)
+            }
+            return Group(
+                key: key,
+                packURL: pack.sourceUrl,
+                groupId: groupId,
+                name: name,
+                badges: badges,
+                isOn: !hiddenGroups.contains(key)
+            )
+        }
+    }
+
+    /// The badges a card may show, in order: groups that are on, badges that are on.
+    static func orderedFilters(rules: StreamBadgeRules, mix: StreamBadgeMix) -> [(filter: StreamBadgeFilter, pack: String)] {
+        groups(rules: rules, mix: mix)
+            .filter(\.isOn)
+            .flatMap { group in
+                group.badges.filter(\.isOn).map { (filter: $0.filter, pack: group.packURL) }
+            }
+    }
+
+    /// One name for a badge whichever pack it comes from: `1080p` and `1080` alike.
+    static func sameBadgeName(_ name: String) -> String {
+        var text = name.lowercased().filter { $0.isLetter || $0.isNumber }
+        if text.count > 1, text.hasSuffix("p"), text.dropLast().allSatisfy(\.isNumber) {
+            text.removeLast()
+        }
+        return text
     }
 }
 
@@ -1222,9 +1453,19 @@ enum StreamBadgeSettingsStore {
     private static var cachedSnapshot: StreamBadgeSettingsSnapshot?
     private static var cachedProfileScope: String?
     private static var cachedRulesValue: String?
+    private static var cachedMixValue: String?
 
     private static func storageKey(for profileScope: String) -> String {
         "rules.\(profileScope)"
+    }
+
+    /// Manage Badges' choices, beside the rules; not synced.
+    private static func mixStorageKey(for profileScope: String) -> String {
+        "mix.\(profileScope)"
+    }
+
+    private static func readMixData(for profileScope: String) -> Data? {
+        LargePayloadStore.read(key: mixStorageKey(for: profileScope), directory: storageDirectoryName)
     }
 
     private static func readRulesData(for profileScope: String) -> Data? {
@@ -1254,9 +1495,12 @@ enum StreamBadgeSettingsStore {
         let placement = StreamBadgePlacement(rawValue: storedPlacement ?? StreamBadgePlacement.bottom.rawValue) ?? .bottom
 
         let storedRulesValue = storedData != nil ? String(data: storedData!, encoding: .utf8) : nil
+        let storedMixData = readMixData(for: profileScope)
+        let storedMixValue = storedMixData.flatMap { String(data: $0, encoding: .utf8) }
 
         if cachedProfileScope == profileScope,
            cachedRulesValue == storedRulesValue,
+           cachedMixValue == storedMixValue,
            let cachedSnapshot,
            cachedSnapshot.showFileSizeBadges == storedFileSize,
            cachedSnapshot.showAddonLogo == storedAddonLogo,
@@ -1265,12 +1509,15 @@ enum StreamBadgeSettingsStore {
             return cachedSnapshot
         }
 
-        let rules: StreamBadgeRules
+        var rules: StreamBadgeRules
         if let storedData,
            let decoded = try? JSONDecoder().decode(StreamBadgeRules.self, from: storedData) {
             rules = decoded.normalized()
         } else {
             rules = StreamBadgeRules()
+        }
+        if let storedMixData {
+            rules.mix = try? JSONDecoder().decode(StreamBadgeMix.self, from: storedMixData)
         }
         let snapshot = StreamBadgeSettingsSnapshot(
             rules: rules,
@@ -1281,6 +1528,7 @@ enum StreamBadgeSettingsStore {
         )
         cachedProfileScope = profileScope
         cachedRulesValue = storedRulesValue
+        cachedMixValue = storedMixValue
         cachedSnapshot = snapshot
         return snapshot
     }
@@ -1310,6 +1558,7 @@ enum StreamBadgeSettingsStore {
 
     static func removeRules(for profileScope: String) {
         LargePayloadStore.remove(key: storageKey(for: profileScope), directory: storageDirectoryName)
+        LargePayloadStore.remove(key: mixStorageKey(for: profileScope), directory: storageDirectoryName)
         ProfileSettings.store(for: profileScope).removeObject(forKey: SettingsKey.streamBadgeRules)
         postChanged()
     }
@@ -1361,19 +1610,136 @@ enum StreamBadgeSettingsStore {
         saveRules(snapshot.rules.removing(sourceUrl: sourceUrl))
     }
 
-    static func importRules(from rawUrl: String) async throws -> StreamBadgeRules {
-        let trimmedUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        // The tvOS Simulator's remote-keyboard bridge can turn the colon in a
-        // pasted scheme into `>`. Treat that one input artifact as its intended
-        // `://` separator so a valid HTTPS pack URL still imports.
-        let normalizedUrl: String
-        if trimmedUrl.hasPrefix("https>//") {
-            normalizedUrl = "https://" + trimmedUrl.dropFirst("https>//".count)
-        } else if trimmedUrl.hasPrefix("http>//") {
-            normalizedUrl = "http://" + trimmedUrl.dropFirst("http>//".count)
-        } else {
-            normalizedUrl = trimmedUrl
+    // MARK: Manage Badges
+
+    /// The mix in use, or, until Manage Badges saves one, one made from the active pack.
+    static var currentMix: StreamBadgeMix {
+        let rules = snapshot.rules
+        return rules.mix ?? seededMix(for: rules)
+    }
+
+    static func seededMix(for rules: StreamBadgeRules) -> StreamBadgeMix {
+        StreamBadgeMix(packs: rules.imports.filter(\.isActive).map(\.sourceUrl))
+    }
+
+    /// Saves the mix. Nuvio on other devices reads one active pack, so the rules keep the
+    /// first pack that is on as the active one.
+    static func saveMix(_ mix: StreamBadgeMix) {
+        let profileScope = ProfileSettings.activeProfileScope
+        guard let data = try? JSONEncoder().encode(mix) else { return }
+        LargePayloadStore.write(data, key: mixStorageKey(for: profileScope), directory: storageDirectoryName)
+        let rules = snapshot.rules
+        let first = mix.packs.first { url in
+            rules.imports.contains { $0.sourceUrl.caseInsensitiveCompare(url) == .orderedSame }
         }
+        let wanted = first.map { rules.settingActive(sourceUrl: $0) }
+            ?? StreamBadgeRules(imports: rules.imports.map { item in
+                var item = item
+                item.isActive = false
+                return item
+            }).normalized()
+        if wanted.imports != rules.imports {
+            saveRules(wanted, for: profileScope)
+        } else {
+            postChanged()
+        }
+    }
+
+    static func setPackOn(_ sourceUrl: String, isOn: Bool) {
+        var mix = currentMix
+        if isOn {
+            guard let pack = pack(sourceUrl) else { return }
+            mix = mix.turningOn(pack: pack)
+        } else {
+            mix.packs.removeAll { $0.caseInsensitiveCompare(sourceUrl) == .orderedSame }
+        }
+        saveMix(mix)
+    }
+
+    static func setAllGroups(ofPack sourceUrl: String, isOn: Bool) {
+        guard let pack = pack(sourceUrl) else { return }
+        saveMix(currentMix.settingAllGroups(of: pack, isOn: isOn))
+    }
+
+    private static func pack(_ sourceUrl: String) -> StreamBadgeImport? {
+        snapshot.rules.imports.first { $0.sourceUrl.caseInsensitiveCompare(sourceUrl) == .orderedSame }
+    }
+
+    /// Imports a pack and turns it on beside the packs that are on already (its groups off,
+    /// when another pack is on).
+    static func importPack(from rawUrl: String) async throws {
+        let mix = currentMix
+        _ = try await importRules(from: rawUrl)
+        guard let pack = pack(normalizedImportURL(rawUrl)) else { return }
+        saveMix(mix.turningOn(pack: pack))
+    }
+
+    static func removePack(_ sourceUrl: String) {
+        let mix = currentMix.removingPack(sourceUrl)
+        removeSource(sourceUrl)
+        saveMix(mix)
+    }
+
+    static func setGroupOn(_ groupKey: String, isOn: Bool) {
+        var mix = currentMix
+        mix.hiddenGroups.removeAll { $0 == groupKey }
+        if !isOn { mix.hiddenGroups.append(groupKey) }
+        saveMix(mix)
+    }
+
+    /// `groupKeys`: every group, top first.
+    static func setGroupOrder(_ groupKeys: [String]) {
+        var mix = currentMix
+        mix.groupOrder = groupKeys
+        saveMix(mix)
+    }
+
+    static func setBadgeOn(group groupKey: String, badge badgeKey: String, isOn: Bool) {
+        var mix = currentMix
+        let key = StreamBadgeMix.hiddenBadgeKey(group: groupKey, badge: badgeKey)
+        mix.hiddenBadges.removeAll { $0 == key }
+        if !isOn { mix.hiddenBadges.append(key) }
+        saveMix(mix)
+    }
+
+    /// `badgeKeys`: every badge of the group, first first.
+    static func setBadgeOrder(group groupKey: String, badges badgeKeys: [String]) {
+        var mix = currentMix
+        mix.badgeOrder[groupKey] = badgeKeys
+        saveMix(mix)
+    }
+
+    /// The group on again, with all its badges on, in the pack's order.
+    static func resetGroup(_ groupKey: String) {
+        var mix = currentMix
+        let prefix = StreamBadgeMix.hiddenBadgeKey(group: groupKey, badge: "")
+        mix.hiddenGroups.removeAll { $0 == groupKey }
+        mix.hiddenBadges.removeAll { $0.hasPrefix(prefix) }
+        mix.badgeOrder[groupKey] = nil
+        saveMix(mix)
+    }
+
+    static func setPerCard(_ count: Int) {
+        var mix = currentMix
+        mix.perCard = max(0, count)
+        saveMix(mix)
+    }
+
+    /// The tvOS Simulator's remote-keyboard bridge can turn the colon in a pasted
+    /// scheme into `>`. Treat that one input artifact as its intended `://` separator
+    /// so a valid HTTPS pack URL still imports.
+    static func normalizedImportURL(_ rawUrl: String) -> String {
+        let trimmedUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedUrl.hasPrefix("https>//") {
+            return "https://" + trimmedUrl.dropFirst("https>//".count)
+        } else if trimmedUrl.hasPrefix("http>//") {
+            return "http://" + trimmedUrl.dropFirst("http>//".count)
+        }
+        return trimmedUrl
+    }
+
+    static func importRules(from rawUrl: String) async throws -> StreamBadgeRules {
+        let normalizedUrl = normalizedImportURL(rawUrl)
         guard let url = URL(string: normalizedUrl),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw NSError(domain: "NuvioStreamBadges", code: 2, userInfo: [NSLocalizedDescriptionKey: "Badge URL must start with http:// or https://."])
@@ -1386,7 +1752,7 @@ enum StreamBadgeSettingsStore {
         let current = snapshot.rules
         if !current.imports.contains(where: { $0.sourceUrl.caseInsensitiveCompare(normalizedUrl) == .orderedSame }),
            current.imports.count >= StreamBadgeRules.importLimit {
-            throw NSError(domain: "NuvioStreamBadges", code: 3, userInfo: [NSLocalizedDescriptionKey: "You can import up to 3 badge URLs."])
+            throw NSError(domain: "NuvioStreamBadges", code: 3, userInfo: [NSLocalizedDescriptionKey: "You can import up to \(StreamBadgeRules.importLimit) badge URLs."])
         }
         let rules = current.upserting(imported)
         saveRules(rules)
@@ -1397,6 +1763,7 @@ enum StreamBadgeSettingsStore {
         cachedSnapshot = nil
         cachedProfileScope = nil
         cachedRulesValue = nil
+        cachedMixValue = nil
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: changedNotification, object: nil)
         }
@@ -1416,6 +1783,9 @@ enum StreamBadgeMatcher {
     private static let regexCacheLimit = 4096
 
     static func matchedBadges(for stream: NuvioStream, rules: StreamBadgeRules) -> [StreamBadgeFilter] {
+        if let mix = rules.mix {
+            return mixedBadges(for: stream, rules: rules, mix: mix)
+        }
         // Store snapshots are normalized before they reach the picker. Avoid
         // normalizing the complete badge pack again for every stream card.
         guard let active = rules.activeImport else { return [] }
@@ -1449,6 +1819,80 @@ enum StreamBadgeMatcher {
             if seen.insert(key).inserted { result.append(filter) }
         }
         return sanitizeMatchedBadges(result, for: stream, groups: active.groups)
+    }
+
+    private final class MatchedBadges: @unchecked Sendable {
+        let badges: [StreamBadgeFilter]
+        init(_ badges: [StreamBadgeFilter]) { self.badges = badges }
+    }
+
+    private struct MixedFilters {
+        let rules: StreamBadgeRules
+        let filters: [(filter: StreamBadgeFilter, pack: String)]
+        let groups: [StreamBadgeGroup]
+        /// A stream's badges by its text, for these rules: opening the same list again
+        /// matches nothing again.
+        let matched: NSCache<NSString, MatchedBadges> = {
+            let cache = NSCache<NSString, MatchedBadges>()
+            cache.countLimit = 3000
+            return cache
+        }()
+    }
+
+    private static let mixedFiltersLock = NSLock()
+    private static var mixedFiltersCache: MixedFilters?
+
+    /// The mix's badges in order, worked out once per rules.
+    private static func mixedFilters(rules: StreamBadgeRules, mix: StreamBadgeMix) -> MixedFilters {
+        mixedFiltersLock.lock()
+        defer { mixedFiltersLock.unlock() }
+        if let cached = mixedFiltersCache, cached.rules == rules { return cached }
+        let packs = rules.imports.filter { mix.isOn(pack: $0.sourceUrl) }
+        let made = MixedFilters(
+            rules: rules,
+            filters: StreamBadgeLayout.orderedFilters(rules: rules, mix: mix),
+            groups: packs.flatMap(\.groups)
+        )
+        mixedFiltersCache = made
+        return made
+    }
+
+    /// Badges from every pack that is on: groups and badges in the mix's order, a badge two
+    /// packs both have once (from the higher group), at most `perCard`.
+    private static func mixedBadges(for stream: NuvioStream, rules: StreamBadgeRules, mix: StreamBadgeMix) -> [StreamBadgeFilter] {
+        let mixed = mixedFilters(rules: rules, mix: mix)
+        guard !mixed.filters.isEmpty else { return [] }
+        let candidates = matchCandidates(for: stream)
+        guard let combinedCandidate = candidates.last else { return [] }
+        let cacheKey = candidates.joined(separator: "\u{1F}") as NSString
+        if let known = mixed.matched.object(forKey: cacheKey) { return known.badges }
+        let combinedRange = NSRange(combinedCandidate.startIndex..<combinedCandidate.endIndex, in: combinedCandidate)
+        var result: [StreamBadgeFilter] = []
+        var seen = Set<String>()
+        var packOfName: [String: String] = [:]
+        for (filter, pack) in mixed.filters {
+            guard let cached = regularExpression(for: filter.pattern) else { continue }
+            var matched = cached.expression.firstMatch(in: combinedCandidate, range: combinedRange) != nil
+            if !matched, cached.requiresIndividualCandidates, candidates.count > 1 {
+                matched = candidates.dropLast().contains { candidate in
+                    let range = NSRange(candidate.startIndex..<candidate.endIndex, in: candidate)
+                    return cached.expression.firstMatch(in: candidate, range: range) != nil
+                }
+            }
+            guard matched else { continue }
+            let key = (filter.imageURL.isEmpty ? filter.name : filter.imageURL).lowercased()
+            let name = StreamBadgeLayout.sameBadgeName(filter.name)
+            if !name.isEmpty, let owner = packOfName[name], owner.caseInsensitiveCompare(pack) != .orderedSame {
+                continue
+            }
+            guard seen.insert(key).inserted else { continue }
+            if !name.isEmpty, packOfName[name] == nil { packOfName[name] = pack }
+            result.append(filter)
+        }
+        let sanitized = sanitizeMatchedBadges(result, for: stream, groups: mixed.groups)
+        let badges = mix.perCard > 0 ? Array(sanitized.prefix(mix.perCard)) : sanitized
+        mixed.matched.setObject(MatchedBadges(badges), forKey: cacheKey)
+        return badges
     }
 
     private static func sanitizeMatchedBadges(
