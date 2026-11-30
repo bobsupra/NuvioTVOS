@@ -213,6 +213,14 @@ enum AddonCatalogRemovalStore {
            let titles = try? JSONDecoder().decode([String: String].self, from: data) {
             changes[SettingsKey.homeCatalogCustomTitles] = try? JSONEncoder().encode(titles.filter { !belongs($0.key) })
         }
+        if let data = HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogAddonManifestOrder, in: settings),
+           let manifestOrders = try? JSONDecoder().decode([String: [String]].self, from: data) {
+            let filtered = manifestOrders.filter { key, _ in
+                let normalizedURL = normalized(key) ?? key
+                return !removed.manifestURLs.contains(normalizedURL)
+            }
+            changes[SettingsKey.homeCatalogAddonManifestOrder] = try? JSONEncoder().encode(filtered)
+        }
         _ = HomeCatalogPayloadStore.writeBatch(changes, in: settings)
         if let data = settings.data(forKey: SettingsKey.heroCatalogs),
            let ids = try? JSONDecoder().decode([String].self, from: data),

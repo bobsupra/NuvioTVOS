@@ -796,6 +796,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// leaves the readers ungated exactly as before.
     var sideReaderLinkGate: SideReaderLinkGate?
 
+    /// AE#850: whether a pump of this session measured the relaxed QoS class below real time.
+    /// One per session, handed to every producer in `makeProducer`.
+    private let pumpRelaxationVerdict = PumpRelaxationVerdict()
+
     /// Fires when AVKit scrub drives a producer restart (AetherEngine#38). `(true, playlistTime)`
     /// at restart-run start; `(false, nil)` when settled. `playlistTime` folds with
     /// `playlistShiftSeconds` onto the source-PTS `seekTarget`, and is a LOWER BOUND on where the
@@ -4635,6 +4639,8 @@ hasIFrameRendition: Bool = false,
         // below. The side readers read one gate for the whole session, so a restart must not leave
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
+        // AE#850: one verdict for the session, so a restart does not re-measure the relaxed class.
+        prod.relaxationVerdict = pumpRelaxationVerdict
         prod.playedMediaLedger = playedMediaLedger
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.onFirstHDR10PlusDetected = { [weak self] in

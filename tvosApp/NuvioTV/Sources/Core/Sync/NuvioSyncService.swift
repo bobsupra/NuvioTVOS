@@ -107,6 +107,27 @@ enum ProfileSettingsSnapshot {
     }
 }
 
+/// A flag one thread sets and another clears, for coalescing work that is queued across threads.
+final class PendingSettingsChangeCheck: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isPending = false
+
+    /// True when the caller should queue the work; false when one is queued already.
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isPending else { return false }
+        isPending = true
+        return true
+    }
+
+    func release() {
+        lock.lock()
+        isPending = false
+        lock.unlock()
+    }
+}
+
 @MainActor
 final class NuvioSyncManager: ObservableObject {
     /// Posted by the Settings add-on list after an order/enabled-state change.
@@ -226,6 +247,9 @@ final class NuvioSyncManager: ObservableObject {
     private var isApplyingRemoteProfiles = false
     private var didAttach = false
     private var lastKnownSettingsSnapshot: [String: Any] = [:]
+    /// Whether a settings-change check is already queued for the main actor. Claimed on whichever
+    /// thread wrote the defaults, released by the queued check.
+    private let settingsChangeCheck = PendingSettingsChangeCheck()
     private var lastObservedNuvioWatchedGeneration = WatchedStore.nuvioSyncChangeGeneration
 
     private func snapshotSettingsKeys(for profileId: String?) -> [String: Any] {
@@ -324,8 +348,14 @@ final class NuvioSyncManager: ObservableObject {
             forName: UserDefaults.didChangeNotification,
             object: nil,
             queue: nil
-        ) { [weak self] _ in
+        ) { [weak self, settingsChangeCheck] _ in
+            // One check for a burst of writes. Every write used to queue its own main-actor task,
+            // and each task read about 300 keys and deep-compared them with the last snapshot.
+            // The check that is already queued sees every write made before it runs.
+            guard settingsChangeCheck.claim() else { return }
             Task { @MainActor [weak self] in
+                // Released before the snapshot is read, so a write that lands after it asks again.
+                settingsChangeCheck.release()
                 guard let self, !self.isApplyingRemote else { return }
                 let currentSnapshot = self.snapshotSettingsKeys(for: self.observedActiveProfileId)
                 guard !ProfileSettingsSnapshot.areEqual(currentSnapshot, self.lastKnownSettingsSnapshot) else { return }

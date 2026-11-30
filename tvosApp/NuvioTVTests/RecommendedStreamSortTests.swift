@@ -196,4 +196,106 @@ final class RecommendedStreamSortTests: XCTestCase {
         )
         XCTAssertEqual(match?.sourceID, first.id)
     }
+
+    func testPreferAV1SourcesAppliesOnlyWhenHardwareAV1DecodeIsSupported() {
+        let fourthGen = AppleTVCapability(
+            maxResolution: 2160,
+            supportsHDR: true,
+            supportsDolbyVision: true,
+            supportsHEVCHardwareDecode: true,
+            supportsAV1HardwareDecode: true
+        )
+        let thirdGen = AppleTVCapability(
+            maxResolution: 2160,
+            supportsHDR: true,
+            supportsDolbyVision: true,
+            supportsHEVCHardwareDecode: true,
+            supportsAV1HardwareDecode: false
+        )
+
+        let hevcRemux4K = NuvioStream(
+            url: "https://example.test/4k-hevc.mkv",
+            name: "Movie 2160p BluRay REMUX HEVC DV | 48 GB",
+            description: "x265 Dolby Vision",
+            addonName: "Torrentio"
+        )
+        let av1WebDL4K = NuvioStream(
+            url: "https://example.test/4k-av1.mkv",
+            name: "Movie 2160p WEB-DL AV1 HDR | 8 GB",
+            description: "AV1 10-bit",
+            addonName: "Torrentio"
+        )
+        let av11080p = NuvioStream(
+            url: "https://example.test/1080p-av1.mkv",
+            name: "Movie 1080p WEB-DL AV1 | 3 GB",
+            description: "AV1",
+            addonName: "Torrentio"
+        )
+
+        // 4th gen with Prefer AV1 Sources ON: 4K AV1 beats 4K HEVC Remux, while 4K HEVC still beats 1080p AV1.
+        let qualityOn4thGen = StreamPickerListBuilder.sorted(
+            [av11080p, hevcRemux4K, av1WebDL4K],
+            by: .quality,
+            preferAV1Sources: true,
+            capability: fourthGen
+        )
+        XCTAssertEqual(qualityOn4thGen.map(\.id), [av1WebDL4K.id, hevcRemux4K.id, av11080p.id])
+
+        let recommendedOn4thGen = StreamPickerListBuilder.sorted(
+            [av11080p, hevcRemux4K, av1WebDL4K],
+            by: .recommended,
+            preferAV1Sources: true,
+            capability: fourthGen
+        )
+        XCTAssertEqual(recommendedOn4thGen.map(\.id), [av1WebDL4K.id, hevcRemux4K.id, av11080p.id])
+
+        let autoOn4thGen = StreamPickerListBuilder.automaticStreams(
+            streams: [hevcRemux4K, av1WebDL4K],
+            sortOption: .quality,
+            includeDebrid: false,
+            cachedOnly: false,
+            preserveAddonStreams: false,
+            preferAV1Sources: true,
+            capability: fourthGen
+        )
+        XCTAssertEqual(autoOn4thGen.first?.id, av1WebDL4K.id)
+
+        let smartOn4thGen = SmartPlaybackSelector.bestStream(
+            from: [hevcRemux4K, av1WebDL4K],
+            qualityPreference: "Highest",
+            subtitleLanguages: [],
+            shouldMatchSubtitles: false,
+            preferAV1Sources: true,
+            capability: fourthGen
+        )
+        XCTAssertEqual(smartOn4thGen?.id, av1WebDL4K.id)
+
+        // 4th gen with Prefer AV1 Sources OFF: higher-quality/larger HEVC Remux stays first.
+        let qualityDisabledOn4thGen = StreamPickerListBuilder.sorted(
+            [av1WebDL4K, hevcRemux4K],
+            by: .quality,
+            preferAV1Sources: false,
+            capability: fourthGen
+        )
+        XCTAssertEqual(qualityDisabledOn4thGen.map(\.id), [hevcRemux4K.id, av1WebDL4K.id])
+
+        // <4th gen even with synced Prefer AV1 Sources ON: HEVC stays preferred over AV1.
+        let qualityOn3rdGen = StreamPickerListBuilder.sorted(
+            [av1WebDL4K, hevcRemux4K],
+            by: .quality,
+            preferAV1Sources: true,
+            capability: thirdGen
+        )
+        XCTAssertEqual(qualityOn3rdGen.map(\.id), [hevcRemux4K.id, av1WebDL4K.id])
+
+        let smartOn3rdGen = SmartPlaybackSelector.bestStream(
+            from: [av1WebDL4K, hevcRemux4K],
+            qualityPreference: "Highest",
+            subtitleLanguages: [],
+            shouldMatchSubtitles: false,
+            preferAV1Sources: true,
+            capability: thirdGen
+        )
+        XCTAssertEqual(smartOn3rdGen?.id, hevcRemux4K.id)
+    }
 }

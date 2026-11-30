@@ -1149,8 +1149,12 @@ struct PlayerControls: View {
         playerButtonOrder = order
     }
 
+    /// Whether `subtitlePanelOptions` would list anything, without building the list. The body
+    /// asks on every pass; the list costs a locale lookup and a track search per add-on subtitle.
+    /// Every add-on subtitle is an option, and with none of them no track is filtered out.
     private var canShowSubtitlePicker: Bool {
-        !subtitlePanelOptions(for: viewModel).isEmpty
+        !viewModel.availableExternalSubtitles.isEmpty
+            || viewModel.subtitles.contains { $0.id != "off" }
     }
 
     private var canShowAudioPicker: Bool {
@@ -3128,6 +3132,7 @@ struct NextEpisodeOverlay: View {
     let isAutoPlayCancelled: Bool
     /// The series plays in shuffle: this is a random episode, not the following one.
     var isShuffled: Bool = false
+    var isPlayableOverride: Bool? = nil
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.blurUnwatchedEpisodes) private var blurUnwatchedEpisodes = false
@@ -3152,7 +3157,7 @@ struct NextEpisodeOverlay: View {
     }
 
     private var isPlayable: Bool {
-        EpisodeReleasePolicy.hasAired(episode.released)
+        isPlayableOverride ?? EpisodeReleasePolicy.hasAired(episode.released)
     }
 
     private var airDateText: String {

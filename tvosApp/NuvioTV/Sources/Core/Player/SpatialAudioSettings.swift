@@ -6,6 +6,7 @@ import AetherEngine
 /// remain engine decisions.
 enum SpatialAudioSettings {
     static let defaultLayout: SpatialSpeakerLayout = .l916
+    static let defaultEnabled = true
 
     static var isSupported: Bool {
         if #available(tvOS 26.0, *) { return true }
@@ -13,7 +14,7 @@ enum SpatialAudioSettings {
     }
 
     static func isEnabled(defaults: UserDefaults = ProfileSettings.current) -> Bool {
-        defaults.object(forKey: SettingsKey.trueHDSpatialAudio) as? Bool ?? true
+        defaults.object(forKey: SettingsKey.trueHDSpatialAudio) as? Bool ?? defaultEnabled
     }
 
     static func layout(defaults: UserDefaults = ProfileSettings.current) -> SpatialSpeakerLayout {

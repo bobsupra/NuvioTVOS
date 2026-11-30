@@ -23,6 +23,8 @@ final class SpatialAudioSettingsTests: XCTestCase {
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
 
+        XCTAssertTrue(SpatialAudioSettings.defaultEnabled)
+        XCTAssertTrue(SpatialAudioSettings.isEnabled(defaults: defaults))
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
         // A preference synced from a newer Apple TV must not activate spatial rendering on an older OS.
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: false), .off)

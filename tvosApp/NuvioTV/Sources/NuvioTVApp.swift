@@ -2124,6 +2124,15 @@ struct ContentView: View {
                     externalSubtitles: [],
                     resumeFrom: startFromBeginning ? nil : Self.resumePosition(for: item),
                     httpHeaders: httpHeaders,
+                    // The saved link is the resolved one, which matches no source, so
+                    // without this the player's Sources panel can't mark the source playing.
+                    sourceID: LastPlaybackStreamStore.sourceID(
+                        metaId: item.meta.id,
+                        season: item.season,
+                        episode: item.episode,
+                        meta: item.meta,
+                        profileId: profileId
+                    ),
                     collectionContext: provenance
                 )
                 return
@@ -3845,6 +3854,7 @@ struct ContentView: View {
         let debrid = DebridResolver(store: store)
         let useTopResult = (store.object(forKey: SettingsKey.smartStreamUseTopResult) as? Bool) ?? false
         let preserveAddonOrder = (store.object(forKey: SettingsKey.preserveAddonStreamOrder) as? Bool) ?? false
+        let preferAV1Sources = (store.object(forKey: SettingsKey.preferAV1Sources) as? Bool) ?? false
         let preferBingeGroup = (store.object(forKey: SettingsKey.streamAutoPlayPreferBingeGroup) as? Bool) ?? true
         let reuseBingeGroup = (store.object(forKey: SettingsKey.streamAutoPlayReuseBingeGroup) as? Bool) ?? true
         let includeDebridOrTorrent = debrid.isEnabled || TorrentSettings.isEnabled()
@@ -3861,7 +3871,8 @@ struct ContentView: View {
             preserveAddonStreams: preserveAddonOrder,
             episodeTarget: resolvedEpisodeTarget,
             preferredTags: preferredTags,
-            subtitleLanguages: subtitleLanguages
+            subtitleLanguages: subtitleLanguages,
+            preferAV1Sources: preferAV1Sources
         )
         guard !ranked.isEmpty else { return nil }
         // Failing over from a Usenet stream: Usenet again before anything else.
@@ -4008,6 +4019,7 @@ struct ContentView: View {
             contentType: type
         )
         let preserveAddonOrder = (store.object(forKey: SettingsKey.preserveAddonStreamOrder) as? Bool) ?? false
+        let preferAV1Sources = (store.object(forKey: SettingsKey.preferAV1Sources) as? Bool) ?? false
         let sortOption = StreamSortOption.configured(in: store)
         return StreamPickerListBuilder.displayedStreams(
             streams: streams,
@@ -4018,7 +4030,8 @@ struct ContentView: View {
             cachedOnly: cachedOnly,
             preserveAddonStreams: preserveAddonOrder,
             includeUnknownCacheStatus: true,
-            episodeTarget: episodeTarget
+            episodeTarget: episodeTarget,
+            preferAV1Sources: preferAV1Sources
         )
     }
 
@@ -6823,6 +6836,7 @@ enum TVHomePrefetchPlanner {
         customPosterURLPattern: String = "",
         customPosterScreen: CustomPosterScreen = .home,
         customPosterEnabledScreens: String = "all",
+        cardSizeScale: CGFloat = 1.0,
         displayScale: CGFloat = 2.0
     ) -> [PosterArtworkCache.PrefetchRequest] {
         guard let rowIndex = sections.firstIndex(where: { $0.id == focusedSectionID }) else {
@@ -6875,6 +6889,7 @@ enum TVHomePrefetchPlanner {
                 customPosterURLPattern: customPosterURLPattern,
                 customPosterScreen: customPosterScreen,
                 customPosterEnabledScreens: customPosterEnabledScreens,
+                cardSizeScale: cardSizeScale,
                 displayScale: displayScale
             ), seen.insert(request).inserted else {
                 continue
@@ -6959,6 +6974,9 @@ private final class TVHomeFocusWork {
     var rowHeights: [String: CGFloat] = [:]
     /// Where each row built so far starts in Home's scroll content, for `moveHome`.
     var rowTops: [String: CGFloat] = [:]
+    /// Each Home instance's own vertical scroll view box (keeps Main Home and Collection tabs separate,
+    /// and holds `contentOffset.y` during `moveHome` animations).
+    let verticalScrollBox = TVScrollViewBox()
     /// Rows built since focus last rested on a row. They stay built until it rests again: in a
     /// fast run of moves the scroll is still on its way and can show a row two or three behind
     /// the focused one, which vanished when the rows around focus moved on without it.
@@ -7072,6 +7090,7 @@ private final class TVHomeFocusWork {
         rowsBuiltDuringRun = []
         rowFocusedCardID = nil
         rowFocusBlurGeneration = 0
+        verticalScrollBox.releaseHold()
     }
 }
 
@@ -7198,16 +7217,23 @@ struct TVTopBarScrollAnchor: View {
 struct TVScrollViewFocusConfigurator: UIViewRepresentable {
     var isActive: Bool = true
     var isEnabled: Bool = true
+    var scrollBox: TVScrollViewBox? = nil
+    var onReattachToWindow: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> ConfiguratorView {
         let view = ConfiguratorView()
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
+        view.scrollBox = scrollBox
+        view.onReattachToWindow = onReattachToWindow
         return view
     }
 
     func updateUIView(_ uiView: ConfiguratorView, context: Context) {
         uiView.isActive = isActive
+        uiView.scrollBox = scrollBox
+        uiView.onReattachToWindow = onReattachToWindow
+        uiView.attachScrollViewIfNeeded()
         uiView.configureIfNeeded()
     }
 
@@ -7215,12 +7241,32 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
         private weak var configuredScrollView: UIScrollView?
         private var scrollEnabledObservation: NSKeyValueObservation?
         private var configurationScheduled = false
+        private var hasLeftWindow = false
         var isActive = true
+        weak var scrollBox: TVScrollViewBox?
+        var onReattachToWindow: (() -> Void)?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window != nil {
+            if window == nil {
+                hasLeftWindow = true
+            } else {
+                attachScrollViewIfNeeded()
                 configureIfNeeded()
+                if hasLeftWindow {
+                    hasLeftWindow = false
+                    onReattachToWindow?()
+                }
+            }
+        }
+
+        func attachScrollViewIfNeeded() {
+            guard window != nil, let scrollView = findScrollView() else { return }
+            if let scrollBox, scrollBox.scrollView !== scrollView {
+                scrollBox.scrollView = scrollView
+            }
+            if isActive {
+                TVHomeVerticalScroll.scrollView = scrollView
             }
         }
 
@@ -7231,7 +7277,7 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
                 guard let self else { return }
                 self.configurationScheduled = false
                 guard self.window != nil, let scrollView = self.findScrollView() else { return }
-                if self.isActive { TVHomeVerticalScroll.scrollView = scrollView }
+                self.attachScrollViewIfNeeded()
 
                 if scrollView.contentInsetAdjustmentBehavior != .never {
                     scrollView.contentInsetAdjustmentBehavior = .never
@@ -7767,6 +7813,7 @@ struct TVHomeView: View {
     @AppStorage(SettingsKey.ambientMode) private var ambientModeEnabled = false
     @State private var ambientSlides: [AmbientModeOverlay.Slide] = []
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.cardAppearance) private var cardAppearance
 
     private var settingsProfileID: String? {
         let id = contentIdentity.profileId
@@ -7950,6 +7997,7 @@ struct TVHomeView: View {
     @State private var handledMainHomePublicationRevision: UInt = 0
     @State private var scrollToTopGeneration = 0
     @State private var targetScrollToTopSectionId: String?
+    @State private var viewportRestoreGeneration = 0
 
     private var activeFocusRestrictionCardID: String? {
         overlayRestoreCardID
@@ -8248,24 +8296,55 @@ struct TVHomeView: View {
                                         // Focus rests: the rows the run kept go with the redraw below
                                         // (or the next one, when focus came back to the row it left).
                                         focusWork.rowsBuiltDuringRun.removeAll()
-                                        guard settledRowIndex != row else { return }
+                                        guard isActive, !isFullScreenOverlayPresented else { return }
                                         var transaction = Transaction(animation: nil)
                                         transaction.disablesAnimations = true
                                         withTransaction(transaction) {
-                                            settledRowIndex = focusedRowIndex
-                                            // A row far above may have turned back into its estimated-height
-                                            // placeholder; keep the focused row where it is.
-                                            if let focusedSectionId {
-                                                if !moveHome(to: focusedSectionId, fast: false, animated: false) {
-                                                    verticalScrollProxy.scrollTo(focusedSectionId, anchor: .top)
-                                                }
+                                            if settledRowIndex != row {
+                                                settledRowIndex = row
+                                            }
+                                            // Sync SwiftUI's ScrollViewProxy with the settled row so
+                                            // HostingScrollView does not revert to an older offset after
+                                            // moveHome on tab or overlay transitions.
+                                            if let focusedSectionId,
+                                               row > 0 || !(sessionNeedsReauthentication && !isBannerDismissed) {
+                                                focusWork.verticalScrollBox.releaseHold()
+                                                verticalScrollProxy.scrollTo(focusedSectionId, anchor: .top)
                                             }
                                         }
+                                    }
+                                    .onChange(of: rowBuildReach) { _, reach in
+                                        guard reach > 0,
+                                              isActive,
+                                              !isFullScreenOverlayPresented,
+                                              focusedRowIndex > 0,
+                                              !focusWork.verticalScrollBox.isHolding,
+                                              let focusedSectionId else { return }
+                                        scrollViewportImmediately(
+                                            proxy: verticalScrollProxy,
+                                            sectionID: focusedSectionId,
+                                            anchor: .top
+                                        )
                                     }
                                     #if os(tvOS)
                                     // Place the configurator inside the scroll content so its
                                     // ancestor is the UIScrollView that owns the row offset.
-                                    .background(TVScrollViewFocusConfigurator(isActive: isActive, isEnabled: isEnabled))
+                                    .background(
+                                        TVScrollViewFocusConfigurator(
+                                            isActive: isActive,
+                                            isEnabled: isEnabled,
+                                            scrollBox: focusWork.verticalScrollBox,
+                                            onReattachToWindow: {
+                                                DispatchQueue.main.async {
+                                                    guard isActive,
+                                                          !isFullScreenOverlayPresented,
+                                                          focusedRowIndex > 0 || store.lastFocusedCardID != nil else { return }
+                                                    didPrepareInitialFocusViewport = false
+                                                    viewportRestoreGeneration &+= 1
+                                                }
+                                            }
+                                        )
+                                    )
                                     .background(TVTopBarScrollLink(enabled: useTopNavigation && isActive))
                                     #endif
                                     .onAppear {
@@ -8280,13 +8359,12 @@ struct TVHomeView: View {
                                             using: verticalScrollProxy
                                         )
                                     }
-                                    .onChange(of: isActive) { _, active in
-                                        if active {
-                                            prepareInitialFocusViewport(
-                                                for: sections,
-                                                using: verticalScrollProxy
-                                            )
-                                        }
+                                    .onChange(of: viewportRestoreGeneration) { _, _ in
+                                        guard isActive else { return }
+                                        prepareInitialFocusViewport(
+                                            for: sections,
+                                            using: verticalScrollProxy
+                                        )
                                     }
                                     .task(id: profileGateFocusRequestSignature) {
                                         await maintainProfileGateFocus(
@@ -8302,6 +8380,7 @@ struct TVHomeView: View {
                                         if let targetId, moveHome(to: targetId, fast: isFastScrolling || fastNavigation) {
                                             return
                                         }
+                                        focusWork.verticalScrollBox.releaseHold()
                                         withAnimation(animation) {
                                             if let targetId {
                                                 verticalScrollProxy.scrollTo(targetId, anchor: .top)
@@ -8316,22 +8395,22 @@ struct TVHomeView: View {
                                                 .filter({ target.hasPrefix("\($0.id)\u{1}") })
                                                 .max(by: { $0.id.count < $1.id.count })?.id
                                         else { return }
-                                        var transaction = Transaction(animation: nil)
-                                        transaction.disablesAnimations = true
-                                        withTransaction(transaction) {
-                                            verticalScrollProxy.scrollTo(sectionID, anchor: .top)
-                                        }
+                                        scrollViewportImmediately(
+                                            proxy: verticalScrollProxy,
+                                            sectionID: sectionID,
+                                            anchor: .top
+                                        )
                                         DispatchQueue.main.async {
                                             guard overlayRestoreGeneration == generation,
                                                   isActive,
                                                   !isFullScreenOverlayPresented,
                                                   visibleSections.contains(where: { $0.id == sectionID })
                                             else { return }
-                                            var asyncTransaction = Transaction(animation: nil)
-                                            asyncTransaction.disablesAnimations = true
-                                            withTransaction(asyncTransaction) {
-                                                verticalScrollProxy.scrollTo(sectionID, anchor: .top)
-                                            }
+                                            scrollViewportImmediately(
+                                                proxy: verticalScrollProxy,
+                                                sectionID: sectionID,
+                                                anchor: .top
+                                            )
                                         }
                                     }
 
@@ -8578,17 +8657,18 @@ struct TVHomeView: View {
                 if !suppressReturnFocusAnimations {
                     armReturnFocusAnimationSuppression()
                 }
+                didPrepareInitialFocusViewport = false
                 if !useTopNavigation {
                     if let lastFocused = store.lastFocusedCardID {
                         pendingInitialFocusCardKey = lastFocused
                         didRequestInitialCardFocus = false
-                        didPrepareInitialFocusViewport = false
                         restoreFocusState(for: lastFocused)
                         if currentFocusedCardID != lastFocused {
                             setFocusedCardID(lastFocused)
                         }
                     }
                 }
+                viewportRestoreGeneration &+= 1
                 if currentFocusedCardID != nil {
                     releaseReturnFocusAnimationSuppression()
                 }
@@ -8669,6 +8749,10 @@ struct TVHomeView: View {
             // already materialized cards. Remote rows need a fresh fetch because
             // previously hidden upcoming cards are no longer in view state.
             if usesRemoteProgress {
+                if !showUnairedNextUp, !rawContinueWatchingItems.isEmpty {
+                    let filtered = rawContinueWatchingItems.filter(shouldDisplayContinueWatchingItem)
+                    setContinueWatching(filtered)
+                }
                 scheduleContinueWatchingRefresh()
             } else {
                 ContinueWatchingBuilder.scheduleRebuild(reason: "unaired preference changed", delayMs: 0)
@@ -9233,6 +9317,7 @@ struct TVHomeView: View {
                                 title: section.title,
                                 showsSectionTitle: true,
                                 horizontalEdgeInset: heroBleed,
+                                cardSizeRaw: cardAppearance.cardSize,
                                 folders: section.collectionFolders,
                                 initialScrollIndex: rowScrollStore.index(for: section.id),
                                 onScrollIndexChange: { rowScrollStore.setIndex($0, for: section.id) },
@@ -9277,6 +9362,7 @@ struct TVHomeView: View {
                                 showAddonName: catalogAddonNames,
                                 showsSectionTitle: true,
                                 horizontalEdgeInset: heroBleed,
+                                cardSizeRaw: cardAppearance.cardSize,
                                 items: section.items,
                                 progressByItemId: isCalendarToday ? [:] : continueWatchingByMetaId,
                                 revealableNextEpisodeMetaIDs: isCalendarToday ? [] : revealableNextEpisodeMetaIDs,
@@ -9439,11 +9525,60 @@ struct TVHomeView: View {
                         using: verticalScrollProxy
                     )
                 }
-                .onChange(of: isActive) { _, active in
-                    if active {
-                        prepareInitialFocusViewport(
-                            for: sections,
-                            using: verticalScrollProxy
+                .onChange(of: viewportRestoreGeneration) { _, _ in
+                    guard isActive else { return }
+                    prepareInitialFocusViewport(
+                        for: sections,
+                        using: verticalScrollProxy
+                    )
+                }
+                .onChange(of: overlayRestoreGeneration) { _, generation in
+                    guard let target = overlayRestoreCardID,
+                          isActive,
+                          !isFullScreenOverlayPresented,
+                          let location = focusLocation(for: target, in: visibleSections)
+                    else { return }
+                    let placement = verticalScrollAnchor(
+                        for: visibleSections[location.sectionIndex],
+                        cardIndex: location.cardIndex
+                    )
+                    guard location.sectionIndex > 0 || placement.gridRowIndex > 0 else { return }
+                    scrollViewportImmediately(
+                        proxy: verticalScrollProxy,
+                        sectionID: location.sectionID,
+                        anchor: placement.anchor
+                    )
+                    DispatchQueue.main.async {
+                        guard overlayRestoreGeneration == generation,
+                              isActive,
+                              !isFullScreenOverlayPresented,
+                              visibleSections.contains(where: { $0.id == location.sectionID })
+                        else { return }
+                        scrollViewportImmediately(
+                            proxy: verticalScrollProxy,
+                            sectionID: location.sectionID,
+                            anchor: placement.anchor
+                        )
+                    }
+                }
+                .onChange(of: browsingSection?.id) { oldID, newID in
+                    guard oldID != nil, newID == nil,
+                          isActive,
+                          !isFullScreenOverlayPresented,
+                          let target = currentFocusedCardID ?? store.lastFocusedCardID,
+                          let location = focusLocation(for: target, in: visibleSections)
+                    else { return }
+                    let placement = verticalScrollAnchor(
+                        for: visibleSections[location.sectionIndex],
+                        cardIndex: location.cardIndex
+                    )
+                    guard location.sectionIndex > 0 || placement.gridRowIndex > 0 else { return }
+                    DispatchQueue.main.async {
+                        guard isActive, !isFullScreenOverlayPresented, browsingSection == nil else { return }
+                        scrollViewportImmediately(
+                            proxy: verticalScrollProxy,
+                            sectionID: location.sectionID,
+                            anchor: placement.anchor
                         )
                     }
                 }
@@ -9452,6 +9587,7 @@ struct TVHomeView: View {
                 }
                 .onChange(of: isGridHeroFocused) { wasFocused, isFocused in
                     if isFocused {
+                        guard pendingInitialFocusCardKey == nil, overlayRestoreCardID == nil else { return }
                         let animation = (isFastScrolling || fastNavigation)
                             ? TVHomeLayout.fastVerticalScrollAnimation
                             : TVHomeLayout.verticalScrollAnimation
@@ -10426,12 +10562,22 @@ struct TVHomeView: View {
     /// the move (the hero, the rows being built). False until the row's place is known (then
     /// SwiftUI scrolls, as before).
     private func moveHome(to sectionID: String, fast: Bool, animated: Bool = true) -> Bool {
-        guard let scrollView = TVHomeVerticalScroll.scrollView, scrollView.window != nil,
+        guard let scrollView = focusWork.verticalScrollBox.scrollView ?? TVHomeVerticalScroll.scrollView,
+              scrollView.window != nil,
               let top = targetTop(for: sectionID)
         else { return false }
+        let target = TVScrollMove.clamped(
+            CGPoint(x: scrollView.contentOffset.x, y: top - scrollView.adjustedContentInset.top),
+            in: scrollView
+        )
+        focusWork.verticalScrollBox.hold(
+            target.y,
+            axis: .vertical,
+            for: animated ? (fast ? 0.35 : 0.45) : 0.25
+        )
         TVScrollMove.move(
             scrollView,
-            to: CGPoint(x: scrollView.contentOffset.x, y: top - scrollView.adjustedContentInset.top),
+            to: target,
             animated: animated,
             duration: fast ? 0.18 : 0.3
         )
@@ -10657,6 +10803,7 @@ struct TVHomeView: View {
         let animation = (isFastScrolling || fastNavigation)
             ? TVHomeLayout.fastVerticalScrollAnimation
             : TVHomeLayout.verticalScrollAnimation
+        focusWork.verticalScrollBox.releaseHold()
         withAnimation(animation) {
             proxy.scrollTo(previousSection.id, anchor: .top)
         }
@@ -10715,16 +10862,17 @@ struct TVHomeView: View {
                             : TVHomeLayout.verticalScrollAnimation
                         TVHomeDebugTrace.log("🚀 [SCROLL_TO] section=\(section.id) anchor=top anim=\(isFastScrolling || fastNavigation ? "FAST" : "NORMAL")")
                         if !moveHome(to: section.id, fast: isFastScrolling || fastNavigation) {
+                            focusWork.verticalScrollBox.releaseHold()
                             withAnimation(animation) {
                                 verticalScrollProxy.scrollTo(section.id, anchor: .top)
                             }
                         }
                     } else {
-                        var transaction = Transaction(animation: nil)
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) {
-                            verticalScrollProxy.scrollTo(section.id, anchor: .top)
-                        }
+                        scrollViewportImmediately(
+                            proxy: verticalScrollProxy,
+                            sectionID: section.id,
+                            anchor: .top
+                        )
                     }
                     let cardKey = TVHomeCardIdentity.placeholderKey(rowID: section.id, index: placeholderIndex)
                     noteCardFocusEcho(cardKey)
@@ -10744,6 +10892,7 @@ struct TVHomeView: View {
                 title: section.title,
                 showsSectionTitle: true,
                 horizontalEdgeInset: horizontalEdgeInset,
+                cardSizeRaw: cardAppearance.cardSize,
                 folders: section.collectionFolders,
                 initialScrollIndex: rowScrollStore.index(for: section.id),
                 onScrollIndexChange: { newIndex in
@@ -10780,28 +10929,29 @@ struct TVHomeView: View {
                     if changedRow {
                         focusedRowIndex = index
                         if suppressReturnFocusAnimations || pendingInitialFocusCardKey != nil {
-                            var transaction = Transaction(animation: nil)
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) {
-                                verticalScrollProxy.scrollTo(section.id, anchor: .top)
-                            }
+                            scrollViewportImmediately(
+                                proxy: verticalScrollProxy,
+                                sectionID: section.id,
+                                anchor: .top
+                            )
                         } else {
                             let animation = (isFastScrolling || fastNavigation)
                                 ? TVHomeLayout.fastVerticalScrollAnimation
                                 : TVHomeLayout.verticalScrollAnimation
                             TVHomeDebugTrace.log("🚀 [SCROLL_TO] section=\(section.id) anchor=top anim=\(isFastScrolling || fastNavigation ? "FAST" : "NORMAL")")
                             if !moveHome(to: section.id, fast: isFastScrolling || fastNavigation) {
+                                focusWork.verticalScrollBox.releaseHold()
                                 withAnimation(animation) {
                                     verticalScrollProxy.scrollTo(section.id, anchor: .top)
                                 }
                             }
                         }
                     } else {
-                        var transaction = Transaction(animation: nil)
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) {
-                            verticalScrollProxy.scrollTo(section.id, anchor: .top)
-                        }
+                        scrollViewportImmediately(
+                            proxy: verticalScrollProxy,
+                            sectionID: section.id,
+                            anchor: .top
+                        )
                     }
                     noteCardFocusEcho(cardKey)
                     settleFolderFocus(folder, in: section.id)
@@ -10838,6 +10988,7 @@ struct TVHomeView: View {
                 showAddonName: catalogAddonNames,
                 showsSectionTitle: true,
                 horizontalEdgeInset: horizontalEdgeInset,
+                cardSizeRaw: cardAppearance.cardSize,
                 items: section.items,
                 progressByItemId: (section.id == TVHomeSection.continueWatchingId || section.id == TVHomeSection.upcomingId)
                     ? continueWatchingByMetaId : [:],
@@ -10888,11 +11039,11 @@ struct TVHomeView: View {
                     if changedRow {
                         focusedRowIndex = index
                         if suppressReturnFocusAnimations || pendingInitialFocusCardKey != nil {
-                            var transaction = Transaction(animation: nil)
-                            transaction.disablesAnimations = true
-                            withTransaction(transaction) {
-                                verticalScrollProxy.scrollTo(section.id, anchor: .top)
-                            }
+                            scrollViewportImmediately(
+                                proxy: verticalScrollProxy,
+                                sectionID: section.id,
+                                anchor: .top
+                            )
                         } else {
                             let animation = (isFastScrolling || fastNavigation)
                                 ? TVHomeLayout.fastVerticalScrollAnimation
@@ -10901,17 +11052,18 @@ struct TVHomeView: View {
                                 "🚀 [SCROLL_TO] section=\(section.id) anchor=top fromRow=\(focusedRowIndex) toRow=\(index) anim=\(isFastScrolling || fastNavigation ? "FAST(0.18s)" : "NORMAL(0.28s)")"
                             )
                             if !moveHome(to: section.id, fast: isFastScrolling || fastNavigation) {
+                                focusWork.verticalScrollBox.releaseHold()
                                 withAnimation(animation) {
                                     verticalScrollProxy.scrollTo(section.id, anchor: .top)
                                 }
                             }
                         }
                     } else {
-                        var transaction = Transaction(animation: nil)
-                        transaction.disablesAnimations = true
-                        withTransaction(transaction) {
-                            verticalScrollProxy.scrollTo(section.id, anchor: .top)
-                        }
+                        scrollViewportImmediately(
+                            proxy: verticalScrollProxy,
+                            sectionID: section.id,
+                            anchor: .top
+                        )
                     }
                     noteCardFocusEcho(cardKey)
                     settleCatalogFocus(on: meta, in: section.id)
@@ -11002,14 +11154,13 @@ struct TVHomeView: View {
             + "_\(homeCalendarToday ? calendarToday.metas.count : 0)"
     }
 
-    /// Finds the saved card without assuming that section or card IDs contain
-    /// no separators. The lazy vertical stack must know the distant section
-    /// before its card can run the existing initial-focus callback.
-    private func initialFocusLocation(
+    /// Finds a card's section and item index without assuming that section or
+    /// card IDs contain no separators. The lazy vertical stack must know the
+    /// distant section before its card can run the initial-focus callback.
+    private func focusLocation(
+        for focusKey: String,
         in sections: [TVHomeSection]
     ) -> (sectionIndex: Int, sectionID: String, cardIndex: Int)? {
-        guard let focusKey = initialFocusCardKey else { return nil }
-
         for (sectionIndex, section) in sections.enumerated() {
             let prefix = "\(section.id)\u{1}"
             guard focusKey.hasPrefix(prefix) else { continue }
@@ -11054,6 +11205,55 @@ struct TVHomeView: View {
             }
         }
         return nil
+    }
+
+    private func initialFocusLocation(
+        in sections: [TVHomeSection]
+    ) -> (sectionIndex: Int, sectionID: String, cardIndex: Int)? {
+        guard let focusKey = initialFocusCardKey else { return nil }
+        return focusLocation(for: focusKey, in: sections)
+    }
+
+    private func verticalScrollAnchor(
+        for section: TVHomeSection,
+        cardIndex: Int
+    ) -> (gridRowIndex: Int, anchor: UnitPoint) {
+        let isGridCatalogSection = isGridLayout
+            && section.collectionFolders.isEmpty
+            && section.id != TVHomeSection.continueWatchingId
+            && section.id != TVHomeSection.upcomingId
+            && section.id != TVHomeSection.calendarTodayId
+        let gridRowIndex: Int
+        if isGridCatalogSection && TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow) {
+            gridRowIndex = cardIndex % TVHomeGridLayout.clampedRows(gridRows)
+        } else if isGridCatalogSection {
+            gridRowIndex = cardIndex / TVHomeGridLayout.clampedItemsPerRow(gridItemsPerRow)
+        } else {
+            gridRowIndex = 0
+        }
+        let scrollAnchor: UnitPoint
+        switch gridRowIndex {
+        case 1:
+            scrollAnchor = .center
+        case 2...:
+            scrollAnchor = .bottom
+        default:
+            scrollAnchor = .top
+        }
+        return (gridRowIndex, scrollAnchor)
+    }
+
+    private func scrollViewportImmediately(
+        proxy: ScrollViewProxy,
+        sectionID: String,
+        anchor: UnitPoint
+    ) {
+        focusWork.verticalScrollBox.releaseHold()
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(sectionID, anchor: anchor)
+        }
     }
 
     private func retargetOutOfPreviewGridFocusIfNeeded(in sections: [TVHomeSection]) {
@@ -11108,11 +11308,25 @@ struct TVHomeView: View {
         preparedFocusLayout = homeLayout
         guard !didPrepareInitialFocusViewport else { return }
         retargetOutOfPreviewGridFocusIfNeeded(in: sections)
+        let viewportFocusKey = initialFocusCardKey ?? store.lastFocusedCardID
         TVHomeDebugTrace.log(
-            "home.prepareInitialFocusViewport start target=\(initialFocusCardKey ?? "nil") "
+            "home.prepareInitialFocusViewport start target=\(viewportFocusKey ?? "nil") "
                 + "sections=\(sections.count) hasLoaded=\(store.hasLoaded)"
         )
-        guard let location = initialFocusLocation(in: sections) else {
+        guard let viewportFocusKey else {
+            if !store.hasLoaded {
+                if pendingInitialFocusCardKey == nil {
+                    pendingInitialFocusCardKey = store.lastFocusedCardID
+                }
+                TVHomeDebugTrace.log(
+                    "home.prepareInitialFocusViewport awaiting catalogs for target=\(pendingInitialFocusCardKey ?? "nil")"
+                )
+                return
+            }
+            didPrepareInitialFocusViewport = true
+            return
+        }
+        guard let location = focusLocation(for: viewportFocusKey, in: sections) else {
             // Keep a saved target alive while progressive loading has not yet
             // published its section. Once the final tree is known, fall back
             // safely to normal first-row focus if that card truly disappeared.
@@ -11155,28 +11369,9 @@ struct TVHomeView: View {
             focusedSectionId = location.sectionID
             rowScrollStore.setIndex(location.cardIndex, for: location.sectionID)
         }
-        let isGridCatalogSection = isGridLayout
-            && targetSection.collectionFolders.isEmpty
-            && targetSection.id != TVHomeSection.continueWatchingId
-            && targetSection.id != TVHomeSection.upcomingId
-            && targetSection.id != TVHomeSection.calendarTodayId
-        let gridRowIndex: Int
-        if isGridCatalogSection && TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow) {
-            gridRowIndex = location.cardIndex % TVHomeGridLayout.clampedRows(gridRows)
-        } else if isGridCatalogSection {
-            gridRowIndex = location.cardIndex / TVHomeGridLayout.clampedItemsPerRow(gridItemsPerRow)
-        } else {
-            gridRowIndex = 0
-        }
-        let scrollAnchor: UnitPoint
-        switch gridRowIndex {
-        case 1:
-            scrollAnchor = .center
-        case 2...:
-            scrollAnchor = .bottom
-        default:
-            scrollAnchor = .top
-        }
+        let placement = verticalScrollAnchor(for: targetSection, cardIndex: location.cardIndex)
+        let gridRowIndex = placement.gridRowIndex
+        let scrollAnchor = placement.anchor
         TVHomeDebugTrace.log(
             "home.prepareInitialFocusViewport target located: sectionIndex=\(location.sectionIndex) "
                 + "sectionID=\(location.sectionID) cardIndex=\(location.cardIndex)"
@@ -11186,42 +11381,33 @@ struct TVHomeView: View {
         // existing first-load behavior; align later grid rows even when their
         // section is already the first item in the vertical stack.
         guard location.sectionIndex > 0 || gridRowIndex > 0 else { return }
-        if !isGridLayout, moveHome(to: location.sectionID, fast: false, animated: false) {
-            return
-        }
-        var immediateTransaction = Transaction()
-        immediateTransaction.animation = nil
-        withTransaction(immediateTransaction) {
-            proxy.scrollTo(location.sectionID, anchor: scrollAnchor)
-        }
+        let targetSectionID = location.sectionID
+        let expectedViewportGeneration = viewportRestoreGeneration
+        scrollViewportImmediately(proxy: proxy, sectionID: targetSectionID, anchor: scrollAnchor)
         DispatchQueue.main.async {
-            guard self.isActive, !self.isFullScreenOverlayPresented else { return }
-            if !self.isGridLayout, self.moveHome(to: location.sectionID, fast: false, animated: false) {
-                return
-            }
-            var transaction = Transaction()
-            transaction.animation = nil
-            withTransaction(transaction) {
-                proxy.scrollTo(location.sectionID, anchor: scrollAnchor)
-            }
+            guard self.isActive,
+                  !self.isFullScreenOverlayPresented,
+                  self.viewportRestoreGeneration == expectedViewportGeneration,
+                  self.focusedSectionId == targetSectionID else { return }
+            self.scrollViewportImmediately(proxy: proxy, sectionID: targetSectionID, anchor: scrollAnchor)
         }
     }
 
     /// Catalog poster row estimate (title + strip + labels padding).
     private var estimatedCatalogRowHeight: CGFloat {
-        let imageHeight: CGFloat = homeLayout == "Compact" ? 255 : 315
-        let stripHeight = imageHeight + (posterLabels ? 48 : 0) + TVHomeLayout.stripVerticalPadding * 2
         // One 30pt Inter title line plus the row's 10pt internal spacing.
-        return stripHeight + TVHomeLayout.rowTitleBlock
+        TVCollectionFolderCardLayout.stripHeight(
+            layoutMode: homeLayout, scale: cardAppearance.sizeScale, showsLabels: posterLabels
+        ) + TVHomeLayout.rowTitleBlock
     }
 
     /// Collection folder row estimate. Curated templates may hide every folder
     /// label even when poster labels are enabled globally.
     private func estimatedCollectionRowHeight(for section: TVHomeSection) -> CGFloat {
-        let imageHeight: CGFloat = homeLayout == "Compact" ? 255 : 315
         let showsLabels = posterLabels && section.collectionFolders.contains { !$0.hideTitle }
-        let stripHeight = imageHeight + (showsLabels ? 48 : 0) + TVHomeLayout.stripVerticalPadding * 2
-        return stripHeight + TVHomeLayout.rowTitleBlock
+        return TVCollectionFolderCardLayout.stripHeight(
+            layoutMode: homeLayout, scale: cardAppearance.sizeScale, showsLabels: showsLabels
+        ) + TVHomeLayout.rowTitleBlock
     }
 
     private func estimatedHeight(for section: TVHomeSection) -> CGFloat {
@@ -12022,10 +12208,11 @@ struct TVHomeView: View {
         let unpinned = fresh.filter { !$0.isPinnedCollection }
         let merged = homeOrderedSections(pinned + catalogRows + unpinned)
         TVHomeCatalogOrder.scheduleSnapshotWrite(merged)
-        // Compare ids *and* folder tile shapes / titles so edits like switching
-        // Poster ↔ Landscape actually re-render Home (id-only checks skip them).
-        let currentSignature = collectionSectionsSignature(store.sections)
-        let nextSignature = collectionSectionsSignature(merged)
+        // Compare ids *and* folder tile shapes / titles / sources so edits
+        // like switching Poster ↔ Landscape or changing a folder's TMDB list
+        // actually re-render Home (id-only checks skip them).
+        let currentSignature = Self.collectionSectionsSignature(store.sections)
+        let nextSignature = Self.collectionSectionsSignature(merged)
         if currentSignature != nextSignature {
             store.sections = merged
         }
@@ -12035,11 +12222,11 @@ struct TVHomeView: View {
         await load(for: identity, forceReload: true)
     }
 
-    private func collectionSectionsSignature(_ sections: [TVHomeSection]) -> String {
+    static func collectionSectionsSignature(_ sections: [TVHomeSection]) -> String {
         sections.map { section in
             let folders = section.collectionFolders
                 .map {
-                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero)"
+                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero):\($0.sources.map(\.routeKey).joined(separator: "\u{1f}"))"
                 }
                 .joined(separator: ",")
             return "\(section.id)|\(section.title)|\(section.isPinnedCollection)|\(folders)"
@@ -12374,6 +12561,7 @@ struct TVHomeView: View {
             customPosterURLPattern: appearance.customPosterURLPattern,
             customPosterScreen: collectionHome == nil ? .home : .collections,
             customPosterEnabledScreens: appearance.customPosterEnabledScreens,
+            cardSizeScale: AppCardStyle.cardSizeScale(for: appearance.cardSize),
             displayScale: UIScreen.main.scale
         )
         focusWork.posterPrefetchTask?.cancel()
@@ -13600,9 +13788,28 @@ struct TVHomeView: View {
             }
         case .mdblist:
             Task.detached(priority: .utility) {
-                _ = await MdbListProgressService.syncWatchedHistory()
+                let before = Self.mdbListWatchedSeriesSignature(profileId: profileID)
+                let synced = await MdbListProgressService.syncWatchedHistory()
+                guard synced else { return }
+                let after = Self.mdbListWatchedSeriesSignature(profileId: profileID)
+                guard before != after else { return }
+                await MainActor.run {
+                    guard collectionHome == nil,
+                          profileID == ContinueWatchingStore.activeProfileId,
+                          selectedProgressSource == .mdblist else { return }
+                    scheduleContinueWatchingRefresh()
+                }
             }
         }
+    }
+
+    nonisolated private static func mdbListWatchedSeriesSignature(profileId: String?) -> Set<String> {
+        let items = WatchedStore.items(profileId: profileId).filter {
+            $0.meta.isSeries && $0.isVisible(under: .mdblist)
+        }
+        return Set(items.map {
+            "\($0.meta.id.lowercased())|\($0.season ?? -1)|\($0.episode ?? -1)"
+        })
     }
 
     private var selectedProgressSource: TraktWatchProgressSource {
@@ -14364,12 +14571,64 @@ enum TVHomeCatalogOrder {
         HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogExplicitEnabled)
         HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogCustomTitles)
         HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogDeleted)
+        HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogAddonManifestOrder)
         ProfileSettings.current.removeObject(forKey: SettingsKey.homeCatalogTitles)
         let storageKey = snapshotStorageKey(for: ProfileSettings.current)
         LargePayloadStore.remove(key: storageKey, directory: snapshotDirectoryName)
         invalidateSnapshotCache(for: storageKey)
         NotificationCenter.default.post(name: changedNotification, object: nil)
         NotificationCenter.default.post(name: snapshotChangedNotification, object: nil)
+    }
+
+    static func isFollowAddonOrderEnabled(in settings: UserDefaults = ProfileSettings.current) -> Bool {
+        settings.object(forKey: SettingsKey.followAddonCatalogOrder) as? Bool ?? false
+    }
+
+    static func setFollowAddonOrderEnabled(_ enabled: Bool, in settings: UserDefaults = ProfileSettings.current) {
+        let previous = isFollowAddonOrderEnabled(in: settings)
+        settings.set(enabled, forKey: SettingsKey.followAddonCatalogOrder)
+        if previous != enabled {
+            NotificationCenter.default.post(name: changedNotification, object: nil)
+        }
+    }
+
+    static func manifestCatalogOrderMap(in settings: UserDefaults = ProfileSettings.current) -> [String: [String]] {
+        guard let data = HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogAddonManifestOrder, in: settings),
+              let map = try? JSONDecoder().decode([String: [String]].self, from: data) else {
+            return [:]
+        }
+        return map
+    }
+
+    static func recordManifestCatalogOrder(
+        _ catalogKeys: [String],
+        forManifestURL url: URL,
+        in settings: UserDefaults = ProfileSettings.current
+    ) {
+        recordManifestCatalogOrders([(manifestURL: url, catalogKeys: catalogKeys)], in: settings)
+    }
+
+    static func recordManifestCatalogOrders(
+        _ entries: [(manifestURL: URL, catalogKeys: [String])],
+        in settings: UserDefaults = ProfileSettings.current
+    ) {
+        guard !entries.isEmpty else { return }
+        var map = manifestCatalogOrderMap(in: settings)
+        var didChange = false
+        for entry in entries {
+            let normalizedURL = CinemetaCatalogRepository.normalizedManifestURL(from: entry.manifestURL.absoluteString)?.absoluteString
+                ?? entry.manifestURL.absoluteString
+            let normalizedKeys = normalizedOrder(entry.catalogKeys)
+            if map[normalizedURL] != normalizedKeys {
+                map[normalizedURL] = normalizedKeys
+                didChange = true
+            }
+        }
+        guard didChange else { return }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(map) else { return }
+        _ = HomeCatalogPayloadStore.write(data, forKey: SettingsKey.homeCatalogAddonManifestOrder, in: settings)
     }
 
     static func syncedOrder() -> [String] {
@@ -14542,43 +14801,272 @@ enum TVHomeCatalogOrder {
     /// Saved order first (rows the user has placed), then any new rows in
     /// their natural position order — mirrors Android's orderedKeys behavior.
     /// Falls back to the account-synced order when no local reorder exists.
+    /// When `followAddonCatalogOrder` is enabled, catalog rows follow each
+    /// add-on's manifest order while keeping the saved custom order intact.
     static func apply(to sections: [TVHomeSection]) -> [TVHomeSection] {
-        let localOrder = savedOrder()
-        let syncedKeys = syncedOrder()
-        // Prefer the local Settings reorder; otherwise honor the account layout
-        // (including `collection_<id>` slots among catalogs).
-        let order = localOrder.isEmpty ? syncedKeys : localOrder
-        guard !order.isEmpty else { return sections }
+        guard !sections.isEmpty else { return sections }
+        let targets = sections.map {
+            OrderTarget(
+                id: $0.id,
+                settingsKey: $0.catalogSettingsKey,
+                manifestURL: $0.manifestURL,
+                isCollection: $0.isCollectionRow,
+                isPinnedCollection: $0.isCollectionRow && $0.isPinnedCollection
+            )
+        }
+        let customOrder = effectiveOrderKeys()
+        let followAddonOrder = isFollowAddonOrderEnabled() && !targets.allSatisfy(\.isPinnedCollection)
+        let sortedIndices = orderedIndices(
+            for: targets,
+            customOrder: customOrder,
+            followAddonOrder: followAddonOrder,
+            in: ProfileSettings.current
+        )
+        return sortedIndices.map { sections[$0] }
+    }
+
+    static func applyAddonOrder(
+        toSnapshotRows rows: [SnapshotRow],
+        pinnedCollectionIDs: Set<String> = [],
+        in settings: UserDefaults = ProfileSettings.current
+    ) -> [SnapshotRow] {
+        guard !rows.isEmpty else { return rows }
+        let targets = rows.map { row in
+            let isCollection = row.id.hasPrefix(TVHomeSection.collectionIdPrefix)
+            let collectionID = isCollection
+                ? String(row.id.dropFirst(TVHomeSection.collectionIdPrefix.count))
+                : ""
+            return OrderTarget(
+                id: row.id,
+                settingsKey: row.settingsKey,
+                manifestURL: row.manifestURL,
+                isCollection: isCollection,
+                isPinnedCollection: isCollection && pinnedCollectionIDs.contains(collectionID)
+            )
+        }
+        let sortedIndices = orderedIndices(
+            for: targets,
+            customOrder: effectiveOrderKeys(),
+            followAddonOrder: true,
+            in: settings
+        )
+        return sortedIndices.map { rows[$0] }
+    }
+
+    private struct OrderTarget {
+        let id: String
+        let settingsKey: String?
+        let manifestURL: String?
+        let isCollection: Bool
+        let isPinnedCollection: Bool
+    }
+
+    private static func orderKeys(for target: OrderTarget) -> [String] {
+        var keys = [target.id]
+        let normalized = sectionOrderKey(target.id)
+        if normalized != target.id {
+            keys.append(normalized)
+        }
+        if let settingsKey = target.settingsKey, !keys.contains(settingsKey) {
+            keys.append(settingsKey)
+        }
+        return keys
+    }
+
+    private static func bestOrderIndex(for target: OrderTarget, in indexByKey: [String: Int]) -> Int? {
+        for key in orderKeys(for: target) {
+            if let index = indexByKey[key] {
+                return index
+            }
+        }
+        return nil
+    }
+
+    private static func orderedIndicesByCustomOrder(
+        _ indices: [Int],
+        targets: [OrderTarget],
+        customOrder: [String]
+    ) -> [Int] {
+        guard !customOrder.isEmpty, indices.count > 1 else { return indices }
         var indexByKey: [String: Int] = [:]
-        for (index, key) in order.enumerated() where indexByKey[key] == nil {
+        for (index, key) in customOrder.enumerated() where indexByKey[key] == nil {
             indexByKey[key] = index
         }
-        func orderKeys(for section: TVHomeSection) -> [String] {
-            var keys = [section.id]
-            let normalized = sectionOrderKey(section.id)
-            if normalized != section.id {
-                keys.append(normalized)
+        let known = indices
+            .filter { bestOrderIndex(for: targets[$0], in: indexByKey) != nil }
+            .sorted {
+                let lhs = bestOrderIndex(for: targets[$0], in: indexByKey) ?? 0
+                let rhs = bestOrderIndex(for: targets[$1], in: indexByKey) ?? 0
+                return lhs != rhs ? lhs < rhs : $0 < $1
             }
-            if let settingsKey = section.catalogSettingsKey, !keys.contains(settingsKey) {
-                keys.append(settingsKey)
-            }
-            return keys
+        let unknown = indices.filter { bestOrderIndex(for: targets[$0], in: indexByKey) == nil }
+        return known + unknown
+    }
+
+    private static func orderedIndices(
+        for targets: [OrderTarget],
+        customOrder: [String],
+        followAddonOrder: Bool,
+        in settings: UserDefaults
+    ) -> [Int] {
+        let allIndices = Array(targets.indices)
+        guard followAddonOrder else {
+            return orderedIndicesByCustomOrder(allIndices, targets: targets, customOrder: customOrder)
         }
-        func bestIndex(for section: TVHomeSection) -> Int? {
-            for key in orderKeys(for: section) {
-                if let index = indexByKey[key] {
-                    return index
-                }
+
+        let pinnedIndices = orderedIndicesByCustomOrder(
+            allIndices.filter { targets[$0].isPinnedCollection },
+            targets: targets,
+            customOrder: customOrder
+        )
+        let unpinnedIndices = allIndices.filter { !targets[$0].isPinnedCollection }
+        let catalogIndices = unpinnedIndices.filter { !targets[$0].isCollection }
+        let unpinnedCollectionIndices = unpinnedIndices.filter { targets[$0].isCollection }
+
+        let configuredURLs = CinemetaCatalogRepository.configuredStreamAddonManifestURLs(in: settings)
+        var addonIndexByURL: [String: Int] = [:]
+        for (idx, url) in configuredURLs.enumerated() {
+            let normalized = CinemetaCatalogRepository.normalizedManifestURL(from: url.absoluteString)?.absoluteString
+                ?? url.absoluteString
+            if addonIndexByURL[normalized] == nil {
+                addonIndexByURL[normalized] = idx
+            }
+        }
+        let manifestOrders = manifestCatalogOrderMap(in: settings)
+        let cinemetaURL = CinemetaCatalogRepository.normalizedManifestURL(
+            from: "https://v3-cinemeta.strem.io/manifest.json"
+        )?.absoluteString
+        let cinemetaDefaultCatalogRank: [String: Int] = [
+            "com.linvo.cinemeta_movie_top": 0,
+            "movie_top": 0,
+            "com.linvo.cinemeta_series_top": 1,
+            "series_top": 1,
+            "com.linvo.cinemeta_movie_imdbRating": 2,
+            "movie_rating": 2,
+            "com.linvo.cinemeta_series_imdbRating": 3,
+            "series_rating": 3
+        ]
+
+        struct CatalogRank: Comparable {
+            let tier: Int
+            let addonIndex: Int
+            let catalogIndex: Int
+            let offset: Int
+
+            static func < (lhs: CatalogRank, rhs: CatalogRank) -> Bool {
+                if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
+                if lhs.addonIndex != rhs.addonIndex { return lhs.addonIndex < rhs.addonIndex }
+                if lhs.catalogIndex != rhs.catalogIndex { return lhs.catalogIndex < rhs.catalogIndex }
+                return lhs.offset < rhs.offset
+            }
+        }
+
+        func manifestURLForTarget(_ target: OrderTarget) -> String? {
+            if let raw = target.manifestURL,
+               let normalized = CinemetaCatalogRepository.normalizedManifestURL(from: raw)?.absoluteString {
+                return normalized
+            }
+            if ["movie_top", "series_top", "movie_rating", "series_rating"].contains(target.id)
+                || target.settingsKey?.hasPrefix("\(CinemetaCatalogRepository.cinemetaAddonId)_") == true {
+                return cinemetaURL
             }
             return nil
         }
-        let known = sections
-            .filter { bestIndex(for: $0) != nil }
-            .sorted {
-                (bestIndex(for: $0) ?? 0) < (bestIndex(for: $1) ?? 0)
+
+        func catalogMetadata(for offset: Int) -> (rank: CatalogRank, blockID: String) {
+            let target = targets[offset]
+            if let url = manifestURLForTarget(target), let addonIndex = addonIndexByURL[url] {
+                let catalogKeys = manifestOrders[url] ?? []
+                var catalogIndex: Int?
+                for key in orderKeys(for: target) {
+                    if let idx = catalogKeys.firstIndex(of: key) {
+                        catalogIndex = idx
+                        break
+                    }
+                }
+                if catalogIndex == nil, url == cinemetaURL {
+                    for key in orderKeys(for: target) {
+                        if let idx = cinemetaDefaultCatalogRank[key] {
+                            catalogIndex = idx
+                            break
+                        }
+                    }
+                }
+                return (
+                    CatalogRank(tier: 1, addonIndex: addonIndex, catalogIndex: catalogIndex ?? Int.max, offset: offset),
+                    "addon:\(url)"
+                )
+            }
+            return (
+                CatalogRank(tier: 0, addonIndex: 0, catalogIndex: 0, offset: offset),
+                "builtin:\(offset)"
+            )
         }
-        let unknown = sections.filter { bestIndex(for: $0) == nil }
-        return known + unknown
+
+        let rankedCatalogs = catalogIndices.map { offset -> (offset: Int, rank: CatalogRank, blockID: String) in
+            let meta = catalogMetadata(for: offset)
+            return (offset, meta.rank, meta.blockID)
+        }.sorted { $0.rank < $1.rank }
+
+        guard !unpinnedCollectionIndices.isEmpty else {
+            return pinnedIndices + rankedCatalogs.map(\.offset)
+        }
+
+        var customIndexByKey: [String: Int] = [:]
+        for (index, key) in customOrder.enumerated() where customIndexByKey[key] == nil {
+            customIndexByKey[key] = index
+        }
+
+        // Group sorted catalogs into contiguous source blocks so an unpinned
+        // collection never splits an add-on's manifest block.
+        var blocks: [(blockID: String, offsets: [Int], minCustomPos: Int?)] = []
+        for entry in rankedCatalogs {
+            let pos = bestOrderIndex(for: targets[entry.offset], in: customIndexByKey)
+            if let lastIndex = blocks.indices.last, blocks[lastIndex].blockID == entry.blockID {
+                blocks[lastIndex].offsets.append(entry.offset)
+                if let pos {
+                    blocks[lastIndex].minCustomPos = min(blocks[lastIndex].minCustomPos ?? pos, pos)
+                }
+            } else {
+                blocks.append((entry.blockID, [entry.offset], pos))
+            }
+        }
+
+        // Place each unpinned collection before the first block whose earliest
+        // custom position is after the collection's custom position; unplaced
+        // collections trail after all catalog blocks.
+        var collectionsBySlot: [[Int]] = Array(repeating: [], count: blocks.count + 1)
+        for colOffset in unpinnedCollectionIndices {
+            guard let colPos = bestOrderIndex(for: targets[colOffset], in: customIndexByKey) else {
+                collectionsBySlot[blocks.count].append(colOffset)
+                continue
+            }
+            var slot = blocks.count
+            for (blockIndex, block) in blocks.enumerated() {
+                if let blockPos = block.minCustomPos, blockPos > colPos {
+                    slot = blockIndex
+                    break
+                }
+            }
+            collectionsBySlot[slot].append(colOffset)
+        }
+
+        for slot in collectionsBySlot.indices where collectionsBySlot[slot].count > 1 {
+            collectionsBySlot[slot].sort {
+                let lhs = bestOrderIndex(for: targets[$0], in: customIndexByKey) ?? Int.max
+                let rhs = bestOrderIndex(for: targets[$1], in: customIndexByKey) ?? Int.max
+                return lhs != rhs ? lhs < rhs : $0 < $1
+            }
+        }
+
+        var orderedUnpinned: [Int] = []
+        orderedUnpinned.reserveCapacity(unpinnedIndices.count)
+        for (blockIndex, block) in blocks.enumerated() {
+            orderedUnpinned.append(contentsOf: collectionsBySlot[blockIndex])
+            orderedUnpinned.append(contentsOf: block.offsets)
+        }
+        orderedUnpinned.append(contentsOf: collectionsBySlot[blocks.count])
+        return pinnedIndices + orderedUnpinned
     }
 
     /// Home's row order: pinned collections above every other row, and each
@@ -14918,7 +15406,28 @@ enum TVHomeCatalogOrder {
         var items: [[String: Any]] = []
         var seenCollectionIds = Set<String>()
         let visibility = homeVisibilityContext()
-        for row in snapshotRows() {
+        let rawRows = snapshotRows()
+        let customOrder = effectiveOrderKeys()
+        let orderedRows: [SnapshotRow]
+        if isFollowAddonOrderEnabled(), !customOrder.isEmpty {
+            let targets = rawRows.map {
+                OrderTarget(
+                    id: $0.id,
+                    settingsKey: $0.settingsKey,
+                    manifestURL: $0.manifestURL,
+                    isCollection: $0.id.hasPrefix(TVHomeSection.collectionIdPrefix),
+                    isPinnedCollection: false
+                )
+            }
+            orderedRows = orderedIndicesByCustomOrder(
+                Array(rawRows.indices),
+                targets: targets,
+                customOrder: customOrder
+            ).map { rawRows[$0] }
+        } else {
+            orderedRows = rawRows
+        }
+        for row in orderedRows {
             guard let settingsKey = row.settingsKey else { continue }
 
             if settingsKey.hasPrefix(TVHomeSection.collectionIdPrefix) {
@@ -16353,13 +16862,21 @@ final class TVHomeStore: ObservableObject {
 
     @MainActor
     private func acceptDeferredAddonRows(_ rows: [TVHomeSection]) {
+        var nextOrder: [String] = []
+        var seen = Set<String>()
         for row in rows where Self.isEligibleDeferredCatalogRow(row) {
             guard !deferredFailedIDs.contains(row.id) else { continue }
-            if deferredAddonRowsByID[row.id] == nil {
-                deferredAddonRowOrder.append(row.id)
+            if seen.insert(row.id).inserted {
+                nextOrder.append(row.id)
             }
             deferredAddonRowsByID[row.id] = row
         }
+        for existingID in deferredAddonRowOrder where !deferredFailedIDs.contains(existingID) && deferredAddonRowsByID[existingID] != nil {
+            if seen.insert(existingID).inserted {
+                nextOrder.append(existingID)
+            }
+        }
+        deferredAddonRowOrder = nextOrder
         let pendingViewportRows = deferredViewportWantedOrder.filter { deferredAddonRowsByID[$0] != nil }
         enqueueDeferredCatalogRows(pendingViewportRows, prioritizeFirst: true)
     }

@@ -1029,6 +1029,80 @@ enum AddonRatingsService {
     /// which providers can contribute. Details and Top Shelf keep using their existing title-only
     /// cache through `fetchHomeHeroRatings`.
     static func heroRatingsConfigurationIdentity(defaults: UserDefaults = ProfileSettings.current) -> String {
+        HeroRatingsIdentityMemo.shared.value(
+            defaults: defaults,
+            profileID: ProfileSettings.activeProfileID ?? "default"
+        ) {
+            computeHeroRatingsConfigurationIdentity(defaults: defaults)
+        }
+    }
+
+    /// Remembers `heroRatingsConfigurationIdentity` between settings changes.
+    ///
+    /// The identity copies the whole defaults domain (`dictionaryRepresentation`), filters and
+    /// sorts it and hashes the result twice. The Home hero asks for it several times in one body
+    /// pass (its cache key and its cached ratings, each twice) and again on every settle, on the
+    /// main thread, in the frame the hero crossfades. The answer only changes when a setting, a
+    /// provider credential or the active profile does, and each of those posts a notification.
+    private final class HeroRatingsIdentityMemo: @unchecked Sendable {
+        static let shared = HeroRatingsIdentityMemo()
+
+        /// Upper bound on how long an answer is reused, for a change that posts nothing.
+        private static let maximumAgeSeconds: TimeInterval = 5
+
+        private let lock = NSLock()
+        private var generation: UInt64 = 0
+        private var entry: (defaults: ObjectIdentifier, profileID: String, generation: UInt64, at: TimeInterval, value: String)?
+        private var observers: [NSObjectProtocol] = []
+
+        private init() {
+            let names: [Notification.Name] = [
+                UserDefaults.didChangeNotification,
+                AddonRatingsService.ratingsConfigurationChangedNotification,
+                ProviderCredentialStore.changedNotification,
+                ProfileSettings.activeProfileChangedNotification
+            ]
+            // `queue: nil` runs the block on the posting thread, so the answer is dropped before
+            // the code that changed the setting goes on to read the identity.
+            observers = names.map { name in
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    self?.invalidate()
+                }
+            }
+        }
+
+        func invalidate() {
+            lock.lock()
+            generation &+= 1
+            entry = nil
+            lock.unlock()
+        }
+
+        func value(defaults: UserDefaults, profileID: String, compute: () -> String) -> String {
+            let store = ObjectIdentifier(defaults)
+            let now = ProcessInfo.processInfo.systemUptime
+            lock.lock()
+            let startedAt = generation
+            if let entry, entry.defaults == store, entry.profileID == profileID,
+               entry.generation == startedAt, now - entry.at < Self.maximumAgeSeconds {
+                lock.unlock()
+                return entry.value
+            }
+            lock.unlock()
+
+            // Computed outside the lock: reading a credential can migrate it, which posts a change.
+            let value = compute()
+
+            lock.lock()
+            if generation == startedAt {
+                entry = (store, profileID, startedAt, now, value)
+            }
+            lock.unlock()
+            return value
+        }
+    }
+
+    private static func computeHeroRatingsConfigurationIdentity(defaults: UserDefaults) -> String {
         let ratingPrefixes = [
             "nuvio.tv.settings.integrations.mdbList",
             "nuvio.tv.settings.integrations.aniList",

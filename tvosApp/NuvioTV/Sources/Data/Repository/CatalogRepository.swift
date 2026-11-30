@@ -625,10 +625,13 @@ final class CinemetaCatalogRepository: CatalogRepository {
         let deleted = TVHomeCatalogOrder.deletedCatalogKeys()
             .sorted()
             .joined(separator: ",")
-        let order = TVHomeCatalogOrder.syncedCatalogOrderIndex()
-            .sorted { $0.key < $1.key }
-            .map { "\($0.key)=\($0.value)" }
-            .joined(separator: ",")
+        let followAddonOrder = TVHomeCatalogOrder.isFollowAddonOrderEnabled()
+        let order = followAddonOrder
+            ? ""
+            : TVHomeCatalogOrder.syncedCatalogOrderIndex()
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
         let customTitles = TVHomeCatalogOrder.customCatalogTitles()
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
@@ -639,7 +642,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
         }).sorted().joined(separator: "|")
         let explicitHomeKeys = visibility.explicitHomeKeys.sorted().joined(separator: ",")
         let showType = ProfileSettings.current.object(forKey: SettingsKey.homeCatalogShowType) as? Bool ?? true
-        return "cinemeta:\(cinemetaEnabled) simklPlan:\(simklPlanEnabled) urls:[\(urls)] disabled:[\(disabled)] disabledAddonIDs:[\(disabledAddonIDs)] disabledAddonNames:[\(disabledAddonNames)] deleted:[\(deleted)] order:[\(order)] customTitles:[\(customTitles)] folderSources:[\(folderSources)] explicitHome:[\(explicitHomeKeys)] showType:\(showType) metadata:[\(Self.metadataCacheContext)] homeTmdb:\(TmdbDetailsService.useHomeEnrichment) \(AniListSettings.sourceSignature)"
+        return "cinemeta:\(cinemetaEnabled) simklPlan:\(simklPlanEnabled) urls:[\(urls)] disabled:[\(disabled)] disabledAddonIDs:[\(disabledAddonIDs)] disabledAddonNames:[\(disabledAddonNames)] deleted:[\(deleted)] followAddonOrder:\(followAddonOrder) order:[\(order)] customTitles:[\(customTitles)] folderSources:[\(folderSources)] explicitHome:[\(explicitHomeKeys)] showType:\(showType) metadata:[\(Self.metadataCacheContext)] homeTmdb:\(TmdbDetailsService.useHomeEnrichment) \(AniListSettings.sourceSignature)"
     }
     private let baseURL = URL(string: "https://v3-cinemeta.strem.io")!
     private static var cachedMetaById: [String: NuvioMeta] = [:]
@@ -1442,6 +1445,14 @@ final class CinemetaCatalogRepository: CatalogRepository {
                 posterShape: catalog.posterShape
             )
         }
+        let manifestCatalogKeys = (manifest.catalogs ?? []).map { catalog in
+            TVHomeCatalogOrder.catalogSettingsKey(
+                addonId: manifest.id,
+                contentType: catalog.type,
+                catalogId: catalog.id
+            )
+        }
+        TVHomeCatalogOrder.recordManifestCatalogOrder(manifestCatalogKeys, forManifestURL: manifestURL)
         TVHomeCatalogOrder.replaceSnapshotRows(
             forAddonID: manifest.id,
             addonName: addonDisplayName,
@@ -1727,6 +1738,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     private func orderedAddonCatalogs(_ catalogs: [NuvioCatalog]) -> [NuvioCatalog] {
+        guard !TVHomeCatalogOrder.isFollowAddonOrderEnabled() else { return catalogs }
         // Order the add-on rows to match the account's Home layout. Rows the
         // account hasn't placed keep their natural (manifest) order, after the
         // placed ones — mirroring the phone/Google-TV apps.
