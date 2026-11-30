@@ -468,7 +468,8 @@ actor PlaybackStreamDiskCache {
         let available = budget.availableBytes(
             in: cacheDirectory.deletingLastPathComponent(),
             limit: maxCacheSizeBytes, preserving: cacheDirectory,
-            freeSpaceReserve: freeSpaceReserveBytes, freeSpaceProvider: freeSpaceProvider
+            freeSpaceReserve: freeSpaceReserveBytes, freeSpaceProvider: freeSpaceProvider,
+            currentSessionBytes: currentCachedBytes
         )
         // Failed removal of an older session must not grant nonexistent capacity.
         enforceSlidingWindow(playheadOffset: playheadOffset, limit: available)
@@ -652,10 +653,17 @@ final class PlaybackStreamDiskBudget: @unchecked Sendable {
 
     /// Returns capacity left for the preserved session after pruning other titles.
     /// The caller holds `lock` during mutations and this check.
+    ///
+    /// `currentSessionBytes` is the preserved session's own size when its cache already knows it.
+    /// That session's directory changes with every chunk it writes, so its remembered size never
+    /// matched and each write listed and sized every chunk file in it again: a write took 0.75 ms
+    /// with under a hundred chunks and 24 ms with six thousand (measured on a Mac), and the disk
+    /// actor that serves playback's reads was held for all of it.
     func availableBytes(
         in root: URL, limit: Int64, preserving current: URL,
         freeSpaceReserve: Int64 = PlaybackStreamDiskCache.defaultFreeSpaceReserveBytes,
-        freeSpaceProvider: ((URL) -> Int64)? = nil
+        freeSpaceProvider: ((URL) -> Int64)? = nil,
+        currentSessionBytes: Int64? = nil
     ) -> Int64 {
         guard let directories = try? FileManager.default.contentsOfDirectory(
             at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
@@ -663,12 +671,21 @@ final class PlaybackStreamDiskBudget: @unchecked Sendable {
         ) else { return 0 }
         let present = Set(directories)
         sizes = sizes.filter { $0.key.deletingLastPathComponent() != root || present.contains($0.key) }
+        let currentPath = current.resolvingSymlinksInPath().standardizedFileURL.path
+        let currentName = current.lastPathComponent
+        let isCurrentSession: (URL) -> Bool = { url in
+            url.lastPathComponent == currentName
+                && url.resolvingSymlinksInPath().standardizedFileURL.path == currentPath
+        }
         var sessions: [(url: URL, date: Date, bytes: Int64)] = []
         for directory in directories {
             guard let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey]),
                   values.isDirectory == true else { continue }
             let bytes: Int64
-            if let known = sizes[directory], known.date == values.contentModificationDate {
+            if let currentSessionBytes, isCurrentSession(directory) {
+                bytes = currentSessionBytes
+                sizes[directory] = (values.contentModificationDate, bytes)
+            } else if let known = sizes[directory], known.date == values.contentModificationDate {
                 bytes = known.bytes
             } else {
                 guard let files = try? FileManager.default.contentsOfDirectory(
@@ -680,10 +697,6 @@ final class PlaybackStreamDiskBudget: @unchecked Sendable {
                 sizes[directory] = (values.contentModificationDate, bytes)
             }
             sessions.append((directory, values.contentModificationDate ?? .distantPast, bytes))
-        }
-        let currentPath = current.resolvingSymlinksInPath().standardizedFileURL.path
-        let isCurrentSession: (URL) -> Bool = { url in
-            url.resolvingSymlinksInPath().standardizedFileURL.path == currentPath
         }
         let currentBytes = sessions.first { isCurrentSession($0.url) }?.bytes ?? 0
         var otherBytes = sessions.filter { !isCurrentSession($0.url) }.reduce(Int64(0)) { $0 + $1.bytes }

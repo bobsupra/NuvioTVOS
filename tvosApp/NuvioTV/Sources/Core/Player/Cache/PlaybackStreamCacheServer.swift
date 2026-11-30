@@ -512,6 +512,8 @@ actor PlaybackStreamCacheServer {
     private let burstSeconds: Double = 60.0
     private let burstFallbackBytes: Int64 = 256 * 1024 * 1024 // 256 MB fallback
     static let defaultBatchChunks = 4 // Default batch up to 4 chunks (8 MiB) per upstream request
+    /// Longest one upstream range request may take from start to finish.
+    static let upstreamResourceTimeoutSeconds: TimeInterval = 600
     let maxBatchChunks: Int
     private static let tailFetchSpanBytes: Int64 = 64 * 1024
 
@@ -630,6 +632,13 @@ actor PlaybackStreamCacheServer {
     private let transportRetryBaseDelay: TimeInterval
     private var transportRetryStreak = 0
     private var transportRetryNotBefore: Date?
+    /// Read-ahead's own backoff after a throttle signal (a 429/503, a timeout, repeated connection
+    /// failures). The first signal holds it for `rateLimitCooldown`; each further one with no
+    /// successful fetch in between doubles the hold, up to a minute. So a single hiccup costs
+    /// about a second of read-ahead, and an origin that keeps refusing is probed once a minute.
+    private var readAheadBackoffStreak = 0
+    private var readAheadResumeAt: Date?
+    private static let readAheadBackoffMaxSeconds: TimeInterval = 60
 
     static func defaultMaxConcurrentUpstream(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
         let gibPhysical = Double(physicalMemoryBytes) / 1_073_741_824.0
@@ -700,8 +709,12 @@ actor PlaybackStreamCacheServer {
         self.knownDiskChunks = self.diskCache.initialCachedChunkIndices
 
         let config = sessionConfiguration ?? URLSessionConfiguration.default
+        // Twenty seconds without a byte is a stalled connection. The whole-transfer limit is only a
+        // backstop: at 60 s a batch (32 MiB as the app configures it) had to average 4.5 Mbit/s per
+        // connection or be thrown away near its end and counted as a timeout, which throttled the
+        // session exactly when the link was already the slow part.
         config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForResource = Self.upstreamResourceTimeoutSeconds
         config.httpMaximumConnectionsPerHost = max(8, self.configuredMaxConcurrentUpstream + 2)
         self.urlSession = URLSession(configuration: config)
     }
@@ -852,7 +865,14 @@ actor PlaybackStreamCacheServer {
         checkThrottleRecovery()
         let coolingDown = throttleUntil.map { $0 > Date() } ?? false
         let transportCoolingDown = transportRetryNotBefore.map { $0 > Date() } ?? false
-        guard !coolingDown && !transportCoolingDown && !isThrottled else { return false }
+        // Read-ahead waits out the cooldowns above and its own backoff, and nothing longer. It used
+        // to stop for as long as `isThrottled` was set, which one upstream timeout sets for
+        // `throttleRecoveryInterval` (five minutes): playback then ran on demand fetches alone, one
+        // connection and a new request every batch, with nothing buffered ahead. A throttle still
+        // halves the concurrency this step may use, and an origin that keeps refusing is asked
+        // less and less often (`noteReadAheadThrottleSignal`).
+        let backingOff = readAheadResumeAt.map { $0 > Date() } ?? false
+        guard !coolingDown && !transportCoolingDown && !backingOff else { return false }
         let currentSeekGeneration = seekGeneration
         let playhead = effectiveAnchorOffset
         let totalLen = diskCache.fileLength
@@ -900,7 +920,8 @@ actor PlaybackStreamCacheServer {
             if Task.isCancelled { break }
             let isCached = await diskCache.isChunkCached(chunk)
             guard currentSeekGeneration == seekGeneration else { return dispatched > 0 }
-            if !isCached && inFlightDemandFetches[chunk] == nil && inFlightBatchFetches[chunk] == nil {
+            if !isCached && !isAwaitingPersistence(chunk)
+                && inFlightDemandFetches[chunk] == nil && inFlightBatchFetches[chunk] == nil {
                 let canPrefetch = await diskCache.canPrefetchChunk(
                     chunk, playheadOffset: playhead, evictBehindPlayhead: true
                 )
@@ -912,7 +933,8 @@ actor PlaybackStreamCacheServer {
                     let next = chunk + batchCount
                     let nextIsCached = await diskCache.isChunkCached(next)
                     guard currentSeekGeneration == seekGeneration else { return dispatched > 0 }
-                    if nextIsCached || inFlightDemandFetches[next] != nil || inFlightBatchFetches[next] != nil { break }
+                    if nextIsCached || isAwaitingPersistence(next)
+                        || inFlightDemandFetches[next] != nil || inFlightBatchFetches[next] != nil { break }
                     batchCount += 1
                 }
                 dispatchBatchFetch(startingAt: chunk, count: batchCount, priority: .forward)
@@ -1083,6 +1105,13 @@ actor PlaybackStreamCacheServer {
         return result
     }
 
+    /// The chunk was downloaded and is queued for the disk or being written now. Read-ahead looks
+    /// for chunks that are not on disk; without this, one that is on its way there counts as
+    /// missing and can be downloaded a second time.
+    private func isAwaitingPersistence(_ index: Int) -> Bool {
+        activeWrite?.index == index || pendingWrites.contains { $0.index == index }
+    }
+
     private func cachedCompleteChunk(_ index: Int) async -> Data? {
         if let cached = recentChunks[index] { return cached }
         if let write = activeWrite, write.index == index { return write.data }
@@ -1187,6 +1216,7 @@ actor PlaybackStreamCacheServer {
                 throw PlaybackStreamRangeError.invalidBodyLength
             }
             resetTransportRetryBackoff()
+            noteUpstreamSuccess()
             let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
             if elapsed > 0.05 { updateThroughput(Double(range.count) / elapsed) }
             lastSuccessfulFetchAt = Date()
@@ -1490,6 +1520,7 @@ actor PlaybackStreamCacheServer {
                     throw PlaybackStreamRangeError.invalidBodyLength
                 }
                 resetTransportRetryBackoff()
+                noteUpstreamSuccess()
                 let elapsed = CFAbsoluteTimeGetCurrent() - t0
                 if elapsed > 0.05 {
                     updateThroughput(Double(batchRange.count) / elapsed)
@@ -1682,6 +1713,7 @@ actor PlaybackStreamCacheServer {
 
     private func applyRateLimitThrottle(retryAfter: String?) -> TimeInterval {
         isThrottled = true
+        noteReadAheadThrottleSignal()
         throttleCeiling = maxConcurrentUpstream
         maxConcurrentUpstream = max(1, maxConcurrentUpstream / 2)
         rampInterval = min(Self.rampIntervalMax, max(Self.rampIntervalMin, rampInterval * 2))
@@ -1726,8 +1758,24 @@ actor PlaybackStreamCacheServer {
         transportRetryNotBefore = nil
     }
 
+    private func noteReadAheadThrottleSignal() {
+        readAheadBackoffStreak = min(readAheadBackoffStreak + 1, 16)
+        let hold = min(
+            Self.readAheadBackoffMaxSeconds,
+            rateLimitCooldown * pow(2.0, Double(readAheadBackoffStreak - 1))
+        )
+        readAheadResumeAt = max(readAheadResumeAt ?? .distantPast, Date().addingTimeInterval(hold))
+    }
+
+    /// The origin served a complete range: whatever it was refusing, it is not refusing now.
+    private func noteUpstreamSuccess() {
+        readAheadBackoffStreak = 0
+        readAheadResumeAt = nil
+    }
+
     private func noteUpstreamTimeout() {
         isThrottled = true
+        noteReadAheadThrottleSignal()
         maxConcurrentUpstream = max(1, maxConcurrentUpstream / 2)
         throttleCeiling = maxConcurrentUpstream
         rampInterval = min(Self.rampIntervalMax, max(Self.rampIntervalMin, rampInterval * 2))
