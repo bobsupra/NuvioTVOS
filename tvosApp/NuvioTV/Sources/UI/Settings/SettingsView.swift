@@ -3302,7 +3302,6 @@ private struct AppearanceSettingsView: View {
                     options: cardRadiusOptions,
                     accentColor: accentColor
                 )
-                .settingsEntryAnchor()
                 .onAppear {
                     if CardCornerRadiusOption(rawValue: cardCornerRadius) == nil {
                         cardCornerRadius = CardCornerRadiusOption.from(rawValue: cardCornerRadius).rawValue
@@ -3596,6 +3595,7 @@ private struct CustomPosterSettingsSection: View {
 
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
+    @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
     @State private var customPosterURLDraft = ""
 
     private var hasConfiguredURL: Bool {
@@ -3611,7 +3611,8 @@ private struct CustomPosterSettingsSection: View {
                 CardStyleLivePreview(
                     customPosterURLPattern: customPosterURLPattern,
                     cornerRadiusOption: cornerRadiusOption,
-                    isLiquidGlass: isLiquidGlass
+                    isLiquidGlass: isLiquidGlass,
+                    sizeScale: AppCardStyle.cardSizeScale(for: cardSize)
                 )
                 .id(customPosterURLPattern)
 
@@ -3690,9 +3691,9 @@ private struct CardStyleLivePreview: View {
     let isLiquidGlass: Bool
     var sizeScale: CGFloat = 1.0
 
-    private var portraitW: CGFloat { round(210 * sizeScale) }
-    private var portraitH: CGFloat { round(315 * sizeScale) }
-    private var landscapeW: CGFloat { round(560 * sizeScale) }
+    private var portraitW: CGFloat { AppCardStyle.scaled(140, by: sizeScale) }
+    private var portraitH: CGFloat { AppCardStyle.scaled(210, by: sizeScale) }
+    private var landscapeW: CGFloat { AppCardStyle.scaled(373, by: sizeScale) }
 
     @State private var selectedTitle = PreviewTitle.random()
     @State private var loadedMetadata: NuvioMeta?
@@ -3852,6 +3853,7 @@ private struct CardStyleLivePreview: View {
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.78), value: cornerRadiusOption)
         .animation(.spring(response: 0.32, dampingFraction: 0.78), value: isLiquidGlass)
+        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: sizeScale)
         .task(id: selectedTitle.id) {
             loadedMetadata = nil
             do {

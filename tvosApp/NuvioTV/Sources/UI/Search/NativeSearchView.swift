@@ -235,6 +235,7 @@ private enum NativeSearchGridMetrics {
     static func scaledLinearWidth(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(linearPosterWidth, by: scale) }
     static func scaledLinearHeight(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(linearPosterHeight, by: scale) }
     static func scaledGridWidth(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(gridPosterWidth, by: scale) }
+    static func scaledGridHeight(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(gridPosterHeight, by: scale) }
 }
 
 // MARK: - NativeSearchView
@@ -964,6 +965,12 @@ struct NativeSearchView: View {
     private func resultsGrid(isGridMode: Bool) -> some View {
         let cols = isGridMode ? gridModeColumns : linearModeColumns
         let colCount = isGridMode ? effectiveGridColumnCount : nativeGridColumnCount
+        let cardWidth = isGridMode
+            ? NativeSearchGridMetrics.scaledGridWidth(cardSizeScale)
+            : NativeSearchGridMetrics.scaledLinearWidth(cardSizeScale)
+        let cardHeight = isGridMode
+            ? NativeSearchGridMetrics.scaledGridHeight(cardSizeScale)
+            : NativeSearchGridMetrics.scaledLinearHeight(cardSizeScale)
 
         return ScrollViewReader { proxy in
             ScrollView {
@@ -975,8 +982,8 @@ struct NativeSearchView: View {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         PosterGridCard(
                             meta: item,
-                            width: NativeSearchGridMetrics.scaledLinearWidth(cardSizeScale),
-                            height: NativeSearchGridMetrics.scaledLinearHeight(cardSizeScale),
+                            width: cardWidth,
+                            height: cardHeight,
                             externalFocus: $focusedResultID,
                             retainFocusAppearance: overlayRestoreResultID == item.id,
                             onFocus: { _ in handleNativeResultFocusChange(true, focusID: item.id) },
@@ -1017,7 +1024,8 @@ struct NativeSearchView: View {
                             index: index,
                             columns: colCount,
                             mode: isGridMode ? 1 : 0,
-                            retainsFocusAppearance: overlayRestoreResultID == item.id
+                            retainsFocusAppearance: overlayRestoreResultID == item.id,
+                            width: cardWidth
                         ))
                         .disabled(overlayRestoreResultID != nil && overlayRestoreResultID != item.id)
                     }

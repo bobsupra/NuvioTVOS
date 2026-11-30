@@ -593,6 +593,9 @@ struct TVCatalogRow: View {
     var showAddonName: Bool = true
     var showsSectionTitle: Bool = true
     let horizontalEdgeInset: CGFloat
+    /// Passed in (not read from the environment) so the `.equatable()` wrapper invalidates the
+    /// cached row — and its strip height — when the card-size setting changes live.
+    var cardSizeRaw: String = AppCardStyle.defaultCardSizeRaw
     let items: [NuvioMeta]
     var progressByItemId: [String: ContinueWatchingItem] = [:]
     /// IDs whose actual next episode follows the furthest watched guide entry.
@@ -1155,6 +1158,7 @@ extension TVCatalogRow: Equatable {
               lhs.landscapeFocusedId == rhs.landscapeFocusedId,
               lhs.suppressFocusAnimations == rhs.suppressFocusAnimations,
               lhs.horizontalEdgeInset == rhs.horizontalEdgeInset,
+              lhs.cardSizeRaw == rhs.cardSizeRaw,
               lhs.title == rhs.title,
               lhs.addonName == rhs.addonName,
               lhs.showAddonName == rhs.showAddonName,
