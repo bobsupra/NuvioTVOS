@@ -404,7 +404,7 @@ struct DetailsScreen: View {
                 // While the stream picker is open it sits on top as a full-screen
                 // overlay; disable the details content so the focus engine can't
                 // route focus to the (hidden) buttons behind it.
-                .disabled(isStreamPickerPresented || expandedComment != nil || isSmartPlaybackPending || isResolvingDebrid || isPreparingPlayback || isPreparingInitialPlayback)
+                .disabled(isStreamPickerPresented || isSmartPlaybackPending || isResolvingDebrid || isPreparingPlayback || isPreparingInitialPlayback)
                 #else
                 MobileDetailsContent(
                     uiState: displayedDetailsUiState,
@@ -423,16 +423,6 @@ struct DetailsScreen: View {
             }
 
             #if os(tvOS)
-            if let expandedComment {
-                CommentDetailOverlay(
-                    comment: expandedComment,
-                    onDismiss: { self.expandedComment = nil }
-                )
-                .transition(.opacity)
-                .zIndex(20)
-            }
-
-
             playerLoadingOverlayView
             #endif
         }
@@ -489,6 +479,17 @@ struct DetailsScreen: View {
             } else {
                 Color.black.ignoresSafeArea()
             }
+        }
+        // A review opens in its own focus hierarchy, over Details (clear background): on
+        // closing, tvOS gives the focus back to the review card it came from. As an overlay it
+        // needed the details content disabled, which lost the card's focus, and the focus
+        // landed elsewhere (often More Like This).
+        .fullScreenCover(item: $expandedComment) { comment in
+            CommentDetailOverlay(
+                comment: comment,
+                onDismiss: { expandedComment = nil }
+            )
+            .presentationBackground(.clear)
         }
         // Menu-press safety net. While the stream picker is up, focus can be
         // in limbo for a few frames (details content is disabled, the picker
