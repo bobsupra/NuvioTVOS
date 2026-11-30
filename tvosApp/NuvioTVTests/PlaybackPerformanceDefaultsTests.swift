@@ -6,26 +6,24 @@ import AetherEngine
 /// Pins the playback defaults and hot-path rules that keep an A15 Apple TV on the native
 /// AVPlayer route with headroom over real time.
 final class PlaybackPerformanceDefaultsTests: XCTestCase {
-    /// Both features move work onto the engine's own threads for every frame or packet, and the
-    /// engine ships them off. They stay available in Settings.
-    func testUpscalingAndSpatialAudioAreOptIn() {
-        XCTAssertFalse(AetherPlaybackController.defaultUpscalingEnabled)
-        XCTAssertFalse(SpatialAudioSettings.defaultEnabled)
+    /// Spatial Audio and Upscaling remain enabled by default; disabling upscaling still routes off the software host.
+    func testUpscalingAndSpatialAudioDefaultEnabled() {
+        XCTAssertTrue(AetherPlaybackController.defaultUpscalingEnabled)
+        XCTAssertTrue(SpatialAudioSettings.defaultEnabled)
 
-        let unset = AetherPlaybackController.resolvedUpscaleConfiguration(
+        let enabledByDefault = AetherPlaybackController.resolvedUpscaleConfiguration(
             choice: nil,
             lowResEnabled: AetherPlaybackController.defaultUpscalingEnabled,
             isAnime: false
         )
-        XCTAssertFalse(unset.upscalesLowResolutionVideo)
-        XCTAssertFalse(unset.upscalesFullHDVideo)
+        XCTAssertTrue(enabledByDefault.upscalesLowResolutionVideo)
+        XCTAssertTrue(enabledByDefault.upscalesFullHDVideo)
 
-        // Choosing a mode still turns it on.
-        let chosen = AetherPlaybackController.resolvedUpscaleConfiguration(
-            choice: "smart", lowResEnabled: true, isAnime: false
+        let disabled = AetherPlaybackController.resolvedUpscaleConfiguration(
+            choice: "smart", lowResEnabled: false, isAnime: false
         )
-        XCTAssertTrue(chosen.upscalesLowResolutionVideo)
-        XCTAssertTrue(chosen.upscalesFullHDVideo)
+        XCTAssertFalse(disabled.upscalesLowResolutionVideo)
+        XCTAssertFalse(disabled.upscalesFullHDVideo)
     }
 
     func testSessionCacheBudgetFollowsTheForwardWindow() {

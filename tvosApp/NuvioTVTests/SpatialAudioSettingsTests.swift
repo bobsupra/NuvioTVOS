@@ -18,22 +18,20 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.trueHDSpatialAudioLayout))
     }
 
-    func testIsOptInAndDefaultsTo916OnceEnabled() {
+    func testDefaultsTo916OnSupportedOSAndCanBeDisabled() {
         let name = "SpatialAudioSettingsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
 
-        // Off until chosen: the render runs on the engine's segment pump and leaves an A15 no
-        // headroom over real time (docs/truehd-spatial-audio.md, AetherEngine AE#850).
-        XCTAssertFalse(SpatialAudioSettings.defaultEnabled)
-        XCTAssertFalse(SpatialAudioSettings.isEnabled(defaults: defaults))
-        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
-        defaults.set(true, forKey: SettingsKey.trueHDSpatialAudio)
+        XCTAssertTrue(SpatialAudioSettings.defaultEnabled)
+        XCTAssertTrue(SpatialAudioSettings.isEnabled(defaults: defaults))
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
         // A preference synced from a newer Apple TV must not activate spatial rendering on an older OS.
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: false), .off)
         defaults.set(false, forKey: SettingsKey.trueHDSpatialAudio)
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
+        defaults.set(true, forKey: SettingsKey.trueHDSpatialAudio)
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
     }
 
     func testSpeakerLayoutSelectionAndInvalidFallback() {

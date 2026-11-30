@@ -6477,16 +6477,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return min(forwardBufferSegments * bytesPerSegment, ceiling)
     }
 
-    /// Upscaling is off until the viewer picks a mode in Settings.
-    ///
-    /// Any upscaling mode takes an SDR source of 1080p or less off the native AVPlayer route and
-    /// onto the engine's software host, where every decoded frame goes through a GPU scaler before
-    /// it is shown (Lanczos-3 for 1080p costs about 8 ms of GPU per frame on an A15, by the
-    /// engine's own measurement; below 1080p it is VideoToolbox super resolution plus MetalFX).
-    /// The engine ships both switches off and says of the 1080p one that "1080p is most of a
-    /// library, and the software path has costs a host should let its user weigh". On by default,
-    /// that was most of what people play, on the heavier path, unasked.
-    nonisolated static let defaultUpscalingEnabled = false
+    /// Upscaling stays enabled by default; users can opt out in Settings.
+    nonisolated static let defaultUpscalingEnabled = true
 
     nonisolated static func resolvedUpscaleConfiguration(
         choice: String?,

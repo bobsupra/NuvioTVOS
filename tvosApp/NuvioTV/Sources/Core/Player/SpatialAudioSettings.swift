@@ -1,21 +1,12 @@
 import Foundation
 import AetherEngine
 
-/// TrueHD Atmos/DTS:X conversion (opt-in, tvOS 26+), read at load time so profile switches and
-/// enabling it take effect on the next playback. Codec, sample-rate and route eligibility remain
-/// engine decisions.
+/// TrueHD Atmos/DTS:X conversion (enabled by default on tvOS 26+), read at load time so profile
+/// switches and disabling it take effect on the next playback. Codec, sample-rate and route eligibility
+/// remain engine decisions.
 enum SpatialAudioSettings {
     static let defaultLayout: SpatialSpeakerLayout = .l916
-
-    /// Off until the viewer turns it on, as docs/truehd-spatial-audio.md describes it.
-    ///
-    /// The render (object decode, a 16-channel bed, the APAC encode) runs on the engine's segment
-    /// pump, the one thread that also demuxes and muxes the video. The engine measured a 4K Dolby
-    /// Vision remux with TrueHD Atmos at 1.15-1.25x real time on an A15 Apple TV 4K with this on
-    /// (AetherEngine `PumpRelaxationRateProbe`, AE#850). At that rate the forward buffer never
-    /// fills, and every seek or network hiccup shows as a freeze however fast the link is. No
-    /// current Apple TV is faster than the A15, so no device gets it by default.
-    static let defaultEnabled = false
+    static let defaultEnabled = true
 
     static var isSupported: Bool {
         if #available(tvOS 26.0, *) { return true }
