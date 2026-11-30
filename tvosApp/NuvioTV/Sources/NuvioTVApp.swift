@@ -9447,7 +9447,6 @@ struct TVHomeView: View {
                         )
                     }
                 }
-                .coordinateSpace(name: TVGridHeroSlideshowView.scrollSpace)
                 .task(id: collectionHeroRequestKey) {
                     await loadCollectionHero(key: collectionHeroRequestKey)
                 }
@@ -9515,6 +9514,9 @@ struct TVHomeView: View {
             // leading edge under the collapsed sidebar, and the focus engine reads
             // that geometry when deciding where a left press should land.
             .scrollClipDisabledIfAvailable()
+            // The hero's parallax reads its scroll offset in this space, so the
+            // space belongs to the scroll view, not to the content it scrolls.
+            .coordinateSpace(name: TVGridHeroSlideshowView.scrollSpace)
         }
     }
 
@@ -17941,6 +17943,9 @@ private struct TVGridHeroSlideshowView: View {
     /// NuvioDesktop's DESKTOP_HERO_SCROLL_PARALLAX: the art keeps 38% of the
     /// scroll, so it is shifted back by the other 62%.
     private static let parallaxHold: CGFloat = 0.62
+    /// The art runs 250 pt past the hero's 830, so it is off screen only once
+    /// Home has scrolled this far.
+    private static let artHeight: CGFloat = 1080
     @State private var scrolledBy: CGFloat = 0
 
     @AppStorage(SettingsKey.amoled) private var amoled = false
@@ -18243,7 +18248,7 @@ private struct TVGridHeroSlideshowView: View {
         .background(alignment: .top) {
             if let activeItem {
                 artLayer(activeItem)
-                    .frame(height: 1080, alignment: .top)
+                    .frame(height: Self.artHeight, alignment: .top)
                     // Keeps the lagging art inside its own area; the bleed past
                     // the screen edges stays.
                     .mask {
@@ -18258,9 +18263,11 @@ private struct TVGridHeroSlideshowView: View {
         .background {
             if parallax {
                 GeometryReader { proxy in
+                    // Clamped to the art's height. Once the art is off screen, the
+                    // value stops changing and the hero stops redrawing.
                     Color.clear.preference(
                         key: TVGridHeroScrollOffsetKey.self,
-                        value: proxy.frame(in: .named(Self.scrollSpace)).minY
+                        value: min(0, max(proxy.frame(in: .named(Self.scrollSpace)).minY, -Self.artHeight))
                     )
                 }
             }
@@ -19247,7 +19254,8 @@ extension String {
 }
 
 
-/// The Grid View hero's top edge in the Home scroll view, for its parallax.
+/// The Desktop hero's top edge in the Home scroll view, clamped to the art's
+/// height, for its parallax.
 private struct TVGridHeroScrollOffsetKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
