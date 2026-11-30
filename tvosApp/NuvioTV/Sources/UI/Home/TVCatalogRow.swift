@@ -2364,23 +2364,20 @@ struct TVCollectionFolderCard: View {
                     .frame(width: cardWidth, height: cardHeight)
                     .clipped()
             } else {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        if usesLogoCoverPresentation {
-                            image
-                                .resizable()
-                                .scaledToFit()
-                                .padding(.horizontal, cardWidth * 0.10)
-                                .padding(.vertical, cardHeight * 0.10)
-                        } else {
-                            image
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        }
-                    default:
-                        emptyCoverFill
+                CachedRemoteImage(url: url, displayLength: max(cardWidth, cardHeight)) { image in
+                    if usesLogoCoverPresentation {
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .padding(.horizontal, cardWidth * 0.10)
+                            .padding(.vertical, cardHeight * 0.10)
+                    } else {
+                        image
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
                     }
+                } placeholder: {
+                    emptyCoverFill
                 }
             }
             focusGifOverlay
