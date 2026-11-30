@@ -11924,10 +11924,11 @@ struct TVHomeView: View {
         let unpinned = fresh.filter { !$0.isPinnedCollection }
         let merged = homeOrderedSections(pinned + catalogRows + unpinned)
         TVHomeCatalogOrder.scheduleSnapshotWrite(merged)
-        // Compare ids *and* folder tile shapes / titles so edits like switching
-        // Poster ↔ Landscape actually re-render Home (id-only checks skip them).
-        let currentSignature = collectionSectionsSignature(store.sections)
-        let nextSignature = collectionSectionsSignature(merged)
+        // Compare ids *and* folder tile shapes / titles / sources so edits
+        // like switching Poster ↔ Landscape or changing a folder's TMDB list
+        // actually re-render Home (id-only checks skip them).
+        let currentSignature = Self.collectionSectionsSignature(store.sections)
+        let nextSignature = Self.collectionSectionsSignature(merged)
         if currentSignature != nextSignature {
             store.sections = merged
         }
@@ -11937,11 +11938,11 @@ struct TVHomeView: View {
         await load(for: identity, forceReload: true)
     }
 
-    private func collectionSectionsSignature(_ sections: [TVHomeSection]) -> String {
+    static func collectionSectionsSignature(_ sections: [TVHomeSection]) -> String {
         sections.map { section in
             let folders = section.collectionFolders
                 .map {
-                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero)"
+                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero):\($0.sources.map(\.routeKey).joined(separator: "\u{1f}"))"
                 }
                 .joined(separator: ",")
             return "\(section.id)|\(section.title)|\(section.isPinnedCollection)|\(folders)"
