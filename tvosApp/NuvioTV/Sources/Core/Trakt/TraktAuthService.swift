@@ -3185,7 +3185,8 @@ struct TraktProgressService {
                       EpisodeReleasePolicy.shouldSurfaceNextEpisode(
                         watchedSeason: currentSeason,
                         candidateSeason: next.season,
-                        released: next.released
+                        released: next.released,
+                        seriesHasDatedEpisodes: EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
                       ) else { return nil }
                 season = next.season
                 episode = next.episode
