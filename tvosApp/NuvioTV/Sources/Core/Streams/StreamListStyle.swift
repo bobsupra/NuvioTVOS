@@ -86,6 +86,38 @@ struct StreamListStyle: Equatable {
         }
     }
 
+    enum TitleSize: String, CaseIterable {
+        case matchDetails = "details"
+        case small
+        case standard = "default"
+        case large
+
+        var label: String {
+            switch self {
+            case .matchDetails: return "Match Details"
+            case .small: return "Small"
+            case .standard: return "Default"
+            case .large: return "Large"
+            }
+        }
+    }
+
+    enum TitleWeight: String, CaseIterable {
+        case regular
+        case medium
+        case semibold
+        case standard = "default"
+
+        var label: String {
+            switch self {
+            case .regular: return "Regular"
+            case .medium: return "Medium"
+            case .semibold: return "Semibold"
+            case .standard: return "Default"
+            }
+        }
+    }
+
     /// Spacing of the cards and around them, in points.
     struct Metrics: Equatable {
         var horizontalPadding: CGFloat
@@ -119,6 +151,8 @@ struct StreamListStyle: Equatable {
     var textScale: Int = 100
     /// The description (file name and details) against the name.
     var detailSize: Step = .standard
+    var titleSize: TitleSize = .standard
+    var titleWeight: TitleWeight = .standard
     var badgeSize: Step = .standard
     /// The space between two badges on a card.
     var badgeSpacing: Spacing = .standard
@@ -138,6 +172,8 @@ struct StreamListStyle: Equatable {
     var hideFileSize = false
     /// Remove add-on names from displayed stream names and cards.
     var hideAddonName = false
+    /// Remove the stream title from stream cards when details exist.
+    var hideTitle = false
     /// Remove file names and description details from stream cards.
     var hideDescription = false
     /// Draw SF Symbols in place of the emoji add-ons use as line markers.
@@ -155,8 +191,11 @@ struct StreamListStyle: Equatable {
         expandFocused: Bool,
         hideFileSize: Bool = false,
         hideAddonName: Bool = false,
+        hideTitle: Bool = false,
         hideDescription: Bool = false,
         symbolIcons: Bool = false,
+        titleSize: String = TitleSize.standard.rawValue,
+        titleWeight: String = TitleWeight.standard.rawValue,
         detailSize: String = Step.standard.rawValue,
         badgeSize: String = Step.standard.rawValue,
         logoSize: String = Step.standard.rawValue,
@@ -173,8 +212,11 @@ struct StreamListStyle: Equatable {
         self.expandFocused = expandFocused
         self.hideFileSize = hideFileSize
         self.hideAddonName = hideAddonName
+        self.hideTitle = hideTitle
         self.hideDescription = hideDescription
         self.symbolIcons = symbolIcons
+        self.titleSize = TitleSize(rawValue: titleSize) ?? .standard
+        self.titleWeight = TitleWeight(rawValue: titleWeight) ?? .standard
         self.detailSize = Step(rawValue: detailSize) ?? .standard
         self.badgeSize = Step(rawValue: badgeSize) ?? .standard
         self.logoSize = Step(rawValue: logoSize) ?? .standard
@@ -203,8 +245,11 @@ struct StreamListStyle: Equatable {
             expandFocused: bool(SettingsKey.streamListExpandFocused, false),
             hideFileSize: bool(SettingsKey.streamListHideFileSize, false),
             hideAddonName: bool(SettingsKey.streamListHideAddonName, false),
+            hideTitle: bool(SettingsKey.streamListHideTitle, false),
             hideDescription: bool(SettingsKey.streamListHideDescription, false),
             symbolIcons: bool(SettingsKey.streamListSymbolIcons, false),
+            titleSize: string(SettingsKey.streamListTitleSize),
+            titleWeight: string(SettingsKey.streamListTitleWeight),
             detailSize: string(SettingsKey.streamListDetailSize),
             badgeSize: string(SettingsKey.streamListBadgeSize),
             logoSize: string(SettingsKey.streamListLogoSize),
@@ -304,6 +349,71 @@ struct StreamListStyle: Equatable {
         }
     }
 
+    private static let invisibleTitleCharacters = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}"))
+
+    struct ResolvedCardText: Equatable {
+        let primaryName: String?
+        let secondaryName: String?
+        let descriptionText: String?
+    }
+
+    static func nameLines(
+        for stream: NuvioStream,
+        hidingFileSize: Bool = false,
+        hidingAddonName: Bool = false
+    ) -> [String] {
+        var displayedName = Self.displayText(stream.name ?? "", hidingFileSize: hidingFileSize)
+        if hidingAddonName, let addon = stream.addonName, !addon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            displayedName = Self.displayText(displayedName, hidingAddonName: addon)
+        }
+        let raw = displayedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw
+            .components(separatedBy: .newlines)
+            .compactMap { line in
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.trimmingCharacters(in: Self.invisibleTitleCharacters).isEmpty ? nil : trimmed
+            }
+    }
+
+    func resolvedCardText(for stream: NuvioStream) -> ResolvedCardText {
+        let descriptionText: String?
+        if hideDescription {
+            descriptionText = nil
+        } else {
+            let formatted = stream.description.map {
+                Self.displayText($0, hidingFileSize: hideFileSize)
+            }
+            if let formatted, !formatted.trimmingCharacters(in: Self.invisibleTitleCharacters).isEmpty {
+                descriptionText = formatted
+            } else {
+                descriptionText = nil
+            }
+        }
+
+        let lines = hideTitle
+            ? []
+            : Self.nameLines(
+                for: stream,
+                hidingFileSize: hideFileSize,
+                hidingAddonName: hideAddonName
+            )
+        let primaryName: String?
+        if let first = lines.first {
+            primaryName = first
+        } else if descriptionText == nil {
+            primaryName = "Stream"
+        } else {
+            primaryName = nil
+        }
+        let rest = lines.dropFirst().joined(separator: " ")
+        return ResolvedCardText(
+            primaryName: primaryName,
+            secondaryName: rest.isEmpty ? nil : rest,
+            descriptionText: descriptionText
+        )
+    }
+
     /// A text size of the list at this style's scale.
     func font(_ size: CGFloat) -> CGFloat {
         (size * scale).rounded()
@@ -312,6 +422,29 @@ struct StreamListStyle: Equatable {
     /// The description's text size (it follows the text size, and its own step).
     func detailFont(_ size: CGFloat) -> CGFloat {
         (size * scale * Self.factor(detailSize, small: 0.85, large: 1.15)).rounded()
+    }
+
+    /// The stream title's first-line font size.
+    var primaryTitleFontSize: CGFloat {
+        titleFontSize(base: 34)
+    }
+
+    /// The stream title's remaining-lines font size.
+    var secondaryTitleFontSize: CGFloat {
+        titleFontSize(base: 38)
+    }
+
+    private func titleFontSize(base: CGFloat) -> CGFloat {
+        switch titleSize {
+        case .matchDetails:
+            return detailFont(26)
+        case .small:
+            return (base * scale * 0.85).rounded()
+        case .standard:
+            return font(base)
+        case .large:
+            return (base * scale * 1.15).rounded()
+        }
     }
 
     /// How much larger than at the default the badges are drawn.

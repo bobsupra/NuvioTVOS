@@ -1325,6 +1325,34 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertEqual(streams?.last?.name, "Valid Stream 2")
     }
 
+    func testBlankAndZeroWidthStreamNamesRemainNilInsteadOfFallingBackToStream() throws {
+        let json = """
+        {
+            "streams": [
+                {
+                    "name": "",
+                    "description": "4K REMUX | 42 GB",
+                    "url": "https://aiostreams.example/blank.mkv"
+                },
+                {
+                    "name": "\u{200B}\u{FEFF}",
+                    "description": "1080p WEB-DL",
+                    "url": "https://aiostreams.example/zwsp.mkv"
+                }
+            ]
+        }
+        """.data(using: .utf8)!
+
+        let decoded = try JSONDecoder().decode(StreamAddonResponse.self, from: json)
+        let rawStreams = try XCTUnwrap(decoded.streams)
+        let streams = rawStreams.compactMap { $0.toNuvioStream(addonName: "AIOStreams") }
+        XCTAssertEqual(streams.count, 2)
+        XCTAssertNil(streams[0].name)
+        XCTAssertEqual(streams[0].description, "4K REMUX | 42 GB")
+        XCTAssertNil(streams[1].name)
+        XCTAssertEqual(streams[1].description, "1080p WEB-DL")
+    }
+
     func testAddonTransportUrlsSubtitleExtraFormatting() {
         let segment = AddonTransportUrls.buildSubtitleExtraPathSegment(
             videoHash: "8e245d9679d31e12",

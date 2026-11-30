@@ -5806,7 +5806,7 @@ struct TvDetailsContent: View {
         let isOn = EpisodeShuffle.shared.isActive(seriesID: meta.id)
         guard meta.isSeries,
               isOn || shuffleAllSeries || EpisodeShuffle.suitsShuffle(genres: meta.genres),
-              episodes.filter(EpisodeShuffle.isEligible).count > 1 else { return nil }
+              episodes.filter { EpisodeShuffle.isEligible($0, in: episodes) }.count > 1 else { return nil }
         return {
             cancelFocusRestoration()
             if isOn {
@@ -11010,13 +11010,13 @@ enum TvDetailsPlayTargetBuilder {
                        && ($0.season, $0.episode) > (latestWatched.season, latestWatched.episode)
                        && !watched.contains("\($0.season):\($0.episode)")
                }) {
-                let verb = EpisodeReleasePolicy.hasAired(next.released)
+                let verb = EpisodeReleasePolicy.hasAired(next.released, in: episodes)
                     ? L10n.string("details_next", fallback: "Next")
                     : L10n.string("details_upcoming", fallback: "Upcoming")
                 return TvDetailsPlayTarget(
                     episode: next,
                     label: "\(verb) \(AniListMetaBuilder.episodeCode(next))",
-                    isPlayable: EpisodeReleasePolicy.hasAired(next.released)
+                    isPlayable: EpisodeReleasePolicy.hasAired(next.released, in: episodes)
                 )
             }
             if let firstUnwatched = episodes.first(where: {
@@ -12834,8 +12834,11 @@ private struct TvStreamPickerOverlay: View {
     @AppStorage(SettingsKey.streamListExpandFocused) private var streamListExpandFocused = false
     @AppStorage(SettingsKey.streamListHideFileSize) private var streamListHideFileSize = false
     @AppStorage(SettingsKey.streamListHideAddonName) private var streamListHideAddonName = false
+    @AppStorage(SettingsKey.streamListHideTitle) private var streamListHideTitle = false
     @AppStorage(SettingsKey.streamListHideDescription) private var streamListHideDescription = false
     @AppStorage(SettingsKey.streamListSymbolIcons) private var streamListSymbolIcons = false
+    @AppStorage(SettingsKey.streamListTitleSize) private var streamListTitleSize = StreamListStyle.TitleSize.standard.rawValue
+    @AppStorage(SettingsKey.streamListTitleWeight) private var streamListTitleWeight = StreamListStyle.TitleWeight.standard.rawValue
     @AppStorage(SettingsKey.streamListDetailSize) private var streamListDetailSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListBadgeSize) private var streamListBadgeSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListBadgeSpacing) private var streamListBadgeSpacing = StreamListStyle.Spacing.standard.rawValue
@@ -12943,8 +12946,11 @@ private struct TvStreamPickerOverlay: View {
             expandFocused: streamListExpandFocused,
             hideFileSize: streamListHideFileSize,
             hideAddonName: streamListHideAddonName,
+            hideTitle: streamListHideTitle,
             hideDescription: streamListHideDescription,
             symbolIcons: streamListSymbolIcons,
+            titleSize: streamListTitleSize,
+            titleWeight: streamListTitleWeight,
             detailSize: streamListDetailSize,
             badgeSize: streamListBadgeSize,
             logoSize: streamListLogoSize,
@@ -14411,7 +14417,7 @@ struct StreamListPreview: View {
                             externalFocus: $focus,
                             action: {}
                         )
-                        .id("\(stream.id)-\(badges.rules.activeImport?.sourceUrl ?? "none")-\(badges.badgePlacement.rawValue)-\(badges.showFileSizeBadges)-\(showAddonLogo)-\(badgeRevision)-\(style.hideFileSize)-\(style.hideAddonName)-\(style.hideDescription)-\(style.symbolIcons)")
+                        .id("\(stream.id)-\(badges.rules.activeImport?.sourceUrl ?? "none")-\(badges.badgePlacement.rawValue)-\(badges.showFileSizeBadges)-\(showAddonLogo)-\(badgeRevision)-\(style.hideFileSize)-\(style.hideAddonName)-\(style.hideTitle)-\(style.hideDescription)-\(style.titleSize.rawValue)-\(style.titleWeight.rawValue)-\(style.symbolIcons)")
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -14674,7 +14680,7 @@ private struct TvStreamCard: View, Equatable {
     @FocusState private var isFocused: Bool
 
     /// Precomputed once per card identity — not re-derived on every body tick.
-    private let primaryName: String
+    private let primaryName: String?
     private let secondaryName: String?
     private let descriptionText: String?
 
@@ -14704,21 +14710,10 @@ private struct TvStreamCard: View, Equatable {
         self.externalFocus = externalFocus
         self.action = action
         self.onSelectPlayer = onSelectPlayer
-        let lines = Self.nameLines(
-            for: stream,
-            hidingFileSize: style.hideFileSize,
-            hidingAddonName: style.hideAddonName
-        )
-        self.primaryName = lines.first ?? "Stream"
-        let rest = lines.dropFirst().joined(separator: " ")
-        self.secondaryName = rest.isEmpty ? nil : rest
-        if style.hideDescription {
-            self.descriptionText = nil
-        } else {
-            self.descriptionText = stream.description.map {
-                StreamListStyle.displayText($0, hidingFileSize: style.hideFileSize)
-            }
-        }
+        let resolvedText = style.resolvedCardText(for: stream)
+        self.primaryName = resolvedText.primaryName
+        self.secondaryName = resolvedText.secondaryName
+        self.descriptionText = resolvedText.descriptionText
     }
 
     private var badgeRow: some View {
@@ -14751,15 +14746,17 @@ private struct TvStreamCard: View, Equatable {
 
                 HStack(alignment: .center, spacing: 34) {
                     VStack(alignment: .leading, spacing: metrics.lineSpacing) {
-                        StreamSymbolText.text(primaryName, symbols: style.symbolIcons)
-                            .font(.system(size: style.font(34), weight: .bold))
-                            .foregroundColor(.white)
-                            .lineLimit(nameLines)
-                            .fixedSize(horizontal: false, vertical: true)
+                        if let primaryName {
+                            StreamSymbolText.text(primaryName, symbols: style.symbolIcons)
+                                .font(.system(size: style.primaryTitleFontSize, weight: style.primaryTitleFontWeight))
+                                .foregroundColor(.white)
+                                .lineLimit(nameLines)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
 
                         if let secondaryName {
                             StreamSymbolText.text(secondaryName, symbols: style.symbolIcons)
-                                .font(.system(size: style.font(38), weight: .medium))
+                                .font(.system(size: style.secondaryTitleFontSize, weight: style.secondaryTitleFontWeight))
                                 .foregroundColor(.white)
                                 .lineLimit(nameLines)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -14878,26 +14875,6 @@ private struct TvStreamCard: View, Equatable {
         }
     }
 
-    static func nameLines(
-        for stream: NuvioStream,
-        hidingFileSize: Bool = false,
-        hidingAddonName: Bool = false
-    ) -> [String] {
-        var displayedName = StreamListStyle.displayText(stream.name ?? "", hidingFileSize: hidingFileSize)
-        if hidingAddonName, let addon = stream.addonName, !addon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            displayedName = StreamListStyle.displayText(
-                displayedName,
-                hidingAddonName: addon
-            )
-        }
-        let raw = displayedName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lines = raw
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return lines.isEmpty ? ["Stream"] : lines
-    }
-
     /// The source add-on's real logo, falling back to a neutral stream glyph
     /// (never a warning-looking one) while it loads or when the manifest has none.
     @ViewBuilder
@@ -14923,6 +14900,26 @@ private struct TvStreamCard: View, Equatable {
             .frame(width: size, height: size)
         } else {
             fallback.frame(width: size, height: size)
+        }
+    }
+}
+
+private extension StreamListStyle {
+    var primaryTitleFontWeight: Font.Weight {
+        switch titleWeight {
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .standard: return .bold
+        }
+    }
+
+    var secondaryTitleFontWeight: Font.Weight {
+        switch titleWeight {
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .standard: return .medium
         }
     }
 }

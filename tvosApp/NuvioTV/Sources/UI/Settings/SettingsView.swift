@@ -203,6 +203,12 @@ enum SettingsKey {
     /// synced from the webapp or Android app.
     static let homeCatalogCustomTitles = "nuvio.tv.settings.layout.homeCatalogCustomTitles"
     static let homeCatalogShowType = "nuvio.tv.settings.layout.homeCatalogShowType"
+    /// When true, Home catalog rows follow each add-on's manifest order
+    /// (in configured add-on order) instead of a saved custom or synced order.
+    static let followAddonCatalogOrder = "nuvio.tv.settings.layout.followAddonCatalogOrder"
+    /// Derived per-profile map of normalized manifest URL -> ordered catalog
+    /// settings keys from the add-on's manifest. Not part of `all`.
+    static let homeCatalogAddonManifestOrder = "nuvio.tv.settings.layout.homeCatalogAddonManifestOrder"
     static let heroEnabled = "nuvio.tv.settings.layout.heroEnabled"
     /// JSON `[String]` of Home section ids selected as Grid View hero sources.
     /// Empty means all available catalog rows.
@@ -417,8 +423,11 @@ enum SettingsKey {
     static let streamListExpandFocused = "nuvio.tv.settings.playback.streamListExpandFocused"
     static let streamListHideFileSize = "nuvio.tv.settings.playback.streamListHideFileSize"
     static let streamListHideAddonName = "nuvio.tv.settings.playback.streamListHideAddonName"
+    static let streamListHideTitle = "nuvio.tv.settings.playback.streamListHideTitle"
     static let streamListHideDescription = "nuvio.tv.settings.playback.streamListHideDescription"
     static let streamListSymbolIcons = "nuvio.tv.settings.playback.streamListSymbolIcons"
+    static let streamListTitleSize = "nuvio.tv.settings.playback.streamListTitleSize"
+    static let streamListTitleWeight = "nuvio.tv.settings.playback.streamListTitleWeight"
     static let streamListDetailSize = "nuvio.tv.settings.playback.streamListDetailSize"
     static let streamListBadgeSize = "nuvio.tv.settings.playback.streamListBadgeSize"
     static let streamListBadgeSpacing = "nuvio.tv.settings.playback.streamListBadgeSpacing"
@@ -538,7 +547,7 @@ enum SettingsKey {
         profileName, profilePinEnabled, profileAutoSelectLast, profileRequireSelectionAfterBackground,
         accountSyncWatchState,
         theme, bodyColor, font, language, amoled, amoledSurfaces, reduceMotion,
-        homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
+        homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
         searchStyle, preferAddonArtworkInSearch,
         continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
         showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
@@ -584,8 +593,8 @@ enum SettingsKey {
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
-        streamListHideAddonName, streamListHideDescription, streamListSymbolIcons,
-        streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
+        streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons,
+        streamListTitleSize, streamListTitleWeight, streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
         autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
@@ -4442,6 +4451,8 @@ private struct StreamListStyleEditor: View {
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
 
     @AppStorage(SettingsKey.streamListTextScale) private var textScale = 100
+    @AppStorage(SettingsKey.streamListTitleSize) private var titleSize = StreamListStyle.TitleSize.standard.rawValue
+    @AppStorage(SettingsKey.streamListTitleWeight) private var titleWeight = StreamListStyle.TitleWeight.standard.rawValue
     @AppStorage(SettingsKey.streamListDetailSize) private var detailSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListBadgeSize) private var badgeSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListBadgeSpacing) private var badgeSpacing = StreamListStyle.Spacing.standard.rawValue
@@ -4459,6 +4470,7 @@ private struct StreamListStyleEditor: View {
     @AppStorage(SettingsKey.streamListExpandFocused) private var expandFocused = false
     @AppStorage(SettingsKey.streamListHideFileSize) private var hideFileSize = false
     @AppStorage(SettingsKey.streamListHideAddonName) private var hideAddonName = false
+    @AppStorage(SettingsKey.streamListHideTitle) private var hideTitle = false
     @AppStorage(SettingsKey.streamListHideDescription) private var hideDescription = false
     @AppStorage(SettingsKey.streamListSymbolIcons) private var symbolIcons = false
 
@@ -4472,8 +4484,11 @@ private struct StreamListStyleEditor: View {
             episodeHeader: episodeHeader, expandFocused: expandFocused,
             hideFileSize: hideFileSize,
             hideAddonName: hideAddonName,
+            hideTitle: hideTitle,
             hideDescription: hideDescription,
             symbolIcons: symbolIcons,
+            titleSize: titleSize,
+            titleWeight: titleWeight,
             detailSize: detailSize, badgeSize: badgeSize, logoSize: logoSize,
             spacing: spacing, height: height, badgeSpacing: badgeSpacing)
     }
@@ -4510,7 +4525,7 @@ private struct StreamListStyleEditor: View {
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(.white.opacity(0.55))
                         StreamListPreview(style: style, showAddonLogo: showAddonLogo, width: previewWidth)
-                            .id("\(streamBadgeSettingsRevision)_\(showAddonLogo)_\(hideAddonName)_\(hideDescription)_\(hideFileSize)_\(nuvioBadges)_\(symbolIcons)")
+                            .id("\(streamBadgeSettingsRevision)_\(showAddonLogo)_\(hideAddonName)_\(hideTitle)_\(hideDescription)_\(hideFileSize)_\(titleSize)_\(titleWeight)_\(nuvioBadges)_\(symbolIcons)")
                     }
                     .padding(.top, 110)
                 }
@@ -4540,6 +4555,22 @@ private struct StreamListStyleEditor: View {
             options: StreamListStyle.textScales.map(StreamListStyle.textScaleLabel),
             accentColor: accentColor,
             optionLabel: { $0 }
+        )
+
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_stream_list_title_size", fallback: "Title Size"),
+            subtitle: L10n.string("tvos_settings_stream_list_title_size_subtitle", fallback: "Size of the stream title, or match details"),
+            selection: labelBinding($titleSize, StreamListStyle.TitleSize.allCases, \.label),
+            options: StreamListStyle.TitleSize.allCases.map(\.label),
+            accentColor: accentColor
+        )
+
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_stream_list_title_weight", fallback: "Title Weight"),
+            subtitle: L10n.string("tvos_settings_stream_list_title_weight_subtitle", fallback: "Font weight of the stream title"),
+            selection: labelBinding($titleWeight, StreamListStyle.TitleWeight.allCases, \.label),
+            options: StreamListStyle.TitleWeight.allCases.map(\.label),
+            accentColor: accentColor
         )
 
         stepRow(
@@ -4622,6 +4653,13 @@ private struct StreamListStyleEditor: View {
         )
 
         SettingsToggleRow(
+            title: L10n.string("tvos_settings_stream_list_hide_title", fallback: "Hide Stream Title"),
+            subtitle: L10n.string("tvos_settings_stream_list_hide_title_subtitle", fallback: "Hide the stream title when details are shown"),
+            isOn: $hideTitle,
+            accentColor: accentColor
+        )
+
+        SettingsToggleRow(
             title: L10n.string("tvos_settings_stream_list_hide_description", fallback: "Hide Description"),
             subtitle: L10n.string("tvos_settings_stream_list_hide_description_subtitle", fallback: "Hide the file name and description details"),
             isOn: $hideDescription,
@@ -4687,6 +4725,8 @@ private struct StreamListStyleEditor: View {
 
     private func reset() {
         textScale = 100
+        titleSize = StreamListStyle.TitleSize.standard.rawValue
+        titleWeight = StreamListStyle.TitleWeight.standard.rawValue
         detailSize = StreamListStyle.Step.standard.rawValue
         badgeSize = StreamListStyle.Step.standard.rawValue
         badgeSpacing = StreamListStyle.Spacing.standard.rawValue
@@ -4707,6 +4747,7 @@ private struct StreamListStyleEditor: View {
         expandFocused = false
         hideFileSize = false
         hideAddonName = false
+        hideTitle = false
         hideDescription = false
         symbolIcons = false
     }
@@ -5672,36 +5713,58 @@ private struct StreamBadgeBadgeRow: View {
 private struct SettingsFeatureSettingsSheet<Content: View>: View {
     let title: String
     let subtitle: String
-    @ViewBuilder let content: Content
+    private let content: (ScrollViewProxy) -> Content
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+
+    init(
+        title: String,
+        subtitle: String,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.content = { _ in content() }
+    }
+
+    init(
+        title: String,
+        subtitle: String,
+        @ViewBuilder scrollableContent: @escaping (ScrollViewProxy) -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.content = scrollableContent
+    }
 
     var body: some View {
         ZStack {
             Color.nuvioBackground(amoled: amoled, body: bodyColor)
                 .ignoresSafeArea()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(title)
-                            .font(.system(size: 36, weight: .bold))
-                            .foregroundColor(.white)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(title)
+                                .font(.system(size: 36, weight: .bold))
+                                .foregroundColor(.white)
 
-                        Text(subtitle)
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundColor(.white.opacity(0.62))
+                            Text(subtitle)
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundColor(.white.opacity(0.62))
+                        }
+
+                        content(scrollProxy)
                     }
-
-                    content
+                    .frame(width: 1_000, alignment: .leading)
+                    .padding(.horizontal, 52)
+                    .padding(.vertical, 38)
                 }
-                .frame(width: 1_000, alignment: .leading)
-                .padding(.horizontal, 52)
-                .padding(.vertical, 38)
+                .focusSection()
             }
-            .focusSection()
         }
         .onExitCommand { dismiss() }
     }
@@ -6367,10 +6430,11 @@ private struct LayoutDiscoverySettingsView: View {
         .fullScreenCover(isPresented: $showingHomeCatalogOrderSettings, onDismiss: refreshHomeCatalogSummaryCount) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_home_catalogs", fallback: "Home Catalogs"),
-                subtitle: L10n.string("tvos_settings_controls_catalog_and_collection_row_orde_b7069193", fallback: "Controls catalog and collection row order on Home")
-            ) {
-                HomeCatalogOrderSection(accentColor: accentColor)
-            }
+                subtitle: L10n.string("tvos_settings_controls_catalog_and_collection_row_orde_b7069193", fallback: "Controls catalog and collection row order on Home"),
+                scrollableContent: { scrollProxy in
+                    HomeCatalogOrderSection(accentColor: accentColor, scrollProxy: scrollProxy)
+                }
+            )
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .fullScreenCover(isPresented: $showingCollectionsSettings, onDismiss: refreshCollectionsSummaryCount) {
@@ -7099,6 +7163,11 @@ private func layoutVisibleHomeCatalogRows() -> [TVHomeCatalogOrder.SnapshotRow] 
                 )
             )
         }
+    }
+
+    if TVHomeCatalogOrder.isFollowAddonOrderEnabled() {
+        let pinnedCollectionIDs = Set(CollectionsStore.collections().filter(\.pinToTop).map(\.id))
+        return TVHomeCatalogOrder.applyAddonOrder(toSnapshotRows: merged, pinnedCollectionIDs: pinnedCollectionIDs)
     }
 
     let orderKeys = TVHomeCatalogOrder.effectiveOrderKeys()
@@ -19719,6 +19788,7 @@ private struct AddonsSettingsSection: View {
         onSyncedAddonsChange?(resolved)
 
         var pendingRowUpdates: [(addonID: String, addonName: String, additions: [TVHomeCatalogOrder.SnapshotRow])] = []
+        var pendingManifestOrders: [(manifestURL: URL, catalogKeys: [String])] = []
 
         for index in resolved.indices {
             guard !Task.isCancelled else { return }
@@ -19733,6 +19803,15 @@ private struct AddonsSettingsSection: View {
             if resolved[index].isEnabled,
                let addonID = manifest.id,
                addonID != CinemetaCatalogRepository.cinemetaAddonId {
+                let manifestKeys = (manifest.catalogs ?? []).compactMap { catalog -> String? in
+                    guard let type = catalog.type, let catalogID = catalog.id else { return nil }
+                    return TVHomeCatalogOrder.catalogSettingsKey(
+                        addonId: addonID,
+                        contentType: type,
+                        catalogId: catalogID
+                    )
+                }
+                pendingManifestOrders.append((manifestURL: resolved[index].url, catalogKeys: manifestKeys))
                 let rows = resolvedHomeRows(
                     manifest: manifest,
                     manifestURL: resolved[index].url,
@@ -19743,6 +19822,9 @@ private struct AddonsSettingsSection: View {
             }
         }
 
+        if !pendingManifestOrders.isEmpty, !Task.isCancelled, ProfileSettings.activeProfileID == activeProfileID {
+            TVHomeCatalogOrder.recordManifestCatalogOrders(pendingManifestOrders)
+        }
         if !pendingRowUpdates.isEmpty, !Task.isCancelled, ProfileSettings.activeProfileID == activeProfileID {
             TVHomeCatalogOrder.batchReplaceSnapshotRows(pendingRowUpdates)
         }
@@ -21170,15 +21252,24 @@ private enum HomeCatalogOrderFocus: Hashable {
 @MainActor
 private struct HomeCatalogOrderSection: View {
     let accentColor: Color
+    var scrollProxy: ScrollViewProxy? = nil
     @AppStorage(SettingsKey.catalogAutoRefreshInterval) private var catalogAutoRefreshInterval = "30 Minutes"
     private let catalogAutoRefreshOptions = ["Disabled", "15 Minutes", "30 Minutes", "1 Hour", "Always"]
+    private let catalogOrderModeOptions = ["Custom Order", "Addon Order"]
+    @State private var followAddonCatalogOrder = TVHomeCatalogOrder.isFollowAddonOrderEnabled()
     @State private var rows: [TVHomeCatalogOrder.SnapshotRow] = []
     @FocusState private var focusedControl: HomeCatalogOrderFocus?
     @State private var deletionFocusRequest: DeletionFocusRequest?
+    @State private var scrollRequest: ScrollRequest?
 
     private struct DeletionFocusRequest: Equatable {
         let target: HomeCatalogOrderFocus
         let profileID: String?
+    }
+
+    private struct ScrollRequest: Equatable {
+        let rowID: String
+        let generation: Int
     }
 
     /// Enabled state per row, read once on appear and updated by the taps here.
@@ -21206,6 +21297,28 @@ private struct HomeCatalogOrderSection: View {
                 accentColor: accentColor
             )
 
+            SettingsOptionRow(
+                title: L10n.string("tvos_settings_catalog_order_mode", fallback: "Catalog Order"),
+                subtitle: L10n.string(
+                    "tvos_settings_catalog_order_mode_subtitle",
+                    fallback: "Addon Order follows each add-on's manifest order; Custom Order restores your saved arrangement"
+                ),
+                selection: Binding(
+                    get: { followAddonCatalogOrder ? "Addon Order" : "Custom Order" },
+                    set: { setFollowAddonCatalogOrder($0 == "Addon Order") }
+                ),
+                options: catalogOrderModeOptions,
+                accentColor: accentColor,
+                optionLabel: { option in
+                    switch option {
+                    case "Addon Order":
+                        return L10n.string("tvos_settings_catalog_order_addon", fallback: "Addon Order")
+                    default:
+                        return L10n.string("tvos_settings_catalog_order_custom", fallback: "Custom Order")
+                    }
+                }
+            )
+
             if rows.isEmpty {
                 SettingsInfoRow(title: L10n.string("tvos_settings_no_rows_recorded_yet", fallback: "No rows recorded yet"), value: L10n.string("tvos_settings_open_home_once", fallback: "Open Home once"))
             } else {
@@ -21218,18 +21331,31 @@ private struct HomeCatalogOrderSection: View {
                         isEnabled: enabledByRowId[row.id] ?? true,
                         canToggle: row.settingsKey != nil,
                         accentColor: accentColor,
-                        canMoveUp: index > 0,
-                        canMoveDown: index < rows.count - 1,
+                        canMoveUp: !followAddonCatalogOrder && index > 0,
+                        canMoveDown: !followAddonCatalogOrder && index < rows.count - 1,
                         canDelete: row.settingsKey != nil,
                         onToggle: { setEnabled(row, isEnabled: !(enabledByRowId[row.id] ?? true)) },
                         onDelete: row.settingsKey != nil ? { deleteRow(row) } : nil,
                         onMove: { up in move(index, up: up) }
                     )
+                    .id(row.id)
                 }
             }
         }
         .onAppear(perform: reload)
-        .onDisappear { deletionFocusRequest = nil }
+        .onDisappear {
+            deletionFocusRequest = nil
+            scrollRequest = nil
+        }
+        .task(id: scrollRequest) {
+            guard let request = scrollRequest else { return }
+            // Let SwiftUI commit the swapped row order before scrolling to follow it.
+            await Task.yield()
+            guard !Task.isCancelled, rows.contains(where: { $0.id == request.rowID }) else { return }
+            withAnimation(.easeInOut(duration: 0.15)) {
+                scrollProxy?.scrollTo(request.rowID, anchor: .center)
+            }
+        }
         .task(id: deletionFocusRequest) {
             guard let request = deletionFocusRequest else { return }
             // Let SwiftUI remove the deleted button and bind the surviving row
@@ -21263,11 +21389,19 @@ private struct HomeCatalogOrderSection: View {
     }
 
     private func reload() {
+        followAddonCatalogOrder = TVHomeCatalogOrder.isFollowAddonOrderEnabled()
         rows = layoutVisibleHomeCatalogRows()
         let visibility = TVHomeCatalogOrder.homeVisibilityContext()
         enabledByRowId = Dictionary(
             uniqueKeysWithValues: rows.map { ($0.id, TVHomeCatalogOrder.isRowEnabled($0, context: visibility)) }
         )
+    }
+
+    private func setFollowAddonCatalogOrder(_ enabled: Bool) {
+        guard followAddonCatalogOrder != enabled else { return }
+        followAddonCatalogOrder = enabled
+        TVHomeCatalogOrder.setFollowAddonOrderEnabled(enabled)
+        reload()
     }
 
     private func setEnabled(_ row: TVHomeCatalogOrder.SnapshotRow, isEnabled: Bool) {
@@ -21296,12 +21430,15 @@ private struct HomeCatalogOrderSection: View {
     }
 
     private func move(_ index: Int, up: Bool) {
+        guard !followAddonCatalogOrder else { return }
         let target = up ? index - 1 : index + 1
         guard rows.indices.contains(index), rows.indices.contains(target) else { return }
+        let movedRowID = rows[index].id
         rows.swapAt(index, target)
         TVHomeCatalogOrder.save(rows.map(\.id))
         TVHomeCatalogOrder.writeSnapshotRows(rows)
         NuvioSyncManager.current?.noteHomeCatalogSettingsChangedLocally()
+        scrollRequest = ScrollRequest(rowID: movedRowID, generation: (scrollRequest?.generation ?? 0) + 1)
     }
 }
 
