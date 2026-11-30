@@ -3134,6 +3134,216 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertEqual(result.plex?.runtime, "2h 0m")
         XCTAssertEqual(result.merged.map(\.meta.id), ["plex-p1-101"])
     }
+
+    func testFollowAddonCatalogOrderAppliesManifestOrderAndRestoresSavedCustomOrder() {
+        let store = ProfileSettings.current
+        let savedFollow = store.object(forKey: SettingsKey.followAddonCatalogOrder)
+        let savedStates = store.object(forKey: SettingsKey.streamAddonManifestStates)
+        let savedSingle = store.object(forKey: SettingsKey.streamAddonManifestURL)
+        let savedMulti = store.object(forKey: SettingsKey.streamAddonManifestURLs)
+        let savedLocalOrder = HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogOrder)
+        let savedSyncedOrder = HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogSyncedOrder)
+        let savedManifestOrder = HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogAddonManifestOrder)
+        defer {
+            if let savedFollow { store.set(savedFollow, forKey: SettingsKey.followAddonCatalogOrder) }
+            else { store.removeObject(forKey: SettingsKey.followAddonCatalogOrder) }
+            if let savedStates { store.set(savedStates, forKey: SettingsKey.streamAddonManifestStates) }
+            else { store.removeObject(forKey: SettingsKey.streamAddonManifestStates) }
+            if let savedSingle { store.set(savedSingle, forKey: SettingsKey.streamAddonManifestURL) }
+            else { store.removeObject(forKey: SettingsKey.streamAddonManifestURL) }
+            if let savedMulti { store.set(savedMulti, forKey: SettingsKey.streamAddonManifestURLs) }
+            else { store.removeObject(forKey: SettingsKey.streamAddonManifestURLs) }
+            if let savedLocalOrder { _ = HomeCatalogPayloadStore.write(savedLocalOrder, forKey: SettingsKey.homeCatalogOrder) }
+            else { HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogOrder) }
+            if let savedSyncedOrder { _ = HomeCatalogPayloadStore.write(savedSyncedOrder, forKey: SettingsKey.homeCatalogSyncedOrder) }
+            else { HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogSyncedOrder) }
+            if let savedManifestOrder { _ = HomeCatalogPayloadStore.write(savedManifestOrder, forKey: SettingsKey.homeCatalogAddonManifestOrder) }
+            else { HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogAddonManifestOrder) }
+        }
+
+        let aioURL = URL(string: "https://aio.example.com/manifest.json")!
+        let secondURL = URL(string: "https://second.example.com/manifest.json")!
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences([
+            StreamAddonPreference(url: aioURL.absoluteString, enabled: true, name: "AIOMetadata"),
+            StreamAddonPreference(url: secondURL.absoluteString, enabled: true, name: "SecondAddon")
+        ], in: store)
+        TVHomeCatalogOrder.recordManifestCatalogOrders([
+            (manifestURL: aioURL, catalogKeys: ["aio_movie_first", "aio_series_second"]),
+            (manifestURL: secondURL, catalogKeys: ["second_movie_alpha", "second_series_beta"])
+        ], in: store)
+
+        let pinned = TVHomeSection(id: "collection_pinned", title: "Pinned", items: [], isPinnedCollection: true)
+        let unpinned = TVHomeSection(id: "collection_unpinned", title: "Unpinned", items: [], isPinnedCollection: false)
+        let aio1 = TVHomeSection(id: "addon_aio_movie_first", title: "AIO First", items: [], contentType: "movie", catalogId: "first", addonId: "aio", manifestURL: aioURL.absoluteString)
+        let aio2 = TVHomeSection(id: "addon_aio_series_second", title: "AIO Second", items: [], contentType: "series", catalogId: "second", addonId: "aio", manifestURL: aioURL.absoluteString)
+        let sec1 = TVHomeSection(id: "addon_second_movie_alpha", title: "Second Alpha", items: [], contentType: "movie", catalogId: "alpha", addonId: "second", manifestURL: secondURL.absoluteString)
+        let sec2 = TVHomeSection(id: "addon_second_series_beta", title: "Second Beta", items: [], contentType: "series", catalogId: "beta", addonId: "second", manifestURL: secondURL.absoluteString)
+
+        let customKeys = [
+            "collection_pinned",
+            "second_series_beta",
+            "aio_series_second",
+            "collection_unpinned",
+            "second_movie_alpha",
+            "aio_movie_first"
+        ]
+        TVHomeCatalogOrder.save(customKeys)
+        TVHomeCatalogOrder.setFollowAddonOrderEnabled(false, in: store)
+
+        let inputSections = [sec2, aio2, unpinned, sec1, pinned, aio1]
+        XCTAssertEqual(
+            TVHomeCatalogOrder.applyKeepingPinnedCollectionsFirst(to: inputSections).map(\.id),
+            [
+                "collection_pinned",
+                "addon_second_series_beta",
+                "addon_aio_series_second",
+                "collection_unpinned",
+                "addon_second_movie_alpha",
+                "addon_aio_movie_first"
+            ]
+        )
+
+        let repo = CinemetaCatalogRepository()
+        let customSignature = repo.homeCatalogInputSignature
+
+        // Turn Addon Order ON: manifest order applies while custom order stays saved.
+        TVHomeCatalogOrder.setFollowAddonOrderEnabled(true, in: store)
+        XCTAssertNotEqual(repo.homeCatalogInputSignature, customSignature)
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), customKeys)
+        XCTAssertEqual(
+            TVHomeCatalogOrder.applyKeepingPinnedCollectionsFirst(to: inputSections).map(\.id),
+            [
+                "collection_pinned",
+                "addon_aio_movie_first",
+                "addon_aio_series_second",
+                "addon_second_movie_alpha",
+                "addon_second_series_beta",
+                "collection_unpinned"
+            ]
+        )
+
+        let snapshotRows = inputSections.map {
+            TVHomeCatalogOrder.SnapshotRow(
+                id: $0.id,
+                title: $0.title,
+                addonName: $0.addonName,
+                addonId: $0.addonId,
+                contentType: $0.contentType,
+                catalogId: $0.catalogId,
+                manifestURL: $0.manifestURL,
+                settingsKey: $0.catalogSettingsKey
+            )
+        }
+        XCTAssertEqual(
+            TVHomeCatalogOrder.applyAddonOrder(toSnapshotRows: snapshotRows, pinnedCollectionIDs: ["pinned"], in: store).map(\.id),
+            [
+                "collection_pinned",
+                "addon_aio_movie_first",
+                "addon_aio_series_second",
+                "addon_second_movie_alpha",
+                "addon_second_series_beta",
+                "collection_unpinned"
+            ]
+        )
+
+        // An unpinned collection placed between two add-ons stays at the add-on boundary.
+        let boundaryKeys = [
+            "collection_pinned",
+            "aio_series_second",
+            "aio_movie_first",
+            "collection_unpinned",
+            "second_series_beta",
+            "second_movie_alpha"
+        ]
+        TVHomeCatalogOrder.save(boundaryKeys)
+        XCTAssertEqual(
+            TVHomeCatalogOrder.applyKeepingPinnedCollectionsFirst(to: inputSections).map(\.id),
+            [
+                "collection_pinned",
+                "addon_aio_movie_first",
+                "addon_aio_series_second",
+                "collection_unpinned",
+                "addon_second_movie_alpha",
+                "addon_second_series_beta"
+            ]
+        )
+
+        // Restore original customKeys and reorder add-ons in Settings → Add-ons.
+        TVHomeCatalogOrder.save(customKeys)
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences([
+            StreamAddonPreference(url: secondURL.absoluteString, enabled: true, name: "SecondAddon"),
+            StreamAddonPreference(url: aioURL.absoluteString, enabled: true, name: "AIOMetadata")
+        ], in: store)
+        XCTAssertEqual(
+            TVHomeCatalogOrder.applyKeepingPinnedCollectionsFirst(to: inputSections).map(\.id),
+            [
+                "collection_pinned",
+                "addon_second_movie_alpha",
+                "addon_second_series_beta",
+                "addon_aio_movie_first",
+                "addon_aio_series_second",
+                "collection_unpinned"
+            ]
+        )
+
+        // Turning Addon Order OFF restores the saved Custom Order.
+        TVHomeCatalogOrder.setFollowAddonOrderEnabled(false, in: store)
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), customKeys)
+        XCTAssertEqual(
+            TVHomeCatalogOrder.applyKeepingPinnedCollectionsFirst(to: inputSections).map(\.id),
+            [
+                "collection_pinned",
+                "addon_second_series_beta",
+                "addon_aio_series_second",
+                "collection_unpinned",
+                "addon_second_movie_alpha",
+                "addon_aio_movie_first"
+            ]
+        )
+    }
+
+    func testSyncItemsPreservesCustomOrderWhileFollowAddonOrderIsEnabled() {
+        let store = ProfileSettings.current
+        let savedFollow = store.object(forKey: SettingsKey.followAddonCatalogOrder)
+        let savedLocalOrder = HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogOrder)
+        let savedSnapshot = TVHomeCatalogOrder.snapshotRows(in: store)
+        defer {
+            if let savedFollow { store.set(savedFollow, forKey: SettingsKey.followAddonCatalogOrder) }
+            else { store.removeObject(forKey: SettingsKey.followAddonCatalogOrder) }
+            if let savedLocalOrder { _ = HomeCatalogPayloadStore.write(savedLocalOrder, forKey: SettingsKey.homeCatalogOrder) }
+            else { HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogOrder) }
+            TVHomeCatalogOrder.writeSnapshotRows(savedSnapshot, in: store)
+            TVHomeCatalogOrder.waitForSnapshotPersistenceForTesting()
+        }
+
+        let rowA = TVHomeCatalogOrder.SnapshotRow(
+            id: "addon_aio_movie_first",
+            title: "First",
+            addonName: "AIO",
+            addonId: "aio",
+            contentType: "movie",
+            catalogId: "first",
+            settingsKey: "aio_movie_first"
+        )
+        let rowB = TVHomeCatalogOrder.SnapshotRow(
+            id: "addon_aio_movie_second",
+            title: "Second",
+            addonName: "AIO",
+            addonId: "aio",
+            contentType: "movie",
+            catalogId: "second",
+            settingsKey: "aio_movie_second"
+        )
+        TVHomeCatalogOrder.save(["aio_movie_second", "aio_movie_first"])
+        TVHomeCatalogOrder.writeSnapshotRows([rowA, rowB], in: store)
+        TVHomeCatalogOrder.waitForSnapshotPersistenceForTesting()
+        TVHomeCatalogOrder.setFollowAddonOrderEnabled(true, in: store)
+
+        let syncedCatalogIDs = TVHomeCatalogOrder.syncItems()
+            .filter { ($0["is_collection"] as? Bool) == false }
+            .compactMap { $0["catalog_id"] as? String }
+        XCTAssertEqual(syncedCatalogIDs, ["second", "first"])
+    }
 }
 
 private final class ParentalGuideDetailsRepository: MockCatalogRepository {

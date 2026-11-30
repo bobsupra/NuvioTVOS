@@ -71,4 +71,24 @@ final class TVScrollViewBoxHoldTests: XCTestCase {
         XCTAssertEqual(scrollView.contentOffset.x, 476)
         XCTAssertEqual(replacement.contentOffset.x, 238)
     }
+
+    func testVerticalHeldOffsetIsPutBackAndReleasedOnDemand() {
+        let scrollView = UIScrollView(frame: CGRect(x: 0, y: 0, width: 1_920, height: 1_080))
+        scrollView.contentSize = CGSize(width: 1_920, height: 5_000)
+        let box = TVScrollViewBox()
+        box.scrollView = scrollView
+
+        box.hold(1_400, axis: .vertical, for: 1)
+        scrollView.contentOffset.y = 1_400
+        XCTAssertTrue(box.isHolding)
+
+        scrollView.contentOffset.y = 0
+        XCTAssertEqual(scrollView.contentOffset.y, 1_400)
+
+        box.releaseHold()
+        XCTAssertFalse(box.isHolding)
+
+        scrollView.contentOffset.y = 900
+        XCTAssertEqual(scrollView.contentOffset.y, 900)
+    }
 }

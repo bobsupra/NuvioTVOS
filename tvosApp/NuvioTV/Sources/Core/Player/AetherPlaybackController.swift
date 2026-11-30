@@ -4224,8 +4224,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             aBitrateStr = ""
         }
 
+        // Cached off-main-thread system telemetry (avoids Mach thread walk & AVAudioSession XPC on @MainActor)
+        let sys = PlaybackSystemMonitor.cachedTelemetrySnapshot()
+
         // Audio route
-        let routeStr = PlaybackSystemMonitor.audioRouteInfo()
+        let routeStr = sys.audioRoute
 
         // Audio jitter
         let aJitterStr = formattedAVSyncGap(avSyncGapMs)
@@ -4266,17 +4269,16 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let stallsCount = telemetry?.producerRestartCount ?? 0
 
         // System
-        let cpuPercent = PlaybackSystemMonitor.cpuUsage()
+        let cpuPercent = sys.cpuPercent
         let appCpuStr = cpuPercent > 0 ? String(format: "%.0f %%", cpuPercent) : "-- %"
 
-        let mem = PlaybackSystemMonitor.memoryUsage()
-        let memStr = mem.residentMB > 0
-            ? String(format: "heap %.0f/%.0f MB · native %.0f MB", mem.residentMB, max(0.0, mem.availableMB), max(0.0, mem.virtualMB))
+        let memStr = sys.residentMB > 0
+            ? String(format: "heap %.0f/%.0f MB · native %.0f MB", sys.residentMB, max(0.0, sys.availableMB), max(0.0, sys.footprintMB))
             : "Unavailable"
 
-        let thermal = PlaybackSystemMonitor.thermalInfo()
-        let socTempStr = thermal.tempString
-        let cpuClockStr = PlaybackSystemMonitor.cpuInfo()
+        let socTempStr = sys.socTemp
+        let isThermalElevated = sys.isThermalElevated
+        let cpuClockStr = sys.cpuClock
 
         let resolutionStr = width > 0 && height > 0
             ? (engine.sourceVideoScan.isInterlaced ? "\(width)×\(height) (\(height)i)" : "\(width)×\(height)")
@@ -4330,7 +4332,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             appCpuPercent: cpuPercent,
             memory: memStr,
             socTemp: socTempStr,
-            isThermalElevated: thermal.isElevated,
+            isThermalElevated: isThermalElevated,
             cpuClock: cpuClockStr,
             diagnostics: displayDebugLines
         )

@@ -614,7 +614,7 @@ struct ScenePanelView: View {
         
         VStack(alignment: .leading, spacing: 0) {
             if let next = viewModel.nextEpisode {
-                let isPlayable = EpisodeReleasePolicy.hasAired(next.released)
+                let isPlayable = viewModel.isNextEpisodePlayable
                 let airDateText = EpisodeReleasePolicy.airDateText(for: next.released).map { "Airs \($0)" } ?? "Upcoming"
                 
                 Button(action: {

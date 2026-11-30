@@ -1010,6 +1010,216 @@ final class MdbListScrobbleTests: XCTestCase {
         XCTAssertEqual(upNext.episodeDisplayTitle, "Cat's in the Bag...")
     }
 
+    func testContinueWatchingSurfacesNewSeasonPremieresBeyondFirst24WatchedShows() async throws {
+        defaults.set(TraktDefaults.continueWatchingDaysCapAll, forKey: SettingsKey.traktContinueWatchingDaysCap)
+        let repo = MdbListCatalogRepository()
+        var watchedItems: [WatchedStoreItem] = []
+
+        // 28 recently watched completed shows (no next episode) ahead of older returning series
+        for index in 1...28 {
+            let id = String(format: "tt900%04d", index)
+            let finishedShow = mdbListTestMetadata(
+                id: id,
+                type: "series",
+                runtime: "45 min",
+                videos: [
+                    NuvioVideo(id: "\(id):1:1", title: "Finale", season: 1, episode: 1, thumbnail: nil, overview: nil, released: "2025-01-01", rating: nil)
+                ]
+            )
+            repo.customMeta[id] = finishedShow
+            watchedItems.append(
+                WatchedStoreItem(
+                    meta: finishedShow,
+                    watchedAt: Date().addingTimeInterval(TimeInterval(-index * 3_600)),
+                    season: 1,
+                    episode: 1,
+                    sources: [TraktWatchProgressSource.mdblist.rawValue]
+                )
+            )
+        }
+
+        let lupinMeta = mdbListTestMetadata(
+            id: "tt2531336",
+            type: "series",
+            runtime: "45 min",
+            videos: [
+                NuvioVideo(id: "tt2531336:2:5", title: "Part 2 Finale", season: 2, episode: 5, thumbnail: nil, overview: nil, released: "2021-06-11", rating: nil),
+                NuvioVideo(id: "tt2531336:3:1", title: "Chapter 1", season: 3, episode: 1, thumbnail: nil, overview: nil, released: "2023-10-05", rating: nil)
+            ]
+        )
+        let darkMatterMeta = mdbListTestMetadata(
+            id: "tt19231492",
+            type: "series",
+            runtime: "50 min",
+            videos: [
+                NuvioVideo(id: "tt19231492:1:9", title: "Entanglement", season: 1, episode: 9, thumbnail: nil, overview: nil, released: "2024-06-26", rating: nil),
+                NuvioVideo(id: "tt19231492:2:1", title: "Season 2 Premiere", season: 2, episode: 1, thumbnail: nil, overview: nil, released: "2026-11-20", rating: nil)
+            ]
+        )
+        repo.customMeta["tt2531336"] = lupinMeta
+        repo.customMeta["tt19231492"] = darkMatterMeta
+
+        watchedItems.append(
+            WatchedStoreItem(
+                meta: lupinMeta,
+                watchedAt: Date().addingTimeInterval(-86_400 * 400),
+                season: 2,
+                episode: 5,
+                sources: [TraktWatchProgressSource.mdblist.rawValue]
+            )
+        )
+        watchedItems.append(
+            WatchedStoreItem(
+                meta: darkMatterMeta,
+                watchedAt: Date().addingTimeInterval(-86_400 * 200),
+                season: 1,
+                episode: 9,
+                sources: [TraktWatchProgressSource.mdblist.rawValue]
+            )
+        )
+        WatchedStore.replaceAll(watchedItems)
+        defer { WatchedStore.replaceAll([]) }
+
+        MdbListURLProtocolStub.handler = { request in
+            XCTAssertEqual(request.url?.path, "/sync/playback")
+            return Self.response(for: request, json: "[]")
+        }
+
+        let cw = await MdbListProgressService.fetchContinueWatching(
+            repository: repo,
+            store: defaults,
+            client: client,
+            tokenStorage: tokenStorage,
+            profileScope: "profile-1"
+        )
+        let items = try XCTUnwrap(cw)
+        XCTAssertTrue(items.contains(where: { $0.meta.id == "tt2531336" && $0.season == 3 && $0.episode == 1 && $0.isUpNext == true }))
+        XCTAssertTrue(items.contains(where: { $0.meta.id == "tt19231492" && $0.season == 2 && $0.episode == 1 && $0.isUpNext == true }))
+    }
+
+    func testContinueWatchingSkipsUndatedPlaceholderNewSeasonWhileHonoringDatedSeries() async throws {
+        defaults.set(TraktDefaults.continueWatchingDaysCapAll, forKey: SettingsKey.traktContinueWatchingDaysCap)
+        let previousShowUnaired = ProfileSettings.current.object(forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
+        defer {
+            WatchedStore.replaceAll([])
+            if let previousShowUnaired {
+                ProfileSettings.current.set(previousShowUnaired, forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
+            } else {
+                ProfileSettings.current.removeObject(forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
+            }
+        }
+
+        let fromMeta = mdbListTestMetadata(
+            id: "tt9813792",
+            type: "series",
+            runtime: "52 min",
+            videos: [
+                NuvioVideo(id: "tt9813792:4:10", title: "Revelations: Chapter Two", season: 4, episode: 10, thumbnail: nil, overview: nil, released: "2026-11-01", rating: nil),
+                NuvioVideo(id: "tt9813792:5:1", title: "TBA", season: 5, episode: 1, thumbnail: nil, overview: nil, released: nil, rating: nil)
+            ]
+        )
+        WatchedStore.replaceAll([
+            WatchedStoreItem(
+                meta: fromMeta,
+                watchedAt: Date().addingTimeInterval(-86_400),
+                season: 4,
+                episode: 10,
+                sources: [TraktWatchProgressSource.mdblist.rawValue]
+            )
+        ])
+
+        let repo = MdbListCatalogRepository()
+        repo.customMeta["tt9813792"] = fromMeta
+        MdbListURLProtocolStub.handler = { request in
+            XCTAssertEqual(request.url?.path, "/sync/playback")
+            return Self.response(for: request, json: "[]")
+        }
+
+        for showUnaired in [true, false] {
+            ProfileSettings.current.set(showUnaired, forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
+            let cw = await MdbListProgressService.fetchContinueWatching(
+                repository: repo,
+                store: defaults,
+                client: client,
+                tokenStorage: tokenStorage,
+                profileScope: "profile-1"
+            )
+            XCTAssertEqual(cw?.count, 0, "Undated placeholder S05E01 should not surface when showUnairedNextUp=\(showUnaired)")
+        }
+    }
+
+    func testContinueWatchingRetiresPausedPlaybackWhenMarkedWatchedAndRefreshesStaleCache() async throws {
+        defaults.set(TraktDefaults.continueWatchingDaysCapAll, forKey: SettingsKey.traktContinueWatchingDaysCap)
+        defer { WatchedStore.replaceAll([]) }
+
+        let staleMeta = mdbListTestMetadata(
+            id: "tt2531336",
+            type: "series",
+            runtime: "45 min",
+            videos: [
+                NuvioVideo(id: "tt2531336:2:5", title: "Part 2 Finale", season: 2, episode: 5, thumbnail: nil, overview: nil, released: "2021-06-11", rating: nil),
+                NuvioVideo(id: "tt2531336:3:1", title: "Chapter 1", season: 3, episode: 1, thumbnail: nil, overview: nil, released: "2099-01-01", rating: nil)
+            ]
+        )
+        let freshMeta = mdbListTestMetadata(
+            id: "tt2531336",
+            type: "series",
+            runtime: "45 min",
+            videos: [
+                NuvioVideo(id: "tt2531336:2:5", title: "Part 2 Finale", season: 2, episode: 5, thumbnail: nil, overview: nil, released: "2021-06-11", rating: nil),
+                NuvioVideo(id: "tt2531336:3:1", title: "Chapter 1", season: 3, episode: 1, thumbnail: nil, overview: nil, released: "2023-10-05", rating: nil)
+            ]
+        )
+        WatchedStore.replaceAll([
+            WatchedStoreItem(
+                meta: freshMeta,
+                watchedAt: Date(timeIntervalSince1970: 1_700_000_200),
+                season: 2,
+                episode: 5,
+                sources: [TraktWatchProgressSource.mdblist.rawValue]
+            )
+        ])
+
+        let repo = MdbListCatalogRepository()
+        repo.cachedByID["tt2531336"] = staleMeta
+        repo.customMeta["tt2531336"] = staleMeta
+        repo.refreshedMeta["tt2531336"] = freshMeta
+
+        MdbListURLProtocolStub.handler = { request in
+            XCTAssertEqual(request.url?.path, "/sync/playback")
+            return Self.response(
+                for: request,
+                json: """
+                [
+                  {
+                    "id": 2,
+                    "type": "episode",
+                    "progress": 40,
+                    "paused_at": "2023-11-14T22:15:00Z",
+                    "runtime": 45,
+                    "show": {"title":"Lupin","year":2021,"ids":{"imdb":"tt2531336"}},
+                    "episode": {"season":2,"number":5,"title":"Part 2 Finale"}
+                  }
+                ]
+                """
+            )
+        }
+
+        let cw = await MdbListProgressService.fetchContinueWatching(
+            repository: repo,
+            store: defaults,
+            client: client,
+            tokenStorage: tokenStorage,
+            profileScope: "profile-1"
+        )
+        let items = try XCTUnwrap(cw)
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?.meta.id, "tt2531336")
+        XCTAssertEqual(items.first?.season, 3)
+        XCTAssertEqual(items.first?.episode, 1)
+        XCTAssertEqual(items.first?.isUpNext, true)
+    }
+
     func testMdbListWatchStatsFallbackAndCaching() {
         let movieItem = WatchedStoreItem(
             meta: NuvioMeta(id: "tt1", name: "Movie 1", description: nil, posterUrl: nil, backgroundUrl: nil, logoUrl: nil, imdbId: "tt1", tmdbId: nil, type: "movie", year: 2020, genres: nil, rating: nil, releaseInfo: nil, runtime: "120 min", cast: nil, director: nil, writer: nil, certification: nil, country: nil, released: nil),
@@ -1299,6 +1509,12 @@ private func mdbListTestMetadata(id: String, type: String, runtime: String?, vid
 
 private final class MdbListCatalogRepository: MockCatalogRepository {
     var customMeta: [String: NuvioMeta] = [:]
+    var cachedByID: [String: NuvioMeta] = [:]
+    var refreshedMeta: [String: NuvioMeta] = [:]
+
+    override func cachedMetadata(for id: String) -> NuvioMeta? {
+        cachedByID[id]
+    }
 
     override func getMetadata(id: String, type: String) async throws -> NuvioMeta {
         if let custom = customMeta[id] {
@@ -1309,6 +1525,13 @@ private final class MdbListCatalogRepository: MockCatalogRepository {
             type: type,
             runtime: id == "tmdb:1399" ? "45 min" : "100 min"
         )
+    }
+
+    override func refreshMetadata(id: String, type: String) async throws -> NuvioMeta {
+        if let refreshed = refreshedMeta[id] {
+            return refreshed
+        }
+        return try await getMetadata(id: id, type: type)
     }
 }
 

@@ -2465,6 +2465,140 @@ final class SimklAuthServiceTests: XCTestCase {
         XCTAssertTrue(resolved.isEmpty, "Finished show with all episodes watched must not produce a card for episode 3 past finale")
     }
 
+    func testContinueWatchingSurfacesNewSeasonBeyondTop30SeedsAndSkipsUndatedPlaceholder() async throws {
+        authorize()
+        selectSimklAsProgressSource()
+
+        var metas: [String: NuvioMeta] = [:]
+        var historyRecords: [SimklHistoryRecord] = []
+
+        for index in 1...32 {
+            let id = String(format: "tt910%04d", index)
+            let finished = NuvioMeta(
+                id: id,
+                name: "Finished \(index)",
+                imdbId: id,
+                type: "series",
+                year: 2025,
+                videos: [
+                    NuvioVideo(id: "\(id):1:1", title: "Finale", season: 1, episode: 1, thumbnail: nil, overview: nil, released: "2025-01-01", rating: nil)
+                ]
+            )
+            metas[id] = finished
+            historyRecords.append(
+                SimklHistoryRecord(
+                    key: "series:imdb:\(id)",
+                    items: [
+                        WatchedStoreItem(
+                            meta: finished,
+                            watchedAt: Date().addingTimeInterval(TimeInterval(-index * 3_600)),
+                            season: 1,
+                            episode: 1
+                        )
+                    ],
+                    category: "tv"
+                )
+            )
+        }
+
+        let darkMatter = NuvioMeta(
+            id: "tt19231492",
+            name: "Dark Matter",
+            imdbId: "tt19231492",
+            type: "series",
+            year: 2024,
+            videos: [
+                NuvioVideo(id: "tt19231492:1:9", title: "Entanglement", season: 1, episode: 9, thumbnail: nil, overview: nil, released: "2024-06-26", rating: nil),
+                NuvioVideo(id: "tt19231492:2:1", title: "Season 2 Premiere", season: 2, episode: 1, thumbnail: nil, overview: nil, released: "2026-11-20", rating: nil)
+            ]
+        )
+        let fromShow = NuvioMeta(
+            id: "tt9813792",
+            name: "From",
+            imdbId: "tt9813792",
+            type: "series",
+            year: 2022,
+            videos: [
+                NuvioVideo(id: "tt9813792:4:10", title: "S4 Finale", season: 4, episode: 10, thumbnail: nil, overview: nil, released: "2026-11-01", rating: nil),
+                NuvioVideo(id: "tt9813792:5:1", title: "TBA", season: 5, episode: 1, thumbnail: nil, overview: nil, released: nil, rating: nil)
+            ]
+        )
+        metas["tt19231492"] = darkMatter
+        metas["tt9813792"] = fromShow
+
+        historyRecords.append(
+            SimklHistoryRecord(
+                key: "series:imdb:tt19231492",
+                items: [
+                    WatchedStoreItem(
+                        meta: darkMatter,
+                        watchedAt: Date().addingTimeInterval(-86_400 * 200),
+                        season: 1,
+                        episode: 9
+                    )
+                ],
+                category: "tv"
+            )
+        )
+        historyRecords.append(
+            SimklHistoryRecord(
+                key: "series:imdb:tt9813792",
+                items: [
+                    WatchedStoreItem(
+                        meta: fromShow,
+                        watchedAt: Date().addingTimeInterval(-86_400),
+                        season: 4,
+                        episode: 10
+                    )
+                ],
+                category: "tv"
+            )
+        )
+
+        let activitiesJSON = """
+        {
+          "all": "2026-11-29T00:00:00Z",
+          "tv_shows": {
+            "all": "2026-11-29T00:00:00Z",
+            "watched_at": "2026-11-29T00:00:00Z"
+          }
+        }
+        """
+        let activities = try JSONDecoder().decode(SimklActivitiesResponse.self, from: Data(activitiesJSON.utf8))
+        SimklSyncCache.saveHistory(historyRecords, watermark: "2026-11-29T00:00:00Z", activities: activities, store: defaults)
+        SimklSyncCache.savePlaybacks([], watermark: activities.playbackWatermark, store: defaults)
+        SimklSyncCache.saveItems(
+            SimklAllItemsResponse(shows: [], movies: [], anime: []),
+            activities: activities,
+            store: defaults
+        )
+
+        SimklURLProtocolStub.handler = { request in
+            switch request.url?.path {
+            case "/sync/activities":
+                return Self.response(for: request, json: activitiesJSON)
+            case "/sync/playback":
+                return Self.response(for: request, status: 204, json: "")
+            default:
+                XCTFail("Unexpected Simkl request: \(request.url?.absoluteString ?? "nil")")
+                return Self.response(for: request, status: 404, json: "{}")
+            }
+        }
+
+        let repo = SimklContinueWatchingTestRepo(metas: metas)
+        let items = await SimklProgressService.fetchContinueWatching(
+            repository: repo,
+            store: defaults,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: "profile-1"
+        )
+
+        let resolved = try XCTUnwrap(items)
+        XCTAssertTrue(resolved.contains(where: { $0.meta.id == "tt19231492" && $0.season == 2 && $0.episode == 1 }))
+        XCTAssertFalse(resolved.contains(where: { $0.meta.id == "tt9813792" }))
+    }
+
     func testWatchedItemsFallsBackToShowDateWhenEpisodeWatchedAtIsMissing() throws {
         let json = """
         {

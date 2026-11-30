@@ -2903,12 +2903,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                                 trickleSequential: onSequentialSegmentFinalized != nil) {
                 return nil
             }
-            // #369 follow-up: a skipped advance park hands the only remaining hold to the disk park,
-            // whose "no wedge breaker needed" rests on the advance park having caught a frozen
-            // consumer first. Carry the detector across, or the pump races to the budget and then
-            // parks there forever on a consumer that will never move again.
+            // #369 follow-up: always carry the wedge detector into the disk budget park on VOD.
+            // Even when the advance park was not skipped, forwardBufferSegments == minAheadSegments
+            // (e.g. 10) lets awaitBackpressureRelease return immediately while forwardBytes is already
+            // over the disk retention budget, making this park the sole hold on a wedged consumer.
             if !awaitPrefetchDiskBudgetRelease(head: newIdx, context: "advance",
-                                               detectWedge: parkSkipped) { return nil }
+                                               detectWedge: true) { return nil }
         }
         if checkShouldStop() { return nil }
 
@@ -2989,6 +2989,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
             category: .session
         )
         let recheckLimit = head + Self.residentRunMinimumDepth
+        var parkClock = ParkClock(nowNanos: parkedSince)
+        var wedgeDetector = !isLive
+            ? BackpressureWedgeDetector(
+                breakThresholdSeconds: Self.backpressureWedgeBreakThresholdSeconds,
+                fastBreakThresholdSeconds: Self.backpressureWedgeFastBreakThresholdSeconds,
+                initialTarget: cache.targetIndex,
+                initialRenderedPosition: playbackPositionProvider?())
+            : nil
         while !checkShouldStop() {
             cache.awaitChange(timeout: 1.0)
             let window = cache.keepableResidentRun(from: head, axis: axis, through: recheckLimit)
@@ -3006,6 +3014,22 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     category: .session
                 )
                 return true
+            }
+            if let parkedSeconds = parkClock.advance(nowNanos: DispatchTime.now().uptimeNanoseconds),
+               wedgeDetector != nil,
+               wedgeDetector!.observe(currentTarget: consumerTarget,
+                                      wantsToPlay: wantsToPlayProvider?() ?? true,
+                                      renderedPosition: playbackPositionProvider?(),
+                                      hasStartedRendering: hasStartedRenderingProvider?() ?? true) {
+                markBackpressureWedgeBroken()
+                EngineLog.emit(
+                    "[HLSSegmentProducer] AE#1109 resident-run park WEDGE BROKEN head=\(head) "
+                    + "cacheTarget=\(consumerTarget) parked=\(parkedSeconds)s"
+                    + (wedgeDetector!.lastTripFast ? " (fast path: fetch target + rendered clock both frozen)" : "")
+                    + "; exiting pump for host consumer nudge / re-anchor",
+                    category: .session
+                )
+                return false
             }
         }
         return false

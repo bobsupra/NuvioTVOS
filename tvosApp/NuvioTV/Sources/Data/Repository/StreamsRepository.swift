@@ -1613,7 +1613,7 @@ struct StreamAddonStreamDTO: Decodable {
         )
         guard parsed.directURL != nil || parsed.infoHash != nil else { return nil }
 
-        let displayName = cleaned(name) ?? cleaned(title) ?? "Stream"
+        let displayName = cleaned(name) ?? cleaned(title)
         var detailLines: [String] = []
         if let title = cleaned(title), title != displayName {
             detailLines.append(title)
@@ -1660,10 +1660,16 @@ struct StreamAddonStreamDTO: Decodable {
         )
     }
 
+    private static let invisibleTitleCharacters = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}"))
+
     private func cleaned(_ value: String?) -> String? {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.trimmingCharacters(in: Self.invisibleTitleCharacters).isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 
     private func inferredDMMDiscFilename(addonName: String, url rawURL: String?, title: String?) -> String? {
@@ -1804,10 +1810,16 @@ struct StreamAddonSubtitleDTO: Decodable {
         )
     }
 
+    private static let invisibleTitleCharacters = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}"))
+
     private func cleaned(_ value: String?) -> String? {
         guard let value else { return nil }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        guard !trimmed.trimmingCharacters(in: Self.invisibleTitleCharacters).isEmpty else {
+            return nil
+        }
+        return trimmed
     }
 }
 

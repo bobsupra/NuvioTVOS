@@ -60,23 +60,39 @@ enum TVLayout {
 
 /// The UIKit scroll view under a SwiftUI ScrollView, found from a view in its content.
 final class TVScrollViewBox {
-    /// The offset `hold(_:for:)` keeps.
+    enum Axis {
+        case horizontal
+        case vertical
+    }
+
+    /// The offset `hold(_:axis:for:)` keeps.
     ///
     /// SwiftUI sets an offset of its own on the UIKit scroll view when it updates it
     /// (`HostingScrollView.updateContext`). While a backdrop resized a row, it did that a frame
     /// or two after the row moved, with the offset from before the move: the row went back a
     /// card, and the focused card was no longer under the row's title.
     private var heldOffset: CGFloat?
+    private var heldAxis: Axis = .horizontal
     private var heldUntil: TimeInterval = 0
     private var holdObservation: NSKeyValueObservation?
     private var isRestoringHeldOffset = false
 
-    /// Keeps the scroll view at `x` for `duration`. Anything else that moves it meanwhile is
-    /// undone in the same update, so no frame shows the other offset.
-    func hold(_ x: CGFloat, for duration: TimeInterval) {
-        heldOffset = x
+    var isHolding: Bool {
+        heldOffset != nil && ProcessInfo.processInfo.systemUptime < heldUntil
+    }
+
+    /// Keeps the scroll view at `offset` along `axis` for `duration`. Anything else that
+    /// moves it meanwhile is undone in the same update, so no frame shows the other offset.
+    func hold(_ offset: CGFloat, axis: Axis = .horizontal, for duration: TimeInterval) {
+        heldOffset = offset
+        heldAxis = axis
         heldUntil = ProcessInfo.processInfo.systemUptime + duration
         if holdObservation == nil, let scrollView { observeForHold(scrollView) }
+    }
+
+    func releaseHold() {
+        heldOffset = nil
+        heldUntil = 0
     }
 
     private func observeForHold(_ scrollView: UIScrollView) {
@@ -86,12 +102,21 @@ final class TVScrollViewBox {
                 self.heldOffset = nil
                 return
             }
-            // Clamped to the content as it is now, which a backdrop change resizes.
-            let target = TVScrollMove.clamped(CGPoint(x: held, y: scrollView.contentOffset.y), in: scrollView).x
-            guard let x = change.newValue?.x, abs(x - target) > 0.5 else { return }
-            self.isRestoringHeldOffset = true
-            scrollView.contentOffset.x = target
-            self.isRestoringHeldOffset = false
+            switch self.heldAxis {
+            case .horizontal:
+                // Clamped to the content as it is now, which a backdrop change resizes.
+                let target = TVScrollMove.clamped(CGPoint(x: held, y: scrollView.contentOffset.y), in: scrollView).x
+                guard let x = change.newValue?.x, abs(x - target) > 0.5 else { return }
+                self.isRestoringHeldOffset = true
+                scrollView.contentOffset.x = target
+                self.isRestoringHeldOffset = false
+            case .vertical:
+                let target = TVScrollMove.clamped(CGPoint(x: scrollView.contentOffset.x, y: held), in: scrollView).y
+                guard let y = change.newValue?.y, abs(y - target) > 0.5 else { return }
+                self.isRestoringHeldOffset = true
+                scrollView.contentOffset.y = target
+                self.isRestoringHeldOffset = false
+            }
         }
     }
 

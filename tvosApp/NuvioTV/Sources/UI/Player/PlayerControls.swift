@@ -3132,6 +3132,7 @@ struct NextEpisodeOverlay: View {
     let isAutoPlayCancelled: Bool
     /// The series plays in shuffle: this is a random episode, not the following one.
     var isShuffled: Bool = false
+    var isPlayableOverride: Bool? = nil
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.blurUnwatchedEpisodes) private var blurUnwatchedEpisodes = false
@@ -3156,7 +3157,7 @@ struct NextEpisodeOverlay: View {
     }
 
     private var isPlayable: Bool {
-        EpisodeReleasePolicy.hasAired(episode.released)
+        isPlayableOverride ?? EpisodeReleasePolicy.hasAired(episode.released)
     }
 
     private var airDateText: String {

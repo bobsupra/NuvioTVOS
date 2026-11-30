@@ -1572,12 +1572,32 @@ enum EpisodeReleasePolicy {
         isoDay(released) == todayIsoDay()
     }
 
+    static func hasDatedEpisodes(in videos: [NuvioVideo]?) -> Bool {
+        guard let videos else { return false }
+        return videos.contains { releaseDate(for: $0.released) != nil }
+    }
+
+    static func hasAired(_ released: String?, in videos: [NuvioVideo]?) -> Bool {
+        if releaseDate(for: released) == nil, hasDatedEpisodes(in: videos) {
+            return false
+        }
+        return hasAired(released)
+    }
+
     static func shouldSurfaceNextEpisode(
         watchedSeason: Int?,
         candidateSeason: Int?,
-        released: String?
+        released: String?,
+        seriesHasDatedEpisodes: Bool = false
     ) -> Bool {
         let isSeasonRollover = seasonSortKey(candidateSeason ?? 0) != seasonSortKey(watchedSeason ?? 0)
+        if seriesHasDatedEpisodes && releaseDate(for: released) == nil {
+            // In a series whose episodes carry release dates, an undated
+            // entry (such as an unannounced next-season placeholder like S05E01)
+            // has not aired yet. Never surface it on a season rollover; within
+            // a season, honor the user's Show Unaired Next Up preference.
+            return !isSeasonRollover && showUnairedNextUp
+        }
         if !isSeasonRollover {
             return showUnairedNextUp || isAiringToday(released) || hasAired(released)
         }
@@ -3308,7 +3328,7 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
     /// stored enrichment override so an air-date correction is reflected without
     /// waiting for a progress record to be rebuilt.
     private var effectiveEpisodeReleaseDate: String? { episodeVideo?.released ?? released }
-    var hasAired: Bool { EpisodeReleasePolicy.hasAired(effectiveEpisodeReleaseDate) }
+    var hasAired: Bool { EpisodeReleasePolicy.hasAired(effectiveEpisodeReleaseDate, in: meta.videos) }
     var isAiringToday: Bool { EpisodeReleasePolicy.isAiringToday(effectiveEpisodeReleaseDate) }
     var airDateText: String? { EpisodeReleasePolicy.airDateText(for: effectiveEpisodeReleaseDate) }
     var upNextBadgeText: String {
@@ -8101,7 +8121,8 @@ enum HomeCatalogPayloadStore {
         SettingsKey.homeCollectionDisabled,
         SettingsKey.homeCatalogCustomTitles,
         SettingsKey.homeCatalogExplicitEnabled,
-        SettingsKey.homeCatalogDeleted
+        SettingsKey.homeCatalogDeleted,
+        SettingsKey.homeCatalogAddonManifestOrder
     ]
     private struct Snapshot: Codable {
         var values: [String: Data] = [:]
