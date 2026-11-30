@@ -61,19 +61,52 @@ struct AetherSceneFrameAnalysisIdentity: Equatable, @unchecked Sendable {
 @MainActor
 final class AetherSubtitleOverlayState: ObservableObject {
     @Published private(set) var cues: [SubtitleCue] = []
-    @Published private(set) var sourceTime: Double = 0
+    /// The newest presentation time. Deliberately not `@Published`: the clock ticks ten times
+    /// a second, and publishing each tick rebuilt the full-screen overlay (and re-laid-out the
+    /// outlined cue text) ten times a second for a picture that changes once every few seconds.
+    /// `updateSourceTime` announces a change itself, and only when the cues on screen change.
+    private(set) var sourceTime: Double = 0
     @Published private(set) var nativeVideoRect: CGRect?
     @Published private(set) var assRenderer: AssSubtitlesRenderer?
     @Published private(set) var isASSActive = false
     let assReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
     var onASSCanvasSizeChanged: ((AssSubtitlesRenderer) -> Void)?
 
+    /// The overlay evaluates cues at `sourceTime - delay`; this is the same delay it is given.
+    private var subtitleDelaySeconds: Double = 0
+    /// Ids of the cues the overlay shows at `sourceTime`, in cue order.
+    private var visibleCueIDs: [Int] = []
+
     func updateCues(_ cues: [SubtitleCue]) {
         self.cues = cues
+        visibleCueIDs = Self.visibleCueIDs(in: cues, at: sourceTime - subtitleDelaySeconds)
     }
 
     func updateSourceTime(_ seconds: Double) {
-        sourceTime = seconds.isFinite ? max(0, seconds) : 0
+        let time = seconds.isFinite ? max(0, seconds) : 0
+        let visible = Self.visibleCueIDs(in: cues, at: time - subtitleDelaySeconds)
+        if visible != visibleCueIDs {
+            objectWillChange.send()
+            visibleCueIDs = visible
+        }
+        sourceTime = time
+    }
+
+    func updateSubtitleDelay(_ seconds: Double) {
+        let delay = seconds.isFinite ? seconds : 0
+        guard delay != subtitleDelaySeconds else { return }
+        objectWillChange.send()
+        subtitleDelaySeconds = delay
+        visibleCueIDs = Self.visibleCueIDs(in: cues, at: sourceTime - delay)
+    }
+
+    /// Same test as `PlayerSubtitleOverlay.activeCues`, so the two never disagree on a boundary.
+    static func visibleCueIDs(in cues: [SubtitleCue], at time: Double) -> [Int] {
+        var ids: [Int] = []
+        for cue in cues where time >= cue.startTime && time <= cue.endTime {
+            ids.append(cue.id)
+        }
+        return ids
     }
 
     func updateNativeVideoRect(_ rect: CGRect?) {
@@ -90,6 +123,7 @@ final class AetherSubtitleOverlayState: ObservableObject {
     func reset() {
         cues = []
         sourceTime = 0
+        visibleCueIDs = []
         nativeVideoRect = nil
         assRenderer = nil
         isASSActive = false
@@ -165,8 +199,16 @@ final class AISubtitleTranslationState: ObservableObject {
     }
 
     var isActive: Bool {
+        guard Self.isEnabledInSettings else { return false }
         let settings = AISubtitleTranslationSettings.current()
         return settings.isEnabled && !settings.apiKey.isEmpty && (settings.autoSelect || manualActivation)
+    }
+
+    /// The one setting that decides whether anything here runs. The playback clock asks ten
+    /// times a second, so the off case (the default) answers from this single read instead of
+    /// assembling the whole settings value (language lists, model names, the key lookup).
+    private static var isEnabledInSettings: Bool {
+        ProfileSettings.current.bool(forKey: SettingsKey.aiSubtitlesEnabled)
     }
 
     func translatedText(for cue: SubtitleCue) -> String? {
@@ -203,6 +245,10 @@ final class AISubtitleTranslationState: ObservableObject {
             needsPriorityPrefetch = true
         }
 
+        guard Self.isEnabledInSettings else {
+            deactivateIfNeeded()
+            return
+        }
         let settings = AISubtitleTranslationSettings.current()
         guard settings.isEnabled else {
             deactivate()
@@ -646,6 +692,17 @@ final class AISubtitleTranslationState: ObservableObject {
         if !translatedTextByCueID.isEmpty { translatedTextByCueID = [:] }
         if !translatedTextBySource.isEmpty { translatedTextBySource = [:] }
         if !translatingCueIDs.isEmpty { translatingCueIDs = [] }
+    }
+
+    /// `deactivate()` for the per-tick path. A session that never activated has nothing to clear,
+    /// and the next activation resets the remaining bookkeeping itself (`currentSettings != settings`).
+    private func deactivateIfNeeded() {
+        guard currentSettings != nil
+            || batchTask != nil || delayedBatchTask != nil || !priorityTasks.isEmpty
+            || !translatedTextByCueID.isEmpty || !translatedTextBySource.isEmpty
+            || !translatingCueIDs.isEmpty || !failedCueIDs.isEmpty
+            || hasPermanentProviderFailure else { return }
+        deactivate()
     }
 
     private func cancelTranslationWork() {
@@ -5386,6 +5443,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         subtitleDelaySeconds = request.subtitleDelaySeconds
         assCoordinator.setSubtitleDelay(subtitleDelaySeconds)
+        subtitleOverlayState.updateSubtitleDelay(subtitleDelaySeconds)
         setAspectMode(request.aspectMode)
         didReportTerminalError = false
         isAwaitingEngineLoad = true
@@ -5493,7 +5551,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             sourceSupportsHDR10PlusPreflight: sourceSupportsHDR10PlusPreflight
         )
         let upscaleScalerChoice = ProfileSettings.current.string(forKey: SettingsKey.upscaleScaler)
-        let lowResUpscalingSetting = ProfileSettings.current.object(forKey: SettingsKey.lowResUpscaling) as? Bool ?? true
+        let lowResUpscalingSetting = ProfileSettings.current.object(forKey: SettingsKey.lowResUpscaling) as? Bool
+            ?? Self.defaultUpscalingEnabled
         let upscaleConfig = Self.resolvedUpscaleConfiguration(
             choice: upscaleScalerChoice,
             lowResEnabled: lowResUpscalingSetting,
@@ -5525,6 +5584,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             isLive: isLive,
             isTrailer: isTrailer
         )
+        let forwardBufferSegments = request.cacheProfile.aetherForwardBufferSegments(
+            isBackedByHybridDiskCache: isLocalPlaybackCache)
         let options = LoadOptions(
             httpHeaders: request.httpHeaders,
             discImageHint: PlaybackBackendPolicy.isDiscImage(
@@ -5577,14 +5638,21 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 preferredSubtitleFormat: request.preferredSubtitleFormat,
                 preferredAudioLanguages: request.preferredAudioLanguages
             ),
-            forwardBufferSegments: request.cacheProfile.aetherForwardBufferSegments(isBackedByHybridDiskCache: isLocalPlaybackCache),
-            sessionCacheFreeReserveBytes: 2 * 1024 * 1024 * 1024,
+            forwardBufferSegments: forwardBufferSegments,
+            sessionCacheByteBudget: isLive ? nil : Self.resolvedSessionCacheByteBudget(
+                forwardBufferSegments: forwardBufferSegments),
+            sessionCacheFreeReserveBytes: Self.sessionCacheFreeReserveBytes,
             retainsSessionCacheAfterStop: !isLive && !isRemoteHLS && !forceSequentialOrigin && !request.forceSequentialOrigin,
             progressiveSegmentDelivery: !isLive && !isRemoteHLS,
             autoplay: request.autoplay,
             audioDelaySeconds: request.audioDelaySeconds,
             audioShaping: initialAudioShaping,
-            nativeVideoFrameRecovery: true
+            // Live only. The repair exists for the damaged picture a live source leaves at a
+            // reconnect seam. On SDR it works by attaching a second decoded-frame output and
+            // polling it 20 times a second on the main actor, then seeking and swapping the item
+            // when that output looks stalled: on VOD that is steady per-frame overhead plus a
+            // nudge/reload hitch whenever the sampler misreads a healthy picture.
+            nativeVideoFrameRecovery: isLive
         )
 
         let start = request.resumePositionSeconds
@@ -5864,6 +5932,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // for prefetching so negative subtitle delays do not miss their cue.
         subtitleDelaySeconds = seconds
         assCoordinator.setSubtitleDelay(seconds)
+        subtitleOverlayState.updateSubtitleDelay(seconds)
         if activeASSTrackID == nil {
             subtitleTranslationState.update(
                 cues: subtitleCues,
@@ -6384,6 +6453,33 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     /// Resolves the upscaling flags from the user's selected mode and content type.
     /// In Auto (`"smart"`), animation uses Anime4K while non-anime gets MetalFX below 1080p and Lanczos-3 at 1080p.
+    /// Free space the engine keeps on its volume before each segment write.
+    ///
+    /// The engine fails the write, and with it the session, when the volume has less than this
+    /// plus the write and nothing behind the playhead is left to evict. On tvOS it measures
+    /// `volumeAvailableCapacity`, which leaves out everything the system could still purge, so
+    /// an Apple TV that is merely full of other apps' caches reads low. 2 GiB of that was easy
+    /// to miss; this is enough to keep a nearly full volume from being filled.
+    nonisolated static let sessionCacheFreeReserveBytes = 512 * 1024 * 1024
+
+    /// Bytes to ask the engine's session cache for, so a forward window deeper than the engine's
+    /// default is as deep in seconds as the profile says.
+    ///
+    /// The engine stops producing ahead once the forward window holds its byte budget (384 MiB
+    /// on tvOS) and ten segments. A 4 s segment of an 80 Mbit/s remux is about 40 MB, so a
+    /// 25-segment window ended at ten segments, about 40 s, on exactly the files with the least
+    /// margin. Segments are files the engine reads back mapped, not memory. The engine still
+    /// clamps the request to a quarter of the free space. nil keeps its own sizing.
+    nonisolated static func resolvedSessionCacheByteBudget(forwardBufferSegments: Int) -> Int? {
+        guard forwardBufferSegments > 10 else { return nil }
+        let bytesPerSegment = 40 * 1024 * 1024
+        let ceiling = 1024 * 1024 * 1024
+        return min(forwardBufferSegments * bytesPerSegment, ceiling)
+    }
+
+    /// Upscaling stays enabled by default; users can opt out in Settings.
+    nonisolated static let defaultUpscalingEnabled = true
+
     nonisolated static func resolvedUpscaleConfiguration(
         choice: String?,
         lowResEnabled: Bool,

@@ -2929,7 +2929,7 @@ class PlayerViewModel: ObservableObject {
                 if activeSkipInterval?.id != interval.id {
                     activeSkipInterval = interval
                 }
-                skipSegmentCountdown = nil
+                if skipSegmentCountdown != nil { skipSegmentCountdown = nil }
                 skipSegmentAutoHideDeadline = nil
                 return
             }
@@ -4295,9 +4295,13 @@ class PlayerViewModel: ObservableObject {
                     prewarmSceneIfNeeded(meta: meta, isTrailerPlayback: subtitle == PlaybackMarkers.trailerSubtitle)
                 }
             }
-            isAwaitingStreamStart = false
+            // Assign only on a change. These are `@Published` on a model the whole player screen
+            // observes, and this branch runs on every tick of steady playback: writing the value
+            // they already hold still fired `objectWillChange`, which rebuilt every player layer
+            // (the hidden transport controls included) four times a second.
+            if isAwaitingStreamStart { isAwaitingStreamStart = false }
             isAdvanceInFlight = false
-            isAdvancingEpisode = false
+            if isAdvancingEpisode { isAdvancingEpisode = false }
             markLoadStarted()
         }
         tryPresentContentWarningsIfReady()
@@ -4341,8 +4345,8 @@ class PlayerViewModel: ObservableObject {
         if sessionCoordinator.hasDispatchedCurrentLoad(generation: sampledLoadGeneration)
             && (hasPresentedCurrentLoad || hasRenderedFirstFrame || engineStatus == .playing || time.current > 0.5)
             && engineHasStarted {
-            isAwaitingStreamStart = false
-            hasRenderedFirstFrame = true
+            if isAwaitingStreamStart { isAwaitingStreamStart = false }
+            if !hasRenderedFirstFrame { hasRenderedFirstFrame = true }
             markLoadStarted()
         }
 
@@ -4370,7 +4374,7 @@ class PlayerViewModel: ObservableObject {
         )
         if latestStatus == .playing {
             cancelPauseOverlaySchedule()
-            showPauseOverlay = false
+            if showPauseOverlay { showPauseOverlay = false }
         }
         if status != latestStatus {
             status = latestStatus
@@ -5290,7 +5294,7 @@ class PlayerViewModel: ObservableObject {
     /// Loads every chapter's still, on its own a while into playback or when the Chapters tab
     /// first opens, a few seconds into each chapter: the chapter under the focus first (the
     /// playing one until the panel reports focus), then outward. While the panel is open nothing holds it back; closed, it carries on
-    /// only while paused or with a healthy buffer, so playback keeps its bandwidth. Scrubbing
+    /// only while paused, so playback keeps its connection and its decoder to itself. Scrubbing
     /// pauses it, a chapter that fails is tried again a little later, and it runs until every
     /// chapter has its still.
     func startChapterThumbnails() {
@@ -5373,8 +5377,8 @@ class PlayerViewModel: ObservableObject {
     }
 
     /// Chapter stills load without the panel, so it opens with them: once playback has run
-    /// 10 s, and then only while paused or with a healthy buffer (the loader's own rule), not
-    /// while scrubbing. Not when seek previews are off or the Chapters tab is hidden.
+    /// 10 s, and then only while paused (the loader's own rule), not while scrubbing. Not when
+    /// seek previews are off or the Chapters tab is hidden.
     private func autoStartChapterThumbnailsIfReady() {
         guard !chapterThumbnailsAutoStarted, chapterThumbnailTask == nil, !chapters.isEmpty else { return }
         guard status == .playing || status == .paused else {
@@ -5415,10 +5419,16 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    /// With the panel closed, stills load only while they cannot cost playback its bandwidth.
+    /// With the panel closed, stills load only while paused.
+    ///
+    /// A still is a second demuxer and a second hardware decode on a connection of its own.
+    /// Playing with a healthy buffer used to qualify too, and with the forward buffer it holds
+    /// that was nearly always: ten seconds into any file with chapters a second request opened
+    /// against an origin Aether is told to treat as one-request-only (`maxConcurrentSourceRequests`),
+    /// and a second 4K decode ran beside the one on screen, one chapter after another, retried
+    /// for the length of the film. Opening the Chapters panel still loads them while playing.
     private var chapterThumbnailsMayLoadInBackground: Bool {
-        if status == .paused { return true }
-        return clock.buffered - clock.position >= SeekPreviewNetworkPolicy.minimumForwardBufferSeconds
+        status == .paused
     }
 
     private func publishChapterThumbnailStatus(_ state: String) {
@@ -9174,6 +9184,9 @@ class PlayerViewModel: ObservableObject {
         if refreshTimestamp { didRefreshManualSourceTimestamp = true }
     }
 
+    /// Seconds between periodic progress saves during steady playback.
+    static let progressHeartbeatSeconds: TimeInterval = 10
+
     private func saveProgressIfNeeded() {
         if status == .playing {
             PlexPlaybackSync.shared.report(.playing, url: activeStreamURL, currentTime: time.current, duration: time.duration)
@@ -9185,7 +9198,15 @@ class PlayerViewModel: ObservableObject {
         // Start a Trakt scrobble promptly so its remote Continue Watching feed
         // has an entry before the user leaves the player. Subsequent saves keep
         // the normal cadence (and Trakt's separate 30-second report cadence).
-        let interval: TimeInterval = (usesTraktProgress || hasActiveScrobbleServices) && !didStartTraktScrobble ? 1 : 5
+        //
+        // Each periodic save runs on the main thread: it re-encodes and rewrites the progress
+        // ledger and the resume points, then notifies Home, Details and the player, which each
+        // rescan the ledger. Pausing, leaving the player and backgrounding the app each save at
+        // once on their own (`saveProgress(force: true)`), and the end of a title is recorded
+        // where it is detected, so the heartbeat only bounds what a crash or a power cut can lose.
+        let interval: TimeInterval = (usesTraktProgress || hasActiveScrobbleServices) && !didStartTraktScrobble
+            ? 1
+            : Self.progressHeartbeatSeconds
         guard Date().timeIntervalSince(lastProgressSave) >= interval else { return }
         saveProgress(force: false, isPeriodicHeartbeat: true)
     }

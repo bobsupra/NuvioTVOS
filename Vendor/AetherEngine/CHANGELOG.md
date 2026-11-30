@@ -10,7 +10,23 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **A pump restart no longer forgets that the relaxed QoS class is too slow (AE#850 follow-up, Nuvio
+  host patch).** The verdict "`.utility` produced below real time" was kept on the producer, and a
+  seek or a revive builds a new producer. Each restart of a heavy session (TrueHD
+  Atmos rendered to APAC on an A15) spent at least 8 s below real time again before it was
+  re-measured. The verdict now lives on the session (`PumpRelaxationVerdict`) and every producer
+  reads it.
+
+### Changed
+
+- **The persistent thumbnail output asks AVFoundation for thumbnail size (Nuvio host patch).** The
+  output that serves `captureCurrentVideoFrame` stays attached for a whole SDR session, and
+  AVFoundation converts every decoded frame for it. At source size that was 8 MB of BGRA per 1080p
+  frame and 33 MB per 4K frame. It now asks for the displayed picture scaled down to 480 pixels wide
+  (`NativeVideoOutputPolicy.persistentCaptureSize`), in the source's aspect. On-demand captures
+  (`captureVideoFrameForAnalysis`) keep their own transient full-size output.
 
 ## [7.76.0] - 2026-11-26
 
