@@ -9311,11 +9311,71 @@ private struct TvDetailsCommentCard: View {
     }
 }
 
+/// A review in parts the remote can move through. tvOS scrolls a scroll view only to what takes
+/// the focus, so a long review in one text showed what fit in the window and no more.
+enum CommentReadingParts {
+    /// Its paragraphs; a paragraph longer than `limit` characters is cut after sentences (a
+    /// sentence longer than that, between words), so each part fits the window.
+    static func split(_ text: String, limit: Int = 420) -> [String] {
+        var parts: [String] = []
+        for line in text.components(separatedBy: .newlines) {
+            let paragraph = line.trimmingCharacters(in: .whitespaces)
+            guard !paragraph.isEmpty else { continue }
+            guard paragraph.count > limit else {
+                parts.append(paragraph)
+                continue
+            }
+            var sentences: [String] = []
+            paragraph.enumerateSubstrings(in: paragraph.startIndex..<paragraph.endIndex, options: .bySentences) { _, _, enclosing, _ in
+                sentences.append(String(paragraph[enclosing]))
+            }
+            if sentences.isEmpty { sentences = [paragraph] }
+            var current = ""
+            for piece in sentences.flatMap({ $0.count > limit ? words($0, limit: limit) : [$0] }) {
+                if !current.isEmpty, current.count + piece.count > limit {
+                    parts.append(current.trimmingCharacters(in: .whitespaces))
+                    current = ""
+                }
+                current += piece
+            }
+            let last = current.trimmingCharacters(in: .whitespaces)
+            if !last.isEmpty { parts.append(last) }
+        }
+        return parts
+    }
+
+    private static func words(_ sentence: String, limit: Int) -> [String] {
+        var pieces: [String] = []
+        var current = ""
+        for word in sentence.split(separator: " ") {
+            if !current.isEmpty, current.count + word.count + 1 > limit {
+                pieces.append(current + " ")
+                current = ""
+            }
+            current += current.isEmpty ? String(word) : " " + word
+        }
+        if !current.isEmpty { pieces.append(current + (sentence.hasSuffix(" ") ? " " : "")) }
+        return pieces
+    }
+}
+
 private struct CommentDetailOverlay: View {
     let comment: TraktCommentReview
     let onDismiss: () -> Void
 
-    @FocusState private var closeFocused: Bool
+    private enum Focus: Hashable {
+        case close
+        case part(Int)
+    }
+
+    @FocusState private var focus: Focus?
+    private let parts: [String]
+
+    init(comment: TraktCommentReview, onDismiss: @escaping () -> Void) {
+        self.comment = comment
+        self.onDismiss = onDismiss
+        parts = CommentReadingParts.split(comment.comment)
+    }
 
     var body: some View {
         ZStack {
@@ -9337,26 +9397,41 @@ private struct CommentDetailOverlay: View {
                     Button(action: onDismiss) {
                         Text(L10n.string("action_close", fallback: "Close"))
                             .font(.system(size: 22, weight: .semibold))
-                            .foregroundColor(closeFocused ? .black : .white)
+                            .foregroundColor(focus == .close ? .black : .white)
                             .padding(.horizontal, 26)
                             .frame(height: 54)
                             .modifier(
                                 TvDetailsGlassBackground(
-                                    filled: closeFocused,
+                                    filled: focus == .close,
                                     shape: Capsule()
                                 )
                             )
                     }
                         .buttonStyle(PosterCardButtonStyle())
-                        .focused($closeFocused)
+                        .focused($focus, equals: .close)
                 }
 
+                // Each part takes the focus in turn, so Down reads on and the text scrolls.
                 ScrollView {
-                    Text(comment.comment)
-                        .font(.system(size: 28, weight: .regular))
-                        .foregroundColor(.white.opacity(0.92))
-                        .lineSpacing(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
+                            Text(part)
+                                .font(.system(size: 28, weight: .regular))
+                                .foregroundColor(.white.opacity(0.92))
+                                .lineSpacing(8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .fill(Color.white.opacity(focus == .part(index) ? 0.08 : 0))
+                                )
+                                .focusable()
+                                .focused($focus, equals: .part(index))
+                                .focusEffectDisabledIfAvailable()
+                        }
+                    }
+                    .padding(.horizontal, -14)
                 }
 
                 if comment.likes > 0 {
@@ -9378,7 +9453,7 @@ private struct CommentDetailOverlay: View {
                     .stroke(Color.white.opacity(0.14), lineWidth: 1)
             )
         }
-        .onAppear { closeFocused = true }
+        .onAppear { focus = parts.isEmpty ? .close : .part(0) }
         .onExitCommand(perform: onDismiss)
     }
 }
