@@ -12784,6 +12784,7 @@ private struct TvStreamPickerOverlay: View {
     @AppStorage(SettingsKey.streamListSymbolIcons) private var streamListSymbolIcons = false
     @AppStorage(SettingsKey.streamListDetailSize) private var streamListDetailSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListBadgeSize) private var streamListBadgeSize = StreamListStyle.Step.standard.rawValue
+    @AppStorage(SettingsKey.streamListBadgeSpacing) private var streamListBadgeSpacing = StreamListStyle.Spacing.standard.rawValue
     @AppStorage(SettingsKey.streamListLogoSize) private var streamListLogoSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListSpacing) private var streamListSpacing = StreamListStyle.Spacing.standard.rawValue
     @AppStorage(SettingsKey.streamListHeight) private var streamListHeight = StreamListStyle.Height.standard.rawValue
@@ -12889,7 +12890,8 @@ private struct TvStreamPickerOverlay: View {
             badgeSize: streamListBadgeSize,
             logoSize: streamListLogoSize,
             spacing: streamListSpacing,
-            height: streamListHeight
+            height: streamListHeight,
+            badgeSpacing: streamListBadgeSpacing
         )
     }
 
@@ -14666,7 +14668,8 @@ private struct TvStreamCard: View, Equatable {
             fileSizeLabel: fileSizeLabel,
             isScrolling: isFocused || previewFocused,
             scale: style.badgeScale,
-            flatArtwork: badgePlacement == .bottom
+            flatArtwork: badgePlacement == .bottom,
+            gap: style.badgeGapFactor
         )
     }
 
@@ -14994,6 +14997,8 @@ private struct TvStreamImportedBadgeRow: View {
     /// The stream list's text size (Settings → Playback → Stream List).
     var scale: CGFloat = 1
     var flatArtwork = false
+    /// The space between badges against the default (`StreamListStyle.badgeGapFactor`).
+    var gap: CGFloat = 1
 
     @State private var contentWidth: CGFloat = 0
     @State private var animationStart = Date()
@@ -15054,13 +15059,13 @@ private struct TvStreamImportedBadgeRow: View {
     }
 
     private var badgeContent: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 10 * gap) {
             ForEach(nuvioBadges, id: \.self) { badge in
                 NuvioStreamBadgeView(badge: badge, scale: scale)
             }
 
             ForEach(Array(badges.enumerated()), id: \.offset) { _, badge in
-                TvStreamImportedBadge(badge: badge, scale: scale, flatArtwork: flatArtwork)
+                TvStreamImportedBadge(badge: badge, scale: scale, flatArtwork: flatArtwork, gap: gap)
             }
 
             if let fileSizeLabel {
@@ -15094,15 +15099,18 @@ private struct TvStreamImportedBadge: View {
     let badge: StreamBadgeFilter
     let scale: CGFloat
     let flatArtwork: Bool
+    /// Without a backing the side padding is the space between badges, so it follows the gap.
+    let gap: CGFloat
     /// The image, kept on this Apple TV by `StreamBadgeImageStore` (it used to be downloaded
     /// again by `AsyncImage`, with a spinner, every time the card came on screen).
     @State private var image: UIImage?
     @State private var failed = false
 
-    init(badge: StreamBadgeFilter, scale: CGFloat, flatArtwork: Bool) {
+    init(badge: StreamBadgeFilter, scale: CGFloat, flatArtwork: Bool, gap: CGFloat = 1) {
         self.badge = badge
         self.scale = scale
         self.flatArtwork = flatArtwork
+        self.gap = gap
         _image = State(initialValue: Self.imageURL(of: badge).flatMap {
             StreamBadgeImageStore.shared.cachedImage(for: $0)
         })
@@ -15140,8 +15148,8 @@ private struct TvStreamImportedBadge: View {
                 fallbackText
             }
         }
-        .frame(minWidth: 54 * scale, maxWidth: 150 * scale, minHeight: 30 * scale, maxHeight: 30 * scale)
-        .padding(.horizontal, 6 * scale)
+        .frame(minWidth: showBacking || gap >= 1 ? 54 * scale : 0, maxWidth: 150 * scale, minHeight: 30 * scale, maxHeight: 30 * scale)
+        .padding(.horizontal, 6 * scale * (showBacking ? 1 : gap))
         .padding(.vertical, 4 * scale)
         .background(showBacking ? background : .clear)
         .overlay {

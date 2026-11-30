@@ -420,6 +420,7 @@ enum SettingsKey {
     static let streamListSymbolIcons = "nuvio.tv.settings.playback.streamListSymbolIcons"
     static let streamListDetailSize = "nuvio.tv.settings.playback.streamListDetailSize"
     static let streamListBadgeSize = "nuvio.tv.settings.playback.streamListBadgeSize"
+    static let streamListBadgeSpacing = "nuvio.tv.settings.playback.streamListBadgeSpacing"
     static let streamListLogoSize = "nuvio.tv.settings.playback.streamListLogoSize"
     static let streamListSpacing = "nuvio.tv.settings.playback.streamListSpacing"
     static let streamListHeight = "nuvio.tv.settings.playback.streamListHeight"
@@ -583,7 +584,7 @@ enum SettingsKey {
         cachedOnlyStreams, preferHardwareDecodedStreams, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
         streamListHideAddonName, streamListHideDescription, streamListSymbolIcons,
-        streamListDetailSize, streamListBadgeSize, streamListLogoSize, streamListSpacing, streamListHeight,
+        streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
         autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
@@ -4412,6 +4413,7 @@ private struct StreamListStyleEditor: View {
     @AppStorage(SettingsKey.streamListTextScale) private var textScale = 100
     @AppStorage(SettingsKey.streamListDetailSize) private var detailSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListBadgeSize) private var badgeSize = StreamListStyle.Step.standard.rawValue
+    @AppStorage(SettingsKey.streamListBadgeSpacing) private var badgeSpacing = StreamListStyle.Spacing.standard.rawValue
     @AppStorage(SettingsKey.streamListLogoSize) private var logoSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.showAddonLogo) private var showAddonLogo = false
     @AppStorage(SettingsKey.streamNuvioBadges) private var nuvioBadges = false
@@ -4444,7 +4446,7 @@ private struct StreamListStyleEditor: View {
             hideDescription: hideDescription,
             symbolIcons: symbolIcons,
             detailSize: detailSize, badgeSize: badgeSize, logoSize: logoSize,
-            spacing: spacing, height: height)
+            spacing: spacing, height: height, badgeSpacing: badgeSpacing)
     }
 
     var body: some View {
@@ -4525,6 +4527,14 @@ private struct StreamListStyleEditor: View {
             title: L10n.string("tvos_settings_stream_list_badge_size", fallback: "Badge Size"),
             subtitle: L10n.string("tvos_settings_stream_list_badge_size_subtitle", fallback: "Imported badges and the file size"),
             value: $badgeSize)
+
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_stream_list_badge_spacing", fallback: "Badge Spacing"),
+            subtitle: L10n.string("tvos_settings_stream_list_badge_spacing_subtitle", fallback: "The space between two badges on a card"),
+            selection: labelBinding($badgeSpacing, StreamListStyle.Spacing.allCases, \.label),
+            options: StreamListStyle.Spacing.allCases.map(\.label),
+            accentColor: accentColor
+        )
 
         SettingsOptionRow(
             title: L10n.string("tvos_settings_stream_list_card_size", fallback: "Card Size"),
@@ -4728,6 +4738,7 @@ private struct StreamListStyleEditor: View {
         textScale = 100
         detailSize = StreamListStyle.Step.standard.rawValue
         badgeSize = StreamListStyle.Step.standard.rawValue
+        badgeSpacing = StreamListStyle.Spacing.standard.rawValue
         logoSize = StreamListStyle.Step.standard.rawValue
         showAddonLogo = false
         StreamBadgeSettingsStore.setShowAddonLogo(false)
