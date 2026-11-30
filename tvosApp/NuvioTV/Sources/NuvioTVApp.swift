@@ -8367,7 +8367,7 @@ struct TVHomeView: View {
                     .allowsHitTesting(false)
             }
         }
-        .task(id: "\(contentIdentity.profileId):\(contentIdentity.catalogRevision):\(tmdbHomeSettingsKey):\(homeLayout == "Grid View"): \(collectionHome == nil || isActive)") {
+        .task(id: "\(contentIdentity.profileId):\(contentIdentity.catalogRevision):\(tmdbHomeSettingsKey):\(isGridLayout): \(collectionHome == nil || isActive)") {
             guard collectionHome == nil || isActive else { return }
             if collectionHome == nil {
                 isLoading = store.mainCatalogIsLoading
@@ -8392,7 +8392,7 @@ struct TVHomeView: View {
                 identity: identity,
                 catalogInputSignature: currentInputSignature,
                 tmdbSettingsKey: tmdbHomeSettingsKey,
-                isGridLayout: homeLayout == "Grid View"
+                isGridLayout: isGridLayout
             )
             if collectionHome == nil, store.isLoaded(for: identity) {
                 lastLoadedInputSignature = store.loadedCatalogInputSignature
@@ -11722,7 +11722,7 @@ struct TVHomeView: View {
             identity: identity,
             catalogInputSignature: inputSignature,
             tmdbSettingsKey: tmdbHomeSettingsKey,
-            isGridLayout: homeLayout == "Grid View"
+            isGridLayout: isGridLayout
         )
         // Returning from a card: the catalog is still cached in the store, so
         // skip the network round-trip. The saved card re-focuses itself via
@@ -12675,7 +12675,7 @@ struct TVHomeView: View {
                     identity: contentIdentity,
                     catalogInputSignature: repository.homeCatalogInputSignature,
                     tmdbSettingsKey: tmdbHomeSettingsKey,
-                    isGridLayout: homeLayout == "Grid View"
+                    isGridLayout: isGridLayout
                 )
                 guard store.isLoaded(for: key), !store.isLoading(for: contentIdentity) else { return }
                 var protectedSectionIDs = Set<String>()
