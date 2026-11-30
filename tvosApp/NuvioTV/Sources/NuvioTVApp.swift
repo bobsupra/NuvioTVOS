@@ -11497,8 +11497,8 @@ struct TVHomeView: View {
         return result.isEmpty ? collectionHeroItems : result
     }
 
-    /// Identifies the collections the fallback hero is built from; nil when the
-    /// catalog rows supply the hero or no grid layout is showing it.
+    /// Identifies the collections and sources the fallback hero is built from;
+    /// nil when the catalog rows supply the hero or no grid layout is showing it.
     private var collectionHeroRequestKey: String? {
         guard isGridLayout, heroEnabled else { return nil }
         let sections = visibleSections
@@ -11508,9 +11508,14 @@ struct TVHomeView: View {
                 && !$0.items.isEmpty
         }
         guard !hasCatalogHero else { return nil }
-        let folderIDs = collectionHeroFolders(in: sections).map(\.id)
-        guard !folderIDs.isEmpty else { return nil }
-        return "\(contentIdentity.profileId)|\(contentIdentity.catalogRevision)|" + folderIDs.joined(separator: ",")
+        // Each folder's sources are part of the key, as in the desktop app,
+        // because editing them changes neither the catalog revision nor the
+        // folder ids.
+        let folderKeys = collectionHeroFolders(in: sections).map { folder in
+            folder.id + "[" + folder.sources.map(\.routeKey).joined(separator: "\u{1f}") + "]"
+        }
+        guard !folderKeys.isEmpty else { return nil }
+        return "\(contentIdentity.profileId)|\(contentIdentity.catalogRevision)|" + folderKeys.joined(separator: ",")
     }
 
     /// The folders of Home's own collection rows. Jellyfin box-set rows have
@@ -11522,7 +11527,7 @@ struct TVHomeView: View {
 
     /// The desktop app's collection hero: the first sources of Home's
     /// collections, the first titles of each, merged in turn, without
-    /// duplicates, in a fixed shuffled order for this set of collections.
+    /// duplicates, in a fixed shuffled order seeded by the request key.
     private func loadCollectionHero(key: String?) async {
         guard let key else {
             if !collectionHeroItems.isEmpty { collectionHeroItems = [] }
