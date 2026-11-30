@@ -11186,7 +11186,7 @@ struct TVHomeView: View {
         // existing first-load behavior; align later grid rows even when their
         // section is already the first item in the vertical stack.
         guard location.sectionIndex > 0 || gridRowIndex > 0 else { return }
-        if homeLayout != "Grid View", moveHome(to: location.sectionID, fast: false, animated: false) {
+        if !isGridLayout, moveHome(to: location.sectionID, fast: false, animated: false) {
             return
         }
         var immediateTransaction = Transaction()
@@ -11196,7 +11196,7 @@ struct TVHomeView: View {
         }
         DispatchQueue.main.async {
             guard self.isActive, !self.isFullScreenOverlayPresented else { return }
-            if self.homeLayout != "Grid View", self.moveHome(to: location.sectionID, fast: false, animated: false) {
+            if !self.isGridLayout, self.moveHome(to: location.sectionID, fast: false, animated: false) {
                 return
             }
             var transaction = Transaction()
