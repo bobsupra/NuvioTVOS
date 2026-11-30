@@ -353,6 +353,17 @@ extension PlayerView {
                     nextEpisodeFocused = false
                     cancelAutoPlayFocused = false
                     skipSegmentFocused = false
+                } else if !viewModel.showControls {
+                    // The panel closed and the controls stay hidden, as when paused.
+                    // Nothing on screen takes focus then, so Back and Play/Pause would
+                    // go nowhere: hand focus back as the controls do when they hide.
+                    if viewModel.showNextEpisodeCard {
+                        focusNextEpisode()
+                    } else if viewModel.showSkipSegmentCard {
+                        focusSkipSegment()
+                    } else {
+                        focusRemoteInput()
+                    }
                 }
             }
             .onChange(of: viewModel.showSettingsPanel) { _, isPresented in
