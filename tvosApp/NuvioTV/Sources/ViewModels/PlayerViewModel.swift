@@ -9239,6 +9239,7 @@ class PlayerViewModel: ObservableObject {
                 metaId: activeMeta.id,
                 url: activeStreamURL,
                 httpHeaders: PlexPlaybackSync.shared.headersForStorage(url: activeStreamURL, headers: activeHTTPHeaders),
+                sourceID: activeSourceID,
                 season: season,
                 episode: episode,
                 meta: activeMeta,
