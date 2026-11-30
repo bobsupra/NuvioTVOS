@@ -1411,7 +1411,9 @@ enum StreamBadgeMatcher {
 
     private static var regexCache: [String: CachedRegex] = [:]
     private static var invalidPatterns: Set<String> = []
-    private static let regexCacheLimit = 512
+    /// Above the rules of several packs together: when the cache filled, it was emptied and
+    /// every card compiled its rules again, so the badges came late.
+    private static let regexCacheLimit = 4096
 
     static func matchedBadges(for stream: NuvioStream, rules: StreamBadgeRules) -> [StreamBadgeFilter] {
         // Store snapshots are normalized before they reach the picker. Avoid
@@ -1496,7 +1498,12 @@ enum StreamBadgeMatcher {
         return sanitized
     }
 
+    /// Cards are matched on several threads at once (`TvStreamCardPresentationBuilder`).
+    private static let regexCacheLock = NSLock()
+
     private static func regularExpression(for pattern: String) -> CachedRegex? {
+        regexCacheLock.lock()
+        defer { regexCacheLock.unlock() }
         if let cached = regexCache[pattern] {
             return cached
         }
@@ -1504,14 +1511,15 @@ enum StreamBadgeMatcher {
             return nil
         }
 
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+        let searched = droppingLeadingAnyText(pattern)
+        guard let regex = try? NSRegularExpression(pattern: searched) else {
             invalidPatterns.insert(pattern)
             return nil
         }
 
         let cached = CachedRegex(
             expression: regex,
-            requiresIndividualCandidates: hasFieldBoundaryAnchor(pattern)
+            requiresIndividualCandidates: hasFieldBoundaryAnchor(searched)
         )
 
         if regexCache.count >= regexCacheLimit {
@@ -1520,6 +1528,27 @@ enum StreamBadgeMatcher {
         }
         regexCache[pattern] = cached
         return cached
+    }
+
+    /// `(?is)^.*X` finds X anywhere: with the `s` flag `.` takes line breaks too, so `^.*` adds
+    /// nothing. It did cost: the search tried X after every character instead of skipping to
+    /// X's first letters, and `^` made the rule run again on each field of the stream. Some
+    /// packs start every rule so; the badges of a list of them came late.
+    static func droppingLeadingAnyText(_ pattern: String) -> String {
+        guard pattern.hasPrefix("(?"), let close = pattern.firstIndex(of: ")") else { return pattern }
+        let flags = pattern[pattern.index(pattern.startIndex, offsetBy: 2)..<close]
+        guard flags.contains("s"), flags.allSatisfy({ $0.isLetter }) else { return pattern }
+        let rest = pattern[pattern.index(after: close)...]
+        let body: Substring
+        if rest.hasPrefix("^.*?") {
+            body = rest.dropFirst(4)
+        } else if rest.hasPrefix("^.*"), !rest.hasPrefix("^.*+") {
+            body = rest.dropFirst(3)
+        } else {
+            return pattern
+        }
+        guard !body.isEmpty, !"*+?{".contains(body.first!) else { return pattern }
+        return "(?\(flags))\(body)"
     }
 
     /// Detect anchors that change meaning when separately searchable stream

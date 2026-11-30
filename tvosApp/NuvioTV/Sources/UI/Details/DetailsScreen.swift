@@ -13299,9 +13299,16 @@ private struct TvStreamPickerOverlay: View {
         // Preserve completed cards as add-ons publish progressively. Larger
         // batches reduce whole-overlay SwiftUI invalidations while still giving
         // cancellation a chance between chunks when a new revision arrives.
-        for startIndex in stride(from: 0, to: missingIndices.count, by: 16) {
+        // The first batch is the cards on screen, so their badges come first.
+        var startIndex = 0
+        var batchSize = 6
+        while startIndex < missingIndices.count {
+            defer {
+                startIndex = min(startIndex + batchSize, missingIndices.count)
+                batchSize = 16
+            }
             guard !Task.isCancelled else { return }
-            let endIndex = min(startIndex + 16, missingIndices.count)
+            let endIndex = min(startIndex + batchSize, missingIndices.count)
             let batchIndices = Array(missingIndices[startIndex..<endIndex])
             let batch = batchIndices.map { streamsToBuild[$0] }
             let batchFocusIDs = batchIndices.map { pickerRowFocusIDs[$0] }
@@ -14516,19 +14523,40 @@ private struct TvStreamCardPresentation {
 private actor TvStreamCardPresentationBuilder {
     static let shared = TvStreamCardPresentationBuilder()
 
+    private final class Results: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [TvStreamCardPresentation?]
+        init(count: Int) { items = Array(repeating: nil, count: count) }
+        func set(_ item: TvStreamCardPresentation, at index: Int) {
+            lock.lock()
+            items[index] = item
+            lock.unlock()
+        }
+        var all: [TvStreamCardPresentation?] {
+            lock.lock()
+            defer { lock.unlock() }
+            return items
+        }
+    }
+
+    /// The cards of a batch are matched on all cores at once: a pack's badge rules can take
+    /// a few milliseconds a card, and the batch's badges show when its last card is done.
     func build(
         streams: [NuvioStream],
         rowFocusIDs: [String],
         settings: StreamBadgeSettingsSnapshot
     ) -> [String: TvStreamCardPresentation] {
+        guard !Task.isCancelled else { return [:] }
+        let count = min(streams.count, rowFocusIDs.count)
+        let results = Results(count: count)
+        DispatchQueue.concurrentPerform(iterations: count) { index in
+            results.set(TvStreamCardPresentation(stream: streams[index], badgeSettings: settings), at: index)
+        }
+        guard !Task.isCancelled else { return [:] }
         var presentations: [String: TvStreamCardPresentation] = [:]
-        presentations.reserveCapacity(streams.count)
-        for (stream, rowFocusID) in zip(streams, rowFocusIDs) {
-            guard !Task.isCancelled else { return [:] }
-            presentations[rowFocusID] = TvStreamCardPresentation(
-                stream: stream,
-                badgeSettings: settings
-            )
+        presentations.reserveCapacity(count)
+        for (index, item) in results.all.enumerated() {
+            if let item { presentations[rowFocusIDs[index]] = item }
         }
         return presentations
     }
