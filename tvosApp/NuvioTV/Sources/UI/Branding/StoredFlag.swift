@@ -19,12 +19,15 @@ final class StoredFlag: ObservableObject {
         self.defaultValue = defaultValue
         self.defaults = defaults
         value = Self.read(key, defaultValue, defaults)
+        // UserDefaults writes can hold a store lock; this Task hops to MainActor without blocking the posting thread.
         observer = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: defaults,
-            queue: .main
+            queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            Task { @MainActor [weak self] in
+                self?.refresh()
+            }
         }
     }
 

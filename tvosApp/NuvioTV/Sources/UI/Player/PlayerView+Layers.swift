@@ -867,7 +867,8 @@ extension PlayerView {
                         isAdvancing: viewModel.isAdvancingEpisode,
                         isFocused: nextEpisodeFocused,
                         isAutoPlayCancelled: viewModel.isAutoPlayCancelled,
-                        isShuffled: viewModel.isShufflingEpisodes
+                        isShuffled: viewModel.isShufflingEpisodes,
+                        isPlayableOverride: viewModel.hasPlayableNextEpisode
                     )
                 }
                 .buttonStyle(PosterCardButtonStyle())

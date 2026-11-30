@@ -792,6 +792,38 @@ final class SceneNavigationTests: XCTestCase {
         XCTAssertFalse(viewModel.isAdvancingEpisode, "playNextEpisode must not proceed when episode has not aired")
     }
 
+    func testPlayerAdvanceGuardsAgainstUndatedEpisodeInDatedSeries() {
+        let viewModel = PlayerViewModel()
+        defer { viewModel.shutdown() }
+
+        let currentEpisode = NuvioVideo(
+            id: "ep-current",
+            title: "Current Episode",
+            season: 1,
+            episode: 1,
+            released: "2020-01-01T00:00:00Z"
+        )
+        let undatedEpisode = NuvioVideo(
+            id: "ep-undated",
+            title: "TBA",
+            season: 1,
+            episode: 2,
+            released: nil
+        )
+
+        viewModel.configureNextEpisode(
+            episodes: [currentEpisode, undatedEpisode],
+            current: currentEpisode,
+            autoPlayEnabled: true,
+            autoPlayCountdownSeconds: 10,
+            resolver: { _, _ in nil }
+        )
+
+        XCTAssertFalse(viewModel.hasPlayableNextEpisode)
+        viewModel.playNextEpisode()
+        XCTAssertFalse(viewModel.isAdvancingEpisode, "playNextEpisode must not proceed for an undated episode in a dated series")
+    }
+
     func testScenePlaybackInfoFormatsAndPropagatesUpscalingStatus() {
         XCTAssertNil(AetherPlaybackController.upscaleSummary(nil))
 

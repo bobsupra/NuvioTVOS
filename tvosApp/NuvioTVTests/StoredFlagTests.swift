@@ -45,4 +45,35 @@ final class StoredFlagTests: XCTestCase {
         flag.refresh()
         XCTAssertEqual(published, 1, "same value, no redraw")
     }
+
+    func testBackgroundUserDefaultsWriteDoesNotWaitForMainThread() {
+        let flag = StoredFlag("flag", defaults: defaults)
+        _ = flag
+
+        let written = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) let testDefaults = defaults!
+        DispatchQueue.global().async {
+            testDefaults.set(true, forKey: "flag")
+            written.signal()
+        }
+
+        // The main thread stays blocked here, simulating waiting on a store lock held by the writer.
+        XCTAssertEqual(
+            written.wait(timeout: .now() + 2),
+            .success,
+            "StoredFlag's UserDefaults observer must not block background writers on the main thread"
+        )
+    }
+
+    func testPublishesAsynchronouslyOnDidChangeNotification() async throws {
+        let flag = StoredFlag("flag", defaults: defaults)
+        XCTAssertFalse(flag.value)
+
+        defaults.set(true, forKey: "flag")
+
+        for _ in 0..<50 where !flag.value {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(flag.value)
+    }
 }
