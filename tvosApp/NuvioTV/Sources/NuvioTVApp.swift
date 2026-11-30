@@ -11496,7 +11496,7 @@ struct TVHomeView: View {
     }
 
     /// Identifies the collections the fallback hero is built from; nil when the
-    /// catalog rows supply the hero or Grid View isn't showing it.
+    /// catalog rows supply the hero or no grid layout is showing it.
     private var collectionHeroRequestKey: String? {
         guard isGridLayout, heroEnabled else { return nil }
         let sections = visibleSections
@@ -11506,9 +11506,16 @@ struct TVHomeView: View {
                 && !$0.items.isEmpty
         }
         guard !hasCatalogHero else { return nil }
-        let folderIDs = sections.flatMap(\.collectionFolders).map(\.id)
+        let folderIDs = collectionHeroFolders(in: sections).map(\.id)
         guard !folderIDs.isEmpty else { return nil }
         return "\(contentIdentity.profileId)|\(contentIdentity.catalogRevision)|" + folderIDs.joined(separator: ",")
+    }
+
+    /// The folders of Home's own collection rows. Jellyfin box-set rows have
+    /// folders too, but the desktop app builds this hero from the user's
+    /// collections only. The request key and the loader both use this list.
+    private func collectionHeroFolders(in sections: [TVHomeSection]) -> [TVCollectionFolderItem] {
+        sections.filter(\.isCollectionRow).flatMap(\.collectionFolders)
     }
 
     /// The desktop app's collection hero: the first sources of Home's
@@ -11519,8 +11526,7 @@ struct TVHomeView: View {
             if !collectionHeroItems.isEmpty { collectionHeroItems = [] }
             return
         }
-        let sources = Array(visibleSections
-            .flatMap(\.collectionFolders)
+        let sources = Array(collectionHeroFolders(in: visibleSections)
             .flatMap(\.sources)
             .prefix(TVHomeGridLayout.collectionHeroSourceLimit))
         let profileID = contentIdentity.profileId
