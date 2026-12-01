@@ -1372,7 +1372,8 @@ private struct CollectionFolderHomeStyleRow: View {
             pendingLandscapeFocusedId = nil
             landscapeFocusTask?.cancel()
         }
-        if landscapeFocusedId == cardKey {
+        // The card stays expanded under its own menu, as on Home.
+        if landscapeFocusedId == cardKey, !CardContextMenuPresence.isPresented {
             landscapeFocusedId = nil
         }
     }

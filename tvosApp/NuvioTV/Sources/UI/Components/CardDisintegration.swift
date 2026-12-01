@@ -60,8 +60,9 @@ final class CardDisintegration: ObservableObject {
     }
 
     /// Dissolves the card of `contentId`, then calls `removal`. The card is
-    /// found by the frame its row reported: when a context menu asks for the
-    /// removal, focus is still in the closing menu, not on the card.
+    /// found by the frame its row reported. When a context menu asks for the
+    /// removal, the dissolve waits for the menu to close: the menu covers the
+    /// card, and the card is captured once it shows as it did before the menu.
     /// When `continueWatchingPerishAnimation` is disabled (the default),
     /// removal runs immediately.
     func dissolveCard(contentId: String, removal: @escaping () -> Void) {
@@ -69,11 +70,50 @@ final class CardDisintegration: ObservableObject {
             removal()
             return
         }
+        guard !waitingContentIds.contains(contentId) else { return }
+        guard CardContextMenuPresence.isPresented else {
+            startDissolve(contentId: contentId, removal: removal)
+            return
+        }
+        waitingContentIds.insert(contentId)
+        afterContextMenuCloses(checksLeft: Self.menuCloseChecks) { [weak self] in
+            guard let self else {
+                removal()
+                return
+            }
+            self.waitingContentIds.remove(contentId)
+            self.startDissolve(contentId: contentId, removal: removal)
+        }
+    }
+
+    /// Cards whose dissolve waits for their menu to close.
+    private var waitingContentIds: Set<String> = []
+    /// How often the closing menu is checked, and how many times at most: 1.5 seconds.
+    private static let menuCloseInterval: TimeInterval = 0.05
+    private static let menuCloseChecks = 30
+    /// Time for the card to be drawn with focus again once the menu is gone.
+    private static let menuCloseSettle: TimeInterval = 0.12
+
+    private func startDissolve(contentId: String, removal: @escaping () -> Void) {
         dissolve(
             contentId: contentId,
             capture: UIAccessibility.isReduceMotionEnabled ? nil : cardFrames[contentId].flatMap(Self.capture(frame:)),
             removal: removal
         )
+    }
+
+    private func afterContextMenuCloses(checksLeft: Int, _ work: @escaping () -> Void) {
+        guard checksLeft > 0, CardContextMenuPresence.isPresented else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.menuCloseSettle, execute: work)
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.menuCloseInterval) { [weak self] in
+            guard let self else {
+                work()
+                return
+            }
+            self.afterContextMenuCloses(checksLeft: checksLeft - 1, work)
+        }
     }
 
     /// Dissolves `capture`, then calls `removal`. Without a capture the removal
