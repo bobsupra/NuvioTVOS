@@ -4969,11 +4969,10 @@ struct TvDetailsContent: View {
         }
         return sections
     }
-    /// The background trailer's player, made once. As `@State private var trailerPlayer = AVPlayer()`
-    /// a new player was made (and thrown away) every time Details' content was rebuilt, trailers
-    /// on or off.
+    /// Holds Details' background trailer player via `@StateObject` so body rebuilds never
+    /// allocate a throwaway `AVPlayer`, and offloads item teardown off the main thread.
     @StateObject private var trailerPlayerHolder = TvDetailsTrailerPlayerHolder()
-    private var trailerPlayer: AVPlayer { trailerPlayerHolder.player }
+    private var trailerPlayer: AVPlayer? { trailerPlayerHolder.player }
     /// The trailer paused because Details scrolled down (see `updateTrailerParkingForScroll`).
     @State private var isTrailerParkedForScroll = false
     @State private var isTrailerPlaying = false
@@ -5053,13 +5052,14 @@ struct TvDetailsContent: View {
 
     private func presentFullscreenTrailer() {
         isTrailerParkedForScroll = false
-        if isTrailerPlaying && trailerPlayer.currentItem != nil {
-            applySoundPreference(true)
-            trailerPlayer.play()
+        if isTrailerPlaying, let player = trailerPlayer, player.currentItem != nil {
+            applySoundPreference(true, to: player)
+            player.play()
             withAnimation(.easeInOut(duration: 0.22)) {
                 isFullscreenTrailerPresented = true
             }
         } else if let meta = uiState.meta {
+            trailerPlayerHolder.ensurePlayer()
             withAnimation(.easeInOut(duration: 0.22)) {
                 isFullscreenTrailerPresented = true
             }
@@ -5071,7 +5071,9 @@ struct TvDetailsContent: View {
         withAnimation(.easeInOut(duration: 0.22)) {
             isFullscreenTrailerPresented = false
         }
-        applySoundPreference(trailerSound)
+        if let player = trailerPlayer {
+            applySoundPreference(trailerSound, to: player)
+        }
         if !isBackgroundTrailerAllowed() {
             stopBackgroundTrailer(manual: false)
         }
@@ -5135,25 +5137,41 @@ struct TvDetailsContent: View {
         }
 
         trailerPlayerHolder.diagnosticObserver?.invalidate()
+        trailerPlayerHolder.diagnosticObserver = nil
+        if trailerPlayerHolder.player?.currentItem != nil {
+            trailerPlayerHolder.detachAndReleasePlayer()
+        }
+        let player = trailerPlayerHolder.ensurePlayer()
         trailerPlayerHolder.diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: token)
         trailerPlayerHolder.activeSource = playbackSource
-        trailerPlayer.replaceCurrentItem(with: item)
+        trailerPlayerHolder.latestPlaybackSource = playbackSource
+        trailerPlayerHolder.latestPlaybackSeconds = 0
+        player.replaceCurrentItem(with: item)
+        trailerPlayerHolder.trackPlaybackTime(on: player)
 
         if let handoffTime, handoffTime > 0.1 {
-            await trailerPlayer.seek(
+            await player.seek(
                 to: CMTime(seconds: handoffTime, preferredTimescale: 600),
                 toleranceBefore: .zero,
                 toleranceAfter: .zero
             )
         }
-        guard !Task.isCancelled else { return }
-        if requireBackgroundAllowed || !isFullscreenTrailerPresented,
-           !isBackgroundTrailerAllowed(hasHandoff: hasHandoff) {
+        guard !Task.isCancelled else {
+            if trailerPlayerHolder.player === player {
+                trailerPlayerHolder.detachAndReleasePlayer()
+            }
             return
         }
-        applySoundPreference(soundEnabled)
+        if requireBackgroundAllowed || !isFullscreenTrailerPresented,
+           !isBackgroundTrailerAllowed(hasHandoff: hasHandoff) {
+            if trailerPlayerHolder.player === player {
+                trailerPlayerHolder.detachAndReleasePlayer()
+            }
+            return
+        }
+        applySoundPreference(soundEnabled, to: player)
         isTrailerPlaying = true
-        trailerPlayer.play()
+        player.play()
     }
 
     private func trailerMetadataIdentity(for meta: NuvioMeta) -> String {
@@ -5175,8 +5193,7 @@ struct TvDetailsContent: View {
         isTrailerPlaying = false
         isTrailerRenderReady = false
         isTrailerParkedForScroll = false
-        trailerPlayer.pause()
-        trailerPlayer.replaceCurrentItem(with: nil)
+        trailerPlayerHolder.detachAndReleasePlayer()
     }
 
     private func updateTrailerParkingForScroll() {
@@ -5185,10 +5202,11 @@ struct TvDetailsContent: View {
             && !isFullscreenTrailerPresented
         guard shouldPark != isTrailerParkedForScroll else { return }
         isTrailerParkedForScroll = shouldPark
+        guard let player = trailerPlayer else { return }
         if shouldPark {
-            trailerPlayer.pause()
+            player.pause()
         } else if isTrailerPlaying, !isFullscreenTrailerPresented {
-            trailerPlayer.play()
+            player.play()
         }
     }
 
@@ -5229,9 +5247,9 @@ struct TvDetailsContent: View {
         episodeFocusRequest = TvEpisodeFocusRequest(key: key, generation: episodeFocusRequest.generation &+ 1)
     }
 
-    private func applySoundPreference(_ soundEnabled: Bool) {
-        trailerPlayer.isMuted = !soundEnabled
-        trailerPlayer.volume = soundEnabled ? 1 : 0
+    private func applySoundPreference(_ soundEnabled: Bool, to player: AVPlayer) {
+        player.isMuted = !soundEnabled
+        player.volume = soundEnabled ? 1 : 0
         guard soundEnabled else { return }
         PlaybackAudioSession.activateMoviePlayback()
     }
@@ -5244,14 +5262,14 @@ struct TvDetailsContent: View {
         }
         if isTrailerPlaying {
             if let metaId = uiState.meta?.id {
-                let seconds = trailerPlayer.currentTime().seconds
+                let seconds = trailerPlayerHolder.latestPlaybackSeconds
                 if seconds > 0.1 && !seconds.isNaN && !seconds.isInfinite {
                     TrailerPlaybackHandoff.shared.recordHandoff(metaId: metaId, time: seconds)
                 }
             }
         }
         // Only paused here: releasing the player's item takes time on the main thread just as
-        // Details starts to leave. `onDisappear` releases it once Details has faded out.
+        // Details starts to leave. `onDisappear` detaches and releases it off the main thread.
         pauseBackgroundTrailerForExit()
         onBack()
     }
@@ -5264,7 +5282,7 @@ struct TvDetailsContent: View {
         isTrailerPlaying = false
         isTrailerRenderReady = false
         isTrailerParkedForScroll = false
-        trailerPlayer.pause()
+        trailerPlayer?.pause()
     }
 
     private var isScrolledDown: Bool {
@@ -5293,6 +5311,9 @@ struct TvDetailsContent: View {
             blurRadius: backdropBlurRadius,
             player: isFullscreenTrailerPresented ? nil : trailerPlayer,
             isTrailerVisible: isTrailerPlaying && isTrailerRenderReady && !isFullscreenTrailerPresented && !isTrailerParkedForScroll,
+            onTrailerLayerAvailable: { layer in
+                trailerPlayerHolder.attachedLayer = layer
+            },
             onTrailerReadyForDisplay: handleTrailerReady
         )
     }
@@ -6096,9 +6117,9 @@ struct TvDetailsContent: View {
                         withAnimation(.easeOut(duration: 0.28)) { isContentRevealed = true }
                     }
 
-                    if isFullscreenTrailerPresented {
+                    if isFullscreenTrailerPresented, let fullscreenPlayer = trailerPlayer {
                         AVPlayerFullscreenOverlay(
-                            player: trailerPlayer,
+                            player: fullscreenPlayer,
                             title: meta.name,
                             year: meta.year,
                             isLive: false,
@@ -6193,7 +6214,7 @@ struct TvDetailsContent: View {
                 openingPlayFocusPending = false
                 clearRestoredCastFocusHandoff()
                 cancelFocusRestoration()
-                let seconds = trailerPlayer.currentTime().seconds
+                let seconds = trailerPlayerHolder.latestPlaybackSeconds
                 if seconds > 0.1 && !seconds.isNaN && !seconds.isInfinite {
                     TrailerPlaybackHandoff.shared.recordHandoff(metaId: meta.id, time: seconds)
                 }
@@ -6252,14 +6273,15 @@ struct TvDetailsContent: View {
                 }
             }
             .onChange(of: trailerSound) { _, soundEnabled in
-                applySoundPreference(isFullscreenTrailerPresented ? true : soundEnabled)
+                guard let player = trailerPlayer else { return }
+                applySoundPreference(isFullscreenTrailerPresented ? true : soundEnabled, to: player)
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active {
                     cancelFocusRestoration()
-                    trailerPlayer.pause()
+                    trailerPlayer?.pause()
                 } else if isTrailerPlaying {
-                    trailerPlayer.play()
+                    trailerPlayer?.play()
                 }
             }
             .onChange(of: isFullscreenTrailerPresented) { _, presented in
@@ -6269,7 +6291,8 @@ struct TvDetailsContent: View {
                 NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification).receive(on: RunLoop.main)
             ) { notification in
                 guard let item = notification.object as? AVPlayerItem,
-                      item == trailerPlayer.currentItem else {
+                      let player = trailerPlayer,
+                      item == player.currentItem else {
                     return
                 }
                 stopBackgroundTrailer(manual: false)
@@ -7182,9 +7205,8 @@ private struct TvDetailsSeasonSnapshot: Equatable {
     let locked: Bool
 }
 
-/// Holds Details' background trailer player for the life of the screen.
-private final class TvDetailsTrailerPlayerHolder: ObservableObject {
-    let player = AVPlayer()
+/// Holds Details' background trailer player and metadata across view updates.
+private final class TvDetailsTrailerPlayerHolder: TrailerPlayerHolder {
     var latestMeta: NuvioMeta?
     var delayCompleted = false
     var activeSource: TrailerPlaybackSource?
@@ -7279,6 +7301,7 @@ private struct TvDetailsBackdrop: View {
     var blurRadius: CGFloat = 0
     var player: AVPlayer? = nil
     var isTrailerVisible: Bool = false
+    var onTrailerLayerAvailable: ((AVPlayerLayer) -> Void)? = nil
     var onTrailerReadyForDisplay: (() -> Void)? = nil
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -7307,12 +7330,14 @@ private struct TvDetailsBackdrop: View {
         blurRadius: CGFloat = 0,
         player: AVPlayer? = nil,
         isTrailerVisible: Bool = false,
+        onTrailerLayerAvailable: ((AVPlayerLayer) -> Void)? = nil,
         onTrailerReadyForDisplay: (() -> Void)? = nil
     ) {
         self.meta = meta
         self.blurRadius = blurRadius
         self.player = player
         self.isTrailerVisible = isTrailerVisible
+        self.onTrailerLayerAvailable = onTrailerLayerAvailable
         self.onTrailerReadyForDisplay = onTrailerReadyForDisplay
 
         var cachedInitial: UIImage? = nil
@@ -7357,7 +7382,10 @@ private struct TvDetailsBackdrop: View {
             }
 
             if let player {
-                TrailerPlayerSurface(player: player) {
+                TrailerPlayerSurface(
+                    player: player,
+                    onLayerAvailable: onTrailerLayerAvailable
+                ) {
                     onTrailerReadyForDisplay?()
                 }
                 .scaleEffect(1.35)
@@ -9864,6 +9892,7 @@ struct AVPlayerFullscreenOverlay: View {
         }
         .onDisappear {
             teardownTimeObserver()
+            pipController = nil
         }
         .onExitCommand {
             if showLiveInfoPanel {

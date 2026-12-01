@@ -1005,3 +1005,30 @@ final class TrailerMasterFileTests: XCTestCase {
         XCTAssertEqual(TrailerPlaybackSource.withoutMasterFile("not a url"), "not a url")
     }
 }
+
+#if os(tvOS)
+@MainActor
+final class TrailerPlayerHolderTests: XCTestCase {
+    func testEnsurePlayerReusesPlayerUntilDetachedAndDetachesLayer() {
+        let holder = TrailerPlayerHolder()
+        let initial = holder.ensurePlayer()
+        XCTAssertTrue(holder.ensurePlayer() === initial)
+
+        let layer = AVPlayerLayer(player: initial)
+        holder.attachedLayer = layer
+        holder.latestPlaybackSeconds = 12.5
+        holder.latestPlaybackSource = TrailerPlaybackSource(videoUrl: "https://example.com/trailer.mp4")
+
+        holder.detachAndReleasePlayer()
+
+        XCTAssertNil(holder.player)
+        XCTAssertNil(holder.attachedLayer)
+        XCTAssertNil(layer.player)
+        XCTAssertEqual(holder.latestPlaybackSeconds, 0)
+        XCTAssertNil(holder.latestPlaybackSource)
+
+        let recreated = holder.ensurePlayer()
+        XCTAssertFalse(recreated === initial)
+    }
+}
+#endif
