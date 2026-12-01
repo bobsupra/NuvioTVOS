@@ -14611,7 +14611,8 @@ private struct TvStreamCardPresentationCacheKey: Equatable {
     let lastPlayedRowFocusID: String?
 }
 
-private struct TvStreamCardPresentation {
+/// Internal, not private: the player's Sources panel draws the same cards.
+struct TvStreamCardPresentation {
     let importedBadges: [StreamBadgeFilter]
     /// App-drawn badges; set instead of `importedBadges` when Nuvio Badges is on.
     let nuvioBadges: [NuvioStreamBadge]
@@ -14664,7 +14665,8 @@ private struct TvStreamCardPresentation {
     }
 }
 
-private actor TvStreamCardPresentationBuilder {
+/// Internal, not private: the player's Sources panel matches its cards' badges with it too.
+actor TvStreamCardPresentationBuilder {
     static let shared = TvStreamCardPresentationBuilder()
 
     private final class Results: @unchecked Sendable {
@@ -14706,13 +14708,51 @@ private actor TvStreamCardPresentationBuilder {
     }
 }
 
+/// The Play with menu of a stream card, only where a player can be picked. The player's
+/// Sources panel passes no `onSelectPlayer`, so its cards have no menu.
+private struct TvStreamCardPlayWithMenu: ViewModifier {
+    let onSelectPlayer: ((ExternalPlayer) -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onSelectPlayer {
+            content.contextMenu {
+                Section(L10n.string("details_play_with", fallback: "Play with")) {
+                    // Every player with its app icon. The ones not installed on
+                    // this Apple TV are greyed out and can't be picked.
+                    ForEach(ExternalPlayer.allCases) { player in
+                        Button {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                onSelectPlayer(player)
+                            }
+                        } label: {
+                            if let icon = player.menuIcon {
+                                Label {
+                                    Text(player.rawValue)
+                                } icon: {
+                                    Image(uiImage: icon)
+                                }
+                            } else {
+                                Label(player.rawValue, systemImage: player.systemImage)
+                            }
+                        }
+                        .disabled(!player.isInstalled)
+                    }
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 /// The stream list's `select`, kept current by the list (see `TvStreamCard`'s `==`).
 @MainActor
 private final class TvStreamCardActions {
     var select: (NuvioStream, ExternalPlayer?) -> Void = { _, _ in }
 }
 
-private struct TvStreamCard: View, Equatable {
+/// Internal, not private: the player's Sources panel draws the same cards.
+struct TvStreamCard: View, Equatable {
     /// The list redraws for every add-on answer, Usenet check, badge batch and focus move,
     /// and its cards' actions are new closures each time, so every card was computed and
     /// laid out again. A card whose content is unchanged now keeps its last drawing; the
@@ -14721,6 +14761,7 @@ private struct TvStreamCard: View, Equatable {
         lhs.stream == rhs.stream
             && lhs.focusID == rhs.focusID
             && lhs.lastPlayedAt == rhs.lastPlayedAt
+            && lhs.isPlaying == rhs.isPlaying
             && lhs.importedBadges == rhs.importedBadges
             && lhs.nuvioBadges == rhs.nuvioBadges
             && lhs.fileSizeLabel == rhs.fileSizeLabel
@@ -14735,6 +14776,8 @@ private struct TvStreamCard: View, Equatable {
     let stream: NuvioStream
     private let focusID: String
     private let lastPlayedAt: Date?
+    /// The player's Sources panel marks the source that is playing.
+    private let isPlaying: Bool
     private let importedBadges: [StreamBadgeFilter]
     private let nuvioBadges: [NuvioStreamBadge]
     private let fileSizeLabel: String?
@@ -14767,6 +14810,7 @@ private struct TvStreamCard: View, Equatable {
         focusID: String? = nil,
         lastPlayedAt: Date? = nil,
         previewFocused: Bool = false,
+        isPlaying: Bool = false,
         externalFocus: FocusState<String?>.Binding,
         action: @escaping () -> Void,
         onSelectPlayer: ((ExternalPlayer) -> Void)? = nil,
@@ -14776,6 +14820,7 @@ private struct TvStreamCard: View, Equatable {
         self.availability = availability
         self.focusID = focusID ?? stream.id
         self.lastPlayedAt = lastPlayedAt
+        self.isPlaying = isPlaying
         self.style = style
         self.previewFocused = previewFocused
         self.importedBadges = presentation.importedBadges
@@ -14860,6 +14905,17 @@ private struct TvStreamCard: View, Equatable {
                             .fixedSize(horizontal: false, vertical: true)
                         }
 
+                        if isPlaying {
+                            HStack(spacing: 8) {
+                                Image(systemName: "checkmark")
+                                Text(L10n.string("player_now_playing", fallback: "Now Playing"))
+                            }
+                            .font(.system(size: style.detailFont(22), weight: .bold))
+                            .foregroundColor(.white.opacity(0.85))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+
                         if stream.debridCacheStatusUnavailable == true {
                             Text(L10n.string(
                                 "debrid_cache_status_unavailable",
@@ -14913,8 +14969,10 @@ private struct TvStreamCard: View, Equatable {
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .stroke(
-                        looksFocused ? AppFocusOutline.color : Color.white.opacity(0.10),
-                        lineWidth: looksFocused ? AppFocusOutline.width : 1
+                        looksFocused
+                            ? AppFocusOutline.color
+                            : Color.white.opacity(isPlaying ? 0.35 : 0.10),
+                        lineWidth: looksFocused ? AppFocusOutline.width : (isPlaying ? 2 : 1)
                     )
             )
         }
@@ -14925,30 +14983,7 @@ private struct TvStreamCard: View, Equatable {
         .scaleEffect(looksFocused ? 1.025 : 1)
         .animation(.easeOut(duration: 0.14), value: isFocused)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .contextMenu {
-            Section(L10n.string("details_play_with", fallback: "Play with")) {
-                // Every player with its app icon. The ones not installed on
-                // this Apple TV are greyed out and can't be picked.
-                ForEach(ExternalPlayer.allCases) { player in
-                    Button {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            onSelectPlayer?(player)
-                        }
-                    } label: {
-                        if let icon = player.menuIcon {
-                            Label {
-                                Text(player.rawValue)
-                            } icon: {
-                                Image(uiImage: icon)
-                            }
-                        } else {
-                            Label(player.rawValue, systemImage: player.systemImage)
-                        }
-                    }
-                    .disabled(!player.isInstalled)
-                }
-            }
-        }
+        .modifier(TvStreamCardPlayWithMenu(onSelectPlayer: onSelectPlayer))
     }
 
     /// The source add-on's real logo, falling back to a neutral stream glyph
