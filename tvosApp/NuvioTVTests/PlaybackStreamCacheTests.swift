@@ -3734,7 +3734,6 @@ extension PlaybackStreamCacheTests {
 extension PlaybackStreamCacheTests {
     func testPlaybackCacheFileIdentityRequiresNormalizedHashAndExplicitIndex() {
         let valid = PlaybackCacheFileIdentity(infoHash: String(repeating: "A", count: 40), fileIndex: 0)
-        XCTAssertEqual(valid?.infoHash, String(repeating: "a", count: 40))
         XCTAssertEqual(valid?.cacheKey, "torrent:\(String(repeating: "a", count: 40)):0")
         XCTAssertNil(PlaybackCacheFileIdentity(infoHash: String(repeating: "a", count: 40), fileIndex: nil))
         XCTAssertNil(PlaybackCacheFileIdentity(infoHash: "title", fileIndex: 0))

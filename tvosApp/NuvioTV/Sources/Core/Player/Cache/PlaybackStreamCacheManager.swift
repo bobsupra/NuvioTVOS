@@ -580,7 +580,8 @@ actor PlaybackStreamCacheManager {
     /// filename, Last-Modified date, or ETag shared by different resources is not
     /// proof that their bytes are interchangeable. Renewed URLs remain isolated until
     /// the source supplies a trusted immutable file identity.
-    private func resolveVerifiedSession(
+    // internal (not private) so cache-key reuse can be unit-tested via @testable.
+    func resolveVerifiedSession(
         for remoteURL: URL,
         probe: StreamProbeResult,
         headers: [String: String],
@@ -677,7 +678,8 @@ actor PlaybackStreamCacheManager {
         return (chosenID, manifest)
     }
 
-    private static func requestIdentityKey(
+    // internal (not private) so cache-key derivation can be unit-tested via @testable.
+    static func requestIdentityKey(
         for remoteURL: URL, headers: [String: String], probe: StreamProbeResult
     ) -> String {
         var identity: [String?] = [remoteURL.absoluteString, String(probe.contentLength), probe.etag, probe.lastModified]
@@ -755,7 +757,8 @@ actor PlaybackStreamCacheManager {
             for: remoteURL,
             probe: probe,
             headers: headers,
-            cacheFileIdentity: cacheFileIdentity,
+            cacheFileIdentity: cacheFileIdentity
+                ?? PlaybackCacheFileIdentity(storeRef: remoteURL.absoluteString),
             canonicalMediaKey: canonicalMediaKey,
             filename: filename,
             cacheRoot: root
