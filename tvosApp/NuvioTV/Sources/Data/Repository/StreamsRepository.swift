@@ -23,6 +23,11 @@ final class StreamsRepository: ObservableObject {
     /// "Nuvio plugins" card); Nuvio waits a little longer, so AIOStreams' answer
     /// with what it has still arrives instead of nothing.
     nonisolated static let builtInAIORequestTimeout: TimeInterval = 25
+    /// A hosted AIOStreams (an instance somewhere else) waits for its own
+    /// add-ons as long as its owner set, Usenet indexers included, and caches
+    /// what it finds: at 15 s Nuvio gave up on a slow first search that the
+    /// next request then got from that cache. Nuvio waits longer for it.
+    nonisolated static let hostedAIORequestTimeout: TimeInterval = 30
 
     @Published private(set) var state = StreamsDiscoveryState()
 
@@ -1062,7 +1067,16 @@ final class StreamsRepository: ObservableObject {
 
     /// How long a stream request to `url` may take.
     nonisolated static func requestTimeout(forStreamURL url: URL) -> TimeInterval {
-        AIOStreamsHost.isAIOAddon(url) ? builtInAIORequestTimeout : streamRequestTimeout
+        if AIOStreamsHost.isAIOAddon(url) { return builtInAIORequestTimeout }
+        return isHostedAIOStreams(url) ? hostedAIORequestTimeout : streamRequestTimeout
+    }
+
+    /// Whether `url` belongs to an AIOStreams instance: its install address,
+    /// and so each of its resources, runs `/stremio/<user UUID>/<password>/…`.
+    nonisolated static func isHostedAIOStreams(_ url: URL) -> Bool {
+        let parts = url.pathComponents
+        guard let index = parts.firstIndex(of: "stremio"), index + 2 < parts.count else { return false }
+        return UUID(uuidString: parts[index + 1]) != nil
     }
 
     nonisolated static func fetchStreams(
