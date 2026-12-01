@@ -6715,6 +6715,7 @@ private struct IntegrationSettingsView: View {
 
                 if watchProgressSource.usesContinueWatchingWindow {
                     ContinueWatchingWindowChoiceRow(viewModel: traktViewModel, accentColor: accentColor)
+                        .settingsLeaf(.trk, section: "Sources")
                 }
 
                 if watchProgressSource != .nuvioSync {
@@ -14129,6 +14130,7 @@ private struct PlaybackSettingsView: View {
                     isOn: $preferExternalSubtitles,
                     accentColor: accentColor
                 )
+                .settingsLeaf(.pbSubs, section: "Subtitles")
 
                 SettingsChoiceRow(
                     title: L10n.string("tvos_playback_preferred_subtitle_format", fallback: "Preferred Subtitle Format"),
@@ -14143,6 +14145,7 @@ private struct PlaybackSettingsView: View {
                     ),
                     accentColor: accentColor
                 )
+                .settingsLeaf(.pbSubs, section: "Subtitles")
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_settings_ass_ssa_override", fallback: "ASS/SSA Override"),
