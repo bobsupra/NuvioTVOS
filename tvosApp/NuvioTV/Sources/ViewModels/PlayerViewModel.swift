@@ -3019,13 +3019,14 @@ class PlayerViewModel: ObservableObject {
         nextEpisodeAutoHideDeadline = nil
     }
 
-    func advance() {
+    @discardableResult
+    func advance() -> Bool {
         guard allowsManualEpisodeSelection, !isStandalonePlaybackSession, !isAdvanceInFlight,
               let next = nextEpisode,
               currentEpisodeVideo?.id != next.id,
               lastAdvancedEpisodeId != next.id,
               (EpisodeReleasePolicy.hasAired(next.released, in: seriesEpisodes) || EpisodeReleasePolicy.isAiringToday(next.released)),
-              let resolver = resolveNextStream else { return }
+              let resolver = resolveNextStream else { return false }
         rememberManualSourceIfReady(refreshTimestamp: true)
         lastAdvancedEpisodeId = next.id
         advanceGeneration &+= 1
@@ -3159,6 +3160,7 @@ class PlayerViewModel: ObservableObject {
             }
             self.replaceStream(prepared: ready, episode: next, resumeFrom: nil)
         }
+        return true
     }
 
     @discardableResult
@@ -5558,16 +5560,25 @@ class PlayerViewModel: ObservableObject {
         }
         activeSkipTargetsPostCredits = false
         let postCredits = interval.followingPostCreditsScene(intervals: effectiveSkipIntervals, duration: time.duration)
-        if interval.isEnding && postCredits == nil {
+        let skipsToEnd = interval.isEnding && postCredits == nil
+        // With auto-play on, skipping the ending is playing the next episode:
+        // start it directly instead of seeking to the end of the file.
+        if skipsToEnd, autoPlayNextEnabled, !isAutoPlayCancelled, advance() {
+            showControls = false
+            return
+        }
+        if skipsToEnd {
             postPlayController.showImmediately()
         }
         let targetTime = postCredits?.startTime ?? interval.endTime
         let wasPlaying = status == .playing
-        // Stay half a second inside the file: a segment can end on the last
-        // frame (Plex's credits do) or a hair past it, and a seek beyond the
-        // end restarts some engines from the beginning.
-        let lastSafePosition = time.duration > 1 ? time.duration - 0.5 : Double.infinity
-        seek(to: min(targetTime + 0.25, lastSafePosition), exact: true)
+        // Stay inside the file: a segment can end on the last frame (Plex's
+        // credits and IntroDB outros do) or a hair past it, and a seek at or
+        // beyond the end restarts some engines from the beginning. Half a
+        // second was not enough for an ending, so it stops 3 s short.
+        let endMargin = interval.isEnding ? 3.0 : 0.5
+        let lastSafePosition = time.duration > endMargin ? time.duration - endMargin : Double.infinity
+        seek(to: min(targetTime + 0.25, max(lastSafePosition, interval.startTime)), exact: true)
         if wasPlaying {
             play()
         }
