@@ -114,7 +114,8 @@ struct DebridStreamPresentation {
             videoSize: finalSize,
             bingeGroup: stream.bingeGroup,
             isCached: true,
-            httpHeaders: stream.httpHeaders
+            httpHeaders: stream.httpHeaders,
+            releaseInfo: stream.releaseInfo
         )
     }
 }

@@ -99,6 +99,21 @@ struct NativeLiveHLSStarvationPolicyTests {
         #expect(sample(&policy, at: 6.1, clock: 10, end: 11) == .exhausted)
     }
 
+    @Test("sustained healthy playback resets the rejoin budget for periodic token rotations")
+    func healthyPlaybackResetsRejoinBudget() {
+        var policy = NativeLiveHLSStarvationPolicy()
+        #expect(policy.confirmedFailure() == .rejoin)
+        policy.resetObservation()
+        #expect(policy.confirmedFailure() == .rejoin)
+        policy.resetObservation()
+        // Sustained advancing playback for 60s recovers the burst rejoin budget.
+        #expect(sample(&policy, at: 0, clock: 10, end: 15) == .none)
+        #expect(sample(&policy, at: 30, clock: 40, end: 45) == .none)
+        #expect(sample(&policy, at: 61, clock: 71, end: 76) == .none)
+        #expect(policy.rejoinCount == 0)
+        #expect(policy.confirmedFailure() == .rejoin)
+    }
+
     private func sample(
         _ policy: inout NativeLiveHLSStarvationPolicy,
         at uptime: Double,

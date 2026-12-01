@@ -3316,7 +3316,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertEqual(model.subtitles.first(where: { $0.isSelected })?.id, "3")
         XCTAssertFalse(model.isExternalSubtitleSelected(fullAddon))
 
-        // 3. If no forced track exists while an early external full subtitle is still pending, forced policy clears the pending external selection and keeps subtitles off.
+        // 3. If no forced track exists while an early external full subtitle is still pending (or off already appears selected mid-load), forced policy clears pending external selection, locks preference, and keeps subtitles off instead of falling back to full.
         let noForcedCoordinator = PlaybackSessionCoordinator(
             aetherControllerFactory: { nil },
             engineSettingProvider: { "MPVKit" },
@@ -3334,11 +3334,15 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         noForcedCoordinator.mpvController.audioTracks = [
             PlaybackTrackInfo(index: 0, id: 1, type: "audio", title: "English", lang: "eng", selected: true, externalFilename: "")
         ]
+        noForcedModel.syncTracks()
+        XCTAssertFalse(noForcedModel.didApplySubtitlePreference)
+
         noForcedCoordinator.mpvController.subtitleTracks = [
             PlaybackTrackInfo(index: 0, id: 2, type: "sub", title: "English", lang: "eng", selected: false, externalFilename: "", isForced: false)
         ]
         noForcedModel.syncTracks()
 
+        XCTAssertTrue(noForcedModel.didApplySubtitlePreference)
         XCTAssertEqual(noForcedModel.subtitles.first(where: { $0.isSelected })?.id, "off")
         XCTAssertFalse(noForcedModel.hasSelectedExternalSubtitle)
     }
@@ -6872,6 +6876,53 @@ final class ContinueWatchingDismissStoreTests: XCTestCase {
                 released: nil
             )
         )
+    }
+
+    func testDatedSeriesDoesNotSurfaceUndatedSeasonRolloverPlaceholder() {
+        let settings = ProfileSettings.current
+        let previousValue = settings.object(forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
+        defer {
+            if let previousValue {
+                settings.set(previousValue, forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
+            } else {
+                settings.removeObject(forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
+            }
+        }
+
+        for showUnaired in [true, false] {
+            settings.set(showUnaired, forKey: EpisodeReleasePolicy.showUnairedNextUpKey)
+            XCTAssertFalse(
+                EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+                    watchedSeason: 4,
+                    candidateSeason: 5,
+                    released: nil,
+                    seriesHasDatedEpisodes: true
+                )
+            )
+        }
+    }
+
+    func testDatedSeriesContinueWatchingItemWithUndatedEpisodeHasAiredFalse() {
+        let meta = makeMeta(id: "from-test", type: "series", videos: [
+            NuvioVideo(id: "from-test:4:10", title: "S4 Finale", season: 4, episode: 10, thumbnail: nil, overview: nil, released: "2026-11-01", rating: nil),
+            NuvioVideo(id: "from-test:5:1", title: "TBA", season: 5, episode: 1, thumbnail: nil, overview: nil, released: nil, rating: nil)
+        ])
+        let item = ContinueWatchingItem(
+            meta: meta,
+            streamUrl: "",
+            position: 1,
+            duration: 1_800,
+            lastWatchedAt: Date().addingTimeInterval(-86_400),
+            season: 5,
+            episode: 1,
+            released: nil,
+            isUpNext: true,
+            upNextSeedSeason: 4
+        )
+
+        XCTAssertFalse(item.hasAired)
+        XCTAssertEqual(item.upNextBadgeText, "UPCOMING")
+        XCTAssertFalse(EpisodeReleasePolicy.hasAired(nil, in: meta.videos))
     }
 
     func testContinueWatchingNextUpSortMovesSuggestionsFirst() {

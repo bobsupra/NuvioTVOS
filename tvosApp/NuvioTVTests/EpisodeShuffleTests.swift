@@ -58,6 +58,15 @@ final class EpisodeShuffleTests: XCTestCase {
         XCTAssertEqual(shuffle.start(seriesID: seriesID, episodes: list, isWatched: { _ in false })?.id, "tt1:1:2")
     }
 
+    func testSkipsUndatedEpisodesInDatedSeries() {
+        let shuffle = EpisodeShuffle(random: { 0 })
+        let list = [
+            NuvioVideo(id: "tt1:1:1", title: "TBA", season: 1, episode: 1, released: nil),
+            NuvioVideo(id: "tt1:1:2", title: "Aired", season: 1, episode: 2, released: "2001-01-01"),
+        ]
+        XCTAssertEqual(shuffle.start(seriesID: seriesID, episodes: list, isWatched: { _ in false })?.id, "tt1:1:2")
+    }
+
     func testShuffleIsOfferedOnlyForEpisodicShows() {
         // The Simpsons, The Office, Brooklyn Nine-Nine, a reality show
         XCTAssertTrue(EpisodeShuffle.suitsShuffle(genres: ["Animation", "Comedy"]))

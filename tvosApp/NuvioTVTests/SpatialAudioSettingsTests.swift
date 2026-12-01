@@ -6,25 +6,52 @@ final class SpatialAudioSettingsTests: XCTestCase {
     func testDualLayerDolbyVisionPreferenceIsRegisteredForProfileSync() {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.preferDualLayerDolbyVision))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.foldsDolbyVisionFEL))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.dolbyVisionOnHDR10Mode))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.lowResUpscaling))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleScaler))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdr10ToneMapTargetPeakNits))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.losslessAudioBridge))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.preserveSubwooferBassInStereo))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.loudnessNormalizer))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.loudnessTargetPreset))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.binauralAudio))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.trueHDSpatialAudioLayout))
     }
 
-    func testExistingProfilesRemainOffUntilEnabledAndCanDisableAgain() {
+    func testDefaultsTo916OnSupportedOSAndCanBeDisabled() {
         let name = "SpatialAudioSettingsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
 
-        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
-        defaults.set(true, forKey: SettingsKey.trueHDSpatialAudio)
+        XCTAssertTrue(SpatialAudioSettings.defaultEnabled)
+        XCTAssertTrue(SpatialAudioSettings.isEnabled(defaults: defaults))
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
         // A preference synced from a newer Apple TV must not activate spatial rendering on an older OS.
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: false), .off)
         defaults.set(false, forKey: SettingsKey.trueHDSpatialAudio)
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
+        defaults.set(true, forKey: SettingsKey.trueHDSpatialAudio)
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
+    }
+
+    func testSpeakerLayoutSelectionAndInvalidFallback() {
+        let name = "SpatialAudioSettingsTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        defaults.set(true, forKey: SettingsKey.trueHDSpatialAudio)
+        for layout in SpatialSpeakerLayout.allCases {
+            defaults.set(layout.rawValue, forKey: SettingsKey.trueHDSpatialAudioLayout)
+            XCTAssertEqual(SpatialAudioSettings.layout(defaults: defaults), layout)
+            XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(layout))
+        }
+
+        defaults.set("invalid", forKey: SettingsKey.trueHDSpatialAudioLayout)
+        XCTAssertEqual(SpatialAudioSettings.layout(defaults: defaults), .l916)
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
+
+        defaults.set(false, forKey: SettingsKey.trueHDSpatialAudio)
+        defaults.set(SpatialSpeakerLayout.l714.rawValue, forKey: SettingsKey.trueHDSpatialAudioLayout)
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
     }
 
@@ -110,5 +137,261 @@ final class SpatialAudioSettingsTests: XCTestCase {
         )
         XCTAssertFalse(lowResDisabled.upscalesLowResolutionVideo)
         XCTAssertFalse(lowResDisabled.upscalesFullHDVideo)
+    }
+
+    func testBinauralAudioSettingModesAndAudioShapingPrecedence() {
+        XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))
+        XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: false))
+        XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: "off", isHeadphoneRoute: true))
+        XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: "headphones", isHeadphoneRoute: false))
+        XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: "headphones", isHeadphoneRoute: true))
+        XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: "always", isHeadphoneRoute: false))
+
+        let hdmiBinauralHeadphones = AetherPlaybackController.resolvedAudioShaping(
+            dialogue: .off,
+            reduceLoud: false,
+            loudnessNormalizer: false,
+            loudnessPreset: nil,
+            preserveSubwooferBassInStereo: true,
+            binauralMode: "headphones",
+            isHeadphoneRoute: false
+        )
+        XCTAssertFalse(hdmiBinauralHeadphones.binaural)
+        XCTAssertEqual(hdmiBinauralHeadphones.maxChannels, 2)
+        XCTAssertEqual(hdmiBinauralHeadphones.lfeMixDB, 0.0)
+
+        let activeBinaural = AetherPlaybackController.resolvedAudioShaping(
+            dialogue: .enhance,
+            reduceLoud: false,
+            loudnessNormalizer: true,
+            loudnessPreset: "night",
+            preserveSubwooferBassInStereo: true,
+            binauralMode: "headphones",
+            isHeadphoneRoute: true
+        )
+        XCTAssertTrue(activeBinaural.binaural)
+        XCTAssertNil(activeBinaural.maxChannels)
+        XCTAssertNil(activeBinaural.lfeMixDB)
+        XCTAssertEqual(activeBinaural.dialogueGainDB, 3.0)
+        XCTAssertEqual(activeBinaural.loudnessTargetLUFS, -20.0)
+    }
+
+    func testHDR10ToneMappingTargetPeakOptionsAndSummary() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdr10ToneMapTargetPeakNits))
+
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: nil, isSupported: true))
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: "", isSupported: true))
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: "off", isSupported: true))
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: "OFF", isSupported: true))
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: "invalid", isSupported: true))
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: "0", isSupported: true))
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: "50", isSupported: true))
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: "10000", isSupported: true))
+
+        // A preference synced from tvOS 26+ must not activate tone mapping on an older OS.
+        XCTAssertNil(AetherPlaybackController.resolvedVideoProcessingOptions(choice: "600", isSupported: false))
+
+        for preset in [300, 400, 600, 800, 1000, 1500] {
+            let resolved = AetherPlaybackController.resolvedVideoProcessingOptions(
+                choice: "\(preset)",
+                isSupported: true
+            )
+            XCTAssertEqual(resolved, VideoProcessingOptions(targetPeakNits: Double(preset)))
+        }
+
+        XCTAssertNil(AetherPlaybackController.videoProcessingSummary(nil))
+        let masteringSummary = AetherPlaybackController.formatVideoProcessingSummary(
+            stages: [.toneMap],
+            sourcePeakNits: 4000,
+            sourcePeak: .mastering,
+            targetPeakNits: 600,
+            disabledReason: nil
+        )
+        XCTAssertEqual(masteringSummary, "BT.2390 · 4000 → 600 nits (mastering)")
+
+        let maxCLLSummary = AetherPlaybackController.formatVideoProcessingSummary(
+            stages: [.toneMap],
+            sourcePeakNits: 1200,
+            sourcePeak: .maxCLL,
+            targetPeakNits: 800,
+            disabledReason: nil
+        )
+        XCTAssertEqual(maxCLLSummary, "BT.2390 · 1200 → 800 nits (maxCLL)")
+
+        let disabledSummary = AetherPlaybackController.formatVideoProcessingSummary(
+            stages: [.toneMap],
+            sourcePeakNits: 4000,
+            sourcePeak: .mastering,
+            targetPeakNits: 600,
+            disabledReason: "HDR10+ metadata in the stream"
+        )
+        XCTAssertEqual(disabledSummary, "Disabled (HDR10+ metadata in the stream)")
+
+        let debug = PlaybackDebugInfo(videoToneMapping: masteringSummary)
+        XCTAssertEqual(debug.videoToneMapping, masteringSummary)
+    }
+
+    func testDolbyVisionOnHDR10ModesFELDefaultAndMatchContentResolution() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.dolbyVisionOnHDR10Mode))
+
+        // Default and explicit "hdr10PlusFirst" on an HDR10-only TV force DV while yielding to HDR10+.
+        let defaultNonDV = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: nil,
+            panelPresentsDolbyVision: false,
+            isLive: false,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true
+        )
+        XCTAssertEqual(
+            defaultNonDV,
+            .init(
+                dolbyVisionHandling: .automatic,
+                forceDolbyVisionOnNonDVDisplay: true,
+                preferHDR10PlusOverForcedDolbyVision: true
+            )
+        )
+
+        let explicitHDR10PlusFirst = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: "hdr10PlusFirst",
+            panelPresentsDolbyVision: false,
+            isLive: false,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true
+        )
+        XCTAssertEqual(explicitHDR10PlusFirst, defaultNonDV)
+
+        // "on" forces DV even when HDR10+ is present.
+        let forcedOn = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: "on",
+            panelPresentsDolbyVision: false,
+            isLive: false,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true
+        )
+        XCTAssertEqual(
+            forcedOn,
+            .init(
+                dolbyVisionHandling: .automatic,
+                forceDolbyVisionOnNonDVDisplay: true,
+                preferHDR10PlusOverForcedDolbyVision: false
+            )
+        )
+
+        // "off" disables forced DV and preserves base-layer HDR10+ signaling for eligible VOD sources.
+        let offVOD = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: "off",
+            panelPresentsDolbyVision: false,
+            isLive: false,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true
+        )
+        XCTAssertEqual(
+            offVOD,
+            .init(
+                dolbyVisionHandling: .hdr10BaseLayerOnly,
+                forceDolbyVisionOnNonDVDisplay: false,
+                preferHDR10PlusOverForcedDolbyVision: false
+            )
+        )
+
+        let offLive = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: "off",
+            panelPresentsDolbyVision: false,
+            isLive: true,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true
+        )
+        XCTAssertEqual(
+            offLive,
+            .init(
+                dolbyVisionHandling: .automatic,
+                forceDolbyVisionOnNonDVDisplay: false,
+                preferHDR10PlusOverForcedDolbyVision: false
+            )
+        )
+
+        // On a native Dolby Vision display, forced-DV flags are always inert regardless of mode.
+        for mode in [nil, "hdr10PlusFirst", "on", "off"] {
+            let dvDisplay = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+                mode: mode,
+                panelPresentsDolbyVision: true,
+                isLive: false,
+                isRemoteHLS: false,
+                sourceSupportsHDR10PlusPreflight: true
+            )
+            XCTAssertEqual(
+                dvDisplay,
+                .init(
+                    dolbyVisionHandling: .automatic,
+                    forceDolbyVisionOnNonDVDisplay: false,
+                    preferHDR10PlusOverForcedDolbyVision: false
+                )
+            )
+        }
+
+        // FEL curve folding defaults to enabled (matching AetherEngine / Sodalite).
+        XCTAssertTrue(AetherPlaybackController.resolvedFoldsDolbyVisionFEL(nil))
+        XCTAssertTrue(AetherPlaybackController.resolvedFoldsDolbyVisionFEL(true))
+        XCTAssertFalse(AetherPlaybackController.resolvedFoldsDolbyVisionFEL(false))
+
+        // Match Content prefers live AVDisplayManager readout over fallback.
+        XCTAssertTrue(AetherPlaybackController.resolvedMatchContentEnabled(systemMatchContent: true, fallback: false))
+        XCTAssertFalse(AetherPlaybackController.resolvedMatchContentEnabled(systemMatchContent: false, fallback: true))
+        XCTAssertTrue(AetherPlaybackController.resolvedMatchContentEnabled(systemMatchContent: nil, fallback: true))
+        XCTAssertFalse(AetherPlaybackController.resolvedMatchContentEnabled(systemMatchContent: nil, fallback: false))
+
+        // Debug overlay strings differentiate DV route, FEL fold state, and tone-map state.
+        XCTAssertEqual(
+            AetherPlaybackController.dolbyVisionRouteDescription(
+                sourceProfile: 7,
+                compatID: 6,
+                conversion: .profile7ToProfile81,
+                felComposedFrameCount: nil,
+                elType: "FEL",
+                felStateLabel: "Fold Off · Mode 2",
+                deliveryLabel: "Native DV"
+            ),
+            "P7→8.1 (Fold Off · Mode 2) · Native DV"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.dolbyVisionRouteDescription(
+                sourceProfile: 7,
+                compatID: 6,
+                conversion: .profile7ToProfile81,
+                felComposedFrameCount: nil,
+                elType: "FEL",
+                felStateLabel: "FEL Curve Fold",
+                deliveryLabel: "Forced DV (P5→HDR10)"
+            ),
+            "P7→8.1 (FEL Curve Fold) · Forced DV (P5→HDR10)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.dolbyVisionRouteDescription(
+                sourceProfile: 8,
+                compatID: 1,
+                conversion: nil,
+                felComposedFrameCount: nil,
+                deliveryLabel: "Yielded to HDR10+"
+            ),
+            "P8.1 (HDR10) · Yielded to HDR10+"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.videoProcessingSummary(
+                nil,
+                skipReason: "1000 ≤ 1000 nits",
+                configuredTargetNits: 1000,
+                isPlainHDR10Source: true
+            ),
+            "Skipped (1000 ≤ 1000 nits) · target 1000 nits"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.videoProcessingSummary(
+                nil,
+                skipReason: nil,
+                configuredTargetNits: nil,
+                isPlainHDR10Source: true
+            ),
+            "Off"
+        )
     }
 }

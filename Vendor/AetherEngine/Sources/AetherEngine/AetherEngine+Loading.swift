@@ -669,7 +669,16 @@ extension AetherEngine {
         let inPlaceHandover = pendingInPlaceItemHandover
         pendingInPlaceItemHandover = false
         if loadGeneration == bypassGeneration { recordStartupCheckpoint(.sessionConstructed) }   // #361
+#if os(tvOS)
+        // Remote HLS bypass does not probe the video format before mounting AVPlayerItem,
+        // so keeping a persistent BGRA output attached risks altering HDR/DV compositing on tvOS.
+        let allowsVideoFrameCapture = NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(
+            sourceVideoFormat: sourceVideoFormat,
+            isRemoteBypass: true
+        )
+#else
         let allowsVideoFrameCapture = true
+#endif
         host.load(url: playbackURL,
                   startPosition: startPosition,
                   perFrameHDR: true,
@@ -2097,8 +2106,13 @@ extension AetherEngine {
             dolbyVisionProfile: sourceDVProfile,
             baseLayerCompatibilityID: sourceDVBLCompatID
         )
-        // Retain 10-bit YUV for HDR sources so thumbnail tone mapping sees the decoded precision.
-        let allowsVideoFrameCapture = true
+        // Keep the persistent passive-thumbnail tap off HDR10, HLG, and Dolby Vision on tvOS:
+        // attaching an AVPlayerItemVideoOutput for the full session can interfere with
+        // AVFoundation's HDR/Dolby Vision compositing. Seek previews use extractor/cache paths
+        // and Scene Analysis uses on-demand transient capture.
+        let allowsVideoFrameCapture = NativeVideoOutputPolicy.allowsPersistentVideoFrameCapture(
+            sourceVideoFormat: sourceVideoFormat
+        )
         let videoFrameCapturePixelFormat = sourceVideoFormat == .sdr
             ? kCVPixelFormatType_32BGRA
             : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
@@ -2107,6 +2121,12 @@ extension AetherEngine {
         let allowsVideoFrameCapture = true
         let videoFrameCapturePixelFormat = kCVPixelFormatType_32BGRA
 #endif
+        // The persistent output converts every decoded frame, so it asks for thumbnail size.
+        let videoFrameCaptureSize = NativeVideoOutputPolicy.persistentCaptureSize(
+            sourceWidth: sourceVideoWidth,
+            sourceHeight: sourceVideoHeight,
+            pixelAspectRatio: sourceVideoPixelAspectRatio
+        )
         // #361: recorded here rather than after the loader returns, because on the paths that await
         // their host's load the session is ready before the return and this checkpoint would arrive
         // behind one it must precede. The generation guard is what keeps a superseded loader from
@@ -2131,7 +2151,8 @@ extension AetherEngine {
                       nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery,
                       allowsNativeVideoOutput: allowsNativeVideoOutput,
                       allowsVideoFrameCapture: allowsVideoFrameCapture,
-                      videoFrameCapturePixelFormat: videoFrameCapturePixelFormat))
+                      videoFrameCapturePixelFormat: videoFrameCapturePixelFormat,
+                      videoFrameCaptureSize: videoFrameCaptureSize))
         forceNativeLegibleDeselectedUntilHostSelects()
         // Sodalite#175: from the session's own pick, since a track-switch reload has no active index yet.
         let sessionAudioPick = nativeVideoSession.map(\.activeAudioSourceStreamIndex).flatMap { $0 >= 0 ? Int($0) : nil }
@@ -2468,6 +2489,7 @@ extension AetherEngine {
             packetStore.harvest(streamIndex: idx, packet: pkt, timeBase: tb,
                                 assembleSplitDisplaySets: assembleSplitSets)
         }
+        host.subtitleHeaderEventSink = { tracks in packetStore.seedHeaderEvents(from: tracks) }
         // SW path has no AVPlayer-clock fold; the host's synchronizer is the only clock.
         self.playlistShiftSeconds = 0
         self.setPresentationAxis(PresentationAxisMap())

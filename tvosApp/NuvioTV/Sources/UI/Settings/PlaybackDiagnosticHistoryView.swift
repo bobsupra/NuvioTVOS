@@ -5,14 +5,25 @@ import UIKit
 @MainActor
 private final class PlaybackDiagnosticHistoryModel: ObservableObject {
     @Published private(set) var snapshot: PlaybackDiagnosticTimelineStore.Snapshot?
+    @Published private(set) var playbackSnapshot: PlaybackDiagnosticSessionSnapshot?
+    @Published private(set) var httpErrorCount = 0
+    @Published private(set) var logCount = 0
     @Published private(set) var exportURL: URL?
     @Published private(set) var qrImage: UIImage?
     @Published private(set) var message = ""
     private let server = PlaybackDiagnosticExportServer()
     private var requestID = UUID()
 
+    var hasExportableDiagnostics: Bool {
+        if let snapshot, !snapshot.timeline.sessions.isEmpty { return true }
+        return playbackSnapshot != nil || httpErrorCount > 0 || logCount > 0
+    }
+
     func refresh(preservingMessage: Bool = false) {
         let request = requestID
+        playbackSnapshot = PlaybackDiagnosticsSnapshotStore.shared.latestPlayback()
+        httpErrorCount = PlaybackDiagnosticsSnapshotStore.shared.httpErrors().count
+        logCount = PlaybackDiagnosticLogStore.shared.snapshot().count
         PlaybackDiagnosticTimelineStore.shared.snapshot { [weak self] snapshot in
             Task { @MainActor in
                 guard let self, self.requestID == request else { return }
@@ -31,7 +42,10 @@ private final class PlaybackDiagnosticHistoryModel: ObservableObject {
         let request = requestID
         message = "Preparing local download…"
         PlaybackDiagnosticTimelineStore.shared.snapshot { [weak self] snapshot in
-            guard let data = snapshot.timeline.encoded() else {
+            let report = PlaybackDiagnosticsSnapshotStore.shared.makeExportReport(
+                timeline: snapshot.timeline.sessions.isEmpty ? nil : snapshot.timeline
+            )
+            guard let data = report.encoded() else {
                 Task { @MainActor in
                     guard let self, self.requestID == request else { return }
                     self.message = "The diagnostic report could not be prepared."
@@ -76,6 +90,8 @@ private final class PlaybackDiagnosticHistoryModel: ObservableObject {
     func clearHistory() {
         stopExport()
         let request = requestID
+        PlaybackDiagnosticsSnapshotStore.shared.clear()
+        PlaybackDiagnosticLogStore.shared.clear()
         PlaybackDiagnosticTimelineStore.shared.removeAll { [weak self] succeeded in
             Task { @MainActor in
                 guard let self, self.requestID == request else { return }
@@ -125,8 +141,8 @@ struct PlaybackDiagnosticHistoryView: View {
                     .font(.system(size: 23)).foregroundStyle(.secondary)
                 HStack(spacing: 24) {
                     Button(L10n.string("calendar_refresh", fallback: "Refresh")) { model.refresh() }
-                    Button(L10n.string("diagnostic_history_export", fallback: "Export History")) { model.exportHistory() }
-                        .disabled(model.snapshot?.timeline.sessions.isEmpty != false)
+                    Button(L10n.string("diagnostic_history_export", fallback: "Export Diagnostics")) { model.exportHistory() }
+                        .disabled(!model.hasExportableDiagnostics)
                     Button(L10n.string("diagnostic_history_delete", fallback: "Delete History"), role: .destructive) { confirmDelete = true }
                     if !asPage {
                         Button(L10n.string("tvos_common_done", fallback: "Done")) { dismiss() }
@@ -134,6 +150,20 @@ struct PlaybackDiagnosticHistoryView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(accentColor)
+
+                if let playback = model.playbackSnapshot {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L10n.string("diagnostic_latest_playback", fallback: "Latest playback snapshot (credentials redacted)"))
+                            .font(.title3.bold())
+                        Text(verbatim: "Engine: \(playback.engine)\(playback.route.map { " · route=\($0)" } ?? "") · live=\(playback.isLive ? "true" : "false")\(playback.transportPreference.map { " · transport=\($0)" } ?? "")")
+                            .font(.system(size: 20, design: .monospaced))
+                        Text(verbatim: "Codec: \(playback.videoCodec ?? "unknown")\(playback.audioCodec.map { " / \($0)" } ?? "") · \(playback.resolution ?? "--") · buffer=\(playback.bufferedAheadSeconds.map { String(format: "%.1fs", $0) } ?? "--") · httpErrors=\(model.httpErrorCount)")
+                            .font(.system(size: 20, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(24).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+                }
 
                 if !model.message.isEmpty {
                     Text(model.message).font(.system(size: 23))

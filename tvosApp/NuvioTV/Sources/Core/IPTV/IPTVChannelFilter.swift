@@ -235,28 +235,18 @@ enum IPTVInlinePreviewBackend: Equatable {
 }
 
 enum IPTVInlinePreviewPolicy {
-    /// Picks the initial inline preview backend for a resolved HTTP/HTTPS live stream.
-    /// Native HLS stays on `AVPlayer` so fullscreen handoff remains instantaneous; raw MPEG-TS
-    /// and non-HLS Stalker/Xtream streams route straight to `AetherEngine` so we don't fail on
-    /// tvOS AVPlayer or burn single-use portal play tokens.
+    /// Uses AetherEngine consistently for all live IPTV inline previews (HLS, MPEG-TS, Xtream,
+    /// Stalker, and M3U) so previews share the same single-connection discipline and redirected
+    /// HLS playlist renewal as fullscreen playback instead of trapping H.264 HLS on bare AVPlayer.
     static func backend(
         for url: URL,
         sourceKind: IPTVSource.Kind?,
         xtreamOutput: IPTVXtreamOutput?
     ) -> IPTVInlinePreviewBackend {
-        if PlaybackBackendPolicy.isHLS(url.absoluteString) {
-            return .avPlayer
-        }
-        if url.pathExtension.lowercased() == "ts" {
-            return .aether
-        }
-        if sourceKind == .xtream && xtreamOutput == .mpegTS {
-            return .aether
-        }
-        if sourceKind == .stalker {
-            return .aether
-        }
-        return .avPlayer
+        _ = url
+        _ = sourceKind
+        _ = xtreamOutput
+        return .aether
     }
 }
 

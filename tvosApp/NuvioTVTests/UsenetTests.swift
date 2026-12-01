@@ -71,6 +71,32 @@ final class UsenetCoreTests: XCTestCase {
         XCTAssertEqual(UsenetCRC32.checksum(of: Data("123456789".utf8)), 0xCBF4_3926)
     }
 
+    func testCRC32MatchesTheBitwiseOneInPieces() {
+        // The checksum bit by bit, as the yEnc spec defines it.
+        func reference(_ bytes: [UInt8]) -> UInt32 {
+            var crc: UInt32 = 0xFFFF_FFFF
+            for byte in bytes {
+                crc ^= UInt32(byte)
+                for _ in 0..<8 { crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : crc >> 1 }
+            }
+            return crc ^ 0xFFFF_FFFF
+        }
+        var generator = SystemRandomNumberGenerator()
+        let bytes = (0..<750_000).map { _ in UInt8.random(in: 0...255, using: &generator) }
+        let expected = reference(bytes)
+        XCTAssertEqual(UsenetCRC32.checksum(of: Data(bytes)), expected)
+
+        // Fed in pieces, as Data and as a sequence.
+        var pieces = UsenetCRC32()
+        pieces.update(Data(bytes[..<1]))
+        pieces.update(bytes[1..<300_001])
+        pieces.update(Data(bytes[300_001...]))
+        XCTAssertEqual(pieces.checksum, expected)
+
+        XCTAssertEqual(UsenetCRC32.checksum(of: Data()), 0)
+        XCTAssertEqual(UsenetCRC32().checksum, 0)
+    }
+
     func testYEncRoundTripSinglePart() throws {
         let payload = Data((0..<1000).map { UInt8($0 % 256) })
         let segment = try UsenetYEnc.decode(bodyLines: UsenetFixture.yEncLines(payload, name: "movie.mkv"))
@@ -234,6 +260,26 @@ final class UsenetNZBTests: XCTestCase {
         XCTAssertEqual(chosen?.name, "Show.S01E01.1080p.mkv")
     }
 
+    func testDiscImagesPlayLikeVideos() throws {
+        let nzb = try UsenetNZB.parse(UsenetFixture.nzb([
+            (#"[1/3] - "Movie.2019.COMPLETE.BLURAY.iso" yEnc (1/2)"#, [("i1@x", 900, 1), ("i2@x", 900, 2)]),
+            (#"[2/3] - "Movie.2019.sample.m2ts" yEnc (1/1)"#, [("s@x", 50, 1)]),
+            (#"[3/3] - "Movie.2019.nfo" yEnc (1/1)"#, [("n@x", 5, 1)]),
+        ]))
+        XCTAssertEqual(UsenetReleaseResolver.choose(entries(nzb), mustInclude: nil, fileIdx: nil)?.name, "Movie.2019.COMPLETE.BLURAY.iso")
+        XCTAssertTrue(UsenetReleaseResolver.isPlayableName("Movie.ISO"))
+        XCTAssertFalse(UsenetReleaseResolver.isVideoName("Movie.iso"))
+    }
+
+    func testADiscIsNeverPlayedForAnotherEpisode() {
+        let disc = [UsenetPlayableEntry(name: "Show.S01.DISC1.BLURAY.iso", source: .plain(0), size: 900, order: 0)]
+        XCTAssertNil(UsenetReleaseResolver.choose(disc, mustInclude: "S01E02", fileIdx: nil))
+        let named = [UsenetPlayableEntry(name: "Show.S01E02.BLURAY.iso", source: .plain(0), size: 900, order: 0)]
+        XCTAssertEqual(UsenetReleaseResolver.choose(named, mustInclude: "S01E02", fileIdx: nil)?.name, "Show.S01E02.BLURAY.iso")
+        // Without an episode to find, a lone disc plays.
+        XCTAssertEqual(UsenetReleaseResolver.choose(disc, mustInclude: nil, fileIdx: nil)?.name, "Show.S01.DISC1.BLURAY.iso")
+    }
+
     func testTrailerInSeriesTitleDoesNotExcludeEpisode() {
         let candidates = [
             UsenetPlayableEntry(name: "Trailer.Park.Boys.S01E01.1080p.mkv", source: .plain(0), size: 200, order: 0),
@@ -293,8 +339,11 @@ final class UsenetNZBTests: XCTestCase {
         XCTAssertEqual(role("Movie.r07"), .rar)
         XCTAssertEqual(role("Movie.vol03+04.par2"), .par2)
         XCTAssertEqual(role("Movie.nfo"), .sidecar)
-        XCTAssertEqual(role("Movie.7z"), .unsupportedArchive)
+        XCTAssertEqual(role("Movie.7z"), .sevenZip)
         XCTAssertEqual(role("Movie.mkv.001"), .split)
+        XCTAssertEqual(role("Movie.2019.COMPLETE.BLURAY.iso"), .image)
+        XCTAssertEqual(role("Movie.DVD.img"), .image)
+        XCTAssertEqual(role("Movie.iso.001"), .split)
         XCTAssertEqual(role("a8f3e1c9b2d47e6f"), .unknown)
         XCTAssertEqual(role("Show.S01E01.1080p"), .unknown)
     }
@@ -607,6 +656,17 @@ final class UsenetFormatTests: XCTestCase {
         ts[0] = 0x47; ts[188] = 0x47; ts[376] = 0x47
         XCTAssertEqual(UsenetSniff.kind(of: ts), .video("ts"))
         XCTAssertEqual(UsenetSniff.kind(of: Data("hello world".utf8)), .unknown)
+        // A disc image: its volume recognition sequence starts at sector 16.
+        for identifier in ["NSR03", "BEA01", "CD001"] {
+            var image = Data(count: 40_000)
+            image.replaceSubrange((16 * 2048 + 1)..<(16 * 2048 + 6), with: Data(identifier.utf8))
+            XCTAssertEqual(UsenetSniff.kind(of: image), .discImage, identifier)
+        }
+        var bluRay = Data(count: 40_000)
+        bluRay.replaceSubrange((17 * 2048 + 1)..<(17 * 2048 + 6), with: Data("NSR03".utf8))
+        XCTAssertEqual(UsenetSniff.kind(of: bluRay), .discImage)
+        XCTAssertEqual(UsenetSniff.kind(of: Data(count: 40_000)), .unknown)
+        XCTAssertEqual(UsenetSniff.kind(of: Data(count: 2048)), .unknown)
     }
 }
 
@@ -654,11 +714,79 @@ final class UsenetSourceTests: XCTestCase {
         XCTAssertEqual(try source(segmentCounts: [5, 5]).totalSize, 20)
     }
 
+    func testTwoSamplesFromInsideTheReleaseAreDownloaded() throws {
+        let samples = UsenetHealthCheck.samples(for: try source(segmentCounts: [30]))
+        let downloads = UsenetHealthCheck.downloads(in: samples)
+        XCTAssertEqual(downloads.count, UsenetHealthCheck.bodyProbes)
+        XCTAssertEqual(downloads, [samples[3], samples[7]])
+        XCTAssertFalse(downloads.contains(samples.first!))
+        XCTAssertFalse(downloads.contains(samples.last!), "the end is only asked about")
+        XCTAssertTrue(UsenetHealthCheck.downloads(in: ["a", "b"]).isEmpty)
+    }
+
     func testHealthVerdict() {
         XCTAssertTrue(UsenetHealthCheck.isPlayable(.init(checked: 12, missing: 0, tailMissing: false)))
         XCTAssertTrue(UsenetHealthCheck.isPlayable(.init(checked: 12, missing: 1, tailMissing: false)))
         XCTAssertFalse(UsenetHealthCheck.isPlayable(.init(checked: 12, missing: 2, tailMissing: false)))
         XCTAssertFalse(UsenetHealthCheck.isPlayable(.init(checked: 12, missing: 1, tailMissing: true)))
+    }
+
+    func testFailoverFromUsenetTriesUsenetFirst() {
+        let usenetURL = UsenetStreamSpec(nzbURL: URL(string: "https://i.example/a.nzb")!).url.absoluteString
+        let otherUsenetURL = UsenetStreamSpec(nzbURL: URL(string: "https://i.example/b.nzb")!).url.absoluteString
+        let ranked = [
+            NuvioStream(url: "https://debrid.example/1.mkv", name: "Debrid 2160p", description: nil, addonName: "A"),
+            NuvioStream(url: usenetURL, name: "Usenet 1080p", description: nil, addonName: "U"),
+            NuvioStream(url: nil, name: "P2P 1080p", description: nil, addonName: "T", infoHash: String(repeating: "a", count: 40), fileIdx: 0),
+            NuvioStream(url: otherUsenetURL, name: "Usenet 720p", description: nil, addonName: "U"),
+        ]
+        XCTAssertEqual(UsenetEngineManager.usenetFirst(ranked).map(\.name),
+                       ["Usenet 1080p", "Usenet 720p", "Debrid 2160p", "P2P 1080p"])
+        let noUsenet = [ranked[0], ranked[2]]
+        XCTAssertEqual(UsenetEngineManager.usenetFirst(noUsenet).map(\.name), noUsenet.map(\.name))
+
+        XCTAssertTrue(UsenetEngineManager.includesUsenet(["http://127.0.0.1:52001/usenet/token/video.mkv"]))
+        XCTAssertTrue(UsenetEngineManager.includesUsenet([usenetURL]))
+        XCTAssertFalse(UsenetEngineManager.includesUsenet(["https://debrid.example/1.mkv", "http://127.0.0.1:52002/torrent/x"]))
+    }
+
+    func testAnUploadIsKnownByItsFilesFirstArticlesWhicheverIndexerListsIt() {
+        func file(_ name: String, _ ids: [String]) -> UsenetFile {
+            UsenetFile(subject: "\"\(name)\" yEnc (1/\(ids.count))", name: name,
+                       segments: ids.enumerated().map { UsenetSegment(messageID: $1, bytes: 700_000, number: $0 + 1) })
+        }
+        let geek = UsenetNZB(title: "Geek", password: nil, files: [
+            file("x.part01.rar", ["a1@x", "a2@x"]), file("x.part02.rar", ["b1@x", "b2@x"]), file("x.par2", ["p1@x"]),
+        ])
+        // Another indexer: no PAR2, an NFO, its own title.
+        let dog = UsenetNZB(title: "Dog", password: nil, files: [
+            file("x.nfo", ["n1@x"]), file("x.part01.rar", ["a1@x", "a2@x"]), file("x.part02.rar", ["b1@x", "b2@x"]),
+        ])
+        let repost = UsenetNZB(title: nil, password: nil, files: [file("x.part01.rar", ["r1@y"]), file("x.part02.rar", ["r2@y"])])
+        XCTAssertEqual(UsenetEngineManager.uploadIDs(of: geek), ["a1@x", "b1@x"])
+        XCTAssertEqual(UsenetEngineManager.uploadIDs(of: dog), UsenetEngineManager.uploadIDs(of: geek))
+        XCTAssertTrue(UsenetEngineManager.uploadIDs(of: repost).isDisjoint(with: UsenetEngineManager.uploadIDs(of: geek)))
+    }
+
+    @MainActor
+    func testGettingAStreamReadyAheadNeedsServers() async {
+        let spec = UsenetStreamSpec(nzbURL: URL(string: "https://i.example/ready-ahead.nzb")!)
+        do {
+            try await UsenetEngineManager.shared.prepare(spec)
+            XCTFail("no servers: nothing to get ready")
+        } catch {
+            XCTAssertEqual(error as? UsenetError, .noServers)
+        }
+    }
+
+    func testGettingReadyAheadIsOnOnlyWhereAskedFor() async {
+        XCTAssertFalse(UsenetPreparation.isAhead)
+        let inside = await UsenetPreparation.$isAhead.withValue(true) { () async -> Bool in
+            await Task.yield()
+            return UsenetPreparation.isAhead
+        }
+        XCTAssertTrue(inside)
+        XCTAssertFalse(UsenetPreparation.isAhead)
     }
 
     func testReleaseProblemsAllowFallback() {
@@ -1055,6 +1183,7 @@ private final class FakeNNTPServer: @unchecked Sendable {
     private let allowed: Int
     private let refusal: Refusal
     private let bodies: Bodies
+    private let bodyLine: String
     private var served: [ObjectIdentifier: Int] = [:]
     private let queue = DispatchQueue(label: "nuvio.tests.fake-nntp")
     private let lock = NSLock()
@@ -1063,10 +1192,11 @@ private final class FakeNNTPServer: @unchecked Sendable {
     private var accepted = 0
     private var turnedAway = 0
 
-    init(allowed: Int, refusal: Refusal, bodies: Bodies = .always) {
+    init(allowed: Int, refusal: Refusal, bodies: Bodies = .always, bodyLine: String = "fake article line") {
         self.allowed = allowed
         self.refusal = refusal
         self.bodies = bodies
+        self.bodyLine = bodyLine
     }
 
     /// Bodies this connection asked for before, counting this one.
@@ -1163,8 +1293,10 @@ private final class FakeNNTPServer: @unchecked Sendable {
             }
             // Slow enough that the pool wants more connections than it gets.
             queue.asyncAfter(deadline: .now() + 0.05) {
-                self.send("222 0 body follows\r\nfake article line\r\n.\r\n", on: connection)
+                self.send("222 0 body follows\r\n\(self.bodyLine)\r\n.\r\n", on: connection)
             }
+        } else if line.hasPrefix("STAT") {
+            send("430 No such article\r\n", on: connection)
         } else {
             send("500 What?\r\n", on: connection)
         }
@@ -1250,6 +1382,7 @@ final class UsenetPoolTests: XCTestCase {
 
             XCTAssertEqual(results, Array(repeating: .body, count: 12), "\(refusal): no article may be lost to a refused connection")
             XCTAssertEqual(stats.totalConnections, 2, "\(refusal)")
+            XCTAssertEqual(pool.primaryConnections, 2, "\(refusal): the read-ahead keeps to what the server let in")
             XCTAssertEqual(stats.configuredConnections, 6, "\(refusal)")
             XCTAssertEqual(server.counts.accepted, 2, "\(refusal)")
             XCTAssertEqual(server.counts.turnedAway, 4, "\(refusal): no new connection after the limit was found")
@@ -1273,7 +1406,17 @@ final class UsenetPoolTests: XCTestCase {
         XCTAssertFalse(body.isEmpty)
         XCTAssertEqual(results, Array(repeating: .body, count: 6))
         XCTAssertEqual(stats.totalConnections, 2, "the pool keeps to one fewer while previews hold one")
+        XCTAssertEqual(pool.primaryConnections, 2)
         XCTAssertEqual(server.counts.turnedAway, 0, "previews never push the stream past the configured count")
+    }
+
+    func testTheReadAheadCountsOnlyTheFirstServersConnections() {
+        let pool = UsenetConnectionPool(servers: [
+            UsenetServerConfig(host: "a.example", port: 563, useSSL: true, username: nil, password: nil, maxConnections: 20),
+            UsenetServerConfig(host: "b.example", port: 563, useSSL: true, username: nil, password: nil, maxConnections: 10),
+        ])
+        XCTAssertEqual(pool.totalConnections, 30)
+        XCTAssertEqual(pool.primaryConnections, 20, "the backup server only fills in missing articles")
     }
 
     func testSingleConnectionPlanKeepsItsConnectionForPlayback() async throws {
@@ -1318,6 +1461,53 @@ final class UsenetPoolTests: XCTestCase {
         XCTAssertGreaterThan(stats.reconnects, 0, "the idle connections that went with it were replaced")
     }
 
+    func testADamagedCopyIsAskedForOnTheNextServer() async throws {
+        let first = FakeNNTPServer(allowed: 4, refusal: .greeting, bodyLine: "damaged copy")
+        let second = FakeNNTPServer(allowed: 4, refusal: .greeting, bodyLine: "intact copy")
+        let firstPort = try await first.start()
+        let secondPort = try await second.start()
+        let pool = UsenetConnectionPool(servers: [firstPort, secondPort].map {
+            UsenetServerConfig(host: "127.0.0.1", port: $0, useSSL: false, username: nil, password: nil, maxConnections: 2)
+        })
+        let isIntact: @Sendable (Data) async -> Bool = { String(decoding: $0, as: UTF8.self).contains("intact") }
+
+        let outcome = try await pool.fetch(messageID: "a@test", priority: .playback, isIntact: isIntact)
+        let stats = await pool.stats()
+        await pool.shutdown()
+        first.stop()
+        second.stop()
+
+        guard case .body(let body) = outcome else { return XCTFail("expected a body") }
+        XCTAssertTrue(String(decoding: body, as: UTF8.self).contains("intact copy"))
+        XCTAssertEqual(stats.damagedCopies, 1)
+        XCTAssertEqual(stats.fallbackArticles, 1)
+    }
+
+    func testWithNoIntactCopyTheDamagedOneComesBack() async throws {
+        let server = FakeNNTPServer(allowed: 4, refusal: .greeting, bodyLine: "damaged copy")
+        let port = try await server.start()
+        let pool = pool(port: port, login: false, connections: 2)
+
+        let outcome = try await pool.fetch(messageID: "a@test", priority: .playback, isIntact: { _ in false })
+        let stats = await pool.stats()
+        await pool.shutdown()
+        server.stop()
+
+        // Not a missing article: the caller plays it and counts it as damage itself.
+        guard case .body(let body) = outcome else { return XCTFail("expected the damaged copy") }
+        XCTAssertTrue(String(decoding: body, as: UTF8.self).contains("damaged copy"))
+        XCTAssertEqual(stats.damagedCopies, 1)
+    }
+
+    func testAKeptCopyIsOnlyReusedForTheSameBody() throws {
+        let checked = UsenetCheckedCopy()
+        let body = Data("=ybegin line=128 size=3 name=a\r\nabc\r\n=yend size=3\r\n".utf8)
+        let segment = try UsenetYEnc.decode(body: body)
+        checked.keep(segment, of: body)
+        XCTAssertNotNil(checked.decoded(of: body))
+        XCTAssertNil(checked.decoded(of: Data("other".utf8)))
+    }
+
     func testConnectionsThatKeepFailingAreAnErrorNotAMissingArticle() async throws {
         let server = FakeNNTPServer(allowed: 100, refusal: .greeting, bodies: .never)
         let port = try await server.start()
@@ -1329,6 +1519,48 @@ final class UsenetPoolTests: XCTestCase {
 
         // Only a server saying the article is gone makes a hole that counts as damage.
         XCTAssertEqual(results, Array(repeating: .rejected, count: 3))
+    }
+
+    func testConnectionsOpenedAheadServeTheFirstFetches() async throws {
+        let server = FakeNNTPServer(allowed: 10, refusal: .login)
+        let port = try await server.start()
+        let pool = pool(port: port, login: true, connections: 3)
+
+        let opened = await pool.connectAhead(count: 4)
+        let idle = await pool.idleConnections
+        let acceptedAhead = server.counts.accepted
+        let results = await fetchAll(6, from: pool)
+        let stats = await pool.stats()
+        await pool.shutdown()
+        server.stop()
+
+        XCTAssertEqual(opened, 3, "never more than the server's connections")
+        XCTAssertEqual(idle, 3, "logged in and waiting")
+        XCTAssertEqual(acceptedAhead, 3)
+        XCTAssertEqual(results, Array(repeating: .body, count: 6))
+        XCTAssertEqual(server.counts.accepted, 3, "the fetches use the connections opened ahead, no new ones")
+        XCTAssertEqual(stats.openConnections, 3)
+    }
+
+    func testIdleConnectionsAreKeptAliveAndDeadOnesClosed() async throws {
+        let server = FakeNNTPServer(allowed: 10, refusal: .greeting)
+        let port = try await server.start()
+        let pool = pool(port: port, login: false, connections: 2)
+
+        await pool.connectAhead(count: 2)
+        let droppedWhileUp = await pool.keepIdleAlive(after: .zero)
+        let idleWhileUp = await pool.idleConnections
+        server.stop()
+        try await Task.sleep(for: .milliseconds(200))
+        let droppedWhenDown = await pool.keepIdleAlive(after: .zero)
+        let stats = await pool.stats()
+        await pool.shutdown()
+
+        XCTAssertEqual(droppedWhileUp, 0)
+        XCTAssertEqual(idleWhileUp, 2, "a connection the server answered waits idle again")
+        XCTAssertEqual(server.counts.accepted, 2, "keeping connections alive opens no new ones")
+        XCTAssertEqual(droppedWhenDown, 2, "a connection the server closed is closed too")
+        XCTAssertEqual(stats.openConnections, 0, "and its slot is free for a new one")
     }
 
     func testIdleConnectionsPastTheLimitAreNotUsedAgain() {
@@ -1344,5 +1576,84 @@ final class UsenetPoolTests: XCTestCase {
         XCTAssertEqual(split.stale.count, 1)
         XCTAssertTrue(split.fresh.first?.connection === fresh.connection)
         XCTAssertEqual(UsenetConnectionPool.maxIdle, .seconds(60))
+    }
+}
+
+// MARK: - Looking inside the archive (availability check)
+
+final class UsenetArchiveLookTests: XCTestCase {
+    private func head(_ data: Data) -> UsenetYEncSegment {
+        UsenetYEncSegment(data: data, header: UsenetYEncHeader(), declaredPartSize: nil, declaredCRC: nil,
+                          computedCRC: 0, crcMatches: nil, fileOffset: 0)
+    }
+
+    private func finding(_ data: Data, password: String? = nil, setBytes: Int = 5_200) -> UsenetArchiveFinding? {
+        UsenetReleaseResolver.rarFinding(head: head(data), password: password, mustInclude: nil,
+                                         setBytes: setBytes, anyVolume: false, label: "x.part01.rar").finding
+    }
+
+    func testAStoredVideoWouldPlay() {
+        let rar4 = FormatFixture.rar4(name: "Movie.2024.mkv", packed: 5_000, unpacked: 5_000, firstVolume: true, dataBytes: 500)
+        XCTAssertEqual(finding(rar4.data), .stored)
+        let rar5 = FormatFixture.rar5(name: "Movie.2024.mkv", unpacked: 5_000, volume: 0, continuesFromPrevious: false,
+                                      continuesInNext: true, dataBytes: 500)
+        XCTAssertEqual(finding(rar5.data), .stored)
+        XCTAssertFalse(UsenetArchiveFinding.stored.blocksPlayback)
+    }
+
+    func testACompressedVideoWontPlay() {
+        let rar4 = FormatFixture.rar4(name: "Movie.mkv", packed: 3_000, unpacked: 5_000, method: 0x33, firstVolume: true, dataBytes: 500)
+        XCTAssertEqual(finding(rar4.data), .compressed)
+        let rar5 = FormatFixture.rar5(name: "Movie.mkv", unpacked: 5_000, volume: 0, continuesFromPrevious: false,
+                                      continuesInNext: true, method: 3, dataBytes: 500)
+        XCTAssertEqual(finding(rar5.data), .compressed)
+        XCTAssertTrue(UsenetArchiveFinding.compressed.blocksPlayback)
+    }
+
+    func testAnEncryptedVideoWithoutAPasswordWontPlay() {
+        let rar4 = FormatFixture.rar4(name: "Movie.mkv", packed: 5_000, unpacked: 5_000, fileFlags: 0x04, firstVolume: true, dataBytes: 500)
+        XCTAssertEqual(finding(rar4.data), .needsPassword)
+        let rar5 = FormatFixture.rar5(name: "Movie.mkv", unpacked: 5_000, volume: 0, continuesFromPrevious: false,
+                                      continuesInNext: true, encrypted: true, dataBytes: 500)
+        XCTAssertEqual(finding(rar5.data), .needsPassword)
+    }
+
+    func testRarVolumesInsideAreLeftToPlayback() {
+        let nested = FormatFixture.rar4(name: "Movie.part01.rar", packed: 5_000, unpacked: 5_000, firstVolume: true, dataBytes: 500)
+        XCTAssertEqual(finding(nested.data), .nested)
+        XCTAssertFalse(UsenetArchiveFinding.nested.blocksPlayback)
+    }
+
+    func testAnArchiveWithoutAVideoWontPlay() {
+        let text = FormatFixture.rar4(name: "readme.txt", packed: 5_000, unpacked: 5_000, firstVolume: true, dataBytes: 500)
+        XCTAssertEqual(finding(text.data, setBytes: 5_100), .noVideo)
+        // A first file far smaller than the set: more files follow, one of them may be the video.
+        XCTAssertNil(finding(text.data, setBytes: 500_000))
+    }
+
+    func testUnreadableHeadersAreDamaged() {
+        XCTAssertEqual(finding(Data(repeating: 0x41, count: 2_000)), .damaged)
+    }
+
+    func testTheFindingDecidesTheVerdict() {
+        var report = UsenetAvailabilityReport(checked: 12, missing: 0, tailMissing: false, nzbGaps: 0, missingVolumes: 0)
+        report.archive = .stored
+        XCTAssertEqual(report.verdict, .available)
+        report.archive = .nested
+        XCTAssertEqual(report.verdict, .available)
+        for blocking: UsenetArchiveFinding in [.compressed, .needsPassword, .wrongPassword, .noVideo, .unsupported, .damaged] {
+            report.archive = blocking
+            XCTAssertEqual(report.verdict, .incomplete, blocking.rawValue)
+        }
+    }
+
+    func testAReportSavedBeforeTheArchiveLookStillLoads() throws {
+        let saved = Data(#"{"checked":12,"missing":0,"tailMissing":false,"nzbGaps":0,"missingVolumes":0,"downloaded":2,"played":false}"#.utf8)
+        let report = try JSONDecoder().decode(UsenetAvailabilityReport.self, from: saved)
+        XCTAssertNil(report.archive)
+        var looked = report
+        looked.archive = .compressed
+        let data = try JSONEncoder().encode(looked)
+        XCTAssertEqual(try JSONDecoder().decode(UsenetAvailabilityReport.self, from: data), looked)
     }
 }

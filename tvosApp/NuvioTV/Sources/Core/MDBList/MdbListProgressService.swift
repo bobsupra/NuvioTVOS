@@ -8,6 +8,10 @@ import Foundation
 enum MdbListProgressService {
     static let completionPercent = 80.0
     private static let maxContinueWatchingItems = 20
+    private static let upNextMetadataConcurrency = 6
+    private static let upNextBatchSize = 12
+    private static let maxUpNextInitialScan = 80
+    private static let maxUpNextTotalScan = 200
     private static var previousWatchedSnapshots: [String: [WatchedStoreItem]] = [:]
 
     static func isAvailable(
@@ -111,9 +115,14 @@ enum MdbListProgressService {
             }
 
             let cutoff = TraktSettingsStore.continueWatchingCutoff(in: store)
+            let watchedItems = WatchedStore.items().filter {
+                $0.isVisible(under: .mdblist)
+            }
+            let watchedDates = WatchedStore.newestWatchedDatesByIdentity(watchedItems)
             let seeds = rows.compactMap(playbackSeed)
                 .filter { $0.progress > 0 && $0.progress < completionPercent }
                 .filter { seed in cutoff.map { seed.updatedAt >= $0 } ?? true }
+                .filter { !isRetiredByWatchedMark($0, watchedDates: watchedDates) }
                 .sorted { $0.updatedAt > $1.updatedAt }
             var seen = Set<String>()
             let uniqueSeeds = seeds.filter { seed in
@@ -156,46 +165,29 @@ enum MdbListProgressService {
                 }
                 return result.sorted { $0.0 < $1.0 }
             }
-            var results = indexed.map(\.1)
-            let playbackMetas = results.map(\.meta)
+            let playbackItems = indexed.map(\.1)
+            let playbackMetas = playbackItems.map(\.meta)
 
-            if results.count < maxContinueWatchingItems {
-                let watchedItems = WatchedStore.items().filter {
-                    $0.isVisible(under: .mdblist)
-                }
-                let upNextSeeds = nextUpSeeds(
-                    from: watchedItems,
-                    preferFurthestEpisode: UpNextEpisodeSelectionPolicy.prefersFurthestEpisode
-                ).filter { seed in cutoff.map { seed.watchedAt >= $0 } ?? true }
-                let candidateSeeds = upNextSeeds.filter { seed in
-                    !playbackMetas.contains(where: {
-                        WatchedStore.sameContent($0, seed.meta)
-                    })
-                }
-                let needed = maxContinueWatchingItems - results.count
-                let seedsToInspect = Array(candidateSeeds.prefix(min(needed * 2, 24)))
-
-                let upNextRows = await withTaskGroup(of: (Int, ContinueWatchingItem?).self) { group in
-                    for (index, seed) in seedsToInspect.enumerated() {
-                        group.addTask { @MainActor in
-                            let item = await makeUpNextItem(from: seed, repository: repository)
-                            return (index, item)
-                        }
-                    }
-                    var taskResults: [(Int, ContinueWatchingItem)] = []
-                    for await (index, item) in group {
-                        if let item { taskResults.append((index, item)) }
-                    }
-                    return taskResults.sorted { $0.0 < $1.0 }.map(\.1)
-                }
-
-                for item in upNextRows {
-                    guard results.count < maxContinueWatchingItems else { break }
-                    results.append(item)
-                }
+            let upNextSeeds = nextUpSeeds(
+                from: watchedItems,
+                preferFurthestEpisode: UpNextEpisodeSelectionPolicy.prefersFurthestEpisode
+            ).filter { seed in cutoff.map { seed.watchedAt >= $0 } ?? true }
+            let candidateSeeds = upNextSeeds.filter { seed in
+                !playbackMetas.contains(where: {
+                    WatchedStore.sameContent($0, seed.meta)
+                })
             }
 
-            return results
+            let upNextRows = await resolveUpNextItems(
+                from: candidateSeeds,
+                existingCount: playbackItems.count,
+                repository: repository
+            )
+
+            return ContinueWatchingSortPolicy.sorted(
+                playbackItems + upNextRows,
+                preference: "Default"
+            )
         } catch {
             return nil
         }
@@ -769,6 +761,7 @@ enum MdbListProgressService {
         let media: MediaPayload
         let progress: Double
         let updatedAt: Date
+        let parsedUpdatedAt: Date?
         let season: Int?
         let episode: Int?
         let episodeTitle: String?
@@ -852,11 +845,12 @@ enum MdbListProgressService {
             return nil
         }
 
-        let date = parseDate(
+        let parsedDate = parseDate(
             string(row["paused_at"])
                 ?? string(row["updated_at"])
                 ?? string(row["started_at"])
-        ) ?? Date()
+        )
+        let date = parsedDate ?? Date()
         let runtime = integer(row["runtime"])?.takeIfPositive
         return PlaybackSeed(
             identity: "\(contentID.lowercased()):\(season ?? -1):\(episode ?? -1)",
@@ -865,11 +859,31 @@ enum MdbListProgressService {
             media: media,
             progress: progress,
             updatedAt: date,
+            parsedUpdatedAt: parsedDate,
             season: season,
             episode: episode,
             episodeTitle: string(episodeObject?["title"] ?? episodeObject?["name"]),
             runtimeMinutes: runtime
         )
+    }
+
+    private static func isRetiredByWatchedMark(
+        _ seed: PlaybackSeed,
+        watchedDates: [String: Date]
+    ) -> Bool {
+        guard let pausedAt = seed.parsedUpdatedAt else { return false }
+        let keys = WatchedStore.watchedIdentityKeys(
+            metaId: seed.contentID,
+            imdbId: seed.media.ids.imdb,
+            tmdbId: seed.media.ids.tmdb,
+            contentType: seed.type,
+            season: seed.type == "series" ? seed.season : nil,
+            episode: seed.type == "series" ? seed.episode : nil
+        )
+        return keys.contains { key in
+            guard let watchedAt = watchedDates[key] else { return false }
+            return watchedAt >= pausedAt
+        }
     }
 
     private static func mediaPayload(_ object: [String: Any]) -> MediaPayload? {
@@ -915,6 +929,52 @@ enum MdbListProgressService {
         let watchedAt: Date
     }
 
+    private static func resolveUpNextItems(
+        from seeds: [UpNextSeed],
+        existingCount: Int,
+        repository: CatalogRepository
+    ) async -> [ContinueWatchingItem] {
+        guard !seeds.isEmpty else { return [] }
+        var resolved: [ContinueWatchingItem] = []
+        var cursor = 0
+        let initialTarget = min(seeds.count, maxUpNextInitialScan)
+        let hardLimit = min(seeds.count, maxUpNextTotalScan)
+
+        while cursor < hardLimit, !Task.isCancelled {
+            if cursor >= initialTarget && existingCount + resolved.count >= maxContinueWatchingItems {
+                break
+            }
+            let batchEnd = min(cursor + upNextBatchSize, hardLimit)
+            let batch = Array(seeds[cursor..<batchEnd])
+            cursor = batchEnd
+
+            let batchItems = await withTaskGroup(of: (Int, ContinueWatchingItem?).self) { group in
+                var results: [(Int, ContinueWatchingItem)] = []
+                var iterator = batch.enumerated().makeIterator()
+                var inFlight = 0
+
+                func addNext() {
+                    guard !Task.isCancelled, let (index, seed) = iterator.next() else { return }
+                    inFlight += 1
+                    group.addTask { @MainActor in
+                        (index, await makeUpNextItem(from: seed, repository: repository))
+                    }
+                }
+
+                for _ in 0..<min(upNextMetadataConcurrency, batch.count) { addNext() }
+                while inFlight > 0 {
+                    guard let (index, item) = await group.next() else { break }
+                    inFlight -= 1
+                    if let item { results.append((index, item)) }
+                    addNext()
+                }
+                return results.sorted { $0.0 < $1.0 }.map(\.1)
+            }
+            resolved.append(contentsOf: batchItems)
+        }
+        return resolved
+    }
+
     private static func nextUpSeeds(
         from items: [WatchedStoreItem],
         preferFurthestEpisode: Bool
@@ -930,13 +990,16 @@ enum MdbListProgressService {
 
             let key = item.meta.imdbId?.lowercased()
                 ?? item.meta.type.lowercased() + ":" + item.meta.id.lowercased()
+            let matchingKey = selectedByContentID.first {
+                WatchedStore.sameContent($0.value.meta, item.meta)
+            }?.key ?? key
             let candidate = UpNextSeed(
                 meta: item.meta,
                 season: season,
                 episode: episode,
                 watchedAt: item.watchedAt
             )
-            guard let current = selectedByContentID[key] else {
+            guard let current = selectedByContentID[matchingKey] else {
                 selectedByContentID[key] = candidate
                 continue
             }
@@ -949,7 +1012,7 @@ enum MdbListProgressService {
                 currentWatchedAt: current.watchedAt,
                 preferFurthestEpisode: preferFurthestEpisode
             ) {
-                selectedByContentID[key] = candidate
+                selectedByContentID[matchingKey] = candidate
             }
         }
 
@@ -960,6 +1023,7 @@ enum MdbListProgressService {
         from seed: UpNextSeed,
         repository: CatalogRepository
     ) async -> ContinueWatchingItem? {
+        let wasCached = repository.cachedMetadata(for: seed.meta.id) != nil
         var meta = (try? await repository.getMetadata(
             id: seed.meta.id,
             type: "series"
@@ -967,24 +1031,58 @@ enum MdbListProgressService {
 
         var next = nextEpisode(
             after: (season: seed.season, episode: seed.episode),
-            in: meta
+            in: meta,
+            seedWatchedAt: seed.watchedAt
         )
-        if next == nil, let refreshed = try? await repository.refreshMetadata(
+        let needsRefresh: Bool = {
+            guard wasCached else { return false }
+            guard let next else { return true }
+            let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
+            return !EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+                watchedSeason: seed.season,
+                candidateSeason: next.season,
+                released: next.released,
+                seriesHasDatedEpisodes: seriesHasDated
+            )
+        }()
+        if needsRefresh, let refreshed = try? await repository.refreshMetadata(
             id: seed.meta.id,
             type: "series"
         ) {
             meta = refreshed
             next = nextEpisode(
                 after: (season: seed.season, episode: seed.episode),
-                in: meta
+                in: meta,
+                seedWatchedAt: seed.watchedAt
             )
         }
-        guard let next, EpisodeReleasePolicy.shouldSurfaceNextEpisode(
-            watchedSeason: seed.season,
-            candidateSeason: next.season,
-            released: next.released
-        ) else {
-            return nil
+        if next == nil,
+           TmdbDetailsService.useEpisodes,
+           let tmdbEpisodes = await TmdbDetailsService.fetchEpisodes(for: meta),
+           let merged = DetailsViewModel.mergeEpisodes(
+               existing: meta.videos,
+               fromTmdb: tmdbEpisodes,
+               parentId: meta.id
+           ) {
+            meta = meta.withVideos(merged)
+            next = nextEpisode(
+                after: (season: seed.season, episode: seed.episode),
+                in: meta,
+                seedWatchedAt: seed.watchedAt
+            )
+        }
+        guard let next else { return nil }
+
+        let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
+        if next.released != nil {
+            guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+                watchedSeason: seed.season,
+                candidateSeason: next.season,
+                released: next.released,
+                seriesHasDatedEpisodes: seriesHasDated
+            ) else {
+                return nil
+            }
         }
 
         let enriched = await EpisodeMetadataEnrichment.fetch(
@@ -992,6 +1090,16 @@ enum MdbListProgressService {
             season: next.season,
             episode: next.episode
         )
+        let effectiveReleased = enriched?.released ?? next.released
+        guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+            watchedSeason: seed.season,
+            candidateSeason: next.season,
+            released: effectiveReleased,
+            seriesHasDatedEpisodes: seriesHasDated
+        ) else {
+            return nil
+        }
+
         let duration = max(runtimeSeconds(for: meta) ?? 45 * 60, 120)
         return ContinueWatchingItem(
             meta: meta,
@@ -1001,7 +1109,7 @@ enum MdbListProgressService {
             lastWatchedAt: seed.watchedAt,
             season: next.season,
             episode: next.episode,
-            released: enriched?.released ?? next.released,
+            released: effectiveReleased,
             episodeTitleOverride: enriched?.title ?? next.title,
             episodeOverviewOverride: enriched?.overview ?? next.overview,
             episodeThumbnailOverride: enriched?.thumbnail ?? next.thumbnail,
@@ -1012,16 +1120,26 @@ enum MdbListProgressService {
 
     private static func nextEpisode(
         after current: (season: Int, episode: Int),
-        in meta: NuvioMeta
+        in meta: NuvioMeta,
+        seedWatchedAt: Date
     ) -> NuvioVideo? {
-        let episodes = (meta.videos ?? [])
-            .filter { $0.season > 0 }
-            .sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
-        guard let index = episodes.firstIndex(where: {
-            $0.season == current.season && $0.episode == current.episode
-        }) else { return nil }
-        let nextIndex = episodes.index(after: index)
-        return episodes.indices.contains(nextIndex) ? episodes[nextIndex] : nil
+        let allVideos = (meta.videos ?? []).sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
+        let mainSeasonVideos = allVideos.filter { $0.season > 0 }
+        let episodes = mainSeasonVideos.isEmpty ? allVideos : mainSeasonVideos
+
+        return episodes
+            .filter { candidate in
+                guard (candidate.season, candidate.episode) > (current.season, current.episode) else {
+                    return false
+                }
+                guard let watchedAt = WatchedStore.watchedAt(
+                    meta: meta,
+                    season: candidate.season,
+                    episode: candidate.episode
+                ) else { return true }
+                return watchedAt < seedWatchedAt
+            }
+            .first
     }
 
     // MARK: Watched decoding

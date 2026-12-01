@@ -54,16 +54,28 @@ struct CollectionFolderBrowseView: View {
     @State private var cachedCollectionMetadata: [String: NuvioMeta] = [:]
     @State private var collectionEnrichmentTask: Task<Void, Never>?
     @State private var backgroundEnrichmentTasks: [Task<Void, Never>] = []
+    @State private var settledHeroMeta: NuvioMeta?
+    @State private var pendingHeroCardKey: String?
+    @State private var heroSettleTask: Task<Void, Never>?
+    @State private var focusedRowID: String?
+    @State private var verticalScrollRestoreGeneration = 0
     @Environment(\.isEnabled) private var isEnabled
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
+    @AppStorage(SettingsKey.fullscreenHeroBackdrop) private var fullscreenHeroBackdrop = true
+    @AppStorage(SettingsKey.fastNavigation) private var fastNavigation = false
+    @Environment(\.cardAppearance) private var cardAppearanceEnv
+    private var cardSizeScale: CGFloat { cardAppearanceEnv.sizeScale }
 
     private let pageSize = 40
 
     private var usesRows: Bool {
         folder.viewMode.usesCatalogRows(homeLayout: homeLayout)
+    }
+    private var usesFocusedHero: Bool {
+        folder.showsFocusedHero(homeLayout: homeLayout)
     }
     private var usesCinematicPresentation: Bool {
         guard usesRows else { return false }
@@ -115,8 +127,9 @@ struct CollectionFolderBrowseView: View {
     }
 
     private var columns: [GridItem] {
-        [GridItem(
-            .adaptive(minimum: CollectionFolderGridMetrics.posterWidth, maximum: CollectionFolderGridMetrics.posterWidth),
+        let width = CollectionFolderGridMetrics.scaledWidth(cardSizeScale)
+        return [GridItem(
+            .adaptive(minimum: width, maximum: width),
             spacing: CollectionFolderGridMetrics.posterGap,
             alignment: .top
         )]
@@ -124,7 +137,9 @@ struct CollectionFolderBrowseView: View {
 
     var body: some View {
         Group {
-            if usesCinematicPresentation {
+            if usesFocusedHero {
+                rowsHeroBrowser
+            } else if usesCinematicPresentation {
                 cinematicRowsBrowser
             } else {
                 gridBrowser
@@ -139,6 +154,8 @@ struct CollectionFolderBrowseView: View {
         }
         .onDisappear {
             TVHomeDebugTrace.log("collectionFolder.disappear id=\(folder.id)")
+            heroSettleTask?.cancel()
+            heroSettleTask = nil
             collectionEnrichmentTask?.cancel()
             collectionEnrichmentTask = nil
             backgroundEnrichmentTasks.forEach { $0.cancel() }
@@ -164,6 +181,9 @@ struct CollectionFolderBrowseView: View {
                 focusRestoreGeneration &+= 1
                 if let focusedItemID { lastFocusedItemID = focusedItemID }
             } else if let target = lastFocusedItemID {
+                if usesFocusedHero {
+                    verticalScrollRestoreGeneration &+= 1
+                }
                 let generation = focusRestoreGeneration
                 DispatchQueue.main.async {
                     guard focusRestoreGeneration == generation else { return }
@@ -174,6 +194,230 @@ struct CollectionFolderBrowseView: View {
                     focusedItemID = target
                 }
             }
+        }
+    }
+
+    private var activeHeroMeta: NuvioMeta? {
+        let raw = settledHeroMeta ?? catalogRows.first(where: { !$0.items.isEmpty })?.items.first
+        return raw.map(mergedHeroMeta(for:))
+    }
+
+    private var activeHeroBackdropURL: String? {
+        if let heroMeta = activeHeroMeta {
+            return TVHomeView.preferredBackdropURL(for: heroMeta) ?? folder.preferredHeroBackdropURLString
+        }
+        return folder.preferredHeroBackdropURLString
+    }
+
+    private var lastFocusedRowID: String? {
+        guard let lastFocusedItemID,
+              let separator = lastFocusedItemID.firstIndex(of: "\u{1}") else {
+            return nil
+        }
+        return String(lastFocusedItemID[..<separator])
+    }
+
+    private func mergedHeroMeta(for meta: NuvioMeta) -> NuvioMeta {
+        let key = "\(meta.type.lowercased())\u{1f}\(meta.id)"
+        if let cached = cachedCollectionMetadata[key] {
+            return meta.fillingMissingHeroMetadata(from: cached)
+        }
+        return meta
+    }
+
+    private func latestRowItem(rowID: String, itemID: String) -> NuvioMeta? {
+        catalogRows.first(where: { $0.id == rowID })?.items.first(where: { $0.id == itemID })
+    }
+
+    /// Home-style Rows browser with a pinned focused-title hero and backdrop
+    /// matching Modern/Compact Home above the folder's catalog strips.
+    private var rowsHeroBrowser: some View {
+        let heroMeta = activeHeroMeta
+        let heroHeight: CGFloat = homeLayout == "Compact" ? 390 : 500
+        return ZStack(alignment: .topLeading) {
+            HomeHeroBackdropView(
+                url: activeHeroBackdropURL,
+                alignment: heroMeta == nil ? .topTrailing : .center,
+                fullscreenHeroBackdrop: fullscreenHeroBackdrop,
+                homeLayout: homeLayout,
+                amoled: amoled,
+                bodyColor: bodyColor
+            )
+            .equatable()
+
+            VStack(alignment: .leading, spacing: 0) {
+                if let heroMeta {
+                    TVHeroView(
+                        meta: heroMeta,
+                        leadingPadding: CollectionFolderLayout.horizontalPadding
+                    ) {
+                        onSelect(heroMeta)
+                    }
+                    .equatable()
+                } else if usesCinematicPresentation || folder.preferredTitleLogoURLString != nil {
+                    TVCollectionFolderHeroView(
+                        folder: folder,
+                        leadingPadding: CollectionFolderLayout.horizontalPadding
+                    )
+                    .equatable()
+                } else {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Spacer(minLength: 0)
+                        Text(heading)
+                            .font(.appFont(size: 46, weight: .bold))
+                            .foregroundColor(.white)
+                            .lineLimit(2)
+                        Text(subtitleLine)
+                            .font(.appFont(size: 20, weight: .medium))
+                            .foregroundColor(.white.opacity(0.60))
+                    }
+                    .padding(.leading, CollectionFolderLayout.horizontalPadding)
+                    .padding(.bottom, TVHomeLayout.heroBottomPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: heroHeight, alignment: .bottomLeading)
+                }
+
+                if isLoading {
+                    Spacer()
+                    ProgressView()
+                        .scaleEffect(1.6)
+                        .tint(.white)
+                        .frame(maxWidth: .infinity)
+                        .overlay { loadingFocusAnchor }
+                    Spacer()
+                } else if let errorMessage {
+                    Spacer()
+                    Text(errorMessage)
+                        .font(.system(size: 22))
+                        .foregroundColor(.white.opacity(0.7))
+                        .frame(maxWidth: .infinity)
+                    Spacer()
+                } else if catalogRows.isEmpty {
+                    Spacer()
+                    Text(L10n.string("collection_folder_empty", fallback: "No titles found in this folder"))
+                        .font(.system(size: 22))
+                        .foregroundColor(.white.opacity(0.7))
+                        .frame(maxWidth: .infinity)
+                    Spacer()
+                } else {
+                    rowsHeroScrollList
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            if heroMeta != nil {
+                folderIdentityBadge
+                    .padding(.top, 64)
+                    .padding(.trailing, CollectionFolderLayout.horizontalPadding)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .ignoresSafeArea(.container, edges: [.horizontal, .top, .bottom])
+    }
+
+    private var rowsHeroScrollList: some View {
+        GeometryReader { proxy in
+            ScrollViewReader { verticalScrollProxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    // ARCHITECTURAL INVARIANT: Always use LazyVStack for catalog browse rows. Do not revert to VStack.
+                    LazyVStack(alignment: .leading, spacing: TVHomeLayout.sectionSpacing) {
+                        ForEach(catalogRows) { row in
+                            CollectionFolderHomeStyleRow(
+                                id: row.id,
+                                title: sourceLabel(row.source),
+                                items: row.items,
+                                isLoadingMore: row.isLoadingMore,
+                                layoutMode: collectionRowLayoutMode,
+                                showPosterLabels: posterLabels,
+                                externalFocus: $focusedItemID,
+                                onFocus: { item in
+                                    handleRowCardFocus(rowID: row.id, item: item)
+                                },
+                                onApproachEnd: { item in
+                                    loadMoreRowIfNeeded(rowId: row.id, currentItem: item)
+                                },
+                                onLongPress: onLongPress,
+                                onSelect: onSelect
+                            )
+                            .equatable()
+                            .id(row.id)
+                        }
+
+                        Color.clear
+                            .frame(height: proxy.size.height + TVHomeLayout.finalRowScrollRunway)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.top, TVHomeLayout.rowsTopPadding)
+                    .padding(.bottom, 80)
+                }
+                .onChange(of: focusedRowID) { oldRowID, newRowID in
+                    guard let newRowID, oldRowID != nil else { return }
+                    let animation = fastNavigation
+                        ? TVHomeLayout.fastVerticalScrollAnimation
+                        : TVHomeLayout.verticalScrollAnimation
+                    withAnimation(animation) {
+                        verticalScrollProxy.scrollTo(newRowID, anchor: .top)
+                    }
+                }
+                .onChange(of: verticalScrollRestoreGeneration) { _, _ in
+                    guard let targetRowID = focusedRowID ?? lastFocusedRowID else { return }
+                    var transaction = Transaction(animation: nil)
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        verticalScrollProxy.scrollTo(targetRowID, anchor: .top)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .focusSection()
+        .defaultFocusIfAvailable($focusedItemID, firstFocusID)
+    }
+
+    @ViewBuilder
+    private var folderIdentityBadge: some View {
+        if let logo = folder.preferredTitleLogoURLString,
+           let url = URL(string: logo) {
+            AsyncImage(url: url) { phase in
+                if case .success(let image) = phase {
+                    image
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Text(folder.title)
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: 180, maxHeight: 44, alignment: .trailing)
+            .opacity(0.9)
+        } else {
+            HStack(spacing: 10) {
+                Group {
+                    if let emoji = folder.coverEmoji?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !emoji.isEmpty {
+                        Text(emoji)
+                            .font(.system(size: 22))
+                    } else {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                    }
+                }
+                .frame(width: 32, height: 32)
+                .background(.white.opacity(0.12), in: Circle())
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+
+                Text(folder.title)
+                    .font(.system(size: 24, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(.white.opacity(0.85))
+            .frame(maxWidth: 360, alignment: .trailing)
         }
     }
 
@@ -254,9 +498,12 @@ struct CollectionFolderBrowseView: View {
                                 items: row.items,
                                 isLoadingMore: row.isLoadingMore,
                                 layoutMode: collectionRowLayoutMode,
+                                cardSizeRaw: cardAppearanceEnv.cardSize,
                                 showPosterLabels: posterLabels,
                                 externalFocus: $focusedItemID,
-                                onFocus: enrichCollectionItemIfNeeded,
+                                onFocus: { item in
+                                    enrichCollectionItemIfNeeded(item)
+                                },
                                 onApproachEnd: { item in
                                     loadMoreRowIfNeeded(rowId: row.id, currentItem: item)
                                 },
@@ -462,9 +709,12 @@ struct CollectionFolderBrowseView: View {
                                 items: row.items,
                                 isLoadingMore: row.isLoadingMore,
                                 layoutMode: collectionRowLayoutMode,
+                                cardSizeRaw: cardAppearanceEnv.cardSize,
                                 showPosterLabels: posterLabels,
                                 externalFocus: $focusedItemID,
-                                onFocus: enrichCollectionItemIfNeeded,
+                                onFocus: { item in
+                                    enrichCollectionItemIfNeeded(item)
+                                },
                                 onApproachEnd: { item in
                                     loadMoreRowIfNeeded(rowId: row.id, currentItem: item)
                                 },
@@ -619,6 +869,14 @@ struct CollectionFolderBrowseView: View {
                 if !didPublishFirstContent && !combinedItems.isEmpty {
                     didPublishFirstContent = true
                     isLoading = false
+                    if usesFocusedHero, settledHeroMeta == nil,
+                       let firstRow = catalogRows.first(where: { !$0.items.isEmpty }),
+                       let firstItem = firstRow.items.first {
+                        focusedRowID = firstRow.id
+                        let resolved = mergedHeroMeta(for: firstItem)
+                        settledHeroMeta = resolved
+                        enrichCollectionItemIfNeeded(resolved, debounceNanoseconds: 0)
+                    }
                     if focusedItemID == nil {
                         focusedItemID = firstFocusID
                     }
@@ -760,14 +1018,54 @@ struct CollectionFolderBrowseView: View {
                 catalogRows[rowIndex].items = catalogRows[rowIndex].items.map { byId[$0.id] ?? $0 }
             }
             items = items.map { byId[$0.id] ?? $0 }
+            if let current = settledHeroMeta, let updated = byId[current.id] {
+                settledHeroMeta = updated
+            }
         }
         backgroundEnrichmentTasks.append(task)
+    }
+
+    private func handleRowCardFocus(rowID: String, item: NuvioMeta) {
+        let latestItem = latestRowItem(rowID: rowID, itemID: item.id) ?? item
+        let cardKey = "\(rowID)\u{1}\(latestItem.id)"
+        if focusedRowID != rowID {
+            focusedRowID = rowID
+        }
+
+        let resolved = mergedHeroMeta(for: latestItem)
+        if settledHeroMeta == nil {
+            settledHeroMeta = resolved
+            enrichCollectionItemIfNeeded(resolved, debounceNanoseconds: 0)
+            return
+        }
+
+        pendingHeroCardKey = cardKey
+        heroSettleTask?.cancel()
+        collectionEnrichmentTask?.cancel()
+
+        if fastNavigation {
+            settledHeroMeta = resolved
+            enrichCollectionItemIfNeeded(resolved, debounceNanoseconds: 0)
+            return
+        }
+
+        heroSettleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled, pendingHeroCardKey == cardKey else { return }
+            let currentItem = latestRowItem(rowID: rowID, itemID: latestItem.id) ?? latestItem
+            let currentResolved = mergedHeroMeta(for: currentItem)
+            settledHeroMeta = currentResolved
+            enrichCollectionItemIfNeeded(currentResolved, debounceNanoseconds: 0)
+        }
     }
 
     /// Collections use the same focus-driven catalog enrichment as Home. This
     /// intentionally goes through the repository rather than TMDB, so a
     /// source-provided `/meta` logo still appears when TMDB is disabled.
-    private func enrichCollectionItemIfNeeded(_ item: NuvioMeta) {
+    private func enrichCollectionItemIfNeeded(
+        _ item: NuvioMeta,
+        debounceNanoseconds: UInt64 = 250_000_000
+    ) {
         guard item.needsHeroMetadataEnrichment else { return }
         let key = "\(item.type.lowercased())\u{1f}\(item.id)"
 
@@ -781,7 +1079,9 @@ struct CollectionFolderBrowseView: View {
         // settle and cancel the previous pending request.
         collectionEnrichmentTask?.cancel()
         collectionEnrichmentTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            if debounceNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: debounceNanoseconds)
+            }
             guard !Task.isCancelled,
                   let fullMeta = try? await repository.refreshMetadata(
                 id: item.id,
@@ -804,6 +1104,9 @@ struct CollectionFolderBrowseView: View {
         }
         if let itemIndex = items.firstIndex(where: { $0.id == itemID }) {
             items[itemIndex] = items[itemIndex].fillingMissingHeroMetadata(from: fullMeta)
+        }
+        if let current = settledHeroMeta, current.id == itemID {
+            settledHeroMeta = current.fillingMissingHeroMetadata(from: fullMeta)
         }
     }
 
@@ -856,6 +1159,9 @@ private struct CollectionFolderHomeStyleRow: View {
     let items: [NuvioMeta]
     var isLoadingMore: Bool = false
     var layoutMode: String = "Modern"
+    /// Passed in (not read from the environment) so the `.equatable()` wrapper invalidates the
+    /// cached row — and its strip height — when the card-size setting changes live.
+    var cardSizeRaw: String = AppCardStyle.defaultCardSizeRaw
     var showPosterLabels: Bool = false
     var externalFocus: FocusState<String?>.Binding? = nil
     let onFocus: (NuvioMeta) -> Void
@@ -876,10 +1182,10 @@ private struct CollectionFolderHomeStyleRow: View {
     @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
     @AppStorage(SettingsKey.focusedPosterBackdropDelay) private var focusedPosterBackdropDelay = 3
     @AppStorage(SettingsKey.landscapePosters) private var landscapePosters = false
+    private var cardSizeScale: CGFloat { AppCardStyle.cardSizeScale(for: cardSizeRaw) }
 
     private var stripHeight: CGFloat {
-        let imageHeight: CGFloat = layoutMode == "Compact" ? 255 : 315
-        return imageHeight + (showPosterLabels ? 48 : 0) + TVHomeLayout.stripVerticalPadding * 2
+        TVCollectionFolderCardLayout.stripHeight(layoutMode: layoutMode, scale: cardSizeScale, showsLabels: showPosterLabels)
     }
 
     var body: some View {
@@ -936,7 +1242,7 @@ private struct CollectionFolderHomeStyleRow: View {
             let rowFastNavigation = fastNavigation
             let baseTileShape = items.first(where: { $0.tileShape != .poster })?.tileShape ?? .poster
             let rowTileShape = (baseTileShape == .poster && landscapePosters) ? .landscape : baseTileShape
-            let posterCardWidth = TVCollectionFolderCardLayout.cardWidth(shape: rowTileShape, layoutMode: rowHomeLayout)
+            let posterCardWidth = TVCollectionFolderCardLayout.cardWidth(shape: rowTileShape, layoutMode: rowHomeLayout, scale: cardSizeScale)
             let rowCardSpacing: CGFloat = rowHomeLayout == "Compact" ? 22.0 : 28.0
             let rowStep = posterCardWidth + rowCardSpacing
 
@@ -1000,7 +1306,14 @@ private struct CollectionFolderHomeStyleRow: View {
             )
             .clipped()
             .offset(x: -edgeInset)
-            .animation(rowSmoothFocus && !rowFastNavigation ? TVHomeLayout.scrollAnimation : nil, value: landscapeFocusedId)
+            .animation(
+                TVHomeLayout.backdropRowAnimation(
+                    expanding: landscapeFocusedId != nil,
+                    smooth: rowSmoothFocus,
+                    fast: rowFastNavigation
+                ),
+                value: landscapeFocusedId
+            )
         }
         .frame(height: stripHeight)
     }
@@ -1049,6 +1362,7 @@ extension CollectionFolderHomeStyleRow: Equatable {
             && lhs.items == rhs.items
             && lhs.isLoadingMore == rhs.isLoadingMore
             && lhs.layoutMode == rhs.layoutMode
+            && lhs.cardSizeRaw == rhs.cardSizeRaw
             && lhs.showPosterLabels == rhs.showPosterLabels
     }
 }
@@ -1132,6 +1446,7 @@ struct CollectionFolderResultCard: View {
     private var smoothFocus: Bool { cardAppearance.smoothFocus }
     private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
     private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
@@ -1160,9 +1475,9 @@ struct CollectionFolderResultCard: View {
                 CachedPosterArtwork(
                     urlString: customPosterArtworkURL ?? meta.posterUrl,
                     fallbackURLString: customPosterArtworkURL == nil ? nil : meta.posterUrl,
-                    width: CollectionFolderGridMetrics.posterWidth,
-                    height: CollectionFolderGridMetrics.posterHeight,
-                    maximumWidth: CollectionFolderGridMetrics.posterWidth
+                    width: CollectionFolderGridMetrics.scaledWidth(cardSizeScale),
+                    height: CollectionFolderGridMetrics.scaledHeight(cardSizeScale),
+                    maximumWidth: CollectionFolderGridMetrics.scaledWidth(cardSizeScale)
                 ) {
                     ZStack {
                         Rectangle().fill(Color.white.opacity(0.07))
@@ -1172,8 +1487,8 @@ struct CollectionFolderResultCard: View {
                     }
                 }
                 .frame(
-                    width: CollectionFolderGridMetrics.posterWidth,
-                    height: CollectionFolderGridMetrics.posterHeight
+                    width: CollectionFolderGridMetrics.scaledWidth(cardSizeScale),
+                    height: CollectionFolderGridMetrics.scaledHeight(cardSizeScale)
                 )
                 .clipShape(shape)
                 .modifier(
@@ -1210,7 +1525,7 @@ struct CollectionFolderResultCard: View {
                             .foregroundColor(.white.opacity(0.45))
                             .lineLimit(1)
                     }
-                    .frame(width: CollectionFolderGridMetrics.posterWidth, alignment: .leading)
+                    .frame(width: CollectionFolderGridMetrics.scaledWidth(cardSizeScale), alignment: .leading)
                 }
             }
             .scaleEffect(focused ? 1.06 : 1.0)

@@ -17,7 +17,13 @@ private struct LibraryLoadSnapshot: Sendable {
 public class LibraryViewModel: ObservableObject {
     typealias LibraryHistorySyncHandler = @MainActor (TraktLibrarySourceMode, String?) async -> Bool
 
-    @Published public var items: [StremioMeta] = []
+    @Published public var items: [StremioMeta] = [] {
+        didSet { itemsRevision &+= 1 }
+    }
+    /// Counts assignments to `items`, so `sortedAndGroupedItems` can tell its inputs changed
+    /// without comparing two libraries.
+    private var itemsRevision: UInt64 = 0
+    private var groupedItemsMemo: (key: GroupedItemsKey, value: [String: [StremioMeta]])?
     @Published public var sortOption: SortOption = .dateAdded
     @Published public var groupOption: GroupOption = .none
     @Published public var contentTypeFilter: String?
@@ -897,7 +903,34 @@ public class LibraryViewModel: ObservableObject {
         }
     }
     
+    private struct GroupedItemsKey: Equatable {
+        let itemsRevision: UInt64
+        let sortOption: SortOption
+        let groupOption: GroupOption
+        let contentTypeFilter: String?
+        let genreFilter: String?
+    }
+
+    /// The library filtered, sorted and grouped for the grid.
+    ///
+    /// The grid's body reads this once for the empty check, once for the group names and once
+    /// more per group, and the body runs again on every focus move. Each read used to filter and
+    /// sort the whole library. The result is kept until the library or one of the options changes.
     public var sortedAndGroupedItems: [String: [StremioMeta]] {
+        let key = GroupedItemsKey(
+            itemsRevision: itemsRevision,
+            sortOption: sortOption,
+            groupOption: groupOption,
+            contentTypeFilter: contentTypeFilter,
+            genreFilter: genreFilter
+        )
+        if let memo = groupedItemsMemo, memo.key == key { return memo.value }
+        let value = computeSortedAndGroupedItems()
+        groupedItemsMemo = (key, value)
+        return value
+    }
+
+    private func computeSortedAndGroupedItems() -> [String: [StremioMeta]] {
         var result: [String: [StremioMeta]] = [:]
         
         let filtered = items.filter { item in

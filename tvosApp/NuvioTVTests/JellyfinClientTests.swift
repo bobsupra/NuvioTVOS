@@ -416,7 +416,8 @@ final class JellyfinClientTests: XCTestCase {
                             "Type": "Movie",
                             "Overview": "Movie overview",
                             "ProductionYear": 2024,
-                            "CommunityRating": 8.5
+                            "CommunityRating": 8.5,
+                            "ImageTags": { "Primary": "poster-v1" }
                         }
                     ]
                 }
@@ -438,6 +439,73 @@ final class JellyfinClientTests: XCTestCase {
         XCTAssertEqual(items[0].type, "Movie")
         XCTAssertEqual(items[0].productionYear, 2024)
         XCTAssertEqual(items[0].communityRating, 8.5)
+        XCTAssertEqual(items[0].primaryImageTag, "poster-v1")
+        XCTAssertNil(items[0].primaryImageAspectRatio)
+        let ordinaryTitle = try XCTUnwrap(JellyfinLibraryResolver.resolve(items, serverID: "server-1").titles.first)
+        XCTAssertNil(ordinaryTitle.primaryImageAspectRatio)
+        let ordinaryMeta = JellyfinLibraryIndex.meta(
+            for: ordinaryTitle,
+            requestedContentId: ordinaryTitle.contentId,
+            serverAccessByID: ["server-1": JellyfinServerAccess(baseURL: baseURL, accessToken: "token")]
+        )
+        XCTAssertNil(ordinaryMeta?.posterShape)
+    }
+
+    func testBoxSetItemsPreserveWidePrimaryArtworkAndCollectionOrder() async throws {
+        var capturedQuery: [String: String] = [:]
+        JellyfinMockURLProtocol.requestHandler = { request in
+            guard let url = request.url else {
+                return (HTTPURLResponse(url: URL(string: "http://invalid")!, statusCode: 400, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            capturedQuery = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).compactMap {
+                guard let value = $0.value else { return nil }
+                return ($0.name, value)
+            })
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let json = """
+            {
+                "Items": [{
+                    "Id": "boxset-1",
+                    "Name": "Discover",
+                    "Type": "BoxSet",
+                    "ImageTags": { "Primary": "wide-cover-v2" },
+                    "BackdropImageTags": ["wide-backdrop-v1"],
+                    "PrimaryImageAspectRatio": 1.7777778
+                }],
+                "TotalRecordCount": 1,
+                "StartIndex": 0
+            }
+            """
+            return (response, Data(json.utf8))
+        }
+
+        let client = JellyfinClient(baseURL: baseURL, accessToken: "test-token", session: session)
+        let items = try await client.items(userId: "user-1", libraryId: "boxsets-1", includeItemTypes: "BoxSet")
+        XCTAssertEqual(capturedQuery["IncludeItemTypes"], "BoxSet")
+        XCTAssertTrue(capturedQuery["Fields"]?.contains("PrimaryImageAspectRatio") == true)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.type, "BoxSet")
+        XCTAssertEqual(item.primaryImageTag, "wide-cover-v2")
+        XCTAssertEqual(item.primaryImageAspectRatio ?? 0, 1.7777778, accuracy: 0.0001)
+
+        let title = try XCTUnwrap(JellyfinLibraryResolver.resolve(
+            items,
+            serverID: "server-1",
+            libraryID: "boxsets-1",
+            libraryName: "Collections"
+        ).titles.first)
+        XCTAssertEqual(title.type, "boxset")
+        XCTAssertEqual(title.collectionOrder, 0)
+        XCTAssertEqual(title.primaryImageTag, "wide-cover-v2")
+        XCTAssertEqual(CollectionTileShape.fromAspectRatio(title.primaryImageAspectRatio), .landscape)
+        let meta = try XCTUnwrap(JellyfinLibraryIndex.meta(
+            for: title,
+            requestedContentId: title.contentId,
+            serverAccessByID: ["server-1": JellyfinServerAccess(baseURL: baseURL, accessToken: "token")]
+        ))
+        XCTAssertEqual(meta.posterShape, CollectionTileShape.landscape.rawValue)
+        let posterURL = try XCTUnwrap(URLComponents(string: try XCTUnwrap(meta.posterUrl)))
+        XCTAssertEqual(posterURL.queryItems?.first(where: { $0.name == "tag" })?.value, "wide-cover-v2")
     }
 
     func testItemsPaginatesWhenTotalRecordCountExceedsPageSize() async throws {

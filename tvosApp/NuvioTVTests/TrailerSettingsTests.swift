@@ -984,3 +984,24 @@ final class TrailerSettingsTests: XCTestCase {
         XCTAssertFalse(state.calls.isEmpty)
     }
 }
+
+/// Plex's trailer source can serve its master file for `videokbrate=8000` (about 50 Mbps), so
+/// trailers ask for 7000, the normal top version.
+final class TrailerMasterFileTests: XCTestCase {
+    private let plex = "https://video.internetvideoarchive.net/video.mp4?cmd=6&fmt=4&customerid=1&publishedid=480521&videokbrate=8000"
+
+    func testPlexLinksAskForTheNormalTopVersion() {
+        let capped = TrailerPlaybackSource.withoutMasterFile(plex)
+        XCTAssertTrue(capped.contains("videokbrate=7000"))
+        XCTAssertFalse(capped.contains("videokbrate=8000"))
+        XCTAssertTrue(capped.contains("publishedid=480521"), "the rest of the link is kept")
+    }
+
+    func testOtherLinksAndLowerRatesAreLeftAlone() {
+        let hls = "https://trailers.example.com/master.m3u8?videokbrate=8000"
+        XCTAssertEqual(TrailerPlaybackSource.withoutMasterFile(hls), hls)
+        let low = plex.replacingOccurrences(of: "8000", with: "2500")
+        XCTAssertEqual(TrailerPlaybackSource.withoutMasterFile(low), low)
+        XCTAssertEqual(TrailerPlaybackSource.withoutMasterFile("not a url"), "not a url")
+    }
+}

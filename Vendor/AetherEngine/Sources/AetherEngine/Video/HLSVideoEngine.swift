@@ -518,6 +518,40 @@ public final class HLSVideoEngine: @unchecked Sendable {
         armSubtitleTap(on: prod)
     }
 
+    /// AE#1127: the pump never sees the events a muxer left in a track's header, so the rendition
+    /// gets them here, once per store. Own decoders and no tap lock: the pump keeps tapping while
+    /// a long script decodes.
+    private func fillNativeStoresWithHeaderEvents() {
+        guard let dem = demuxer else { return }
+        let tracks = dem.subtitleTrackInfos().filter { !$0.headerEvents.isEmpty }
+        guard !tracks.isEmpty else { return }
+        // Read under the tap lock like the route rebuild, never restartLock: a producer build calls
+        // this and may hold it.
+        subtitleTapLock.lock()
+        let stores = nativeSubtitleCueStoresForSession
+        let sourceStreamIndices = nativeSubtitleSourceStreamIndicesForSession
+        subtitleTapLock.unlock()
+        for (store, sidx) in zip(stores, sourceStreamIndices) {
+            guard let sidx, let track = tracks.first(where: { Int32($0.id) == sidx }),
+                  store.claimHeaderEventFill(),
+                  let made = dem.withStream(at: sidx, { stream in
+                      // Same shape as the tap route's decoder, so both write the same cue to the store.
+                      EmbeddedSubtitleDecoder(stream: stream, sourceVideoWidth: 1920, sourceVideoHeight: 1080,
+                                              preserveASSMarkup: preserveASSMarkupForSubtitleTap)
+                  }), let decoder = made else { continue }
+            var cues: [SubtitleCue] = []
+            for event in track.headerEvents {
+                let packet = StoredSubtitlePacket(ptsSeconds: event.startSeconds,
+                                                  durationSeconds: event.durationSeconds,
+                                                  flags: 0, payload: event.payload)
+                if let decoded = AetherEngine.decodeStoredSubtitlePacket(packet, with: decoder) {
+                    cues.append(contentsOf: decoded.cues)
+                }
+            }
+            store.appendCues(cues)
+        }
+    }
+
     /// Attach one store per non-bitmap subtitle track from the engine's demuxer (#55, all-tracks).
     /// Call after `start()`. Returns per-track languages for logging.
     @discardableResult
@@ -537,6 +571,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// EmbeddedSubtitleDecoder per demuxable text track, plain text (the native rendition carries no
     /// markup). Decoders live for the session, not the producer, so a restart's re-read dedups.
     private func rebuildSubtitleTapRoutes() {
+        rebuildSubtitleTapRoutesLocked()
+        fillNativeStoresWithHeaderEvents()
+    }
+
+    private func rebuildSubtitleTapRoutesLocked() {
         subtitleTapLock.lock()
         defer { subtitleTapLock.unlock() }
         subtitleTapRoutes.removeAll()
@@ -756,6 +795,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// before `start()`; nil when the session is driven without one (`aetherctl`, tests), which
     /// leaves the readers ungated exactly as before.
     var sideReaderLinkGate: SideReaderLinkGate?
+
+    /// AE#850: whether a pump of this session measured the relaxed QoS class below real time.
+    /// One per session, handed to every producer in `makeProducer`.
+    private let pumpRelaxationVerdict = PumpRelaxationVerdict()
 
     /// Fires when AVKit scrub drives a producer restart (AetherEngine#38). `(true, playlistTime)`
     /// at restart-run start; `(false, nil)` when settled. `playlistTime` folds with
@@ -986,7 +1029,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// `LoadOptions.progressiveSegmentDelivery`, handed to the provider and to every producer this
     /// session builds. Set before `start()`.
-    var servesSegmentsProgressively = false
+    var servesSegmentsProgressively = true
 
     /// AE#1095: the host's load options when it asked for `retainsSessionCacheAfterStop`, already
     /// stripped of what only labels a load. nil leaves parking out of this session entirely. Set
@@ -1626,6 +1669,24 @@ public final class HLSVideoEngine: @unchecked Sendable {
     nonisolated static func felFoldIsUnseen(isTVOS: Bool, effectiveDvMode: Bool, servesAsProfile5: Bool,
                                            panelPresentsHDR: Bool) -> Bool {
         isTVOS && !effectiveDvMode && !servesAsProfile5 && panelPresentsHDR
+    }
+
+    var isForcedProfile5DolbyVisionActive: Bool {
+        savedVideoConfig?.doviConfig == .rewriteToProfile5
+    }
+
+    var isFELFoldUnseenOnCurrentPanel: Bool {
+        #if os(tvOS)
+        let isTVOS = true
+        #else
+        let isTVOS = false
+        #endif
+        return Self.felFoldIsUnseen(
+            isTVOS: isTVOS,
+            effectiveDvMode: effectiveDvMode,
+            servesAsProfile5: isForcedProfile5DolbyVisionActive,
+            panelPresentsHDR: panelPresentsHDRFlag.withLock { $0 }
+        )
     }
 
     /// Pre-opened demuxer reused by `start()` to skip `avformat_find_stream_info` (~1-3 s on slow CDN).
@@ -2414,6 +2475,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         }
         adoptParkedSegmentsIfPlanMatches(plan: plan, cache: segmentCache)
+        // AE#1127: after the adoption, which replaces the store's contents wholesale.
+        subtitlePacketStore.seedHeaderEvents(from: dem.subtitleTrackInfos())
 
         // Fallback duration from avg_frame_rate for MKVs that drop TrackEntry DefaultDuration
         // (HandBrake/web-rip pipelines). Without it, trun.last.duration=0 and AVPlayer parks on
@@ -2904,6 +2967,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             },
             // #93 residual: the first producer may be anchored at the resume segment; without this
             // the cold-start heuristic (abs(index - lastRestartIndex) > 2) restarts it immediately.
+            // AE#1128: only a keyframe-aligned plan lets the media playlist call its segments independent.
+            segmentsStartOnRandomAccess: planBoundariesClaimRandomAccess,
             initialRestartIndex: initialProducerBaseIndex,
             nativeSubtitleStores: nativeSubtitleCueStoresForSession,
             nativeSubtitleLanguages: nativeSubtitleLanguagesForSession,
@@ -4574,6 +4639,8 @@ hasIFrameRendition: Bool = false,
         // below. The side readers read one gate for the whole session, so a restart must not leave
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
+        // AE#850: one verdict for the session, so a restart does not re-measure the relaxed class.
+        prod.relaxationVerdict = pumpRelaxationVerdict
         prod.playedMediaLedger = playedMediaLedger
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.onFirstHDR10PlusDetected = { [weak self] in

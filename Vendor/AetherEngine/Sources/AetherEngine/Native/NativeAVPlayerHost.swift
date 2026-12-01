@@ -57,6 +57,10 @@ final class NativeAVPlayerHost {
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
     /// #50: latched on first .playing; discriminates startup failures (never played) from mid-playback transients. .failed and timeControlStatus KVOs are unsynchronized, so instantaneous status is unreliable. Reset with the item on a reused host.
     private var hasEverPlayed = false
+    /// True when the active item was mounted via an in-place recovery swap (`inPlaceSwap: true`),
+    /// where no cold-startup watchdogs are armed; ensures `failedToPlayToEndTime` before the first
+    /// frame still escalates to item-death revive instead of being silently dropped.
+    private var isInPlaceSwapItem = false
     @Published private(set) var didReachEnd: Bool = false
 
     /// #315: `AVPlayerLayer.isReadyForDisplay` for the item this host holds, which is the only
@@ -599,6 +603,11 @@ final class NativeAVPlayerHost {
         var allowsVideoFrameCapture: Bool = true
         /// Pixel format requested for thumbnail reads; tvOS DV sessions request x420.
         var videoFrameCapturePixelFormat: OSType = kCVPixelFormatType_32BGRA
+        /// Size the persistent thumbnail output asks AVFoundation for, in pixels. nil vends the
+        /// source's own size. The output converts every decoded frame to its pixel format for as
+        /// long as it is attached, so at source size a 4K session writes about 33 MB of BGRA per
+        /// frame to serve a still a few hundred pixels wide. See `NativeVideoOutputPolicy.persistentCaptureSize`.
+        var videoFrameCaptureSize: CGSize?
     }
 
     /// AE#446 round 5: a fresh item is about to attach, invoked before anything can fetch a playlist
@@ -629,12 +638,14 @@ final class NativeAVPlayerHost {
     /// keeps transport intent, clocks and the old item alive until replaceCurrentItem hands
     /// AVPlayer the fresh one.
     func load(url: URL, startPosition: Double?, perFrameHDR: Bool = true, skipInitialSeek: Bool = false,
-              inPlaceSwap: Bool = false, diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
+              inPlaceSwap: Bool = false, preservesLiveRejoinBudget: Bool = false,
+              diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
               contract: SessionLoadContract) {
         let outgoingDiagnostics = inPlaceSwap ? itemDiagnostics : nil
-        unloadCurrentItem(inPlaceSwap: inPlaceSwap)
+        unloadCurrentItem(inPlaceSwap: inPlaceSwap, preservesLiveRejoinBudget: preservesLiveRejoinBudget)
+        isInPlaceSwapItem = inPlaceSwap
 
-        if inPlaceSwap {
+        if inPlaceSwap || preservesLiveRejoinBudget {
             liveHLSStarvationPolicy.resetObservation()
         } else {
             sessionOriginalURL = url
@@ -771,6 +782,11 @@ final class NativeAVPlayerHost {
             ]
             if contract.videoFrameCapturePixelFormat == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange {
                 pixelBufferAttributes[kCVPixelBufferIOSurfacePropertiesKey as String] = [String: String]()
+            }
+            // The output scales to exactly this size, so the caller passes one in the source's aspect.
+            if let size = contract.videoFrameCaptureSize, size.width >= 2, size.height >= 2 {
+                pixelBufferAttributes[kCVPixelBufferWidthKey as String] = Int(size.width)
+                pixelBufferAttributes[kCVPixelBufferHeightKey as String] = Int(size.height)
             }
             let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttributes)
             item.add(output)
@@ -1036,7 +1052,8 @@ final class NativeAVPlayerHost {
                     self.handleItemFailed(desc, item: current)
                 } else if Self.shouldCountEndFailureForRevive(
                     surfaceEndFailures: false, hasEverPlayed: self.hasEverPlayed,
-                    hasPresentedFrame: current.presentationSize != .zero) {
+                    hasPresentedFrame: current.presentationSize != .zero,
+                    isInPlaceSwap: self.isInPlaceSwapItem) {
                     // #93 round 3: loopback path. Count the death for the engine's revive
                     // escalation; a startup death before the first frame stays with the startup watchdogs.
                     self.endFailureCount += 1
@@ -1298,12 +1315,17 @@ final class NativeAVPlayerHost {
         guard playerItem === item, sessionContract.isLive, surfaceEndFailures,
               hasEverPlayed, playIntent, !seekInFlight, !mountSeekPending,
               !didReachEnd, failure == nil, let originalURL = sessionOriginalURL else { return false }
+        let shouldResume = playIntent
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sessionID) rejoining native remote HLS "
             + "attempt=\(liveHLSStarvationPolicy.rejoinCount)/\(NativeLiveHLSStarvationPolicy.maximumRejoins) "
             + "reason=\(reason)", category: .engine)
-        swapItem(url: originalURL, startPosition: nil, skipInitialSeek: true)
-        if playIntent { play() }
+        // Detach the dead live item before reconnecting to the original portal URL so
+        // single-connection IPTV providers do not see overlapping live sessions.
+        load(url: originalURL, startPosition: nil, skipInitialSeek: true,
+             inPlaceSwap: false, preservesLiveRejoinBudget: true,
+             diagnosticContext: sourceDiagnosticContext, contract: sessionContract)
+        if shouldResume { play() }
         return true
     }
 
@@ -1338,9 +1360,10 @@ final class NativeAVPlayerHost {
     /// and the first `.playing` (an HDMI re-handshake while the host waits for the display switch)
     /// was owned by neither side and parked the session forever.
     nonisolated static func shouldCountEndFailureForRevive(
-        surfaceEndFailures: Bool, hasEverPlayed: Bool, hasPresentedFrame: Bool
+        surfaceEndFailures: Bool, hasEverPlayed: Bool, hasPresentedFrame: Bool,
+        isInPlaceSwap: Bool = false
     ) -> Bool {
-        !surfaceEndFailures && (hasEverPlayed || hasPresentedFrame)
+        !surfaceEndFailures && (hasEverPlayed || hasPresentedFrame || isInPlaceSwap)
     }
 
     /// Pure decision for the rate-change mirror: an explicit rate write (`setRateCalled`, e.g. AVKit's
@@ -2809,7 +2832,7 @@ final class NativeAVPlayerHost {
         return true
     }
 
-    private func unloadCurrentItem(inPlaceSwap: Bool = false) {
+    private func unloadCurrentItem(inPlaceSwap: Bool = false, preservesLiveRejoinBudget: Bool = false) {
         videoFrameTask?.cancel(); videoFrameTask = nil
         liveHLSStarvationTask?.cancel(); liveHLSStarvationTask = nil
         if let output = diagnosticVideoOutput { playerItem?.remove(output) }
@@ -2823,7 +2846,9 @@ final class NativeAVPlayerHost {
         sessionID = 0
         if !inPlaceSwap {
             resetDiagnosticCounters()
-            sessionOriginalURL = nil
+            if !preservesLiveRejoinBudget {
+                sessionOriginalURL = nil
+            }
         }
         if let to = timeObserver {
             avPlayer.removeTimeObserver(to)
@@ -2889,6 +2914,7 @@ final class NativeAVPlayerHost {
         readinessDeadlineSeconds = nil
         // Re-arm #50 hasEverPlayed: reused host must not inherit prior session's established state.
         hasEverPlayed = false
+        isInPlaceSwapItem = false
         // #93 recovery reload: same content, same position, playback must continue. Skip the
         // pause + nil-item gap below (PiP content-source invalidation + transport bounce); the
         // old item keeps playing until replaceCurrentItem swaps in the fresh one, and playIntent

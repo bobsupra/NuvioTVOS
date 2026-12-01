@@ -37,6 +37,15 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
     private static let sensitiveHeaderExpression = try! NSRegularExpression(
         pattern: #"(?i)[\"']?\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-auth-token|x-access-token|referer|referrer|user-agent|http[-_ ]?header[-_ ]?fields?)\b[\"']?\s*[:=]\s*[^\r\n]*"#
     )
+    private static let sensitiveParameterExpression = try! NSRegularExpression(
+        pattern: #"(?i)\b(username|user|password|pass|passwd|token|play_token|access_token|auth|api[_-]?key|sig|signature|secret|mac)\b\s*[:=]\s*[^\s&;,\"'\)\]\}]+"#
+    )
+    private static let xtreamPathExpression = try! NSRegularExpression(
+        pattern: #"(?i)/(live|movie|series)/[^/\s\"']+/[^/\s\"']+/([0-9]+\.(?:ts|m3u8|mp4|mkv))"#
+    )
+    private static let macAddressExpression = try! NSRegularExpression(
+        pattern: #"(?i)\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\b"#
+    )
     private static let urlExpression = try! NSRegularExpression(
         pattern: #"(?i)\b[a-z][a-z0-9+.-]*://[^\s\"']+"#
     )
@@ -81,6 +90,15 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
         storedBytes += byteCount
         lock.unlock()
 
+        if self === Self.shared,
+           let httpError = PlaybackDiagnosticHTTPError.extract(
+               from: safeMessage,
+               source: safeSource,
+               timestamp: timestamp
+           ) {
+            PlaybackDiagnosticsSnapshotStore.shared.recordHTTPError(httpError)
+        }
+
         guard let systemLogLevel else { return }
         let consoleSafeMessage = Self.truncate(Self.sanitizeURLs(safeMessage), toUTF8Bytes: maxMessageBytes)
         switch systemLogLevel {
@@ -108,20 +126,20 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
         lock.unlock()
     }
 
-    private static func sanitize(_ message: String) -> String {
+    static func sanitize(_ message: String) -> String {
         let redacted = EngineLog.redacted(message)
-        let range = NSRange(location: 0, length: (redacted as NSString).length)
-        let sanitized = sensitiveHeaderExpression.stringByReplacingMatches(
+        let headerRange = NSRange(location: 0, length: (redacted as NSString).length)
+        let headersSanitized = sensitiveHeaderExpression.stringByReplacingMatches(
             in: redacted,
-            range: range,
+            range: headerRange,
             withTemplate: "$1: [redacted]"
         )
 
-        let mutable = NSMutableString(string: sanitized)
+        let mutable = NSMutableString(string: headersSanitized)
         let urlRange = NSRange(location: 0, length: mutable.length)
-        for match in urlExpression.matches(in: sanitized, range: urlRange).reversed() {
-            guard let swiftRange = Range(match.range, in: sanitized) else { continue }
-            var token = String(sanitized[swiftRange])
+        for match in urlExpression.matches(in: headersSanitized, range: urlRange).reversed() {
+            guard let swiftRange = Range(match.range, in: headersSanitized) else { continue }
+            var token = String(headersSanitized[swiftRange])
             var punctuation = ""
             while let last = token.last, ".,;:!?)]}".contains(last) {
                 punctuation.insert(last, at: punctuation.startIndex)
@@ -130,7 +148,26 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
             let replacement = safeURLLabel(token) + punctuation
             mutable.replaceCharacters(in: match.range, with: replacement)
         }
-        return mutable as String
+
+        let afterURLs = mutable as String
+        let pathRange = NSRange(location: 0, length: (afterURLs as NSString).length)
+        let pathsSanitized = xtreamPathExpression.stringByReplacingMatches(
+            in: afterURLs,
+            range: pathRange,
+            withTemplate: "/$1/[redacted]/[redacted]/$2"
+        )
+        let paramRange = NSRange(location: 0, length: (pathsSanitized as NSString).length)
+        let paramsSanitized = sensitiveParameterExpression.stringByReplacingMatches(
+            in: pathsSanitized,
+            range: paramRange,
+            withTemplate: "$1=[redacted]"
+        )
+        let macRange = NSRange(location: 0, length: (paramsSanitized as NSString).length)
+        return macAddressExpression.stringByReplacingMatches(
+            in: paramsSanitized,
+            range: macRange,
+            withTemplate: "[redacted-mac]"
+        )
     }
 
     private static func sanitizeURLs(_ message: String) -> String {
@@ -163,5 +200,250 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
             bytes.removeLast()
         }
         return ""
+    }
+}
+
+/// Sanitized HTTP or player-transport error entry extracted for exportable diagnostics.
+struct PlaybackDiagnosticHTTPError: Codable, Sendable, Equatable {
+    let timestamp: Date
+    let statusCode: Int?
+    let domain: String?
+    let code: Int?
+    let source: String
+    let summary: String
+
+    private static let statusPatterns: [NSRegularExpression] = [
+        try! NSRegularExpression(pattern: #"(?i)\b(?:http(?:\s+status)?|status(?:code)?|answered|playlistUnreachable\(status:\s*|httpStatus\()\s*[:=]?\s*([45][0-9]{2})\b"#),
+        try! NSRegularExpression(pattern: #"(?i)\b([45][0-9]{2})\s+(?:bandwidth limit|too many requests|service unavailable|forbidden|not found|unauthorized|gone|bad gateway|gateway timeout)\b"#)
+    ]
+    private static let errorLogPattern = try! NSRegularExpression(
+        pattern: #"(?i)errorLog(?:\[\d+\])?\s+code=(-?\d+)\s+domain=([^\s]+)"#
+    )
+
+    static func extract(from sanitizedMessage: String, source: String, timestamp: Date) -> PlaybackDiagnosticHTTPError? {
+        let ns = sanitizedMessage as NSString
+        let range = NSRange(location: 0, length: ns.length)
+
+        var matchedStatus: Int?
+        for regex in statusPatterns {
+            if let match = regex.firstMatch(in: sanitizedMessage, range: range),
+               match.numberOfRanges > 1,
+               let swiftRange = Range(match.range(at: 1), in: sanitizedMessage),
+               let value = Int(sanitizedMessage[swiftRange]) {
+                matchedStatus = value
+                break
+            }
+        }
+
+        var matchedCode: Int?
+        var matchedDomain: String?
+        if let match = errorLogPattern.firstMatch(in: sanitizedMessage, range: range),
+           match.numberOfRanges > 2,
+           let codeRange = Range(match.range(at: 1), in: sanitizedMessage),
+           let domainRange = Range(match.range(at: 2), in: sanitizedMessage) {
+            matchedCode = Int(sanitizedMessage[codeRange])
+            matchedDomain = String(sanitizedMessage[domainRange])
+        }
+
+        guard matchedStatus != nil || matchedCode != nil else { return nil }
+        let safeSummary = String(PlaybackDiagnosticLogStore.sanitize(sanitizedMessage).prefix(240))
+        return PlaybackDiagnosticHTTPError(
+            timestamp: timestamp,
+            statusCode: matchedStatus,
+            domain: matchedDomain,
+            code: matchedCode,
+            source: String(source.prefix(64)),
+            summary: safeSummary
+        )
+    }
+}
+
+/// Sanitized snapshot of the active or most recent playback session's engine, codec, and buffer state.
+struct PlaybackDiagnosticSessionSnapshot: Codable, Sendable, Equatable {
+    let updatedAt: Date
+    let engine: String
+    let route: String?
+    let isLive: Bool
+    let transportPreference: String?
+    let playbackPhase: String?
+    let videoCodec: String?
+    let audioCodec: String?
+    let resolution: String?
+    let frameRate: Double?
+    let hdrFormat: String?
+    let decoder: String?
+    let positionSeconds: Double?
+    let durationSeconds: Double?
+    let bufferedAheadSeconds: Double?
+    let isBuffering: Bool
+    let stallCount: Int?
+    let droppedFrames: Int?
+    let lastErrorSummary: String?
+}
+
+/// Exportable redacted playback diagnostics bundle (served locally via PlaybackDiagnosticExportServer).
+struct PlaybackDiagnosticsExportReport: Codable, Sendable, Equatable {
+    struct LogLine: Codable, Sendable, Equatable {
+        let timestamp: Date
+        let source: String
+        let message: String
+    }
+
+    var schemaVersion: Int = 2
+    let exportedAt: Date
+    let appVersion: String
+    let build: String
+    let osVersion: String
+    let playback: PlaybackDiagnosticSessionSnapshot?
+    var httpErrors: [PlaybackDiagnosticHTTPError]
+    var recentLogs: [LogLine]
+    let timeline: PlaybackDiagnosticTimeline?
+
+    func encoded(maxBytes: Int = PlaybackDiagnosticTimeline.maximumBytes) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+
+        var candidate = self
+        if let data = try? encoder.encode(candidate), data.count <= maxBytes {
+            return data
+        }
+        while !candidate.recentLogs.isEmpty {
+            let dropCount = max(1, candidate.recentLogs.count / 3)
+            candidate.recentLogs.removeFirst(min(dropCount, candidate.recentLogs.count))
+            if let data = try? encoder.encode(candidate), data.count <= maxBytes {
+                return data
+            }
+        }
+        while !candidate.httpErrors.isEmpty {
+            candidate.httpErrors.removeFirst()
+            if let data = try? encoder.encode(candidate), data.count <= maxBytes {
+                return data
+            }
+        }
+        return nil
+    }
+}
+
+/// Thread-safe store capturing redacted engine, codec, buffer state, and HTTP errors for local export.
+final class PlaybackDiagnosticsSnapshotStore: @unchecked Sendable {
+    static let shared = PlaybackDiagnosticsSnapshotStore()
+    static let maximumHTTPErrors = 40
+    static let maximumExportedLogs = 120
+
+    private let lock = NSLock()
+    private var latestSession: PlaybackDiagnosticSessionSnapshot?
+    private var activeTransportPreference: String?
+    private var recordedHTTPErrors: [PlaybackDiagnosticHTTPError] = []
+
+    func setActiveTransportPreference(_ preference: String?) {
+        lock.withLock {
+            activeTransportPreference = preference
+        }
+    }
+
+    func currentTransportPreference() -> String? {
+        lock.withLock { activeTransportPreference }
+    }
+
+    func updateSession(_ snapshot: PlaybackDiagnosticSessionSnapshot) {
+        let sanitizedError = snapshot.lastErrorSummary.map {
+            String(PlaybackDiagnosticLogStore.sanitize($0).prefix(240))
+        }
+        let cleaned = PlaybackDiagnosticSessionSnapshot(
+            updatedAt: snapshot.updatedAt,
+            engine: snapshot.engine,
+            route: snapshot.route,
+            isLive: snapshot.isLive,
+            transportPreference: snapshot.transportPreference ?? currentTransportPreference(),
+            playbackPhase: snapshot.playbackPhase,
+            videoCodec: snapshot.videoCodec,
+            audioCodec: snapshot.audioCodec,
+            resolution: snapshot.resolution,
+            frameRate: snapshot.frameRate.flatMap { $0.isFinite ? $0 : nil },
+            hdrFormat: snapshot.hdrFormat,
+            decoder: snapshot.decoder,
+            positionSeconds: snapshot.positionSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil },
+            durationSeconds: snapshot.durationSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil },
+            bufferedAheadSeconds: snapshot.bufferedAheadSeconds.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil },
+            isBuffering: snapshot.isBuffering,
+            stallCount: snapshot.stallCount,
+            droppedFrames: snapshot.droppedFrames,
+            lastErrorSummary: sanitizedError
+        )
+        lock.withLock {
+            latestSession = cleaned
+        }
+    }
+
+    func recordHTTPError(_ error: PlaybackDiagnosticHTTPError) {
+        let sanitized = PlaybackDiagnosticHTTPError(
+            timestamp: error.timestamp,
+            statusCode: error.statusCode,
+            domain: error.domain,
+            code: error.code,
+            source: String(error.source.prefix(64)),
+            summary: String(PlaybackDiagnosticLogStore.sanitize(error.summary).prefix(240))
+        )
+        lock.withLock {
+            recordedHTTPErrors.append(sanitized)
+            if recordedHTTPErrors.count > Self.maximumHTTPErrors {
+                recordedHTTPErrors.removeFirst(recordedHTTPErrors.count - Self.maximumHTTPErrors)
+            }
+        }
+    }
+
+    func latestPlayback() -> PlaybackDiagnosticSessionSnapshot? {
+        lock.withLock { latestSession }
+    }
+
+    func httpErrors() -> [PlaybackDiagnosticHTTPError] {
+        lock.withLock { recordedHTTPErrors }
+    }
+
+    func clear() {
+        lock.withLock {
+            latestSession = nil
+            activeTransportPreference = nil
+            recordedHTTPErrors.removeAll()
+        }
+    }
+
+    func makeExportReport(
+        timeline: PlaybackDiagnosticTimeline? = nil,
+        logStore: PlaybackDiagnosticLogStore = .shared,
+        exportedAt: Date = Date()
+    ) -> PlaybackDiagnosticsExportReport {
+        let (session, storedErrors) = lock.withLock { (latestSession, recordedHTTPErrors) }
+        let entries = logStore.snapshot()
+        let logLines = entries.suffix(Self.maximumExportedLogs).map {
+            PlaybackDiagnosticsExportReport.LogLine(
+                timestamp: $0.timestamp,
+                source: $0.source,
+                message: PlaybackDiagnosticLogStore.sanitize($0.message)
+            )
+        }
+        let errors: [PlaybackDiagnosticHTTPError]
+        if !storedErrors.isEmpty {
+            errors = storedErrors
+        } else {
+            errors = Array(entries.compactMap {
+                PlaybackDiagnosticHTTPError.extract(from: $0.message, source: $0.source, timestamp: $0.timestamp)
+            }.suffix(Self.maximumHTTPErrors))
+        }
+        let bundle = Bundle.main
+        let appVersion = String((bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown").prefix(32))
+        let build = String((bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown").prefix(32))
+        let osVersion = String(ProcessInfo.processInfo.operatingSystemVersionString.prefix(128))
+        return PlaybackDiagnosticsExportReport(
+            exportedAt: exportedAt,
+            appVersion: appVersion,
+            build: build,
+            osVersion: osVersion,
+            playback: session,
+            httpErrors: errors,
+            recentLogs: logLines,
+            timeline: timeline
+        )
     }
 }

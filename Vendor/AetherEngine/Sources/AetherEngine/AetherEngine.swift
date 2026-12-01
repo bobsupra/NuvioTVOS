@@ -702,6 +702,22 @@ public final class AetherEngine: ObservableObject {
         if sourceDVProfile == 5 {
             lines.append("DV5SRC   \(DolbyVisionColorDiagnostics.sourceFormatFields(sourceVideoStreamFormat))")
         }
+        if activeDolbyVisionDeliveryLabel != nil || sourceCarriesHDR10PlusMetadata {
+            let mode = activeDolbyVisionDeliveryLabel ?? "-"
+            let fel = activeDolbyVisionFELStateLabel ?? "-"
+            lines.append("HDRDV    route=\(mode) fel=\(fel) hdr10+=\(sourceCarriesHDR10PlusMetadata ? "Y" : "N")")
+        }
+        if let vp = activeVideoProcessing {
+            if let disabled = vp.disabledReason, !disabled.isEmpty {
+                lines.append("HDRMAP   disabled (\(disabled))")
+            } else {
+                let src = Int(vp.sourcePeakNits.rounded())
+                let tgt = Int(vp.targetPeakNits.rounded())
+                lines.append("HDRMAP   BT.2390 \(src)→\(tgt) nits (\(vp.sourcePeak.rawValue))")
+            }
+        } else if let skip = videoProcessingSkipReason {
+            lines.append("HDRMAP   skipped (\(skip))")
+        }
         if let nativeHost {
             lines.append(nativeHost.videoFrameCaptureDebugSummary)
         }
@@ -793,6 +809,9 @@ public final class AetherEngine: ObservableObject {
 
     /// #957: the processing plan the load decided, carried to every software host this session builds.
     var sourceVideoProcessingPlan: VideoProcessingPlan? = nil
+
+    /// #957: full load-time decision (taken or skip reason) for debug overlay inspection.
+    var sourceVideoProcessingDecision: VideoProcessingRouteDecision? = nil
 
     /// #957: set when the session's processing disabled itself, so no later host of the session builds it again.
     var sourceVideoProcessingDisabled: VideoProcessingStatus? = nil
@@ -1430,6 +1449,66 @@ public final class AetherEngine: ObservableObject {
         #else
         return false
         #endif
+    }
+
+    /// Live Dolby Vision delivery route label for playback debug overlays (nil for non-DV sources).
+    public var activeDolbyVisionDeliveryLabel: String? {
+        guard sourceDVProfile != nil || sourceVideoFormat == .dolbyVision else { return nil }
+        if isDualLayerOutputRouteActive {
+            return "Dual-Layer (Metal)"
+        }
+        if dolbyVisionFELComposedFrameCount != nil {
+            return "Dual-Layer (Software)"
+        }
+        if let native = nativeVideoSession {
+            if native.isForcedProfile5DolbyVisionActive {
+                return "Forced DV (P5→HDR10)"
+            }
+            if native.forcedDolbyVisionYieldsToHDR10Plus {
+                return "Yielded to HDR10+"
+            }
+            if native.dolbyVisionHandling == .hdr10BaseLayerOnly || native.dolbyVisionHandling == .baseLayerOnly {
+                return sourceCarriesHDR10PlusMetadata ? "Base Layer (HDR10+)" : "Base Layer (HDR10)"
+            }
+            if native.effectiveDvMode {
+                return "Native DV"
+            }
+            if videoFormat == .sdr {
+                return "DV→SDR Tonemap"
+            }
+            return sourceCarriesHDR10PlusMetadata ? "HDR10+ Fallback" : "HDR10 Fallback"
+        }
+        if playbackBackend == .software {
+            return "Software Base Layer"
+        }
+        return effectiveVideoFormat == .dolbyVision ? "Native DV" : nil
+    }
+
+    /// Live Profile 7 FEL curve-folding status label for playback debug overlays.
+    public var activeDolbyVisionFELStateLabel: String? {
+        guard sourceDVProfile == 7, sourceElType == "FEL" else { return nil }
+        if isDualLayerOutputRouteActive {
+            return "Composed (Metal)"
+        }
+        if dolbyVisionFELComposedFrameCount != nil {
+            return "Composed (Software)"
+        }
+        guard dolbyVisionConversion == .profile7ToProfile81 else { return nil }
+        let foldEnabled = nativeVideoSession?.foldsDolbyVisionFEL ?? loadedOptions.foldsDolbyVisionFEL
+        if !foldEnabled {
+            return "Fold Off · Mode 2"
+        }
+        if nativeVideoSession?.isFELFoldUnseenOnCurrentPanel == true {
+            return "Fold Paused · HDR10"
+        }
+        return "FEL Curve Fold"
+    }
+
+    /// Concise reason why opt-in HDR10 BT.2390 tone mapping did not activate on this load (nil if off or active).
+    public var videoProcessingSkipReason: String? {
+        guard activeVideoProcessing == nil else { return nil }
+        guard case let .notTaken(reason) = sourceVideoProcessingDecision else { return nil }
+        return reason.shortSummary
     }
     /// True between didEnterBackground and didBecomeActive; gates the pause-while-backgrounded teardown
     /// (iOS) and the PiP-closed-while-backgrounded teardown (tvOS). Never set on macOS.
@@ -5776,6 +5855,28 @@ public final class AetherEngine: ObservableObject {
         // Live fail-fast: a failed probe means the AVIOReader burned its full reconnect budget.
         // Proceeding would dispatch on codec NONE and grind another ~30 s before erroring.
         if options.isLive, !probeOpened {
+            // When the engine chose managed live HLS ingestion (`followsSessionHeaders`) and the
+            // playlist uses a carriage only AVPlayer handles (fMP4 EXT-X-MAP, SAMPLE-AES, or
+            // unsupported demuxed audio), fall back to native remote HLS without re-arming ingest
+            // fallback so it cannot ping-pong.
+            if isCustomSource,
+               let ingest = customReader as? HLSLiveIngestReader,
+               ingest.followsSessionHeaders,
+               let ingestError = ingest.terminalError,
+               Self.shouldFallbackLiveIngestToNativeRemoteHLS(ingestError) {
+                EngineLog.emit(
+                    "[AetherEngine] live HLS ingest declined carriage (\(ingestError)); "
+                    + "falling back to nativeRemoteHLS",
+                    category: .engine
+                )
+                var rerouted = loadedOptions
+                rerouted.nativeRemoteHLS = true
+                rerouted.nativeRemoteHLSIngestFallback = false
+                rerouted.hlsPlaylistProvenByBody = true
+                continueStartupAcrossReroute()
+                _ = try await load(source: .url(ingest.budgetOriginURL), startPosition: nil, options: rerouted)
+                return nil
+            }
             // #796: a live open the origin answered with a status fails with that answer, as the VOD
             // path's does (`publishLoadFailure` types it as sourceRefused / sourceRateLimited and the
             // reader's httpStatus is thrown). A live open that reaches nothing keeps
@@ -6668,6 +6769,7 @@ public final class AetherEngine: ObservableObject {
         if let line = processingDecision.logLine {
             EngineLog.emit(line, category: .engine)
         }
+        sourceVideoProcessingDecision = processingDecision
         sourceVideoProcessingPlan = processingDecision.plan
         sourceSoftwareOnlyForVideoProcessing = sourceVideoProcessingPlan != nil && !useSoftwarePath
         if sourceVideoProcessingPlan != nil { useSoftwarePath = true }
@@ -8172,6 +8274,7 @@ resumeOverride: selection.resumePosition,
         sourceSoftwareOnlyForUpscale = false
         sourceUpscaleFrameRate = nil
         sourceDolbyVisionHDR10BaseLayerPresentable = false
+        sourceVideoProcessingDecision = nil
         sourceVideoProcessingPlan = nil
         sourceVideoProcessingDisabled = nil
         sourceSoftwareOnlyForVideoProcessing = false
@@ -9749,6 +9852,18 @@ resumeOverride: selection.resumePosition,
         clock.seekableLiveRange = nil
         clock.isAtLiveEdge = false
         clock.behindLiveSeconds = 0
+    }
+
+    /// True when managed live HLS ingestion rejected the playlist only because its segment carriage
+    /// or encryption belongs on Apple's native HLS stack (fMP4 EXT-X-MAP, SAMPLE-AES, or
+    /// unsupported demuxed audio). Refusals (403/509) and broken origins still fail normally.
+    nonisolated static func shouldFallbackLiveIngestToNativeRemoteHLS(_ error: HLSIngestError) -> Bool {
+        switch error {
+        case .unsupportedSegmentFormat, .encryptedNotSupported, .demuxedAudioNotSupported:
+            return true
+        case .playlistUnreachable, .playlistInvalid, .segmentDecryptFailed, .ingestStalled:
+            return false
+        }
     }
 }
 

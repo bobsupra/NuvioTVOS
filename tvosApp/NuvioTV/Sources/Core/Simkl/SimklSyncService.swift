@@ -2834,6 +2834,10 @@ struct SimklProgressService {
     /// builder's limit so a large paused list fans out without flooding the
     /// upstream metadata hosts with one request per title at once.
     private static let metadataConcurrency = 6
+    private static let maxContinueWatchingItems = 20
+    private static let upNextBatchSize = 12
+    private static let maxUpNextInitialScan = 80
+    private static let maxUpNextTotalScan = 200
 
     static func fetchContinueWatching(
         repository: CatalogRepository,
@@ -3010,133 +3014,161 @@ struct SimklProgressService {
             return results.sorted { $0.key < $1.key }.map(\.value)
         }
 
-        var results = rows
-        if results.count > 20 { results = Array(results.prefix(20)) }
+        let playbackItems = rows.count > maxContinueWatchingItems
+            ? Array(rows.prefix(maxContinueWatchingItems))
+            : rows
 
         // A real paused row wins over a generated suggestion for the same
         // title. This also keeps the one-card-per-title rule in Home from
         // hiding a resume row behind its Up Next counterpart.
-        if results.count < 20 {
-            let needed = 20 - results.count
-            let libraryResponse: SimklAllItemsResponse?
-            let itemSnapshot = SimklSyncCache.itemSnapshot(in: store)
-            if let cached = itemSnapshot?.items, itemSnapshot?.activities?.all == activities.all {
-                libraryResponse = cached
-            } else {
-                libraryResponse = await SimklSyncLoader.libraryItems(using: service)
-            }
+        let libraryResponse: SimklAllItemsResponse?
+        let itemSnapshot = SimklSyncCache.itemSnapshot(in: store)
+        if let cached = itemSnapshot?.items, itemSnapshot?.activities?.all == activities.all {
+            libraryResponse = cached
+        } else {
+            libraryResponse = await SimklSyncLoader.libraryItems(using: service)
+        }
 
-            var candidateSeeds: [SimklProgressItemSeed] = []
-            var candidateKeys = Set<String>()
-            var libraryMetas: [NuvioMeta] = []
+        var candidateSeeds: [SimklProgressItemSeed] = []
+        var candidateKeys = Set<String>()
+        var libraryMetas: [NuvioMeta] = []
 
-            let allShows: [(String, SimklSyncItem)] = (libraryResponse?.shows ?? []).map { ("series", $0) }
-            let allAnime: [(String, SimklSyncItem)] = (libraryResponse?.anime ?? []).map { ("series", $0) }
-            let allMovies: [(String, SimklSyncItem)] = (libraryResponse?.movies ?? []).map { ("movie", $0) }
-            let allLibraryItems = allShows + allAnime + allMovies
+        let allShows: [(String, SimklSyncItem)] = (libraryResponse?.shows ?? []).map { ("series", $0) }
+        let allAnime: [(String, SimklSyncItem)] = (libraryResponse?.anime ?? []).map { ("series", $0) }
+        let allMovies: [(String, SimklSyncItem)] = (libraryResponse?.movies ?? []).map { ("movie", $0) }
+        let allLibraryItems = allShows + allAnime + allMovies
 
-            // Register all titles in user's Simkl account so seeds from history cannot
-            // resurrect series that are already completed, dropped, on-hold, plan to watch,
-            // or caught up.
-            for (type, item) in allLibraryItems {
-                if let placeholder = placeholderMeta(item: item, type: type) {
-                    libraryMetas.append(placeholder)
-                    candidateKeys.insert("\(type):\(placeholder.id.lowercased())")
-                    if let imdb = placeholder.imdbId?.lowercased(), !imdb.isEmpty {
-                        candidateKeys.insert("\(type):\(imdb)")
-                    }
-                }
-                let itemIdentity = SimklAllItemsResponse.identity(item).lowercased()
-                candidateKeys.insert("\(type):\(itemIdentity)")
-                if let simkl = item.ids?.simkl, simkl > 0 {
-                    candidateKeys.insert("\(type):simkl:\(simkl)")
-                }
-                if let tmdb = item.ids?.tmdb, tmdb > 0 {
-                    candidateKeys.insert("\(type):tmdb:\(tmdb)")
+        // Register all titles in user's Simkl account so seeds from history cannot
+        // resurrect series that are already completed, dropped, on-hold, plan to watch,
+        // or caught up.
+        for (type, item) in allLibraryItems {
+            if let placeholder = placeholderMeta(item: item, type: type) {
+                libraryMetas.append(placeholder)
+                candidateKeys.insert("\(type):\(placeholder.id.lowercased())")
+                if let imdb = placeholder.imdbId?.lowercased(), !imdb.isEmpty {
+                    candidateKeys.insert("\(type):\(imdb)")
                 }
             }
-
-            // 1. Titles in user's active Simkl Watching list (shows, anime, movies)
-            let watchingItems = allLibraryItems.filter { $0.1.status?.lowercased() == "watching" }
-
-            for (type, item) in watchingItems {
-                guard let placeholder = placeholderMeta(item: item, type: type) else { continue }
-                guard !playbackMetas.contains(where: { WatchedStore.sameContent($0, placeholder) }) else { continue }
-
-                let date = parseDate(item.lastWatchedAt)
-                    ?? parseDate(item.addedToWatchlistAt)
-                    ?? .distantPast
-
-                if type == "movie" {
-                    candidateSeeds.append(SimklProgressItemSeed(
-                        meta: placeholder,
-                        type: "movie",
-                        season: nil,
-                        episode: nil,
-                        watchedAt: date,
-                        isWatchingList: true,
-                        upNextWatchedSeason: nil
-                    ))
-                } else {
-                    let target: (season: Int, episode: Int)?
-                    if let next = item.resolvedNextToWatch {
-                        target = (next.season, next.episode)
-                    } else if let latest = item.latestWatchedEpisode {
-                        if let watched = item.watchedEpisodesCount,
-                           let total = item.totalEpisodesCount,
-                           total > 0, watched >= total {
-                            target = nil // caught up
-                        } else {
-                            target = (latest.season, latest.episode + 1)
-                        }
-                    } else if (item.watchedEpisodesCount ?? 0) == 0 {
-                        target = (1, 1)
-                    } else {
-                        target = nil
-                    }
-
-                    guard let target else { continue }
-                    candidateSeeds.append(SimklProgressItemSeed(
-                        meta: placeholder,
-                        type: "series",
-                        season: target.season,
-                        episode: target.episode,
-                        watchedAt: date,
-                        isWatchingList: true,
-                        upNextWatchedSeason: item.latestWatchedEpisode?.season ?? target.season
-                    ))
-                }
+            let itemIdentity = SimklAllItemsResponse.identity(item).lowercased()
+            candidateKeys.insert("\(type):\(itemIdentity)")
+            if let simkl = item.ids?.simkl, simkl > 0 {
+                candidateKeys.insert("\(type):simkl:\(simkl)")
             }
+            if let tmdb = item.ids?.tmdb, tmdb > 0 {
+                candidateKeys.insert("\(type):tmdb:\(tmdb)")
+            }
+        }
 
-            // 2. Up Next seeds from Watched History (only for titles not in library response)
-            for seed in upNextSeeds {
-                guard !playbackMetas.contains(where: { WatchedStore.sameContent($0, seed.meta) }) else { continue }
-                let key = "series:\(seed.meta.id.lowercased())"
-                guard !candidateKeys.contains(key),
-                      !libraryMetas.contains(where: { WatchedStore.sameContent($0, seed.meta) }) else { continue }
-                guard candidateKeys.insert(key).inserted else { continue }
+        // 1. Titles in user's active Simkl Watching list (shows, anime, movies)
+        let watchingItems = allLibraryItems.filter { $0.1.status?.lowercased() == "watching" }
 
+        for (type, item) in watchingItems {
+            guard let placeholder = placeholderMeta(item: item, type: type) else { continue }
+            guard !playbackMetas.contains(where: { WatchedStore.sameContent($0, placeholder) }) else { continue }
+
+            let date = parseDate(item.lastWatchedAt)
+                ?? parseDate(item.addedToWatchlistAt)
+                ?? .distantPast
+
+            if type == "movie" {
                 candidateSeeds.append(SimklProgressItemSeed(
-                    meta: seed.meta,
-                    type: "series",
+                    meta: placeholder,
+                    type: "movie",
                     season: nil,
-                    episode: seed.episode,
-                    watchedAt: seed.watchedAt,
-                    isWatchingList: false,
-                    upNextWatchedSeason: seed.season
+                    episode: nil,
+                    watchedAt: date,
+                    isWatchingList: true,
+                    upNextWatchedSeason: nil
+                ))
+            } else {
+                let target: (season: Int, episode: Int)?
+                if let next = item.resolvedNextToWatch {
+                    target = (next.season, next.episode)
+                } else if let latest = item.latestWatchedEpisode {
+                    if let watched = item.watchedEpisodesCount,
+                       let total = item.totalEpisodesCount,
+                       total > 0, watched >= total {
+                        target = nil // caught up
+                    } else {
+                        target = (latest.season, latest.episode + 1)
+                    }
+                } else if (item.watchedEpisodesCount ?? 0) == 0 {
+                    target = (1, 1)
+                } else {
+                    target = nil
+                }
+
+                guard let target else { continue }
+                candidateSeeds.append(SimklProgressItemSeed(
+                    meta: placeholder,
+                    type: "series",
+                    season: target.season,
+                    episode: target.episode,
+                    watchedAt: date,
+                    isWatchingList: true,
+                    upNextWatchedSeason: item.latestWatchedEpisode?.season ?? target.season
                 ))
             }
+        }
 
-            candidateSeeds.sort { $0.watchedAt > $1.watchedAt }
-            let seedsToInspect = Array(candidateSeeds.prefix(min(needed * 2, 30)))
+        // 2. Up Next seeds from Watched History (only for titles not in library response)
+        for seed in upNextSeeds {
+            guard !playbackMetas.contains(where: { WatchedStore.sameContent($0, seed.meta) }) else { continue }
+            let key = "series:\(seed.meta.id.lowercased())"
+            guard !candidateKeys.contains(key),
+                  !libraryMetas.contains(where: { WatchedStore.sameContent($0, seed.meta) }) else { continue }
+            guard candidateKeys.insert(key).inserted else { continue }
 
-            let upNextRows = await withTaskGroup(of: (Int, ContinueWatchingItem?).self) { group in
+            candidateSeeds.append(SimklProgressItemSeed(
+                meta: seed.meta,
+                type: "series",
+                season: nil,
+                episode: seed.episode,
+                watchedAt: seed.watchedAt,
+                isWatchingList: false,
+                upNextWatchedSeason: seed.season
+            ))
+        }
+
+        candidateSeeds.sort { $0.watchedAt > $1.watchedAt }
+        let upNextRows = await resolveUpNextItems(
+            from: candidateSeeds,
+            existingCount: playbackItems.count,
+            repository: repository
+        )
+
+        return ContinueWatchingSortPolicy.sorted(
+            playbackItems + upNextRows,
+            preference: "Default"
+        )
+    }
+
+    private static func resolveUpNextItems(
+        from seeds: [SimklProgressItemSeed],
+        existingCount: Int,
+        repository: CatalogRepository
+    ) async -> [ContinueWatchingItem] {
+        guard !seeds.isEmpty else { return [] }
+        var resolved: [ContinueWatchingItem] = []
+        var cursor = 0
+        let initialTarget = min(seeds.count, maxUpNextInitialScan)
+        let hardLimit = min(seeds.count, maxUpNextTotalScan)
+
+        while cursor < hardLimit, !Task.isCancelled {
+            if cursor >= initialTarget && existingCount + resolved.count >= maxContinueWatchingItems {
+                break
+            }
+            let batchEnd = min(cursor + upNextBatchSize, hardLimit)
+            let batch = Array(seeds[cursor..<batchEnd])
+            cursor = batchEnd
+
+            let batchItems = await withTaskGroup(of: (Int, ContinueWatchingItem?).self) { group in
                 var taskResults: [Int: ContinueWatchingItem] = [:]
-                var iterator = seedsToInspect.enumerated().makeIterator()
+                var iterator = batch.enumerated().makeIterator()
                 var inFlight = 0
 
                 func addNext() {
-                    guard let (index, seed) = iterator.next() else { return }
+                    guard !Task.isCancelled, let (index, seed) = iterator.next() else { return }
                     inFlight += 1
                     group.addTask {
                         guard !Task.isCancelled else { return (index, nil) }
@@ -3145,22 +3177,18 @@ struct SimklProgressService {
                     }
                 }
 
-                for _ in 0..<min(metadataConcurrency, seedsToInspect.count) { addNext() }
+                for _ in 0..<min(metadataConcurrency, batch.count) { addNext() }
                 while inFlight > 0 {
                     guard let (index, item) = await group.next() else { break }
                     inFlight -= 1
                     if let item { taskResults[index] = item }
                     addNext()
                 }
-                return taskResults.sorted { $0.key < $1.key }.compactMap(\.value)
+                return taskResults.sorted { $0.key < $1.key }.map(\.value)
             }
-
-            for item in upNextRows {
-                guard results.count < 20 else { break }
-                results.append(item)
-            }
+            resolved.append(contentsOf: batchItems)
         }
-        return results
+        return resolved
     }
 
     private struct SimklProgressItemSeed {
@@ -3253,11 +3281,13 @@ struct SimklProgressService {
             )
         }
 
+        let wasCached = repository.cachedMetadata(for: seed.meta.id) != nil
         var meta = (try? await repository.getMetadata(
             id: seed.meta.id,
             type: "series"
         )) ?? seed.meta
 
+        let watchedSeason = seed.upNextWatchedSeason ?? seed.season ?? 1
         let targetSeason: Int
         let targetEpisode: Int
         var matchedVideo: NuvioVideo? = nil
@@ -3266,31 +3296,82 @@ struct SimklProgressService {
             targetSeason = s
             targetEpisode = e
             matchedVideo = meta.videos?.first(where: { $0.season == s && $0.episode == e })
-            if matchedVideo == nil, let refreshed = try? await repository.refreshMetadata(
+            let needsRefresh: Bool = {
+                guard wasCached else { return false }
+                guard let matchedVideo else { return true }
+                return !EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+                    watchedSeason: watchedSeason,
+                    candidateSeason: s,
+                    released: matchedVideo.released,
+                    seriesHasDatedEpisodes: EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
+                )
+            }()
+            if needsRefresh, let refreshed = try? await repository.refreshMetadata(
                 id: seed.meta.id,
                 type: "series"
             ) {
                 meta = refreshed
                 matchedVideo = meta.videos?.first(where: { $0.season == s && $0.episode == e })
             }
+            if matchedVideo == nil,
+               TmdbDetailsService.useEpisodes,
+               let tmdbEpisodes = await TmdbDetailsService.fetchEpisodes(for: meta),
+               let merged = await MainActor.run(body: {
+                   DetailsViewModel.mergeEpisodes(
+                       existing: meta.videos,
+                       fromTmdb: tmdbEpisodes,
+                       parentId: meta.id
+                   )
+               }) {
+                meta = meta.withVideos(merged)
+                matchedVideo = meta.videos?.first(where: { $0.season == s && $0.episode == e })
+            }
             if let videos = meta.videos, !videos.isEmpty, matchedVideo == nil {
                 return nil
             }
         } else {
-            let watchedSeason = seed.upNextWatchedSeason ?? 1
             let watchedEp = seed.episode ?? 1
             var next = nextEpisode(
                 after: (season: watchedSeason, episode: watchedEp),
-                in: meta
+                in: meta,
+                seedWatchedAt: seed.watchedAt
             )
-            if next == nil, let refreshed = try? await repository.refreshMetadata(
+            let needsRefresh: Bool = {
+                guard wasCached else { return false }
+                guard let next else { return true }
+                return !EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+                    watchedSeason: watchedSeason,
+                    candidateSeason: next.season,
+                    released: next.released,
+                    seriesHasDatedEpisodes: EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
+                )
+            }()
+            if needsRefresh, let refreshed = try? await repository.refreshMetadata(
                 id: seed.meta.id,
                 type: "series"
             ) {
                 meta = refreshed
                 next = nextEpisode(
                     after: (season: watchedSeason, episode: watchedEp),
-                    in: meta
+                    in: meta,
+                    seedWatchedAt: seed.watchedAt
+                )
+            }
+            if next == nil,
+               TmdbDetailsService.useEpisodes,
+               let tmdbEpisodes = await TmdbDetailsService.fetchEpisodes(for: meta),
+               let merged = await MainActor.run(body: {
+                   DetailsViewModel.mergeEpisodes(
+                       existing: meta.videos,
+                       fromTmdb: tmdbEpisodes,
+                       parentId: meta.id
+                   )
+               }) {
+                meta = meta.withVideos(merged)
+                next = nextEpisode(
+                    after: (season: watchedSeason, episode: watchedEp),
+                    in: meta,
+                    seedWatchedAt: seed.watchedAt
                 )
             }
             guard let next else { return nil }
@@ -3299,11 +3380,13 @@ struct SimklProgressService {
             matchedVideo = next
         }
 
-        if let released = matchedVideo?.released {
+        let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
+        if let matchedVideo, matchedVideo.released != nil {
             guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
-                watchedSeason: seed.upNextWatchedSeason ?? targetSeason,
+                watchedSeason: watchedSeason,
                 candidateSeason: targetSeason,
-                released: released
+                released: matchedVideo.released,
+                seriesHasDatedEpisodes: seriesHasDated
             ) else {
                 return nil
             }
@@ -3314,6 +3397,17 @@ struct SimklProgressService {
             season: targetSeason,
             episode: targetEpisode
         )
+        let effectiveReleased = enriched?.released ?? matchedVideo?.released
+        if matchedVideo != nil {
+            guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
+                watchedSeason: watchedSeason,
+                candidateSeason: targetSeason,
+                released: effectiveReleased,
+                seriesHasDatedEpisodes: seriesHasDated
+            ) else {
+                return nil
+            }
+        }
         let duration = max(runtimeSeconds(for: meta), 120)
         return ContinueWatchingItem(
             meta: meta,
@@ -3323,7 +3417,7 @@ struct SimklProgressService {
             lastWatchedAt: seed.watchedAt,
             season: targetSeason,
             episode: targetEpisode,
-            released: enriched?.released ?? matchedVideo?.released,
+            released: effectiveReleased,
             episodeTitleOverride: enriched?.title ?? matchedVideo?.title,
             episodeOverviewOverride: enriched?.overview ?? matchedVideo?.overview,
             episodeThumbnailOverride: enriched?.thumbnail ?? matchedVideo?.thumbnail,
@@ -3334,16 +3428,26 @@ struct SimklProgressService {
 
     private static func nextEpisode(
         after current: (season: Int, episode: Int),
-        in meta: NuvioMeta
+        in meta: NuvioMeta,
+        seedWatchedAt: Date
     ) -> NuvioVideo? {
-        let episodes = (meta.videos ?? [])
-            .filter { $0.season > 0 }
-            .sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
-        guard let index = episodes.firstIndex(where: {
-            $0.season == current.season && $0.episode == current.episode
-        }) else { return nil }
-        let nextIndex = episodes.index(after: index)
-        return episodes.indices.contains(nextIndex) ? episodes[nextIndex] : nil
+        let allVideos = (meta.videos ?? []).sorted { ($0.season, $0.episode) < ($1.season, $1.episode) }
+        let mainSeasonVideos = allVideos.filter { $0.season > 0 }
+        let episodes = mainSeasonVideos.isEmpty ? allVideos : mainSeasonVideos
+
+        return episodes
+            .filter { candidate in
+                guard (candidate.season, candidate.episode) > (current.season, current.episode) else {
+                    return false
+                }
+                guard let watchedAt = WatchedStore.watchedAt(
+                    meta: meta,
+                    season: candidate.season,
+                    episode: candidate.episode
+                ) else { return true }
+                return watchedAt < seedWatchedAt
+            }
+            .first
     }
 
     static func reportPlayback(

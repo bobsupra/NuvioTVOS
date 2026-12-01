@@ -844,4 +844,223 @@ final class PostPlayRecommendationTests: XCTestCase {
         XCTAssertEqual(L10n.string("skip_movie_credits", fallback: ""), "Skip Credits")
         XCTAssertEqual(L10n.string("skip_to_post_credits", fallback: ""), "Skip to Post-Credits")
     }
+
+    @MainActor
+    private func makeLoadedPostPlayController(
+        autoPlayTrailer: Bool = true,
+        countdownStepNanoseconds: UInt64 = 15_000_000
+    ) async -> PostPlayRecommendationController {
+        let controller = PostPlayRecommendationController(
+            autoPlayTrailerSettingProvider: { autoPlayTrailer },
+            candidatesFetcher: { _ in
+                [
+                    RelatedTitle(
+                        id: "tt7654321",
+                        type: "series",
+                        name: "Next Show",
+                        posterURL: "https://example.com/poster.jpg",
+                        year: "2026",
+                        rating: 8.5,
+                        overview: "A recommended show.",
+                        backdropURL: "https://example.com/backdrop.jpg"
+                    )
+                ]
+            },
+            candidateResolver: { candidate in
+                PostPlayRecommendation(
+                    id: candidate.id,
+                    contentType: candidate.type,
+                    title: candidate.name,
+                    poster: candidate.posterURL,
+                    backdrop: candidate.backdropURL,
+                    description: candidate.overview,
+                    releaseInfo: candidate.year
+                )
+            },
+            trailerResolver: { _ in
+                TrailerPlaybackSource(videoUrl: "https://example.com/trailer.mp4")
+            },
+            countdownStepNanoseconds: countdownStepNanoseconds
+        )
+        let episodeMeta = NuvioMeta(id: "tt1111111", name: "Episode Finale", type: "series")
+        controller.start(contentId: episodeMeta.id, contentType: "series", meta: episodeMeta)
+
+        // Trigger prefetch at 90% progress while still playing
+        controller.updateTimeline(
+            position: 900,
+            duration: 1000,
+            isEnded: false,
+            isNextEpisodeResolved: true,
+            nextEpisodeHasAired: nil,
+            endingStartTime: 910,
+            hasBlockingOverlay: false,
+            enabled: true
+        )
+
+        for _ in 0..<50 {
+            if controller.uiState.recommendation?.hasTrailer == true { break }
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(controller.uiState.recommendation?.hasTrailer, true)
+        return controller
+    }
+
+    @MainActor
+    func testPostPlayControllerDoesNotAutoPlayTrailerBeforePlaybackEnds() async {
+        let controller = await makeLoadedPostPlayController(autoPlayTrailer: true, countdownStepNanoseconds: 15_000_000)
+
+        // Reach ending credits before the episode has actually ended
+        controller.updateTimeline(
+            position: 920,
+            duration: 1000,
+            isEnded: false,
+            isNextEpisodeResolved: true,
+            nextEpisodeHasAired: nil,
+            endingStartTime: 910,
+            hasBlockingOverlay: false,
+            enabled: true
+        )
+
+        XCTAssertTrue(controller.uiState.isVisible)
+        XCTAssertNil(controller.uiState.countdownSeconds)
+        XCTAssertFalse(controller.uiState.isTrailerPlaying)
+
+        // Wait longer than the full 5-step countdown while episode is still playing
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertTrue(controller.uiState.isVisible)
+        XCTAssertNil(controller.uiState.countdownSeconds)
+        XCTAssertFalse(controller.uiState.isTrailerPlaying)
+        XCTAssertFalse(controller.uiState.hasAutoPlayedTrailer)
+    }
+
+    @MainActor
+    func testPostPlayControllerAutoPlaysTrailerOnlyAfterPlaybackEnds() async {
+        let controller = await makeLoadedPostPlayController(autoPlayTrailer: true, countdownStepNanoseconds: 15_000_000)
+
+        // Show overlay during credits while still playing
+        controller.updateTimeline(
+            position: 920,
+            duration: 1000,
+            isEnded: false,
+            isNextEpisodeResolved: true,
+            nextEpisodeHasAired: nil,
+            endingStartTime: 910,
+            hasBlockingOverlay: false,
+            enabled: true
+        )
+        XCTAssertTrue(controller.uiState.isVisible)
+        XCTAssertFalse(controller.uiState.isTrailerPlaying)
+
+        // Now playback ends
+        controller.updateTimeline(
+            position: 1000,
+            duration: 1000,
+            isEnded: true,
+            isNextEpisodeResolved: true,
+            nextEpisodeHasAired: nil,
+            endingStartTime: 910,
+            hasBlockingOverlay: false,
+            enabled: true
+        )
+
+        XCTAssertEqual(controller.uiState.countdownSeconds, PostPlayRecommendationRules.trailerCountdownSeconds)
+        XCTAssertFalse(controller.uiState.isTrailerPlaying)
+
+        for _ in 0..<40 {
+            if controller.uiState.isTrailerPlaying { break }
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }
+
+        XCTAssertTrue(controller.uiState.isTrailerPlaying)
+        XCTAssertTrue(controller.uiState.hasAutoPlayedTrailer)
+        XCTAssertNil(controller.uiState.countdownSeconds)
+    }
+
+    @MainActor
+    func testPostPlayControllerCancelsCountdownWhenUnendedOrBlocked() async {
+        let controller = await makeLoadedPostPlayController(autoPlayTrailer: true, countdownStepNanoseconds: 30_000_000)
+
+        // End playback -> countdown starts
+        controller.updateTimeline(
+            position: 1000,
+            duration: 1000,
+            isEnded: true,
+            isNextEpisodeResolved: true,
+            nextEpisodeHasAired: nil,
+            endingStartTime: nil,
+            hasBlockingOverlay: false,
+            enabled: true
+        )
+        XCTAssertEqual(controller.uiState.countdownSeconds, PostPlayRecommendationRules.trailerCountdownSeconds)
+
+        // Playback resumes / seeks back before countdown completes
+        controller.updateTimeline(
+            position: 950,
+            duration: 1000,
+            isEnded: false,
+            isNextEpisodeResolved: true,
+            nextEpisodeHasAired: nil,
+            endingStartTime: 910,
+            hasBlockingOverlay: false,
+            enabled: true
+        )
+
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        XCTAssertNil(controller.uiState.countdownSeconds)
+        XCTAssertFalse(controller.uiState.isTrailerPlaying)
+        XCTAssertFalse(controller.uiState.hasAutoPlayedTrailer)
+    }
+
+    @MainActor
+    func testPostPlayControllerShowImmediatelyDoesNotStartTrailerBeforeEnded() async {
+        let controller = await makeLoadedPostPlayController(autoPlayTrailer: true, countdownStepNanoseconds: 15_000_000)
+
+        controller.showImmediately()
+        XCTAssertTrue(controller.uiState.isVisible)
+        XCTAssertNil(controller.uiState.countdownSeconds)
+
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertFalse(controller.uiState.isTrailerPlaying)
+    }
+
+    @MainActor
+    func testPlayerViewModelPausesAndResumesMainPlaybackForManualPostPlayTrailer() async {
+        let controller = await makeLoadedPostPlayController(autoPlayTrailer: true, countdownStepNanoseconds: 15_000_000)
+        controller.updateTimeline(
+            position: 920,
+            duration: 1000,
+            isEnded: false,
+            isNextEpisodeResolved: true,
+            nextEpisodeHasAired: nil,
+            endingStartTime: 910,
+            hasBlockingOverlay: false,
+            enabled: true
+        )
+        XCTAssertTrue(controller.uiState.isVisible)
+
+        let viewModel = PlayerViewModel(postPlayController: controller)
+        viewModel.status = .playing
+        viewModel.showControls = false
+        viewModel.showPauseOverlay = false
+
+        viewModel.playPostPlayTrailer()
+        XCTAssertTrue(controller.uiState.isTrailerPlaying)
+        XCTAssertEqual(viewModel.status, .paused)
+        XCTAssertFalse(viewModel.showControls)
+        XCTAssertFalse(viewModel.showPauseOverlay)
+
+        viewModel.stopPostPlayTrailer()
+        XCTAssertFalse(controller.uiState.isTrailerPlaying)
+        XCTAssertEqual(viewModel.status, .playing)
+
+        // Also verify returning to player resumes main playback if paused for trailer
+        viewModel.playPostPlayTrailer()
+        XCTAssertTrue(controller.uiState.isTrailerPlaying)
+        XCTAssertEqual(viewModel.status, .paused)
+
+        controller.stopTrailer()
+        viewModel.returnToPlayerFromPostPlay()
+        XCTAssertFalse(controller.uiState.isVisible)
+        XCTAssertEqual(viewModel.status, .playing)
+    }
 }

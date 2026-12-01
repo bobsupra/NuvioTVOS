@@ -772,6 +772,56 @@ final class PlayerControlsSettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testStartupFocusMovesFromSettingsOnceThePlaybackStarts() {
+        let order: [PlayerControlFocus] = [.episodes, .subtitles, .settings]
+        XCTAssertEqual(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .settings, isLiveStream: false, transportFocusOrder: order, canMoveFocus: true
+            ),
+            .timeline,
+            "Focus the controls got before the timeline could take it must move to the timeline"
+        )
+        XCTAssertEqual(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .settings, isLiveStream: true, transportFocusOrder: order, canMoveFocus: true
+            ),
+            .episodes,
+            "A live stream starts on its first transport button"
+        )
+        XCTAssertNil(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .settings, isLiveStream: true, transportFocusOrder: [.settings], canMoveFocus: true
+            ),
+            "With only \"…\" in a live stream's row there is nowhere else to go"
+        )
+        XCTAssertNil(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .episodes, isLiveStream: false, transportFocusOrder: order, canMoveFocus: true
+            ),
+            "Focus on another control stays where it is"
+        )
+        XCTAssertNil(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: nil, isLiveStream: false, transportFocusOrder: order, canMoveFocus: true
+            )
+        )
+        XCTAssertNil(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .settings, isLiveStream: false, transportFocusOrder: order, canMoveFocus: false
+            ),
+            "A menu, panel, prompt or overlay keeps focus where it is"
+        )
+        XCTAssertEqual(
+            PlayerControlsStartupFocusPolicy.initialFocus(isLiveStream: false, transportFocusOrder: order),
+            .timeline
+        )
+        XCTAssertEqual(
+            PlayerControlsStartupFocusPolicy.initialFocus(isLiveStream: true, transportFocusOrder: []),
+            .settings
+        )
+    }
+
+    @MainActor
     func testVerticalNavigationFromTimelineAndSkipSegment() {
         XCTAssertEqual(
             PlayerControlsVerticalNavigationPolicy.timelineUpTarget(transportFocusOrder: [.episodes, .subtitles, .settings]),
@@ -3594,6 +3644,68 @@ final class ExternalPlayerTests: XCTestCase {
             XCTAssertNotNil(player.menuIcon, player.rawValue)
         }
         XCTAssertTrue(ExternalPlayer.builtIn.isInstalled)
+    }
+
+    /// Every stream card's Play with menu reads these: each player's app is
+    /// looked up once, and its menu icon drawn once, until Nuvio is active again.
+    @MainActor
+    func testExternalPlayersAreLookedUpAndTheirIconsDrawnOnce() {
+        let cache = ExternalPlayerInstallCache()
+        var asked: [String] = []
+        cache.probe = { url in
+            asked.append(url.scheme ?? "")
+            return url.scheme == ExternalPlayer.infuse.probeScheme
+        }
+        for _ in 0..<3 {
+            XCTAssertTrue(cache.isInstalled(.builtIn))
+            XCTAssertTrue(cache.isInstalled(.infuse))
+            XCTAssertFalse(cache.isInstalled(.vlc))
+        }
+        XCTAssertEqual(asked, ["infuse", "vlc"])
+
+        let icon = cache.menuIcon(.vlc)
+        XCTAssertNotNil(icon)
+        XCTAssertTrue(icon === cache.menuIcon(.vlc), "the faded icon is drawn once")
+        XCTAssertEqual(asked, ["infuse", "vlc"])
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(cache.isInstalled(.vlc))
+        XCTAssertEqual(asked, ["infuse", "vlc", "vlc"], "asked again once Nuvio is active again")
+        XCTAssertFalse(icon === cache.menuIcon(.vlc))
+    }
+
+    /// The first return within six hours of opening an external player skips
+    /// Choose Profile on Return; later returns and stale marks don't.
+    func testOnlyTheFirstRecentReturnFromAnExternalPlayerCounts() throws {
+        let suiteName = "PlayerControlsSettingsTests.externalReturn"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let opened = Date(timeIntervalSince1970: 1_800_000_000)
+        let window = ExternalPlayerReturn.window
+
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened, defaults: defaults))
+
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        XCTAssertTrue(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(2 * 60 * 60), defaults: defaults))
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(2 * 60 * 60 + 5), defaults: defaults))
+
+        // The window ends at six hours exactly.
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        XCTAssertTrue(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(window - 1), defaults: defaults))
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(window), defaults: defaults))
+        XCTAssertNil(defaults.object(forKey: ExternalPlayerReturn.key))
+
+        // A clock set back since the player opened doesn't count either.
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(-60), defaults: defaults))
+        XCTAssertNil(defaults.object(forKey: ExternalPlayerReturn.key))
+
+        // A player that didn't open leaves nothing behind.
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        ExternalPlayerReturn.clear(defaults: defaults)
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened, defaults: defaults))
     }
 
     /// With Nuvio Branding on, the built-in player shows the chosen Nuvio icon.

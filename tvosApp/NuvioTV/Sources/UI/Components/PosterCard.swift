@@ -114,6 +114,21 @@ enum AppCardStyle {
         CardSizeOption.from(rawValue: rawValue).scale
     }
 
+    /// A base dimension scaled by the card-size multiplier, rounded to whole points. The single
+    /// definition every grid/card metric uses instead of its own `round(base * scale)` helper.
+    static func scaled(_ base: CGFloat, by scale: CGFloat) -> CGFloat {
+        round(base * scale)
+    }
+
+    /// How many columns of scaled cards fit the width `standardCount` standard cards occupy, so
+    /// larger cards reflow into fewer columns (and smaller into more) without overflowing.
+    static func columnsFitting(standardCount: Int, baseWidth: CGFloat, gap: CGFloat, scale: CGFloat) -> Int {
+        let bound = baseWidth * CGFloat(standardCount) + gap * CGFloat(standardCount - 1)
+        let step = scaled(baseWidth, by: scale) + gap
+        guard step > 0 else { return 1 }
+        return max(1, Int((bound + gap) / step))
+    }
+
     static func posterWidth(base: CGFloat = 210, for sizeRawValue: String?) -> CGFloat {
         round(base * cardSizeScale(for: sizeRawValue))
     }
@@ -224,6 +239,10 @@ struct PosterCard: View {
     var layoutMode: String = "Modern"
     var showPosterLabels: Bool = false
     var smoothFocusAnimations: Bool = true
+    /// Whether growing into the backdrop animates, when it differs from
+    /// `smoothFocusAnimations`: Home's rows animate it even with Fast Horizontal
+    /// Navigation, which stops the focus-move animations.
+    var expandsWithAnimation: Bool? = nil
     var focusHighlighterEnabled: Bool = false
     /// Keeps the last-selected card visually outlined while an overlay owns
     /// tvOS focus. The parent supplies this for exactly one saved card.
@@ -241,11 +260,11 @@ struct PosterCard: View {
     var isWatched: Bool? = nil
     let onClick: () -> Void
 
-    private let landscapeTransitionDuration: TimeInterval = 0.3
     @Environment(\.cardAppearance) private var cardAppearance
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
     private var liquidGlassCards: Bool { cardAppearance.liquidGlassCards }
     private var focusedPosterBackdropEnabled: Bool { cardAppearance.focusedPosterBackdropEnabled }
     private var continueWatchingBlurNextUp: Bool { cardAppearance.continueWatchingBlurNextUp }
@@ -395,11 +414,11 @@ struct PosterCard: View {
             isEnabled: isEffectivelyAlwaysLandscape
         )
         .zIndex(showsFocusedAppearance ? 1 : 0)
-        // Critically damped — no overshoot when expanding to landscape on Home.
+        // Critically damped, no overshoot, and the row's own curve for the same change.
         .animation(
-            effectiveSmoothFocus
-                ? .spring(response: landscapeTransitionDuration, dampingFraction: 1.0)
-                : nil,
+            effectiveLandscape
+                ? (animatesBackdropExpansion ? TVHomeLayout.backdropExpandAnimation : nil)
+                : (effectiveSmoothFocus ? TVHomeLayout.backdropCollapseAnimation : nil),
             value: effectiveLandscape
         )
     }
@@ -637,14 +656,15 @@ struct PosterCard: View {
                         .frame(maxWidth: cardWidth * 0.82, alignment: .leading)
                         .padding(EdgeInsets(top: 22, leading: 22, bottom: 54, trailing: 22))
                 } else if let logoURL = landscapeLogoURL {
-                    AsyncImage(url: logoURL) { phase in
-                        if case .success(let image) = phase {
-                            image
-                                .resizable()
-                                .scaledToFit()
-                        } else {
-                            fallbackTitle
-                        }
+                    CachedRemoteImage(
+                        url: logoURL,
+                        displayLength: max(landscapeLogoWidth, landscapeLogoHeight)
+                    ) { image in
+                        image
+                            .resizable()
+                            .scaledToFit()
+                    } placeholder: {
+                        fallbackTitle
                     }
                     .frame(width: landscapeLogoWidth, height: landscapeLogoHeight, alignment: .leading)
                     .padding(22)
@@ -735,10 +755,20 @@ struct PosterCard: View {
                             .fill(continueBadgeFill)
                     }
                 }
-                .padding(.top, 16)
+                .padding(.top, continueBadgeTopInset)
                 .padding(.bottom, 16)
                 .padding(.horizontal, effectiveLandscape ? 16 : 8)
         }
+    }
+
+    /// Art from Settings → Custom Poster URL often has its own tags printed
+    /// along the top (quality, "New Season", rankings). Over that art the
+    /// badge sits below that strip instead of covering it.
+    private var continueBadgeTopInset: CGFloat {
+        let showsCustomArt = effectiveLandscape
+            ? usesLoadedCustomLandscapeArtwork
+            : customPortraitArtworkURL != nil
+        return showsCustomArt ? 52 : 16
     }
 
     private var continueBadgeFill: Color {
@@ -834,6 +864,10 @@ struct PosterCard: View {
         smoothFocusAnimations
     }
 
+    private var animatesBackdropExpansion: Bool {
+        expandsWithAnimation ?? smoothFocusAnimations
+    }
+
     private var effectiveFocusHighlighter: Bool {
         focusHighlighterEnabled
     }
@@ -911,12 +945,12 @@ struct PosterCard: View {
 
     private var cardWidth: CGFloat {
         if effectiveLandscape {
-            return effectiveHomeLayout == "Compact" ? 454 : 560
+            return round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
         }
         if tileShape == .square || meta.tileShape == .square {
-            return effectiveHomeLayout == "Compact" ? 255 : 315
+            return round((effectiveHomeLayout == "Compact" ? 255 : 315) * cardSizeScale)
         }
-        return effectiveHomeLayout == "Compact" ? 170 : 210
+        return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
     }
 
     /// Keep the focusable surface aligned with the standard portrait column
@@ -924,16 +958,16 @@ struct PosterCard: View {
     /// but tvOS should use the leading edge for vertical row matching.
     private var layoutWidth: CGFloat {
         if effectiveLandscape {
-            return effectiveHomeLayout == "Compact" ? 170 : 210
+            return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
         }
         if tileShape == .square || meta.tileShape == .square {
             return cardWidth
         }
-        return effectiveHomeLayout == "Compact" ? 170 : 210
+        return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
     }
 
     private var cardHeight: CGFloat {
-        effectiveHomeLayout == "Compact" ? 255 : 315
+        round((effectiveHomeLayout == "Compact" ? 255 : 315) * cardSizeScale)
     }
 
     private var totalCardHeight: CGFloat {
@@ -981,16 +1015,17 @@ struct PosterCard: View {
         customPosterURLPattern: String = "",
         customPosterScreen: CustomPosterScreen = .home,
         customPosterEnabledScreens: String = "all",
+        cardSizeScale: CGFloat = 1.0,
         displayScale: CGFloat = 2.0
     ) -> PosterArtworkCache.PrefetchRequest? {
         let effectiveLayout = homeLayout == "Classic" ? "Modern" : homeLayout
-        let cardHeight: CGFloat = effectiveLayout == "Compact" ? 255 : 315
+        let cardHeight: CGFloat = round((effectiveLayout == "Compact" ? 255 : 315) * cardSizeScale)
         let isAlwaysLandscape = tileShape == .landscape
         let width: CGFloat
         let rawURL: String?
 
         if isAlwaysLandscape {
-            width = effectiveLayout == "Compact" ? 454 : 560
+            width = round((effectiveLayout == "Compact" ? 454 : 560) * cardSizeScale)
             if continueEpisodeText != nil,
                let continueEpisodeArtworkURL, !continueEpisodeArtworkURL.isEmpty {
                 rawURL = continueEpisodeArtworkURL
@@ -1018,7 +1053,7 @@ struct PosterCard: View {
                 shape: "square"
             ) ?? meta.posterUrl
         } else {
-            width = effectiveLayout == "Compact" ? 170 : 210
+            width = round((effectiveLayout == "Compact" ? 170 : 210) * cardSizeScale)
             rawURL = CustomPosterURLResolver.resolve(
                 pattern: customPosterURLPattern,
                 meta: meta,
@@ -1112,11 +1147,11 @@ struct PosterCard: View {
     }
 
     private var artworkDecodeWidth: CGFloat {
-        effectiveLandscape ? (effectiveHomeLayout == "Compact" ? 454 : 560) : cardWidth
+        effectiveLandscape ? round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale) : cardWidth
     }
 
     private var landscapeArtworkDecodeWidth: CGFloat {
-        effectiveHomeLayout == "Compact" ? 454 : 560
+        round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
     }
 
     private var focusedBorderWidth: CGFloat {
@@ -1295,6 +1330,7 @@ extension PosterCard: Equatable {
             && lhs.layoutMode == rhs.layoutMode
             && lhs.showPosterLabels == rhs.showPosterLabels
             && lhs.smoothFocusAnimations == rhs.smoothFocusAnimations
+            && lhs.expandsWithAnimation == rhs.expandsWithAnimation
             && lhs.focusHighlighterEnabled == rhs.focusHighlighterEnabled
             && lhs.retainFocusAppearance == rhs.retainFocusAppearance
             && lhs.allowsFocus == rhs.allowsFocus
@@ -1367,6 +1403,11 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         } else {
             context.coordinator.checkReadiness(layer: uiView.playerLayer, player: player)
         }
+    }
+
+    static func dismantleUIView(_ uiView: TrailerPlayerLayerView, coordinator: Coordinator) {
+        coordinator.cleanup()
+        uiView.playerLayer.player = nil
     }
 
     final class Coordinator {
@@ -1444,7 +1485,7 @@ struct TrailerPlayerSurface: UIViewRepresentable {
             }
         }
 
-        private func cleanup() {
+        func cleanup() {
             readyObserver?.invalidate()
             readyObserver = nil
             itemStatusObserver?.invalidate()
@@ -1455,11 +1496,72 @@ struct TrailerPlayerSurface: UIViewRepresentable {
                 observedPlayer.removeTimeObserver(timeObserver)
             }
             timeObserver = nil
+            observedPlayer = nil
+            observedLayer = nil
         }
 
         deinit {
             cleanup()
         }
+    }
+}
+
+/// Holds `TrailerPreviewPlayer`'s `AVPlayer` in `@StateObject` so parent body
+/// rebuilds never eagerly allocate and discard a throwaway `AVPlayer` (and its
+/// `PlayerRemoteXPC` connection) on the main thread, and detaches/releases the
+/// active `AVPlayerItem` off the main thread when the preview leaves.
+private final class TrailerPreviewPlayerHolder: ObservableObject {
+    private static let teardownQueue = DispatchQueue(
+        label: "tv.nuvio.trailer-preview.teardown",
+        qos: .utility
+    )
+
+    @Published private(set) var player: AVPlayer?
+    weak var attachedLayer: AVPlayerLayer?
+    var latestPlaybackSeconds: Double = 0
+    var latestPlaybackSource: TrailerPlaybackSource?
+
+    init() {
+        player = AVPlayer()
+    }
+
+    @MainActor
+    @discardableResult
+    func ensurePlayer() -> AVPlayer {
+        if let player {
+            return player
+        }
+        let created = AVPlayer()
+        player = created
+        return created
+    }
+
+    @MainActor
+    func detachAndReleasePlayer() {
+        attachedLayer?.player = nil
+        attachedLayer = nil
+        latestPlaybackSeconds = 0
+        latestPlaybackSource = nil
+        guard let oldPlayer = player else { return }
+        player = nil
+        Self.releasePlayerOffMain(oldPlayer)
+    }
+
+    private static func releasePlayerOffMain(_ oldPlayer: AVPlayer) {
+        oldPlayer.pause()
+        guard oldPlayer.currentItem != nil else { return }
+        teardownQueue.async {
+            oldPlayer.replaceCurrentItem(with: nil)
+        }
+    }
+
+    deinit {
+        if Thread.isMainThread {
+            attachedLayer?.player = nil
+        }
+        attachedLayer = nil
+        guard let oldPlayer = player else { return }
+        Self.releasePlayerOffMain(oldPlayer)
     }
 }
 
@@ -1475,11 +1577,12 @@ struct TrailerPreviewPlayer: View {
     var onPlaybackProgress: ((Double, Double) -> Void)? = nil
     var onPlaybackUnavailable: (() -> Void)? = nil
 
-    @State private var player = AVPlayer()
+    @StateObject private var playerHolder = TrailerPreviewPlayerHolder()
     @State private var isRenderReady = false
     @State private var currentPlaybackSource: TrailerPlaybackSource?
     @State private var diagnosticObserver: TrailerAVPlayerDiagnosticObserver?
     @State private var timeObserverToken: Any?
+    @State private var timeObserverPlayer: AVPlayer?
     @State private var itemStatusObserver: NSKeyValueObservation?
     @State private var failedToEndObserver: NSObjectProtocol?
     @State private var didReportUnavailable = false
@@ -1489,11 +1592,22 @@ struct TrailerPreviewPlayer: View {
     private let resolver = YouTubeTrailerResolver.shared
 
     var body: some View {
-        TrailerPlayerSurface(player: player) {
-            guard !isRenderReady else { return }
-            isRenderReady = true
-            if wantsPlayback {
-                onPlaybackReady()
+        Group {
+            if let player = playerHolder.player {
+                TrailerPlayerSurface(
+                    player: player,
+                    onLayerAvailable: { layer in
+                        playerHolder.attachedLayer = layer
+                    }
+                ) {
+                    guard !isRenderReady else { return }
+                    isRenderReady = true
+                    if wantsPlayback {
+                        onPlaybackReady()
+                    }
+                }
+            } else {
+                Color.clear
             }
         }
         // Keep the landscape artwork visible while the trailer URL is
@@ -1501,18 +1615,22 @@ struct TrailerPreviewPlayer: View {
         .opacity(isVisible ? 1 : 0)
         .animation(.easeInOut(duration: 0.32), value: isVisible)
         .allowsHitTesting(false)
-        .onAppear { playbackActiveOverride = isActive }
+        .onAppear {
+            playbackActiveOverride = isActive
+            playerHolder.ensurePlayer()
+        }
         .task(id: previewIdentity) {
             await startPreview()
         }
         .onChange(of: isActive) { _, active in
             playbackActiveOverride = active
+            guard let player = playerHolder.player else { return }
             if active {
                 if isPlaybackUnavailable {
                     reportPlaybackUnavailable()
                     return
                 }
-                applySoundPreference(soundEnabled)
+                applySoundPreference(soundEnabled, to: player)
                 player.play()
                 if isRenderReady { onPlaybackReady() }
             } else {
@@ -1520,12 +1638,14 @@ struct TrailerPreviewPlayer: View {
             }
         }
         .onChange(of: soundEnabled) { _, soundEnabled in
-            applySoundPreference(soundEnabled)
+            guard let player = playerHolder.player else { return }
+            applySoundPreference(soundEnabled, to: player)
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: RunLoop.main)
         ) { notification in
             guard let item = notification.object as? AVPlayerItem,
+                  let player = playerHolder.player,
                   item == player.currentItem else {
                 return
             }
@@ -1538,16 +1658,15 @@ struct TrailerPreviewPlayer: View {
             diagnosticObserver = nil
             cleanupTimeObserver()
             cleanupFailureObservers()
-            let seconds = player.currentTime().seconds
+            let seconds = playerHolder.latestPlaybackSeconds
             if seconds > 0.1 && !seconds.isNaN && !seconds.isInfinite {
                 TrailerPlaybackHandoff.shared.recordHandoff(
                     metaId: meta.id,
                     time: seconds,
-                    playbackSource: currentPlaybackSource
+                    playbackSource: playerHolder.latestPlaybackSource ?? currentPlaybackSource
                 )
             }
-            player.pause()
-            player.replaceCurrentItem(with: nil)
+            playerHolder.detachAndReleasePlayer()
         }
     }
 
@@ -1571,6 +1690,11 @@ struct TrailerPreviewPlayer: View {
         isPlaybackUnavailable = false
         diagnosticObserver?.invalidate()
         diagnosticObserver = nil
+        cleanupTimeObserver()
+        cleanupFailureObservers()
+        if playerHolder.player?.currentItem != nil {
+            playerHolder.detachAndReleasePlayer()
+        }
 
         let playbackSource = await resolver.resolvePreview(for: meta)
         guard !Task.isCancelled else { return }
@@ -1585,6 +1709,8 @@ struct TrailerPreviewPlayer: View {
         }
 
         currentPlaybackSource = playbackSource
+        playerHolder.latestPlaybackSource = playbackSource
+        playerHolder.latestPlaybackSeconds = 0
 
         guard let item = playbackSource.makePlayerItem(preferredForwardBufferDuration: 2.0) else {
             TrailerPlaybackDiagnostics.shared.recordPlaybackFailed(token: diagToken, errorDescription: "Invalid trailer URL")
@@ -1594,6 +1720,7 @@ struct TrailerPreviewPlayer: View {
         }
         guard !Task.isCancelled else { return }
 
+        let player = playerHolder.ensurePlayer()
         diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: diagToken)
         player.replaceCurrentItem(with: item)
         // Settings → Focus Preview → Trailer Start Time.
@@ -1604,33 +1731,37 @@ struct TrailerPreviewPlayer: View {
             // held until the item loads.
             item.seek(to: CMTime(seconds: Double(startSeconds), preferredTimescale: 600), completionHandler: nil)
         }
-        observePlaybackFailure(for: item)
-        applySoundPreference(soundEnabled)
-        setupTimeObserver()
+        observePlaybackFailure(for: item, player: player)
+        applySoundPreference(soundEnabled, to: player)
+        setupTimeObserver(for: player)
         if wantsPlayback {
             player.play()
         }
     }
 
-    private func setupTimeObserver() {
+    private func setupTimeObserver(for player: AVPlayer) {
         cleanupTimeObserver()
         let metaId = meta.id
         let source = currentPlaybackSource
-        let previewPlayer = player
         let progressCallback = onPlaybackProgress
+        let holder = playerHolder
+        timeObserverPlayer = player
         timeObserverToken = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
             queue: .main
-        ) { time in
+        ) { [weak player] time in
             let seconds = time.seconds
             let duration = progressCallback == nil
                 ? .nan
-                : previewPlayer.currentItem?.duration.seconds ?? .nan
+                : player?.currentItem?.duration.seconds ?? .nan
             let shouldReportProgress = progressCallback != nil && seconds.isFinite && seconds >= 0
                 && duration.isFinite && duration > 0
             let shouldRecordHandoff = seconds > 0.1 && seconds.isFinite
             if shouldReportProgress || shouldRecordHandoff {
                 MainActor.assumeIsolated {
+                    if shouldRecordHandoff {
+                        holder.latestPlaybackSeconds = seconds
+                    }
                     if shouldReportProgress {
                         progressCallback?(seconds, duration)
                     }
@@ -1646,14 +1777,13 @@ struct TrailerPreviewPlayer: View {
         }
     }
 
-    private func observePlaybackFailure(for item: AVPlayerItem) {
+    private func observePlaybackFailure(for item: AVPlayerItem, player: AVPlayer) {
         guard onPlaybackUnavailable != nil else { return }
         itemStatusObserver?.invalidate()
-        let previewPlayer = player
-        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { observedItem, _ in
+        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak player] observedItem, _ in
             guard observedItem.status == .failed else { return }
             Task { @MainActor in
-                guard observedItem == previewPlayer.currentItem else { return }
+                guard let player, observedItem == player.currentItem else { return }
                 self.reportPlaybackUnavailable()
             }
         }
@@ -1661,20 +1791,21 @@ struct TrailerPreviewPlayer: View {
             forName: .AVPlayerItemFailedToPlayToEndTime,
             object: item,
             queue: .main
-        ) { notification in
-            guard let failedItem = notification.object as? AVPlayerItem,
-                  failedItem == previewPlayer.currentItem else { return }
+        ) { [weak player] notification in
+            guard let failedItem = notification.object as? AVPlayerItem else { return }
             Task { @MainActor in
+                guard let player, failedItem == player.currentItem else { return }
                 self.reportPlaybackUnavailable()
             }
         }
     }
 
     private func cleanupTimeObserver() {
-        if let token = timeObserverToken {
-            player.removeTimeObserver(token)
-            timeObserverToken = nil
+        if let token = timeObserverToken, let observerPlayer = timeObserverPlayer {
+            observerPlayer.removeTimeObserver(token)
         }
+        timeObserverToken = nil
+        timeObserverPlayer = nil
     }
 
     private func cleanupFailureObservers() {
@@ -1696,7 +1827,7 @@ struct TrailerPreviewPlayer: View {
         onPlaybackUnavailable()
     }
 
-    private func applySoundPreference(_ soundEnabled: Bool) {
+    private func applySoundPreference(_ soundEnabled: Bool, to player: AVPlayer) {
         player.isMuted = !soundEnabled
         player.volume = soundEnabled ? 1 : 0
         guard soundEnabled, wantsPlayback else { return }
@@ -2783,6 +2914,74 @@ actor PosterArtworkCache {
     }
 }
 
+/// A remote image drawn through `PosterArtworkCache`, for the places `AsyncImage` was used on
+/// rows that scroll.
+///
+/// `AsyncImage` keeps nothing. Each time a row came back into view every image in it was
+/// requested again and decoded at its full size as the view committed, on the main thread, with
+/// the placeholder showing in between. This reads the decoded, display-sized image from memory
+/// at once when it is there. Otherwise it loads it off the main thread through the same disk
+/// cache, request de-duplication and decode limit as the posters.
+struct CachedRemoteImage<Content: View, Placeholder: View>: View {
+    private let url: URL
+    private let maxPixelSize: Int
+    private let content: (Image) -> Content
+    private let placeholder: () -> Placeholder
+
+    @State private var loaded: LoadedImage?
+
+    private struct LoadedImage {
+        let request: Request
+        let image: UIImage
+    }
+
+    private struct Request: Hashable {
+        let url: URL
+        let maxPixelSize: Int
+    }
+
+    /// - Parameter displayLength: the longer side the image is shown at, in points.
+    init(
+        url: URL,
+        displayLength: CGFloat,
+        @ViewBuilder content: @escaping (Image) -> Content,
+        @ViewBuilder placeholder: @escaping () -> Placeholder
+    ) {
+        self.url = url
+        self.maxPixelSize = max(160, Int((max(displayLength, 1) * UIScreen.main.scale).rounded(.up)))
+        self.content = content
+        self.placeholder = placeholder
+    }
+
+    private var request: Request {
+        Request(url: url, maxPixelSize: maxPixelSize)
+    }
+
+    private var resolvedImage: UIImage? {
+        if let loaded, loaded.request == request { return loaded.image }
+        return PosterArtworkCache.shared.cachedImage(for: url, maxPixelSize: maxPixelSize)
+    }
+
+    var body: some View {
+        Group {
+            if let image = resolvedImage {
+                content(Image(uiImage: image))
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: request) {
+            let pending = request
+            guard resolvedImage == nil else { return }
+            guard let image = await PosterArtworkCache.shared.image(
+                for: pending.url,
+                maxPixelSize: pending.maxPixelSize
+            ), !Task.isCancelled else { return }
+            loaded = LoadedImage(request: pending, image: image)
+        }
+    }
+}
+
 /// Coil naturally keeps decode work bounded. Match that behavior so mounting a
 /// newly visible Home shelf cannot fan out into a burst of AppleJPEG workers.
 private actor PosterDecodeLimiter {
@@ -2856,12 +3055,18 @@ actor PosterDiskCache {
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    func data(for url: URL) -> (data: Data, isFresh: Bool)? {
+    /// Reads do not take the actor's turn. Isolated, a card's cached poster waited behind every
+    /// queued `store` (an atomic write each) and behind `trim`, which walks the whole directory,
+    /// so a row scrolled into view during a prefetch burst showed placeholders for art already
+    /// on disk. A read touches only the immutable `directory`; a file is replaced by an atomic
+    /// rename and a mapped file outlives its removal, so it sees a whole file or none.
+    /// `async` keeps the read off the caller's actor (the cards ask from the main actor).
+    nonisolated func data(for url: URL) async -> (data: Data, isFresh: Bool)? {
         let file = fileURL(for: url)
         guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             return nil
         }
-        guard let attributes = try? fileManager.attributesOfItem(atPath: file.path),
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
               let modified = attributes[.modificationDate] as? Date else {
             return (data, false)
         }
@@ -2878,7 +3083,7 @@ actor PosterDiskCache {
         trim()
     }
 
-    private func fileURL(for url: URL) -> URL {
+    nonisolated private func fileURL(for url: URL) -> URL {
         // A poster URL can carry query parameters and characters a file name
         // cannot, so hash it rather than sanitising it.
         let digest = SHA256.hash(data: Data("\(Self.storageVersion):\(url.absoluteString)".utf8))

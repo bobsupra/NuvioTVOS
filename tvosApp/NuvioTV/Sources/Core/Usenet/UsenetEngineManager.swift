@@ -19,6 +19,8 @@ struct UsenetStreamStats: Equatable, Sendable {
     var diskFreeBytes: Int64 = -1
     var cacheHitRate: Double?
     var missingArticles = 0
+    /// Articles no server had an intact copy of (bad CRC), played as they came.
+    var damagedArticles = 0
     var fallbackArticles = 0
     /// Connections closed and opened again (idle too long, or dropped).
     var reconnects = 0
@@ -28,6 +30,8 @@ struct UsenetStreamStats: Equatable, Sendable {
     var kind = ""
     var fileSize: Int64 = 0
     var speedLimitMbps = 0
+    /// Read-ahead requests per connection at once; 1 when pipelining is off.
+    var pipelineDepth = 1
 
     var downloadRateFormatted: String {
         ByteCountFormatter.string(fromByteCount: Int64(downloadRate), countStyle: .file) + "/s"
@@ -48,6 +52,7 @@ struct UsenetStreamStats: Equatable, Sendable {
         if configuredConnections > totalConnections { connections += " (\(configuredConnections) set)" }
         var parts = [host, connections, downloadRateFormatted]
         if speedLimitMbps > 0 { parts.append("max \(speedLimitMbps) Mbit/s") }
+        if pipelineDepth > 1 { parts.append("pipeline ×\(pipelineDepth)") }
         return parts.joined(separator: " · ")
     }
 
@@ -56,6 +61,7 @@ struct UsenetStreamStats: Equatable, Sendable {
         var parts = ["ahead \(bufferedFormatted)"]
         if let cacheHitRate { parts.append("hit \(Int((cacheHitRate * 100).rounded()))%") }
         parts.append("missing \(missingArticles)")
+        if damagedArticles > 0 { parts.append("damaged \(damagedArticles)") }
         if fallbackArticles > 0 { parts.append("backup \(fallbackArticles)") }
         if reconnects > 0 { parts.append("reconnect \(reconnects)") }
         return parts.joined(separator: " · ")
@@ -95,6 +101,16 @@ final class UsenetEngineManager: ObservableObject {
     private var pool: UsenetConnectionPool?
     private var statsTask: Task<Void, Never>?
     private(set) var activeStreamURL: URL?
+    /// The playing stream, for remembering it damaged.
+    private var activeSpec: UsenetStreamSpec?
+    /// The uploads (`uploadIDs(of:)`) that failed to start or played damaged in this run of the
+    /// app, and the playing one's: automatic failover passes another indexer's copy of them by.
+    private var failedUploads = Set<String>()
+    private var activeUploadIDs = Set<String>()
+    /// The playing stream's servers, so a preparation for the same ones shares its pool.
+    private var activeServers: [UsenetServerConfig] = []
+    /// A stream got ready ahead (`prepare`): starting it skips the NZB, the file and the check.
+    private var preparedStart: PreparedStart?
     private var generation = 0
     /// The duration last passed to the session.
     private var reportedDuration: Double = 0
@@ -104,7 +120,10 @@ final class UsenetEngineManager: ObservableObject {
     /// Downloads and parses the NZB, connects to the servers, works out the
     /// file (also inside stored RAR sets and obfuscated releases), checks the
     /// release is complete and returns the local playback URL.
-    func startStream(_ spec: UsenetStreamSpec) async throws -> URL {
+    ///
+    /// `skippingFailedUploads` (automatic failover): an upload that failed already, from any
+    /// indexer, fails at once once its NZB is read, without connecting to a server.
+    func startStream(_ spec: UsenetStreamSpec, skippingFailedUploads: Bool = false) async throws -> URL {
         generation &+= 1
         let current = generation
         await stopCurrent()
@@ -116,17 +135,41 @@ final class UsenetEngineManager: ObservableObject {
             throw UsenetError.noServers
         }
 
-        let pool = UsenetConnectionPool(servers: servers, speedLimitMbps: UsenetSettings.speedLimitMbps())
+        let speedLimit = UsenetSettings.speedLimitMbps()
+        let pipelineDepth = UsenetSettings.pipelineDepth()
+        // The connections the stream list opened ahead for these servers, when there are.
+        let pool = await takeConnectedAhead(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
+            ?? UsenetConnectionPool(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
+        let prepared = takePrepared(spec)
+        var health: UsenetHealthCheck.Result?
+        var uploadIDs = Set<String>()
         do {
-            let nzb = try await Self.loadNZB(spec.nzbURL)
-            let resolver = UsenetReleaseResolver(nzb: nzb, pool: pool, mustInclude: spec.fileMustInclude, fileIdx: spec.fileIdx)
-            let source = try await resolver.resolve()
+            let source: UsenetStreamSource
+            if let prepared {
+                uploadIDs = prepared.uploadIDs
+                if skippingFailedUploads, !uploadIDs.isDisjoint(with: failedUploads) {
+                    usenetLog.notice("usenet: the same upload as a release that failed (another indexer's copy), skipped")
+                    throw UsenetError.releaseIncomplete
+                }
+                source = prepared.source
+                usenetLog.notice("usenet: \(source.name, privacy: .public) — got ready ahead, starting at once")
+            } else {
+                do {
+                    let ready = try await Self.readyRelease(
+                        spec,
+                        pool: pool,
+                        skippingFailedUploads: skippingFailedUploads,
+                        failedUploads: failedUploads
+                    )
+                    source = ready.source
+                    uploadIDs = ready.uploadIDs
+                } catch let failure as ReleaseCheckFailure {
+                    uploadIDs = failure.uploadIDs
+                    health = failure.health
+                    throw failure.underlying
+                }
+            }
             try Task.checkCancellation()
-
-            let health = try await UsenetHealthCheck.check(source, pool: pool)
-            usenetLog.notice("usenet: \(source.name, privacy: .public) [\(source.kind.rawValue, privacy: .public)] — \(source.volumes.count) file(s), \(health.missing)/\(health.checked) sampled articles missing")
-            guard UsenetHealthCheck.isPlayable(health) else { throw UsenetError.releaseIncomplete }
-
             // Off the main thread: it clears what an earlier stream left on disk.
             let diskBytes = UsenetSettings.diskReadAheadBytes()
             let diskReadAhead = await Task.detached(priority: .userInitiated) {
@@ -148,6 +191,9 @@ final class UsenetEngineManager: ObservableObject {
             self.server = server
             self.pool = pool
             self.activeStreamURL = url
+            self.activeSpec = spec
+            self.activeUploadIDs = uploadIDs
+            self.activeServers = servers
             activeStats = UsenetStreamStats(
                 totalConnections: pool.totalConnections,
                 configuredConnections: pool.totalConnections,
@@ -156,7 +202,8 @@ final class UsenetEngineManager: ObservableObject {
                 fileName: source.name,
                 kind: source.kind.rawValue,
                 fileSize: source.totalSize,
-                speedLimitMbps: pool.speedLimitMbps
+                speedLimitMbps: pool.speedLimitMbps,
+                pipelineDepth: pool.pipelineDepth
             )
             isStreaming = true
             Self.remember(source: spec.url.absoluteString, playback: url.absoluteString)
@@ -169,10 +216,121 @@ final class UsenetEngineManager: ObservableObject {
         } catch {
             await pool.shutdown()
             if (error as? UsenetError) == .nzbUnreadable { UsenetNZBCache.remove(spec.nzbURL) }
+            if let report = Self.startFailureReport(error, health: health) {
+                UsenetAvailabilityChecker.shared.recordPlayback(spec, report: report)
+            }
+            if Self.isReleaseProblem(error) { failedUploads.formUnion(uploadIDs) }
             lastError = error.localizedDescription
             usenetLog.error("usenet: start failed: \(error.localizedDescription, privacy: .public)")
             throw error
         }
+    }
+
+    /// What a start that failed for missing articles showed, for the stream list to remember:
+    /// the release check's numbers, or that it wouldn't start (its files' first articles gone).
+    nonisolated static func startFailureReport(_ error: Error, health: UsenetHealthCheck.Result?) -> UsenetAvailabilityReport? {
+        guard let usenet = error as? UsenetError,
+              usenet == .releaseIncomplete || usenet == .firstSegmentUnavailable else { return nil }
+        if let health, !UsenetHealthCheck.isPlayable(health) {
+            return UsenetAvailabilityReport(checked: health.checked, missing: health.missing,
+                                            tailMissing: health.tailMissing, nzbGaps: 0, missingVolumes: 0)
+        }
+        return UsenetAvailabilityReport(checked: 0, missing: 0, tailMissing: false, nzbGaps: 0,
+                                        missingVolumes: 0, playbackProblem: .wouldNotStart)
+    }
+
+    private struct ReleaseCheckFailure: Error {
+        let underlying: Error
+        let uploadIDs: Set<String>
+        let health: UsenetHealthCheck.Result?
+    }
+
+    /// The NZB read, the file worked out and the release checked: what a start waits for
+    /// before the session opens.
+    private static func readyRelease(
+        _ spec: UsenetStreamSpec,
+        pool: UsenetConnectionPool,
+        skippingFailedUploads: Bool = false,
+        failedUploads: Set<String> = []
+    ) async throws -> (source: UsenetStreamSource, uploadIDs: Set<String>) {
+        let nzb = try await loadNZB(spec.nzbURL)
+        let uploadIDs = uploadIDs(of: nzb)
+        if skippingFailedUploads, !uploadIDs.isDisjoint(with: failedUploads) {
+            usenetLog.notice("usenet: the same upload as a release that failed (another indexer's copy), skipped")
+            throw ReleaseCheckFailure(underlying: UsenetError.releaseIncomplete, uploadIDs: uploadIDs, health: nil)
+        }
+        var health: UsenetHealthCheck.Result?
+        do {
+            let resolver = UsenetReleaseResolver(nzb: nzb, pool: pool, mustInclude: spec.fileMustInclude, fileIdx: spec.fileIdx)
+            let source = try await resolver.resolve()
+            try Task.checkCancellation()
+            let checked = try await UsenetHealthCheck.check(source, pool: pool)
+            health = checked
+            usenetLog.notice("usenet: \(source.name, privacy: .public) [\(source.kind.rawValue, privacy: .public)] — \(source.volumes.count) file(s), \(checked.missing)/\(checked.checked) sampled articles missing")
+            guard UsenetHealthCheck.isPlayable(checked) else { throw UsenetError.releaseIncomplete }
+            return (source, uploadIDs)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw ReleaseCheckFailure(underlying: error, uploadIDs: uploadIDs, health: health)
+        }
+    }
+
+    // MARK: - Getting a stream ready ahead
+
+    private struct PreparedStart {
+        let url: URL
+        let source: UsenetStreamSource
+        let uploadIDs: Set<String>
+        let at: Date
+    }
+
+    /// How long a stream got ready ahead may wait to be started; the check is redone after.
+    static let preparedLifetime: TimeInterval = 30 * 60
+    /// Connections a preparation opens when it can't share the playing stream's.
+    static let preparationConnections = 2
+
+    /// Gets `spec` ready while another stream plays (the next episode): reads its NZB, works
+    /// out its file and checks the release, without stopping or slowing the playing stream.
+    /// It shares the playing stream's connections when the servers are the same (no more
+    /// connections than the plan allows), else opens two of its own. `startStream(spec)` then
+    /// skips all that. Throws what a start would (an incomplete release, say).
+    func prepare(_ spec: UsenetStreamSpec, skippingFailedUploads: Bool = false) async throws {
+        if let preparedStart, preparedStart.url == spec.url,
+           Date().timeIntervalSince(preparedStart.at) < Self.preparedLifetime { return }
+        let servers = UsenetSettings.servers(for: spec)
+        guard !servers.isEmpty else { throw UsenetError.noServers }
+        let shared = servers == activeServers ? self.pool : nil
+        let preparationPool = shared ?? UsenetConnectionPool(servers: servers.map {
+            UsenetServerConfig(host: $0.host, port: $0.port, useSSL: $0.useSSL, username: $0.username,
+                               password: $0.password, maxConnections: min($0.maxConnections, Self.preparationConnections))
+        })
+        do {
+            let ready = try await Self.readyRelease(
+                spec,
+                pool: preparationPool,
+                skippingFailedUploads: skippingFailedUploads,
+                failedUploads: failedUploads
+            )
+            if shared == nil { await preparationPool.shutdown() }
+            preparedStart = PreparedStart(url: spec.url, source: ready.source, uploadIDs: ready.uploadIDs, at: Date())
+        } catch let failure as ReleaseCheckFailure {
+            if shared == nil { await preparationPool.shutdown() }
+            usenetLog.notice("usenet: couldn't get the next stream ready: \(failure.underlying.localizedDescription, privacy: .public)")
+            throw failure.underlying
+        } catch {
+            if shared == nil { await preparationPool.shutdown() }
+            usenetLog.notice("usenet: couldn't get the next stream ready: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
+    }
+
+    /// The release `prepare` got ready for `spec`, once: nil when there is none or it waited too long.
+    private func takePrepared(_ spec: UsenetStreamSpec) -> PreparedStart? {
+        guard let preparedStart, preparedStart.url == spec.url else { return nil }
+        self.preparedStart = nil
+        guard Date().timeIntervalSince(preparedStart.at) < Self.preparedLifetime else { return nil }
+        return preparedStart
     }
 
     /// A delayed player exit only stops its own stream, never a newer one.
@@ -185,6 +343,100 @@ final class UsenetEngineManager: ObservableObject {
     func stopAll() async {
         generation &+= 1
         await stopCurrent()
+    }
+
+    // MARK: - Connected ahead
+
+    /// A pool with connections opened before Play, for the stream about to start.
+    private struct ConnectedAhead {
+        let servers: [UsenetServerConfig]
+        let speedLimitMbps: Int
+        let pipelineDepth: Int
+        let pool: UsenetConnectionPool
+        /// When it closes, unless a stream takes it or the stream list asks again.
+        var until: Date
+    }
+
+    private var connectedAhead: ConnectedAhead?
+    private var connectedAheadKeeper: Task<Void, Never>?
+
+    /// Connections opened ahead, to the first server: the ones a start needs first.
+    static let connectAheadCount = 4
+    /// How long they stay after the stream list last showed Usenet streams.
+    static let connectAheadLifetime: TimeInterval = 5 * 60
+    /// Providers drop connections idle for a minute or more (`UsenetConnectionPool.maxIdle`):
+    /// one idle this long asks the server something, checked this often.
+    static let keepAliveAfter: Duration = .seconds(25)
+    static let keepAliveCheckEvery: Duration = .seconds(10)
+
+    /// The stream list shows Usenet streams: opens a few connections to their first server
+    /// ahead and keeps them alive, so playing one skips connecting, TLS and the login (about
+    /// 0.2 s each). Nothing while a stream plays: it holds its own connections.
+    func connectAhead(for spec: UsenetStreamSpec) {
+        guard !isStreaming else { return }
+        let servers = UsenetSettings.servers(for: spec)
+        guard let first = servers.first else { return }
+        let speedLimit = UsenetSettings.speedLimitMbps()
+        let pipelineDepth = UsenetSettings.pipelineDepth()
+        let until = Date().addingTimeInterval(Self.connectAheadLifetime)
+        if var ready = connectedAhead, ready.servers == servers,
+           ready.speedLimitMbps == speedLimit, ready.pipelineDepth == pipelineDepth {
+            ready.until = until
+            connectedAhead = ready
+            return
+        }
+        if let old = connectedAhead { Task { await old.pool.shutdown() } }
+        let pool = UsenetConnectionPool(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
+        connectedAhead = ConnectedAhead(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth, pool: pool, until: until)
+        let count = min(Self.connectAheadCount, first.maxConnections)
+        let host = first.host
+        Task {
+            let opened = await pool.connectAhead(count: count)
+            usenetLog.info("usenet: \(host, privacy: .public) connected ahead, \(opened) of \(count) connection(s)")
+        }
+        startConnectedAheadKeeper()
+    }
+
+    /// Keeps the connections opened ahead alive until a stream takes them, and closes them
+    /// once `connectAheadLifetime` passed without one.
+    private func startConnectedAheadKeeper() {
+        guard connectedAheadKeeper == nil else { return }
+        connectedAheadKeeper = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.keepAliveCheckEvery)
+                guard let self, !Task.isCancelled else { return }
+                guard let ready = self.connectedAhead else {
+                    self.connectedAheadKeeper = nil
+                    return
+                }
+                if Date() > ready.until {
+                    self.connectedAhead = nil
+                    self.connectedAheadKeeper = nil
+                    await ready.pool.shutdown()
+                    return
+                }
+                let dropped = await ready.pool.keepIdleAlive(after: Self.keepAliveAfter)
+                if dropped > 0 {
+                    usenetLog.info("usenet: \(dropped) connection(s) opened ahead were closed by the server")
+                }
+            }
+        }
+    }
+
+    /// The pool connected ahead when it is for exactly these servers and speed limit, for the
+    /// stream starting. One for other servers is closed.
+    private func takeConnectedAhead(servers: [UsenetServerConfig], speedLimitMbps: Int, pipelineDepth: Int) async -> UsenetConnectionPool? {
+        guard let ready = connectedAhead else { return nil }
+        connectedAhead = nil
+        connectedAheadKeeper?.cancel()
+        connectedAheadKeeper = nil
+        guard ready.servers == servers, ready.speedLimitMbps == speedLimitMbps, ready.pipelineDepth == pipelineDepth else {
+            await ready.pool.shutdown()
+            return nil
+        }
+        let idle = await ready.pool.idleConnections
+        usenetLog.info("usenet: starting with \(idle) connection(s) opened ahead")
+        return ready.pool
     }
 
     /// Errors where another release of the same title may well work, so the
@@ -207,6 +459,9 @@ final class UsenetEngineManager: ObservableObject {
         self.server = nil
         self.pool = nil
         activeStreamURL = nil
+        activeSpec = nil
+        activeUploadIDs = []
+        activeServers = []
         reportedDuration = 0
         isStreaming = false
         activeStats = UsenetStreamStats()
@@ -221,6 +476,9 @@ final class UsenetEngineManager: ObservableObject {
     func reportDuration(_ duration: Double, playbackURL: String?) {
         guard let session, let activeStreamURL, playbackURL == activeStreamURL.absoluteString,
               duration.isFinite, duration > 60, abs(duration - reportedDuration) > 1 else { return }
+        // The first time: the player opened the file and read its length, so the release
+        // plays on these servers.
+        if reportedDuration == 0, let activeSpec { UsenetAvailabilityChecker.shared.recordPlayed(activeSpec) }
         reportedDuration = duration
         Task { await session.setDuration(duration) }
     }
@@ -229,6 +487,20 @@ final class UsenetEngineManager: ObservableObject {
         guard generation == self.generation else { return }
         damagedGeneration = generation
         if let activeStreamURL { damagedStreamURL = activeStreamURL }
+        if let activeSpec {
+            UsenetAvailabilityChecker.shared.recordPlayback(activeSpec, report: UsenetAvailabilityReport(
+                checked: 0, missing: 0, tailMissing: false, nzbGaps: 0, missingVolumes: 0, playbackProblem: .damaged
+            ))
+        }
+        failedUploads.formUnion(activeUploadIDs)
+    }
+
+    /// What identifies an upload whichever indexer's NZB lists it: the message-ID of the first
+    /// article of each file played from (not its PAR2, NFO and such). Indexers write NZBs from
+    /// the same articles, so another indexer's copy shares them; a repost has new ones.
+    nonisolated static func uploadIDs(of nzb: UsenetNZB) -> Set<String> {
+        let content = nzb.files.filter { !$0.isSidecar }
+        return Set((content.isEmpty ? nzb.files : content).compactMap { $0.segments.first?.messageID })
     }
 
     // MARK: - Which add-on stream a playback URL came from
@@ -249,6 +521,20 @@ final class UsenetEngineManager: ObservableObject {
         defer { historyLock.unlock() }
         if sourceByPlaybackURL.count > 64 { sourceByPlaybackURL.removeAll() }
         sourceByPlaybackURL[playback] = canonical
+    }
+
+    /// A Usenet stream is among the ones that failed (its local playback URL, or its source).
+    nonisolated static func includesUsenet(_ failedURLs: Set<String>) -> Bool {
+        failedURLs.contains { UsenetStreamSpec.isUsenetURL($0) || UsenetStreamServer.isStreamURL(URL(string: $0)) }
+    }
+
+    /// The order to try sources in after a Usenet stream failed: the other Usenet streams first,
+    /// as ranked, then the rest. Someone playing Usenet wants Usenet again, not whatever ranks
+    /// first overall (a torrent, a debrid link).
+    nonisolated static func usenetFirst(_ streams: [NuvioStream]) -> [NuvioStream] {
+        let usenet = streams.filter { UsenetStreamSpec.isUsenetURL($0.directURL) }
+        guard !usenet.isEmpty else { return streams }
+        return usenet + streams.filter { !UsenetStreamSpec.isUsenetURL($0.directURL) }
     }
 
     /// Failover excludes the local playback URLs that failed; each Usenet
@@ -291,6 +577,7 @@ final class UsenetEngineManager: ObservableObject {
                 stats.diskBudgetBytes = sessionStats.diskBudgetBytes
                 stats.diskFreeBytes = sessionStats.diskFreeBytes
                 stats.missingArticles = sessionStats.missingArticles
+                stats.damagedArticles = sessionStats.damagedArticles
                 stats.cacheHitRate = lookups > 0 ? Double(sessionStats.cacheHits) / Double(lookups) : nil
                 if stats != self.activeStats { self.activeStats = stats }
                 // Twice a second: the seek bar draws the read-ahead from these, and a seek
@@ -315,4 +602,12 @@ final class UsenetEngineManager: ObservableObject {
         UsenetNZBCache.store(data, for: url)
         return nzb
     }
+}
+
+/// While on (`UsenetPreparation.$isAhead.withValue(true) { … }`), a Usenet stream picked for
+/// playback is only got ready (`UsenetEngineManager.prepare`), not started, and its
+/// `nuvio-usenet://` URL comes back: the stream playing now keeps going. The player starts it
+/// when the next episode begins.
+enum UsenetPreparation {
+    @TaskLocal static var isAhead = false
 }

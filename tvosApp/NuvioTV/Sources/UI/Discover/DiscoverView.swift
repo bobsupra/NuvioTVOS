@@ -47,6 +47,7 @@ struct DiscoverSection: View {
     @Environment(\.isEnabled) private var isEnabled
     @Binding private var parentTransitionActive: Bool
     @AppStorage(SettingsKey.hideUnreleased) private var hideUnreleased = false
+    @Environment(\.cardAppearance) private var cardAppearance
 
     init(
         onContentClick: @escaping (String, String) -> Void,
@@ -318,7 +319,7 @@ struct DiscoverSection: View {
                             onLongPress: onLongPress.map { cb in { cb(item) } },
                             onMove: { direction in
                                 if isBesideKeyboard {
-                                    let colCount = columnCount ?? 5
+                                    let colCount = effectiveColumnCount ?? 5
                                     if index % colCount == 0, direction == .left {
                                         focusedCardID = nil
                                         onFocusExit?()
@@ -337,7 +338,7 @@ struct DiscoverSection: View {
                         .cardSnapshot(GridCardSnapshotKey(
                             meta: item,
                             index: index,
-                            columns: columnCount ?? 0,
+                            columns: effectiveColumnCount ?? 0,
                             mode: isBesideKeyboard ? 1 : 0,
                             retainsFocusAppearance: overlayRestoreCardID == item.id,
                             width: posterWidth
@@ -380,12 +381,25 @@ struct DiscoverSection: View {
         return visibleItems.first?.id
     }
 
-    private var posterWidth: CGFloat { DiscoverGridMetrics.posterWidth }
+    private var posterWidth: CGFloat { round(DiscoverGridMetrics.posterWidth * cardAppearance.sizeScale) }
     private var posterGap: CGFloat { isBesideKeyboard || columnCount != nil ? 28 : DiscoverGridMetrics.posterGap }
 
+    /// Fixed-column layouts (full-screen Discover, or beside the keyboard) fit as many columns
+    /// as the standard content width allows at the current card size — more when cards are
+    /// small, fewer when large — so the row fills the width without overflowing. Returns nil
+    /// only for the truly adaptive layout.
+    private var effectiveColumnCount: Int? {
+        guard let base = columnCount ?? (isBesideKeyboard ? 5 : nil) else { return nil }
+        return AppCardStyle.columnsFitting(
+            standardCount: base,
+            baseWidth: DiscoverGridMetrics.posterWidth,
+            gap: posterGap,
+            scale: cardAppearance.sizeScale
+        )
+    }
+
     private var columns: [GridItem] {
-        let count = columnCount ?? (isBesideKeyboard ? 5 : nil)
-        if let count {
+        if let count = effectiveColumnCount {
             return Array(repeating: GridItem(.fixed(posterWidth), spacing: posterGap, alignment: .top), count: count)
         }
         return [GridItem(

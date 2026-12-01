@@ -165,6 +165,27 @@ final class PlaybackClock: ObservableObject {
     @Published var wheelAngle: Double = 0
 }
 
+/// Isolated debug HUD state so periodic telemetry refreshes only re-render the
+/// debug overlay itself rather than invalidating the full PlayerView tree.
+@MainActor
+final class PlaybackDebugHUDStore: ObservableObject {
+    @Published var info: PlaybackDebugInfo?
+    @Published var reason: String = ""
+    @Published var isVisible: Bool = false
+
+    func update(info: PlaybackDebugInfo?, reason: String, isVisible: Bool) {
+        if self.info != info {
+            self.info = info
+        }
+        if self.reason != reason {
+            self.reason = reason
+        }
+        if self.isVisible != isVisible {
+            self.isVisible = isVisible
+        }
+    }
+}
+
 struct PlayerToastItem: Equatable, Sendable, ExpressibleByStringLiteral {
     var message: String
     var avatarURL: String? = nil
@@ -486,11 +507,12 @@ class PlayerViewModel: ObservableObject {
 
     // MARK: - Post-Play Recommendations
     @Published var postPlayState = PostPlayRecommendationUiState()
-    let postPlayController = PostPlayRecommendationController()
+    let postPlayController: PostPlayRecommendationController
+    private var pausedForPostPlayTrailer = false
 
     /// Whether another episode can play after this one: it exists and has aired.
     var hasPlayableNextEpisode: Bool {
-        nextEpisode.map { EpisodeReleasePolicy.hasAired($0.released) } ?? false
+        nextEpisode.map { EpisodeReleasePolicy.hasAired($0.released, in: seriesEpisodes) } ?? false
     }
 
     var isNextEpisodeMetadataResolved: Bool {
@@ -543,10 +565,15 @@ class PlayerViewModel: ObservableObject {
     }
     /// Short on-screen note after engine selection (native DV vs HDR fallback).
     @Published private(set) var hdrModeToast: String?
-    @Published private(set) var playbackDebugInfo: PlaybackDebugInfo?
-    @Published private(set) var playbackDebugReason = ""
-    @Published private(set) var isPlaybackDebugHUDVisible = false
+    /// Isolated store observed only by the debug HUD container so telemetry updates
+    /// never trigger full PlayerView re-renders.
+    let debugHUDStore = PlaybackDebugHUDStore()
+    var playbackDebugInfo: PlaybackDebugInfo? { debugHUDStore.info }
+    var playbackDebugReason: String { debugHUDStore.reason }
+    var isPlaybackDebugHUDVisible: Bool { debugHUDStore.isVisible }
     @Published private(set) var isPlaybackDebugEnabled = false
+    private var lastPlaybackDebugHUDRefreshUptime: TimeInterval = 0
+    private static let playbackDebugHUDRefreshInterval: TimeInterval = 1.0
     @Published private(set) var trailerDiagnostics: String?
     @Published private(set) var trailerQualityLabel: String?
     private var trailerProviderKind: TrailerProviderKind?
@@ -916,6 +943,10 @@ class PlayerViewModel: ObservableObject {
     /// pause metadata sheet arming behind it.
     @Published private(set) var isAwaitingStreamStart = false
     private(set) var loadWatchdogTask: Task<Void, Never>?
+    /// The position first seen for the current load, so the watchdog can require it to move. A
+    /// resume reports its start position before a frame decodes, and AetherEngine reports
+    /// "playing" while it still waits for its first segment, so neither shows the load started.
+    private var loadStartPositionSample: (generation: UInt64, anchor: Double, last: Double)?
     private var isFailingOver = false
     private var toastClearTask: Task<Void, Never>?
     private var loadWatchdogGeneration: UInt64?
@@ -938,11 +969,13 @@ class PlayerViewModel: ObservableObject {
         adoptsPictureInPictureSession: Bool = true,
         scrubThumbnailProvider: (any ScrubThumbnailProviding)? = nil,
         pauseOverlayDelaySeconds: TimeInterval = 15,
-        sceneCoordinator suppliedSceneCoordinator: SceneCoordinator? = nil
+        sceneCoordinator suppliedSceneCoordinator: SceneCoordinator? = nil,
+        postPlayController suppliedPostPlayController: PostPlayRecommendationController? = nil
     ) {
         self.adoptsPictureInPictureSession = adoptsPictureInPictureSession
         suppliedScrubThumbnailProvider = scrubThumbnailProvider
         self.suppliedSceneCoordinator = suppliedSceneCoordinator
+        self.postPlayController = suppliedPostPlayController ?? PostPlayRecommendationController()
         self.pauseOverlayDelaySeconds = max(0, pauseOverlayDelaySeconds)
         // A PiP restore creates this view model after the app has already
         // dismissed the original PlayerView. Adopt the retained coordinator
@@ -1120,7 +1153,10 @@ class PlayerViewModel: ObservableObject {
             }
             if self.isPlaybackDebugEnabled == true {
                 self.playbackDebugHUDBackend = nil
-                self.isPlaybackDebugHUDVisible = true
+                self.lastPlaybackDebugHUDRefreshUptime = 0
+                if !self.debugHUDStore.isVisible {
+                    self.debugHUDStore.isVisible = true
+                }
             }
 
             self.didApplySavedAudioSelection = false
@@ -1747,8 +1783,10 @@ class PlayerViewModel: ObservableObject {
         let isTrailerPlayback = subtitle == PlaybackMarkers.trailerSubtitle
         let isStandalonePlaybackSession = isTrailerPlayback || isActionPlaybackSession
         isTrailerPlaybackSession = isTrailerPlayback
+        pausedForPostPlayTrailer = false
         trailerEndConfirmation.reset()
         isPlaybackDebugEnabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
+        lastPlaybackDebugHUDRefreshUptime = 0
         if isPlaybackDebugEnabled {
             var info = PlaybackDebugInfo(
                 player: "Selecting player…",
@@ -1760,15 +1798,15 @@ class PlayerViewModel: ObservableObject {
                 audio: "Detecting"
             )
             enrichDebugInfoWithSource(&info)
-            playbackDebugInfo = info
-            playbackDebugReason = "Waiting for playback metadata"
-            isPlaybackDebugHUDVisible = true
+            debugHUDStore.update(
+                info: info,
+                reason: "Waiting for playback metadata",
+                isVisible: true
+            )
             playbackDebugHUDBackend = nil
             didShowPlaybackDebugHUDForStream = false
         } else {
-            playbackDebugInfo = nil
-            playbackDebugReason = ""
-            isPlaybackDebugHUDVisible = false
+            debugHUDStore.update(info: nil, reason: "", isVisible: false)
             playbackDebugHUDBackend = nil
             didShowPlaybackDebugHUDForStream = false
         }
@@ -2432,7 +2470,7 @@ class PlayerViewModel: ObservableObject {
         guard watchPartyPlayerBridge != nil,
               let activeMeta, activeMeta.isSeries,
               let episode = nextEpisode,
-              EpisodeReleasePolicy.hasAired(episode.released),
+              EpisodeReleasePolicy.hasAired(episode.released, in: seriesEpisodes),
               let resolver = resolveNextStream,
               let complete = onWatchPartyIncomingMediaResolved,
               let expected = try? WatchPartyLaunchPolicy.mediaForPlayback(
@@ -2500,7 +2538,7 @@ class PlayerViewModel: ObservableObject {
     private func isIncomingWatchPartyEpisode(_ episode: NuvioVideo, matching media: WatchPartyMedia) -> Bool {
         guard let activeMeta, activeMeta.isSeries,
               nextEpisode?.id == episode.id,
-              EpisodeReleasePolicy.hasAired(episode.released),
+              EpisodeReleasePolicy.hasAired(episode.released, in: seriesEpisodes),
               let expected = try? WatchPartyLaunchPolicy.mediaForPlayback(
                 activeMeta, episode: episode, room: media
               ) else { return false }
@@ -2547,7 +2585,8 @@ class PlayerViewModel: ObservableObject {
                 EpisodeReleasePolicy.shouldSurfaceNextEpisode(
                     watchedSeason: current.season,
                     candidateSeason: episode.season,
-                    released: episode.released
+                    released: episode.released,
+                    seriesHasDatedEpisodes: EpisodeReleasePolicy.hasDatedEpisodes(in: episodes)
                 )
             }
     }
@@ -2678,7 +2717,7 @@ class PlayerViewModel: ObservableObject {
               !isAwaitingStreamStart,
               currentEpisodeVideo?.id != next.id,
               lastAdvancedEpisodeId != next.id,
-              (EpisodeReleasePolicy.hasAired(next.released) || EpisodeReleasePolicy.isAiringToday(next.released)),
+              (EpisodeReleasePolicy.hasAired(next.released, in: seriesEpisodes) || EpisodeReleasePolicy.isAiringToday(next.released)),
               let resolver = resolveNextStream else { return }
         // The on-device P2P torrent engine plays one torrent at a time: starting the next
         // episode's torrent ahead would stop the one playing now (a rewind then found no source
@@ -2689,9 +2728,10 @@ class PlayerViewModel: ObservableObject {
 
         guard preResolvedNextEpisodeId != next.id, preResolvedNextEpisodeTask == nil else { return }
         // The Usenet engine plays one stream at a time: starting the next episode's Usenet
-        // stream ahead would stop the one playing now (a rewind then found no source and the
-        // player switched to another). The next episode is resolved when it actually begins.
-        guard !UsenetStreamServer.isStreamURL(activeStreamURL.flatMap { URL(string: $0) }) else { return }
+        // stream ahead would stop the one playing now. While Usenet plays, a Usenet stream for
+        // the next episode is only got ready (NZB, file, release check, over the playing
+        // stream's connections) and started when the episode begins.
+        let preparesUsenetAhead = UsenetStreamServer.isStreamURL(currentStreamURL)
 
         let episodeId = next.id
         preResolvedNextEpisodeId = episodeId
@@ -2702,7 +2742,9 @@ class PlayerViewModel: ObservableObject {
             // Marks this as the player's own advance for Settings → Up Next →
             // Fallback when binge group fails.
             let prepared = await NextEpisodeResolution.$isAutoAdvance.withValue(true) {
-                await resolver(next, nil)
+                preparesUsenetAhead
+                    ? await UsenetPreparation.$isAhead.withValue(true) { await resolver(next, nil) }
+                    : await resolver(next, nil)
             }
             guard !Task.isCancelled,
                   self.preResolvedNextEpisodeId == episodeId,
@@ -2710,7 +2752,8 @@ class PlayerViewModel: ObservableObject {
                 return nil
             }
             self.preResolvedNextStream = prepared
-            if let prepared {
+            // A Usenet stream got ready ahead has no local URL to warm until it starts.
+            if let prepared, UsenetStreamSpec(url: prepared.url) == nil {
                 let token = UUID()
                 self.preResolvedStreamWarmToken = token
                 let profileID = ProfileSettings.activeProfileID ?? ""
@@ -3016,7 +3059,7 @@ class PlayerViewModel: ObservableObject {
                 if activeSkipInterval?.id != interval.id {
                     activeSkipInterval = interval
                 }
-                skipSegmentCountdown = nil
+                if skipSegmentCountdown != nil { skipSegmentCountdown = nil }
                 skipSegmentAutoHideDeadline = nil
                 return
             }
@@ -3113,7 +3156,7 @@ class PlayerViewModel: ObservableObject {
               let next = nextEpisode,
               currentEpisodeVideo?.id != next.id,
               lastAdvancedEpisodeId != next.id,
-              (EpisodeReleasePolicy.hasAired(next.released) || EpisodeReleasePolicy.isAiringToday(next.released)),
+              (EpisodeReleasePolicy.hasAired(next.released, in: seriesEpisodes) || EpisodeReleasePolicy.isAiringToday(next.released)),
               let resolver = resolveNextStream else { return }
         rememberManualSourceIfReady(refreshTimestamp: true)
         lastAdvancedEpisodeId = next.id
@@ -3209,10 +3252,37 @@ class PlayerViewModel: ObservableObject {
                 self.status = .ended
                 return
             }
+            // Got ready ahead while Usenet played: start it now (its NZB, file and check are
+            // done), or resolve the episode afresh when that fails.
+            var ready = prepared
+            if let spec = UsenetStreamSpec(url: ready.url) {
+                if let localURL = try? await UsenetEngineManager.shared.startStream(spec) {
+                    ready.url = localURL
+                } else if let fresh = await NextEpisodeResolution.$isAutoAdvance.withValue(true, operation: {
+                    await resolver(next, startupToken)
+                }) {
+                    ready = fresh
+                } else {
+                    usenetLog.error("usenet: the next episode's stream got ready ahead didn't start")
+                }
+                guard !Task.isCancelled, self.advanceGeneration == gen,
+                      self.pendingAdvanceResolutionGeneration == gen,
+                      UsenetStreamSpec(url: ready.url) == nil else {
+                    if self.clearPendingAdvanceResolution(generation: gen) {
+                        self.isAdvanceInFlight = false
+                        self.isAdvancingEpisode = false
+                        self.isAwaitingStreamStart = false
+                        self.lastAdvancedEpisodeId = nil
+                        self.status = .ended
+                    }
+                    self.cancelStartupBenchmark(token: startupToken)
+                    return
+                }
+            }
             guard self.clearPendingAdvanceResolution(generation: gen) else { return }
             if self.watchPartyPlayerBridge != nil {
                 guard let transition = self.onWatchPartyEpisodeResolved,
-                      await transition(next, prepared) else {
+                      await transition(next, ready) else {
                     self.cancelStartupBenchmark(token: startupToken)
                     self.isAdvanceInFlight = false
                     self.isAdvancingEpisode = false
@@ -3225,7 +3295,7 @@ class PlayerViewModel: ObservableObject {
                 }
                 return
             }
-            self.replaceStream(prepared: prepared, episode: next, resumeFrom: nil)
+            self.replaceStream(prepared: ready, episode: next, resumeFrom: nil)
         }
     }
 
@@ -3474,6 +3544,33 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// What counts as "this load started" for the load watchdog: a frame, or a position that moves.
+    nonisolated static func loadHasStarted(firstFrameReady: Bool, renderedFirstFrame: Bool,
+                                           positionAdvanced: Bool, pausedWithDuration: Bool) -> Bool {
+        firstFrameReady || renderedFirstFrame || positionAdvanced || pausedWithDuration
+    }
+
+    /// One "has the position moved" step. A jump of more than 5 s from the previous sample is a
+    /// seek (a resume lands on its start position before anything plays), not progress, so it
+    /// moves the anchor; playback has advanced once the position is more than 1 s past the anchor.
+    nonisolated static func loadPositionStep(anchor: Double, last: Double, current: Double)
+        -> (anchor: Double, advanced: Bool) {
+        guard current.isFinite else { return (anchor, false) }
+        let newAnchor = abs(current - last) > 5 ? current : anchor
+        return (newAnchor, current - newAnchor > 1.0)
+    }
+
+    /// Records this tick's position for `generation` and says whether playback has moved.
+    private func noteLoadPosition(_ seconds: Double, generation: UInt64) -> Bool {
+        guard let sample = loadStartPositionSample, sample.generation == generation else {
+            loadStartPositionSample = (generation, seconds, seconds)
+            return false
+        }
+        let step = Self.loadPositionStep(anchor: sample.anchor, last: sample.last, current: seconds)
+        loadStartPositionSample = (generation, step.anchor, seconds)
+        return step.advanced
+    }
+
     /// Playback has demonstrably begun for the current load — disarm the
     /// watchdog. Idempotent.
     private func markLoadStarted() {
@@ -3714,51 +3811,52 @@ class PlayerViewModel: ObservableObject {
         let newValue = !current
         ProfileSettings.current.set(newValue, forKey: SettingsKey.playbackDebug)
         isPlaybackDebugEnabled = newValue
+        lastPlaybackDebugHUDRefreshUptime = 0
         if newValue {
-            isPlaybackDebugHUDVisible = true
-            updatePlaybackDebugHUD(from: engine)
+            updatePlaybackDebugHUD(from: engine, force: true)
         } else {
-            isPlaybackDebugHUDVisible = false
-            playbackDebugInfo = nil
-            playbackDebugReason = ""
+            debugHUDStore.update(info: nil, reason: "", isVisible: false)
         }
     }
 
-    private func updatePlaybackDebugHUD(from controller: PlaybackEngineControlling) {
+    private func updatePlaybackDebugHUD(from controller: PlaybackEngineControlling, force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let backendChanged = playbackDebugHUDBackend != activeEngineKind
+        if !force && !backendChanged && isPlaybackDebugEnabled {
+            guard now - lastPlaybackDebugHUDRefreshUptime >= Self.playbackDebugHUDRefreshInterval else {
+                return
+            }
+        }
+
         let enabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
         if isPlaybackDebugEnabled != enabled {
             isPlaybackDebugEnabled = enabled
             if !enabled {
-                isPlaybackDebugHUDVisible = false
-                playbackDebugInfo = nil
-                playbackDebugReason = ""
+                lastPlaybackDebugHUDRefreshUptime = 0
+                debugHUDStore.update(info: nil, reason: "", isVisible: false)
                 return
             }
         }
         guard isPlaybackDebugEnabled else { return }
 
+        lastPlaybackDebugHUDRefreshUptime = now
         var info = controller.playbackDebugInfo
         enrichDebugInfoWithSource(&info)
-        if playbackDebugInfo != info {
-            playbackDebugInfo = info
-        }
-        playbackDebugReason = sessionCoordinator.lastPolicyReason
-        isPlaybackDebugHUDVisible = true
+        let reason = sessionCoordinator.lastPolicyReason
+        debugHUDStore.update(info: info, reason: reason, isVisible: true)
 
         let playbackStarted = controller.isPlayerPlaying
             || controller.hasCoherentTimeSample
             || (status == .paused && !controller.isPlayerLoading)
         guard playbackStarted else { return }
 
-        let backendChanged = playbackDebugHUDBackend != activeEngineKind
         guard backendChanged || !didShowPlaybackDebugHUDForStream else { return }
 
         playbackDebugHUDBackend = activeEngineKind
         didShowPlaybackDebugHUDForStream = true
-        playbackDebugReason = sessionCoordinator.lastPolicyReason
-        isPlaybackDebugHUDVisible = true
+        debugHUDStore.update(info: info, reason: reason, isVisible: true)
 
-        print("[PlaybackDebug] \(([info.screenLines, ["POLICY   \(playbackDebugReason)"]].flatMap { $0 }).joined(separator: " | "))")
+        print("[PlaybackDebug] \(([info.screenLines, ["POLICY   \(reason)"]].flatMap { $0 }).joined(separator: " | "))")
     }
 
     private func enrichDebugInfoWithSource(_ info: inout PlaybackDebugInfo) {
@@ -4331,9 +4429,12 @@ class PlayerViewModel: ObservableObject {
             }
         }
 
+        let positionAdvanced = c.hasCoherentTimeSample
+            && noteLoadPosition(latestTime.current, generation: sampledLoadGeneration)
         let isPresentingFrames = sessionCoordinator.hasDispatchedCurrentLoad(generation: sampledLoadGeneration)
             && (hasPresentedCurrentLoad || c.isPlayerPlaying || hasRenderedFirstFrame || time.current > 0.5)
-            && (c.hasFirstFrameReadyForDisplay || (c.isPlayerPlaying && !c.isPlayerLoading && (c.videoFrameSize != .zero || c.durationMs > 0)))
+            && (c.hasFirstFrameReadyForDisplay || (c.isPlayerPlaying && !c.isPlayerLoading && positionAdvanced
+                && (c.videoFrameSize != .zero || c.durationMs > 0)))
         if isPresentingFrames {
             if !hasRenderedFirstFrame {
                 hasRenderedFirstFrame = true
@@ -4341,9 +4442,13 @@ class PlayerViewModel: ObservableObject {
                     prewarmSceneIfNeeded(meta: meta, isTrailerPlayback: subtitle == PlaybackMarkers.trailerSubtitle)
                 }
             }
-            isAwaitingStreamStart = false
+            // Assign only on a change. These are `@Published` on a model the whole player screen
+            // observes, and this branch runs on every tick of steady playback: writing the value
+            // they already hold still fired `objectWillChange`, which rebuilt every player layer
+            // (the hidden transport controls included) four times a second.
+            if isAwaitingStreamStart { isAwaitingStreamStart = false }
             isAdvanceInFlight = false
-            isAdvancingEpisode = false
+            if isAdvancingEpisode { isAdvancingEpisode = false }
             markLoadStarted()
         }
         tryPresentContentWarningsIfReady()
@@ -4377,15 +4482,18 @@ class PlayerViewModel: ObservableObject {
         }
         // First real frames/audio — disarm the load watchdog. Keyed off the raw
         // engine status so the mapping below can't hide the start.
-        let engineHasStarted = engineStatus == .playing
-            || (engineStatus == .paused && time.duration > 0 && !c.isPlayerLoading)
-            || hasRenderedFirstFrame
-            || time.current > 0.5
+        // A frame or a moving position only: "playing" and a resume's start position both
+        // come before the first frame (`loadStartPositionSample`).
+        let engineHasStarted = Self.loadHasStarted(
+            firstFrameReady: c.hasFirstFrameReadyForDisplay,
+            renderedFirstFrame: hasRenderedFirstFrame,
+            positionAdvanced: positionAdvanced,
+            pausedWithDuration: engineStatus == .paused && time.duration > 0 && !c.isPlayerLoading)
         if sessionCoordinator.hasDispatchedCurrentLoad(generation: sampledLoadGeneration)
             && (hasPresentedCurrentLoad || hasRenderedFirstFrame || engineStatus == .playing || time.current > 0.5)
             && engineHasStarted {
-            isAwaitingStreamStart = false
-            hasRenderedFirstFrame = true
+            if isAwaitingStreamStart { isAwaitingStreamStart = false }
+            if !hasRenderedFirstFrame { hasRenderedFirstFrame = true }
             markLoadStarted()
         }
 
@@ -4413,7 +4521,7 @@ class PlayerViewModel: ObservableObject {
         )
         if latestStatus == .playing {
             cancelPauseOverlaySchedule()
-            showPauseOverlay = false
+            if showPauseOverlay { showPauseOverlay = false }
         }
         if status != latestStatus {
             status = latestStatus
@@ -4566,7 +4674,7 @@ class PlayerViewModel: ObservableObject {
                 duration: time.duration,
                 isEnded: c.isPlayerEnded || status == .ended,
                 isNextEpisodeResolved: isNextEpisodeMetadataResolved,
-                nextEpisodeHasAired: nextEpisode.map { EpisodeReleasePolicy.hasAired($0.released) },
+                nextEpisodeHasAired: nextEpisode.map { EpisodeReleasePolicy.hasAired($0.released, in: seriesEpisodes) },
                 endingStartTime: endingStartTime,
                 hasBlockingOverlay: hasBlockingOverlay,
                 enabled: postPlayEnabled
@@ -5236,6 +5344,7 @@ class PlayerViewModel: ObservableObject {
             // Never invalidate another playback's PiP. Also releases this coordinator's cache/wake lock.
             sessionCoordinator.stopAll()
         }
+        pausedForPostPlayTrailer = false
         postPlayController.stop()
         sceneCoordinator.resetSession()
         status = .idle
@@ -5246,22 +5355,57 @@ class PlayerViewModel: ObservableObject {
 
     func showPreviousRecommendation() {
         postPlayController.showPreviousRecommendation()
+        if !postPlayController.uiState.isTrailerPlaying {
+            resumeFromPostPlayTrailerIfNeeded()
+        }
     }
 
     func showNextRecommendation() {
         postPlayController.showNextRecommendation()
+        if !postPlayController.uiState.isTrailerPlaying {
+            resumeFromPostPlayTrailerIfNeeded()
+        }
     }
 
     func playPostPlayTrailer() {
+        guard postPlayController.uiState.isVisible,
+              postPlayController.uiState.recommendation?.hasTrailer == true,
+              !postPlayController.uiState.isTrailerPlaying else {
+            return
+        }
+        if status != .ended && (status == .playing || engine.isTransportPlaying) {
+            pausedForPostPlayTrailer = true
+            pauseForPostPlayTrailer()
+        }
         postPlayController.startTrailer()
     }
 
     func stopPostPlayTrailer() {
         postPlayController.stopTrailer()
+        resumeFromPostPlayTrailerIfNeeded()
     }
 
     func returnToPlayerFromPostPlay() {
         postPlayController.returnToPlayer()
+        resumeFromPostPlayTrailerIfNeeded()
+    }
+
+    private func pauseForPostPlayTrailer() {
+        cancelControlsHideTimer()
+        cancelPauseOverlaySchedule()
+        showPauseOverlay = false
+        engine.pausePlayback()
+        isAwaitingStreamStart = false
+        hasRenderedFirstFrame = true
+        status = .paused
+        saveProgress(force: true, eventAction: .pause)
+    }
+
+    private func resumeFromPostPlayTrailerIfNeeded() {
+        guard pausedForPostPlayTrailer else { return }
+        pausedForPostPlayTrailer = false
+        guard status != .ended else { return }
+        play()
     }
 
     func togglePlayPause() {
@@ -5302,7 +5446,7 @@ class PlayerViewModel: ObservableObject {
     /// Loads every chapter's still, on its own a while into playback or when the Chapters tab
     /// first opens, a few seconds into each chapter: the chapter under the focus first (the
     /// playing one until the panel reports focus), then outward. While the panel is open nothing holds it back; closed, it carries on
-    /// only while paused or with a healthy buffer, so playback keeps its bandwidth. Scrubbing
+    /// only while paused, so playback keeps its connection and its decoder to itself. Scrubbing
     /// pauses it, a chapter that fails is tried again a little later, and it runs until every
     /// chapter has its still.
     func startChapterThumbnails() {
@@ -5385,8 +5529,8 @@ class PlayerViewModel: ObservableObject {
     }
 
     /// Chapter stills load without the panel, so it opens with them: once playback has run
-    /// 10 s, and then only while paused or with a healthy buffer (the loader's own rule), not
-    /// while scrubbing. Not when seek previews are off or the Chapters tab is hidden.
+    /// 10 s, and then only while paused (the loader's own rule), not while scrubbing. Not when
+    /// seek previews are off or the Chapters tab is hidden.
     private func autoStartChapterThumbnailsIfReady() {
         guard !chapterThumbnailsAutoStarted, chapterThumbnailTask == nil, !chapters.isEmpty else { return }
         guard status == .playing || status == .paused else {
@@ -5427,10 +5571,16 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    /// With the panel closed, stills load only while they cannot cost playback its bandwidth.
+    /// With the panel closed, stills load only while paused.
+    ///
+    /// A still is a second demuxer and a second hardware decode on a connection of its own.
+    /// Playing with a healthy buffer used to qualify too, and with the forward buffer it holds
+    /// that was nearly always: ten seconds into any file with chapters a second request opened
+    /// against an origin Aether is told to treat as one-request-only (`maxConcurrentSourceRequests`),
+    /// and a second 4K decode ran beside the one on screen, one chapter after another, retried
+    /// for the length of the film. Opening the Chapters panel still loads them while playing.
     private var chapterThumbnailsMayLoadInBackground: Bool {
-        if status == .paused { return true }
-        return clock.buffered - clock.position >= SeekPreviewNetworkPolicy.minimumForwardBufferSeconds
+        status == .paused
     }
 
     private func publishChapterThumbnailStatus(_ state: String) {
@@ -7684,12 +7834,12 @@ class PlayerViewModel: ObservableObject {
         switch policy {
         case .off:
             guard let off = subtitles.first(where: { $0.id == "off" }) else { return }
-            let hadPendingExternal = pendingSelectedExternalSubtitleURL != nil
             pendingSelectedExternalSubtitleURL = nil
             didApplySubtitlePreference = true
-            if hadPendingExternal || !off.isSelected {
-                selectSubtitle(off, persist: false)
-            }
+            // Always send the off selection to the backend so Aether marks
+            // hostExplicitSubtitleAction and MPV locks sid=no before load
+            // completes its own auto-selection pass.
+            selectSubtitle(off, persist: false)
             return
 
         case .forced(let language):
@@ -7754,12 +7904,12 @@ class PlayerViewModel: ObservableObject {
             guard subtitles.contains(where: { $0.id != "off" }) else { return }
 
             guard let off = subtitles.first(where: { $0.id == "off" }) else { return }
-            let hadPendingExternal = pendingSelectedExternalSubtitleURL != nil
             pendingSelectedExternalSubtitleURL = nil
             didApplySubtitlePreference = true
-            if hadPendingExternal || !off.isSelected {
-                selectSubtitle(off, persist: false)
-            }
+            // Always send the off selection to the backend even when Off appears
+            // selected mid-load; otherwise Aether's end-of-load preferred-subtitle
+            // pass (or MPV slang/sub-add) later activates a full subtitle track.
+            selectSubtitle(off, persist: false)
             return
 
         case .preferredLanguages(let preferredLanguages):
@@ -9231,6 +9381,7 @@ class PlayerViewModel: ObservableObject {
             overview: activeMeta?.description,
             runtime: activeMeta?.runtime,
             nextEpisode: nextEpisode,
+            isNextEpisodePlayable: hasPlayableNextEpisode,
             playbackInfo: playbackInfo,
             hasChapters: !chapters.isEmpty,
             hasAutoSync: !availableExternalSubtitles.isEmpty && !isLiveStream && !isTrailerPlaybackSession,
@@ -9299,6 +9450,9 @@ class PlayerViewModel: ObservableObject {
         if refreshTimestamp { didRefreshManualSourceTimestamp = true }
     }
 
+    /// Seconds between periodic progress saves during steady playback.
+    static let progressHeartbeatSeconds: TimeInterval = 10
+
     private func saveProgressIfNeeded() {
         if status == .playing {
             PlexPlaybackSync.shared.report(.playing, url: activeStreamURL, currentTime: time.current, duration: time.duration)
@@ -9310,7 +9464,15 @@ class PlayerViewModel: ObservableObject {
         // Start a Trakt scrobble promptly so its remote Continue Watching feed
         // has an entry before the user leaves the player. Subsequent saves keep
         // the normal cadence (and Trakt's separate 30-second report cadence).
-        let interval: TimeInterval = (usesTraktProgress || hasActiveScrobbleServices) && !didStartTraktScrobble ? 1 : 5
+        //
+        // Each periodic save runs on the main thread: it re-encodes and rewrites the progress
+        // ledger and the resume points, then notifies Home, Details and the player, which each
+        // rescan the ledger. Pausing, leaving the player and backgrounding the app each save at
+        // once on their own (`saveProgress(force: true)`), and the end of a title is recorded
+        // where it is detected, so the heartbeat only bounds what a crash or a power cut can lose.
+        let interval: TimeInterval = (usesTraktProgress || hasActiveScrobbleServices) && !didStartTraktScrobble
+            ? 1
+            : Self.progressHeartbeatSeconds
         guard Date().timeIntervalSince(lastProgressSave) >= interval else { return }
         saveProgress(force: false, isPeriodicHeartbeat: true)
     }
@@ -9437,6 +9599,7 @@ class PlayerViewModel: ObservableObject {
                 metaId: activeMeta.id,
                 url: activeStreamURL,
                 httpHeaders: PlexPlaybackSync.shared.headersForStorage(url: activeStreamURL, headers: activeHTTPHeaders),
+                sourceID: activeSourceID,
                 season: season,
                 episode: episode,
                 meta: activeMeta,
@@ -9629,6 +9792,18 @@ class PlayerViewModel: ObservableObject {
             scrobbleSources: activeSources,
             notify: force && primarySource != .nuvioSync
         )
+        // Note what's playing, so a session cut off by a kill or crash gets its pause on the next launch.
+        if activeSources.contains(.trakt), action != .pause, action != .stop {
+            TraktOpenPlaybackRecovery.update(
+                meta: meta,
+                position: playbackTime.current,
+                duration: playbackTime.duration,
+                season: episodeNumbers?.season,
+                episode: episodeNumbers?.episode,
+                profileID: profileID,
+                force: action == .start
+            )
+        }
 
         if activeSources == [.simkl],
            didStartTraktScrobble,
@@ -9661,7 +9836,7 @@ class PlayerViewModel: ObservableObject {
             guard !Task.isCancelled else { return }
             guard ProfileSettings.isActiveStore(store),
                   Self.isCurrentPlaybackProfile(profileID) else { return }
-            _ = await TraktProgressService.reportPlayback(
+            let sent = await TraktProgressService.reportPlayback(
                 meta: meta,
                 position: playbackTime.current,
                 duration: playbackTime.duration,
@@ -9675,6 +9850,9 @@ class PlayerViewModel: ObservableObject {
                 profileId: profileID,
                 isPeriodicHeartbeat: reportPolicy.isPeriodicHeartbeat
             )
+            if sent, reportPolicy.action == .pause || reportPolicy.action == .stop {
+                TraktOpenPlaybackRecovery.clear(metaID: meta.id)
+            }
         }
     }
 

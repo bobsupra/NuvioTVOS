@@ -4766,3 +4766,91 @@ extension PlaybackStreamCacheTests {
         XCTAssertGreaterThan(PlaybackStreamCacheURLProtocol.cancellationCount, 0)
     }
 }
+
+extension PlaybackStreamCacheTests {
+    /// One upstream timeout halves the concurrency for the recovery period. It must not also stop
+    /// read-ahead for that period: playback then ran on demand fetches alone for five minutes.
+    func testForwardFillContinuesAfterSingleUpstreamTimeout() async throws {
+        let chunk = Int(PlaybackStreamDiskCache.defaultChunkSize)
+        let totalChunks = 12
+        let fileLength = Int64(chunk * totalChunks)
+        let fullBody = Data(repeating: 0x5A, count: Int(fileLength))
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PlaybackStreamCacheURLProtocol.self]
+        PlaybackStreamCacheURLProtocol.resetMetrics()
+        PlaybackStreamCacheURLProtocol.handler = { request in
+            var response = PlaybackStreamCacheURLProtocol.response(for: request, body: fullBody, total: fileLength)
+            if PlaybackStreamCacheURLProtocol.requestCount == 2 {
+                response.errorCode = .timedOut
+            }
+            return response
+        }
+
+        let session = "test_timeout_readahead_\(UUID().uuidString)"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(session)
+        defer {
+            PlaybackStreamCacheURLProtocol.handler = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let server = PlaybackStreamCacheServer(
+            remoteURL: URL(string: "https://cache-test.invalid/timeout_readahead.mkv")!,
+            fileLength: fileLength,
+            sessionID: session,
+            cacheRoot: root,
+            sessionConfiguration: configuration,
+            maxBatchChunks: 2
+        )
+        _ = try await server.start()
+
+        var cachedAhead: Int64 = 0
+        for _ in 0..<250 {
+            cachedAhead = await server.contiguousCachedBytesAhead(of: 0)
+            if cachedAhead >= fileLength { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let metrics = await server.concurrencyMetrics
+        await server.stop()
+
+        XCTAssertGreaterThanOrEqual(PlaybackStreamCacheURLProtocol.requestCount, 3, "the timeout must have happened")
+        XCTAssertEqual(cachedAhead, fileLength, "read-ahead must keep filling after one upstream timeout")
+        XCTAssertLessThan(metrics.currentMax, metrics.configuredMax, "the timeout still reduces concurrency")
+    }
+
+    /// The budget check takes the writing session's size from its cache instead of listing and
+    /// sizing every chunk file in its directory on each write.
+    func testDiskBudgetUsesTheSessionSizeItIsGiven() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("test_budget_known_size_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let current = root.appendingPathComponent("current_session", isDirectory: true)
+        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+        // Three megabytes are on disk. The second call is told the session holds five.
+        try Data(repeating: 0x01, count: 3 * 1024 * 1024).write(to: current.appendingPathComponent("chunk_0.bin"))
+
+        let megabyte: Int64 = 1024 * 1024
+        let reserve: Int64 = 100 * megabyte
+        let volumeFree = reserve + 2 * megabyte
+        let limit: Int64 = 50 * megabyte
+
+        let scanned = PlaybackStreamDiskBudget.shared.lock.withLock {
+            PlaybackStreamDiskBudget.shared.availableBytes(
+                in: root, limit: limit, preserving: current,
+                freeSpaceReserve: reserve, freeSpaceProvider: { _ in volumeFree }
+            )
+        }
+        // Headroom = free space above the reserve (2 MB) + what the session already holds.
+        XCTAssertEqual(scanned, 5 * megabyte)
+
+        let given = PlaybackStreamDiskBudget.shared.lock.withLock {
+            PlaybackStreamDiskBudget.shared.availableBytes(
+                in: root, limit: limit, preserving: current,
+                freeSpaceReserve: reserve, freeSpaceProvider: { _ in volumeFree },
+                currentSessionBytes: 5 * megabyte
+            )
+        }
+        XCTAssertEqual(given, 7 * megabyte)
+        PlaybackStreamDiskBudget.shared.lock.withLock { PlaybackStreamDiskBudget.shared.forget(current) }
+    }
+}

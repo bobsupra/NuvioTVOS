@@ -40,6 +40,7 @@ struct PlaybackDebugInfo: Equatable {
     var resolution: String = ""
     var frameRate: String = ""
     var videoUpscaling: String? = nil
+    var videoToneMapping: String? = nil
     var audio: String = ""
     var audioSourceCodec: String? = nil
     var audioSourceChannels: Int? = nil
@@ -105,6 +106,7 @@ struct PlaybackDebugInfo: Equatable {
         resolution: String = "",
         frameRate: String = "",
         videoUpscaling: String? = nil,
+        videoToneMapping: String? = nil,
         audio: String = "",
         audioSourceCodec: String? = nil,
         audioSourceChannels: Int? = nil,
@@ -157,6 +159,7 @@ struct PlaybackDebugInfo: Equatable {
         self.resolution = resolution
         self.frameRate = frameRate
         self.videoUpscaling = videoUpscaling
+        self.videoToneMapping = videoToneMapping
         self.audio = audio
         self.audioSourceCodec = audioSourceCodec
         self.audioSourceChannels = audioSourceChannels
@@ -304,6 +307,122 @@ enum PlaybackToggleDirection: Equatable {
 
 /// Diagnostics and host system telemetry sampler for the playback debug overlay.
 enum PlaybackSystemMonitor {
+    struct TelemetrySnapshot: Sendable {
+        let cpuPercent: Double
+        let residentMB: Double
+        let availableMB: Double
+        let footprintMB: Double
+        let socTemp: String
+        let isThermalElevated: Bool
+        let cpuClock: String
+        let audioRoute: String
+    }
+
+    private final class TelemetryCache: @unchecked Sendable {
+        static let shared = TelemetryCache()
+        private let lock = NSLock()
+        private let queue = DispatchQueue(label: "com.pyksel.nuviotvos.debug-telemetry", qos: .utility)
+        private var snapshot: TelemetrySnapshot?
+        private var lastSampledAt: TimeInterval = 0
+        private var isSampling = false
+        private var routeObserverInstalled = false
+        private let sampleInterval: TimeInterval = 1.0
+
+        func currentSnapshot() -> TelemetrySnapshot {
+            let now = ProcessInfo.processInfo.systemUptime
+            let needsRefresh: Bool
+            let existing: TelemetrySnapshot?
+
+            lock.lock()
+            existing = snapshot
+            let stale = snapshot == nil || (now - lastSampledAt) >= sampleInterval
+            if stale && !isSampling {
+                isSampling = true
+                needsRefresh = true
+            } else {
+                needsRefresh = false
+            }
+            let installObserver = !routeObserverInstalled
+            if installObserver {
+                routeObserverInstalled = true
+            }
+            lock.unlock()
+
+            if installObserver {
+                NotificationCenter.default.addObserver(
+                    forName: AVAudioSession.routeChangeNotification,
+                    object: nil,
+                    queue: nil
+                ) { [weak self] _ in
+                    self?.invalidateRoute()
+                }
+            }
+
+            if needsRefresh {
+                queue.async { [weak self] in
+                    self?.refresh()
+                }
+            }
+
+            if let existing {
+                return existing
+            }
+            let thermal = PlaybackSystemMonitor.thermalInfo()
+            return TelemetrySnapshot(
+                cpuPercent: 0,
+                residentMB: 0,
+                availableMB: 0,
+                footprintMB: 0,
+                socTemp: thermal.tempString,
+                isThermalElevated: thermal.isElevated,
+                cpuClock: PlaybackSystemMonitor.cpuInfo(),
+                audioRoute: "HDMI · 0 changes"
+            )
+        }
+
+        private func invalidateRoute() {
+            lock.lock()
+            lastSampledAt = 0
+            let shouldRefresh = !isSampling
+            if shouldRefresh { isSampling = true }
+            lock.unlock()
+            if shouldRefresh {
+                queue.async { [weak self] in
+                    self?.refresh()
+                }
+            }
+        }
+
+        private func refresh() {
+            let cpu = PlaybackSystemMonitor.cpuUsage()
+            let mem = PlaybackSystemMonitor.memoryUsage()
+            let thermal = PlaybackSystemMonitor.thermalInfo()
+            let clock = PlaybackSystemMonitor.cpuInfo()
+            let route = PlaybackSystemMonitor.audioRouteInfo()
+            let updated = TelemetrySnapshot(
+                cpuPercent: cpu,
+                residentMB: mem.residentMB,
+                availableMB: mem.availableMB,
+                footprintMB: mem.virtualMB,
+                socTemp: thermal.tempString,
+                isThermalElevated: thermal.isElevated,
+                cpuClock: clock,
+                audioRoute: route
+            )
+            lock.lock()
+            snapshot = updated
+            lastSampledAt = ProcessInfo.processInfo.systemUptime
+            isSampling = false
+            lock.unlock()
+        }
+    }
+
+    /// Non-blocking cached snapshot refreshed off the main thread so debug HUD ticks
+    /// never run Mach thread enumeration or AVAudioSession XPC queries on @MainActor.
+    static func cachedTelemetrySnapshot() -> TelemetrySnapshot {
+        TelemetryCache.shared.currentSnapshot()
+    }
+
     /// Live CPU utilization of the current process across all active threads.
     static func cpuUsage() -> Double {
         var threadsList: thread_act_array_t?
@@ -430,6 +549,17 @@ enum PlaybackSystemMonitor {
             }
         }
         return "HDMI · 0 changes"
+    }
+
+    /// Returns true when the active AVAudioSession output route is wired or Bluetooth headphones.
+    static var isHeadphoneAudioRouteActive: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains { output in
+            let portType = output.portType
+            return portType == .headphones
+                || portType == .bluetoothA2DP
+                || portType == .bluetoothLE
+                || portType == .bluetoothHFP
+        }
     }
 
     /// Clean, user-facing active audio route title (e.g. "HomePod", "TV Speakers", "AirPods").

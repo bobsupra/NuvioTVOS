@@ -925,10 +925,12 @@ enum ContinueWatchingBuilder {
                 guard (candidate.season, candidate.episode) > (current.season, current.episode) else {
                     return false
                 }
+                let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
                 return EpisodeReleasePolicy.shouldSurfaceNextEpisode(
                     watchedSeason: current.season,
                     candidateSeason: candidate.season,
-                    released: candidate.released
+                    released: candidate.released,
+                    seriesHasDatedEpisodes: seriesHasDatedEpisodes
                 )
             }
     }
@@ -1136,7 +1138,7 @@ enum ContinueWatchingBuilder {
                 return watchedAt < seedWatchedAt
             }
             .first { video in
-                EpisodeReleasePolicy.hasAired(video.released)
+                EpisodeReleasePolicy.hasAired(video.released, in: meta.videos)
                     || EpisodeReleasePolicy.isAiringToday(video.released)
                     || EpisodeReleasePolicy.showUnairedNextUp
             }

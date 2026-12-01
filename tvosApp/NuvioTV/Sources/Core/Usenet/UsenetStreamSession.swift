@@ -106,6 +106,9 @@ struct UsenetFileLayout: Sendable, Equatable {
 struct UsenetSessionStats: Equatable, Sendable {
     var downloadedBytes: Int64 = 0
     var missingArticles = 0
+    /// Articles no server had an intact copy of (bad CRC): played as they came, and counted
+    /// towards damage like missing ones.
+    var damagedArticles = 0
     var cacheHits = 0
     var cacheMisses = 0
     var bufferedAheadBytes: Int64 = 0
@@ -136,6 +139,8 @@ actor UsenetStreamSession {
     private let extentStarts: [Int64]
     private let articleCount: Int
     let totalSize: Int64
+    /// What the extents hold: `totalSize`, or for an encrypted file its stored bytes.
+    private let storedSize: Int64
 
     private var cache: [Int: Data] = [:]
     private var cacheOrder: [Int] = []
@@ -226,6 +231,7 @@ actor UsenetStreamSession {
         self.articleCount = running
         self.extentStarts = source.extentStarts
         self.totalSize = source.totalSize
+        self.storedSize = source.storedSize
     }
 
     /// Keeps the first articles that hold the start and the end of the file,
@@ -256,8 +262,19 @@ actor UsenetStreamSession {
     /// Up to `maxLength` bytes starting at `offset`, never crossing an article
     /// or extent boundary. Side reads (the player's index lookups at the end of
     /// the file) pass `updatesPlayhead: false` so they don't move the read-ahead.
+    /// An encrypted file is decrypted on the way (it may then end at the next block).
     func read(offset: Int64, maxLength: Int, updatesPlayhead: Bool = true) async throws -> Data {
-        guard offset < totalSize,
+        guard let cipher = source.cipher else {
+            return try await storedRead(offset: offset, maxLength: maxLength, updatesPlayhead: updatesPlayhead)
+        }
+        return try await UsenetRarCrypto.plainRead(offset: offset, maxLength: maxLength, cipher: cipher, storedSize: storedSize) {
+            try await self.storedRead(offset: $0, maxLength: $1, updatesPlayhead: updatesPlayhead && $2)
+        }
+    }
+
+    /// The stored bytes the extents hold.
+    private func storedRead(offset: Int64, maxLength: Int, updatesPlayhead: Bool) async throws -> Data {
+        guard offset < storedSize,
               let place = UsenetStreamSource.locate(offset, extents: source.extents, starts: extentStarts) else { return Data() }
         let extent = source.extents[place.extent]
         let volume = extent.volume
@@ -367,7 +384,16 @@ actor UsenetStreamSession {
 
     /// Like `read`, for a seek preview.
     func previewRead(offset: Int64, maxLength: Int) async throws -> Data {
-        guard !previewStopped, offset < totalSize,
+        guard let cipher = source.cipher else {
+            return try await storedPreviewRead(offset: offset, maxLength: maxLength)
+        }
+        return try await UsenetRarCrypto.plainRead(offset: offset, maxLength: maxLength, cipher: cipher, storedSize: storedSize) {
+            offset, length, _ in try await self.storedPreviewRead(offset: offset, maxLength: length)
+        }
+    }
+
+    private func storedPreviewRead(offset: Int64, maxLength: Int) async throws -> Data {
+        guard !previewStopped, offset < storedSize,
               let place = UsenetStreamSource.locate(offset, extents: source.extents, starts: extentStarts) else { return Data() }
         let extent = source.extents[place.extent]
         let volume = extent.volume
@@ -644,15 +670,27 @@ actor UsenetStreamSession {
         let segment = source.volumes[place.volume].segments[place.index]
         let pool = self.pool
         return Task {
+            // Each copy is decoded once, here: a bad CRC sends the pool on to the next server.
+            let checked = UsenetCheckedCopy()
             let outcome = try await pool.fetch(
                 messageID: segment.messageID,
                 expectedBytes: segment.bytes,
                 priority: priority,
-                onProgress: { progress in Task { await self.fetchProgressed(index, token: token, progress) } }
+                onProgress: { progress in Task { await self.fetchProgressed(index, token: token, progress) } },
+                isIntact: { body in
+                    guard let decoded = try? await Self.decode(body) else { return false }
+                    checked.keep(decoded, of: body)
+                    return decoded.crcMatches != false
+                }
             )
             switch outcome {
             case .body(let body):
-                let decoded = try await Self.decode(body)
+                let decoded: UsenetYEncSegment
+                if let copy = checked.decoded(of: body) {
+                    decoded = copy
+                } else {
+                    decoded = try await Self.decode(body)
+                }
                 self.accept(index, place, decoded)
                 return decoded.data
             case .missing:
@@ -667,6 +705,8 @@ actor UsenetStreamSession {
     }
 
     private func accept(_ index: Int, _ place: (volume: Int, index: Int), _ decoded: UsenetYEncSegment) {
+        let intact = decoded.crcMatches != false
+        if !intact { counters.damagedArticles += 1 }
         let begin = Int64(decoded.fileOffset)
         layouts[place.volume].learn(place.index, range: begin..<(begin + Int64(decoded.data.count)))
         // Read-ahead past the memory one goes to the disk only, so it doesn't push out what
@@ -676,7 +716,9 @@ actor UsenetStreamSession {
         }
         keepOnDisk(index, decoded.data)
         counters.downloadedBytes += Int64(decoded.data.count)
-        recordOutcome(missing: false)
+        // No server had it intact: played as it is (a damaged frame beats a blank one), but
+        // a run of them is a broken release too.
+        recordOutcome(missing: !intact)
     }
 
     // MARK: - Damage
@@ -698,7 +740,7 @@ actor UsenetStreamSession {
         consecutiveMissing = missing ? consecutiveMissing + 1 : 0
         guard !reportedDamage, Self.isDamaged(consecutiveMissing: consecutiveMissing, recent: recentOutcomes) else { return }
         reportedDamage = true
-        usenetLog.error("usenet: release damaged (\(self.counters.missingArticles) missing articles), asking for another source")
+        usenetLog.error("usenet: release damaged (\(self.counters.missingArticles) missing articles, \(self.counters.damagedArticles) damaged), asking for another source")
         onDamaged()
     }
 
@@ -752,9 +794,10 @@ actor UsenetStreamSession {
         scanFrom = min(scanFrom, index)
     }
 
-    /// Prefetch slots: all connections but one, so a demand read after a seek
-    /// isn't stuck behind read-ahead.
-    private var prefetchSlots: Int { max(1, pool.totalConnections - 1) }
+    /// Prefetch slots: all the first server's connections but one, so a demand read after a
+    /// seek isn't stuck behind read-ahead. Every article goes to the first server first, so a
+    /// backup server's connections would only queue more read-ahead there.
+    private var prefetchSlots: Int { max(1, pool.primaryConnections - 1) }
 
     /// Read-ahead this close to the playhead is needed in a moment, so the
     /// speed cap never holds it back: `nextSeconds` of video once the bitrate
@@ -963,5 +1006,27 @@ actor UsenetStreamSession {
             evicted.append(index)
         }
         return evicted
+    }
+}
+
+/// The decoded copy an article fetch checked, so it isn't decoded a second time. A copy that
+/// failed its check is kept too: with no intact one anywhere, the pool returns it.
+final class UsenetCheckedCopy: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: Data?
+    private var segment: UsenetYEncSegment?
+
+    func keep(_ segment: UsenetYEncSegment, of body: Data) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.body = body
+        self.segment = segment
+    }
+
+    /// What `body` decoded to, if it was checked.
+    func decoded(of body: Data) -> UsenetYEncSegment? {
+        lock.lock()
+        defer { lock.unlock() }
+        return self.body == body ? segment : nil
     }
 }

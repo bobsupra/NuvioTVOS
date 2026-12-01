@@ -625,10 +625,13 @@ final class CinemetaCatalogRepository: CatalogRepository {
         let deleted = TVHomeCatalogOrder.deletedCatalogKeys()
             .sorted()
             .joined(separator: ",")
-        let order = TVHomeCatalogOrder.syncedCatalogOrderIndex()
-            .sorted { $0.key < $1.key }
-            .map { "\($0.key)=\($0.value)" }
-            .joined(separator: ",")
+        let followAddonOrder = TVHomeCatalogOrder.isFollowAddonOrderEnabled()
+        let order = followAddonOrder
+            ? ""
+            : TVHomeCatalogOrder.syncedCatalogOrderIndex()
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
         let customTitles = TVHomeCatalogOrder.customCatalogTitles()
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
@@ -639,7 +642,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
         }).sorted().joined(separator: "|")
         let explicitHomeKeys = visibility.explicitHomeKeys.sorted().joined(separator: ",")
         let showType = ProfileSettings.current.object(forKey: SettingsKey.homeCatalogShowType) as? Bool ?? true
-        return "cinemeta:\(cinemetaEnabled) simklPlan:\(simklPlanEnabled) urls:[\(urls)] disabled:[\(disabled)] disabledAddonIDs:[\(disabledAddonIDs)] disabledAddonNames:[\(disabledAddonNames)] deleted:[\(deleted)] order:[\(order)] customTitles:[\(customTitles)] folderSources:[\(folderSources)] explicitHome:[\(explicitHomeKeys)] showType:\(showType) metadata:[\(Self.metadataCacheContext)] homeTmdb:\(TmdbDetailsService.useHomeEnrichment) \(AniListSettings.sourceSignature)"
+        return "cinemeta:\(cinemetaEnabled) simklPlan:\(simklPlanEnabled) urls:[\(urls)] disabled:[\(disabled)] disabledAddonIDs:[\(disabledAddonIDs)] disabledAddonNames:[\(disabledAddonNames)] deleted:[\(deleted)] followAddonOrder:\(followAddonOrder) order:[\(order)] customTitles:[\(customTitles)] folderSources:[\(folderSources)] explicitHome:[\(explicitHomeKeys)] showType:\(showType) metadata:[\(Self.metadataCacheContext)] homeTmdb:\(TmdbDetailsService.useHomeEnrichment) \(AniListSettings.sourceSignature)"
     }
     private let baseURL = URL(string: "https://v3-cinemeta.strem.io")!
     private static var cachedMetaById: [String: NuvioMeta] = [:]
@@ -1442,6 +1445,14 @@ final class CinemetaCatalogRepository: CatalogRepository {
                 posterShape: catalog.posterShape
             )
         }
+        let manifestCatalogKeys = (manifest.catalogs ?? []).map { catalog in
+            TVHomeCatalogOrder.catalogSettingsKey(
+                addonId: manifest.id,
+                contentType: catalog.type,
+                catalogId: catalog.id
+            )
+        }
+        TVHomeCatalogOrder.recordManifestCatalogOrder(manifestCatalogKeys, forManifestURL: manifestURL)
         TVHomeCatalogOrder.replaceSnapshotRows(
             forAddonID: manifest.id,
             addonName: addonDisplayName,
@@ -1727,6 +1738,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     private func orderedAddonCatalogs(_ catalogs: [NuvioCatalog]) -> [NuvioCatalog] {
+        guard !TVHomeCatalogOrder.isFollowAddonOrderEnabled() else { return catalogs }
         // Order the add-on rows to match the account's Home layout. Rows the
         // account hasn't placed keep their natural (manifest) order, after the
         // placed ones — mirroring the phone/Google-TV apps.
@@ -1751,7 +1763,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     func getMetadata(id: String, type: String) async throws -> NuvioMeta {
-        if let jellyfinMeta = await JellyfinLibraryIndex.shared.meta(forContentId: id) {
+        if let jellyfinMeta = await JellyfinLibraryIndex.shared.metaForDetails(forContentId: id) {
             return jellyfinMeta
         }
         if let plexMeta = await PlexLibraryIndex.shared.meta(forContentId: id) {
@@ -2174,14 +2186,29 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     static func configuredStreamAddonManifestURLs(in defaults: UserDefaults) -> [URL] {
-        let installed = configuredStreamAddonPreferences(in: defaults).compactMap { preference -> URL? in
+        let preferences = configuredStreamAddonPreferences(in: defaults)
+        let installed = preferences.compactMap { preference -> URL? in
             guard preference.enabled else { return nil }
             return normalizedManifestURL(from: preference.url)
         }
         // Plugins with catalogs, metadata or ratings act as add-ons that exist
         // only on this Apple TV, and the AIOStreams addon
         // running on it; never part of the synced add-on list.
-        return installed + PluginAddonRegistry.shared.manifestURLs + AIOStreamsHost.aioAddonURLs(besides: installed)
+        let plugins = PluginAddonRegistry.shared.manifestURLs
+        let aio = AIOStreamsHost.aioAddonURLs(besides: installed)
+        // The AIOStreams addon at the place it was moved to in Settings → Add-ons;
+        // never moved, after everything as before.
+        if !aio.isEmpty,
+           let index = AIOStreamsHost.addonInsertionIndex(
+               installed: installed,
+               configured: preferences.compactMap { normalizedManifestURL(from: $0.url) },
+               placedBefore: AIOStreamsHost.addonPlacedBefore(in: defaults)
+           ) {
+            var ordered = installed
+            ordered.insert(contentsOf: aio, at: index)
+            return ordered + plugins
+        }
+        return installed + plugins + aio
     }
 
     static func configuredStreamAddonPreferences(in defaults: UserDefaults = ProfileSettings.current) -> [StreamAddonPreference] {

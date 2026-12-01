@@ -12,6 +12,7 @@ struct CardAppearance: Equatable {
     var trailersEnabled = true
     var trailerDelay = 7
     var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
+    var cardSize = AppCardStyle.defaultCardSizeRaw
     var liquidGlassCards = true
     var posterLabels = false
     var smoothFocus = true
@@ -29,6 +30,9 @@ struct CardAppearance: Equatable {
     var animatedArtworkOnFocus = false
     var cardDepth = CardDepthStyle()
 
+    /// Card/poster width·height multiplier for the selected card size (1.0 = Standard).
+    var sizeScale: CGFloat { AppCardStyle.cardSizeScale(for: cardSize) }
+
     /// The values saved in `defaults`, for views outside ContentView's tree.
     static func stored(in defaults: UserDefaults) -> CardAppearance {
         var appearance = CardAppearance()
@@ -37,6 +41,7 @@ struct CardAppearance: Equatable {
         if let value = defaults.object(forKey: SettingsKey.trailersEnabled) as? Bool { appearance.trailersEnabled = value }
         if let value = defaults.object(forKey: SettingsKey.trailerDelay) as? Int { appearance.trailerDelay = value }
         if let value = defaults.string(forKey: SettingsKey.cardCornerRadius) { appearance.cardCornerRadius = value }
+        if let value = defaults.string(forKey: SettingsKey.cardSize) { appearance.cardSize = value }
         if let value = defaults.object(forKey: SettingsKey.liquidGlassCards) as? Bool { appearance.liquidGlassCards = value }
         if let value = defaults.object(forKey: SettingsKey.posterLabels) as? Bool { appearance.posterLabels = value }
         if let value = defaults.object(forKey: SettingsKey.smoothFocus) as? Bool { appearance.smoothFocus = value }
@@ -225,6 +230,10 @@ extension EnvironmentValues {
         get { self[CardAppearanceKey.self] }
         set { self[CardAppearanceKey.self] = newValue }
     }
+
+    /// The selected card-size scale, derived from `cardAppearance`. Views that only need the
+    /// size (not the full appearance) read this directly: `@Environment(\.cardSizeScale)`.
+    var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 }
 
 /// Reads the card settings once and hands them to every card below. Applied inside
@@ -235,6 +244,7 @@ struct CardAppearanceProvider: ViewModifier {
     @AppStorage(SettingsKey.trailersEnabled) private var trailersEnabled = true
     @AppStorage(SettingsKey.trailerDelay) private var trailerDelay = 7
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
+    @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
@@ -268,6 +278,7 @@ struct CardAppearanceProvider: ViewModifier {
                 trailersEnabled: trailersEnabled,
                 trailerDelay: trailerDelay,
                 cardCornerRadius: cardCornerRadius,
+                cardSize: cardSize,
                 liquidGlassCards: liquidGlassCards,
                 posterLabels: posterLabels,
                 smoothFocus: smoothFocus,
@@ -296,4 +307,17 @@ struct CardAppearanceProvider: ViewModifier {
             )
         )
     }
+}
+
+/// Grid/card metrics whose portrait size scales with the card-size setting. Conformers supply
+/// the base `posterWidth`/`posterHeight`; the scaled accessors are provided once here instead of
+/// each metrics type repeating `round(base * scale)`.
+protocol ScalablePosterMetrics {
+    static var posterWidth: CGFloat { get }
+    static var posterHeight: CGFloat { get }
+}
+
+extension ScalablePosterMetrics {
+    static func scaledWidth(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(posterWidth, by: scale) }
+    static func scaledHeight(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(posterHeight, by: scale) }
 }

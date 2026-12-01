@@ -1212,8 +1212,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var pumpQoSNextCheckNanos: UInt64 = 0
     private var pumpRelaxationRate = PumpRelaxationRateProbe()
     /// AE#850: set once the relaxed class has measured below real time. It outlives pump restarts:
-    /// a seek does not make the decode, the bridge or the device any cheaper.
+    /// a seek does not make the decode, the bridge or the device any cheaper. A restart is a new
+    /// producer, so the part that outlives it is `relaxationVerdict`; this is the pump's own copy.
     private var pumpRelaxationRefused = false
+    /// The session's verdict, shared by every producer `HLSVideoEngine` builds. Set once before
+    /// `start()`; nil for hosts that drive a producer without one (tests).
+    var relaxationVerdict: PumpRelaxationVerdict?
 
     let stateLock = NSLock()
     private var pumpStarted = false
@@ -1839,7 +1843,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         audioMoovPrimeFrame: [UInt8]? = nil,
         audioMoovPrimeKnownUnobtainable: Bool = false,
         audioDelaySeconds: Double = 0,
-        servesSegmentsProgressively: Bool = false,
+        servesSegmentsProgressively: Bool = true,
         foldsDolbyVisionFEL: Bool = true,
         epoch: UInt64 = 0
     ) {
@@ -2899,12 +2903,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                                 trickleSequential: onSequentialSegmentFinalized != nil) {
                 return nil
             }
-            // #369 follow-up: a skipped advance park hands the only remaining hold to the disk park,
-            // whose "no wedge breaker needed" rests on the advance park having caught a frozen
-            // consumer first. Carry the detector across, or the pump races to the budget and then
-            // parks there forever on a consumer that will never move again.
+            // #369 follow-up: always carry the wedge detector into the disk budget park on VOD.
+            // Even when the advance park was not skipped, forwardBufferSegments == minAheadSegments
+            // (e.g. 10) lets awaitBackpressureRelease return immediately while forwardBytes is already
+            // over the disk retention budget, making this park the sole hold on a wedged consumer.
             if !awaitPrefetchDiskBudgetRelease(head: newIdx, context: "advance",
-                                               detectWedge: parkSkipped) { return nil }
+                                               detectWedge: true) { return nil }
         }
         if checkShouldStop() { return nil }
 
@@ -2985,6 +2989,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
             category: .session
         )
         let recheckLimit = head + Self.residentRunMinimumDepth
+        var parkClock = ParkClock(nowNanos: parkedSince)
+        var wedgeDetector = !isLive
+            ? BackpressureWedgeDetector(
+                breakThresholdSeconds: Self.backpressureWedgeBreakThresholdSeconds,
+                fastBreakThresholdSeconds: Self.backpressureWedgeFastBreakThresholdSeconds,
+                initialTarget: cache.targetIndex,
+                initialRenderedPosition: playbackPositionProvider?())
+            : nil
         while !checkShouldStop() {
             cache.awaitChange(timeout: 1.0)
             let window = cache.keepableResidentRun(from: head, axis: axis, through: recheckLimit)
@@ -3002,6 +3014,22 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     category: .session
                 )
                 return true
+            }
+            if let parkedSeconds = parkClock.advance(nowNanos: DispatchTime.now().uptimeNanoseconds),
+               wedgeDetector != nil,
+               wedgeDetector!.observe(currentTarget: consumerTarget,
+                                      wantsToPlay: wantsToPlayProvider?() ?? true,
+                                      renderedPosition: playbackPositionProvider?(),
+                                      hasStartedRendering: hasStartedRenderingProvider?() ?? true) {
+                markBackpressureWedgeBroken()
+                EngineLog.emit(
+                    "[HLSSegmentProducer] AE#1109 resident-run park WEDGE BROKEN head=\(head) "
+                    + "cacheTarget=\(consumerTarget) parked=\(parkedSeconds)s"
+                    + (wedgeDetector!.lastTripFast ? " (fast path: fetch target + rendered clock both frozen)" : "")
+                    + "; exiting pump for host consumer nudge / re-anchor",
+                    category: .session
+                )
+                return false
             }
         }
         return false
@@ -3220,6 +3248,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         guard !isLive, !pumpUnwinding else { return }
         let target = cache.targetIndex
         let lead = pumpEpochHighestStored >= 0 ? String(pumpEpochHighestStored - target) : "n/a"
+        // An earlier producer of this session already measured the relaxed class below real time.
+        if !pumpRelaxationRefused, relaxationVerdict?.isRefused == true { pumpRelaxationRefused = true }
         // A consumer that has fetched has still not necessarily started rendering: AVPlayer keeps
         // filling its startup buffer after the first segment, and demoting there cost 80 ms of
         // time-to-first-frame under load with the forward buffer already 9 segments deep.
@@ -3255,6 +3285,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let content = Double(dts) * sourceVideoTbSeconds
         guard let rate = pumpRelaxationRate.observe(wallSeconds: wall, contentSeconds: content) else { return }
         pumpRelaxationRefused = true
+        relaxationVerdict?.refuse()
         EngineLog.emit(
             "[HLSSegmentProducer] pump qos: utility produced at \(String(format: "%.2f", rate))x real time, "
             + "below \(String(format: "%.2f", PumpRelaxationRateProbe.requiredRate))x, "

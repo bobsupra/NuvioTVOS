@@ -125,7 +125,7 @@ struct IPTVLiveView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var mac = ""
-    @State private var xtreamOutput: IPTVXtreamOutput = .mpegTS
+    @State private var transportPreference: IPTVTransportPreference = .automatic
 
     // Network / Async State
     @State private var errorMessage: String?
@@ -817,6 +817,12 @@ struct IPTVLiveView: View {
                             isSecure: true,
                             keyboardType: .URL
                         )
+
+                        IPTVChoiceRow(
+                            title: L10n.string("iptv_transport_preference", fallback: "Stream transport"),
+                            selection: transportPreferenceSelection,
+                            options: IPTVTransportPreference.allCases.map { transportPreferenceLabel($0) }
+                        )
                     }
 
                     if sourceKind == .xtream || sourceKind == .stalker {
@@ -835,11 +841,6 @@ struct IPTVLiveView: View {
                                     placeholder: L10n.string("iptv_password", fallback: "Password"),
                                     text: $password,
                                     isSecure: true
-                                )
-                                IPTVChoiceRow(
-                                    title: L10n.string("iptv_xtream_format", fallback: "Stream format"),
-                                    selection: xtreamOutputSelection,
-                                    options: IPTVXtreamOutput.allCases.map { xtreamOutputLabel($0) }
                                 )
                             }
 
@@ -916,10 +917,11 @@ struct IPTVLiveView: View {
         }
     }
 
-    private func xtreamOutputLabel(_ output: IPTVXtreamOutput) -> String {
-        switch output {
-        case .mpegTS: return "MPEG-TS"
+    private func transportPreferenceLabel(_ preference: IPTVTransportPreference) -> String {
+        switch preference {
+        case .automatic: return L10n.string("iptv_transport_automatic", fallback: "Automatic")
         case .hls: return "HLS"
+        case .mpegTS: return "MPEG-TS"
         }
     }
 
@@ -932,11 +934,13 @@ struct IPTVLiveView: View {
         )
     }
 
-    private var xtreamOutputSelection: Binding<String> {
+    private var transportPreferenceSelection: Binding<String> {
         Binding(
-            get: { xtreamOutputLabel(xtreamOutput) },
+            get: { transportPreferenceLabel(transportPreference) },
             set: { label in
-                xtreamOutput = IPTVXtreamOutput.allCases.first { xtreamOutputLabel($0) == label } ?? .mpegTS
+                transportPreference = IPTVTransportPreference.allCases.first {
+                    transportPreferenceLabel($0) == label
+                } ?? .automatic
             }
         )
     }
@@ -1224,6 +1228,14 @@ struct IPTVLiveView: View {
         sources.first(where: { $0.id == selectedID }) ?? successfullyLoadedSource
     }
 
+    private var activeTransportPreference: IPTVTransportPreference {
+        activeSourceRecord?.transportPreference ?? .automatic
+    }
+
+    private func resolvedLiveStreamURL(_ url: URL) -> URL {
+        activeTransportPreference.resolvedStreamURL(from: url)
+    }
+
     private func selectChannelForPreview(_ channel: IPTVBaseChannel, openFullscreenIfAlreadyPreviewing: Bool = true) {
         if openFullscreenIfAlreadyPreviewing,
            selectedChannelID == channel.id,
@@ -1244,15 +1256,18 @@ struct IPTVLiveView: View {
 
     private func playChannel(_ channel: IPTVBaseChannel) {
         let programmes = channel.guideID.flatMap { guideByChannel[$0] } ?? []
-        if presentInlinePreviewFullscreen(for: channel, programmes: programmes) { return }
+        // Always release the inline preview engine before opening fullscreen playback so
+        // previews and fullscreen share AetherEngine's single-connection live pipeline
+        // instead of keeping H.264 HLS on a bare AVPlayer overlay without renewal/recovery.
         inlinePreviewChannelID = nil
-        stopInlinePreview()
+        stopInlinePreview(releaseAetherEngine: true)
         stalkerPlayTask?.cancel()
         stalkerPlayTask = nil
         if let streamURL = channel.streamURL, streamURL.scheme != "stalker" {
+            let resolvedURL = resolvedLiveStreamURL(streamURL)
             selectedChannelID = channel.id
             recordRecent(channelID: channel.id)
-            play(url: streamURL, id: channel.id, name: channel.name, logo: channel.logoURL?.absoluteString, programmes: programmes)
+            play(url: resolvedURL, id: channel.id, name: channel.name, logo: channel.logoURL?.absoluteString, programmes: programmes)
             return
         }
         guard let stalker = stalkerChannels.first(where: { $0.id == channel.id }),
@@ -1268,8 +1283,9 @@ struct IPTVLiveView: View {
             do {
                 let playback = try await client.resolve(stalker)
                 guard !Task.isCancelled, isActive, selectedChannelID == targetChannelID else { return }
+                let resolvedURL = resolvedLiveStreamURL(playback.url)
                 recordRecent(channelID: targetChannelID)
-                play(url: playback.url, id: targetChannelID, name: channel.name, logo: stalker.logo, headers: playback.headers, programmes: programmes)
+                play(url: resolvedURL, id: targetChannelID, name: channel.name, logo: stalker.logo, headers: playback.headers, programmes: programmes)
             } catch is CancellationError {
                 return
             } catch {
@@ -1306,14 +1322,15 @@ struct IPTVLiveView: View {
         let scheme = request.streamURL.scheme?.lowercased()
         if scheme == "http" || scheme == "https" {
             let source = activeSourceRecord
+            let resolvedURL = resolvedLiveStreamURL(request.streamURL)
             let backend = IPTVInlinePreviewPolicy.backend(
-                for: request.streamURL,
+                for: resolvedURL,
                 sourceKind: source?.kind,
                 xtreamOutput: source?.xtreamOutput
             )
             startInlinePreview(
                 channelID: request.channelID,
-                url: request.streamURL,
+                url: resolvedURL,
                 headers: [:],
                 backend: backend
             )
@@ -1340,14 +1357,15 @@ struct IPTVLiveView: View {
                       !showingCredentialsModal,
                       selectedChannelID == targetChannelID,
                       inlinePreviewChannelID == targetChannelID else { return }
+                let resolvedURL = resolvedLiveStreamURL(playback.url)
                 let backend = IPTVInlinePreviewPolicy.backend(
-                    for: playback.url,
+                    for: resolvedURL,
                     sourceKind: .stalker,
                     xtreamOutput: nil
                 )
                 startInlinePreview(
                     channelID: targetChannelID,
-                    url: playback.url,
+                    url: resolvedURL,
                     headers: playback.headers,
                     backend: backend
                 )
@@ -1409,6 +1427,7 @@ struct IPTVLiveView: View {
             player.play()
 
         case .aether:
+            PlaybackDiagnosticsSnapshotStore.shared.setActiveTransportPreference(activeTransportPreference.rawValue)
             let controller = inlineAetherPreviewController ?? IPTVInlineAetherPreviewController()
             guard let controller else { return }
             inlineAetherPreviewController = controller
@@ -1520,6 +1539,7 @@ struct IPTVLiveView: View {
         headers: [String: String] = [:],
         programmes: [IPTVProgramme] = []
     ) {
+        PlaybackDiagnosticsSnapshotStore.shared.setActiveTransportPreference(activeTransportPreference.rawValue)
         onPlay(url, NuvioMeta(
             id: "iptv:\(id)", name: name, description: nil, posterUrl: logo, backgroundUrl: nil, logoUrl: nil,
             imdbId: nil, tmdbId: nil, type: "channel", year: nil, genres: nil,
@@ -1758,7 +1778,8 @@ struct IPTVLiveView: View {
             username: sourceKind == .xtream ? username : nil,
             password: sourceKind == .xtream ? password : nil,
             mac: sourceKind == .stalker ? mac : nil,
-            xtreamOutput: sourceKind == .xtream ? xtreamOutput : .mpegTS
+            xtreamOutput: transportPreference.xtreamOutput,
+            transportPreference: transportPreference
         )
         beginLoad(source: source, url: url, saveAfterLoading: true)
     }
@@ -1962,7 +1983,7 @@ struct IPTVLiveView: View {
         username = ""
         password = ""
         mac = ""
-        xtreamOutput = .mpegTS
+        transportPreference = .automatic
     }
 
     private func edit(_ source: IPTVSource) {
@@ -1973,7 +1994,7 @@ struct IPTVLiveView: View {
         username = source.username ?? ""
         password = source.password ?? ""
         mac = source.mac ?? ""
-        xtreamOutput = source.xtreamOutput
+        transportPreference = source.transportPreference
         showingCredentialsModal = true
     }
 
@@ -2378,6 +2399,7 @@ private struct IPTVSidebarView: View {
             }
         }
         .focusSection()
+        .defaultFocusIfAvailable($focusedTab, activeSidebarItem)
         .onChange(of: focusLiveTVRequestID) { _, _ in
             Task { @MainActor in
                 await Task.yield()
@@ -3955,7 +3977,6 @@ private final class IPTVInlineAetherPreviewController {
         activeChannelID = channelID
 
         rebindSurface()
-        PlaybackAudioSession.activateMoviePlayback()
 
         var didNotify = false
         readinessCancellable = engine.$hasFirstFrameReadyForDisplay
@@ -3966,6 +3987,7 @@ private final class IPTVInlineAetherPreviewController {
                 onFirstFrame()
             }
 
+        PlaybackDiagnosticLogStore.installAetherEngineHandlerIfNeeded()
         let options = LoadOptions(
             displayCriteriaOwner: .host,
             httpHeaders: headers,
@@ -3979,6 +4001,8 @@ private final class IPTVInlineAetherPreviewController {
             nativeRemoteHLS: false,
             generatesBackgroundScrubPreviews: false,
             confirmAtmos: false,
+            maxConcurrentSourceRequests: 1,
+            heldSourceConnection: true,
             retainsSessionCacheAfterStop: false,
             progressiveSegmentDelivery: false,
             autoplay: true
@@ -3987,13 +4011,46 @@ private final class IPTVInlineAetherPreviewController {
         loadTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.generation == gen else { return }
             do {
-                _ = try await self.engine.load(url: url, options: options)
+                let probe = try await self.engine.load(url: url, options: options)
                 guard !Task.isCancelled, self.generation == gen else { return }
                 self.engine.play()
+                self.recordPreviewDiagnosticsSnapshot(probe: probe, errorSummary: nil)
             } catch {
+                guard !Task.isCancelled, self.generation == gen else { return }
+                self.recordPreviewDiagnosticsSnapshot(probe: nil, errorSummary: error.localizedDescription)
                 return
             }
         }
+    }
+
+    private func recordPreviewDiagnosticsSnapshot(probe: SourceProbe?, errorSummary: String?) {
+        let width = Int(engine.sourceVideoWidth > 0 ? engine.sourceVideoWidth : probe?.videoWidth ?? 0)
+        let height = Int(engine.sourceVideoHeight > 0 ? engine.sourceVideoHeight : probe?.videoHeight ?? 0)
+        let resolution = (width > 0 && height > 0) ? "\(width)x\(height)" : nil
+        let telemetry = engine.liveTelemetry
+        PlaybackDiagnosticsSnapshotStore.shared.updateSession(
+            PlaybackDiagnosticSessionSnapshot(
+                updatedAt: Date(),
+                engine: "aether-preview",
+                route: engine.videoRoute.rawValue,
+                isLive: true,
+                transportPreference: nil,
+                playbackPhase: errorSummary == nil ? "preview" : "error",
+                videoCodec: engine.sourceVideoCodecName ?? probe?.videoCodecName,
+                audioCodec: engine.audioTracks.first?.codec,
+                resolution: resolution,
+                frameRate: engine.sourceVideoFrameRate ?? probe?.videoFrameRate,
+                hdrFormat: nil,
+                decoder: engine.activeVideoDecoder ?? engine.playbackBackend.rawValue,
+                positionSeconds: nil,
+                durationSeconds: nil,
+                bufferedAheadSeconds: telemetry?.forwardBufferSeconds,
+                isBuffering: engine.isBuffering,
+                stallCount: telemetry?.producerRestartCount,
+                droppedFrames: telemetry?.droppedFrameCount,
+                lastErrorSummary: errorSummary
+            )
+        )
     }
 
     func stop() {

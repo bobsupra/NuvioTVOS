@@ -6,6 +6,14 @@ export const setupRoute = '/__nuvio/aio/setup';
 export const setupCookie = 'nuvio_aio_setup';
 export const setupTTLMS = 15 * 60 * 1000;
 
+/**
+ * A setup token Nuvio keeps between openings of the AIOStreams sheet ("Keep the
+ * configuration page address"): base64url of 32 random bytes or more.
+ */
+export function validKeptToken(value) {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{43,128}$/.test(value);
+}
+
 function ipv4Literal(value) {
   return typeof value === 'string' && net.isIPv4(value);
 }
@@ -95,14 +103,19 @@ export class AIOSetupGate {
     this.closedRevision = 0;
   }
 
-  begin(revision = this.highestRevision + 1) {
+  /**
+   * A new setup for an opened sheet. `keptToken`: the token Nuvio keeps (same
+   * address every time); else a new random one. The cookie is new either way.
+   */
+  begin(revision = this.highestRevision + 1, keptToken = null) {
     if (!Number.isSafeInteger(revision) || revision <= this.closedRevision || revision < this.highestRevision) return null;
+    if (keptToken !== null && !validKeptToken(keptToken)) return null;
     if (revision === this.highestRevision && this.setup?.revision === revision) {
       return { token: this.setup.token, expiresIn: Math.max(1, this.setup.expiresAt - this.now()) };
     }
     this.revoke();
     this.highestRevision = revision;
-    const token = this.makeToken();
+    const token = keptToken ?? this.makeToken();
     const cookie = this.makeToken();
     const expiresAt = this.now() + this.ttlMs;
     this.setup = { token, cookie, expiresAt, issuedAt: this.now(), revision };

@@ -67,3 +67,27 @@ struct PumpRelaxationRateProbe {
         closedContent = 0
     }
 }
+
+/// AE#850: the session's record that the relaxed class produced slower than real time.
+///
+/// A seek restart and a revive each build a new `HLSSegmentProducer`, so a verdict kept on
+/// the producer was lost at every restart, and each new pump spent another
+/// `PumpRelaxationRateProbe.minimumWallSeconds` below real time before it reached the verdict again.
+/// `HLSVideoEngine` holds one of these for the session and hands it to every producer it builds.
+/// Written by the pump thread that measured it, read by the pump of a later producer.
+final class PumpRelaxationVerdict: @unchecked Sendable {
+    private let lock = NSLock()
+    private var refused = false
+
+    var isRefused: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return refused
+    }
+
+    func refuse() {
+        lock.lock()
+        refused = true
+        lock.unlock()
+    }
+}

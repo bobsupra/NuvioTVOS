@@ -102,4 +102,82 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
         XCTAssertEqual(ids, ids.sorted())
         XCTAssertEqual(Set(ids).count, ids.count)
     }
+
+    func testRedactsInlineCredentialsXtreamPathsAndMACAddresses() {
+        let store = PlaybackDiagnosticLogStore()
+        store.append(
+            source: "IPTV",
+            message: "GET /live/mySecretUser/mySecretPass/42.m3u8 username=portalUser password=portalPass play_token=tok999 mac=00:1A:79:AA:BB:CC"
+        )
+
+        let message = try! XCTUnwrap(store.snapshot().first?.message)
+        XCTAssertFalse(message.contains("mySecretUser"))
+        XCTAssertFalse(message.contains("mySecretPass"))
+        XCTAssertFalse(message.contains("portalUser"))
+        XCTAssertFalse(message.contains("portalPass"))
+        XCTAssertFalse(message.contains("tok999"))
+        XCTAssertFalse(message.contains("00:1A:79:AA:BB:CC"))
+        XCTAssertTrue(message.contains("/live/[redacted]/[redacted]/42.m3u8"))
+    }
+
+    func testExportablePlaybackDiagnosticsCapturesEngineCodecBufferAndRedactedHTTPErrors() throws {
+        let logStore = PlaybackDiagnosticLogStore()
+        logStore.append(
+            source: "AetherEngine",
+            message: "[HLSIngest] playlist refresh failed (attempt 1: playlistUnreachable(status: 509)) url=http://portal.example/live/secretUser/secretPass/123.m3u8?token=abc123"
+        )
+        logStore.append(
+            source: "AetherEngine",
+            message: "[NativeAVPlayerHost] #4 errorLog code=-12642 domain=CoreMediaErrorDomain uri=http://edge.example/hls/tok_xyz/index.m3u8 'HTTP 509 Bandwidth Limit Exceeded'"
+        )
+
+        let snapshotStore = PlaybackDiagnosticsSnapshotStore()
+        snapshotStore.setActiveTransportPreference(IPTVTransportPreference.hls.rawValue)
+        snapshotStore.updateSession(
+            PlaybackDiagnosticSessionSnapshot(
+                updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                engine: "aether",
+                route: "loopback",
+                isLive: true,
+                transportPreference: nil,
+                playbackPhase: "playing",
+                videoCodec: "h264",
+                audioCodec: "aac",
+                resolution: "1920x1080",
+                frameRate: 50.0,
+                hdrFormat: "SDR",
+                decoder: "videotoolbox",
+                positionSeconds: 12.5,
+                durationSeconds: nil,
+                bufferedAheadSeconds: 4.2,
+                isBuffering: false,
+                stallCount: 1,
+                droppedFrames: 0,
+                lastErrorSummary: "HTTP 509 for http://portal.example/live/secretUser/secretPass/123.m3u8?token=abc123"
+            )
+        )
+
+        let report = snapshotStore.makeExportReport(timeline: nil, logStore: logStore)
+        XCTAssertEqual(report.playback?.engine, "aether")
+        XCTAssertEqual(report.playback?.route, "loopback")
+        XCTAssertEqual(report.playback?.videoCodec, "h264")
+        XCTAssertEqual(report.playback?.audioCodec, "aac")
+        XCTAssertEqual(report.playback?.bufferedAheadSeconds, 4.2)
+        XCTAssertEqual(report.playback?.transportPreference, "hls")
+        XCTAssertEqual(report.httpErrors.count, 2)
+        XCTAssertEqual(report.httpErrors[0].statusCode, 509)
+        XCTAssertEqual(report.httpErrors[1].code, -12642)
+        XCTAssertEqual(report.httpErrors[1].domain, "CoreMediaErrorDomain")
+
+        let data = try XCTUnwrap(report.encoded())
+        XCTAssertLessThanOrEqual(data.count, PlaybackDiagnosticTimeline.maximumBytes)
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertFalse(json.contains("secretUser"))
+        XCTAssertFalse(json.contains("secretPass"))
+        XCTAssertFalse(json.contains("abc123"))
+        XCTAssertFalse(json.contains("tok_xyz"))
+        XCTAssertTrue(json.contains("\"h264\""))
+        XCTAssertTrue(json.contains("\"aether\""))
+        XCTAssertTrue(json.contains("509"))
+    }
 }

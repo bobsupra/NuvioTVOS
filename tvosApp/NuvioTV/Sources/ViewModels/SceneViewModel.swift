@@ -17,6 +17,7 @@ final class SceneViewModel: ObservableObject {
     @Published var infoOverview: String = ""
     @Published var infoRuntime: String? = nil
     @Published var nextEpisode: NuvioVideo? = nil
+    @Published var isNextEpisodePlayable: Bool = false
     @Published var playbackInfo: ScenePlaybackInfo? = nil
     
     @Published var castCandidates: [SceneCastCandidate] = []
@@ -56,6 +57,7 @@ final class SceneViewModel: ObservableObject {
         overview: String?,
         runtime: String?,
         nextEpisode: NuvioVideo?,
+        isNextEpisodePlayable: Bool? = nil,
         playbackInfo: ScenePlaybackInfo? = nil,
         hasChapters: Bool = false,
         hasAutoSync: Bool = false,
@@ -70,6 +72,7 @@ final class SceneViewModel: ObservableObject {
             self.infoRuntime = nil
         }
         self.nextEpisode = nextEpisode
+        self.isNextEpisodePlayable = isNextEpisodePlayable ?? nextEpisode.map { EpisodeReleasePolicy.hasAired($0.released) } ?? false
         if let playbackInfo {
             self.playbackInfo = playbackInfo
         }
