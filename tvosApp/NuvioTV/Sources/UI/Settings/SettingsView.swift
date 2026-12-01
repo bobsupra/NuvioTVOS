@@ -17418,6 +17418,7 @@ private struct PlaybackSettingsView: View {
                     isOn: $preferExternalSubtitles,
                     accentColor: accentColor
                 )
+                .settingsLeaf(.pbSubs, section: "SUBTITLES")
 
                 SettingsChoiceRow(
                     title: L10n.string("tvos_playback_preferred_subtitle_format", fallback: "Preferred Subtitle Format"),
@@ -17432,6 +17433,7 @@ private struct PlaybackSettingsView: View {
                     ),
                     accentColor: accentColor
                 )
+                .settingsLeaf(.pbSubs, section: "SUBTITLES")
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_settings_ass_ssa_override", fallback: "ASS/SSA Override"),
@@ -30294,6 +30296,7 @@ private struct UsenetSettingsSection: View {
             .settingsLeaf(.usenet, section: "PERFORMANCE")
 
             UsenetDiskReadAheadRows(accentColor: accentColor)
+                .settingsLeaf(.usenet, section: "PERFORMANCE")
 
             SettingsChoiceRow(
                 title: L10n.string("usenet_auto_check_title", fallback: "Check Availability on Usenet"),
