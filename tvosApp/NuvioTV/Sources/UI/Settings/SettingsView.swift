@@ -17526,7 +17526,7 @@ private struct PlaybackSettingsView: View {
                         title: L10n.string("settings_playback_downmix_channels", fallback: "Number of Channels"),
                         subtitle: L10n.string(
                             "tvos_settings_downmix_channels_subtitle",
-                            fallback: "The widest layout played. Audio with fewer channels is left as it is. On AetherEngine, Preserve Subwoofer Bass in Stereo keeps 2.0 whatever is chosen here."
+                            fallback: "The widest layout played. Audio with fewer channels is left as it is. On AetherEngine, Preserve Subwoofer Bass in Stereo keeps 2.0 whatever is chosen here, and while Binaural Headphone Audio is active, it gets every channel and renders its own stereo instead."
                         ),
                         selection: $downmixChannels,
                         options: AudioDownmix.layouts,
