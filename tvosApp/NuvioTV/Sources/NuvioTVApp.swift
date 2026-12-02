@@ -6962,6 +6962,8 @@ private final class TVHomeFocusWork {
     /// Deferred fallback for the one direction the outer vertical ScrollView
     /// can consume before the previous lazy row is materialized.
     var upwardFocusTask: Task<Void, Never>?
+    /// What follows the end of a tvOS fast scroll of Home (`handleSystemFastScroll`).
+    var systemScrollEndTask: Task<Void, Never>?
     /// The rows coming back a step at a time after Back jumped Home to the top; meanwhile the
     /// rows around where focus was stay built (not all taken down in the jump's frame either).
     var rowStageTask: Task<Void, Never>?
@@ -7214,10 +7216,21 @@ struct TVTopBarScrollAnchor: View {
 }
 
 #if os(tvOS)
+/// A tvOS fast scroll of the configured scroll view, as `TVScrollViewFocusConfigurator` sees it.
+enum TVSystemFastScrollEvent {
+    /// Focus went to the fast-scrolling index.
+    case began
+    /// The index scrolled the view: its new vertical offset.
+    case offset(CGFloat)
+    /// Focus left the index, for an item (`true`) or for nothing (`false`).
+    case ended(focusLanded: Bool)
+}
+
 struct TVScrollViewFocusConfigurator: UIViewRepresentable {
     var isActive: Bool = true
     var isEnabled: Bool = true
     var scrollBox: TVScrollViewBox? = nil
+    var onSystemFastScroll: ((TVSystemFastScrollEvent) -> Void)? = nil
     var onReattachToWindow: (() -> Void)? = nil
 
     func makeUIView(context: Context) -> ConfiguratorView {
@@ -7225,6 +7238,7 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
         view.scrollBox = scrollBox
+        view.onSystemFastScroll = onSystemFastScroll
         view.onReattachToWindow = onReattachToWindow
         return view
     }
@@ -7232,6 +7246,7 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
     func updateUIView(_ uiView: ConfiguratorView, context: Context) {
         uiView.isActive = isActive
         uiView.scrollBox = scrollBox
+        uiView.onSystemFastScroll = onSystemFastScroll
         uiView.onReattachToWindow = onReattachToWindow
         uiView.attachScrollViewIfNeeded()
         uiView.configureIfNeeded()
@@ -7242,14 +7257,54 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
         private var scrollEnabledObservation: NSKeyValueObservation?
         private var configurationScheduled = false
         private var hasLeftWindow = false
+        private var focusObserver: NSObjectProtocol?
+        private var fastScrollOffsetObservation: NSKeyValueObservation?
+        private var isSystemFastScrolling = false
         var isActive = true
         weak var scrollBox: TVScrollViewBox?
+        var onSystemFastScroll: ((TVSystemFastScrollEvent) -> Void)?
         var onReattachToWindow: (() -> Void)?
+
+        /// tvOS's fast-scrolling index is a UIKit view of the scroll view itself; the content's
+        /// focusable items are SwiftUI's, not UIKit views. Focus going to a UIKit view inside
+        /// the scroll view is the fast scroll beginning, and focus leaving it, its end.
+        private func observeFocusIfNeeded() {
+            guard focusObserver == nil, onSystemFastScroll != nil else { return }
+            focusObserver = NotificationCenter.default.addObserver(
+                forName: UIFocusSystem.didUpdateNotification, object: nil, queue: .main
+            ) { [weak self] note in
+                let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext
+                let next = context?.nextFocusedItem
+                MainActor.assumeIsolated { self?.focusDidUpdate(next: next) }
+            }
+        }
+
+        private func focusDidUpdate(next: UIFocusItem?) {
+            guard let scrollView = configuredScrollView else { return }
+            let nextIsIndex = (next as? UIView)?.isDescendant(of: scrollView) == true
+            if nextIsIndex, !isSystemFastScrolling {
+                isSystemFastScrolling = true
+                onSystemFastScroll?(.began)
+                fastScrollOffsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+                    MainActor.assumeIsolated { self?.onSystemFastScroll?(.offset(scrollView.contentOffset.y)) }
+                }
+            } else if !nextIsIndex, isSystemFastScrolling {
+                isSystemFastScrolling = false
+                fastScrollOffsetObservation?.invalidate()
+                fastScrollOffsetObservation = nil
+                onSystemFastScroll?(.ended(focusLanded: next != nil))
+            }
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil {
                 hasLeftWindow = true
+                if let focusObserver { NotificationCenter.default.removeObserver(focusObserver) }
+                focusObserver = nil
+                fastScrollOffsetObservation?.invalidate()
+                fastScrollOffsetObservation = nil
+                isSystemFastScrolling = false
             } else {
                 attachScrollViewIfNeeded()
                 configureIfNeeded()
@@ -7308,6 +7363,7 @@ struct TVScrollViewFocusConfigurator: UIViewRepresentable {
                     self.recordConfigurationWrite()
                 }
 
+                self.observeFocusIfNeeded()
                 guard self.configuredScrollView !== scrollView else { return }
                 self.scrollEnabledObservation?.invalidate()
                 self.configuredScrollView = scrollView
@@ -7958,6 +8014,9 @@ struct TVHomeView: View {
     /// cards, held the switch back to Home up for 290-430 ms, and the four rows around focus
     /// (56 cards) still for 256-280 ms.
     @State private var rowBuildReach = 0
+    /// The row at the top of the screen while tvOS fast-scrolls Home (see
+    /// `handleSystemFastScroll`), built with the rows around it. Nil otherwise.
+    @State private var systemScrollRowIndex: Int?
     @State private var browsingSection: TVHomeSection?
     @State private var browsePresentationGeneration = 0
     @State private var gridHeroIndex = 0
@@ -8321,6 +8380,7 @@ struct TVHomeView: View {
                                             isActive: isActive,
                                             isEnabled: isEnabled,
                                             scrollBox: focusWork.verticalScrollBox,
+                                            onSystemFastScroll: { handleSystemFastScroll($0) },
                                             onReattachToWindow: {
                                                 DispatchQueue.main.async {
                                                     guard isActive,
@@ -10510,6 +10570,87 @@ struct TVHomeView: View {
         handleBackCommand()
     }
 
+    /// tvOS fast-scrolls a long scroll view once a direction is held: it moves focus to its
+    /// index at the scroll view's edge and scrolls the view itself, then gives focus to an item
+    /// where it stopped. Home's scroll view reaches past the screen, so the index is off screen,
+    /// and Home builds only the rows around the focused one: holding Up from the bottom left
+    /// focus on the index while Home scrolled to the top past rows that were never built, and
+    /// when it stopped there was no card on screen to take focus. Home showed only the hero and
+    /// answered nothing. Now the rows around the one on screen are built as it scrolls, and if
+    /// the scroll still ends with nothing focused, focus goes to that row's card.
+    private func handleSystemFastScroll(_ event: TVSystemFastScrollEvent) {
+        switch event {
+        case .began:
+            TVHomeDebugTrace.log("home.systemFastScroll began row=\(focusedRowIndex)")
+            focusWork.upwardFocusTask?.cancel()
+            focusWork.systemScrollEndTask?.cancel()
+        case .offset(let y):
+            guard let row = homeRowIndex(atOffset: y), row != systemScrollRowIndex else { return }
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { systemScrollRowIndex = row }
+        case .ended(let focusLanded):
+            let row = systemScrollRowIndex
+            TVHomeDebugTrace.log("home.systemFastScroll ended landed=\(focusLanded) row=\(row.map(String.init) ?? "nil")")
+            focusWork.systemScrollEndTask?.cancel()
+            focusWork.systemScrollEndTask = Task { @MainActor in
+                // A card that took focus records its row first; the rows stay built till then.
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+                // Only when it ended on nothing and nothing has taken focus since (not the
+                // sidebar either).
+                if !focusLanded, currentFocusedCardID == nil,
+                   isActive, !isFullScreenOverlayPresented,
+                   let row, let target = focusTarget(nearRow: row) {
+                    TVHomeDebugTrace.log("home.systemFastScroll refocus section=\(target.sectionID) card=\(target.cardKey)")
+                    moveFocusToContinueWatchingOrTop(sectionID: target.sectionID, cardKey: target.cardKey)
+                }
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                guard !Task.isCancelled else { return }
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { systemScrollRowIndex = nil }
+            }
+        }
+    }
+
+    /// The row whose top is at or just above offset `y` of Home's scroll view.
+    private func homeRowIndex(atOffset y: CGFloat) -> Int? {
+        let sections = visibleSections
+        guard !sections.isEmpty else { return nil }
+        let inset = (focusWork.verticalScrollBox.scrollView ?? TVHomeVerticalScroll.scrollView)?
+            .adjustedContentInset.top ?? 0
+        var row = 0
+        for (index, section) in sections.enumerated() {
+            guard let top = targetTop(for: section.id) else { continue }
+            if top - inset <= y + 1 { row = index } else { break }
+        }
+        return row
+    }
+
+    /// The card focus goes back to in the row nearest `row` that has cards: the one its row
+    /// was left on.
+    private func focusTarget(nearRow row: Int) -> (sectionID: String, cardKey: String)? {
+        let sections = visibleSections
+        guard !sections.isEmpty else { return nil }
+        let start = min(max(row, 0), sections.count - 1)
+        let order = [start] + (1..<sections.count).flatMap { [start - $0, start + $0] }
+        for index in order where sections.indices.contains(index) {
+            let section = sections[index]
+            guard !section.isLoadingPlaceholder else { continue }
+            let saved = rowScrollStore.index(for: section.id)
+            if !section.collectionFolders.isEmpty {
+                let folder = section.collectionFolders[min(max(saved, 0), section.collectionFolders.count - 1)]
+                return (section.id, TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder))
+            }
+            if !section.items.isEmpty {
+                let item = section.items[min(max(saved, 0), section.items.count - 1)]
+                return (section.id, TVHomeCardIdentity.key(rowID: section.id, item: item))
+            }
+        }
+        return nil
+    }
+
     private func targetTop(for sectionID: String) -> CGFloat? {
         if let knownTop = focusWork.rowTops[sectionID] {
             return knownTop
@@ -10794,6 +10935,7 @@ struct TVHomeView: View {
                 && abs(index - settledRowIndex) <= 4)
         return isInBuildWindow
             || (abs(index - focusedRowIndex) <= 8 && focusWork.rowsBuiltDuringRun.contains(id))
+            || systemScrollRowIndex.map { abs(index - $0) <= 3 } == true
     }
 
     @ViewBuilder
