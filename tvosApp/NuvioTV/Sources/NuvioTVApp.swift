@@ -6901,6 +6901,11 @@ enum TVHomePrefetchPlanner {
 }
 
 private final class TVHomeFocusWork {
+    /// Home's `isProfileFocusPending` as it is now. A row is an equatable view that keeps the
+    /// closures it was built with, and they read Home's inputs as they were then: the rows
+    /// built while the profile gate was up went on reporting card focus to the gate after it
+    /// had lifted, each move writing Home's state and so redrawing Home.
+    var isProfileFocusPendingNow = false
     struct VisibleSectionsSignature: Equatable {
         let cwVisible: Bool
         let cwPlaceholder: Bool
@@ -8907,6 +8912,9 @@ struct TVHomeView: View {
         .onChange(of: profileGateReadiness) { _, _ in
             reportProfileGateReadiness()
         }
+        .onChange(of: isProfileFocusPending, initial: true) { _, pending in
+            focusWork.isProfileFocusPendingNow = pending
+        }
         .onChange(of: isProfileFocusPending) { _, switching in
             nativeProfileFocusedCardKey = nil
             didNativeFocusGridHero = false
@@ -10297,14 +10305,14 @@ struct TVHomeView: View {
     }
 
     private func reportProfileGateReadiness() {
-        guard isProfileFocusPending else { return }
+        guard isProfileFocusPending, focusWork.isProfileFocusPendingNow else { return }
         TVHomeDebugTrace.log("home.reportProfileGateReadiness identity=\(contentIdentity.profileId):\(contentIdentity.catalogRevision) gen=\(profileGateGeneration) readiness=\(profileGateReadiness)")
         onProfileGateReadinessChange(contentIdentity, profileGateGeneration, profileGateReadiness)
     }
 
     private func acknowledgeNativeProfileCardFocus(_ cardKey: String) {
         hasReceivedNativeHomeFocusSinceLaunch = true
-        guard isProfileFocusPending else { return }
+        guard isProfileFocusPending, focusWork.isProfileFocusPendingNow else { return }
         didNativeFocusGridHero = false
         nativeProfileFocusedCardKey = cardKey
         TVHomeDebugTrace.log("home.profileGate.nativeCardFocus key=\(cardKey) target=\(profileGateStartupFocusTarget?.signature ?? "none")")
@@ -10318,7 +10326,7 @@ struct TVHomeView: View {
             detailsPlayerRestoreNativeFocusLostTarget = true
             focusWork.focusMovedAwayGeneration &+= 1
         }
-        guard nativeProfileFocusedCardKey == cardKey else { return }
+        guard focusWork.isProfileFocusPendingNow, nativeProfileFocusedCardKey == cardKey else { return }
         nativeProfileFocusedCardKey = nil
         TVHomeDebugTrace.log("home.profileGate.nativeCardBlur key=\(cardKey)")
         reportProfileGateReadiness()
