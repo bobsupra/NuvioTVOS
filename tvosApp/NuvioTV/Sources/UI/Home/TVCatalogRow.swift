@@ -994,10 +994,14 @@ struct TVCatalogRow: View {
         let rowPosterWidth: CGFloat = TVCollectionFolderCardLayout.cardWidth(shape: rowTileShape, layoutMode: rowHomeLayout, scale: cardSizeScale)
         let rowCardSpacing: CGFloat = rowHomeLayout == "Compact" ? 22 : 28
         let cards = TVHomeCardIdentity.materializedTitles(rowID: id, items: items, indices: Array(items.indices))
+        // Cards are built this far past the strip's right edge too.
+        let buildRoom = Self.cardBuildRoom(layoutMode: rowHomeLayout, tileShape: rowTileShape, scale: cardSizeScale)
         // Where the cards start, under the row's title, in the strip's own coordinates.
         let titleLeading = horizontalEdgeInset + TVLayout.rowLeading
-        // Room after the last card, so it too comes under the title, as in Nuvio's rows.
-        let trailingRoom = max(titleLeading, stripWidth - titleLeading - rowPosterWidth)
+        // Room after the last card, so it too comes under the title, as in Nuvio's rows. The
+        // scroll view is `buildRoom` wider than the strip, so the room is too: the row still
+        // stops with its last card under the title.
+        let trailingRoom = max(titleLeading, stripWidth - titleLeading - rowPosterWidth) + buildRoom
         return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(alignment: .top, spacing: rowCardSpacing) {
                 ForEach(cards) { card in
@@ -1036,6 +1040,9 @@ struct TVCatalogRow: View {
         // edge, and at the last card it took the row a card past its end.
         .scrollDisabled(true)
         .scrollClipDisabled()
+        // The scroll view reaches `buildRoom` past the strip, so its lazy stack builds the
+        // cards there as well. The row itself still takes the strip's width.
+        .frame(width: stripWidth + buildRoom, height: stripHeight, alignment: .topLeading)
         .frame(width: stripWidth, height: stripHeight, alignment: .topLeading)
         .offset(x: -horizontalEdgeInset)
         .onChange(of: scrollIndex) { _, index in
@@ -1065,6 +1072,24 @@ struct TVCatalogRow: View {
             )
         }
         .frame(height: stripHeight)
+    }
+
+    /// How far past the strip's right edge a row builds its cards (the lazy stack builds only
+    /// those in its scroll view's bounds).
+    ///
+    /// In Modern, a focused poster opens into its backdrop and pushes the cards after it along.
+    /// The cards it pushed past the strip were dropped. When it shrank back as focus moved on,
+    /// they came back inside the shrink's animation, so they faded in where they ended while
+    /// the cards that had stayed slid back across them. Built this far out, every card on
+    /// screen after the shrink, and after the move that comes with it, was already there, and
+    /// slides back with the others.
+    static func cardBuildRoom(layoutMode: String, tileShape: CollectionTileShape, scale: CGFloat) -> CGFloat {
+        let cardWidth = TVCollectionFolderCardLayout.cardWidth(shape: tileShape, layoutMode: layoutMode, scale: scale)
+        let spacing = TVCollectionFolderCardLayout.rowSpacing(layoutMode: layoutMode)
+        let backdropGrowth: CGFloat = layoutMode == "Modern" && tileShape != .landscape
+            ? max(0, TVCollectionFolderCardLayout.cardWidth(shape: .landscape, layoutMode: layoutMode, scale: scale) - cardWidth)
+            : 0
+        return backdropGrowth + cardWidth + spacing
     }
 
     /// The offset that puts card `index` under the title: the cards before it, at rest.
