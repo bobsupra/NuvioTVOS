@@ -366,7 +366,12 @@ struct PosterCard: View {
                     didFinishTrailerPreview = false
                 } else {
                     landscapePreloadArmed = false
-                    cancelTrailerPreview()
+                    // Focus moved on: the artwork is back in the same frame as the trailer
+                    // goes. With the trailer's 0.32 s fade, the card showed empty for a few
+                    // frames as the row moved, the trailer gone and the artwork barely in.
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { cancelTrailerPreview() }
                 }
             }
             // An unfocused card's key is a constant: its task returns at once as it appears and
