@@ -49,6 +49,10 @@ struct CollectionFolderBrowseView: View {
     @State private var selectedTabIndex = 0
     @FocusState private var focusedItemID: String?
     @FocusState private var isLoadingFocusActive: Bool
+    /// The Retry button of a folder whose titles didn't load, or that has none.
+    @FocusState private var isRetryFocused: Bool
+    /// Retry loads the folder again by moving this on (the load task restarts with it).
+    @State private var loadGeneration = 0
     @State private var lastFocusedItemID: String?
     @State private var focusRestoreGeneration = 0
     @State private var cachedCollectionMetadata: [String: NuvioMeta] = [:]
@@ -161,7 +165,7 @@ struct CollectionFolderBrowseView: View {
             backgroundEnrichmentTasks.forEach { $0.cancel() }
             backgroundEnrichmentTasks.removeAll()
         }
-        .task {
+        .task(id: loadGeneration) {
             async let addonCatalogNames: Void = loadAddonCatalogNames()
             await load()
             await addonCatalogNames
@@ -287,17 +291,19 @@ struct CollectionFolderBrowseView: View {
                     Spacer()
                 } else if let errorMessage {
                     Spacer()
-                    Text(errorMessage)
-                        .font(.system(size: 22))
-                        .foregroundColor(.white.opacity(0.7))
-                        .frame(maxWidth: .infinity)
+                    CollectionFolderLoadMessage(
+                        message: errorMessage,
+                        retryFocus: $isRetryFocused,
+                        onRetry: retryLoad
+                    )
                     Spacer()
                 } else if catalogRows.isEmpty {
                     Spacer()
-                    Text(L10n.string("collection_folder_empty", fallback: "No titles found in this folder"))
-                        .font(.system(size: 22))
-                        .foregroundColor(.white.opacity(0.7))
-                        .frame(maxWidth: .infinity)
+                    CollectionFolderLoadMessage(
+                        message: L10n.string("collection_folder_empty", fallback: "No titles found in this folder"),
+                        retryFocus: $isRetryFocused,
+                        onRetry: retryLoad
+                    )
                     Spacer()
                 } else {
                     rowsHeroScrollList
@@ -443,19 +449,22 @@ struct CollectionFolderBrowseView: View {
                     Spacer()
                 } else if let errorMessage {
                     Spacer()
-                    Text(errorMessage)
-                        .font(.system(size: 22))
-                        .foregroundColor(.white.opacity(0.7))
-                        .frame(maxWidth: .infinity)
+                    CollectionFolderLoadMessage(
+                        message: errorMessage,
+                        retryFocus: $isRetryFocused,
+                        onRetry: retryLoad
+                    )
                     Spacer()
                 } else if usesRows {
                     rowsContent
                 } else if displayedGridItems.isEmpty {
                     Spacer()
-                    Text(L10n.string("collection_folder_empty", fallback: "No titles found in this folder"))
-                        .font(.system(size: 22))
-                        .foregroundColor(.white.opacity(0.7))
-                        .frame(maxWidth: .infinity)
+                    CollectionFolderLoadMessage(
+                        message: L10n.string("collection_folder_empty", fallback: "No titles found in this folder"),
+                        takesFocus: tabLabels.isEmpty,
+                        retryFocus: $isRetryFocused,
+                        onRetry: retryLoad
+                    )
                     Spacer()
                 } else {
                     gridContent
@@ -481,15 +490,23 @@ struct CollectionFolderBrowseView: View {
                             .frame(maxWidth: .infinity, minHeight: 260)
                             .overlay { loadingFocusAnchor }
                     } else if let errorMessage {
-                        Text(errorMessage)
-                            .font(.system(size: 28, weight: .medium))
-                            .foregroundColor(.white.opacity(0.7))
-                            .frame(maxWidth: .infinity, minHeight: 260)
+                        CollectionFolderLoadMessage(
+                            message: errorMessage,
+                            fontSize: 28,
+                            fontWeight: .medium,
+                            minHeight: 260,
+                            retryFocus: $isRetryFocused,
+                            onRetry: retryLoad
+                        )
                     } else if catalogRows.isEmpty {
-                        Text(L10n.string("collection_folder_empty", fallback: "No titles found in this folder"))
-                            .font(.system(size: 28, weight: .medium))
-                            .foregroundColor(.white.opacity(0.7))
-                            .frame(maxWidth: .infinity, minHeight: 260)
+                        CollectionFolderLoadMessage(
+                            message: L10n.string("collection_folder_empty", fallback: "No titles found in this folder"),
+                            fontSize: 28,
+                            fontWeight: .medium,
+                            minHeight: 260,
+                            retryFocus: $isRetryFocused,
+                            onRetry: retryLoad
+                        )
                     } else {
                         ForEach(catalogRows) { row in
                             CollectionFolderHomeStyleRow(
@@ -575,6 +592,11 @@ struct CollectionFolderBrowseView: View {
             .frame(width: 1, height: 1)
             .focusable(true)
             .focused($isLoadingFocusActive)
+    }
+
+    /// Loads the folder again, from a failed or empty load.
+    private func retryLoad() {
+        loadGeneration &+= 1
     }
 
     private func requestLoadingFocusIfNeeded() {
@@ -693,10 +715,11 @@ struct CollectionFolderBrowseView: View {
         Group {
             if catalogRows.isEmpty {
                 Spacer()
-                Text(L10n.string("collection_folder_empty", fallback: "No titles found in this folder"))
-                    .font(.system(size: 22))
-                    .foregroundColor(.white.opacity(0.7))
-                    .frame(maxWidth: .infinity)
+                CollectionFolderLoadMessage(
+                    message: L10n.string("collection_folder_empty", fallback: "No titles found in this folder"),
+                    retryFocus: $isRetryFocused,
+                    onRetry: retryLoad
+                )
                 Spacer()
             } else {
                 ScrollView {
