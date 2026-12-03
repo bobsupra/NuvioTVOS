@@ -1,10 +1,81 @@
 import SwiftUI
 
+/// Rolling history of recent network download-speed samples (Mbit/s), fed once per
+/// debug-HUD refresh (~1s), so the overlay can draw a speed-over-time sparkline (last ~5 minutes).
+@MainActor
+final class PlaybackSpeedHistory: ObservableObject {
+    static let shared = PlaybackSpeedHistory()
+    static let capacity = 300
+
+    @Published private(set) var samples: [Double] = []
+
+    func record(_ mbps: Double) {
+        samples.append(max(0, mbps))
+        if samples.count > Self.capacity {
+            samples.removeFirst(samples.count - Self.capacity)
+        }
+    }
+
+    func reset() { samples.removeAll() }
+}
+
+/// Minimal filled sparkline for the speed history. Scales to the largest sample,
+/// draws a zero baseline, and marks any zero-speed sample so stalls stand out.
+struct SpeedSparkline: View {
+    let samples: [Double]
+    let peak: Double
+
+    var body: some View {
+        Canvas { context, size in
+            let maxV = max(peak, 0.1)
+            let w = size.width
+            let h = size.height
+
+            var baseline = Path()
+            baseline.move(to: CGPoint(x: 0, y: h - 0.5))
+            baseline.addLine(to: CGPoint(x: w, y: h - 0.5))
+            context.stroke(baseline, with: .color(.white.opacity(0.18)), lineWidth: 1)
+
+            guard samples.count > 1 else { return }
+            let stepX = w / CGFloat(samples.count - 1)
+
+            func point(_ index: Int) -> CGPoint {
+                let value = min(samples[index], maxV)
+                return CGPoint(x: CGFloat(index) * stepX, y: h * (1 - CGFloat(value / maxV)))
+            }
+
+            var area = Path()
+            area.move(to: CGPoint(x: 0, y: h))
+            for index in samples.indices { area.addLine(to: point(index)) }
+            area.addLine(to: CGPoint(x: w, y: h))
+            area.closeSubpath()
+            context.fill(area, with: .color(.green.opacity(0.22)))
+
+            var line = Path()
+            for index in samples.indices {
+                if index == 0 { line.move(to: point(index)) } else { line.addLine(to: point(index)) }
+            }
+            context.stroke(line, with: .color(.green.opacity(0.9)), lineWidth: 1.5)
+
+            for index in samples.indices where samples[index] <= 0.0001 {
+                let center = point(index)
+                let radius: CGFloat = 1.5
+                let dot = Path(ellipseIn: CGRect(
+                    x: center.x - radius, y: center.y - radius,
+                    width: radius * 2, height: radius * 2
+                ))
+                context.fill(dot, with: .color(.red))
+            }
+        }
+    }
+}
+
 /// Comprehensive playback diagnostics and telemetry overlay matching the HUD specification.
 struct PlaybackDebugHUDView: View {
     let info: PlaybackDebugInfo
     let reason: String
 
+    @ObservedObject private var speedHistory = PlaybackSpeedHistory.shared
     @AppStorage private var hideTorrentStats: Bool
 
     init(info: PlaybackDebugInfo, reason: String) {
@@ -227,7 +298,8 @@ struct PlaybackDebugHUDView: View {
                     label: "Disk cache",
                     value: info.diskBuffer.isEmpty ? "--" : info.diskBuffer,
                     hasDot: true,
-                    dotColor: info.diskBufferSeconds >= 10.0 ? .green : (info.diskBufferSeconds > 0 ? .yellow : .gray)
+                    dotColor: info.diskCachePaused ? .red
+                        : (info.diskBufferSeconds >= 10.0 ? .green : (info.diskBufferSeconds > 0 ? .yellow : .gray))
                 )
                 hudRow(
                     label: "Concurrency",
@@ -235,7 +307,8 @@ struct PlaybackDebugHUDView: View {
                     hasDot: true,
                     dotColor: (info.concurrency.isEmpty || info.concurrency == "--") ? .gray : (info.concurrency.contains("idle") ? .yellow : .green)
                 )
-                hudRow(label: "Speed", value: info.speed.isEmpty ? "Unavailable" : info.speed, hasDot: true, dotColor: info.speed == "Unavailable" ? .gray : .green)
+                speedRow
+                speedGraphRow
                 hudRow(label: "Ping", value: info.ping.isEmpty ? "--" : info.ping, hasDot: true, dotColor: info.ping == "--" ? .gray : .green)
                 hudRow(label: "Loaded", value: info.loaded.isEmpty ? "Unavailable" : info.loaded)
                 hudRow(
@@ -353,6 +426,51 @@ struct PlaybackDebugHUDView: View {
     private var statusDotSpacer: some View {
         Color.clear
             .frame(width: 12, height: 12)
+    }
+
+    private var speedRow: some View {
+        let peak = speedHistory.samples.max() ?? 0
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            statusDot(info.speed == "Unavailable" ? .gray : .green)
+
+            Text("Speed")
+                .font(.system(size: 13, weight: .regular, design: .monospaced))
+                .foregroundColor(Color.white.opacity(0.60))
+                .frame(width: 96, alignment: .leading)
+
+            Text(info.speed.isEmpty ? "Unavailable" : info.speed)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundColor(Color.white.opacity(0.95))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 8)
+
+            if peak > 0 {
+                Text(String(format: "peak %.1f Mbit/s", peak))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundColor(Color.white.opacity(0.75))
+            }
+        }
+    }
+
+    private var speedGraphRow: some View {
+        let samples = speedHistory.samples
+        let peak = samples.max() ?? 0
+        return HStack(alignment: .center, spacing: 0) {
+            statusDotSpacer
+
+            if samples.count > 1 {
+                SpeedSparkline(samples: samples, peak: peak)
+                    .frame(height: 40)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Text("collecting…")
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundColor(Color.white.opacity(0.45))
+                Spacer(minLength: 0)
+            }
+        }
     }
 
     private func statusDot(_ color: Color) -> some View {

@@ -2324,6 +2324,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             : "0.0 s ahead"
 
         let cacheSpeed = getDouble("cache-speed")
+        let speedMbps = cacheSpeed > 0 ? (cacheSpeed * 8) / 1_000_000.0 : 0
         let speedStr = cacheSpeed > 0
             ? String(format: "est %.1f Mbit/s", (cacheSpeed * 8) / 1_000_000.0)
             : "--"
@@ -2375,6 +2376,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             buffer: bufferStr,
             bufferSeconds: bufferSec,
             speed: speedStr,
+            speedMbps: speedMbps,
             ping: "--",
             loaded: loadedStr,
             stalls: "--",
