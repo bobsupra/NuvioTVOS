@@ -14934,6 +14934,9 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.hybridDiskCacheLimitGB) private var hybridDiskCacheLimitGB = 20
 
     @State private var displayHasDolbyVision = false
+    @State private var isClearingVideoCache = false
+    @State private var clearedVideoCacheStatus: String?
+    @State private var videoCacheSizeBytes: Int64?
 
     private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
@@ -15282,12 +15285,55 @@ private struct AudioVideoProcessingSettingsSection: View {
                         accentColor: accentColor
                     )
                 }
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_clear_video_cache", fallback: "Clear Video Cache"),
+                    subtitle: videoCacheSubtitle,
+                    value: videoCacheActionValue,
+                    accentColor: accentColor,
+                    action: clearVideoCache
+                )
             }
         }
         .task {
             #if canImport(AetherEngine)
             displayHasDolbyVision = AetherEngine.displayCapabilities.supportsDolbyVision
             #endif
+            videoCacheSizeBytes = await PlaybackStreamCacheManager.currentCacheSizeBytes()
+        }
+    }
+
+    private var videoCacheSubtitle: String {
+        guard let bytes = videoCacheSizeBytes, bytes > 0 else {
+            return L10n.string("tvos_settings_clear_video_cache_subtitle", fallback: "Delete all cached video from the disk.")
+        }
+        let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "Delete all (\(formatted)) cached video from the disk."
+    }
+
+    private var videoCacheActionValue: String {
+        if isClearingVideoCache {
+            return L10n.string("action_clearing", fallback: "Clearing…")
+        }
+        if let status = clearedVideoCacheStatus {
+            return status
+        }
+        return L10n.string("action_clear", fallback: "Clear")
+    }
+
+    private func clearVideoCache() {
+        guard !isClearingVideoCache else { return }
+        isClearingVideoCache = true
+        clearedVideoCacheStatus = nil
+        Task { @MainActor in
+            let freed = await PlaybackStreamCacheManager.shared.clearAllCache()
+            videoCacheSizeBytes = 0
+            isClearingVideoCache = false
+            clearedVideoCacheStatus = freed > 0
+                ? ByteCountFormatter.string(fromByteCount: freed, countStyle: .file) + " freed"
+                : L10n.string("action_cleared", fallback: "Cleared")
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            clearedVideoCacheStatus = nil
         }
     }
 }

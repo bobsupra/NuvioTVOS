@@ -828,7 +828,10 @@ class PlayerViewModel: ObservableObject {
     private var didConfigureWheelTracking = false
     private var diskCachedBufferedPosition: Double = 0
     private var diskCachedBytes: Int64 = 0
+    private var diskCachedAheadBytes: Int64 = 0
     private var diskCacheTotalBytes: Int64 = 0
+    private var diskCacheThroughputMbps: Double = 0
+    private var diskCacheLowSpace: Bool = false
     private var diskCacheConcurrencyStr: String = ""
     private var diskCachePollTask: Task<Void, Never>?
 
@@ -1719,6 +1722,7 @@ class PlayerViewModel: ObservableObject {
         trailerEndConfirmation.reset()
         isPlaybackDebugEnabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
         lastPlaybackDebugHUDRefreshUptime = 0
+        PlaybackSpeedHistory.shared.reset()
         if isPlaybackDebugEnabled {
             var info = PlaybackDebugInfo(
                 player: "Selecting player…",
@@ -1764,6 +1768,8 @@ class PlayerViewModel: ObservableObject {
         self.clock.liveDuration = 0
         self.clock.liveBuffered = 0
         self.diskCachedBufferedPosition = 0
+        self.diskCacheThroughputMbps = 0
+        self.diskCacheLowSpace = false
         self.diskCacheConcurrencyStr = ""
         self.diskCachePollTask?.cancel()
         self.diskCachePollTask = nil
@@ -3679,34 +3685,44 @@ class PlayerViewModel: ObservableObject {
     private func updatePlaybackDebugHUD(from controller: PlaybackEngineControlling, force: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         let backendChanged = playbackDebugHUDBackend != activeEngineKind
-        if !force && !backendChanged && isPlaybackDebugEnabled {
+        // One 1s cadence drives both the always-on speed sampler and the visible HUD, so the graph
+        // holds the last 5 minutes of real samples whether or not the overlay is open.
+        if !force && !backendChanged {
             guard now - lastPlaybackDebugHUDRefreshUptime >= Self.playbackDebugHUDRefreshInterval else {
                 return
             }
         }
+        lastPlaybackDebugHUDRefreshUptime = now
 
         let enabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
-        if isPlaybackDebugEnabled != enabled {
-            isPlaybackDebugEnabled = enabled
-            if !enabled {
-                lastPlaybackDebugHUDRefreshUptime = 0
-                debugHUDStore.update(info: nil, reason: "", isVisible: false)
-                return
-            }
-        }
-        guard isPlaybackDebugEnabled else { return }
+        let wasEnabled = isPlaybackDebugEnabled
+        isPlaybackDebugEnabled = enabled
 
-        lastPlaybackDebugHUDRefreshUptime = now
         var info = controller.playbackDebugInfo
         enrichDebugInfoWithSource(&info)
-        let reason = sessionCoordinator.lastPolicyReason
-        debugHUDStore.update(info: info, reason: reason, isVisible: true)
+        applyDownloadSpeedSource(&info)
 
         let playbackStarted = controller.isPlayerPlaying
             || controller.hasCoherentTimeSample
             || (status == .paused && !controller.isPlayerLoading)
-        guard playbackStarted else { return }
 
+        // Keep sampling the download speed even while the overlay is closed, so opening it later shows
+        // the last 5 minutes of history recorded in the background.
+        if playbackStarted {
+            PlaybackSpeedHistory.shared.record(info.speedMbps)
+        }
+
+        guard enabled else {
+            if wasEnabled {
+                debugHUDStore.update(info: nil, reason: "", isVisible: false)
+            }
+            return
+        }
+
+        let reason = sessionCoordinator.lastPolicyReason
+        debugHUDStore.update(info: info, reason: reason, isVisible: true)
+
+        guard playbackStarted else { return }
         guard backendChanged || !didShowPlaybackDebugHUDForStream else { return }
 
         playbackDebugHUDBackend = activeEngineKind
@@ -3714,6 +3730,33 @@ class PlayerViewModel: ObservableObject {
         debugHUDStore.update(info: info, reason: reason, isVisible: true)
 
         print("[PlaybackDebug] \(([info.screenLines, ["POLICY   \(reason)"]].flatMap { $0 }).joined(separator: " | "))")
+    }
+
+    /// The HUD "Speed" number defaults to the demuxer pull rate, which back-pressures to 0 once the
+    /// player buffer is full. Each real download engine reports its own transfer rate that keeps going
+    /// while the demuxer idles, so prefer it: P2P and Usenet by their engine download rate, the hybrid
+    /// disk cache by its fill rate. Direct HTTP with no cache keeps the demuxer rate.
+    private func applyDownloadSpeedSource(_ info: inout PlaybackDebugInfo) {
+        let demuxerMbps = info.speedMbps  // controller's rate (demuxer/native pull), before we override
+        let mbps: Double
+        let label: String
+        if TorrentEngineManager.shared.isStreaming, TorrentEngineManager.shared.activeStats.downloadRate > 0 {
+            mbps = TorrentEngineManager.shared.activeStats.downloadRate * 8.0 / 1_000_000.0
+            label = "P2P"
+        } else if UsenetEngineManager.shared.isStreaming, UsenetEngineManager.shared.activeStats.downloadRate > 0 {
+            mbps = UsenetEngineManager.shared.activeStats.downloadRate * 8.0 / 1_000_000.0
+            label = "Usenet"
+        } else if diskCacheTotalBytes > 0 {
+            // Prefer the cache fill rate. When the cache isn't persisting (low disk paused, or lead
+            // satisfied) it reports 0 even though the pump is still pulling bytes from the network,
+            // so fall back to the demuxer pull rate instead of showing a false 0.
+            mbps = diskCacheThroughputMbps > 0 ? diskCacheThroughputMbps : max(0, demuxerMbps)
+            label = "cache"
+        } else {
+            return  // Direct HTTP / no cache: keep the demuxer rate the controller supplied.
+        }
+        info.speedMbps = mbps
+        info.speed = String(format: "%@ %.1f Mbit/s", label, mbps)
     }
 
     private func enrichDebugInfoWithSource(_ info: inout PlaybackDebugInfo) {
@@ -3751,12 +3794,39 @@ class PlayerViewModel: ObservableObject {
             }
             let diskLeadAhead = max(0, diskCachedBufferedPosition - clock.position)
             if diskLeadAhead > 0 {
-                if diskLeadAhead >= 60 {
-                    info.diskBuffer = String(format: "%.1f s ahead (%.1f min)", diskLeadAhead, diskLeadAhead / 60.0)
-                } else {
-                    info.diskBuffer = String(format: "%.1f s ahead", diskLeadAhead)
-                }
+                info.diskBuffer = diskLeadAhead >= 60
+                    ? String(format: "%.1fm", diskLeadAhead / 60.0)
+                    : String(format: "%.0fs", diskLeadAhead)
                 info.diskBufferSeconds = diskLeadAhead
+            }
+            if diskCacheTotalBytes > 0 {
+                let pct = Double(diskCachedBytes) / Double(diskCacheTotalBytes) * 100.0
+                let dur = clock.duration > 0 ? clock.duration : time.duration
+                let playheadByte = dur > 0
+                    ? Double(diskCacheTotalBytes) * min(1.0, max(0.0, clock.position / dur))
+                    : 0
+                let remainingBytes = max(0, Double(diskCacheTotalBytes) - playheadByte)
+                let aheadPct = remainingBytes > 0
+                    ? min(100.0, Double(diskCachedAheadBytes) / remainingBytes * 100.0)
+                    : 0
+                let pctStr = String(format: "%.0f%% file · %.0f%% ahead", pct, aheadPct)
+                info.diskBuffer = info.diskBuffer.isEmpty ? pctStr : "\(info.diskBuffer) · \(pctStr)"
+            }
+            // P2P has no hybrid disk cache (loopback), but the torrent engine stores pieces on disk.
+            // Surface its on-disk progress in the same row so it isn't just "--".
+            if info.diskBuffer.isEmpty, TorrentEngineManager.shared.isStreaming {
+                let swarm = TorrentEngineManager.shared.activeStats
+                if swarm.downloadedBytes > 0 || swarm.progress > 0 {
+                    let downloaded = ByteCountFormatter.string(fromByteCount: swarm.downloadedBytes, countStyle: .file)
+                    let pct = min(100.0, max(0.0, swarm.progress * 100.0))
+                    info.diskBuffer = String(format: "%@ · %.0f%% file", downloaded, pct)
+                }
+            }
+            // Disk writes are being skipped because the SSD is at the free-space reserve: the cache
+            // can't persist and plays from RAM only. Make that explicit instead of a silent 0%.
+            if diskCacheLowSpace {
+                info.diskBuffer = "low disk · paused"
+                info.diskCachePaused = true
             }
             info.concurrency = diskCacheConcurrencyStr
             let usenet = UsenetEngineManager.shared
@@ -4154,9 +4224,16 @@ class PlayerViewModel: ObservableObject {
                     let forwardSec = await PlaybackStreamCacheManager.shared.contiguousCachedForwardSeconds(
                         playheadSeconds: currentPos, totalDuration: duration
                     )
+                    let forwardBytes = await PlaybackStreamCacheManager.shared.contiguousCachedForwardBytes(
+                        playheadSeconds: currentPos, totalDuration: duration
+                    )
                     let metrics = await PlaybackStreamCacheManager.shared.activeStreamMetrics()
                     let concurrency = await PlaybackStreamCacheManager.shared.activeConcurrencyMetrics()
+                    let throughputMbps = await PlaybackStreamCacheManager.shared.activeThroughputMbps()
+                    let lowSpace = await PlaybackStreamCacheManager.shared.activeDiskCacheLowSpace()
                     guard let self else { return }
+                    self.diskCachedAheadBytes = forwardBytes
+                    self.diskCacheLowSpace = lowSpace
                     if let metrics {
                         self.diskCachedBytes = metrics.cachedBytes
                         self.diskCacheTotalBytes = metrics.totalBytes
@@ -4164,6 +4241,9 @@ class PlayerViewModel: ObservableObject {
                             self.activeVideoSize = metrics.totalBytes
                         }
                     }
+                    // Smoothed link rate while fetching; 0 when no upstream fetch is in flight, so the
+                    // graph reads the download speed, not the bursty disk-write flushes.
+                    self.diskCacheThroughputMbps = (concurrency?.active ?? 0) > 0 ? (throughputMbps ?? 0) : 0
                     if let concurrency {
                         if concurrency.active > 0 {
                             if concurrency.currentMax < concurrency.configuredMax {
@@ -5150,6 +5230,11 @@ class PlayerViewModel: ObservableObject {
         diskCachePollTask?.cancel()
         diskCachePollTask = nil
         diskCachedBufferedPosition = 0
+        diskCachedAheadBytes = 0
+        diskCachedBytes = 0
+        diskCacheTotalBytes = 0
+        diskCacheThroughputMbps = 0
+        diskCacheLowSpace = false
         diskCacheConcurrencyStr = ""
         seekDebounceTask?.cancel()
         seekDebounceTask = nil
