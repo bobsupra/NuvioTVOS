@@ -180,4 +180,34 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
         XCTAssertTrue(json.contains("\"aether\""))
         XCTAssertTrue(json.contains("509"))
     }
+
+    /// Lines that can't hold an HTTP error skip the regexes; the ones that
+    /// can still extract as before, and the summary is the sanitized line, not sanitized again.
+    func testHTTPErrorPreCheckSkipsOrdinaryLinesAndKeepsMatches() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let ordinary = "[AetherState] playing pos=123.4 buffered=38.1s segments=9/25 rate=1.0"
+        XCTAssertFalse(PlaybackDiagnosticHTTPError.mayContainHTTPError(ordinary))
+        XCTAssertNil(PlaybackDiagnosticHTTPError.extract(from: ordinary, source: "AetherEngine", timestamp: date))
+
+        // A 4xx/5xx-looking number alone passes the pre-check but still needs a regex match.
+        let numberOnly = "[AetherState] bitrate=48213 kbps"
+        XCTAssertTrue(PlaybackDiagnosticHTTPError.mayContainHTTPError(numberOnly))
+        XCTAssertNil(PlaybackDiagnosticHTTPError.extract(from: numberOnly, source: "AetherEngine", timestamp: date))
+
+        let status = PlaybackDiagnosticHTTPError.extract(
+            from: "segment fetch answered 503 Service Unavailable", source: "AetherEngine", timestamp: date)
+        XCTAssertEqual(status?.statusCode, 503)
+        XCTAssertEqual(status?.summary, "segment fetch answered 503 Service Unavailable")
+
+        let tooMany = PlaybackDiagnosticHTTPError.extract(
+            from: "debrid said 429 too many requests", source: "AetherEngine", timestamp: date)
+        XCTAssertEqual(tooMany?.statusCode, 429)
+
+        let errorLog = PlaybackDiagnosticHTTPError.extract(
+            from: "[NativeAVPlayerHost] #2 ERRORLOG code=-1100 domain=NSURLErrorDomain", source: "AetherEngine", timestamp: date)
+        XCTAssertTrue(PlaybackDiagnosticHTTPError.mayContainHTTPError("x errorLog y"))
+        XCTAssertEqual(errorLog?.code, -1100)
+        XCTAssertEqual(errorLog?.domain, "NSURLErrorDomain")
+        XCTAssertNil(errorLog?.statusCode)
+    }
 }
