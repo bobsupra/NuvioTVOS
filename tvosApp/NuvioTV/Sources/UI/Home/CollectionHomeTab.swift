@@ -1,9 +1,66 @@
 import SwiftUI
 import UIKit
 
-/// A real TabView destination. Details/player use the existing root overlays,
-/// leaving this tab selected so Back returns to the same platform and focus.
-struct CollectionHomeTab: View {
+/// The top-right collection identity shown over the rows. Ground truth is
+/// `CollectionFolderBrowseView.folderIdentityBadge`; this is the one shared copy
+/// used by that browser, the sidebar tab and the folder overlay so all three
+/// match exactly. When a `titleLogoUrl` wordmark exists it is shown alone;
+/// otherwise the emoji (or a folder glyph) and the folder title.
+struct CollectionIdentityBadge: View {
+    let folder: TVCollectionFolderItem
+
+    var body: some View {
+        if let logo = folder.preferredTitleLogoURLString,
+           let url = URL(string: logo) {
+            AsyncImage(url: url) { phase in
+                if case .success(let image) = phase {
+                    image
+                        .resizable()
+                        .scaledToFit()
+                } else {
+                    Text(folder.title)
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: 180, maxHeight: 44, alignment: .trailing)
+            .opacity(0.9)
+        } else {
+            HStack(spacing: 10) {
+                Group {
+                    if let emoji = folder.coverEmoji?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !emoji.isEmpty {
+                        Text(emoji)
+                            .font(.system(size: 22))
+                    } else {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                    }
+                }
+                .frame(width: 32, height: 32)
+                .background(.white.opacity(0.12), in: Circle())
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+
+                Text(folder.title)
+                    .font(.system(size: 24, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .foregroundStyle(.white.opacity(0.85))
+            .frame(maxWidth: 360, alignment: .trailing)
+        }
+    }
+}
+
+/// Shared engine wrapper for collection Home. Both the sidebar tab and the
+/// folder overlay render `TVHomeView(collectionHome:)` over a
+/// `CollectionHomeModel`; this type owns the model, the activation lifecycle,
+/// the partial-failure retry bar and the identity badge, so the rows, card
+/// strips and vertical scroll are literally the same code as Home — no
+/// reimplementation. The two entry points differ only in a few flags.
+struct CollectionHomeContainer: View {
     let destination: CollectionHomeDestination
     let catalogRevision: UInt
     let isActive: Bool
@@ -11,14 +68,28 @@ struct CollectionHomeTab: View {
     let isDetailsOrPlayerOverlayPresented: Bool
     let isVisibleCardMenuPresented: Bool
     let detailsDidDisappearGeneration: UInt
-    let collectionArtwork: UIImage?
+    /// Settling delay before the heavy Home tree mounts: the tab waits for the
+    /// TabView transition to finish, the overlay (0) mounts immediately.
+    let activationDelayNanos: UInt64
+    /// The tab releases its catalogs whenever it is deselected; the overlay
+    /// keeps them across a Details/Player round trip and releases on dismiss.
+    let releasesWhenInactive: Bool
     let onNavigateToDetails: (String, String) -> Void
     let onPlayTitle: (String, String) -> Void
     let onLongPressCard: (NuvioMeta) -> Void
+    /// Drilling into a subfolder card. The transient-tab path pushes another
+    /// browsing tab; the sidebar tab leaves it unset (no-op).
+    let onOpenCollectionFolder: (TVCollectionFolderItem, String) -> Void
+    /// Set for the overlay: a Menu/Back press dismisses it. Nil for the tab,
+    /// which keeps Home's multi-step back.
+    let onBack: (() -> Void)?
+    /// Terminal back for a sidebar collection tab: return to Home when Home's
+    /// internal back chain is exhausted, instead of the app exit guard.
+    let onReturnToHome: (() -> Void)?
 
     @StateObject private var model: CollectionHomeModel
     @State private var focusedFailureActionID: String?
-    @State private var isSettledActive = false
+    @State private var isSettledActive: Bool
     @State private var settleTask: Task<Void, Never>?
 
     init(
@@ -29,10 +100,14 @@ struct CollectionHomeTab: View {
         isDetailsOrPlayerOverlayPresented: Bool,
         isVisibleCardMenuPresented: Bool,
         detailsDidDisappearGeneration: UInt,
-        collectionArtwork: UIImage? = nil,
+        activationDelayNanos: UInt64,
+        releasesWhenInactive: Bool,
         onNavigateToDetails: @escaping (String, String) -> Void,
         onPlayTitle: @escaping (String, String) -> Void,
-        onLongPressCard: @escaping (NuvioMeta) -> Void
+        onLongPressCard: @escaping (NuvioMeta) -> Void,
+        onOpenCollectionFolder: @escaping (TVCollectionFolderItem, String) -> Void = { _, _ in },
+        onBack: (() -> Void)?,
+        onReturnToHome: (() -> Void)? = nil
     ) {
         self.destination = destination
         self.catalogRevision = catalogRevision
@@ -41,13 +116,19 @@ struct CollectionHomeTab: View {
         self.isDetailsOrPlayerOverlayPresented = isDetailsOrPlayerOverlayPresented
         self.isVisibleCardMenuPresented = isVisibleCardMenuPresented
         self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
-        self.collectionArtwork = collectionArtwork
+        self.activationDelayNanos = activationDelayNanos
+        self.releasesWhenInactive = releasesWhenInactive
         self.onNavigateToDetails = onNavigateToDetails
         self.onPlayTitle = onPlayTitle
         self.onLongPressCard = onLongPressCard
+        self.onOpenCollectionFolder = onOpenCollectionFolder
+        self.onBack = onBack
+        self.onReturnToHome = onReturnToHome
         _model = StateObject(wrappedValue: CollectionHomeModel(
             destination: destination, repository: CinemetaCatalogRepository()
         ))
+        // The overlay mounts immediately; the tab settles after its transition.
+        _isSettledActive = State(initialValue: activationDelayNanos == 0 && isActive)
     }
 
     var body: some View {
@@ -59,46 +140,17 @@ struct CollectionHomeTab: View {
             }
         }
         .onAppear {
-            if isActive && !isSettledActive {
-                scheduleActivation()
-            }
-        }
-        .onDisappear {
-            cancelActivation()
+            if isActive { scheduleActivation() }
         }
         .onChange(of: isActive) { _, active in
-            if active {
-                scheduleActivation()
-            } else {
-                cancelActivation()
-            }
+            if active { scheduleActivation() } else { deactivate() }
         }
         .onChange(of: model.failures.map(\.id)) { _, failureIDs in
             if let focusedFailureActionID, !failureIDs.contains(focusedFailureActionID) {
                 self.focusedFailureActionID = nil
             }
         }
-    }
-
-    private func scheduleActivation() {
-        settleTask?.cancel()
-        settleTask = Task { @MainActor in
-            do {
-                try await Task.sleep(nanoseconds: 200_000_000)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled, isActive else { return }
-            isSettledActive = true
-        }
-    }
-
-    private func cancelActivation() {
-        settleTask?.cancel()
-        settleTask = nil
-        isSettledActive = false
-        model.releaseCatalogs()
-        focusedFailureActionID = nil
+        .onDisappear { teardown() }
     }
 
     private var hasPartialFailures: Bool {
@@ -109,7 +161,7 @@ struct CollectionHomeTab: View {
         TVHomeView(
             store: model.store,
             repository: CinemetaCatalogRepository(),
-            isActive: isSettledActive,
+            isActive: isActive && isSettledActive,
             isFullScreenOverlayPresented: isFullScreenOverlayPresented,
             isDetailsOrPlayerOverlayPresented: isDetailsOrPlayerOverlayPresented,
             isVisibleCardMenuPresented: isVisibleCardMenuPresented,
@@ -123,10 +175,12 @@ struct CollectionHomeTab: View {
             collectionsRevision: 0,
             onNavigateToDetails: onNavigateToDetails,
             onPlayTitle: onPlayTitle,
-            onOpenCollectionFolder: { _, _ in },
+            onOpenCollectionFolder: onOpenCollectionFolder,
             onResumePlayback: { _ in },
             collectionHome: model,
-            onLongPressCard: onLongPressCard
+            onLongPressCard: onLongPressCard,
+            onCollectionExitCommand: onBack,
+            onReturnToHome: onReturnToHome
         )
         .safeAreaInset(edge: .top, spacing: 0) {
             if hasPartialFailures {
@@ -135,43 +189,23 @@ struct CollectionHomeTab: View {
         }
         .overlay(alignment: .topTrailing) {
             if !isFullScreenOverlayPresented {
-                collectionIdentity
-                    .padding(.top, hasPartialFailures ? 112 : 18)
-                    .padding(.trailing, 48)
+                CollectionIdentityBadge(folder: destination.folder)
+                    // Match CollectionFolderBrowseView.folderIdentityBadge
+                    // (.top 64, .trailing = CollectionFolderLayout.horizontalPadding 128);
+                    // nudge down when the failure retry bar is shown.
+                    .padding(.top, hasPartialFailures ? 158 : 64)
+                    .padding(.trailing, 128)
+                    // CFBV anchors the badge to the true screen edge via a full-bleed
+                    // ZStack (ignoresSafeArea). TVHomeView keeps its content inside the
+                    // tvOS safe area, so without this the overlay topTrailing lands ~60/80pt
+                    // inset — shifting the badge down/in. Expand to screen edges to match.
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
             }
         }
-    }
-
-    /// Outside Home's ScrollView so the current collection remains identifiable
-    /// while browsing lower rows. It never uses the focused movie's metadata.
-    private var collectionIdentity: some View {
-        HStack(spacing: 10) {
-            Group {
-                if let collectionArtwork {
-                    Image(uiImage: collectionArtwork)
-                        .renderingMode(.original)
-                        .resizable()
-                        .scaledToFit()
-                } else if let emoji = destination.folder.coverEmoji,
-                          !emoji.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(emoji).font(.system(size: 22))
-                } else {
-                    Image(systemName: "folder.fill")
-                        .font(.system(size: 18, weight: .semibold))
-                }
-            }
-            .frame(width: 32, height: 32)
-            .background(.white.opacity(0.12), in: Circle())
-            .clipShape(Circle())
-            .accessibilityHidden(true)
-            Text(destination.folder.title)
-                .font(.system(size: 24, weight: .semibold))
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .foregroundStyle(.white.opacity(0.85))
-        .frame(maxWidth: 360, alignment: .trailing)
-        .allowsHitTesting(false)
+        // Nil onBack (the tab) installs no handler, keeping Home's own back.
+        .onExitCommand(perform: onBack)
     }
 
     private var failureActions: some View {
@@ -212,6 +246,112 @@ struct CollectionHomeTab: View {
             .padding(.vertical, 12)
         }
         .focusSection()
+    }
+
+    private func scheduleActivation() {
+        settleTask?.cancel()
+        guard !isSettledActive else { return }
+        if activationDelayNanos == 0 {
+            isSettledActive = true
+            return
+        }
+        settleTask = Task { @MainActor in
+            do {
+                try await Task.sleep(nanoseconds: activationDelayNanos)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, isActive else { return }
+            isSettledActive = true
+        }
+    }
+
+    private func deactivate() {
+        settleTask?.cancel()
+        settleTask = nil
+        // The overlay keeps its loaded rows so a Details/Player round trip
+        // returns to exactly what the user left; only the tab tears down.
+        guard releasesWhenInactive else { return }
+        isSettledActive = false
+        model.releaseCatalogs()
+        focusedFailureActionID = nil
+    }
+
+    private func teardown() {
+        settleTask?.cancel()
+        settleTask = nil
+        model.releaseCatalogs()
+        focusedFailureActionID = nil
+        if releasesWhenInactive {
+            isSettledActive = false
+        }
+    }
+}
+
+/// A real TabView destination. Details/player use the existing root overlays,
+/// leaving this tab selected so Back returns to the same platform and focus.
+/// A thin adapter over `CollectionHomeContainer`.
+struct CollectionHomeTab: View {
+    let destination: CollectionHomeDestination
+    let catalogRevision: UInt
+    let isActive: Bool
+    let isFullScreenOverlayPresented: Bool
+    let isDetailsOrPlayerOverlayPresented: Bool
+    let isVisibleCardMenuPresented: Bool
+    let detailsDidDisappearGeneration: UInt
+    let onNavigateToDetails: (String, String) -> Void
+    let onPlayTitle: (String, String) -> Void
+    let onLongPressCard: (NuvioMeta) -> Void
+    let onReturnToHome: () -> Void
+
+    init(
+        destination: CollectionHomeDestination,
+        catalogRevision: UInt,
+        isActive: Bool,
+        isFullScreenOverlayPresented: Bool,
+        isDetailsOrPlayerOverlayPresented: Bool,
+        isVisibleCardMenuPresented: Bool,
+        detailsDidDisappearGeneration: UInt,
+        collectionArtwork: UIImage? = nil,
+        onNavigateToDetails: @escaping (String, String) -> Void,
+        onPlayTitle: @escaping (String, String) -> Void,
+        onLongPressCard: @escaping (NuvioMeta) -> Void,
+        onReturnToHome: @escaping () -> Void
+    ) {
+        self.destination = destination
+        self.catalogRevision = catalogRevision
+        self.isActive = isActive
+        self.isFullScreenOverlayPresented = isFullScreenOverlayPresented
+        self.isDetailsOrPlayerOverlayPresented = isDetailsOrPlayerOverlayPresented
+        self.isVisibleCardMenuPresented = isVisibleCardMenuPresented
+        self.detailsDidDisappearGeneration = detailsDidDisappearGeneration
+        // `collectionArtwork` is accepted for call-site compatibility (it still
+        // drives the sidebar tab-item icon); the identity badge now matches
+        // CollectionFolderBrowseView and uses the folder's own titleLogoUrl.
+        _ = collectionArtwork
+        self.onNavigateToDetails = onNavigateToDetails
+        self.onPlayTitle = onPlayTitle
+        self.onLongPressCard = onLongPressCard
+        self.onReturnToHome = onReturnToHome
+    }
+
+    var body: some View {
+        CollectionHomeContainer(
+            destination: destination,
+            catalogRevision: catalogRevision,
+            isActive: isActive,
+            isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+            isDetailsOrPlayerOverlayPresented: isDetailsOrPlayerOverlayPresented,
+            isVisibleCardMenuPresented: isVisibleCardMenuPresented,
+            detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+            activationDelayNanos: 200_000_000,
+            releasesWhenInactive: true,
+            onNavigateToDetails: onNavigateToDetails,
+            onPlayTitle: onPlayTitle,
+            onLongPressCard: onLongPressCard,
+            onBack: nil,
+            onReturnToHome: onReturnToHome
+        )
     }
 }
 
