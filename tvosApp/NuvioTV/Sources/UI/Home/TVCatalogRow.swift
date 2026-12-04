@@ -621,6 +621,15 @@ struct TVCatalogRow: View {
     /// Passed in (not read from the environment) so the `.equatable()` wrapper invalidates the
     /// cached row — and its strip height — when the card-size setting changes live.
     var cardSizeRaw: String = AppCardStyle.defaultCardSizeRaw
+    /// Forces the row's layout mode (card size/spacing/strip height) regardless of the global
+    /// `homeLayout` setting. Used by the Collection view, where a folder in Rows mode stays
+    /// Modern/Compact even when Home's own preference is Grid View. `nil` follows the setting.
+    var layoutModeOverride: String? = nil
+    /// Leading inset of the first card inside the row, in the row's own coordinate space. Home
+    /// sits inside the horizontal safe area and uses `TVLayout.rowLeading`; a full-bleed host
+    /// (the Collection view) passes its own padding so the first card lands at the same physical
+    /// x as Home.
+    var cardLeading: CGFloat = TVLayout.rowLeading
     let items: [NuvioMeta]
     var progressByItemId: [String: ContinueWatchingItem] = [:]
     /// IDs whose actual next episode follows the furthest watched guide entry.
@@ -670,7 +679,9 @@ struct TVCatalogRow: View {
     @ObservedObject private var cardDisintegration = CardDisintegration.shared
     @State private var stagedCardCount = 0
     @State private var cardStaging = TVRowCardStaging()
-    @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
+    @AppStorage(SettingsKey.homeLayout) private var homeLayoutSetting = "Modern"
+    /// The layout mode the row actually draws with: the caller's override, else the setting.
+    private var homeLayout: String { layoutModeOverride ?? homeLayoutSetting }
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
     @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
@@ -765,7 +776,7 @@ struct TVCatalogRow: View {
                                 )
                         }
                     }
-                    .padding(.leading, TVLayout.rowLeading)
+                    .padding(.leading, cardLeading)
                     .offset(y: 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .zIndex(1)
@@ -997,7 +1008,7 @@ struct TVCatalogRow: View {
         // Cards are built this far past the strip's right edge too.
         let buildRoom = Self.cardBuildRoom(layoutMode: rowHomeLayout, tileShape: rowTileShape, scale: cardSizeScale)
         // Where the cards start, under the row's title, in the strip's own coordinates.
-        let titleLeading = horizontalEdgeInset + TVLayout.rowLeading
+        let titleLeading = horizontalEdgeInset + cardLeading
         // Room after the last card, so it too comes under the title, as in Nuvio's rows. The
         // scroll view is `buildRoom` wider than the strip, so the room is too: the row still
         // stops with its last card under the title.
@@ -1206,6 +1217,8 @@ extension TVCatalogRow: Equatable {
               lhs.initialScrollIndex == rhs.initialScrollIndex,
               lhs.customPosterScreen == rhs.customPosterScreen,
               lhs.landscapeFocusedId == rhs.landscapeFocusedId,
+              lhs.layoutModeOverride == rhs.layoutModeOverride,
+              lhs.cardLeading == rhs.cardLeading,
               lhs.suppressFocusAnimations == rhs.suppressFocusAnimations,
               lhs.horizontalEdgeInset == rhs.horizontalEdgeInset,
               lhs.cardSizeRaw == rhs.cardSizeRaw,
@@ -1305,10 +1318,24 @@ enum TVHomeGridLayout: ScalablePosterMetrics {
     /// Inset inside tvOS's 80pt safe area (80 + 61 = 141pt from screen edges) to center the 7-column grid symmetrically.
     static let horizontalPadding: CGFloat = 61
 
+    /// Columns that actually fit at the current card size: the user's items-per-row
+    /// is the count at standard (1.0) scale; larger cards reflow into fewer columns
+    /// so the fixed-width grid block never overflows the standard content width
+    /// (same helper the See All / Discover / Search grids use). Equals
+    /// `clampedItemsPerRow` exactly at scale 1.0.
+    static func effectiveItemsPerRow(_ itemsPerRow: Int, scale: CGFloat) -> Int {
+        AppCardStyle.columnsFitting(
+            standardCount: clampedItemsPerRow(itemsPerRow),
+            baseWidth: posterWidth,
+            gap: itemSpacing,
+            scale: scale
+        )
+    }
+
     static func gridColumns(itemsPerRow: Int = defaultItemsPerRow, scale: CGFloat = 1.0) -> [GridItem] {
         Array(
             repeating: GridItem(.fixed(scaledWidth(scale)), spacing: itemSpacing, alignment: .top),
-            count: clampedItemsPerRow(itemsPerRow)
+            count: effectiveItemsPerRow(itemsPerRow, scale: scale)
         )
     }
 
@@ -1325,7 +1352,7 @@ enum TVHomeGridLayout: ScalablePosterMetrics {
     }
 
     static func gridContentWidth(itemsPerRow: Int = defaultItemsPerRow, scale: CGFloat = 1.0) -> CGFloat {
-        let count = clampedItemsPerRow(itemsPerRow)
+        let count = effectiveItemsPerRow(itemsPerRow, scale: scale)
         return CGFloat(count) * scaledWidth(scale) + CGFloat(count - 1) * itemSpacing
     }
 
@@ -1795,7 +1822,7 @@ struct TVHomeCatalogBrowseView: View {
                 ).browse(source, cursor: cursor)
                 guard !Task.isCancelled, collectionPageGeneration == generation,
                       CollectionsStore.activeProfileId == profileID else { return }
-                let pagination = CollectionFolderBrowseView.calculatePagination(
+                let pagination = CollectionHomeModel.calculatePagination(
                     page: page, source: source, requestedCursor: cursor
                 )
                 var seen = Set(items.map(\.homeTitleIdentity))
@@ -2494,5 +2521,63 @@ private struct DissolveFrameReporter: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Schedules the "focused poster → backdrop" expansion shared by the Modern Home rows and the
+/// Collection view. After `delaySeconds` on a settled card it publishes that card's key; any
+/// focus change cancels the pending expansion. Defined once so both surfaces behave identically
+/// (Home is the reference implementation this was lifted from).
+final class LandscapeFocusScheduler {
+    private var pendingKey: String?
+    private var task: Task<Void, Never>?
+
+    /// The card whose expansion is currently pending (not yet published).
+    var pending: String? { pendingKey }
+
+    /// Arm the expansion for `cardKey`.
+    /// - Parameters:
+    ///   - enabled: whether the backdrop expansion is allowed right now (settings / layout mode).
+    ///   - current: the key already published to the host's `landscapeFocusedId` (nil if none).
+    ///   - publish: sets the host's `landscapeFocusedId`.
+    func schedule(
+        cardKey: String,
+        enabled: Bool,
+        delaySeconds: Int,
+        current: String?,
+        publish: @escaping (String?) -> Void
+    ) {
+        guard enabled else {
+            cancel()
+            publish(nil)
+            return
+        }
+        if pendingKey == cardKey && current == nil { return }
+        if current == cardKey { return }
+
+        pendingKey = cardKey
+        if current != nil { publish(nil) }
+        task?.cancel()
+
+        let target = cardKey
+        let delay = min(10, max(0, delaySeconds))
+        task = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+            guard !Task.isCancelled, self?.pendingKey == target else { return }
+            publish(target)
+        }
+    }
+
+    /// Cancel any pending expansion. Does not clear an already-published key — callers set their
+    /// own `landscapeFocusedId = nil` where they need the published card to collapse.
+    func cancel() {
+        task?.cancel()
+        task = nil
+        pendingKey = nil
+    }
+
+    /// Cancel only when the pending card is `cardKey` (used on blur of a specific card).
+    func cancelIfPending(_ cardKey: String) {
+        if pendingKey == cardKey { cancel() }
     }
 }
