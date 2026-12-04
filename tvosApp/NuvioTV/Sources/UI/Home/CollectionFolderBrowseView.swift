@@ -59,8 +59,10 @@ struct CollectionFolderBrowseView: View {
     @State private var collectionEnrichmentTask: Task<Void, Never>?
     @State private var backgroundEnrichmentTasks: [Task<Void, Never>] = []
     @State private var settledHeroMeta: NuvioMeta?
-    @State private var pendingHeroCardKey: String?
-    @State private var heroSettleTask: Task<Void, Never>?
+    /// The hero settle bookkeeping changes on every focus move and
+    /// nothing draws it, so it lives in a reference holder (like Home's `TVHomeFocusWork`)
+    /// and writing it does not redraw the folder; only `settledHeroMeta` is state.
+    @State private var heroSettle = CollectionFolderHeroSettle()
     @State private var focusedRowID: String?
     @State private var verticalScrollRestoreGeneration = 0
     @Environment(\.isEnabled) private var isEnabled
@@ -158,8 +160,8 @@ struct CollectionFolderBrowseView: View {
         }
         .onDisappear {
             TVHomeDebugTrace.log("collectionFolder.disappear id=\(folder.id)")
-            heroSettleTask?.cancel()
-            heroSettleTask = nil
+            heroSettle.task?.cancel()
+            heroSettle.task = nil
             collectionEnrichmentTask?.cancel()
             collectionEnrichmentTask = nil
             backgroundEnrichmentTasks.forEach { $0.cancel() }
@@ -1062,8 +1064,8 @@ struct CollectionFolderBrowseView: View {
             return
         }
 
-        pendingHeroCardKey = cardKey
-        heroSettleTask?.cancel()
+        heroSettle.pendingCardKey = cardKey
+        heroSettle.task?.cancel()
         collectionEnrichmentTask?.cancel()
 
         if fastNavigation {
@@ -1072,9 +1074,10 @@ struct CollectionFolderBrowseView: View {
             return
         }
 
-        heroSettleTask = Task { @MainActor in
+        let settle = heroSettle
+        settle.task = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 220_000_000)
-            guard !Task.isCancelled, pendingHeroCardKey == cardKey else { return }
+            guard !Task.isCancelled, settle.pendingCardKey == cardKey else { return }
             let currentItem = latestRowItem(rowID: rowID, itemID: latestItem.id) ?? latestItem
             let currentResolved = mergedHeroMeta(for: currentItem)
             settledHeroMeta = currentResolved
@@ -1576,4 +1579,12 @@ struct CollectionFolderResultCard: View {
         if let rating = meta.rating, rating > 0 { parts.append(String(format: "★ %.1f", rating)) }
         return parts.joined(separator: "  ·  ")
     }
+}
+
+/// `CollectionFolderBrowseView`'s pending hero card and its settle task.
+/// A reference held in `@State`, so changing them does not invalidate the view.
+@MainActor
+final class CollectionFolderHeroSettle {
+    var pendingCardKey: String?
+    var task: Task<Void, Never>?
 }
