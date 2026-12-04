@@ -1,0 +1,389 @@
+import XCTest
+@testable import NuvioTV
+
+/// Add-on catalog and meta answers are kept on disk and asked for conditionally; titles refreshed
+/// before a relaunch are not fetched again within their refresh window.
+final class AddonHTTPCacheTests: XCTestCase {
+    private final class StubProtocol: URLProtocol, @unchecked Sendable {
+        struct Reply {
+            var status: Int
+            var headers: [String: String]
+            var body: Data
+        }
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var requests: [URLRequest] = []
+        nonisolated(unsafe) static var replies: [String: Reply] = [:]
+
+        static func reset() { lock.withLock { requests = []; replies = [:] } }
+        static func setReply(_ reply: Reply, for path: String) { lock.withLock { replies[path] = reply } }
+        static var recorded: [URLRequest] { lock.withLock { requests } }
+        static func requests(containing fragment: String) -> [URLRequest] {
+            recorded.filter { $0.url?.path.contains(fragment) == true }
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else { return }
+            let reply: Reply? = Self.lock.withLock {
+                Self.requests.append(request)
+                return Self.replies["\(url.host ?? "")\(url.path)"]
+            }
+            let r = reply ?? Reply(status: 404, headers: [:], body: Data())
+            var headers = r.headers
+            headers["Content-Type"] = "application/json"
+            let response = HTTPURLResponse(url: url, statusCode: r.status, httpVersion: "HTTP/1.1", headerFields: headers)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: r.body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    private var directory: URL!
+    private var session: URLSession!
+    private let secret = "s3cr3tConfigToken"
+    private var catalogURL: URL { URL(string: "https://addon.invalid/\(secret)/catalog/movie/top.json")! }
+    private let noCacheHeaders = [
+        "Cache-Control": "no-cache, must-revalidate, max-age=0", "Pragma": "no-cache", "Expires": "0"
+    ]
+
+    override func setUp() async throws {
+        try await super.setUp()
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AddonHTTPCacheTests-\(UUID().uuidString)", isDirectory: true)
+        StubProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubProtocol.self]
+        session = URLSession(configuration: configuration)
+    }
+
+    override func tearDown() async throws {
+        AddonHTTPCache.setSharedForTesting(nil)
+        AddonRefreshTimes.setSharedForTesting(nil)
+        session.invalidateAndCancel()
+        StubProtocol.reset()
+        try? FileManager.default.removeItem(at: directory)
+        try await super.tearDown()
+    }
+
+    private func get(_ url: URL, cache: AddonHTTPCache) async throws -> Data {
+        try await AddonHTTPCache.data(for: URLRequest(url: url), session: session, cache: cache)
+    }
+
+    private func path(_ url: URL) -> String { "\(url.host ?? "")\(url.path)" }
+
+    // MARK: - Conditional requests
+
+    func testETagIsStoredAndSentAsIfNoneMatch() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        let body = Data(#"{"metas":[]}"#.utf8)
+        var headers = noCacheHeaders
+        headers["ETag"] = #"W/"abc-123""#
+        headers["Last-Modified"] = "Tue, 01 Dec 2026 10:00:00 GMT"
+        StubProtocol.setReply(.init(status: 200, headers: headers, body: body), for: path(catalogURL))
+
+        let first = try await get(catalogURL, cache: cache)
+        XCTAssertEqual(first, body)
+        XCTAssertEqual(cache.entry(forKey: AddonHTTPCache.key(for: catalogURL))?.etag, #"W/"abc-123""#)
+        XCTAssertNil(StubProtocol.recorded.first?.value(forHTTPHeaderField: "If-None-Match"))
+
+        _ = try await get(catalogURL, cache: cache)
+        let second = try XCTUnwrap(StubProtocol.recorded.last)
+        XCTAssertEqual(second.value(forHTTPHeaderField: "If-None-Match"), #"W/"abc-123""#)
+        XCTAssertEqual(second.value(forHTTPHeaderField: "If-Modified-Since"), "Tue, 01 Dec 2026 10:00:00 GMT")
+    }
+
+    func testA304AnswersWithTheStoredBody() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        let body = Data(#"{"metas":[{"id":"tt1","name":"One"}]}"#.utf8)
+        var headers = noCacheHeaders
+        headers["ETag"] = #"W/"v1""#
+        StubProtocol.setReply(.init(status: 200, headers: headers, body: body), for: path(catalogURL))
+        _ = try await get(catalogURL, cache: cache)
+
+        StubProtocol.setReply(.init(status: 304, headers: ["ETag": #"W/"v1""#], body: Data()), for: path(catalogURL))
+        let revalidated = try await get(catalogURL, cache: cache)
+        XCTAssertEqual(revalidated, body)
+        XCTAssertEqual(StubProtocol.recorded.count, 2)
+
+        // A new answer replaces the stored one.
+        let newer = Data(#"{"metas":[]}"#.utf8)
+        StubProtocol.setReply(.init(status: 200, headers: ["ETag": #"W/"v2""#], body: newer), for: path(catalogURL))
+        let replaced = try await get(catalogURL, cache: cache)
+        XCTAssertEqual(replaced, newer)
+        XCTAssertEqual(cache.entry(forKey: AddonHTTPCache.key(for: catalogURL))?.etag, #"W/"v2""#)
+    }
+
+    func testNoStoreIsNotKept() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        StubProtocol.setReply(.init(status: 200, headers: ["Cache-Control": "private, no-store", "ETag": #""x""#],
+                                    body: Data(#"{"metas":[]}"#.utf8)), for: path(catalogURL))
+        _ = try await get(catalogURL, cache: cache)
+        XCTAssertNil(cache.entry(forKey: AddonHTTPCache.key(for: catalogURL)))
+        XCTAssertEqual(cache.storedBytes, 0)
+        _ = try await get(catalogURL, cache: cache)
+        XCTAssertNil(StubProtocol.recorded.last?.value(forHTTPHeaderField: "If-None-Match"))
+    }
+
+    func testEntriesAreKeyedByAHashAndNoURLReachesTheDisk() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        StubProtocol.setReply(.init(status: 200, headers: ["ETag": #""e""#], body: Data(#"{"metas":[]}"#.utf8)),
+                              for: path(catalogURL))
+        _ = try await get(catalogURL, cache: cache)
+        cache.saveIndexNow()
+
+        let key = AddonHTTPCache.key(for: catalogURL)
+        XCTAssertEqual(key.count, 64)
+        XCTAssertTrue(key.allSatisfy { $0.isHexDigit })
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertTrue(files.contains("\(key).body"))
+        for file in files {
+            XCTAssertFalse(file.contains(secret))
+            let contents = try String(decoding: Data(contentsOf: directory.appendingPathComponent(file)), as: UTF8.self)
+            XCTAssertFalse(contents.contains(secret), "\(file) holds the add-on URL")
+            XCTAssertFalse(contents.contains("addon.invalid"), "\(file) holds the add-on host")
+        }
+    }
+
+    func testLeastRecentlyUsedEntriesAreEvictedPastTheCap() throws {
+        let cache = AddonHTTPCache(directory: directory, capBytes: 1_000)
+        let response = HTTPURLResponse(url: catalogURL, statusCode: 200, httpVersion: nil, headerFields: ["ETag": #""e""#])!
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        cache.store(Data(count: 400), response: response, key: "a", now: start)
+        cache.store(Data(count: 400), response: response, key: "b", now: start.addingTimeInterval(1))
+        XCTAssertNotNil(cache.body(forKey: "a", now: start.addingTimeInterval(2)))  // "a" used again
+        cache.store(Data(count: 400), response: response, key: "c", now: start.addingTimeInterval(3))
+
+        XCTAssertEqual(cache.storedKeys, ["a", "c"])
+        XCTAssertLessThanOrEqual(cache.storedBytes, 1_000)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("b.body").path))
+    }
+
+    func testTheIndexSurvivesAReopen() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        StubProtocol.setReply(.init(status: 200, headers: ["ETag": #""e1""#], body: Data(#"{"metas":[]}"#.utf8)),
+                              for: path(catalogURL))
+        _ = try await get(catalogURL, cache: cache)
+        cache.saveIndexNow()
+
+        let reopened = AddonHTTPCache(directory: directory)
+        XCTAssertEqual(reopened.entry(forKey: AddonHTTPCache.key(for: catalogURL))?.etag, #""e1""#)
+        _ = try await get(catalogURL, cache: reopened)
+        XCTAssertEqual(StubProtocol.recorded.last?.value(forHTTPHeaderField: "If-None-Match"), #""e1""#)
+    }
+
+    func testOnlyAddonCatalogAndMetaGETsAreEligible() {
+        XCTAssertTrue(AddonHTTPCache.isEligible(URLRequest(url: catalogURL)))
+        XCTAssertTrue(AddonHTTPCache.isEligible(URLRequest(url: URL(string: "https://addon.invalid/cfg/meta/series/tt1.json")!)))
+        XCTAssertFalse(AddonHTTPCache.isEligible(URLRequest(url: URL(string: "https://addon.invalid/cfg/subtitles/movie/tt1.json")!)))
+        XCTAssertFalse(AddonHTTPCache.isEligible(URLRequest(url: URL(string: "https://addon.invalid/cfg/stream/movie/tt1.json")!)))
+        var post = URLRequest(url: catalogURL)
+        post.httpMethod = "POST"
+        XCTAssertFalse(AddonHTTPCache.isEligible(post))
+        let plugin = URL(string: "https://\(PluginAddonRegistry.host)/p/catalog/movie/top.json")!
+        XCTAssertFalse(AddonHTTPCache.isEligible(URLRequest(url: plugin)))
+    }
+
+    func testStoredCopyIsUsedOnlyIfConfirmedSinceTheRefresh() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        StubProtocol.setReply(.init(status: 200, headers: ["ETag": #""e""#], body: Data(#"{"metas":[]}"#.utf8)),
+                              for: path(catalogURL))
+        _ = try await get(catalogURL, cache: cache)
+        let validated = try XCTUnwrap(cache.entry(forKey: AddonHTTPCache.key(for: catalogURL))?.validatedAt)
+
+        _ = try await AddonHTTPCache.$storedCopyValidSince.withValue(validated.addingTimeInterval(-1)) {
+            try await get(catalogURL, cache: cache)
+        }
+        XCTAssertEqual(StubProtocol.recorded.count, 1, "confirmed after the refresh started: no request")
+
+        StubProtocol.setReply(.init(status: 304, headers: [:], body: Data()), for: path(catalogURL))
+        _ = try await AddonHTTPCache.$storedCopyValidSince.withValue(validated.addingTimeInterval(1)) {
+            try await get(catalogURL, cache: cache)
+        }
+        XCTAssertEqual(StubProtocol.recorded.count, 2, "older than the refresh: asked")
+        let revalidated = try XCTUnwrap(cache.entry(forKey: AddonHTTPCache.key(for: catalogURL))?.validatedAt)
+        XCTAssertGreaterThan(revalidated, validated, "a 304 confirms the body")
+    }
+
+    func testClearEmptiesBothStoresAndWritesRecreateTheFolder() async throws {
+        let cache = AddonHTTPCache(directory: directory)
+        StubProtocol.setReply(.init(status: 200, headers: ["ETag": #""e""#], body: Data(#"{"metas":[]}"#.utf8)),
+                              for: path(catalogURL))
+        _ = try await get(catalogURL, cache: cache)
+        cache.clear()
+        XCTAssertTrue(cache.storedKeys.isEmpty)
+        XCTAssertEqual(cache.storedBytes, 0)
+
+        // The folder was removed since launch: the next answer is still kept.
+        try FileManager.default.removeItem(at: directory)
+        _ = try await get(catalogURL, cache: cache)
+        let key = AddonHTTPCache.key(for: catalogURL)
+        XCTAssertNotNil(cache.entry(forKey: key))
+        XCTAssertNotNil(cache.body(forKey: key))
+
+        let file = directory.appendingPathComponent(AddonRefreshTimes.fileName)
+        let times = AddonRefreshTimes(fileURL: file)
+        times.noteRefreshed("tt1")
+        times.saveNow()
+        times.clear()
+        XCTAssertFalse(times.isFresh("tt1"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    // MARK: - Refresh times
+
+    func testRefreshTimesSurviveANewInstanceAndArePruned() {
+        let file = directory.appendingPathComponent(AddonRefreshTimes.fileName)
+        let now = Date()
+        let times = AddonRefreshTimes(fileURL: file)
+        for index in 0..<(AddonRefreshTimes.maxEntries + 50) {
+            times.noteRefreshed("tt\(index)", now: now.addingTimeInterval(TimeInterval(index) * 0.01))
+        }
+        times.noteRefreshed("old", now: now.addingTimeInterval(-2 * AddonRefreshTimes.window))  // already expired
+        times.saveNow(now: now)
+
+        let reopened = AddonRefreshTimes(fileURL: file)
+        XCTAssertEqual(reopened.count, AddonRefreshTimes.maxEntries)
+        XCTAssertFalse(reopened.isFresh("old", now: now))
+        XCTAssertFalse(reopened.isFresh("tt0", now: now), "soonest to expire went past the cap")
+        let newest = "tt\(AddonRefreshTimes.maxEntries + 49)"
+        XCTAssertTrue(reopened.isFresh(newest, now: now))
+        XCTAssertFalse(reopened.isFresh(newest, now: now.addingTimeInterval(AddonRefreshTimes.window + 60)),
+                       "a refresh counts only within the window")
+    }
+
+    // MARK: - Relaunch through the repository
+
+    private let manifest = "https://meta.invalid/cfg-key/manifest.json"
+    private let metaPath = "meta.invalid/cfg-key/meta/series/tt7654321.json"
+    private let settingsKeys = [SettingsKey.streamAddonManifestStates, SettingsKey.streamAddonManifestURLs,
+                                SettingsKey.streamAddonManifestURL, SettingsKey.cinemetaDisabled]
+
+    private func withMetaAddon(_ body: () async throws -> Void) async throws {
+        let defaults = ProfileSettings.current
+        var saved: [String: Any?] = [:]
+        for key in settingsKeys { saved[key] = defaults.object(forKey: key) }
+        defaults.set("[{\"url\":\"\(manifest)\",\"enabled\":true}]", forKey: SettingsKey.streamAddonManifestStates)
+        defaults.set(manifest, forKey: SettingsKey.streamAddonManifestURLs)
+        defaults.set(manifest, forKey: SettingsKey.streamAddonManifestURL)
+        defaults.set(true, forKey: SettingsKey.cinemetaDisabled)
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"id":"com.meta","name":"Meta","types":["series"],"idPrefixes":["tt"],"resources":["meta"],"catalogs":[]}"#.utf8
+        )), for: "meta.invalid/cfg-key/manifest.json")
+        StubProtocol.setReply(.init(status: 200, headers: noCacheHeaders.merging(["ETag": #"W/"guide-1""#]) { $1 }, body: Data(
+            #"{"meta":{"id":"tt7654321","type":"series","name":"Show","videos":[{"id":"tt7654321:1:1","title":"Pilot","season":1,"episode":1,"released":"2019-01-01T00:00:00.000Z"},{"id":"tt7654321:1:2","title":"Two","season":1,"episode":2,"released":"2019-01-08T00:00:00.000Z"}]}}"#.utf8
+        )), for: metaPath)
+        await StremioManifestDataCache.shared.clear()
+        await StremioManifestDataCache.shared.setSessionForTesting(session)
+        CinemetaCatalogRepository.setNetworkSessionForTesting(session)
+        CinemetaCatalogRepository.clearMetadataCache()
+        do {
+            try await body()
+        } catch {
+            XCTFail("\(error)")
+        }
+        await StremioManifestDataCache.shared.setSessionForTesting(nil)
+        await StremioManifestDataCache.shared.clear()
+        CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
+        CinemetaCatalogRepository.clearMetadataCache()
+        for key in settingsKeys {
+            if let value = saved[key] ?? nil { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+        }
+    }
+
+    /// Opens the cache and refresh times from disk, as a new launch does.
+    private func launch() {
+        AddonHTTPCache.setSharedForTesting(AddonHTTPCache(directory: directory))
+        AddonRefreshTimes.setSharedForTesting(AddonRefreshTimes(fileURL: directory.appendingPathComponent(AddonRefreshTimes.fileName)))
+    }
+
+    private func quit() {
+        AddonHTTPCache.shared?.saveIndexNow()
+        AddonRefreshTimes.shared?.saveNow()
+        CinemetaCatalogRepository.clearMetadataCache()
+    }
+
+    func testARelaunchWithinTheWindowMakesNoRequest() async throws {
+        try await withMetaAddon {
+            launch()
+            let first = try await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series")
+            XCTAssertEqual(first.videos?.count, 2)
+            XCTAssertEqual(StubProtocol.requests(containing: "/meta/").count, 1)
+            quit()
+
+            launch()
+            let again = try await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series")
+            XCTAssertEqual(again.videos?.count, 2, "the guide comes from disk")
+            XCTAssertEqual(StubProtocol.requests(containing: "/meta/").count, 1, "no request within the window")
+        }
+    }
+
+    func testInteractiveLoadsAlwaysAskTheServer() async throws {
+        try await withMetaAddon {
+            launch()
+            _ = try await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series")
+            quit()
+
+            launch()
+            StubProtocol.setReply(.init(status: 304, headers: [:], body: Data()), for: metaPath)
+            let meta = try await AniListClient.$isInteractive.withValue(true) {
+                try await CinemetaCatalogRepository().getMetadata(id: "tt7654321", type: "series")
+            }
+            XCTAssertEqual(meta.videos?.count, 2, "the 304 used the stored guide")
+            let metaRequests = StubProtocol.requests(containing: "/meta/")
+            XCTAssertEqual(metaRequests.count, 2, "Details asks even within the window")
+            XCTAssertEqual(metaRequests.last?.value(forHTTPHeaderField: "If-None-Match"), #"W/"guide-1""#)
+        }
+    }
+
+    func testAStoredAnswerOlderThanTheRefreshIsAskedFor() async throws {
+        try await withMetaAddon {
+            launch()
+            _ = try await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series")
+            quit()
+
+            // The title was refreshed after this answer was stored (say this add-on failed then and
+            // another answered): the stored answer is not that refresh's, so it is asked for.
+            launch()
+            AddonRefreshTimes.shared?.noteRefreshed("tt7654321", now: Date().addingTimeInterval(60))
+            StubProtocol.setReply(.init(status: 304, headers: [:], body: Data()), for: metaPath)
+            let meta = try await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series")
+            XCTAssertEqual(meta.videos?.count, 2)
+            let metaRequests = StubProtocol.requests(containing: "/meta/")
+            XCTAssertEqual(metaRequests.count, 2)
+            XCTAssertEqual(metaRequests.last?.value(forHTTPHeaderField: "If-None-Match"), #"W/"guide-1""#)
+        }
+    }
+
+    func testAfterTheWindowTheGuideIsRevalidated() async throws {
+        try await withMetaAddon {
+            launch()
+            _ = try await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series")
+            quit()
+
+            // A new launch with no current refresh time (window over) but the stored answer.
+            AddonHTTPCache.setSharedForTesting(AddonHTTPCache(directory: directory))
+            AddonRefreshTimes.setSharedForTesting(AddonRefreshTimes(fileURL: nil))
+            StubProtocol.setReply(.init(status: 304, headers: [:], body: Data()), for: metaPath)
+            let meta = try await CinemetaCatalogRepository().refreshMetadata(id: "tt7654321", type: "series")
+            XCTAssertEqual(meta.videos?.count, 2, "the 304 used the stored guide")
+            let metaRequests = StubProtocol.requests(containing: "/meta/")
+            XCTAssertEqual(metaRequests.count, 2)
+            XCTAssertEqual(metaRequests.last?.value(forHTTPHeaderField: "If-None-Match"), #"W/"guide-1""#)
+        }
+    }
+
+    func testAnAnswerThatDoesNotDecodeIsDropped() async throws {
+        try await withMetaAddon {
+            launch()
+            StubProtocol.setReply(.init(status: 200, headers: ["ETag": #""broken""#], body: Data("{not json".utf8)),
+                                  for: metaPath)
+            _ = try? await CinemetaCatalogRepository().getMetadata(id: "tt7654321", type: "series")
+            let url = try XCTUnwrap(StubProtocol.requests(containing: "/meta/").last?.url)
+            XCTAssertNil(AddonHTTPCache.shared?.entry(forKey: AddonHTTPCache.key(for: url)))
+        }
+    }
+}
