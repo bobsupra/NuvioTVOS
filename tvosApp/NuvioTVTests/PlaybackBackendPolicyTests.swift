@@ -669,6 +669,40 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         ))
     }
 
+    func testMPVImplausibleEndJumpStillCaughtForFiles() {
+        // A film reporting its final-frame time from 20:00 into a 2 h runtime.
+        XCTAssertTrue(MPVPlaybackLifecyclePolicy.isImplausibleEndJump(
+            positionMs: 7_195_000,
+            previousPositionMs: 1_200_000,
+            referenceDurationMs: 7_200_000,
+            isLiveStream: false
+        ))
+        // An ordinary 10 s skip near the end is not one.
+        XCTAssertFalse(MPVPlaybackLifecyclePolicy.isImplausibleEndJump(
+            positionMs: 7_196_000,
+            previousPositionMs: 7_186_000,
+            referenceDurationMs: 7_200_000,
+            isLiveStream: false
+        ))
+    }
+
+    func testMPVImplausibleEndJumpNeverAppliesToLiveStreams() {
+        // A live MPEG-TS channel whose clock wrapped: 194 s -> 95,243 s.
+        XCTAssertFalse(MPVPlaybackLifecyclePolicy.isImplausibleEndJump(
+            positionMs: 95_243_530,
+            previousPositionMs: 194_133,
+            referenceDurationMs: 95_243_600,
+            isLiveStream: true
+        ))
+        // The same numbers on a file would still count as a jump.
+        XCTAssertTrue(MPVPlaybackLifecyclePolicy.isImplausibleEndJump(
+            positionMs: 95_243_530,
+            previousPositionMs: 194_133,
+            referenceDurationMs: 95_243_600,
+            isLiveStream: false
+        ))
+    }
+
     func testMPVBufferedBarEndsWhereTheCacheReaches() {
         // 16:01 played, cache up to 16:05: the bar ends at 16:05, not at 32:06.
         XCTAssertEqual(MPVBufferedPosition.endMs(positionMs: 961_000, cacheEndMs: 965_500), 965_500)
