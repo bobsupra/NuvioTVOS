@@ -606,7 +606,7 @@ extension TVLoadingCatalogRow: Equatable {
             && lhs.showAddonName == rhs.showAddonName
             && lhs.showsSharedLoadingSpinner == rhs.showsSharedLoadingSpinner
             && lhs.horizontalEdgeInset == rhs.horizontalEdgeInset
-            && lhs.initialScrollIndex == rhs.initialScrollIndex
+        // `initialScrollIndex` is left out: it only seeds `scrollIndex` (see `TVCatalogRow`).
     }
 }
 
@@ -1203,7 +1203,10 @@ enum TVContinueWatchingCardLabels {
 extension TVCatalogRow: Equatable {
     static func == (lhs: TVCatalogRow, rhs: TVCatalogRow) -> Bool {
         guard lhs.id == rhs.id,
-              lhs.initialScrollIndex == rhs.initialScrollIndex,
+              // `initialScrollIndex` is left out. Home passes back the position this row
+              // reported through `onScrollIndexChange`, so after each move along the row it came
+              // back changed, and the row and its visible cards were rebuilt for a position the
+              // row already holds in `scrollIndex`. A row built anew still starts from it.
               lhs.customPosterScreen == rhs.customPosterScreen,
               lhs.landscapeFocusedId == rhs.landscapeFocusedId,
               lhs.suppressFocusAnimations == rhs.suppressFocusAnimations,
@@ -2144,7 +2147,7 @@ struct TVCollectionFolderRow: View {
 extension TVCollectionFolderRow: Equatable {
     static func == (lhs: TVCollectionFolderRow, rhs: TVCollectionFolderRow) -> Bool {
         guard lhs.id == rhs.id,
-              lhs.initialScrollIndex == rhs.initialScrollIndex,
+              // `initialScrollIndex` is left out, as in `TVCatalogRow`.
               lhs.suppressFocusAnimations == rhs.suppressFocusAnimations,
               lhs.horizontalEdgeInset == rhs.horizontalEdgeInset,
               lhs.title == rhs.title,
