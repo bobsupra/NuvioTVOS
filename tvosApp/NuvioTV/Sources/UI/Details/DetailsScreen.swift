@@ -12975,6 +12975,57 @@ private struct TvStreamPickerRow: Identifiable {
     var id: String { focusID }
 }
 
+/// The picker's Usenet streams, worked out once where the list is
+/// rebuilt instead of re-parsing every stream URL in `body` on each focus move.
+struct StreamPickerUsenetRows: Equatable {
+    /// Row focus IDs (every picker row, the last-played one too) of Usenet streams:
+    /// only their cards read `UsenetAvailabilityChecker`.
+    let rowFocusIDs: Set<String>
+    /// The Usenet streams of the ordinary source rows, in list order.
+    let sourceStreams: [NuvioStream]
+    /// The first of them, for `UsenetEngineManager.connectAhead`.
+    let firstSpec: UsenetStreamSpec?
+
+    static let empty = StreamPickerUsenetRows(pickerStreams: [], pickerRowFocusIDs: [], sourceRows: [])
+
+    init(pickerStreams: [NuvioStream], pickerRowFocusIDs: [String], sourceRows: [NuvioStream]) {
+        var ids = Set<String>()
+        for (stream, focusID) in zip(pickerStreams, pickerRowFocusIDs)
+        where UsenetAvailabilityChecker.spec(for: stream) != nil {
+            ids.insert(focusID)
+        }
+        rowFocusIDs = ids
+        var usenet: [NuvioStream] = []
+        var first: UsenetStreamSpec?
+        for stream in sourceRows {
+            guard let spec = UsenetAvailabilityChecker.spec(for: stream) else { continue }
+            if first == nil { first = spec }
+            usenet.append(stream)
+        }
+        sourceStreams = usenet
+        firstSpec = first
+    }
+
+    /// The first `count` of them (all when negative, none when zero): what Check
+    /// Availability on Usenet looks at (`UsenetSettings.autoCheckCount`).
+    func streamsToCheck(autoCheckCount count: Int) -> [NuvioStream] {
+        guard count != 0 else { return [] }
+        return count < 0 ? sourceStreams : Array(sourceStreams.prefix(count))
+    }
+}
+
+/// Gives one card its Usenet check, so a check's progress redraws
+/// the Usenet cards and not the whole picker.
+private struct TvUsenetAvailabilityReader<Content: View>: View {
+    @ObservedObject private var checker = UsenetAvailabilityChecker.shared
+    let stream: NuvioStream
+    let content: (UsenetAvailabilityChecker.State?) -> Content
+
+    var body: some View {
+        content(checker.state(for: stream))
+    }
+}
+
 private struct TvStreamPickerOverlay: View {
     let meta: NuvioMeta
     let episode: NuvioVideo?
@@ -13077,7 +13128,10 @@ private struct TvStreamPickerOverlay: View {
     @State private var ratingOrderRevision: UInt64 = 0
     @State private var showingP2PConsent = false
     @State private var pendingTorrentSelection: (stream: NuvioStream, player: ExternalPlayer?)? = nil
-    @ObservedObject private var usenetAvailability = UsenetAvailabilityChecker.shared
+    /// The list's Usenet streams, rebuilt with the list; cards observe the checker
+    /// themselves (`TvUsenetAvailabilityReader`), so this view does not.
+    @State private var usenetRows = StreamPickerUsenetRows.empty
+    @State private var usenetOrderRevision = UsenetAvailabilityChecker.shared.orderRevision
     /// The cards' actions go through this, so a card that skips redrawing still reaches
     /// the list's current `select` (`TvStreamCard` is Equatable).
     @State private var cardActions = TvStreamCardActions()
@@ -13118,7 +13172,7 @@ private struct TvStreamPickerOverlay: View {
             preserveAddonStreams: preserveAddonOrder,
             episodeTarget: episodeTarget,
             preferAV1Sources: effectivePreferAV1Sources,
-            usenetOrder: usenetAvailability.orderRevision,
+            usenetOrder: usenetOrderRevision,
             usenetPlayedFirst: UsenetSettings.playedFirst()
         )
     }
@@ -13293,6 +13347,11 @@ private struct TvStreamPickerOverlay: View {
         .onReceive(NotificationCenter.default.publisher(for: AddonRatingsService.ratingOrderChangedNotification).receive(on: RunLoop.main)) { _ in
             ratingOrderRevision &+= 1
         }
+        .onReceive(UsenetAvailabilityChecker.shared.$orderRevision.removeDuplicates()) { revision in
+            guard revision != usenetOrderRevision else { return }
+            usenetOrderRevision = revision
+            refreshDisplayedStreamsIfNeeded()
+        }
         .task(id: episode?.id) {
             guard let episode else {
                 episodeRatings = []
@@ -13396,17 +13455,24 @@ private struct TvStreamPickerOverlay: View {
     /// the servers by themselves (Settings → Usenet → Check Availability on Usenet); none
     /// while that is off.
     private var usenetStreamsToCheck: [NuvioStream] {
-        let count = UsenetSettings.autoCheckCount()
-        guard count != 0 else { return [] }
-        let streams = activeSourceRows.filter { UsenetAvailabilityChecker.spec(for: $0) != nil }
-        return count < 0 ? streams : Array(streams.prefix(count))
+        usenetRows.streamsToCheck(autoCheckCount: UsenetSettings.autoCheckCount())
     }
 
     /// The first Usenet stream of the list, for `UsenetEngineManager.connectAhead`.
     private var firstUsenetStreamSpec: UsenetStreamSpec? {
-        activeSourceRows.lazy
-            .compactMap { $0.directURL.flatMap(URL.init(string:)).flatMap(UsenetStreamSpec.init(url:)) }
-            .first
+        usenetRows.firstSpec
+    }
+
+    /// Recomputes `usenetRows` from the rows just built; call after the promoted lists
+    /// and the last-played row change.
+    private func refreshUsenetRows() {
+        let rows = StreamPickerUsenetRows(
+            pickerStreams: activePickerStreams,
+            pickerRowFocusIDs: activePickerRowFocusIDs,
+            sourceRows: activeSourceRows
+        )
+        // Only when it changed: the "nothing changed" path runs on appear and on focus seeds.
+        if rows != usenetRows { usenetRows = rows }
     }
 
     private var activeSourceRowFocusIDs: [String] {
@@ -13449,11 +13515,12 @@ private struct TvStreamPickerOverlay: View {
                 at: lastPlayedSourceIndex,
                 in: displayedStreamRowFocusIDs
             )
+            refreshUsenetRows()
             return
         }
         // Usenet releases known incomplete after their add-on's other streams (and, with Played
         // Releases First, ones that played before them).
-        let refreshedStreams = usenetAvailability.ordered(
+        let refreshedStreams = UsenetAvailabilityChecker.shared.ordered(
             StreamPickerListBuilder.displayedStreams(
                 streams: streams,
                 groups: groups,
@@ -13488,6 +13555,7 @@ private struct TvStreamPickerOverlay: View {
             at: lastPlayedSourceIndex,
             in: displayedStreamRowFocusIDs
         )
+        refreshUsenetRows()
         // Keep the row the viewer is on inside the rendered page. While focus
         // is in flight after a rebuild, that is the row that last held it.
         let rowIDs = activeSourceRowFocusIDs
@@ -13899,7 +13967,22 @@ private struct TvStreamPickerOverlay: View {
         .task(id: usenetStreamsToCheck.map(\.id)) {
             let streams = usenetStreamsToCheck
             guard !streams.isEmpty else { return }
-            usenetAvailability.check(streams)
+            UsenetAvailabilityChecker.shared.check(streams)
+        }
+    }
+
+    /// A Usenet card reads its check through `TvUsenetAvailabilityReader`; any other
+    /// card has none and observes nothing.
+    @ViewBuilder
+    private func withUsenetAvailability<Card: View>(
+        of stream: NuvioStream,
+        rowFocusID: String,
+        @ViewBuilder card: @escaping (UsenetAvailabilityChecker.State?) -> Card
+    ) -> some View {
+        if usenetRows.rowFocusIDs.contains(rowFocusID) {
+            TvUsenetAvailabilityReader(stream: stream, content: card)
+        } else {
+            card(nil)
         }
     }
 
@@ -13983,19 +14066,21 @@ private struct TvStreamPickerOverlay: View {
                                let lastPlayedStream = lastPlayedSourceStream,
                                let lastPlayedAt = lastPlayedSourceMatch?.updatedAt,
                                let lastPlayedRowFocusID = lastPlayedSourceRowFocusID {
-                                TvStreamCard(
-                                    stream: lastPlayedStream,
-                                    presentation: streamCardPresentations[lastPlayedRowFocusID]
-                                        ?? TvStreamCardPresentation(pending: badgeSettings),
-                                    style: style,
-                                    focusID: lastPlayedRowFocusID,
-                                    lastPlayedAt: lastPlayedAt,
-                                    externalFocus: $focusedItem,
-                                    action: { actions.select(lastPlayedStream, nil) },
-                                    onSelectPlayer: { player in actions.select(lastPlayedStream, player) },
-                                    availability: usenetAvailability.state(for: lastPlayedStream)
-                                )
-                                .equatable()
+                                withUsenetAvailability(of: lastPlayedStream, rowFocusID: lastPlayedRowFocusID) { availability in
+                                    TvStreamCard(
+                                        stream: lastPlayedStream,
+                                        presentation: streamCardPresentations[lastPlayedRowFocusID]
+                                            ?? TvStreamCardPresentation(pending: badgeSettings),
+                                        style: style,
+                                        focusID: lastPlayedRowFocusID,
+                                        lastPlayedAt: lastPlayedAt,
+                                        externalFocus: $focusedItem,
+                                        action: { actions.select(lastPlayedStream, nil) },
+                                        onSelectPlayer: { player in actions.select(lastPlayedStream, player) },
+                                        availability: availability
+                                    )
+                                    .equatable()
+                                }
                                 .id(lastPlayedRowFocusID)
                             }
                             if recommendedStream != nil || !recommendationPicks.isEmpty {
@@ -14049,20 +14134,23 @@ private struct TvStreamPickerOverlay: View {
                                 // Focus appearance is owned by the card via local
                                 // @FocusState + ExternalFocusBinding so only the
                                 // old/new cards pay for outline/scale updates.
-                                TvStreamCard(
-                                    stream: stream,
-                                    presentation: streamCardPresentations[rowFocusID]
-                                        ?? TvStreamCardPresentation(pending: badgeSettings),
-                                    style: style,
-                                    focusID: rowFocusID,
-                                    lastPlayedAt: lastPlayedSourceRowFocusID == rowFocusID
-                                        ? lastPlayedSourceMatch?.updatedAt : nil,
-                                    externalFocus: $focusedItem,
-                                    action: { actions.select(stream, nil) },
-                                    onSelectPlayer: { player in actions.select(stream, player) },
-                                    availability: usenetAvailability.state(for: stream)
-                                )
-                                .equatable()
+                                let lastPlayedAt = lastPlayedSourceRowFocusID == rowFocusID
+                                    ? lastPlayedSourceMatch?.updatedAt : nil
+                                withUsenetAvailability(of: stream, rowFocusID: rowFocusID) { availability in
+                                    TvStreamCard(
+                                        stream: stream,
+                                        presentation: streamCardPresentations[rowFocusID]
+                                            ?? TvStreamCardPresentation(pending: badgeSettings),
+                                        style: style,
+                                        focusID: rowFocusID,
+                                        lastPlayedAt: lastPlayedAt,
+                                        externalFocus: $focusedItem,
+                                        action: { actions.select(stream, nil) },
+                                        onSelectPlayer: { player in actions.select(stream, player) },
+                                        availability: availability
+                                    )
+                                    .equatable()
+                                }
                                 .id(rowFocusID)
                                 .onAppear {
                                     if let index = rowsToShow.firstIndex(where: { $0.id == row.id }),
