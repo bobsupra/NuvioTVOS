@@ -17839,6 +17839,8 @@ enum AppCacheManager {
 
         // 3. Wipe row data & repository caches
         CinemetaCatalogRepository.clearMetadataCache()
+        AddonHTTPCache.shared?.clear()
+        AddonRefreshTimes.shared?.clear()
         await StremioManifestDataCache.shared.clear()
         await StreamsRepository.clearManifestCache()
         await TmdbDetailsService.clearCache()
