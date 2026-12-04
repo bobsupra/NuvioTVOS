@@ -961,13 +961,23 @@ public enum TopShelfFeedStore {
         return nil
     }
 
+    /// The format every artwork render starts from. The renders are saved as
+    /// JPEG, which keeps 8 bits per component, so they are drawn in standard
+    /// range: the default follows the screen, and on an extended-range screen
+    /// (Apple TV 4K) that doubles each bitmap to 16 bits per component.
+    static func artworkRendererFormat() -> UIGraphicsImageRendererFormat {
+        let format = UIGraphicsImageRendererFormat.preferred()
+        format.preferredRange = .standard
+        return format
+    }
+
     /// Renders a 16:9 card. Landscape art fills it; portrait art (a poster used
     /// when no backdrop exists) sits centered over a dimmed, filled copy of
     /// itself rather than being cropped to a sliver. Episode and time-left text
     /// sits in a pill at the top-right.
     private static func renderedArtwork(from image: UIImage, subtitle: String?) -> Data? {
         let size = artworkSize
-        let renderer = UIGraphicsImageRenderer(size: size)
+        let renderer = UIGraphicsImageRenderer(size: size, format: artworkRendererFormat())
         let rendered = renderer.image { context in
             drawBackground(image, in: size, context: context)
 
@@ -1015,7 +1025,7 @@ public enum TopShelfFeedStore {
     /// (no poster) sits centered over a dimmed, filled copy of itself.
     private static func renderedPoster(from image: UIImage, subtitle: String?) -> Data? {
         let size = posterArtworkSize
-        let format = UIGraphicsImageRendererFormat()
+        let format = artworkRendererFormat()
         format.scale = 1
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
@@ -1071,7 +1081,7 @@ public enum TopShelfFeedStore {
         scale: CGFloat
     ) -> Data? {
         let size = carouselArtworkSize
-        let format = UIGraphicsImageRendererFormat()
+        let format = artworkRendererFormat()
         format.scale = scale
         format.opaque = true
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
