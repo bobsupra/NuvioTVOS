@@ -15,4 +15,11 @@ final class PlayerFinishEstimateTests: XCTestCase {
         XCTAssertNil(PlayerFinishEstimate.date(now: now, position: 0, duration: 60, speed: 0))
         XCTAssertEqual(PlayerFinishEstimate.date(now: now, position: 80, duration: 60, speed: 1), now)
     }
+
+    func testCurrentTimeOnlyShowsWhilePausedAndEnabled() {
+        XCTAssertTrue(PlayerCurrentTimeVisibility.shouldShow(status: .paused, enabled: true))
+        XCTAssertFalse(PlayerCurrentTimeVisibility.shouldShow(status: .paused, enabled: false))
+        XCTAssertFalse(PlayerCurrentTimeVisibility.shouldShow(status: .playing, enabled: true))
+        XCTAssertFalse(PlayerCurrentTimeVisibility.shouldShow(status: .ended, enabled: true))
+    }
 }

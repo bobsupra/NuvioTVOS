@@ -87,6 +87,7 @@ struct PlayerControls: View {
     @AppStorage(SettingsKey.playerShowSubtitles) private var playerShowSubtitles = true
     @AppStorage(SettingsKey.playerShowAudio) private var playerShowAudio = true
     @AppStorage(SettingsKey.playerShowSpeed) private var playerShowSpeed = true
+    @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
@@ -155,6 +156,7 @@ struct PlayerControls: View {
                     clock: viewModel.clock,
                     playbackSpeed: Double(viewModel.playbackSpeed.rawValue),
                     status: viewModel.status,
+                    showsCurrentTime: playerShowCurrentTime,
                     isScrubbing: viewModel.isScrubbing,
                     pendingSeekDelta: viewModel.pendingSeekDelta
                 )
@@ -2595,29 +2597,50 @@ enum PlayerFinishEstimate {
     }
 }
 
+enum PlayerCurrentTimeVisibility {
+    /// The wall clock belongs to the pause screen, so playback and the setting both have to allow it.
+    static func shouldShow(status: PlayerStatus, enabled: Bool) -> Bool {
+        enabled && status == .paused
+    }
+}
+
 private struct PlayerEstimatedFinishTime: View {
     @ObservedObject var clock: PlaybackClock
     let playbackSpeed: Double
     let status: PlayerStatus
+    let showsCurrentTime: Bool
     let isScrubbing: Bool
     let pendingSeekDelta: Double
 
     var body: some View {
         if status == .playing || status == .paused {
-            TimelineView(.periodic(from: .now, by: 30)) { _ in
+            TimelineView(.periodic(from: .now, by: 1)) { context in
                 let position = isScrubbing ? (clock.scrubTarget ?? clock.position) : clock.position + pendingSeekDelta
-                if let end = PlayerFinishEstimate.date(now: Date(), position: position, duration: clock.duration, speed: playbackSpeed) {
-                    let time = end.formatted(date: .omitted, time: .shortened)
-                    // One short label for movies and episodes, playing or paused (the time keeps
-                    // moving while paused), like the system player's "Ends at".
-                    let label = L10n.format("player_ends_at", fallback: "Ends at %@", time)
-                    Text(label)
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundColor(.white.opacity(0.76))
-                        .shadow(color: .black.opacity(0.9), radius: 4)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .accessibilityLabel(label)
+                VStack(alignment: .trailing, spacing: 4) {
+                    // The Apple TV's own wall clock, above the estimate, on the pause screen.
+                    // Sized to about the width of the "Ends at" label.
+                    if PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime) {
+                        let now = context.date.formatted(date: .omitted, time: .shortened)
+                        Text(now)
+                            .font(.system(size: 34, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundColor(.white.opacity(0.9))
+                            .shadow(color: .black.opacity(0.9), radius: 4)
+                            .accessibilityLabel(now)
+                    }
+                    if let end = PlayerFinishEstimate.date(now: context.date, position: position, duration: clock.duration, speed: playbackSpeed) {
+                        let time = end.formatted(date: .omitted, time: .shortened)
+                        // One short label for movies and episodes, playing or paused (the time keeps
+                        // moving while paused), like the system player's "Ends at".
+                        let label = L10n.format("player_ends_at", fallback: "Ends at %@", time)
+                        Text(label)
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundColor(.white.opacity(0.76))
+                            .shadow(color: .black.opacity(0.9), radius: 4)
+                            .accessibilityLabel(label)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
     }
