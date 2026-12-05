@@ -587,19 +587,42 @@ final class UsenetEngineManager: ObservableObject {
         }
     }
 
-    /// The NZB from the disk cache, else from the indexer (then cached).
+    /// The NZB from the disk cache, else from the indexer (then cached). An NZB the indexer
+    /// refused with HTTP 429 isn't asked for again until its Retry-After (`UsenetNZBCache`).
     nonisolated static func loadNZB(_ url: URL) async throws -> UsenetNZB {
         if let data = UsenetNZBCache.cached(url) {
-            if let nzb = try? UsenetNZB.parse(data) { return nzb }
+            if let nzb = try? parseTimed(data, from: "cache") { return nzb }
             UsenetNZBCache.remove(url)
+        }
+        if let until = UsenetNZBCache.refusedUntil(url) {
+            let wait = Int(until.timeIntervalSinceNow.rounded(.up))
+            usenetLog.notice("usenet: the indexer refused this NZB (429), not asking again for \(wait) s")
+            throw UsenetError.nzbDownloadFailed(429)
         }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("application/x-nzb, */*", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if status == 429 {
+            UsenetNZBCache.noteRefused(url, retryAfter: http?.value(forHTTPHeaderField: "Retry-After"))
+        }
         guard (200..<300).contains(status) else { throw UsenetError.nzbDownloadFailed(status) }
-        let nzb = try UsenetNZB.parse(data)
+        let nzb = try parseTimed(data, from: "indexer")
         UsenetNZBCache.store(data, for: url)
+        return nzb
+    }
+
+    /// Parses an NZB and logs how long it took: a large season pack is read again for each
+    /// episode, which shows whether keeping it parsed would be worth it.
+    private nonisolated static func parseTimed(_ data: Data, from source: String) throws -> UsenetNZB {
+        let clock = ContinuousClock()
+        let start = clock.now
+        let nzb = try UsenetNZB.parse(data)
+        let elapsed = clock.now - start
+        let milliseconds = Int(Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
+        let segments = nzb.files.reduce(0) { $0 + $1.segments.count }
+        usenetLog.notice("usenet: NZB from \(source, privacy: .public) parsed in \(milliseconds) ms — \(data.count / 1024) KB, \(nzb.files.count) file(s), \(segments) articles")
         return nzb
     }
 }
