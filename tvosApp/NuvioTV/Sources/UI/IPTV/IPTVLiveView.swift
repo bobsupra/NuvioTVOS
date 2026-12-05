@@ -4265,7 +4265,7 @@ private struct IPTVRowShell<Content: View>: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .frame(minHeight: 74)
-        .iptvSettingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+        .iptvSettingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.10), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -4429,17 +4429,41 @@ private struct IPTVConfiguredSourceRow: View {
 }
 
 private extension View {
+    /// Glass for a panel, such as an `IPTVSettingsGroup` card. It marks its content as drawn on
+    /// glass and never reads that mark itself.
     @ViewBuilder
     func iptvSettingsGlass<S: InsettableShape>(shape: S, isProminent: Bool) -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             self
-                .background(isProminent ? Color.white.opacity(0.13) : Color.white.opacity(0.045), in: shape)
-                .glassEffect(.regular, in: shape)
+                .environment(\.onGlassPanel, true)
+                .glassEffect(.regular.tint(Color.white.opacity(isProminent ? 0.13 : 0.045)), in: shape)
         } else {
             self.background(
                 (isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07)),
                 in: shape
             )
+        }
+    }
+
+    /// Glass for a row inside other content. On a glass panel it takes the fill of Apple TVs
+    /// without Liquid Glass, since glass on glass is layered glass.
+    func iptvSettingsItemGlass<S: InsettableShape>(shape: S, isProminent: Bool) -> some View {
+        modifier(IPTVSettingsItemGlass(shape: shape, isProminent: isProminent))
+    }
+}
+
+private struct IPTVSettingsItemGlass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let isProminent: Bool
+
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if onGlassPanel {
+            content.background(isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07), in: shape)
+        } else {
+            content.iptvSettingsGlass(shape: shape, isProminent: isProminent)
         }
     }
 }

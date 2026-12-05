@@ -807,6 +807,57 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertNotEqual(row(screen: .home), row(screen: .search))
     }
 
+    /// Home hands a row back the position it reported (`onScrollIndexChange`) as
+    /// `initialScrollIndex`; that alone must not rebuild the row on each move along it.
+    func testHomeRowsEquatableIgnoreInitialScrollIndex() throws {
+        let first = try title("item1")
+        let second = try title("item2")
+        func catalogRow(items: [NuvioMeta], scrollIndex: Int) -> TVCatalogRow {
+            TVCatalogRow(
+                id: "catalog-1",
+                title: "Popular Movies",
+                horizontalEdgeInset: 40,
+                items: items,
+                initialScrollIndex: scrollIndex,
+                initialFocusCardKey: nil,
+                landscapeFocusedId: nil,
+                onInitialFocusRequested: {},
+                onFocus: { _ in },
+                onBlur: { _ in },
+                onApproachEnd: { _ in },
+                onSelect: { _ in }
+            )
+        }
+        XCTAssertEqual(catalogRow(items: [first, second], scrollIndex: 0), catalogRow(items: [first, second], scrollIndex: 1))
+        XCTAssertNotEqual(catalogRow(items: [first, second], scrollIndex: 1), catalogRow(items: [first], scrollIndex: 1))
+        XCTAssertNotEqual(catalogRow(items: [first], scrollIndex: 0), catalogRow(items: [second], scrollIndex: 0))
+
+        func loadingRow(title: String, scrollIndex: Int) -> TVLoadingCatalogRow {
+            TVLoadingCatalogRow(id: "catalog-1", title: title, initialScrollIndex: scrollIndex)
+        }
+        XCTAssertEqual(loadingRow(title: "Popular Movies", scrollIndex: 0), loadingRow(title: "Popular Movies", scrollIndex: 3))
+        XCTAssertNotEqual(loadingRow(title: "Popular Movies", scrollIndex: 3), loadingRow(title: "Top Movies", scrollIndex: 3))
+
+        let decoded = try JSONDecoder().decode(NuvioCollectionFolder.self, from: Data(#"{"id":"folder","title":"Folder"}"#.utf8))
+        let folder = TVCollectionFolderItem(collectionId: "one", folder: decoded, sources: [])
+        func folderRow(folders: [TVCollectionFolderItem], scrollIndex: Int) -> TVCollectionFolderRow {
+            TVCollectionFolderRow(
+                id: "collection-1",
+                title: "Collection",
+                horizontalEdgeInset: 40,
+                folders: folders,
+                initialScrollIndex: scrollIndex,
+                onScrollIndexChange: { _ in },
+                initialFocusCardKey: nil,
+                onInitialFocusRequested: {},
+                onFocus: { _ in },
+                onSelect: { _ in }
+            )
+        }
+        XCTAssertEqual(folderRow(folders: [folder], scrollIndex: 0), folderRow(folders: [folder], scrollIndex: 2))
+        XCTAssertNotEqual(folderRow(folders: [folder], scrollIndex: 2), folderRow(folders: [], scrollIndex: 2))
+    }
+
     func testTVCollectionFolderCardEquatableChecksCardIndex() throws {
         let decoded = try JSONDecoder().decode(NuvioCollectionFolder.self, from: Data(#"{"id":"folder","title":"Folder"}"#.utf8))
         let folder = TVCollectionFolderItem(collectionId: "one", folder: decoded, sources: [])

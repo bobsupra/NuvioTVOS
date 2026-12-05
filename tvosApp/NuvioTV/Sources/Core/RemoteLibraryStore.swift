@@ -20,6 +20,12 @@ enum RemoteLibraryStore {
     }
     private static var revisions: [RevisionKey: UInt64] = [:]
     private static var memoryCache: [RevisionKey: [LibraryStoreItem]] = [:]
+    // The tracked-key index lives here under `lock`; UserDefaults gets each change on a serial
+    // queue, in lock order. Written under the lock, a UserDefaults change runs SwiftUI's
+    // @AppStorage observers on this thread, which wait for SwiftUI's update lock, while the
+    // main thread could be in a body waiting for this lock.
+    private static var trackedKeysCache: [String: Set<String>] = [:]
+    private static let trackedKeysWrites = DispatchQueue(label: "nuvio.tv.remoteLibrary.trackedKeys")
 
     static func storageKey(
         source: TraktLibrarySourceMode,
@@ -318,8 +324,7 @@ enum RemoteLibraryStore {
             advanceRevision(for: key)
             memoryCache.removeValue(forKey: key)
         }
-        let trackedProfileKey = trackedKeysStorageKey(for: profileId)
-        UserDefaults.standard.removeObject(forKey: trackedProfileKey)
+        storeTrackedKeys(nil, storageKey: trackedKeysStorageKey(for: profileId))
     }
 
     static func clearAll() {
@@ -377,10 +382,26 @@ enum RemoteLibraryStore {
         return "\(trackedKeysPrefix).\(safeProfile)"
     }
 
+    /// Caller holds `lock`.
     private static func trackedKeys(for profileId: String?) -> Set<String> {
         let key = trackedKeysStorageKey(for: profileId)
-        let array = UserDefaults.standard.stringArray(forKey: key) ?? []
-        return Set(array)
+        if let cached = trackedKeysCache[key] { return cached }
+        let loaded = Set(UserDefaults.standard.stringArray(forKey: key) ?? [])
+        trackedKeysCache[key] = loaded
+        return loaded
+    }
+
+    /// Caller holds `lock`, so writes reach the queue in the order they were made.
+    private static func storeTrackedKeys(_ keys: Set<String>?, storageKey: String) {
+        trackedKeysCache[storageKey] = keys ?? []
+        let array = keys.map(Array.init)
+        trackedKeysWrites.async {
+            if let array {
+                UserDefaults.standard.set(array, forKey: storageKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: storageKey)
+            }
+        }
     }
 
     private static func trackKey(_ key: String, profileId: String?) {
@@ -388,16 +409,15 @@ enum RemoteLibraryStore {
         defer { lock.unlock() }
         var current = trackedKeys(for: profileId)
         if current.insert(key).inserted {
-            let storageKey = trackedKeysStorageKey(for: profileId)
-            UserDefaults.standard.set(Array(current), forKey: storageKey)
+            storeTrackedKeys(current, storageKey: trackedKeysStorageKey(for: profileId))
         }
     }
 
+    /// Caller holds `lock`.
     private static func untrackKey(_ key: String, profileId: String?) {
-        let storageKey = trackedKeysStorageKey(for: profileId)
         var current = trackedKeys(for: profileId)
         if current.remove(key) != nil {
-            UserDefaults.standard.set(Array(current), forKey: storageKey)
+            storeTrackedKeys(current, storageKey: trackedKeysStorageKey(for: profileId))
         }
     }
 }

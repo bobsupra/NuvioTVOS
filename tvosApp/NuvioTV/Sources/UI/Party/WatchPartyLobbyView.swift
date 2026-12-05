@@ -1257,8 +1257,11 @@ struct WatchPartyLobbyView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                // The focused row's white hides any material under it, so none is drawn.
+                if !isFocused {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                }
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(isFocused ? Color.white.opacity(0.98) : Color.white.opacity(emphasized ? 0.22 : 0.08))
             }
@@ -1288,8 +1291,11 @@ struct WatchPartyLobbyView: View {
         .frame(maxWidth: .infinity, minHeight: 66)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                // The focused row's white hides any material under it, so none is drawn.
+                if !isFocused {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                }
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(isFocused ? Color.white.opacity(0.98) : Color.white.opacity(0.08))
             }

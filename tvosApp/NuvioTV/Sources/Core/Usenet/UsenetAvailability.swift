@@ -315,6 +315,9 @@ final class UsenetAvailabilityChecker: ObservableObject {
 
     /// By NZB URL.
     @Published private(set) var states: [URL: State] = [:]
+    /// Changes when a stream turns out incomplete or played, or stops being remembered
+    /// incomplete: the stream list orders by it (`ordered(_:playedFirst:)`).
+    @Published private(set) var orderRevision = 0
 
     static let concurrentChecks = 2
     static let connectionsPerServer = 2
@@ -479,7 +482,42 @@ final class UsenetAvailabilityChecker: ObservableObject {
         } else {
             return
         }
+        orderRevision &+= 1
         defaults.set(try? JSONEncoder().encode(remembered), forKey: Self.rememberedKey)
+    }
+
+    // MARK: - Order in the stream list
+
+    /// Usenet streams known incomplete on these servers (remembered, or checked now) go after
+    /// the other streams of their add-on, in the places its streams have in the list; with
+    /// Played Releases First, ones that played here go before them. Like the UNAVAILABLE and
+    /// AVAILABLE releases of Nuvio on Android TV: nothing is hidden, and every other stream
+    /// keeps its place.
+    func ordered(_ streams: [NuvioStream], playedFirst: Bool) -> [NuvioStream] {
+        let ranks = streams.map { stream -> Int in
+            guard case .checked(let report)? = state(for: stream) else { return Self.normalRank }
+            if report.verdict == .incomplete { return Self.incompleteRank }
+            return playedFirst && report.played ? Self.playedRank : Self.normalRank
+        }
+        return Self.ordered(streams, ranks: ranks)
+    }
+
+    nonisolated static let playedRank = 0
+    nonisolated static let normalRank = 1
+    nonisolated static let incompleteRank = 2
+
+    /// Each add-on's streams rearranged by rank (the list order within one) in the places
+    /// that add-on's streams take in the list; the other add-ons' streams stay where they are.
+    nonisolated static func ordered(_ streams: [NuvioStream], ranks: [Int]) -> [NuvioStream] {
+        guard ranks.contains(where: { $0 != normalRank }) else { return streams }
+        var places: [String: [Int]] = [:]
+        for index in streams.indices { places[streams[index].addonName ?? "", default: []].append(index) }
+        var result = streams
+        for slots in places.values where slots.contains(where: { ranks[$0] != normalRank }) {
+            let order = slots.sorted { (ranks[$0], $0) < (ranks[$1], $1) }
+            for (slot, source) in zip(slots, order) { result[slot] = streams[source] }
+        }
+        return result
     }
 
     /// Checked and found incomplete: failover to another Usenet stream passes it by.

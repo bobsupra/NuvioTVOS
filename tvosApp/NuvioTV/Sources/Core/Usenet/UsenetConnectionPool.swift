@@ -105,6 +105,10 @@ struct UsenetWaitQueue<Element> {
 /// Each server gets up to its `maxConnections`. An article is tried on the
 /// servers in order: a missing article (430) moves on to the next server, a
 /// dropped connection is replaced and retried, a rejected login stops.
+/// Neighbouring servers with the same `priority` are a group that shares the articles: each
+/// article starts on one of them, picked in turn by their free connections, then tries the
+/// rest of the group, then the groups after it (backups, asked only for what the group
+/// before them lacks), the way Nuvio on Android TV does.
 /// A server that turns away one more connection while others are open has
 /// reached the plan's limit: the stream keeps to the connections it has.
 ///
@@ -161,12 +165,18 @@ actor UsenetConnectionPool {
     private var servers: [ServerState]
     private var closed = false
     private let limiter: UsenetRateLimiter?
+    /// The groups of servers sharing the articles (`groups(of:)`), first to last.
+    private let tiers: [Range<Int>]
+    /// Per group, the turn for picking where the next article starts.
+    private var turns: [UInt64]
+    /// Articles each server sent.
+    private var served: [Int]
 
     /// Connections across all servers, the limit for concurrent fetches.
     nonisolated let totalConnections: Int
-    /// The first server's connections for this stream as they stand: its setting, lowered when
-    /// it turns one away and by the one seek previews hold. Every article is asked for there
-    /// first (later servers only fill in what it lacks), so the read-ahead keeps to these.
+    /// The first group's connections for this stream as they stand: their settings, lowered
+    /// when a server turns one away and by the one seek previews hold. Every article is asked
+    /// for there first (later groups only fill in what it lacks), so the read-ahead keeps to these.
     nonisolated var primaryConnections: Int { primaryLimit.value }
     private nonisolated let primaryLimit: UsenetLimitBox
     /// The speed cap in Mbit/s, 0 for none.
@@ -178,11 +188,68 @@ actor UsenetConnectionPool {
 
     init(servers: [UsenetServerConfig], speedLimitMbps: Int = 0, pipelineDepth: Int = 1) {
         self.servers = servers.map { ServerState(config: $0) }
+        let tiers = Self.groups(of: servers)
+        self.tiers = tiers
+        self.turns = Array(repeating: 0, count: tiers.count)
+        self.served = Array(repeating: 0, count: servers.count)
         self.totalConnections = max(1, servers.reduce(0) { $0 + $1.maxConnections })
-        self.primaryLimit = UsenetLimitBox(max(1, servers.first?.maxConnections ?? 1))
+        let first = tiers.first.map { servers[$0].reduce(0) { $0 + $1.maxConnections } } ?? 1
+        self.primaryLimit = UsenetLimitBox(max(1, first))
         self.speedLimitMbps = max(0, speedLimitMbps)
         self.pipelineDepth = min(8, max(1, pipelineDepth))
         self.limiter = UsenetRateLimiter(megabitsPerSecond: speedLimitMbps)
+    }
+
+    /// The servers in groups that share the articles: neighbours with the same priority. One
+    /// without a priority is a group of its own.
+    static func groups(of servers: [UsenetServerConfig]) -> [Range<Int>] {
+        var groups: [Range<Int>] = []
+        var start = 0
+        for index in servers.indices.dropFirst() {
+            let priority = servers[index].priority
+            if priority == nil || priority != servers[index - 1].priority {
+                groups.append(start..<index)
+                start = index
+            }
+        }
+        if !servers.isEmpty { groups.append(start..<servers.count) }
+        return groups
+    }
+
+    /// Where an article starts inside a group sharing the articles: each server in turn,
+    /// as often as it has connections free (at least once), so a busier or smaller plan gets
+    /// fewer.
+    static func start(in group: Range<Int>, free: [Int], turn: UInt64) -> Int {
+        guard group.count > 1 else { return group.lowerBound }
+        let weights = free.map { max(1, $0) }
+        let total = weights.reduce(0, +)
+        var slot = Int(turn % UInt64(total))
+        for (offset, weight) in weights.enumerated() {
+            if slot < weight { return group.lowerBound + offset }
+            slot -= weight
+        }
+        return group.lowerBound
+    }
+
+    /// The servers to ask for one article: each group in order, starting inside one at
+    /// `start(in:free:turn:)` and going round it.
+    private func order() -> [Int] {
+        guard servers.count > 1 else { return Array(servers.indices) }
+        var result: [Int] = []
+        result.reserveCapacity(servers.count)
+        for (number, group) in tiers.enumerated() {
+            guard group.count > 1 else {
+                result.append(group.lowerBound)
+                continue
+            }
+            let free = group.map { servers[$0].limit - (servers[$0].open - servers[$0].idle.count) }
+            let first = Self.start(in: group, free: free, turn: turns[number])
+            turns[number] &+= 1
+            for step in 0..<group.count {
+                result.append(group.lowerBound + (first - group.lowerBound + step) % group.count)
+            }
+        }
+        return result
     }
 
     enum FetchOutcome: Sendable {
@@ -279,10 +346,13 @@ actor UsenetConnectionPool {
         var reconnects = 0
         var primaryHost = ""
         var serverCount = 0
+        /// Articles each server of the first group sent, when more than one shares them.
+        var shares: [UsenetServerShare] = []
     }
 
     func stats() -> Stats {
-        Stats(
+        let first = tiers.first ?? 0..<0
+        return Stats(
             busyConnections: servers.reduce(0) { $0 + max(0, $1.open - $1.idle.count) },
             openConnections: servers.reduce(0) { $0 + $1.open },
             totalConnections: servers.reduce(0) { $0 + $1.limit },
@@ -291,7 +361,10 @@ actor UsenetConnectionPool {
             damagedCopies: damagedCopies,
             reconnects: reconnects,
             primaryHost: servers.first?.config.host ?? "",
-            serverCount: servers.count
+            serverCount: servers.count,
+            shares: first.count > 1
+                ? first.map { UsenetServerShare(host: servers[$0].config.host, articles: served[$0]) }
+                : []
         )
     }
 
@@ -317,7 +390,7 @@ actor UsenetConnectionPool {
         var answered = false
         // The last time a connection failed instead of answering.
         var connectionError: UsenetNNTPError?
-        for index in servers.indices {
+        for index in order() {
             var attempt = 0
             while attempt < 3 {
                 attempt += 1
@@ -350,7 +423,8 @@ actor UsenetConnectionPool {
                             attempt = 3          // next server
                             continue
                         }
-                        if index > 0 { fallbackArticles += 1 }
+                        if let first = tiers.first, !first.contains(index) { fallbackArticles += 1 }
+                        served[index] += 1
                         return .body(body)
                     }
                 } catch let error as UsenetNNTPError {
@@ -435,37 +509,39 @@ actor UsenetConnectionPool {
 
     // MARK: - Connected ahead
 
-    /// Opens up to `count` connections to the first server before anything asks for an
-    /// article (connecting, TLS and the login), within its limit, and leaves them idle for
-    /// the fetches to come. A fetch already waiting gets one straight away. Returns how many
-    /// opened.
+    /// Opens up to `count` connections to the first group of servers (spread over the ones
+    /// sharing the articles) before anything asks for an article (connecting, TLS and the
+    /// login), within their limits, and leaves them idle for the fetches to come. A fetch
+    /// already waiting gets one straight away. Returns how many opened.
     @discardableResult
     func connectAhead(count: Int) async -> Int {
-        guard !closed, let index = servers.indices.first else { return 0 }
-        let wanted = min(count, servers[index].limit - servers[index].open)
-        guard wanted > 0 else { return 0 }
-        servers[index].open += wanted
-        let config = servers[index].config
-        let connections = await withTaskGroup(of: UsenetNNTPConnection?.self,
-                                              returning: [UsenetNNTPConnection?].self) { group in
-            for _ in 0..<wanted {
+        guard !closed, let first = tiers.first else { return 0 }
+        let plan = Self.spread(count, over: first.map { servers[$0].limit - servers[$0].open })
+            .map { first.lowerBound + $0 }
+        guard !plan.isEmpty else { return 0 }
+        for index in plan { servers[index].open += 1 }
+        let configs = plan.map { servers[$0].config }
+        let connections = await withTaskGroup(of: (Int, UsenetNNTPConnection?).self,
+                                              returning: [(Int, UsenetNNTPConnection?)].self) { group in
+            for (number, config) in configs.enumerated() {
                 group.addTask {
                     let connection = UsenetNNTPConnection(config: config)
                     do {
                         try await connection.open()
-                        return connection
+                        return (number, connection)
                     } catch {
                         await connection.close()
-                        return nil
+                        return (number, nil)
                     }
                 }
             }
-            var all: [UsenetNNTPConnection?] = []
+            var all: [(Int, UsenetNNTPConnection?)] = []
             for await connection in group { all.append(connection) }
             return all
         }
         var opened = 0
-        for candidate in connections {
+        for (number, candidate) in connections {
+            let index = plan[number]
             guard let connection = candidate else {
                 // Its slot is free again; shutdown() already zeroed the count.
                 if !closed {
@@ -482,6 +558,20 @@ actor UsenetConnectionPool {
             opened += 1
         }
         return opened
+    }
+
+    /// `count` connections spread in turn over servers with `room` free each: the server of
+    /// each one, by its place in `room`.
+    static func spread(_ count: Int, over room: [Int]) -> [Int] {
+        var left = room.map { max(0, $0) }
+        var plan: [Int] = []
+        while plan.count < count, left.contains(where: { $0 > 0 }) {
+            for offset in left.indices where plan.count < count && left[offset] > 0 {
+                plan.append(offset)
+                left[offset] -= 1
+            }
+        }
+        return plan
     }
 
     /// Keeps idle connections a provider would drop as unused: each one idle for longer than
@@ -648,7 +738,9 @@ actor UsenetConnectionPool {
     /// counts those too.
     private func setLimit(_ index: Int, _ limit: Int) {
         servers[index].limit = limit
-        if index == servers.startIndex { primaryLimit.value = limit }
+        if let first = tiers.first, first.contains(index) {
+            primaryLimit.value = max(1, first.reduce(0) { $0 + servers[$1].limit })
+        }
     }
 
     static func limitAfterRefusal(_ error: Error, open: Int, limit: Int) -> Int? {
@@ -758,6 +850,12 @@ actor UsenetConnectionPool {
             return L10n.string("usenet_error_generic", fallback: "The Usenet server returned an error.")
         }
     }
+}
+
+/// The articles one server of a group sharing them sent (Playback Debug Overlay).
+struct UsenetServerShare: Equatable, Sendable {
+    var host: String
+    var articles: Int
 }
 
 /// A connection count other actors read without waiting for the pool.

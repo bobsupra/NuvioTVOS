@@ -144,9 +144,15 @@ enum AddonCatalogRemovalStore {
     /// Generic profile settings can also contain hero/catalog selections. Apply
     /// the same removal intent after importing them, not just the catalog RPC.
     static func reconcile(in settings: UserDefaults, profileID: String? = nil) {
+        // Before `lock`, and only when it changes: every settings pull calls this off the main
+        // thread, and the main thread takes `lock` in `context(in:)` to build Home's rows. A
+        // UserDefaults write runs its observers (SwiftUI's @AppStorage among them) on the
+        // writing thread at once, and those wait for SwiftUI's update lock.
+        if let profileID, settings.string(forKey: "nuvio.tv.profile.settings.profileID") != profileID {
+            settings.set(profileID, forKey: "nuvio.tv.profile.settings.profileID")
+        }
         lock.lock()
         defer { lock.unlock() }
-        if let profileID { settings.set(profileID, forKey: "nuvio.tv.profile.settings.profileID") }
         let removed = context(in: settings)
         guard !removed.manifestURLs.isEmpty else { return }
         let installed = Set(CinemetaCatalogRepository.configuredStreamAddonPreferences(in: settings).compactMap { normalized($0.url) })
