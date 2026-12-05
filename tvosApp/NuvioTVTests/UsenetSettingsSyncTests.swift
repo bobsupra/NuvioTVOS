@@ -86,7 +86,9 @@ final class UsenetSettingsSyncTests: XCTestCase {
             removePassword: { removed.append($0) })
 
         XCTAssertEqual(UsenetSettings.servers(store: store).map(\.id), ["a", "b"])
-        XCTAssertEqual(UsenetSettings.servers(store: store).first, server("a"))
+        var first = server("a")
+        first.priority = 1   // saved before priorities: its place in the list
+        XCTAssertEqual(UsenetSettings.servers(store: store).first, first)
         XCTAssertEqual(saved, ["a": "pw-a", "b": "pw-b"])
         XCTAssertEqual(removed, ["old"])
         XCTAssertEqual(UsenetSettings.profile(store: store), .lowMemory)

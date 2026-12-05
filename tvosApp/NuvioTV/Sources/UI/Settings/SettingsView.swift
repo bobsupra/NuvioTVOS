@@ -26570,10 +26570,11 @@ private final class UsenetSettingsModel: ObservableObject {
         case failed(String)
     }
 
-    @Published var servers: [UsenetSavedServer] = UsenetSettings.servers()
+    /// By priority, the saved order within one.
+    @Published var servers: [UsenetSavedServer] = UsenetSettings.byPriority(UsenetSettings.servers())
     @Published var tests: [String: TestState] = [:]
 
-    func reload() { servers = UsenetSettings.servers() }
+    func reload() { servers = UsenetSettings.byPriority(UsenetSettings.servers()) }
 
     func remove(_ server: UsenetSavedServer) {
         UsenetSettings.remove(server.id)
@@ -27134,7 +27135,8 @@ private struct UsenetServerRow: View {
 
     private var subtitleText: String {
         var parts = ["\(server.host):\(server.port)" + (server.useSSL ? " · SSL" : ""),
-                     L10n.format("usenet_connections_count", fallback: "%d connections", server.connections)]
+                     L10n.format("usenet_connections_count", fallback: "%d connections", server.connections),
+                     L10n.format("usenet_priority_value", fallback: "Priority %d", server.priority ?? 1)]
         if !server.isEnabled { parts.append(L10n.string("tvos_settings_disabled", fallback: "Disabled")) }
         if case .failed(let message) = testState { parts.append(message) }
         return parts.joined(separator: " · ")
@@ -27209,6 +27211,7 @@ private struct UsenetServerEditSheet: View {
     @State private var username: String
     @State private var password: String
     @State private var connections: Int
+    @State private var priority: Int
     @State private var isEnabled: Bool
 
     init(server: UsenetSavedServer?, accentColor: Color) {
@@ -27221,6 +27224,7 @@ private struct UsenetServerEditSheet: View {
         _username = State(initialValue: server?.username ?? "")
         _password = State(initialValue: server.map { UsenetCredentialStore.password(forServerID: $0.id) } ?? "")
         _connections = State(initialValue: server?.connections ?? UsenetServerConfig.defaultConnections)
+        _priority = State(initialValue: server?.priority ?? UsenetSettings.newServerPriority())
         _isEnabled = State(initialValue: server?.isEnabled ?? true)
     }
 
@@ -27277,6 +27281,18 @@ private struct UsenetServerEditSheet: View {
                             accentColor: accentColor
                         )
                         UsenetConnectionsGuide()
+                        SettingsStepperRow(
+                            title: L10n.string("usenet_priority", fallback: "Priority"),
+                            subtitle: L10n.string(
+                                "usenet_priority_subtitle",
+                                fallback: "1 is asked first. Servers with the same priority share the downloading; a lower one is a backup for articles the others lack."
+                            ),
+                            value: $priority,
+                            range: UsenetSavedServer.priorities,
+                            step: 1,
+                            suffix: "",
+                            accentColor: accentColor
+                        )
                         SettingsToggleRow(
                             title: L10n.string("usenet_enabled", fallback: "Use This Server"),
                             subtitle: "",
@@ -27333,7 +27349,8 @@ private struct UsenetServerEditSheet: View {
             useSSL: useSSL,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             connections: connections,
-            isEnabled: isEnabled
+            isEnabled: isEnabled,
+            priority: priority
         )
         UsenetSettings.upsert(saved, password: password)
     }

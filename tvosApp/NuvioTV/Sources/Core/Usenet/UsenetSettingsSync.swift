@@ -31,6 +31,7 @@ enum UsenetSettingsSync {
         static let password = "password"
         static let connections = "connections"
         static let isEnabled = "isEnabled"
+        static let priority = "priority"
     }
 
     /// The feature to write. Never chosen: the account's copy unchanged (nil
@@ -47,7 +48,7 @@ enum UsenetSettingsSync {
             return [Key.enabled: false]
         case true?:
             let servers: [[String: Any]] = UsenetSettings.servers(store: store).map { server in
-                [
+                var entry: [String: Any] = [
                     ServerKey.id: server.id,
                     ServerKey.name: server.name,
                     ServerKey.host: server.host,
@@ -58,6 +59,8 @@ enum UsenetSettingsSync {
                     ServerKey.connections: server.connections,
                     ServerKey.isEnabled: server.isEnabled,
                 ]
+                if let priority = server.priority { entry[ServerKey.priority] = priority }
+                return entry
             }
             return [
                 Key.enabled: true,
@@ -124,7 +127,11 @@ enum UsenetSettingsSync {
             useSSL: raw[ServerKey.useSSL] as? Bool ?? true,
             username: raw[ServerKey.username] as? String ?? "",
             connections: raw[ServerKey.connections] as? Int ?? 10,
-            isEnabled: raw[ServerKey.isEnabled] as? Bool ?? true
+            isEnabled: raw[ServerKey.isEnabled] as? Bool ?? true,
+            // A copy from a version before priorities has none: the list order gives it.
+            priority: (raw[ServerKey.priority] as? Int).map {
+                min(UsenetSavedServer.priorities.upperBound, max(UsenetSavedServer.priorities.lowerBound, $0))
+            }
         )
         return (server, raw[ServerKey.password] as? String ?? "")
     }
