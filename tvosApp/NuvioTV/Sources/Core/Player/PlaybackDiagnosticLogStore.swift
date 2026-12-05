@@ -220,7 +220,29 @@ struct PlaybackDiagnosticHTTPError: Codable, Sendable, Equatable {
         pattern: #"(?i)errorLog(?:\[\d+\])?\s+code=(-?\d+)\s+domain=([^\s]+)"#
     )
 
+    /// Every pattern above needs either a 4xx/5xx number
+    /// (`[45][0-9]{2}`) or the word "errorLog", so a line with neither can't match. Most log lines
+    /// (the `AetherState` line every 5 s) have neither and skip the three regex passes. One pass
+    /// over the UTF-8 bytes plus one case-insensitive search; a superset of what the regexes match.
+    static func mayContainHTTPError(_ message: String) -> Bool {
+        var twoBack: UInt8 = 0
+        var oneBack: UInt8 = 0
+        for byte in message.utf8 {
+            if (twoBack == 0x34 || twoBack == 0x35),
+               oneBack >= 0x30 && oneBack <= 0x39,
+               byte >= 0x30 && byte <= 0x39 {
+                return true
+            }
+            twoBack = oneBack
+            oneBack = byte
+        }
+        return message.range(of: "errorlog", options: .caseInsensitive) != nil
+    }
+
+    /// `sanitizedMessage` has been through `PlaybackDiagnosticLogStore.sanitize` already (both
+    /// callers pass stored entries), so the summary is not sanitized a second time.
     static func extract(from sanitizedMessage: String, source: String, timestamp: Date) -> PlaybackDiagnosticHTTPError? {
+        guard mayContainHTTPError(sanitizedMessage) else { return nil }
         let ns = sanitizedMessage as NSString
         let range = NSRange(location: 0, length: ns.length)
 
@@ -246,7 +268,7 @@ struct PlaybackDiagnosticHTTPError: Codable, Sendable, Equatable {
         }
 
         guard matchedStatus != nil || matchedCode != nil else { return nil }
-        let safeSummary = String(PlaybackDiagnosticLogStore.sanitize(sanitizedMessage).prefix(240))
+        let safeSummary = String(sanitizedMessage.prefix(240))
         return PlaybackDiagnosticHTTPError(
             timestamp: timestamp,
             statusCode: matchedStatus,
