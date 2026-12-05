@@ -195,7 +195,7 @@ struct CollectionHomeTab: View {
                         .font(.system(size: 18, weight: .medium))
                         .padding(.horizontal, 18)
                         .padding(.vertical, 12)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .modifier(GlassOrMaterialBackground(shape: Capsule()))
                     }
                     .buttonStyle(PosterCardButtonStyle(onNativeFocusChange: { isFocused in
                         if isFocused {

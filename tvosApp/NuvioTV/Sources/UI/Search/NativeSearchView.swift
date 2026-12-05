@@ -1112,33 +1112,35 @@ struct NativeSearchView: View {
                 .foregroundColor(.white.opacity(0.8))
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(viewModel.recentSearches, id: \.self) { term in
-                        GlassChip(title: term, isSelected: false, leadingSystemImage: "clock.arrow.circlepath") {
-                            viewModel.applyRecent(term)
+                GlassControlsContainer(spacing: 6) {
+                    HStack(spacing: 12) {
+                        ForEach(viewModel.recentSearches, id: \.self) { term in
+                            GlassChip(title: term, isSelected: false, leadingSystemImage: "clock.arrow.circlepath") {
+                                viewModel.applyRecent(term)
+                            }
                         }
-                    }
 
-                    Button { viewModel.clearRecent() } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "trash")
-                            Text(L10n.string("action_clear", fallback: "Clear"))
+                        Button { viewModel.clearRecent() } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "trash")
+                                Text(L10n.string("action_clear", fallback: "Clear"))
+                            }
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(clearRecentFocused ? .black : .white.opacity(0.85))
+                            .padding(.horizontal, 22)
+                            .frame(height: 50)
+                            .modifier(GlassChipBackground(filled: clearRecentFocused))
                         }
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(clearRecentFocused ? .black : .white.opacity(0.85))
-                        .padding(.horizontal, 22)
-                        .frame(height: 50)
-                        .modifier(GlassChipBackground(filled: clearRecentFocused))
+                        .buttonStyle(PosterCardButtonStyle())
+                        .focused($clearRecentFocused)
+                        .focusEffectDisabledIfAvailable()
+                        .scaleEffect(clearRecentFocused ? 1.06 : 1.0)
+                        .animation(.easeOut(duration: 0.14), value: clearRecentFocused)
                     }
-                    .buttonStyle(PosterCardButtonStyle())
-                    .focused($clearRecentFocused)
-                    .focusEffectDisabledIfAvailable()
-                    .scaleEffect(clearRecentFocused ? 1.06 : 1.0)
-                    .animation(.easeOut(duration: 0.14), value: clearRecentFocused)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 4)
+                    .padding(.trailing, 80)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 4)
-                .padding(.trailing, 80)
             }
             .scrollClipDisabledIfAvailable()
         }

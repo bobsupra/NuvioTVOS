@@ -4436,7 +4436,7 @@ private struct SettingsFeatureSummaryCard: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 30, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 30, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 30, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
@@ -16449,7 +16449,7 @@ private struct SubtitleColorRow: View {
         .padding(.horizontal, 20)
         .frame(minHeight: 74)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -16525,7 +16525,7 @@ private struct LanguagePickerWindow: View {
                         .font(.system(size: 38, weight: .semibold))
                         .foregroundColor(accentColor)
                         .frame(width: 58, height: 58)
-                        .settingsGlass(shape: Circle(), isProminent: true)
+                        .settingsItemGlass(shape: Circle(), isProminent: true)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(title)
@@ -16709,7 +16709,7 @@ private struct LanguagePickerListRow: View {
             }
             .padding(.horizontal, 24)
             .frame(height: 72)
-            .settingsGlass(shape: Capsule(), isProminent: isFocused)
+            .settingsItemGlass(shape: Capsule(), isProminent: isFocused)
             .overlay(
                 Capsule()
                     .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(isSelected ? 0.28 : 0.12), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -17453,7 +17453,7 @@ private struct LicensesAttributionsSheet: View {
                 }
                 .padding(22)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .settingsGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), isProminent: false)
+                .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), isProminent: false)
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -23390,7 +23390,7 @@ private struct CollectionEditorSheet: View {
                         .font(.system(size: 38, weight: .semibold))
                         .foregroundColor(accentColor)
                         .frame(width: 58, height: 58)
-                        .settingsGlass(shape: Circle(), isProminent: true)
+                        .settingsItemGlass(shape: Circle(), isProminent: true)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(isNew ? L10n.string("tvos_settings_new_collection", fallback: "New Collection") : L10n.string("tvos_settings_edit_collection", fallback: "Edit Collection"))
@@ -24226,7 +24226,7 @@ private struct CollectionFolderEditorCard: View {
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
-                            .settingsGlass(
+                            .settingsItemGlass(
                                 shape: RoundedRectangle(cornerRadius: 18, style: .continuous),
                                 isProminent: false
                             )
@@ -24262,7 +24262,7 @@ private struct CollectionFolderEditorCard: View {
             }
         }
         .padding(22)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: cardRadius, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: cardRadius, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
@@ -24610,7 +24610,7 @@ private struct CollectionCatalogPickerSheet: View {
                                     }
                                     .padding(.horizontal, 24)
                                     .padding(.vertical, 16)
-                                    .settingsGlass(
+                                    .settingsItemGlass(
                                         shape: RoundedRectangle(cornerRadius: 22, style: .continuous),
                                         isProminent: selected
                                     )
@@ -26256,7 +26256,7 @@ private struct SettingsInfoRow: View {
         }
         .padding(.horizontal, 20)
         .frame(minHeight: 64)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -26443,7 +26443,7 @@ private struct SettingsRowShell<Content: View>: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .frame(minHeight: 74)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.10), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -26499,7 +26499,7 @@ private struct SettingsMiniButton: View {
                 .font(.system(size: 18, weight: .bold))
                 .foregroundColor(isAtBound ? .white.opacity(0.32) : .white)
                 .frame(width: 44, height: 44)
-                .settingsGlass(shape: Circle(), isProminent: isFocused)
+                .settingsItemGlass(shape: Circle(), isProminent: isFocused)
                 .overlay(
                     Circle()
                         .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.12), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -26514,17 +26514,43 @@ private struct SettingsMiniButton: View {
 }
 
 private extension View {
+    /// Glass for a panel: a sheet's window or a `SettingsGroup` card. It marks its content as
+    /// drawn on glass and never reads that mark itself, so a sheet opened from inside a panel
+    /// still draws its own glass.
     @ViewBuilder
     func settingsGlass<S: InsettableShape>(shape: S, isProminent: Bool) -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             self
-                .background(isProminent ? Color.white.opacity(0.13) : Color.white.opacity(0.045), in: shape)
-                .glassEffect(.regular, in: shape)
+                .environment(\.onGlassPanel, true)
+                // Prominence is the glass's tint, not a fill painted over it.
+                .glassEffect(.regular.tint(Color.white.opacity(isProminent ? 0.13 : 0.045)), in: shape)
         } else {
             self.background(
                 (isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07)),
                 in: shape
             )
+        }
+    }
+
+    /// Glass for a row, chip, icon or card inside other content. On a glass panel it takes the
+    /// fill of Apple TVs without Liquid Glass, since glass on glass is layered glass.
+    func settingsItemGlass<S: InsettableShape>(shape: S, isProminent: Bool) -> some View {
+        modifier(SettingsItemGlass(shape: shape, isProminent: isProminent))
+    }
+}
+
+private struct SettingsItemGlass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let isProminent: Bool
+
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if onGlassPanel {
+            content.background(isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07), in: shape)
+        } else {
+            content.settingsGlass(shape: shape, isProminent: isProminent)
         }
     }
 }

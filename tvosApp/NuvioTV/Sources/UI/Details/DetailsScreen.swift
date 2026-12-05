@@ -7681,186 +7681,188 @@ private struct TvDetailsActionRow: View {
     @AppStorage(SettingsKey.detailsFocusedButtonTitle) private var focusedButtonTitle = DetailsActionButtonLook.focusedButtonTitleByDefault
 
     var body: some View {
-        HStack(spacing: 26) {
-            TvDetailsActionButton(
-                title: playTitle,
-                systemName: "play.fill",
-                accessibilityLabel: playTitle,
-                accessibilityHint: playHint,
-                isPrimary: true,
-                focus: focus,
-                tag: .play,
-                action: onPlayClick,
-                onFocus: onFocus,
-                longPressAction: onPlayLongPress,
-                onBack: onBack
-            )
-
-            if let onShuffleClick {
+        GlassControlsContainer(spacing: 12) {
+            HStack(spacing: 26) {
                 TvDetailsActionButton(
-                    title: isShuffleOn
-                        ? L10n.string("details_shuffle_on", fallback: "Shuffle On")
-                        : L10n.string("details_shuffle", fallback: "Shuffle"),
-                    systemName: isShuffleOn ? "shuffle.circle.fill" : "shuffle",
-                    accessibilityLabel: isShuffleOn
-                        ? L10n.string("details_shuffle_on", fallback: "Shuffle On")
-                        : L10n.string("details_shuffle", fallback: "Shuffle"),
-                    accessibilityHint: isShuffleOn
-                        ? L10n.string("details_shuffle_on_hint", fallback: "Turns shuffle off for this series")
-                        : L10n.string("details_shuffle_hint", fallback: "Plays a random episode, then keeps Up Next random"),
+                    title: playTitle,
+                    systemName: "play.fill",
+                    accessibilityLabel: playTitle,
+                    accessibilityHint: playHint,
+                    isPrimary: true,
+                    focus: focus,
+                    tag: .play,
+                    action: onPlayClick,
+                    onFocus: onFocus,
+                    longPressAction: onPlayLongPress,
+                    onBack: onBack
+                )
+
+                if let onShuffleClick {
+                    TvDetailsActionButton(
+                        title: isShuffleOn
+                            ? L10n.string("details_shuffle_on", fallback: "Shuffle On")
+                            : L10n.string("details_shuffle", fallback: "Shuffle"),
+                        systemName: isShuffleOn ? "shuffle.circle.fill" : "shuffle",
+                        accessibilityLabel: isShuffleOn
+                            ? L10n.string("details_shuffle_on", fallback: "Shuffle On")
+                            : L10n.string("details_shuffle", fallback: "Shuffle"),
+                        accessibilityHint: isShuffleOn
+                            ? L10n.string("details_shuffle_on_hint", fallback: "Turns shuffle off for this series")
+                            : L10n.string("details_shuffle_hint", fallback: "Plays a random episode, then keeps Up Next random"),
+                        isPrimary: false,
+                        focus: focus,
+                        tag: .shuffle,
+                        action: onShuffleClick,
+                        onFocus: onFocus,
+                        onBack: onBack
+                    )
+                    .disabled(entryLocked)
+                }
+
+                if let onHostWatchParty {
+                    TvDetailsActionButton(
+                        title: L10n.string("nav_watch_party", fallback: "Watch Party"),
+                        systemName: "person.2.fill",
+                        accessibilityLabel: "Create Watch Party",
+                        accessibilityHint: "Host a private room for this title",
+                        isPrimary: false,
+                        focus: focus,
+                        tag: .party,
+                        action: onHostWatchParty,
+                        onFocus: onFocus,
+                        onBack: onBack
+                    )
+                    .disabled(entryLocked)
+                }
+
+                TvDetailsActionButton(
+                    title: isInWatchlist
+                        ? L10n.string("details_in_library", fallback: "In library")
+                        : L10n.string("details_add_to_library", fallback: "Add to library"),
+                    systemName: isInWatchlist ? "checkmark" : "plus",
+                    accessibilityLabel: isInWatchlist
+                        ? L10n.string("details_in_library", fallback: "In library")
+                        : L10n.string("details_add_to_library", fallback: "Add to library"),
+                    accessibilityHint: isInWatchlist
+                        ? L10n.string("details_remove_from_library_hint", fallback: "Removes this title from your library")
+                        : L10n.string("details_add_to_library_hint", fallback: "Adds this title to your library"),
                     isPrimary: false,
                     focus: focus,
-                    tag: .shuffle,
-                    action: onShuffleClick,
+                    tag: .watchlist,
+                    action: onWatchlistClick,
+                    onFocus: onFocus,
+                    onBack: onBack
+                )
+                .disabled(entryLocked)
+
+                if showMdbListRating {
+                    TvDetailsActionButton(
+                        title: mdbListUserRating.map { "\($0)/10" },
+                        systemName: "star.fill",
+                        accessibilityLabel: mdbListUserRating.map { "MDBList rating \($0) out of 10" } ?? "Rate on MDBList",
+                        accessibilityHint: "Choose a personal rating on MDBList",
+                        isPrimary: false,
+                        focus: focus,
+                        tag: .rate,
+                        action: { onRateClick?() },
+                        onFocus: onFocus,
+                        onBack: onBack
+                    )
+                    .disabled(entryLocked)
+                }
+
+                if let onAniListClick {
+                    TvDetailsActionButton(
+                        title: aniListTitle,
+                        systemName: "a.circle.fill",
+                        iconURL: URL(string: AniListMetaBuilder.ratingIcon),
+                        accessibilityLabel: aniListTitle.map { "AniList: \($0)" } ?? "AniList",
+                        accessibilityHint: "Changes this title on your AniList list",
+                        isPrimary: false,
+                        isWide: true,
+                        focus: focus,
+                        tag: .anilist,
+                        action: onAniListClick,
+                        onFocus: onFocus,
+                        onBack: onBack
+                    )
+                    .disabled(entryLocked)
+                }
+
+                if let onMALClick {
+                    TvDetailsActionButton(
+                        title: malTitle,
+                        systemName: "m.circle.fill",
+                        iconAsset: MALEpisodeRatings.assetName,
+                        accessibilityLabel: malTitle.map { "MyAnimeList: \($0)" } ?? "MyAnimeList",
+                        accessibilityHint: "Changes this title on your MyAnimeList list",
+                        isPrimary: false,
+                        isWide: true,
+                        focus: focus,
+                        tag: .mal,
+                        action: onMALClick,
+                        onFocus: onFocus,
+                        onBack: onBack
+                    )
+                    .disabled(entryLocked)
+                }
+
+                if let onKitsuClick {
+                    TvDetailsActionButton(
+                        title: kitsuTitle,
+                        systemName: "k.circle.fill",
+                        iconAsset: "rating_kitsu",
+                        accessibilityLabel: kitsuTitle.map { "Kitsu: \($0)" } ?? "Kitsu",
+                        accessibilityHint: "Changes this title in your Kitsu library",
+                        isPrimary: false,
+                        isWide: true,
+                        focus: focus,
+                        tag: .kitsu,
+                        action: onKitsuClick,
+                        onFocus: onFocus,
+                        onBack: onBack
+                    )
+                    .disabled(entryLocked)
+                }
+
+                TvDetailsActionButton(
+                    title: isWatched
+                        ? L10n.string("details_mark_as_unwatched", fallback: "Mark as unwatched")
+                        : L10n.string("details_mark_as_watched", fallback: "Mark as watched"),
+                    systemName: isWatched ? "eye.fill" : "eye.slash.fill",
+                    accessibilityLabel: isWatched
+                        ? L10n.string("details_watched", fallback: "Watched")
+                        : L10n.string("details_not_watched", fallback: "Not watched"),
+                    accessibilityHint: isWatched
+                        ? L10n.string("details_mark_unwatched_hint", fallback: "Marks this title as unwatched")
+                        : L10n.string("details_mark_watched_hint", fallback: "Marks this title as watched"),
+                    isPrimary: false,
+                    focus: focus,
+                    tag: .watched,
+                    action: onWatchedClick,
+                    onFocus: onFocus,
+                    onBack: onBack
+                )
+                .disabled(entryLocked)
+
+                TvDetailsActionButton(
+                    title: L10n.string("details_trailer", fallback: "Trailer"),
+                    systemName: "play.rectangle.fill",
+                    accessibilityLabel: L10n.string("details_trailer", fallback: "Trailer"),
+                    accessibilityHint: L10n.string("details_trailer_hint", fallback: "Plays the trailer when available"),
+                    isPrimary: false,
+                    focus: focus,
+                    tag: .trailer,
+                    action: onTrailerClick,
                     onFocus: onFocus,
                     onBack: onBack
                 )
                 .disabled(entryLocked)
             }
-
-            if let onHostWatchParty {
-                TvDetailsActionButton(
-                    title: L10n.string("nav_watch_party", fallback: "Watch Party"),
-                    systemName: "person.2.fill",
-                    accessibilityLabel: "Create Watch Party",
-                    accessibilityHint: "Host a private room for this title",
-                    isPrimary: false,
-                    focus: focus,
-                    tag: .party,
-                    action: onHostWatchParty,
-                    onFocus: onFocus,
-                    onBack: onBack
-                )
-                .disabled(entryLocked)
-            }
-
-            TvDetailsActionButton(
-                title: isInWatchlist
-                    ? L10n.string("details_in_library", fallback: "In library")
-                    : L10n.string("details_add_to_library", fallback: "Add to library"),
-                systemName: isInWatchlist ? "checkmark" : "plus",
-                accessibilityLabel: isInWatchlist
-                    ? L10n.string("details_in_library", fallback: "In library")
-                    : L10n.string("details_add_to_library", fallback: "Add to library"),
-                accessibilityHint: isInWatchlist
-                    ? L10n.string("details_remove_from_library_hint", fallback: "Removes this title from your library")
-                    : L10n.string("details_add_to_library_hint", fallback: "Adds this title to your library"),
-                isPrimary: false,
-                focus: focus,
-                tag: .watchlist,
-                action: onWatchlistClick,
-                onFocus: onFocus,
-                onBack: onBack
-            )
-            .disabled(entryLocked)
-
-            if showMdbListRating {
-                TvDetailsActionButton(
-                    title: mdbListUserRating.map { "\($0)/10" },
-                    systemName: "star.fill",
-                    accessibilityLabel: mdbListUserRating.map { "MDBList rating \($0) out of 10" } ?? "Rate on MDBList",
-                    accessibilityHint: "Choose a personal rating on MDBList",
-                    isPrimary: false,
-                    focus: focus,
-                    tag: .rate,
-                    action: { onRateClick?() },
-                    onFocus: onFocus,
-                    onBack: onBack
-                )
-                .disabled(entryLocked)
-            }
-
-            if let onAniListClick {
-                TvDetailsActionButton(
-                    title: aniListTitle,
-                    systemName: "a.circle.fill",
-                    iconURL: URL(string: AniListMetaBuilder.ratingIcon),
-                    accessibilityLabel: aniListTitle.map { "AniList: \($0)" } ?? "AniList",
-                    accessibilityHint: "Changes this title on your AniList list",
-                    isPrimary: false,
-                    isWide: true,
-                    focus: focus,
-                    tag: .anilist,
-                    action: onAniListClick,
-                    onFocus: onFocus,
-                    onBack: onBack
-                )
-                .disabled(entryLocked)
-            }
-
-            if let onMALClick {
-                TvDetailsActionButton(
-                    title: malTitle,
-                    systemName: "m.circle.fill",
-                    iconAsset: MALEpisodeRatings.assetName,
-                    accessibilityLabel: malTitle.map { "MyAnimeList: \($0)" } ?? "MyAnimeList",
-                    accessibilityHint: "Changes this title on your MyAnimeList list",
-                    isPrimary: false,
-                    isWide: true,
-                    focus: focus,
-                    tag: .mal,
-                    action: onMALClick,
-                    onFocus: onFocus,
-                    onBack: onBack
-                )
-                .disabled(entryLocked)
-            }
-
-            if let onKitsuClick {
-                TvDetailsActionButton(
-                    title: kitsuTitle,
-                    systemName: "k.circle.fill",
-                    iconAsset: "rating_kitsu",
-                    accessibilityLabel: kitsuTitle.map { "Kitsu: \($0)" } ?? "Kitsu",
-                    accessibilityHint: "Changes this title in your Kitsu library",
-                    isPrimary: false,
-                    isWide: true,
-                    focus: focus,
-                    tag: .kitsu,
-                    action: onKitsuClick,
-                    onFocus: onFocus,
-                    onBack: onBack
-                )
-                .disabled(entryLocked)
-            }
-
-            TvDetailsActionButton(
-                title: isWatched
-                    ? L10n.string("details_mark_as_unwatched", fallback: "Mark as unwatched")
-                    : L10n.string("details_mark_as_watched", fallback: "Mark as watched"),
-                systemName: isWatched ? "eye.fill" : "eye.slash.fill",
-                accessibilityLabel: isWatched
-                    ? L10n.string("details_watched", fallback: "Watched")
-                    : L10n.string("details_not_watched", fallback: "Not watched"),
-                accessibilityHint: isWatched
-                    ? L10n.string("details_mark_unwatched_hint", fallback: "Marks this title as unwatched")
-                    : L10n.string("details_mark_watched_hint", fallback: "Marks this title as watched"),
-                isPrimary: false,
-                focus: focus,
-                tag: .watched,
-                action: onWatchedClick,
-                onFocus: onFocus,
-                onBack: onBack
-            )
-            .disabled(entryLocked)
-
-            TvDetailsActionButton(
-                title: L10n.string("details_trailer", fallback: "Trailer"),
-                systemName: "play.rectangle.fill",
-                accessibilityLabel: L10n.string("details_trailer", fallback: "Trailer"),
-                accessibilityHint: L10n.string("details_trailer_hint", fallback: "Plays the trailer when available"),
-                isPrimary: false,
-                focus: focus,
-                tag: .trailer,
-                action: onTrailerClick,
-                onFocus: onFocus,
-                onBack: onBack
-            )
-            .disabled(entryLocked)
+            // As wide as its buttons: in a film's narrower column, AniList's and MAL's wide buttons
+            // were squeezed to an icon and "A…". The row may reach past the column's edge instead.
+            .fixedSize(horizontal: true, vertical: false)
         }
-        // As wide as its buttons: in a film's narrower column, AniList's and MAL's wide buttons
-        // were squeezed to an icon and "A…". The row may reach past the column's edge instead.
-        .fixedSize(horizontal: true, vertical: false)
         .animation(focusedButtonTitle ? Self.focusAnimation : nil, value: focus.wrappedValue)
         .focusSection()
         .onExitCommand {
@@ -8370,11 +8372,12 @@ private struct TvDetailsActionBackground: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
+            // Filled, the white covers the glass, so the glass is turned off. `.identity` draws
+            // no glass and keeps this the same view.
+            // At rest the darkening is the glass's tint, not a fill painted over it.
             content
-                .background(Color.white.opacity(filled ? 0.96 : 0), in: Capsule())
-                .background(Color.black.opacity(filled ? 0 : 0.20), in: Capsule())
-                .background(Color.white.opacity(filled ? 0 : 0.08), in: Capsule())
-                .glassEffect(.regular, in: Capsule())
+                .background(Color.white.opacity(filled ? 1 : 0), in: Capsule())
+                .glassEffect(filled ? Glass.identity : Glass.regular.tint(Color.black.opacity(0.20)), in: Capsule())
         } else {
             content
                 .background(Color.white.opacity(filled ? 1 : 0), in: Capsule())
@@ -12916,21 +12919,16 @@ struct TvDetailsGlassBackground<S: InsettableShape>: ViewModifier {
     let filled: Bool
     let shape: S
 
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
     @ViewBuilder
     func body(content: Content) -> some View {
         if filled {
-            if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-                content
-                    .background(Color.white.opacity(0.96), in: shape)
-                    .glassEffect(.regular, in: shape)
-            } else {
-                content.background(Color.white, in: shape)
-            }
-        } else if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
+            // Solid white leaves no glass to see, so none is drawn.
+            content.background(Color.white, in: shape)
+        } else if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
             content
-                .background(Color.black.opacity(0.20), in: shape)
-                .background(Color.white.opacity(0.08), in: shape)
-                .glassEffect(.regular, in: shape)
+                .glassEffect(.regular.tint(Color.black.opacity(0.20)), in: shape)
         } else {
             content
                 .background(.ultraThinMaterial, in: shape)
@@ -12955,10 +12953,11 @@ private struct TvStreamGlass<S: InsettableShape>: ViewModifier {
     func body(content: Content) -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             content
+                // Controls on this panel skip their own glass.
+                .environment(\.onGlassPanel, true)
                 .background {
-                    shape
-                        .fill(tint)
-                        .glassEffect(.regular, in: shape)
+                    Color.clear
+                        .glassEffect(.regular.tint(tint), in: shape)
                 }
         } else {
             content
@@ -13803,28 +13802,30 @@ private struct TvStreamPickerOverlay: View {
             // the 1.06x focused scale room to draw without the ScrollView
             // clipping it.
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 18) {
-                    TvStreamFilterButton(
-                        title: L10n.string("action_all", fallback: "All"),
-                        isSelected: selectedAddonId == nil,
-                        focusBinding: $focusedItem,
-                        focusValue: filterAllKey,
-                        action: { selectedAddonId = nil }
-                    )
-
-                    // Preserve configured add-on order from discovery groups.
-                    ForEach(filterGroups) { group in
+                GlassControlsContainer(spacing: 8) {
+                    HStack(spacing: 18) {
                         TvStreamFilterButton(
-                            title: group.isLoading ? "\(group.displayName)…" : group.displayName,
-                            isSelected: selectedAddonId == group.addonId,
+                            title: L10n.string("action_all", fallback: "All"),
+                            isSelected: selectedAddonId == nil,
                             focusBinding: $focusedItem,
-                            focusValue: filterKey(group.addonId),
-                            action: { selectedAddonId = group.addonId }
+                            focusValue: filterAllKey,
+                            action: { selectedAddonId = nil }
                         )
+
+                        // Preserve configured add-on order from discovery groups.
+                        ForEach(filterGroups) { group in
+                            TvStreamFilterButton(
+                                title: group.isLoading ? "\(group.displayName)…" : group.displayName,
+                                isSelected: selectedAddonId == group.addonId,
+                                focusBinding: $focusedItem,
+                                focusValue: filterKey(group.addonId),
+                                action: { selectedAddonId = group.addonId }
+                            )
+                        }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 12)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 12)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             // Fade an end only while pills are hidden past it, so a pill

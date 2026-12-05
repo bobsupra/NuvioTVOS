@@ -3060,13 +3060,43 @@ extension Animation {
 /// Wraps content in a `GlassEffectContainer` on tvOS 26+ so adjacent glass
 /// surfaces blend/morph together; a plain passthrough otherwise.
 struct GlassControlsContainer<Content: View>: View {
+    /// How near two glass shapes come before they blend. Keep it below the gap between the
+    /// controls, or their glass blends at rest.
+    var spacing: CGFloat = 28
     @ViewBuilder var content: Content
 
     var body: some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            GlassEffectContainer(spacing: 28) { content }
+            GlassEffectContainer(spacing: spacing) { content }
         } else {
             content
+        }
+    }
+}
+
+/// Liquid Glass behind content that isn't a panel of controls, such as a toast, a status panel
+/// or a lone button. Where the Apple TV has no Liquid Glass, or on a glass panel, it draws the
+/// given material and an optional hairline border instead.
+struct GlassOrMaterialBackground<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var material: Material = .ultraThinMaterial
+    /// The fallback's border opacity; the glass draws its own edge.
+    var borderOpacity: Double? = nil
+
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(material, in: shape)
+                .overlay {
+                    if let borderOpacity {
+                        shape.strokeBorder(Color.white.opacity(borderOpacity), lineWidth: 1)
+                    }
+                }
         }
     }
 }
@@ -3128,9 +3158,9 @@ struct TvCardGlassBackground<S: InsettableShape>: ViewModifier {
         } else {
             if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
                 content
-                    .background(Color.black.opacity(0.25), in: shape)
-                    .background(Color.white.opacity(0.08), in: shape)
-                    .glassEffect(.regular, in: shape)
+                    // Controls on this card skip their own glass.
+                    .environment(\.onGlassPanel, true)
+                    .glassEffect(.regular.tint(Color.black.opacity(0.25)), in: shape)
                     .overlay(shape.stroke(Color.white.opacity(0.18), lineWidth: 1))
             } else {
                 content

@@ -982,7 +982,7 @@ struct ContentView: View {
                     }
                 }
                 .padding(50)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+                .modifier(GlassOrMaterialBackground(shape: RoundedRectangle(cornerRadius: 24), material: .regularMaterial))
             }
         }
         .background(Color.black.ignoresSafeArea())
