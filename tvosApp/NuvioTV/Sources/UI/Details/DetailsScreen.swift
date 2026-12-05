@@ -4923,6 +4923,7 @@ struct TvDetailsContent: View {
     @AppStorage(SettingsKey.trailerSource) private var trailerSourceRaw = TrailerSourceMode.auto.rawValue
     @AppStorage(SettingsKey.trailerLanguage) private var trailerLanguageRaw = TrailerLanguagePreference.autoValue
     @AppStorage(SettingsKey.detailsActionsBelowInfo) private var detailsActionsBelowInfo = false
+    @AppStorage(SettingsKey.detailsShowPoster) private var detailsShowPoster = false
     @AppStorage(SettingsKey.detailsShowParentalGuide) private var detailsShowParentalGuide = false
     /// The sections below the first screen (episodes, cast, more like this…) are built a moment
     /// after Details opens, once its transition is over: the top part fills the first screen,
@@ -5929,8 +5930,10 @@ struct TvDetailsContent: View {
             let episodes = episodeGuide.episodes
             let continueItem = episodePresentation.continueItem
             let playTarget = episodePresentation.playTarget
+            let detailsPosterURL = detailsShowPoster ? posterURLString(for: meta) : nil
 
             GeometryReader { proxy in
+                let showsDetailsPoster = detailsPosterURL != nil && proxy.size.width >= 1280
                 ZStack(alignment: .topLeading) {
                     backdropView(for: meta)
 
@@ -5949,35 +5952,50 @@ struct TvDetailsContent: View {
                             .id(TvDetailsScrollID.topSection)
 
                             VStack(alignment: .leading, spacing: 0) {
-                                VStack(alignment: .leading, spacing: 32) {
+                                HStack(alignment: .bottom, spacing: 56) {
+                                    VStack(alignment: .leading, spacing: 32) {
+                                        Spacer(minLength: 0)
+
+                                        TvDetailsLogo(meta: meta)
+
+                                        if detailsActionsBelowInfo {
+                                            TvDetailsSummary(
+                                                meta: meta,
+                                                creators: DetailsCreditLine.creators(in: uiState.people),
+                                                simkl: uiState.simklRatings,
+                                                isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
+                                                isSynopsisFocused: false
+                                            )
+
+                                            actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
+                                        } else {
+                                            actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
+
+                                            TvDetailsSummary(
+                                                meta: meta,
+                                                creators: DetailsCreditLine.creators(in: uiState.people),
+                                                simkl: uiState.simklRatings,
+                                                isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
+                                                isSynopsisFocused: false
+                                            )
+                                        }
+                                    }
+                                    .frame(
+                                        maxWidth: showsDetailsPoster ? 1_060 : .infinity,
+                                        alignment: .leading
+                                    )
+
                                     Spacer(minLength: 0)
 
-                                    TvDetailsLogo(meta: meta)
-
-                                    if detailsActionsBelowInfo {
-                                        TvDetailsSummary(
-                                            meta: meta,
-                                            creators: DetailsCreditLine.creators(in: uiState.people),
-                                            simkl: uiState.simklRatings,
-                                            isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
-                                            isSynopsisFocused: false
-                                        )
-
-                                        actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
-                                    } else {
-                                        actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
-
-                                        TvDetailsSummary(
-                                            meta: meta,
-                                            creators: DetailsCreditLine.creators(in: uiState.people),
-                                            simkl: uiState.simklRatings,
-                                            isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
-                                            isSynopsisFocused: false
-                                        )
+                                    if showsDetailsPoster, let detailsPosterURL {
+                                        TvDetailsPoster(urlString: detailsPosterURL, title: meta.name)
+                                            .offset(y: -3)
                                     }
                                 }
-                            .padding(.bottom, 52)
-                            .frame(height: max(proxy.size.height, 800), alignment: .bottomLeading)
+                                .padding(.trailing, -90)
+                                .padding(.bottom, 52)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: max(proxy.size.height, 800), alignment: .bottomLeading)
 
                             let productionCompanies = uiState.companies.filter { $0.kind == .production && $0.tmdbId != nil }
                             let networks = uiState.companies.filter { $0.kind == .network && $0.tmdbId != nil }
@@ -6075,7 +6093,14 @@ struct TvDetailsContent: View {
                             // Inset and layout metrics matching Android TV.
                             .padding(.leading, 56)
                             .padding(.bottom, 96)
-                            .frame(width: detailsWidth(proxy, hasEpisodes: !episodes.isEmpty), alignment: .leading)
+                            .frame(
+                                width: detailsWidth(
+                                    proxy,
+                                    hasEpisodes: !episodes.isEmpty,
+                                    showsPoster: showsDetailsPoster
+                                ),
+                                alignment: .leading
+                            )
                             .frame(maxWidth: .infinity, minHeight: proxy.size.height, alignment: .topLeading)
                             // Where the sections start in the content, for `moveDetails`.
                             .coordinateSpace(name: "tv-details-content")
@@ -7114,8 +7139,19 @@ struct TvDetailsContent: View {
     }
 
     // Give series more horizontal room so the episode cards aren't cramped.
-    private func detailsWidth(_ proxy: GeometryProxy, hasEpisodes: Bool) -> CGFloat {
-        hasEpisodes ? min(proxy.size.width - 96, 2200) : min(proxy.size.width * 0.64, 1180)
+    private func detailsWidth(_ proxy: GeometryProxy, hasEpisodes: Bool, showsPoster: Bool) -> CGFloat {
+        if showsPoster {
+            return min(proxy.size.width - 80, 1_864)
+        }
+        return hasEpisodes ? min(proxy.size.width - 96, 2200) : min(proxy.size.width * 0.64, 1180)
+    }
+
+    /// A non-blank poster address for the Details screen's poster card.
+    private func posterURLString(for meta: NuvioMeta) -> String? {
+        guard let poster = meta.posterUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !poster.isEmpty,
+              URL(string: poster) != nil else { return nil }
+        return poster
     }
 
     private func currentContinueWatchingItem(
@@ -7491,6 +7527,44 @@ enum TvDetailsBlurredBackdrop {
         guard let output = filter.outputImage?.cropped(to: extent),
               let rendered = context.createCGImage(output, from: extent) else { return nil }
         return UIImage(cgImage: rendered)
+    }
+}
+
+/// Settings → Layout → Details Page → Show Poster. A portrait poster card at the
+/// trailing edge of the hero; it does not take focus.
+private struct TvDetailsPoster: View {
+    let urlString: String
+    let title: String
+
+    private let width: CGFloat = 460
+    private var height: CGFloat { width * 1.5 }
+
+    var body: some View {
+        CachedPosterArtwork(
+            urlString: urlString,
+            width: width,
+            height: height,
+            placeholder: { placeholder }
+        )
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.55), radius: 22, y: 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(.isImage)
+    }
+
+    private var placeholder: some View {
+        ZStack {
+            Color.white.opacity(0.07)
+            Image(systemName: "photo")
+                .font(.system(size: 42, weight: .regular))
+                .foregroundColor(.white.opacity(0.28))
+        }
     }
 }
 
