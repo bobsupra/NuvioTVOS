@@ -69,6 +69,9 @@ struct PlayerSubtitleOverlay: View {
         }
     }
 
+    /// The file stores its right-to-left punctuation on the wrong side (`PreFlippedSubtitles`).
+    private var cuesArePreFlipped: Bool { PreFlippedSubtitles.detect(in: playback.cues) }
+
     var body: some View {
         GeometryReader { geo in
             let videoRect = playback.nativeVideoRect ?? displayedVideoRect(
@@ -173,28 +176,29 @@ struct PlayerSubtitleOverlay: View {
     private func textBody(_ cue: SubtitleCue, alignment: TextAlignment = .center) -> some View {
         switch cue.body {
         case .text(let string):
+            // A translation is written in reading order, so only the file's own text is put back.
             if let translated = translation.translatedText(for: cue) {
                 outlinedText(translated, alignment: alignment)
             } else if !stripsSDH {
-                outlinedText(string, alignment: alignment)
+                outlinedText(string, alignment: alignment, preFlipped: cuesArePreFlipped)
             } else if let shown = SubtitleSDHFilter.stripped(string) {
                 // A cue that was only a description draws nothing.
-                outlinedText(shown, alignment: alignment)
+                outlinedText(shown, alignment: alignment, preFlipped: cuesArePreFlipped)
             }
         case .richText(let runs):
             if let translated = translation.translatedText(for: cue) {
                 outlinedText(translated, alignment: alignment)
             } else if !stripsSDH {
-                outlinedRichText(runs, alignment: alignment)
+                outlinedRichText(runs, alignment: alignment, preFlipped: cuesArePreFlipped)
             } else {
                 // A styled cue with nothing to remove keeps its styling. One
                 // that loses a description is drawn as plain text.
                 let whole = runs.map(\.text).joined()
                 let shown = SubtitleSDHFilter.stripped(whole)
                 if shown == whole {
-                    outlinedRichText(runs, alignment: alignment)
+                    outlinedRichText(runs, alignment: alignment, preFlipped: cuesArePreFlipped)
                 } else if let shown {
-                    outlinedText(shown, alignment: alignment)
+                    outlinedText(shown, alignment: alignment, preFlipped: cuesArePreFlipped)
                 }
             }
         case .image:
@@ -202,15 +206,17 @@ struct PlayerSubtitleOverlay: View {
         }
     }
 
-    private func outlinedText(_ string: String, alignment: TextAlignment) -> some View {
+    private func outlinedText(_ string: String, alignment: TextAlignment, preFlipped: Bool = false) -> some View {
         let appearance = textAppearance(alignment: alignment)
-        return OutlinedSubtitleText(SubtitleAttributedText.make(plain: string, appearance: appearance), appearance: appearance)
+        let text = SubtitleAttributedText.make(plain: string, appearance: appearance, preFlipped: preFlipped)
+        return OutlinedSubtitleText(text, appearance: appearance)
             .subtitleBackground(style: style)
     }
 
-    private func outlinedRichText(_ runs: [SubtitleTextRun], alignment: TextAlignment) -> some View {
+    private func outlinedRichText(_ runs: [SubtitleTextRun], alignment: TextAlignment, preFlipped: Bool) -> some View {
         let appearance = textAppearance(alignment: alignment)
-        return OutlinedSubtitleText(SubtitleAttributedText.make(runs: runs, appearance: appearance), appearance: appearance)
+        let text = SubtitleAttributedText.make(runs: runs, appearance: appearance, preFlipped: preFlipped)
+        return OutlinedSubtitleText(text, appearance: appearance)
             .subtitleBackground(style: style)
     }
 

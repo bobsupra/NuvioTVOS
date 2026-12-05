@@ -36,19 +36,25 @@ struct SubtitleTextAppearance: Equatable {
 /// Text subtitles (SRT, VTT, plain ASS fallback) as attributed strings, plus
 /// the outline drawn behind them.
 enum SubtitleAttributedText {
-    static func make(plain string: String, appearance: SubtitleTextAppearance) -> NSAttributedString {
-        NSAttributedString(string: string, attributes: attributes(
+    /// `preFlipped`: the cue is from a file `PreFlippedSubtitles.detect` recognized, so its
+    /// punctuation is put back.
+    static func make(plain string: String, appearance: SubtitleTextAppearance,
+                     preFlipped: Bool = false) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: string, attributes: attributes(
             font: font(size: appearance.fontSize, bold: appearance.bold, italic: false, name: nil,
                        family: appearance.fontFamily),
             color: appearance.color,
             appearance: appearance
         ))
+        if preFlipped { PreFlippedSubtitles.unflip(result) }
+        return result
     }
 
     /// Runs keep their own color, weight, slant, face and size (`<font size>`
     /// is a hint relative to 16, as the SwiftUI text read it); a run without
     /// its own face uses the font from settings.
-    static func make(runs: [SubtitleTextRun], appearance: SubtitleTextAppearance) -> NSAttributedString {
+    static func make(runs: [SubtitleTextRun], appearance: SubtitleTextAppearance,
+                     preFlipped: Bool = false) -> NSAttributedString {
         let result = NSMutableAttributedString()
         for run in runs {
             let size = run.fontSize.map { appearance.fontSize * CGFloat($0) / 16 } ?? appearance.fontSize
@@ -65,6 +71,7 @@ enum SubtitleAttributedText {
             if run.isStruckThrough { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             result.append(NSAttributedString(string: run.text, attributes: attrs))
         }
+        if preFlipped { PreFlippedSubtitles.unflip(result) }
         return result
     }
 
@@ -126,6 +133,63 @@ enum SubtitleAttributedText {
         case .monospaced: design = .monospaced
         }
         return system.fontDescriptor.withDesign(design).map { UIFont(descriptor: $0, size: size) } ?? system
+    }
+}
+
+/// Hebrew and Arabic subtitles are often saved "pre-flipped", for players that lay a
+/// right-to-left line out left-to-right: the punctuation that ends a line is stored at
+/// its start (`.עד שהיא הופיעה`) and the dash or quote that opens it at its end
+/// (`.הנה היא-`). Drawn right-to-left, as it is here, that punctuation lands on the wrong
+/// side of the line, so it is put back.
+enum PreFlippedSubtitles {
+    private static let edgePunctuation = Set(" .,?!:;…-–—\"'()".utf16)
+    private static let mirrored = ["(": ")", ")": "("]
+
+    /// Decided for the file, not the line: a correct file also opens a line with "...".
+    static func detect(in cues: [SubtitleCue]) -> Bool {
+        var starts = 0, ends = 0
+        for cue in cues.prefix(300) {
+            for line in (cue.text ?? "").split(whereSeparator: \.isNewline) where isRightToLeft(line) {
+                if let first = line.first(where: { $0 != " " }), ".,?!:…".contains(first) { starts += 1 }
+                if let last = line.last(where: { $0 != " " }), ".,?!:…".contains(last) { ends += 1 }
+            }
+        }
+        return starts >= 3 && starts > ends * 3
+    }
+
+    /// Swaps the punctuation at the two ends of every Hebrew or Arabic line. Each group
+    /// goes back to front with its brackets mirrored, and each character keeps its style.
+    static func unflip(_ text: NSMutableAttributedString) {
+        let string = text.string as NSString
+        string.enumerateSubstrings(in: NSRange(location: 0, length: string.length), options: .byParagraphs) { line, range, _, _ in
+            guard let line, isRightToLeft(line) else { return }
+            let units = Array(line.utf16)
+            let lead = units.prefix { edgePunctuation.contains($0) }.count
+            let trail = units.dropFirst(lead).reversed().prefix { edgePunctuation.contains($0) }.count
+            let leading = NSRange(location: range.location, length: lead)
+            let trailing = NSRange(location: NSMaxRange(range) - trail, length: trail)
+            let start = reversed(text.attributedSubstring(from: trailing))
+            let end = reversed(text.attributedSubstring(from: leading))
+            // The end first, so the range at the start is still where it was.
+            text.replaceCharacters(in: trailing, with: end)
+            text.replaceCharacters(in: leading, with: start)
+        }
+    }
+
+    private static func reversed(_ group: NSAttributedString) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for index in (0..<group.length).reversed() {
+            let character = group.attributedSubstring(from: NSRange(location: index, length: 1))
+            result.append(character)
+            if let mirror = mirrored[character.string] {
+                result.replaceCharacters(in: NSRange(location: result.length - 1, length: 1), with: mirror)
+            }
+        }
+        return result
+    }
+
+    private static func isRightToLeft(_ line: some StringProtocol) -> Bool {
+        line.unicodeScalars.contains { (0x0590...0x06FF).contains($0.value) }
     }
 }
 
