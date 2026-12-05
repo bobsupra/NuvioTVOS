@@ -158,4 +158,15 @@ final class PluginAIOQueueTests: XCTestCase {
         XCTAssertEqual(StreamsRepository.requestTimeout(forStreamURL: other), StreamsRepository.streamRequestTimeout)
         XCTAssertGreaterThan(StreamsRepository.builtInAIORequestTimeout, 20, "more than the 20 s AIOStreams gives its Nuvio plugins")
     }
+
+    func testNuvioWaitsLongerForAHostedAIOStreams() {
+        let user = "2c1f0a2e-1f7e-4b0e-9d5e-1a2b3c4d5e6f"
+        let hosted = URL(string: "https://aio.example.com/stremio/\(user)/eyJpdiI6InEifQ/stream/movie/tt1375666.json")!
+        let underPath = URL(string: "https://example.com/aio/stremio/\(user)/eyJpdiI6InEifQ/stream/series/tt1:1:1.json")!
+        let lookalike = URL(string: "https://example.com/stremio/stream/movie/tt1375666.json")!
+        XCTAssertEqual(StreamsRepository.requestTimeout(forStreamURL: hosted), StreamsRepository.hostedAIORequestTimeout)
+        XCTAssertEqual(StreamsRepository.requestTimeout(forStreamURL: underPath), StreamsRepository.hostedAIORequestTimeout)
+        XCTAssertEqual(StreamsRepository.requestTimeout(forStreamURL: lookalike), StreamsRepository.streamRequestTimeout)
+        XCTAssertGreaterThan(StreamsRepository.hostedAIORequestTimeout, StreamsRepository.streamRequestTimeout)
+    }
 }

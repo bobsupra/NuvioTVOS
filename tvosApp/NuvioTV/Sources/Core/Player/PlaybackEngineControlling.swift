@@ -80,8 +80,11 @@ struct PlaybackDebugInfo: Equatable {
     var bufferSeconds: Double = 0
     var diskBuffer: String = ""
     var diskBufferSeconds: Double = 0
+    /// True when disk writes are paused (free-space reserve reached); drives a red HUD indicator.
+    var diskCachePaused: Bool = false
     var concurrency: String = ""
     var speed: String = "est -- Mbit/s"
+    var speedMbps: Double = 0
     var ping: String = "7 ms"
     var loaded: String = "0 MB"
     var stalls: String = "0"
@@ -140,6 +143,7 @@ struct PlaybackDebugInfo: Equatable {
         diskBufferSeconds: Double = 0,
         concurrency: String = "",
         speed: String = "est -- Mbit/s",
+        speedMbps: Double = 0,
         ping: String = "7 ms",
         loaded: String = "0 MB",
         stalls: String = "0",
@@ -193,6 +197,7 @@ struct PlaybackDebugInfo: Equatable {
         self.diskBufferSeconds = diskBufferSeconds
         self.concurrency = concurrency
         self.speed = speed
+        self.speedMbps = speedMbps
         self.ping = ping
         self.loaded = loaded
         self.stalls = stalls

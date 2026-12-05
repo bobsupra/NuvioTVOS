@@ -617,6 +617,15 @@ actor PlaybackStreamCacheServer {
         }
     }
 
+    /// Smoothed upstream transfer rate (bytes/s) from the per-fetch measurements, for diagnostics.
+    /// Reflects the network link, not the bursty disk-write flushes.
+    var currentThroughputBps: Double? { lastMeasuredBps }
+
+    /// True when the disk cache is skipping writes because free space is at the reserve boundary.
+    var diskWriteBlockedByFreeSpace: Bool {
+        get async { await diskCache.lastWriteBlockedByFreeSpace }
+    }
+
     /// Concurrency throttle and rate-limit backoff state
     private var maxConcurrentUpstream = 4
     private let configuredMaxConcurrentUpstream: Int

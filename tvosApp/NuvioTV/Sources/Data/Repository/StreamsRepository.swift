@@ -23,6 +23,11 @@ final class StreamsRepository: ObservableObject {
     /// "Nuvio plugins" card); Nuvio waits a little longer, so AIOStreams' answer
     /// with what it has still arrives instead of nothing.
     nonisolated static let builtInAIORequestTimeout: TimeInterval = 25
+    /// A hosted AIOStreams (an instance somewhere else) waits for its own
+    /// add-ons as long as its owner set, Usenet indexers included, and caches
+    /// what it finds: at 15 s Nuvio gave up on a slow first search that the
+    /// next request then got from that cache. Nuvio waits longer for it.
+    nonisolated static let hostedAIORequestTimeout: TimeInterval = 30
 
     @Published private(set) var state = StreamsDiscoveryState()
 
@@ -642,17 +647,29 @@ final class StreamsRepository: ObservableObject {
         // external subtitle decoration finishes. Stay "loading" through that step.
         publish(groups: state.groups, requestKey: requestKey, forceLoading: true)
 
-        let externalSubtitles = await fetchExternalSubtitles(
+        let externalSubtitles = await Self.fetchExternalSubtitles(
             type: type, videoId: videoId, manifestURLs: enabledURLs)
         guard !Task.isCancelled, activeRequestKey == requestKey else { return }
         runExternalSubtitles = (run, externalSubtitles)
 
-        var finalGroups = state.groups
-        if !externalSubtitles.isEmpty {
-            finalGroups = finalGroups.map { group in
-                var copy = group
-                copy.streams = group.streams.map { $0.mergingExternalSubtitles(externalSubtitles) }
-                return copy
+        let groupsSnapshot = state.groups
+        var finalGroups: [AddonStreamGroup]
+        if externalSubtitles.isEmpty {
+            finalGroups = groupsSnapshot
+        } else {
+            finalGroups = await Task.detached(priority: .userInitiated) {
+                Self.mergingExternalSubtitles(externalSubtitles, into: groupsSnapshot)
+            }.value
+            guard !Task.isCancelled, activeRequestKey == requestKey else { return }
+            let mergedIDs = Set(finalGroups.map(\.addonId))
+            let addedDuringMerge = state.groups.filter { !mergedIDs.contains($0.addonId) }
+            if !addedDuringMerge.isEmpty {
+                let mergedAdditions = Self.mergingExternalSubtitles(externalSubtitles, into: addedDuringMerge)
+                let owned: Set<String> = ["local.smb", "local.jellyfin"]
+                for addition in mergedAdditions {
+                    let insertIndex = finalGroups.prefix { owned.contains($0.addonId) }.count
+                    finalGroups.insert(addition, at: insertIndex)
+                }
             }
         }
         publish(groups: finalGroups, requestKey: requestKey, forceLoading: false)
@@ -919,7 +936,7 @@ final class StreamsRepository: ObservableObject {
     }
 
     /// One retry for a connection that broke off before an answer.
-    private static func fetchStreamsRetrying(from streamURL: URL, target: StreamAddonTarget) async throws -> [NuvioStream] {
+    nonisolated private static func fetchStreamsRetrying(from streamURL: URL, target: StreamAddonTarget) async throws -> [NuvioStream] {
         var attempt = 0
         while true {
             do {
@@ -935,7 +952,7 @@ final class StreamsRepository: ObservableObject {
     /// AniList title, AIOStreams' "Anime searches"). The first answer shows
     /// at once; the group is the streams of both, in the order of the ids,
     /// each once. The times go to the AIOStreams log and sheet.
-    private static func fetchMergedAddonGroup(
+    nonisolated private static func fetchMergedAddonGroup(
         target: StreamAddonTarget,
         type: String,
         ids: [String],
@@ -983,7 +1000,9 @@ final class StreamsRepository: ObservableObject {
         }
         let summary = parts.joined(separator: " · ")
             + " · together \(merged.count) in \(String(format: "%.1f s", Date().timeIntervalSince(begin)))"
-        AIOStreamsHost.shared.noteAnimeSearch(summary)
+        await MainActor.run {
+            AIOStreamsHost.shared.noteAnimeSearch(summary)
+        }
 
         guard !lists.isEmpty else {
             var message = "No answer"
@@ -1048,7 +1067,16 @@ final class StreamsRepository: ObservableObject {
 
     /// How long a stream request to `url` may take.
     nonisolated static func requestTimeout(forStreamURL url: URL) -> TimeInterval {
-        AIOStreamsHost.isAIOAddon(url) ? builtInAIORequestTimeout : streamRequestTimeout
+        if AIOStreamsHost.isAIOAddon(url) { return builtInAIORequestTimeout }
+        return isHostedAIOStreams(url) ? hostedAIORequestTimeout : streamRequestTimeout
+    }
+
+    /// Whether `url` belongs to an AIOStreams instance: its install address,
+    /// and so each of its resources, runs `/stremio/<user UUID>/<password>/…`.
+    nonisolated static func isHostedAIOStreams(_ url: URL) -> Bool {
+        let parts = url.pathComponents
+        guard let index = parts.firstIndex(of: "stremio"), index + 2 < parts.count else { return false }
+        return UUID(uuidString: parts[index + 1]) != nil
     }
 
     nonisolated static func fetchStreams(
@@ -1089,7 +1117,7 @@ final class StreamsRepository: ObservableObject {
 
     // MARK: - Manifest cache
 
-    private static func loadManifestsConcurrently(urls: [URL]) async -> [URL: StreamAddonManifest] {
+    nonisolated private static func loadManifestsConcurrently(urls: [URL]) async -> [URL: StreamAddonManifest] {
         var result: [URL: StreamAddonManifest] = [:]
         var missing: [URL] = []
 
@@ -1135,7 +1163,7 @@ final class StreamsRepository: ObservableObject {
         return URLSession(configuration: config)
     }()
 
-    private static func fetchManifest(_ url: URL) async -> StreamAddonManifest? {
+    nonisolated private static func fetchManifest(_ url: URL) async -> StreamAddonManifest? {
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
         guard let (data, response) = try? await manifestSession.data(for: request),
@@ -1162,7 +1190,18 @@ final class StreamsRepository: ObservableObject {
 
     // MARK: - External subtitles
 
-    private func fetchExternalSubtitles(
+    nonisolated private static func mergingExternalSubtitles(
+        _ externalSubtitles: [NuvioSubtitle],
+        into groups: [AddonStreamGroup]
+    ) -> [AddonStreamGroup] {
+        groups.map { group in
+            var copy = group
+            copy.streams = group.streams.map { $0.mergingExternalSubtitles(externalSubtitles) }
+            return copy
+        }
+    }
+
+    nonisolated private static func fetchExternalSubtitles(
         type: String,
         videoId: String,
         manifestURLs: [URL],
@@ -1259,7 +1298,7 @@ final class StreamsRepository: ObservableObject {
         }
     }
 
-    private static func fetchSubtitles(from url: URL, source: String) async -> [NuvioSubtitle] {
+    nonisolated private static func fetchSubtitles(from url: URL, source: String) async -> [NuvioSubtitle] {
         await AIOStreamsHost.waitWhileWaking(for: url)
         do {
             var request = URLRequest(url: url)
@@ -1277,7 +1316,7 @@ final class StreamsRepository: ObservableObject {
         }
     }
 
-    private static func isSeriesType(_ type: String) -> Bool {
+    nonisolated private static func isSeriesType(_ type: String) -> Bool {
         ["series", "show", "tv", "tvshow"].contains(type.lowercased())
     }
 }

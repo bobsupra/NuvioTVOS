@@ -1591,6 +1591,8 @@
     "player_searching_sources": "مصادر البحث...",
     "player_seek_click_to_seek": "انقر للانتقال",
     "player_seek_fine_tuning": "ضبط دقيق",
+    "player_show_current_time": "عرض الوقت الحالي",
+    "player_show_current_time_subtitle": "إظهار الوقت الحالي في المشغل أثناء إيقاف التشغيل مؤقتًا.",
     "player_show_finish_time": "إظهار وقت الانتهاء المتوقع",
     "player_show_finish_time_subtitle": "إظهار الوقت المتوقع لانتهاء الفيديو في عناصر التحكم بالمشغّل.",
     "player_shuffle_on": "التشغيل العشوائي مفعّل",
@@ -3571,7 +3573,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "تمت مشاهدته",
-    "watched_repeat_count_accessibility": "تمت مشاهدته %d مرات"
+    "watched_repeat_count_accessibility": "تمت مشاهدته %d مرات",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "bg": {
     "about_check_updates": "Провери за актуализации",
@@ -5165,6 +5169,8 @@
     "player_searching_sources": "Търсене на източници...",
     "player_seek_click_to_seek": "Щракнете за превъртане",
     "player_seek_fine_tuning": "Фина настройка",
+    "player_show_current_time": "Показване на текущия час",
+    "player_show_current_time_subtitle": "Показване на текущия час в плейъра, докато възпроизвеждането е на пауза.",
     "player_show_finish_time": "Показване на очаквания край",
     "player_show_finish_time_subtitle": "Показва очаквания час на завършване в контролите на плейъра.",
     "player_shuffle_on": "Разбъркването е включено",
@@ -7145,7 +7151,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Гледано",
-    "watched_repeat_count_accessibility": "Гледано %d пъти"
+    "watched_repeat_count_accessibility": "Гледано %d пъти",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "bn": {
     "about_check_updates": "আপডেটের জন্য চেক করুন",
@@ -8739,6 +8747,8 @@
     "player_searching_sources": "উৎস অনুসন্ধান করা হচ্ছে...",
     "player_seek_click_to_seek": "খুঁজতে ক্লিক করুন",
     "player_seek_fine_tuning": "ফাইন-টিউনিং",
+    "player_show_current_time": "বর্তমান সময় দেখান",
+    "player_show_current_time_subtitle": "প্লেব্যাক পজ করার সময় প্লেয়ারে বর্তমান সময় দেখান।",
     "player_show_finish_time": "সম্ভাব্য শেষের সময় দেখান",
     "player_show_finish_time_subtitle": "প্লেয়ারের নিয়ন্ত্রণে ভিডিও শেষ হওয়ার সম্ভাব্য সময় দেখায়।",
     "player_shuffle_on": "শাফল চালু আছে",
@@ -10719,7 +10729,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "দেখেছে",
-    "watched_repeat_count_accessibility": "%d বার দেখা হয়েছে৷"
+    "watched_repeat_count_accessibility": "%d বার দেখা হয়েছে৷",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "bs": {
     "about_check_updates": "Provjeri ažuriranja",
@@ -12313,6 +12325,8 @@
     "player_searching_sources": "Pretraživanje izvora…",
     "player_seek_click_to_seek": "Kliknite za premotavanje",
     "player_seek_fine_tuning": "Fino podešavanje",
+    "player_show_current_time": "Prikaži trenutno vrijeme",
+    "player_show_current_time_subtitle": "Prikažite trenutno vrijeme u plejeru dok je reprodukcija pauzirana.",
     "player_show_finish_time": "Prikaži procijenjeno vrijeme završetka",
     "player_show_finish_time_subtitle": "Prikaži očekivano vrijeme završetka u kontrolama reprodukcije.",
     "player_shuffle_on": "Nasumično uključeno",
@@ -14293,7 +14307,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gledano",
-    "watched_repeat_count_accessibility": "Gledano %d puta"
+    "watched_repeat_count_accessibility": "Gledano %d puta",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "cs": {
     "about_check_updates": "Zkontrolovat aktualizace",
@@ -15887,6 +15903,8 @@
     "player_searching_sources": "Vyhledávání zdrojů…",
     "player_seek_click_to_seek": "Kliknutím přejdete",
     "player_seek_fine_tuning": "Jemné doladění",
+    "player_show_current_time": "Zobrazit aktuální čas",
+    "player_show_current_time_subtitle": "Zobrazení aktuálního času v přehrávači, když je přehrávání pozastaveno.",
     "player_show_finish_time": "Zobrazit odhadovaný čas konce",
     "player_show_finish_time_subtitle": "V ovládání přehrávače zobrazí předpokládaný čas konce videa.",
     "player_shuffle_on": "Náhodné přehrávání zapnuto",
@@ -17867,7 +17885,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Zhlédnuto",
-    "watched_repeat_count_accessibility": "Zhlédnuto %d krát"
+    "watched_repeat_count_accessibility": "Zhlédnuto %d krát",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "da": {
     "about_check_updates": "Søg efter opdateringer",
@@ -19461,6 +19481,8 @@
     "player_searching_sources": "Søger efter kilder...",
     "player_seek_click_to_seek": "Klik for at springe",
     "player_seek_fine_tuning": "Finjustering",
+    "player_show_current_time": "Vis det aktuelle tidspunkt",
+    "player_show_current_time_subtitle": "Vis den aktuelle tid i afspilleren, mens afspilningen er sat på pause.",
     "player_show_finish_time": "Vis forventet sluttid",
     "player_show_finish_time_subtitle": "Viser, hvornår videoen forventes at slutte, i afspillerens kontrolpanel.",
     "player_shuffle_on": "Bland til",
@@ -21441,7 +21463,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Set",
-    "watched_repeat_count_accessibility": "Set %d gange"
+    "watched_repeat_count_accessibility": "Set %d gange",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "de": {
     "about_check_updates": "Nach Updates suchen",
@@ -23035,6 +23059,8 @@
     "player_searching_sources": "Quellen durchsuchen…",
     "player_seek_click_to_seek": "Klicken zum Spulen",
     "player_seek_fine_tuning": "Feinabstimmung",
+    "player_show_current_time": "Aktuelle Uhrzeit anzeigen",
+    "player_show_current_time_subtitle": "Zeigt die aktuelle Uhrzeit im Player an, während die Wiedergabe angehalten ist.",
     "player_show_finish_time": "Geschätzte Endzeit anzeigen",
     "player_show_finish_time_subtitle": "Zeigt in der Wiedergabesteuerung an, wann das Video voraussichtlich endet.",
     "player_shuffle_on": "Zufallswiedergabe an",
@@ -25015,7 +25041,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gesehen",
-    "watched_repeat_count_accessibility": "%d-mal gesehen"
+    "watched_repeat_count_accessibility": "%d-mal gesehen",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "el": {
     "about_check_updates": "Έλεγχος ενημερώσεων",
@@ -26609,6 +26637,8 @@
     "player_searching_sources": "Αναζήτηση πηγών…",
     "player_seek_click_to_seek": "Κάντε κλικ για μετακίνηση",
     "player_seek_fine_tuning": "Μικρορύθμιση",
+    "player_show_current_time": "Εμφάνιση τρέχουσας ώρας",
+    "player_show_current_time_subtitle": "Εμφάνιση της τρέχουσας ώρας στη συσκευή αναπαραγωγής ενώ η αναπαραγωγή είναι σε παύση.",
     "player_show_finish_time": "Εμφάνιση εκτιμώμενης ώρας λήξης",
     "player_show_finish_time_subtitle": "Εμφανίζει την εκτιμώμενη ώρα λήξης του βίντεο στα χειριστήρια αναπαραγωγής.",
     "player_shuffle_on": "Τυχαία σειρά ενεργή",
@@ -28589,7 +28619,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Παρακολουθήθηκε",
-    "watched_repeat_count_accessibility": "Παρακολουθήθηκε %d φορές"
+    "watched_repeat_count_accessibility": "Παρακολουθήθηκε %d φορές",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "en": {
     "about_check_updates": "Check for updates",
@@ -30183,6 +30215,8 @@
     "player_searching_sources": "Searching sources…",
     "player_seek_click_to_seek": "Click to seek",
     "player_seek_fine_tuning": "Fine-tuning",
+    "player_show_current_time": "Show current time",
+    "player_show_current_time_subtitle": "Show the current time in the player while playback is paused.",
     "player_show_finish_time": "Show estimated finish time",
     "player_show_finish_time_subtitle": "Show when the current video is expected to finish in the player controls.",
     "player_shuffle_on": "Shuffle On",
@@ -32174,7 +32208,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Watched",
-    "watched_repeat_count_accessibility": "Watched %d times"
+    "watched_repeat_count_accessibility": "Watched %d times",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "es": {
     "about_check_updates": "Buscar actualizaciones",
@@ -33768,6 +33804,8 @@
     "player_searching_sources": "Buscando fuentes…",
     "player_seek_click_to_seek": "Pulsa para saltar a un punto",
     "player_seek_fine_tuning": "Ajuste fino",
+    "player_show_current_time": "Mostrar hora actual",
+    "player_show_current_time_subtitle": "Muestra la hora actual en el reproductor mientras la reproducción está en pausa.",
     "player_show_finish_time": "Mostrar hora estimada de finalización",
     "player_show_finish_time_subtitle": "Muestra a qué hora terminará el video en los controles del reproductor.",
     "player_shuffle_on": "Aleatorio activado",
@@ -35748,7 +35786,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Visto",
-    "watched_repeat_count_accessibility": "Visto %d veces"
+    "watched_repeat_count_accessibility": "Visto %d veces",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "es-419": {
     "about_check_updates": "Buscar actualizaciones",
@@ -37342,6 +37382,8 @@
     "player_searching_sources": "Buscando fuentes…",
     "player_seek_click_to_seek": "Toca para saltar a un punto",
     "player_seek_fine_tuning": "Ajuste fino",
+    "player_show_current_time": "Mostrar hora actual",
+    "player_show_current_time_subtitle": "Muestra la hora actual en el reproductor mientras la reproducción está en pausa.",
     "player_show_finish_time": "Mostrar hora estimada de finalización",
     "player_show_finish_time_subtitle": "Muestra a qué hora terminará el video en los controles del reproductor.",
     "player_shuffle_on": "Aleatorio activado",
@@ -39322,7 +39364,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Visto",
-    "watched_repeat_count_accessibility": "Visto %d veces"
+    "watched_repeat_count_accessibility": "Visto %d veces",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "fr": {
     "about_check_updates": "Vérifier les mises à jour",
@@ -40916,6 +40960,8 @@
     "player_searching_sources": "Recherche de sources…",
     "player_seek_click_to_seek": "Cliquez pour vous déplacer",
     "player_seek_fine_tuning": "Réglage fin",
+    "player_show_current_time": "Afficher l'heure actuelle",
+    "player_show_current_time_subtitle": "Afficher l'heure actuelle dans le lecteur pendant que la lecture est en pause.",
     "player_show_finish_time": "Afficher l’heure de fin estimée",
     "player_show_finish_time_subtitle": "Affiche l’heure de fin estimée de la vidéo dans les commandes du lecteur.",
     "player_shuffle_on": "Aléatoire activé",
@@ -42907,7 +42953,9 @@
     "usenet_sync_title": "Enregistrer sur le compte Nuvio",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Vu",
-    "watched_repeat_count_accessibility": "Vu %d fois"
+    "watched_repeat_count_accessibility": "Vu %d fois",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "he": {
     "about_check_updates": "בדוק עדכונים",
@@ -44501,6 +44549,8 @@
     "player_searching_sources": "מחפש מקורות...",
     "player_seek_click_to_seek": "לחץ כדי לדלג",
     "player_seek_fine_tuning": "כוונון עדין",
+    "player_show_current_time": "הצג את השעה הנוכחית",
+    "player_show_current_time_subtitle": "הצג את השעה הנוכחית בנגן בזמן שההשמעה מושהית.",
     "player_show_finish_time": "הצגת זמן סיום משוער",
     "player_show_finish_time_subtitle": "הצגת זמן הסיום המשוער של הסרטון בפקדי הנגן.",
     "player_shuffle_on": "ערבוב פעיל",
@@ -46481,7 +46531,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "נצפה",
-    "watched_repeat_count_accessibility": "נצפה %d פעמים"
+    "watched_repeat_count_accessibility": "נצפה %d פעמים",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "hi": {
     "about_check_updates": "अपडेट जांचें",
@@ -48075,6 +48127,8 @@
     "player_searching_sources": "स्रोत खोजे जा रहे हैं...",
     "player_seek_click_to_seek": "किसी समय पर जाने के लिए क्लिक करें",
     "player_seek_fine_tuning": "फाइन-ट्यूनिंग",
+    "player_show_current_time": "वर्तमान समय दिखाएँ",
+    "player_show_current_time_subtitle": "प्लेबैक रुकने पर प्लेयर में वर्तमान समय दिखाएँ।",
     "player_show_finish_time": "अनुमानित समाप्ति समय दिखाएं",
     "player_show_finish_time_subtitle": "प्लेयर के नियंत्रणों में वीडियो समाप्त होने का अनुमानित समय दिखाएं।",
     "player_shuffle_on": "शफ़ल चालू है",
@@ -50055,7 +50109,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "देखा गया",
-    "watched_repeat_count_accessibility": "%d बार देखा गया"
+    "watched_repeat_count_accessibility": "%d बार देखा गया",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "hr": {
     "about_check_updates": "Provjeri ažuriranja",
@@ -51649,6 +51705,8 @@
     "player_searching_sources": "Traženje izvora…",
     "player_seek_click_to_seek": "Kliknite za traženje",
     "player_seek_fine_tuning": "Fino podešavanje",
+    "player_show_current_time": "Prikaži trenutno vrijeme",
+    "player_show_current_time_subtitle": "Prikaži trenutno vrijeme u playeru dok je reprodukcija pauzirana.",
     "player_show_finish_time": "Prikaži procijenjeno vrijeme završetka",
     "player_show_finish_time_subtitle": "Prikazuje očekivano vrijeme završetka u kontrolama reprodukcije.",
     "player_shuffle_on": "Nasumično uključeno",
@@ -53629,7 +53687,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gledao",
-    "watched_repeat_count_accessibility": "Gledano %d puta"
+    "watched_repeat_count_accessibility": "Gledano %d puta",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "hu": {
     "about_check_updates": "Frissítések keresése",
@@ -55223,6 +55283,8 @@
     "player_searching_sources": "Források keresése…",
     "player_seek_click_to_seek": "Kattintson az ugráshoz",
     "player_seek_fine_tuning": "Finomhangolás",
+    "player_show_current_time": "Az aktuális idő megjelenítése",
+    "player_show_current_time_subtitle": "Az aktuális idő megjelenítése a lejátszóban, amikor a lejátszás szünetel.",
     "player_show_finish_time": "Becsült befejezési idő megjelenítése",
     "player_show_finish_time_subtitle": "Megjeleníti a videó várható befejezési idejét a lejátszó vezérlőinél.",
     "player_shuffle_on": "Véletlen sorrend bekapcsolva",
@@ -57203,7 +57265,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Megtekintve",
-    "watched_repeat_count_accessibility": "Megtekintve %d alkalommal"
+    "watched_repeat_count_accessibility": "Megtekintve %d alkalommal",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "in": {
     "about_check_updates": "Periksa pembaruan",
@@ -58797,6 +58861,8 @@
     "player_searching_sources": "Mencari sumber…",
     "player_seek_click_to_seek": "Klik untuk melompat",
     "player_seek_fine_tuning": "Penyempurnaan",
+    "player_show_current_time": "Tampilkan waktu saat ini",
+    "player_show_current_time_subtitle": "Menampilkan waktu saat ini di pemutar saat pemutaran dijeda.",
     "player_show_finish_time": "Tampilkan perkiraan waktu selesai",
     "player_show_finish_time_subtitle": "Tampilkan perkiraan waktu selesai video di kontrol pemutar.",
     "player_shuffle_on": "Acak aktif",
@@ -60777,7 +60843,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Ditonton",
-    "watched_repeat_count_accessibility": "Ditonton %d kali"
+    "watched_repeat_count_accessibility": "Ditonton %d kali",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "it": {
     "about_check_updates": "Controlla aggiornamenti",
@@ -62371,6 +62439,8 @@
     "player_searching_sources": "Ricerca fonti…",
     "player_seek_click_to_seek": "Fai clic per spostarti",
     "player_seek_fine_tuning": "Messa a punto",
+    "player_show_current_time": "Mostra l'ora corrente",
+    "player_show_current_time_subtitle": "Mostra l'ora corrente nel lettore mentre la riproduzione è in pausa.",
     "player_show_finish_time": "Mostra l’ora di fine stimata",
     "player_show_finish_time_subtitle": "Mostra nei controlli del lettore l’ora prevista di fine del video.",
     "player_shuffle_on": "Casuale attivo",
@@ -64351,7 +64421,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Visto",
-    "watched_repeat_count_accessibility": "Visto %d volte"
+    "watched_repeat_count_accessibility": "Visto %d volte",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "ja": {
     "about_check_updates": "アップデートを確認",
@@ -65945,6 +66017,8 @@
     "player_searching_sources": "ソースを検索中…",
     "player_seek_click_to_seek": "クリックしてシーク",
     "player_seek_fine_tuning": "微調整",
+    "player_show_current_time": "現在の時刻を表示する",
+    "player_show_current_time_subtitle": "再生一時停止中にプレーヤーに現在時刻を表示します。",
     "player_show_finish_time": "終了予定時刻を表示",
     "player_show_finish_time_subtitle": "プレーヤーの操作画面に動画の終了予定時刻を表示します。",
     "player_shuffle_on": "シャッフル再生中",
@@ -67925,7 +67999,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "視聴済み",
-    "watched_repeat_count_accessibility": "%d回視聴済み"
+    "watched_repeat_count_accessibility": "%d回視聴済み",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "lt": {
     "about_check_updates": "Tikrinti atnaujinimus",
@@ -69519,6 +69595,8 @@
     "player_searching_sources": "Ieškoma šaltinių…",
     "player_seek_click_to_seek": "Spustelėkite norėdami peršokti",
     "player_seek_fine_tuning": "Tikslus derinimas",
+    "player_show_current_time": "Rodyti dabartinį laiką",
+    "player_show_current_time_subtitle": "Rodykite dabartinį laiką grotuve, kai atkūrimas pristabdytas.",
     "player_show_finish_time": "Rodyti numatomą pabaigos laiką",
     "player_show_finish_time_subtitle": "Leistuvo valdikliuose rodomas numatomas vaizdo įrašo pabaigos laikas.",
     "player_shuffle_on": "Atsitiktinė tvarka įjungta",
@@ -71499,7 +71577,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Žiūrėta",
-    "watched_repeat_count_accessibility": "Žiūrėta %d kartus"
+    "watched_repeat_count_accessibility": "Žiūrėta %d kartus",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "nl": {
     "about_check_updates": "Controleren op updates",
@@ -73093,6 +73173,8 @@
     "player_searching_sources": "Bronnen zoeken…",
     "player_seek_click_to_seek": "Klik om te spoelen",
     "player_seek_fine_tuning": "Fijnafstemming",
+    "player_show_current_time": "Toon huidige tijd",
+    "player_show_current_time_subtitle": "Toon de huidige tijd in de speler terwijl het afspelen is gepauzeerd.",
     "player_show_finish_time": "Geschatte eindtijd tonen",
     "player_show_finish_time_subtitle": "Toont bij de afspeelknoppen wanneer de video naar verwachting eindigt.",
     "player_shuffle_on": "Willekeurig aan",
@@ -75073,7 +75155,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gezien",
-    "watched_repeat_count_accessibility": "%d keer gezien"
+    "watched_repeat_count_accessibility": "%d keer gezien",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "no": {
     "about_check_updates": "Se etter oppdateringer",
@@ -76667,6 +76751,8 @@
     "player_searching_sources": "Søker kilder …",
     "player_seek_click_to_seek": "Klikk for å hoppe",
     "player_seek_fine_tuning": "Finjustering",
+    "player_show_current_time": "Vis gjeldende tid",
+    "player_show_current_time_subtitle": "Vis gjeldende tid i spilleren mens avspillingen er satt på pause.",
     "player_show_finish_time": "Vis forventet sluttid",
     "player_show_finish_time_subtitle": "Viser når videoen forventes å slutte i avspillingskontrollene.",
     "player_shuffle_on": "Tilfeldig på",
@@ -78658,7 +78744,9 @@
     "usenet_sync_title": "Lagre til Nuvio-konto",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Sett",
-    "watched_repeat_count_accessibility": "Sett %d ganger"
+    "watched_repeat_count_accessibility": "Sett %d ganger",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "pl": {
     "about_check_updates": "Sprawdź aktualizacje",
@@ -80252,6 +80340,8 @@
     "player_searching_sources": "Wyszukiwanie źródeł…",
     "player_seek_click_to_seek": "Kliknij, aby przewinąć",
     "player_seek_fine_tuning": "Dostrajanie",
+    "player_show_current_time": "Pokaż aktualny czas",
+    "player_show_current_time_subtitle": "Wyświetla aktualny czas w odtwarzaczu, gdy odtwarzanie jest wstrzymane.",
     "player_show_finish_time": "Pokaż przewidywaną godzinę zakończenia",
     "player_show_finish_time_subtitle": "Pokazuje przewidywaną godzinę zakończenia w elementach sterowania odtwarzacza.",
     "player_shuffle_on": "Losowo włączone",
@@ -82232,7 +82322,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Obejrzano",
-    "watched_repeat_count_accessibility": "Obejrzano %d razy"
+    "watched_repeat_count_accessibility": "Obejrzano %d razy",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "pt-BR": {
     "about_check_updates": "Verificar atualizações",
@@ -83826,6 +83918,8 @@
     "player_searching_sources": "Procurando fontes…",
     "player_seek_click_to_seek": "Clique para avançar ou retroceder",
     "player_seek_fine_tuning": "Ajuste fino",
+    "player_show_current_time": "Mostrar hora atual",
+    "player_show_current_time_subtitle": "Mostra a hora atual no player enquanto a reprodução está pausada.",
     "player_show_finish_time": "Mostrar horário estimado de término",
     "player_show_finish_time_subtitle": "Mostra nos controles do player o horário previsto para o fim do vídeo.",
     "player_shuffle_on": "Aleatório ativado",
@@ -85806,7 +85900,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Assistido",
-    "watched_repeat_count_accessibility": "Assistido %d vezes"
+    "watched_repeat_count_accessibility": "Assistido %d vezes",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "pt-PT": {
     "about_check_updates": "Procurar atualizações",
@@ -87400,6 +87496,8 @@
     "player_searching_sources": "A procurar fontes…",
     "player_seek_click_to_seek": "Clique para avançar ou recuar",
     "player_seek_fine_tuning": "Ajuste fino",
+    "player_show_current_time": "Mostrar hora atual",
+    "player_show_current_time_subtitle": "Mostra a hora atual no player enquanto a reprodução está pausada.",
     "player_show_finish_time": "Mostrar hora de fim estimada",
     "player_show_finish_time_subtitle": "Mostra nos controlos do leitor a hora prevista para o fim do vídeo.",
     "player_shuffle_on": "Aleatório ativado",
@@ -89380,7 +89478,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Visto",
-    "watched_repeat_count_accessibility": "Visto %d vezes"
+    "watched_repeat_count_accessibility": "Visto %d vezes",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "ro": {
     "about_check_updates": "Verifică actualizările",
@@ -90974,6 +91074,8 @@
     "player_searching_sources": "Se caută surse...",
     "player_seek_click_to_seek": "Faceți clic pentru a sări",
     "player_seek_fine_tuning": "Reglaj fin",
+    "player_show_current_time": "Afișează ora curentă",
+    "player_show_current_time_subtitle": "Afișați ora curentă în player în timp ce redarea este întreruptă.",
     "player_show_finish_time": "Afișează ora estimată de încheiere",
     "player_show_finish_time_subtitle": "Afișează în comenzile playerului ora estimată la care se încheie videoclipul.",
     "player_shuffle_on": "Redare aleatorie activată",
@@ -92954,7 +93056,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Vizionat",
-    "watched_repeat_count_accessibility": "Vizionat de %d ori"
+    "watched_repeat_count_accessibility": "Vizionat de %d ori",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "ru": {
     "about_check_updates": "Проверить обновления",
@@ -94548,6 +94652,8 @@
     "player_searching_sources": "Поиск источников…",
     "player_seek_click_to_seek": "Нажмите, чтобы перемотать",
     "player_seek_fine_tuning": "Тонкая настройка",
+    "player_show_current_time": "Показать текущее время",
+    "player_show_current_time_subtitle": "Показывать текущее время в плеере во время паузы воспроизведения.",
     "player_show_finish_time": "Показывать примерное время окончания",
     "player_show_finish_time_subtitle": "Показывать примерное время окончания видео в элементах управления плеером.",
     "player_shuffle_on": "Перемешивание включено",
@@ -96528,7 +96634,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Просмотрено",
-    "watched_repeat_count_accessibility": "Просмотрено %d раз"
+    "watched_repeat_count_accessibility": "Просмотрено %d раз",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sk": {
     "about_check_updates": "Skontrolovať aktualizácie",
@@ -98122,6 +98230,8 @@
     "player_searching_sources": "Hľadajú sa zdroje…",
     "player_seek_click_to_seek": "Kliknutím preskočíte",
     "player_seek_fine_tuning": "Jemné dolaďovanie",
+    "player_show_current_time": "Zobraziť aktuálny čas",
+    "player_show_current_time_subtitle": "Zobrazenie aktuálneho času v prehrávači počas pozastavenia prehrávania.",
     "player_show_finish_time": "Zobraziť odhadovaný čas konca",
     "player_show_finish_time_subtitle": "V ovládaní prehrávača zobrazí predpokladaný čas konca videa.",
     "player_shuffle_on": "Náhodné prehrávanie zapnuté",
@@ -100102,7 +100212,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Zhliadnuté",
-    "watched_repeat_count_accessibility": "Zhliadnuté %d-krát"
+    "watched_repeat_count_accessibility": "Zhliadnuté %d-krát",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sl": {
     "about_check_updates": "Preveri za posodobitve",
@@ -101696,6 +101808,8 @@
     "player_searching_sources": "Iskanje virov ...",
     "player_seek_click_to_seek": "Kliknite za premik",
     "player_seek_fine_tuning": "Natančna nastavitev",
+    "player_show_current_time": "Prikaži trenutni čas",
+    "player_show_current_time_subtitle": "Prikaz trenutnega časa v predvajalniku, medtem ko je predvajanje začasno ustavljeno.",
     "player_show_finish_time": "Prikaži predvideni čas konca",
     "player_show_finish_time_subtitle": "V kontrolnikih predvajalnika prikaže predvideni čas konca videa.",
     "player_shuffle_on": "Naključno vklopljeno",
@@ -103676,7 +103790,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Ogledano",
-    "watched_repeat_count_accessibility": "Ogledano %d-krat"
+    "watched_repeat_count_accessibility": "Ogledano %d-krat",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sq": {
     "about_check_updates": "Kontrollo për përditësime",
@@ -105270,6 +105386,8 @@
     "player_searching_sources": "Po kërkon burime…",
     "player_seek_click_to_seek": "Klikoni për të kërkuar",
     "player_seek_fine_tuning": "Rregullimi i imët",
+    "player_show_current_time": "Shfaq orën aktuale",
+    "player_show_current_time_subtitle": "Shfaq orën aktuale në luajtës ndërsa riprodhimi është në pauzë.",
     "player_show_finish_time": "Shfaq orën e përafërt të përfundimit",
     "player_show_finish_time_subtitle": "Shfaq orën e përafërt të përfundimit te kontrollet e luajtësit.",
     "player_shuffle_on": "Rastësori aktiv",
@@ -107250,7 +107368,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Shikuar",
-    "watched_repeat_count_accessibility": "Shikuar %d herë"
+    "watched_repeat_count_accessibility": "Shikuar %d herë",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sr-Latn": {
     "about_check_updates": "Proveri ažuriranja",
@@ -108844,6 +108964,8 @@
     "player_searching_sources": "Pretraživanje izvora…",
     "player_seek_click_to_seek": "Kliknite da tražite",
     "player_seek_fine_tuning": "Fino podešavanje",
+    "player_show_current_time": "Прикажи тренутно време",
+    "player_show_current_time_subtitle": "Прикажите тренутно време у плејеру док је репродукција паузирана.",
     "player_show_finish_time": "Prikaži procenjeno vreme završetka",
     "player_show_finish_time_subtitle": "Prikazuje očekivano vreme završetka u kontrolama plejera.",
     "player_shuffle_on": "Nasumično uključeno",
@@ -110824,7 +110946,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gledao",
-    "watched_repeat_count_accessibility": "Watched %d times"
+    "watched_repeat_count_accessibility": "Watched %d times",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sv": {
     "about_check_updates": "Sök efter uppdateringar",
@@ -112418,6 +112542,8 @@
     "player_searching_sources": "Söker källor...",
     "player_seek_click_to_seek": "Klicka för att spola",
     "player_seek_fine_tuning": "Finjustering",
+    "player_show_current_time": "Visa aktuell tid",
+    "player_show_current_time_subtitle": "Visa aktuell tid i spelaren medan uppspelningen är pausad.",
     "player_show_finish_time": "Visa beräknad sluttid",
     "player_show_finish_time_subtitle": "Visar när videon förväntas sluta i uppspelningskontrollerna.",
     "player_shuffle_on": "Blanda på",
@@ -114398,7 +114524,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Sedd",
-    "watched_repeat_count_accessibility": "Sedd %d gånger"
+    "watched_repeat_count_accessibility": "Sedd %d gånger",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "ta": {
     "about_check_updates": "புதுப்பிப்புகளை சரிபார்",
@@ -115992,6 +116120,8 @@
     "player_searching_sources": "ஆதாரங்களைத் தேடுகிறது…",
     "player_seek_click_to_seek": "இடத்திற்குச் செல்ல கிளிக் செய்யவும்",
     "player_seek_fine_tuning": "நன்றாகச் சரிசெய்தல்",
+    "player_show_current_time": "தற்போதைய நேரத்தைக் காட்டு",
+    "player_show_current_time_subtitle": "பிளேபேக் இடைநிறுத்தப்பட்டிருக்கும் போது பிளேயரில் தற்போதைய நேரத்தைக் காட்டு.",
     "player_show_finish_time": "முடியும் எனக் கணிக்கப்பட்ட நேரத்தைக் காட்டு",
     "player_show_finish_time_subtitle": "பிளேயர் கட்டுப்பாடுகளில் வீடியோ முடியும் எனக் கணிக்கப்பட்ட நேரத்தைக் காட்டும்.",
     "player_shuffle_on": "கலக்கி இயக்குதல் இயக்கத்தில் உள்ளது",
@@ -117972,7 +118102,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "பார்த்தது",
-    "watched_repeat_count_accessibility": "%d முறை பார்த்தது"
+    "watched_repeat_count_accessibility": "%d முறை பார்த்தது",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "tr": {
     "about_check_updates": "Güncellemeleri kontrol et",
@@ -119566,6 +119698,8 @@
     "player_searching_sources": "Kaynaklar aranıyor…",
     "player_seek_click_to_seek": "Atlamak için tıklayın",
     "player_seek_fine_tuning": "İnce ayar",
+    "player_show_current_time": "Geçerli saati göster",
+    "player_show_current_time_subtitle": "Oynatma duraklatıldığında oynatıcıdaki geçerli saati gösterin.",
     "player_show_finish_time": "Tahmini bitiş saatini göster",
     "player_show_finish_time_subtitle": "Oynatıcı kontrollerinde videonun tahmini bitiş saatini gösterir.",
     "player_shuffle_on": "Karışık oynatma açık",
@@ -121546,7 +121680,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "İzlendi",
-    "watched_repeat_count_accessibility": "%d kez izlendi"
+    "watched_repeat_count_accessibility": "%d kez izlendi",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "uk": {
     "about_check_updates": "Перевірити оновлення",
@@ -123140,6 +123276,8 @@
     "player_searching_sources": "Пошук джерел…",
     "player_seek_click_to_seek": "Натисніть, щоб перемотати",
     "player_seek_fine_tuning": "Тонка настройка",
+    "player_show_current_time": "Показати поточний час",
+    "player_show_current_time_subtitle": "Показувати поточний час у плеєрі під час призупинення відтворення.",
     "player_show_finish_time": "Показувати приблизний час завершення",
     "player_show_finish_time_subtitle": "Показувати приблизний час завершення відео в елементах керування програвачем.",
     "player_shuffle_on": "Перемішування ввімкнено",
@@ -125120,7 +125258,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Переглянуто",
-    "watched_repeat_count_accessibility": "Переглянуто %d разів"
+    "watched_repeat_count_accessibility": "Переглянуто %d разів",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "vi": {
     "about_check_updates": "Kiểm tra cập nhật",
@@ -126714,6 +126854,8 @@
     "player_searching_sources": "Đang tìm kiếm nguồn…",
     "player_seek_click_to_seek": "Bấm để tua",
     "player_seek_fine_tuning": "Tinh chỉnh",
+    "player_show_current_time": "Hiển thị thời gian hiện tại",
+    "player_show_current_time_subtitle": "Hiển thị thời gian hiện tại trong trình phát khi quá trình phát lại bị tạm dừng.",
     "player_show_finish_time": "Hiện thời gian kết thúc dự kiến",
     "player_show_finish_time_subtitle": "Hiển thị thời gian kết thúc dự kiến trong phần điều khiển trình phát.",
     "player_shuffle_on": "Đang phát ngẫu nhiên",
@@ -128694,7 +128836,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Đã xem",
-    "watched_repeat_count_accessibility": "Đã xem %d lần"
+    "watched_repeat_count_accessibility": "Đã xem %d lần",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "zh-CN": {
     "about_check_updates": "检查更新",
@@ -130288,6 +130432,8 @@
     "player_searching_sources": "搜索来源...",
     "player_seek_click_to_seek": "点击跳转",
     "player_seek_fine_tuning": "微调",
+    "player_show_current_time": "显示当前时间",
+    "player_show_current_time_subtitle": "播放暂停时在播放器中显示当前时间。",
     "player_show_finish_time": "显示预计结束时间",
     "player_show_finish_time_subtitle": "在播放器控制界面显示视频的预计结束时间。",
     "player_shuffle_on": "随机播放已开启",
@@ -132268,7 +132414,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "已观看",
-    "watched_repeat_count_accessibility": "已观看 %d 次"
+    "watched_repeat_count_accessibility": "已观看 %d 次",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "zh-TW": {
     "about_check_updates": "檢查更新",
@@ -133862,6 +134010,8 @@
     "player_searching_sources": "搜尋來源...",
     "player_seek_click_to_seek": "點擊跳轉",
     "player_seek_fine_tuning": "微調",
+    "player_show_current_time": "顯示當前時間",
+    "player_show_current_time_subtitle": "在播放暫停時於播放器中顯示目前時間。",
     "player_show_finish_time": "顯示預計結束時間",
     "player_show_finish_time_subtitle": "在播放器控制介面顯示影片的預計結束時間。",
     "player_shuffle_on": "隨機播放已開啟",
@@ -135842,6 +135992,8 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "已觀看",
-    "watched_repeat_count_accessibility": "已觀看 %d 次"
+    "watched_repeat_count_accessibility": "已觀看 %d 次",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   }
 }

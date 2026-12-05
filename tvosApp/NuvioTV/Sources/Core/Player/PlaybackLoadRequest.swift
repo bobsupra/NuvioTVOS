@@ -3,19 +3,34 @@ import Darwin
 import AVFoundation
 
 struct PlaybackCacheFileIdentity: Equatable, Sendable {
-    let infoHash: String
-    let fileIndex: Int
+    let cacheKey: String
 
     init?(infoHash: String?, fileIndex: Int?) {
         guard let rawHash = infoHash, let fileIndex, fileIndex >= 0 else { return nil }
         let hash = rawHash.lowercased()
         guard (hash.count == 40 || hash.count == 64),
               hash.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
-        self.infoHash = hash
-        self.fileIndex = fileIndex
+        self.cacheKey = "torrent:\(hash):\(fileIndex)"
     }
 
-    var cacheKey: String { "torrent:\(infoHash):\(fileIndex)" }
+    /// Stable content identity parsed from a stremthru store reference embedded in the stream URL,
+    /// e.g. `st:store:rd:OJLZNEPKVV7JY`. The store file id is per-file unique and does not change
+    /// when the debrid service mints a fresh download link, so it survives URL churn without the
+    /// collision risk of `mediaKey`. The volatile download link in the same URL is ignored.
+    init?(storeRef source: String?) {
+        guard let source, !source.isEmpty else { return nil }
+        let candidates = [source, source.removingPercentEncoding].compactMap { $0 }
+        for text in candidates {
+            guard let range = text.range(
+                of: "st:store:[a-z0-9]+:[A-Za-z0-9]+", options: .regularExpression
+            ) else { continue }
+            let parts = text[range].split(separator: ":")
+            guard parts.count == 4 else { continue }
+            self.cacheKey = "store:\(parts[2]):\(parts[3])"
+            return
+        }
+        return nil
+    }
 }
 
 /// Everything required to open a stream on any playback backend.

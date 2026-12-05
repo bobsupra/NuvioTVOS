@@ -11,13 +11,17 @@ struct PauseOverlayView: View {
     let cast: [String]
     let logoURL: URL?
 
+    @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
+
     var body: some View {
         ZStack(alignment: .topTrailing) {
             gradients
 
-            PauseClock()
-                .padding(.top, 50)
-                .padding(.trailing, 60)
+            if playerShowCurrentTime {
+                PauseClock()
+                    .padding(.top, 50)
+                    .padding(.trailing, 60)
+            }
 
             VStack(alignment: .leading, spacing: 14) {
                 Spacer()

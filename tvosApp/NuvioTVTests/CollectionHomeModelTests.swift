@@ -361,4 +361,62 @@ final class CollectionHomeModelTests: XCTestCase {
         XCTAssertEqual(tmdbSource.filters?.withoutOriginalLanguage, "fr")
         XCTAssertEqual(tmdbSource.filters?.voteAverageGte, 7.0)
     }
+
+    // MARK: - Pagination (relocated to CollectionHomeModel in the transient-tab refactor)
+    // Addon-branch coverage lives in CollectionFolderPaginationTests (SearchHistoryTests.swift).
+    // These cover the non-addon branch (now shared via the relocated helper) + empty short-circuit.
+
+    private func makeMetas(_ count: Int) -> [NuvioMeta] {
+        (0..<count).map { NuvioMeta(id: "m\($0)", name: "Meta \($0)", type: "movie") }
+    }
+
+    func testCalculatePaginationNonAddonUsesNextSkipAndKeepsAllItems() {
+        // Non-addon (e.g. tmdb) does not truncate and cursors by server nextSkip.
+        let source = NuvioCollectionSource(provider: "tmdb")
+        let page = CatalogPage(items: makeMetas(5), hasMore: true, page: 1, nextSkip: 100)
+        let result = CollectionHomeModel.calculatePagination(
+            page: page, source: source, requestedCursor: 20, pageSize: 3
+        )
+        XCTAssertEqual(result.displayItems.count, 5) // no truncation
+        XCTAssertEqual(result.nextCursor, 100)       // page.nextSkip
+        XCTAssertTrue(result.hasMore)
+    }
+
+    func testCalculatePaginationNonAddonFallsBackToRequestedCursorWhenNoNextSkip() {
+        let source = NuvioCollectionSource(provider: "tmdb")
+        let page = CatalogPage(items: makeMetas(2), hasMore: false, page: 1, nextSkip: nil)
+        let result = CollectionHomeModel.calculatePagination(
+            page: page, source: source, requestedCursor: 20, pageSize: 3
+        )
+        XCTAssertEqual(result.displayItems.count, 2)
+        XCTAssertEqual(result.nextCursor, 20) // fallback to requestedCursor
+        XCTAssertFalse(result.hasMore)
+    }
+
+    func testCalculatePaginationNonAddonEmptyHasNoMore() {
+        let source = NuvioCollectionSource(provider: "tmdb")
+        let page = CatalogPage(items: [], hasMore: true, page: 0, nextSkip: 50)
+        let result = CollectionHomeModel.calculatePagination(
+            page: page, source: source, requestedCursor: 0, pageSize: 3
+        )
+        XCTAssertTrue(result.displayItems.isEmpty)
+        XCTAssertFalse(result.hasMore) // empty short-circuits even with page.hasMore
+    }
+
+    // MARK: - Nested transient-tab identity
+
+    /// The transient folder stack depth-tags collectionID ("browse:<depth>:<folderID>") so two
+    /// folders sharing a folderID at different nesting depths map to distinct Tab values.
+    func testDepthTaggedCollectionIDsAreDistinctForSameFolder() {
+        let profileID = "prof"
+        let folderID = "shared-folder"
+        let depth0 = CollectionHomeID(
+            profileID: profileID, collectionID: "browse:0:\(folderID)", folderID: folderID
+        )
+        let depth1 = CollectionHomeID(
+            profileID: profileID, collectionID: "browse:1:\(folderID)", folderID: folderID
+        )
+        XCTAssertNotEqual(depth0, depth1)
+        XCTAssertNotEqual(depth0.key, depth1.key)
+    }
 }

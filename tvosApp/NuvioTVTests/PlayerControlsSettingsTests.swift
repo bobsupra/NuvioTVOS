@@ -2904,6 +2904,54 @@ extension PlayerControlsSettingsTests {
     }
 
     @MainActor
+    func testSkipEndingWithAutoPlayStartsNextEpisodeInsteadOfSeekingToTheEnd() {
+        let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
+        let resolver = DeferredNextStreamResolver()
+        defer {
+            resolver.release(nil)
+            model.cancelStartupBenchmark()
+            model.shutdown()
+        }
+        let current = NuvioVideo(id: "series:2:20", title: "Episode 20", season: 2, episode: 20)
+        let next = NuvioVideo(id: "series:2:21", title: "Episode 21", season: 2, episode: 21, released: "2012-03-03T00:00:00.000Z")
+        model.configureNextEpisode(
+            episodes: [current, next],
+            current: current,
+            autoPlayEnabled: true,
+            autoPlayCountdownSeconds: 10,
+            resolver: { _, _ in await resolver.resolve() }
+        )
+        model.time = PlayerTime(current: 1_294, duration: 1_323.2)
+        model.status = .playing
+
+        // An IntroDB outro that ends on the file's last frame.
+        model.skipInterval(SkipInterval(startTime: 1_293.6, endTime: 1_323.2, type: "outro", provider: "introdb"))
+
+        XCTAssertTrue(model.isAdvancingEpisode)
+    }
+
+    @MainActor
+    func testSkipEndingWithoutAutoPlayStaysOnTheCurrentEpisode() {
+        let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
+        defer { model.shutdown() }
+        let current = NuvioVideo(id: "series:2:20", title: "Episode 20", season: 2, episode: 20)
+        let next = NuvioVideo(id: "series:2:21", title: "Episode 21", season: 2, episode: 21, released: "2012-03-03T00:00:00.000Z")
+        model.configureNextEpisode(
+            episodes: [current, next],
+            current: current,
+            autoPlayEnabled: false,
+            autoPlayCountdownSeconds: 10,
+            resolver: { _, _ in nil }
+        )
+        model.time = PlayerTime(current: 1_294, duration: 1_323.2)
+        model.status = .playing
+
+        model.skipInterval(SkipInterval(startTime: 1_293.6, endTime: 1_323.2, type: "outro", provider: "introdb"))
+
+        XCTAssertFalse(model.isAdvancingEpisode)
+    }
+
+    @MainActor
     func testNextEpisodeResolutionKeepsFreshClockAndCancelsPauseOverlayWork() async {
         let coordinator = PlaybackSessionCoordinator(aetherControllerFactory: { nil })
         let model = PlayerViewModel(

@@ -366,7 +366,12 @@ struct PosterCard: View {
                     didFinishTrailerPreview = false
                 } else {
                     landscapePreloadArmed = false
-                    cancelTrailerPreview()
+                    // Focus moved on: the artwork is back in the same frame as the trailer
+                    // goes. With the trailer's 0.32 s fade, the card showed empty for a few
+                    // frames as the row moved, the trailer gone and the artwork barely in.
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) { cancelTrailerPreview() }
                 }
             }
             // An unfocused card's key is a constant: its task returns at once as it appears and
@@ -1477,11 +1482,13 @@ struct TrailerPlayerSurface: UIViewRepresentable {
     }
 }
 
-/// Holds `TrailerPreviewPlayer`'s `AVPlayer` in `@StateObject` so parent body
-/// rebuilds never eagerly allocate and discard a throwaway `AVPlayer` (and its
-/// `PlayerRemoteXPC` connection) on the main thread, and detaches/releases the
-/// active `AVPlayerItem` off the main thread when the preview leaves.
-private final class TrailerPreviewPlayerHolder: ObservableObject {
+/// Holds an `AVPlayer` for SwiftUI trailer surfaces so body rebuilds never
+/// eagerly allocate and discard a throwaway `AVPlayer` (and its `PlayerRemoteXPC`
+/// connection) on the main thread, tracks playback time from a periodic observer
+/// instead of synchronous `currentTime()` calls, and detaches/releases active
+/// `AVPlayerItem` instances off the main thread.
+// Main-actor confined for all UI/layer state; only `releasePlayerOffMain` touches `teardownQueue`.
+class TrailerPlayerHolder: ObservableObject, @unchecked Sendable {
     private static let teardownQueue = DispatchQueue(
         label: "tv.nuvio.trailer-preview.teardown",
         qos: .utility
@@ -1491,6 +1498,9 @@ private final class TrailerPreviewPlayerHolder: ObservableObject {
     weak var attachedLayer: AVPlayerLayer?
     var latestPlaybackSeconds: Double = 0
     var latestPlaybackSource: TrailerPlaybackSource?
+
+    private var timeObserverToken: Any?
+    private weak var timeObserverPlayer: AVPlayer?
 
     init() {
         player = AVPlayer()
@@ -1508,7 +1518,43 @@ private final class TrailerPreviewPlayerHolder: ObservableObject {
     }
 
     @MainActor
+    func trackPlaybackTime(
+        on player: AVPlayer,
+        interval: CMTime = CMTime(seconds: 0.25, preferredTimescale: 600),
+        onTick: ((Double, Double) -> Void)? = nil
+    ) {
+        cleanupTimeObserver()
+        timeObserverPlayer = player
+        timeObserverToken = player.addPeriodicTimeObserver(
+            forInterval: interval,
+            queue: .main
+        ) { [weak self, weak player] time in
+            let seconds = time.seconds
+            let duration = onTick == nil
+                ? .nan
+                : player?.currentItem?.duration.seconds ?? .nan
+            guard seconds.isFinite && seconds >= 0 else { return }
+            MainActor.assumeIsolated {
+                if seconds > 0.1 {
+                    self?.latestPlaybackSeconds = seconds
+                }
+                onTick?(seconds, duration)
+            }
+        }
+    }
+
+    @MainActor
+    func cleanupTimeObserver() {
+        if let token = timeObserverToken, let observerPlayer = timeObserverPlayer {
+            observerPlayer.removeTimeObserver(token)
+        }
+        timeObserverToken = nil
+        timeObserverPlayer = nil
+    }
+
+    @MainActor
     func detachAndReleasePlayer() {
+        cleanupTimeObserver()
         attachedLayer?.player = nil
         attachedLayer = nil
         latestPlaybackSeconds = 0
@@ -1528,8 +1574,13 @@ private final class TrailerPreviewPlayerHolder: ObservableObject {
 
     deinit {
         if Thread.isMainThread {
+            if let token = timeObserverToken, let observerPlayer = timeObserverPlayer {
+                observerPlayer.removeTimeObserver(token)
+            }
             attachedLayer?.player = nil
         }
+        timeObserverToken = nil
+        timeObserverPlayer = nil
         attachedLayer = nil
         guard let oldPlayer = player else { return }
         Self.releasePlayerOffMain(oldPlayer)
@@ -1548,12 +1599,10 @@ struct TrailerPreviewPlayer: View {
     var onPlaybackProgress: ((Double, Double) -> Void)? = nil
     var onPlaybackUnavailable: (() -> Void)? = nil
 
-    @StateObject private var playerHolder = TrailerPreviewPlayerHolder()
+    @StateObject private var playerHolder = TrailerPlayerHolder()
     @State private var isRenderReady = false
     @State private var currentPlaybackSource: TrailerPlaybackSource?
     @State private var diagnosticObserver: TrailerAVPlayerDiagnosticObserver?
-    @State private var timeObserverToken: Any?
-    @State private var timeObserverPlayer: AVPlayer?
     @State private var itemStatusObserver: NSKeyValueObservation?
     @State private var failedToEndObserver: NSObjectProtocol?
     @State private var didReportUnavailable = false
@@ -1626,7 +1675,7 @@ struct TrailerPreviewPlayer: View {
             isRenderReady = false
             diagnosticObserver?.invalidate()
             diagnosticObserver = nil
-            cleanupTimeObserver()
+            playerHolder.cleanupTimeObserver()
             cleanupFailureObservers()
             let seconds = playerHolder.latestPlaybackSeconds
             if seconds > 0.1 && !seconds.isNaN && !seconds.isInfinite {
@@ -1660,7 +1709,7 @@ struct TrailerPreviewPlayer: View {
         isPlaybackUnavailable = false
         diagnosticObserver?.invalidate()
         diagnosticObserver = nil
-        cleanupTimeObserver()
+        playerHolder.cleanupTimeObserver()
         cleanupFailureObservers()
         if playerHolder.player?.currentItem != nil {
             playerHolder.detachAndReleasePlayer()
@@ -1702,39 +1751,19 @@ struct TrailerPreviewPlayer: View {
     }
 
     private func setupTimeObserver(for player: AVPlayer) {
-        cleanupTimeObserver()
         let metaId = meta.id
         let source = currentPlaybackSource
         let progressCallback = onPlaybackProgress
-        let holder = playerHolder
-        timeObserverPlayer = player
-        timeObserverToken = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
-            queue: .main
-        ) { [weak player] time in
-            let seconds = time.seconds
-            let duration = progressCallback == nil
-                ? .nan
-                : player?.currentItem?.duration.seconds ?? .nan
-            let shouldReportProgress = progressCallback != nil && seconds.isFinite && seconds >= 0
-                && duration.isFinite && duration > 0
-            let shouldRecordHandoff = seconds > 0.1 && seconds.isFinite
-            if shouldReportProgress || shouldRecordHandoff {
-                MainActor.assumeIsolated {
-                    if shouldRecordHandoff {
-                        holder.latestPlaybackSeconds = seconds
-                    }
-                    if shouldReportProgress {
-                        progressCallback?(seconds, duration)
-                    }
-                    if shouldRecordHandoff {
-                        TrailerPlaybackHandoff.shared.recordHandoff(
-                            metaId: metaId,
-                            time: seconds,
-                            playbackSource: source
-                        )
-                    }
-                }
+        playerHolder.trackPlaybackTime(on: player) { seconds, duration in
+            if let progressCallback, duration.isFinite, duration > 0 {
+                progressCallback(seconds, duration)
+            }
+            if seconds > 0.1 {
+                TrailerPlaybackHandoff.shared.recordHandoff(
+                    metaId: metaId,
+                    time: seconds,
+                    playbackSource: source
+                )
             }
         }
     }
@@ -1760,14 +1789,6 @@ struct TrailerPreviewPlayer: View {
                 self.reportPlaybackUnavailable()
             }
         }
-    }
-
-    private func cleanupTimeObserver() {
-        if let token = timeObserverToken, let observerPlayer = timeObserverPlayer {
-            observerPlayer.removeTimeObserver(token)
-        }
-        timeObserverToken = nil
-        timeObserverPlayer = nil
     }
 
     private func cleanupFailureObservers() {
