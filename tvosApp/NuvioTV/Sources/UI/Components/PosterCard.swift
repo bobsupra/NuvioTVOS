@@ -2026,9 +2026,9 @@ struct OptionalMoveCommandHandler: ViewModifier {
 #endif
 
 #if canImport(UIKit)
-/// Liquid Glass surface shared by collection folder covers and loading cards, so
-/// the two cannot drift apart. tvOS 26+ uses real `glassEffect`; older systems
-/// get frosted material.
+/// The surface shared by collection folder covers and loading cards, so the two
+/// cannot drift apart. These are content, and Apple keeps Liquid Glass out of
+/// the content layer, so the surface is a frosted material on every Apple TV.
 struct LiquidGlassSurface: ViewModifier {
     let cornerRadius: CGFloat
     var prominent: Bool = false
@@ -2053,46 +2053,19 @@ struct LiquidGlassSurface: ViewModifier {
                     )
                 )
         } else {
-            #if os(tvOS)
-            if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-                content
-                    .background(
-                        Color.white.opacity(prominent ? 0.16 : 0.08),
-                        in: shape
-                    )
-                    .glassEffect(.regular, in: shape)
-            } else {
-                content
-                    .background(.ultraThinMaterial, in: shape)
-                    .background(
-                        Color.white.opacity(prominent ? 0.16 : 0.08),
-                        in: shape
-                    )
-            }
-            #else
             content
                 .background(.ultraThinMaterial, in: shape)
                 .background(Color.white.opacity(prominent ? 0.16 : 0.08), in: shape)
-            #endif
         }
     }
 }
 
-/// Liquid Glass surface modifier for card shapes (posters, landscape cards, episode tiles).
-/// Uses native frosted glass only while focused; unfocused cards retain the
-/// specular highlight with a lightweight translucent fill.
-///
-/// Real glass is costly to create and to redraw while the card scales or expands, and it
-/// redraws whenever what is behind it changes. So it comes in once focus has rested on the
-/// card (and the card has finished changing shape); while focus moves across a row the cheap
-/// fill stands in for it. A card whose artwork covers it (`coveredByArtwork`) gets no live
-/// glass at all: there it would only show while the artwork loads.
-///
-/// The specular gradient border is drawn through a mask, for every card, every frame a row
-/// moves; resting cards get a plain border of the same brightness, the focused one the gradient.
+/// The surface for card shapes (posters, landscape cards, episode tiles): a frosted
+/// material while focused and a light translucent fill at rest. Cards are content, and
+/// Apple keeps Liquid Glass out of the content layer, so there is no live glass here and
+/// no drawn border or highlight. A card whose artwork covers it (`coveredByArtwork`)
+/// gets no fill at all: there it would only show while the artwork loads.
 struct LiquidGlassCardModifier: ViewModifier {
-    static let glassSettleDelay: UInt64 = 450_000_000
-
     let cornerRadius: CGFloat
     var isFocused: Bool = false
     var isEnabled: Bool = true
@@ -2103,7 +2076,6 @@ struct LiquidGlassCardModifier: ViewModifier {
     var coveredByArtwork: Bool = false
 
     @Environment(\.cardAppearance) private var cardAppearance
-    @State private var glassSettled = false
 
     private var amoled: Bool { cardAppearance.amoled }
     private var amoledSurfaces: Bool { cardAppearance.amoledSurfaces }
@@ -2112,33 +2084,8 @@ struct LiquidGlassCardModifier: ViewModifier {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
     }
 
-    private struct SettleKey: Hashable {
-        let focused: Bool
-        let layout: Bool
-    }
-
     @ViewBuilder
     private var cardFill: some View {
-        #if os(tvOS)
-        if isFocused {
-            if #available(tvOS 26.0, *) {
-                if glassSettled {
-                    shape
-                        .fill(Color.white.opacity(0.16))
-                        .glassEffect(.regular, in: shape)
-                } else {
-                    shape.fill(Color.white.opacity(0.16))
-                }
-            } else {
-                shape
-                    .fill(.ultraThinMaterial)
-                    .overlay(shape.fill(Color.white.opacity(0.14)))
-            }
-        } else {
-            shape
-                .fill(Color.white.opacity(0.07))
-        }
-        #else
         if isFocused {
             shape
                 .fill(.ultraThinMaterial)
@@ -2146,22 +2093,10 @@ struct LiquidGlassCardModifier: ViewModifier {
         } else {
             shape.fill(Color.white.opacity(0.07))
         }
-        #endif
     }
 
     func body(content: Content) -> some View {
         styled(content)
-            .task(id: SettleKey(focused: isFocused && isEnabled && !coveredByArtwork, layout: layoutKey)) {
-                if glassSettled { glassSettled = false }
-                guard isFocused, isEnabled, !coveredByArtwork else { return }
-                do {
-                    try await Task.sleep(nanoseconds: Self.glassSettleDelay)
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, isFocused else { return }
-                glassSettled = true
-            }
     }
 
     @ViewBuilder
@@ -2182,26 +2117,6 @@ struct LiquidGlassCardModifier: ViewModifier {
                     // one shape less to draw for every card while rows move and cards resize.
                     if !coveredByArtwork {
                         cardFill
-                    }
-                }
-                .overlay {
-                    if isFocused {
-                        // Apple TV liquid glass specular reflection border
-                        shape
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [
-                                        Color.white.opacity(0.55),
-                                        Color.white.opacity(0.20),
-                                        Color.white.opacity(0.35)
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 1.5
-                            )
-                    } else {
-                        shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1.0)
                     }
                 }
         } else {
@@ -2235,27 +2150,8 @@ struct PosterCardSurface: ViewModifier {
                         lineWidth: isFocused ? 1.5 : 1
                     )
                 }
-        } else if glass {
-            content
-                .overlay {
-                    if isFocused {
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(0.55),
-                                    Color.white.opacity(0.20),
-                                    Color.white.opacity(0.35)
-                                ],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.5
-                        )
-                    } else {
-                        shape.strokeBorder(Color.white.opacity(0.16), lineWidth: 1.0)
-                    }
-                }
         } else {
+            // No drawn border or highlight: the focus effect marks the focused card.
             content
         }
     }
@@ -2272,46 +2168,12 @@ struct LiquidGlassBadgeModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        // A badge is a label, not a control: a material behind it while its card is focused,
+        // and no drawn border or highlight.
         if isFocused {
-            #if os(tvOS)
-            if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-                content
-                    .glassEffect(.regular, in: shape)
-                    .overlay(
-                        shape.strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.40), Color.white.opacity(0.12)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                    )
-            } else {
-                content
-                    .background(.ultraThinMaterial, in: shape)
-                    .overlay(
-                        shape.strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
-                    )
-            }
-            #else
-            content
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(
-                    shape.strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
-                )
-            #endif
+            content.background(.ultraThinMaterial, in: shape)
         } else {
-            content.overlay(
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.28), Color.white.opacity(0.08)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
-            )
+            content
         }
     }
 }
