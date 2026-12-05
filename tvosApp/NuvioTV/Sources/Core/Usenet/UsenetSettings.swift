@@ -13,8 +13,14 @@ struct UsenetSavedServer: Codable, Identifiable, Equatable, Hashable {
     var username: String
     var connections: Int
     var isEnabled: Bool = true
+    /// 1 (first) to 5. Servers with the same priority share the articles; a lower priority
+    /// only gets what the higher ones lack. nil in servers saved before there was this
+    /// (`UsenetSettings.servers(store:)` fills it in).
+    var priority: Int? = nil
 
     var displayName: String { name.isEmpty ? host : name }
+
+    static let priorities = 1...5
 
     func config(password: String) -> UsenetServerConfig {
         UsenetServerConfig(
@@ -23,7 +29,8 @@ struct UsenetSavedServer: Codable, Identifiable, Equatable, Hashable {
             useSSL: useSSL,
             username: username.isEmpty ? nil : username,
             password: password.isEmpty ? nil : password,
-            maxConnections: connections
+            maxConnections: connections,
+            priority: priority.map { min(Self.priorities.upperBound, max(Self.priorities.lowerBound, $0)) }
         )
     }
 }
@@ -96,10 +103,36 @@ enum UsenetSettings {
         store.set(pipelineOptions.contains(value) ? value : 1, forKey: pipelineKey)
     }
 
+    /// The saved servers in their saved order. One saved before servers had a priority gets the
+    /// priority of its place in the list (the first 1, the second 2, …, 5 at most): until then
+    /// each server only filled in what the ones before it lacked, and it still does.
     static func servers(store: UserDefaults = ProfileSettings.current) -> [UsenetSavedServer] {
         guard let data = store.data(forKey: serversKey),
               let servers = try? JSONDecoder().decode([UsenetSavedServer].self, from: data) else { return [] }
-        return servers
+        return withPriorities(servers)
+    }
+
+    static func withPriorities(_ servers: [UsenetSavedServer]) -> [UsenetSavedServer] {
+        servers.enumerated().map { index, server in
+            var server = server
+            if server.priority == nil {
+                server.priority = min(UsenetSavedServer.priorities.upperBound, index + 1)
+            }
+            return server
+        }
+    }
+
+    /// The priority a new server starts with: after every saved one (a backup), 1 for the first.
+    static func newServerPriority(store: UserDefaults = ProfileSettings.current) -> Int {
+        let highest = servers(store: store).compactMap(\.priority).max() ?? 0
+        return min(UsenetSavedServer.priorities.upperBound, highest + 1)
+    }
+
+    /// Ordered by priority, the saved order within one priority.
+    static func byPriority(_ servers: [UsenetSavedServer]) -> [UsenetSavedServer] {
+        servers.enumerated()
+            .sorted { ($0.element.priority ?? Int.max, $0.offset) < ($1.element.priority ?? Int.max, $1.offset) }
+            .map(\.element)
     }
 
     static func setServers(_ servers: [UsenetSavedServer], store: UserDefaults = ProfileSettings.current) {
@@ -126,9 +159,9 @@ enum UsenetSettings {
         UsenetCredentialStore.remove(forServerID: id)
     }
 
-    /// The enabled servers from Settings, in their saved order.
+    /// The enabled servers from Settings, by priority (the saved order within one).
     static func configuredServers(store: UserDefaults = ProfileSettings.current) -> [UsenetServerConfig] {
-        servers(store: store).filter(\.isEnabled).map {
+        byPriority(servers(store: store)).filter(\.isEnabled).map {
             $0.config(password: UsenetCredentialStore.password(forServerID: $0.id))
         }
     }
@@ -202,14 +235,25 @@ enum UsenetSettings {
 
     /// Servers for a stream: the add-on's (unless you prefer your own), then
     /// yours as the fallback for articles the first ones are missing.
+    ///
+    /// The add-on's servers without a priority come first, each in turn, as they always did.
+    /// Those with one (`?priority=N` in their URL) join yours by priority, ahead of yours with
+    /// the same one. `UsenetConnectionPool` lets neighbouring servers with the same priority
+    /// share the articles.
     static func servers(for spec: UsenetStreamSpec, store: UserDefaults = ProfileSettings.current) -> [UsenetServerConfig] {
         let own = configuredServers(store: store)
         if prefersOwnServers(store: store), !own.isEmpty { return own }
-        var result = spec.servers
-        for server in own where !result.contains(where: { $0.host == server.host && $0.username == server.username }) {
-            result.append(server)
+        return merged(addon: spec.servers, own: own)
+    }
+
+    static func merged(addon: [UsenetServerConfig], own: [UsenetServerConfig]) -> [UsenetServerConfig] {
+        let ownAdded = own.filter { server in
+            !addon.contains { $0.host == server.host && $0.username == server.username }
         }
-        return result
+        let ranked = (addon.filter { $0.priority != nil } + ownAdded).enumerated()
+            .sorted { ($0.element.priority ?? Int.max, $0.offset) < ($1.element.priority ?? Int.max, $1.offset) }
+            .map(\.element)
+        return addon.filter { $0.priority == nil } + ranked
     }
 }
 
