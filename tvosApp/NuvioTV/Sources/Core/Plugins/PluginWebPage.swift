@@ -34,7 +34,7 @@ h3 { font-size: 16px; margin: 0; }
 .muted { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .error { color: var(--danger); }
 .okText { color: var(--ok); }
-input[type=text], input[type=password], select {
+input[type=text], input[type=password], input[type=number], input[type=email], input[type=url], textarea, select {
   width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: var(--field); color: var(--text); font: inherit;
 }
 button { padding: 8px 13px; border-radius: 9px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; cursor: pointer; }
@@ -60,6 +60,16 @@ a.button { display: inline-block; padding: 8px 13px; border-radius: 9px; border:
 input.small { width: 72px; }
 select.auto { width: auto; }
 h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
+.cs3win { border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin-top: 10px; background: var(--card); }
+.cs3dialog { border-color: var(--accent); box-shadow: 0 6px 24px rgba(0,0,0,.22); }
+.cs3inactive { opacity: .45; pointer-events: none; }
+.cs3col > * + * { margin-top: 8px; }
+.cs3row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.cs3text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cs3tile { display: block; width: 100%; text-align: left; }
+.cs3off { opacity: .5; }
+.cs3slider { display: flex; gap: 10px; align-items: center; }
+.cs3slider input { flex: 1; }
 </style>
 </head>
 <body>
@@ -67,11 +77,12 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
   <header>
     <h1>Nuvio Plugins</h1>
     <p id="status">Connected to your Apple TV. Changes apply there right away.</p>
+    <p class="muted"><a href="cs3">CloudStream log</a></p>
   </header>
 
   <section class="card">
     <h2>Add a repository</h2>
-    <p class="muted">The link to a plugin manifest.json (a GitHub link works too) or a short code. The repository list syncs with your Nuvio account.</p>
+    <p class="muted">The link to a plugin manifest.json (a GitHub link works too), a CloudStream repository (repo.json, plugins.json) or a short code. The repository list syncs with your Nuvio account.</p>
     <div class="row">
       <input class="grow" id="repoUrl" type="text" placeholder="https://…/manifest.json" autocomplete="off" spellcheck="false">
       <button class="primary" id="addRepo">Add</button>
@@ -93,6 +104,8 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
   var state = null;
   var open = {};
   var logTimers = {};
+  // CloudStream settings screens open on this page, by provider.
+  var cs3Sessions = {};
 
   function api(path, body) {
     var options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Nuvio': '1' }, body: JSON.stringify(body) };
@@ -120,7 +133,11 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
   function button(label, onClick, cls) { return el('button', { text: label, onclick: onClick, class: cls || '' }); }
 
   function load() {
-    return api('state').then(function (result) { if (result.ok) { state = result; render(); } });
+    return api('state').then(function (result) {
+      if (!result.ok) return;
+      state = result;
+      render();
+    });
   }
 
   function apply(result, statusNode) {
@@ -167,7 +184,10 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
       status
     ]);
     card.querySelector('input[type=checkbox]').checked = !!repo.developer;
-    repo.scrapers.forEach(function (scraper) { card.appendChild(renderScraper(scraper, repo)); });
+    // The providers that are on first: one turned on or off moves there, or back, at once.
+    var first = repo.scrapers.filter(function (scraper) { return scraper.enabled; });
+    var rest = repo.scrapers.filter(function (scraper) { return !scraper.enabled; });
+    first.concat(rest).forEach(function (scraper) { card.appendChild(renderScraper(scraper, repo)); });
     return card;
   }
 
@@ -211,7 +231,7 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
           scraper.uploadedCode ? el('span', { class: 'badge', text: 'uploaded code' }) : null
         ])]),
         scraper.configPage ? el('a', { class: 'button', href: scraper.configPage, target: '_blank', rel: 'noopener', text: 'Configure' }) : null,
-        button('Settings', function () { show('settings', scraper, panel); }),
+        scraper.cs3 ? settingsButtonCS3(scraper, panel) : button('Settings', function () { show('settings', scraper, panel); }),
         button('Test', function () { show('test', scraper, panel); }),
         button('Logs', function () { show('logs', scraper, panel); })
       ]),
@@ -231,13 +251,354 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
 
   function show(kind, scraper, panel, keep) {
     stopLogs(scraper.id);
-    if (!keep && open[scraper.id] === kind) { open[scraper.id] = null; panel.className = 'panel hidden'; return; }
+    if (!keep && open[scraper.id] === kind) { open[scraper.id] = null; panel.className = 'panel hidden'; endCS3(scraper.id); return; }
+    if (kind !== 'cs3settings') endCS3(scraper.id);
     open[scraper.id] = kind;
     panel.className = 'panel';
     panel.textContent = '';
     if (kind === 'settings') renderSettings(scraper, panel);
+    if (kind === 'cs3settings') renderCS3Settings(scraper, panel);
     if (kind === 'test') renderTest(scraper, panel);
     if (kind === 'logs') renderLogs(scraper, panel);
+  }
+
+  // ---- A CloudStream plugin's own settings screen (as its gear opens it on the TV) ----
+
+  function settingsButtonCS3(scraper, panel) {
+    var b = button('Settings', function () { show('cs3settings', scraper, panel); });
+    if (!scraper.cs3Settings) {
+      b.disabled = true;
+      b.title = 'Known once the plugin has loaded: turn it on first. Plugins without settings of their own have none here.';
+    }
+    return b;
+  }
+
+  function endCS3(id) {
+    var session = cs3Sessions[id];
+    if (!session) return;
+    clearTimeout(session.timer);
+    delete cs3Sessions[id];
+    if (session.token && !session.ended) api('cs3/settings/leave', { token: session.token });
+  }
+
+  function renderCS3Settings(scraper, panel) {
+    var session = cs3Sessions[scraper.id];
+    if (session) {
+      // The page redrew: the same screen, in the new panel.
+      session.panel = panel; session.skeleton = null; session.version = null;
+      if (session.last && session.ended) { update(session, session.last); return; }
+      poll(session);
+      return;
+    }
+    session = { id: scraper.id, token: null, version: null, panel: panel, skeleton: null, timer: null, ended: false, last: null };
+    cs3Sessions[scraper.id] = session;
+    panel.appendChild(el('p', { class: 'muted', text: 'Opening the plugin’s settings on the Apple TV…' }));
+    api('cs3/settings/open', { id: scraper.id }).then(function (r) {
+      if (cs3Sessions[scraper.id] !== session) { if (r.token) api('cs3/settings/leave', { token: r.token }); return; }
+      session.token = r.token || null;
+      update(session, r);
+    });
+  }
+
+  function poll(session) {
+    if (!session.token || session.ended) return;
+    var version = session.version === null ? '' : String(session.version);
+    api('cs3/settings?token=' + encodeURIComponent(session.token) + '&version=' + version).then(function (r) { update(session, r); });
+  }
+
+  function schedule(session, ms) {
+    clearTimeout(session.timer);
+    session.timer = setTimeout(function () { poll(session); }, ms);
+  }
+
+  function act(session, node, action, value) {
+    return api('cs3/settings/action', { token: session.token, node: node, action: action, value: value === undefined ? null : value }).then(function (r) {
+      if (!r.ok && session.skeleton) { session.skeleton.notice.textContent = '✕ ' + (r.error || 'Failed'); session.skeleton.notice.className = 'muted error'; }
+      schedule(session, 250);
+      return r;
+    });
+  }
+
+  function update(session, r) {
+    if (cs3Sessions[session.id] !== session) return;
+    clearTimeout(session.timer);
+    var panel = session.panel;
+    if (!session.skeleton || session.skeleton.box.parentNode !== panel) {
+      panel.textContent = '';
+      var sk = { box: el('div'), status: el('p', { class: 'muted' }), notice: el('p', { class: 'muted' }), body: el('div'), footer: el('div', { class: 'row' }) };
+      sk.box.appendChild(sk.status); sk.box.appendChild(sk.notice); sk.box.appendChild(sk.body); sk.box.appendChild(sk.footer);
+      panel.appendChild(sk.box);
+      session.skeleton = sk;
+      // A new panel needs the windows again.
+      if (!r.windows && r.phase === 'open') { session.version = null; poll(session); }
+    }
+    var sk2 = session.skeleton;
+    if (!r.ok) {
+      sk2.status.textContent = '✕ ' + (r.error || 'Failed'); sk2.status.className = 'error';
+      sk2.body.textContent = ''; sk2.footer.textContent = '';
+      session.ended = true; session.last = r;
+      return;
+    }
+    sk2.notice.textContent = r.notice || ''; sk2.notice.className = 'muted';
+    sk2.footer.textContent = '';
+    if (r.phase === 'opening') {
+      sk2.status.textContent = 'Opening the plugin’s settings on the Apple TV…' + (r.activity ? ' (' + r.activity + ')' : '');
+      sk2.status.className = 'muted';
+      sk2.footer.appendChild(button('Cancel', function () { endCS3(session.id); open[session.id] = null; panel.className = 'panel hidden'; }));
+      schedule(session, 800);
+    } else if (r.phase === 'open') {
+      sk2.status.textContent = 'The plugin’s own settings, the same screen as on the TV. Changes apply when you press Done (the plugin loads again).';
+      sk2.status.className = 'muted';
+      if (r.windows) { session.version = r.version; renderWindows(session, r.windows); }
+      sk2.footer.appendChild(button('Done', function () { act(session, null, 'done'); }, 'primary'));
+      schedule(session, 700);
+    } else if (r.phase === 'applying') {
+      sk2.status.textContent = 'Applying the settings: the plugin is loading again…'; sk2.status.className = 'muted';
+      sk2.body.textContent = '';
+      schedule(session, 800);
+    } else if (r.phase === 'finished') {
+      sk2.body.textContent = '';
+      sk2.status.textContent = r.applied ? '✓ Settings applied. The plugin uses them from its next search.' : 'Closed. Nothing was changed.';
+      sk2.status.className = r.applied ? 'muted okText' : 'muted';
+      if (r.problem !== null && r.problem !== undefined) { sk2.notice.textContent = '✕ The plugin’s screen stopped: ' + (r.problem || 'unknown error'); sk2.notice.className = 'muted error'; }
+      session.ended = true; session.last = r;
+    } else {
+      sk2.body.textContent = '';
+      sk2.status.textContent = '✕ ' + (r.message || r.error || 'Failed'); sk2.status.className = 'error';
+      session.ended = true; session.last = r;
+    }
+  }
+
+  function words(n) {
+    var t = (n.text || '').trim();
+    if (t) return t;
+    var l = (n.label || '').trim();
+    return l || null;
+  }
+  function isToggle(n) { return n.kind === 'checkbox' || n.kind === 'switch' || n.kind === 'radio'; }
+  function isContainer(n) { return n.kind === 'column' || n.kind === 'row' || n.kind === 'list'; }
+
+  // A toggle with one or two texts and nothing else: one row.
+  function toggleRow(n) {
+    if (n.kind !== 'row' && n.kind !== 'column') return null;
+    var parts = [];
+    (n.children || []).forEach(function (c) {
+      var kids = c.children || [];
+      if (c.kind === 'column' && kids.length && kids.every(function (k) { return k.kind === 'text' && !k.tappable; })) parts = parts.concat(kids);
+      else parts.push(c);
+    });
+    var toggles = parts.filter(isToggle);
+    var texts = parts.filter(function (p) { return p.kind === 'text' && !p.tappable && words(p); });
+    // Its buttons beside it (a provider's "TEST"), drawn after the row.
+    var extras = n.kind === 'row' ? parts.filter(isAction) : [];
+    if (toggles.length !== 1 || !texts.length || texts.length > 2 || toggles.length + texts.length + extras.length !== parts.length) return null;
+    var t = toggles[0];
+    if (words(t)) return { toggle: t, title: words(t), subtitle: words(texts[0]), extras: extras };
+    return { toggle: t, title: words(texts[0]) || '', subtitle: texts.length > 1 ? words(texts[1]) : null, extras: extras };
+  }
+
+  function isAction(n) {
+    if (n.kind === 'button' || n.kind === 'iconButton') return true;
+    return !!n.tappable && (n.kind === 'text' || n.kind === 'image' || n.kind === 'row' || n.kind === 'column');
+  }
+
+  // A tappable group of texts and pictures (a card).
+  function tappableTile(n) {
+    if (!n.tappable || (n.kind !== 'row' && n.kind !== 'column')) return null;
+    var texts = [];
+    function readable(c) {
+      if (isContainer(c)) return (c.children || []).every(readable);
+      if (c.kind === 'text') { var w = words(c); if (w) texts.push(w); return true; }
+      return c.kind === 'image' || c.kind === 'other';
+    }
+    if (!(n.children || []).every(readable)) return null;
+    // Marks (an arrow, "›", "▼") go; a leading picture (an emoji, a tick) goes before the title.
+    var meaningful = texts.filter(hasWords);
+    if (!meaningful.length) return null;
+    var title = meaningful[0];
+    if (!hasWords(texts[0]) && isPicture(texts[0])) title = texts[0] + ' ' + title;
+    return { title: title, subtitle: meaningful.length > 1 ? meaningful[1] : null };
+  }
+
+  function hasWords(text) { return /[\p{L}\p{N}]/u.test(text); }
+  function isPicture(text) { return /\p{Extended_Pictographic}|[\u2713\u2714\u2611]/u.test(text); }
+
+  // A tappable group holding only pictures: its label (or '').
+  function tappableImage(n) {
+    if (!n.tappable || !isContainer(n) || !(n.children || []).length) return null;
+    var label = null;
+    function pictures(c) {
+      if (isContainer(c)) return (c.children || []).every(pictures);
+      if (c.kind !== 'image') return false;
+      if (label === null) label = words(c);
+      return true;
+    }
+    if (!(n.children || []).every(pictures)) return null;
+    return label || '';
+  }
+
+  // A column's children; a plain text right before a field, dropdown or slider labels it.
+  function columnItems(nodes) {
+    var out = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i], next = nodes[i + 1];
+      if (next && (next.kind === 'field' || next.kind === 'dropdown' || next.kind === 'slider') &&
+          n.kind === 'text' && !n.tappable && !n.heading && words(n)) {
+        out.push({ node: next, label: words(n) }); i++;
+        continue;
+      }
+      out.push({ node: n, label: null });
+    }
+    return out;
+  }
+
+  function renderWindows(session, windows) {
+    var body = session.skeleton.body;
+    var active = document.activeElement;
+    var focusNode = active && active.getAttribute && body.contains(active) ? active.getAttribute('data-node') : null;
+    var typed = focusNode && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && typeof active.selectionStart === 'number'
+      ? { value: active.value, start: active.selectionStart, end: active.selectionEnd } : null;
+    body.textContent = '';
+    windows.forEach(function (win, index) {
+      var top = index === windows.length - 1;
+      var box = el('div', { class: 'cs3win' + (index > 0 ? ' cs3dialog' : '') + (top ? '' : ' cs3inactive') });
+      if (win.title) box.appendChild(el('h3', { text: win.title }));
+      var content = renderNode(session, win.root, false, null);
+      if (content) box.appendChild(content);
+      if (index > 0 && win.cancelable !== false) {
+        box.appendChild(el('div', { class: 'row', style: 'margin-top:10px' }, [button('Close', function () { act(session, null, 'close'); })]));
+      }
+      body.appendChild(box);
+    });
+    if (focusNode) {
+      var again = body.querySelector('[data-node="' + focusNode + '"]');
+      if (again) {
+        if (typed) again.value = typed.value;
+        again.focus();
+        if (typed && again.setSelectionRange) { try { again.setSelectionRange(typed.start, typed.end); } catch (e) {} }
+      }
+    }
+  }
+
+  function renderNode(session, n, inRow, label) {
+    var out = renderLeafOrGroup(session, n, inRow, label);
+    if (out && n.enabled === false) {
+      out.classList.add('cs3off');
+      if (/^(INPUT|BUTTON|SELECT|TEXTAREA)$/.test(out.tagName)) out.disabled = true;
+      Array.prototype.forEach.call(out.querySelectorAll('input,button,select,textarea'), function (x) { x.disabled = true; });
+    }
+    return out;
+  }
+
+  function renderLeafOrGroup(session, n, inRow, label) {
+    var click = function () { act(session, n.id, 'click'); };
+    if (isContainer(n)) {
+      var row = toggleRow(n);
+      if (row && !row.extras.length) return toggleEl(session, row.toggle, row.title, row.subtitle);
+      if (row) {
+        var withExtras = el('div', { class: 'cs3row' }, [toggleEl(session, row.toggle, row.title, row.subtitle)]);
+        withExtras.firstChild.style.flex = '1';
+        row.extras.forEach(function (x) { var v = renderNode(session, x, true, null); if (v) withExtras.appendChild(v); });
+        return withExtras;
+      }
+      var tile = tappableTile(n);
+      if (tile) return tileEl(tile.title, tile.subtitle, click);
+      var image = tappableImage(n);
+      if (image !== null) return button(image || '•', click);
+      if (n.kind === 'row') {
+        var line = el('div', { class: 'cs3row' });
+        (n.children || []).forEach(function (c) { var x = renderNode(session, c, true, null); if (x) line.appendChild(x); });
+        return line;
+      }
+      var column = el('div', { class: 'cs3col' });
+      columnItems(n.children || []).forEach(function (item) {
+        var x = renderNode(session, item.node, false, item.label);
+        if (x) column.appendChild(x);
+      });
+      return column;
+    }
+    var w = words(n);
+    switch (n.kind) {
+      case 'text':
+        if (!w || !(n.text || '').trim()) return null;
+        if (n.tappable) return inRow ? button(w, click) : tileEl(w, null, click);
+        return n.heading ? el('h3', { text: w }) : el('div', { class: 'cs3text', text: w });
+      case 'button':
+        return button(w || '…', click);
+      case 'iconButton':
+        return button(w || '•', click);
+      case 'image':
+        return n.tappable ? button(w || '•', click) : null;
+      case 'checkbox': case 'switch': case 'radio':
+        return toggleEl(session, n, w || label || '', null);
+      case 'field':
+        return fieldEl(session, n, label);
+      case 'dropdown': {
+        var select = el('select', { 'data-node': String(n.id) }, (n.options || []).map(function (option, i) {
+          return el('option', { value: String(i), text: String(option) });
+        }));
+        if (typeof n.selected === 'number') select.value = String(n.selected);
+        select.onchange = function () { act(session, n.id, 'select', parseInt(select.value, 10)); };
+        return el('div', { class: 'field' }, [(label || w) ? el('label', { text: label || w }) : null, select]);
+      }
+      case 'slider': {
+        var max = typeof n.max === 'number' && n.max > 0 ? n.max : 100;
+        var range = el('input', { type: 'range', min: '0', max: String(max), 'data-node': String(n.id) });
+        range.value = String(typeof n.value === 'number' ? n.value : 0);
+        var shown = el('span', { text: range.value });
+        range.oninput = function () { shown.textContent = range.value; };
+        range.onchange = function () { act(session, n.id, 'slide', parseInt(range.value, 10)); };
+        return el('div', { class: 'field' }, [label ? el('label', { text: label }) : null, el('div', { class: 'cs3slider' }, [range, shown])]);
+      }
+      case 'progress': {
+        var bar = el('progress');
+        if (typeof n.max === 'number' && n.max > 0) { bar.max = n.max; bar.value = Math.min(n.value || 0, n.max); }
+        return bar;
+      }
+      case 'page':
+        return el('p', { class: 'muted', text: 'The plugin shows a web page here, which Nuvio can’t display.' });
+      default:
+        return null;
+    }
+  }
+
+  function tileEl(title, subtitle, onClick) {
+    return el('button', { class: 'cs3tile', onclick: onClick }, [
+      el('b', { text: title }), subtitle ? el('div', { class: 'muted', text: subtitle }) : null
+    ]);
+  }
+
+  function toggleEl(session, t, title, subtitle) {
+    var input = el('input', { type: t.kind === 'radio' ? 'radio' : 'checkbox', 'data-node': String(t.id) });
+    input.checked = !!t.checked;
+    input.onchange = function () { act(session, t.id, 'click'); };
+    var label = el('label', { class: 'switch' + (t.enabled === false ? ' cs3off' : '') }, [input, el('span', {}, [
+      el('span', { text: title }), subtitle ? el('div', { class: 'muted', text: subtitle }) : null
+    ])]);
+    if (t.enabled === false) input.disabled = true;
+    return label;
+  }
+
+  function fieldEl(session, n, label) {
+    var kinds = { password: 'password', number: 'number', email: 'email', url: 'url' };
+    var input = n.input === 'multiline' ? el('textarea', { rows: '3' }) : el('input', { type: kinds[n.input] || 'text' });
+    input.setAttribute('data-node', String(n.id));
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('spellcheck', 'false');
+    input.value = n.text || '';
+    input.placeholder = n.hint || '';
+    var timer = null;
+    function send() { clearTimeout(timer); timer = null; return act(session, n.id, 'text', input.value); }
+    input.oninput = function () { clearTimeout(timer); timer = setTimeout(send, 400); };
+    input.onblur = function () { if (timer) send(); };
+    input.onkeydown = function (e) {
+      if (e.key === 'Enter' && n.input !== 'multiline') {
+        e.preventDefault();
+        send().then(function () { act(session, n.id, 'submit'); });
+      }
+    };
+    var title = label || n.label;
+    return el('div', { class: 'field' }, [title ? el('label', { text: title }) : null, input]);
   }
 
   function renderSettings(scraper, panel) {
@@ -410,6 +771,17 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
   document.getElementById('repoUrl').addEventListener('keydown', function (e) { if (e.key === 'Enter') document.getElementById('addRepo').click(); });
   document.getElementById('pluginsEnabled').onchange = function (e) { api('plugins-enabled', { enabled: e.target.checked }).then(function (r) { apply(r); }); };
   document.getElementById('autoUpdate').onchange = function (e) { api('auto-update', { enabled: e.target.checked }).then(function (r) { apply(r); }); };
+
+  // Leaving the page closes its settings screens on the TV (what was changed still applies).
+  window.addEventListener('pagehide', function () {
+    Object.keys(cs3Sessions).forEach(function (id) {
+      var session = cs3Sessions[id];
+      if (!session.token || session.ended) return;
+      try {
+        fetch('api/cs3/settings/leave', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-Nuvio': '1' }, body: JSON.stringify({ token: session.token }) });
+      } catch (e) {}
+    });
+  });
 
   load();
 })();

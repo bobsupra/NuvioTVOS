@@ -3801,7 +3801,8 @@ private struct IPTVChannelLogoImage<Placeholder: View>: View {
     }
 }
 
-private final class IPTVLogoImageCache: @unchecked Sendable {
+/// Small logos, downsampled and kept in memory: IPTV channels, and plugins in Settings.
+final class IPTVLogoImageCache: @unchecked Sendable {
     static let shared = IPTVLogoImageCache()
 
     private let cache: NSCache<NSURL, UIImage> = {

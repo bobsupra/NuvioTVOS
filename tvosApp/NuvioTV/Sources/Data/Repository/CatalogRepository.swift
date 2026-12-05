@@ -3724,10 +3724,13 @@ final class CinemetaCatalogRepository: CatalogRepository {
 
     private func fetch<T: Decodable>(_ url: URL) async throws -> T {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8
+        // A plugin's virtual add-on (a CloudStream extension's site) may take longer.
+        let virtual = PluginAddonRegistry.isVirtualAddon(url)
+        request.timeoutInterval = virtual ? PluginAddonURLProtocol.requestTimeout : 8
         request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        let session = virtual && Self.networkSessionOverrideForTesting == nil ? PluginAddonURLProtocol.session : Self.sessionForRequests
         // Catalog and meta GETs to add-ons are conditional (AddonHTTPCache); others are unchanged.
-        let data = try await AddonHTTPCache.data(for: request, session: Self.sessionForRequests)
+        let data = try await AddonHTTPCache.data(for: request, session: session)
         // Each concurrent add-on request gets its own decoder.
         do {
             return try JSONDecoder().decode(T.self, from: data)

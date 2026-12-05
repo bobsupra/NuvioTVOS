@@ -476,6 +476,9 @@ struct DetailsScreen: View {
                     }
                 )
                 .ignoresSafeArea()
+                // A CloudStream extension updated since it was converted is converted again
+                // as it searches: its progress over the picker, not behind it.
+                .cs3BusyGate()
             } else {
                 Color.black.ignoresSafeArea()
             }
@@ -639,6 +642,11 @@ struct DetailsScreen: View {
         isDetailsPlaybackContextActive = false
         cancelStartupRequest()
         cleanupPreFetchedResources()
+        // CloudStream work for this title stops (CS3Bridge); stopped stream searches run again
+        // when it opens the next time, rather than their part being taken as all there is.
+        if CS3Runtime.shared.stop([.details, .streams]) > 0 {
+            StreamsRepository.shared.forgetUnfinishedRequest()
+        }
         TVHomeDebugTrace.log("details.back.cancelTasks id=\(id)")
         if let requestID = pendingInitialPlaybackRequestID {
             finishInitialPlaybackRequest(requestID)

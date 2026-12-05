@@ -707,6 +707,8 @@ struct PosterCard: View {
     private var shownOrigin: CollectionOriginPresentation? {
         if let collectionOrigin, !continueIsUpNext { return collectionOrigin }
         if let sourceBadge { return sourceBadge }
+        // A CloudStream extension's title: its logo.
+        if let badge = CS3Badges.badge(for: meta.id) { return badge }
         if showsAniListOrigin, let badge = AnimeSource.badge(for: meta.id) { return badge }
         return nil
     }
@@ -1917,8 +1919,10 @@ struct PosterGridCard: View {
             .overlay(alignment: .bottomTrailing) {
                 // Settings → Integrations → AniList: tells AniList's results from the add-ons'
                 // copies of the same anime in Search.
+                // A CloudStream extension's title: its logo.
                 if let badge = sourceBadge
-                    ?? (customPosterScreen == .search ? AnimeSource.badge(for: meta.id) : nil) {
+                    ?? (customPosterScreen == .search ? AnimeSource.badge(for: meta.id) : nil)
+                    ?? CS3Badges.badge(for: meta.id) {
                     CollectionOriginBadge(origin: badge)
                         .padding(10)
                 }
