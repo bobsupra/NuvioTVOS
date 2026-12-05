@@ -3571,7 +3571,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "تمت مشاهدته",
-    "watched_repeat_count_accessibility": "تمت مشاهدته %d مرات"
+    "watched_repeat_count_accessibility": "تمت مشاهدته %d مرات",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "bg": {
     "about_check_updates": "Провери за актуализации",
@@ -7145,7 +7147,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Гледано",
-    "watched_repeat_count_accessibility": "Гледано %d пъти"
+    "watched_repeat_count_accessibility": "Гледано %d пъти",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "bn": {
     "about_check_updates": "আপডেটের জন্য চেক করুন",
@@ -10719,7 +10723,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "দেখেছে",
-    "watched_repeat_count_accessibility": "%d বার দেখা হয়েছে৷"
+    "watched_repeat_count_accessibility": "%d বার দেখা হয়েছে৷",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "bs": {
     "about_check_updates": "Provjeri ažuriranja",
@@ -14293,7 +14299,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gledano",
-    "watched_repeat_count_accessibility": "Gledano %d puta"
+    "watched_repeat_count_accessibility": "Gledano %d puta",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "cs": {
     "about_check_updates": "Zkontrolovat aktualizace",
@@ -17867,7 +17875,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Zhlédnuto",
-    "watched_repeat_count_accessibility": "Zhlédnuto %d krát"
+    "watched_repeat_count_accessibility": "Zhlédnuto %d krát",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "da": {
     "about_check_updates": "Søg efter opdateringer",
@@ -21441,7 +21451,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Set",
-    "watched_repeat_count_accessibility": "Set %d gange"
+    "watched_repeat_count_accessibility": "Set %d gange",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "de": {
     "about_check_updates": "Nach Updates suchen",
@@ -25015,7 +25027,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gesehen",
-    "watched_repeat_count_accessibility": "%d-mal gesehen"
+    "watched_repeat_count_accessibility": "%d-mal gesehen",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "el": {
     "about_check_updates": "Έλεγχος ενημερώσεων",
@@ -28589,7 +28603,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Παρακολουθήθηκε",
-    "watched_repeat_count_accessibility": "Παρακολουθήθηκε %d φορές"
+    "watched_repeat_count_accessibility": "Παρακολουθήθηκε %d φορές",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "en": {
     "about_check_updates": "Check for updates",
@@ -32174,7 +32190,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Watched",
-    "watched_repeat_count_accessibility": "Watched %d times"
+    "watched_repeat_count_accessibility": "Watched %d times",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "es": {
     "about_check_updates": "Buscar actualizaciones",
@@ -35748,7 +35766,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Visto",
-    "watched_repeat_count_accessibility": "Visto %d veces"
+    "watched_repeat_count_accessibility": "Visto %d veces",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "es-419": {
     "about_check_updates": "Buscar actualizaciones",
@@ -39322,7 +39342,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Visto",
-    "watched_repeat_count_accessibility": "Visto %d veces"
+    "watched_repeat_count_accessibility": "Visto %d veces",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "fr": {
     "about_check_updates": "Vérifier les mises à jour",
@@ -42907,7 +42929,9 @@
     "usenet_sync_title": "Enregistrer sur le compte Nuvio",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Vu",
-    "watched_repeat_count_accessibility": "Vu %d fois"
+    "watched_repeat_count_accessibility": "Vu %d fois",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "he": {
     "about_check_updates": "בדוק עדכונים",
@@ -46481,7 +46505,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "נצפה",
-    "watched_repeat_count_accessibility": "נצפה %d פעמים"
+    "watched_repeat_count_accessibility": "נצפה %d פעמים",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "hi": {
     "about_check_updates": "अपडेट जांचें",
@@ -50055,7 +50081,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "देखा गया",
-    "watched_repeat_count_accessibility": "%d बार देखा गया"
+    "watched_repeat_count_accessibility": "%d बार देखा गया",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "hr": {
     "about_check_updates": "Provjeri ažuriranja",
@@ -53629,7 +53657,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gledao",
-    "watched_repeat_count_accessibility": "Gledano %d puta"
+    "watched_repeat_count_accessibility": "Gledano %d puta",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "hu": {
     "about_check_updates": "Frissítések keresése",
@@ -57203,7 +57233,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Megtekintve",
-    "watched_repeat_count_accessibility": "Megtekintve %d alkalommal"
+    "watched_repeat_count_accessibility": "Megtekintve %d alkalommal",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "in": {
     "about_check_updates": "Periksa pembaruan",
@@ -60777,7 +60809,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Ditonton",
-    "watched_repeat_count_accessibility": "Ditonton %d kali"
+    "watched_repeat_count_accessibility": "Ditonton %d kali",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "it": {
     "about_check_updates": "Controlla aggiornamenti",
@@ -64351,7 +64385,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Visto",
-    "watched_repeat_count_accessibility": "Visto %d volte"
+    "watched_repeat_count_accessibility": "Visto %d volte",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "ja": {
     "about_check_updates": "アップデートを確認",
@@ -67925,7 +67961,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "視聴済み",
-    "watched_repeat_count_accessibility": "%d回視聴済み"
+    "watched_repeat_count_accessibility": "%d回視聴済み",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "lt": {
     "about_check_updates": "Tikrinti atnaujinimus",
@@ -71499,7 +71537,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Žiūrėta",
-    "watched_repeat_count_accessibility": "Žiūrėta %d kartus"
+    "watched_repeat_count_accessibility": "Žiūrėta %d kartus",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "nl": {
     "about_check_updates": "Controleren op updates",
@@ -75073,7 +75113,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gezien",
-    "watched_repeat_count_accessibility": "%d keer gezien"
+    "watched_repeat_count_accessibility": "%d keer gezien",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "no": {
     "about_check_updates": "Se etter oppdateringer",
@@ -78658,7 +78700,9 @@
     "usenet_sync_title": "Lagre til Nuvio-konto",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Sett",
-    "watched_repeat_count_accessibility": "Sett %d ganger"
+    "watched_repeat_count_accessibility": "Sett %d ganger",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "pl": {
     "about_check_updates": "Sprawdź aktualizacje",
@@ -82232,7 +82276,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Obejrzano",
-    "watched_repeat_count_accessibility": "Obejrzano %d razy"
+    "watched_repeat_count_accessibility": "Obejrzano %d razy",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "pt-BR": {
     "about_check_updates": "Verificar atualizações",
@@ -85806,7 +85852,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Assistido",
-    "watched_repeat_count_accessibility": "Assistido %d vezes"
+    "watched_repeat_count_accessibility": "Assistido %d vezes",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "pt-PT": {
     "about_check_updates": "Procurar atualizações",
@@ -89380,7 +89428,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Visto",
-    "watched_repeat_count_accessibility": "Visto %d vezes"
+    "watched_repeat_count_accessibility": "Visto %d vezes",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "ro": {
     "about_check_updates": "Verifică actualizările",
@@ -92954,7 +93004,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Vizionat",
-    "watched_repeat_count_accessibility": "Vizionat de %d ori"
+    "watched_repeat_count_accessibility": "Vizionat de %d ori",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "ru": {
     "about_check_updates": "Проверить обновления",
@@ -96528,7 +96580,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Просмотрено",
-    "watched_repeat_count_accessibility": "Просмотрено %d раз"
+    "watched_repeat_count_accessibility": "Просмотрено %d раз",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sk": {
     "about_check_updates": "Skontrolovať aktualizácie",
@@ -100102,7 +100156,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Zhliadnuté",
-    "watched_repeat_count_accessibility": "Zhliadnuté %d-krát"
+    "watched_repeat_count_accessibility": "Zhliadnuté %d-krát",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sl": {
     "about_check_updates": "Preveri za posodobitve",
@@ -103676,7 +103732,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Ogledano",
-    "watched_repeat_count_accessibility": "Ogledano %d-krat"
+    "watched_repeat_count_accessibility": "Ogledano %d-krat",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sq": {
     "about_check_updates": "Kontrollo për përditësime",
@@ -107250,7 +107308,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Shikuar",
-    "watched_repeat_count_accessibility": "Shikuar %d herë"
+    "watched_repeat_count_accessibility": "Shikuar %d herë",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sr-Latn": {
     "about_check_updates": "Proveri ažuriranja",
@@ -110824,7 +110884,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Gledao",
-    "watched_repeat_count_accessibility": "Watched %d times"
+    "watched_repeat_count_accessibility": "Watched %d times",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "sv": {
     "about_check_updates": "Sök efter uppdateringar",
@@ -114398,7 +114460,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Sedd",
-    "watched_repeat_count_accessibility": "Sedd %d gånger"
+    "watched_repeat_count_accessibility": "Sedd %d gånger",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "ta": {
     "about_check_updates": "புதுப்பிப்புகளை சரிபார்",
@@ -117972,7 +118036,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "பார்த்தது",
-    "watched_repeat_count_accessibility": "%d முறை பார்த்தது"
+    "watched_repeat_count_accessibility": "%d முறை பார்த்தது",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "tr": {
     "about_check_updates": "Güncellemeleri kontrol et",
@@ -121546,7 +121612,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "İzlendi",
-    "watched_repeat_count_accessibility": "%d kez izlendi"
+    "watched_repeat_count_accessibility": "%d kez izlendi",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "uk": {
     "about_check_updates": "Перевірити оновлення",
@@ -125120,7 +125188,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Переглянуто",
-    "watched_repeat_count_accessibility": "Переглянуто %d разів"
+    "watched_repeat_count_accessibility": "Переглянуто %d разів",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "vi": {
     "about_check_updates": "Kiểm tra cập nhật",
@@ -128694,7 +128764,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "Đã xem",
-    "watched_repeat_count_accessibility": "Đã xem %d lần"
+    "watched_repeat_count_accessibility": "Đã xem %d lần",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "zh-CN": {
     "about_check_updates": "检查更新",
@@ -132268,7 +132340,9 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "已观看",
-    "watched_repeat_count_accessibility": "已观看 %d 次"
+    "watched_repeat_count_accessibility": "已观看 %d 次",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   },
   "zh-TW": {
     "about_check_updates": "檢查更新",
@@ -135842,6 +135916,8 @@
     "usenet_sync_title": "Save to Nuvio Account",
     "usenet_test_ok": "Login OK",
     "watched_accessibility": "已觀看",
-    "watched_repeat_count_accessibility": "已觀看 %d 次"
+    "watched_repeat_count_accessibility": "已觀看 %d 次",
+    "tvos_settings_details_poster": "Show Poster",
+    "tvos_settings_details_poster_subtitle": "Show the title's poster beside the movie information on Details screens"
   }
 }
