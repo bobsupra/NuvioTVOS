@@ -4324,6 +4324,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             buffer: bufferStr,
             bufferSeconds: bufferSec,
             speed: speedStr,
+            speedMbps: max(0, telemetry?.networkThroughputMbps ?? 0),
             ping: "--",
             loaded: loadedStr,
             stalls: "\(stallsCount)",

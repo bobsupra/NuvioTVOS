@@ -87,6 +87,7 @@ struct PlayerControls: View {
     @AppStorage(SettingsKey.playerShowSubtitles) private var playerShowSubtitles = true
     @AppStorage(SettingsKey.playerShowAudio) private var playerShowAudio = true
     @AppStorage(SettingsKey.playerShowSpeed) private var playerShowSpeed = true
+    @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
     @AppStorage(SettingsKey.streamBadgesInPlayer) private var streamBadgesInPlayer = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
@@ -156,6 +157,7 @@ struct PlayerControls: View {
                     clock: viewModel.clock,
                     playbackSpeed: Double(viewModel.playbackSpeed.rawValue),
                     status: viewModel.status,
+                    showsCurrentTime: playerShowCurrentTime,
                     isScrubbing: viewModel.isScrubbing,
                     pendingSeekDelta: viewModel.pendingSeekDelta
                 )
@@ -2602,29 +2604,50 @@ enum PlayerFinishEstimate {
     }
 }
 
+enum PlayerCurrentTimeVisibility {
+    /// The wall clock belongs to the pause screen, so playback and the setting both have to allow it.
+    static func shouldShow(status: PlayerStatus, enabled: Bool) -> Bool {
+        enabled && status == .paused
+    }
+}
+
 private struct PlayerEstimatedFinishTime: View {
     @ObservedObject var clock: PlaybackClock
     let playbackSpeed: Double
     let status: PlayerStatus
+    let showsCurrentTime: Bool
     let isScrubbing: Bool
     let pendingSeekDelta: Double
 
     var body: some View {
         if status == .playing || status == .paused {
-            TimelineView(.periodic(from: .now, by: 30)) { _ in
+            TimelineView(.periodic(from: .now, by: 1)) { context in
                 let position = isScrubbing ? (clock.scrubTarget ?? clock.position) : clock.position + pendingSeekDelta
-                if let end = PlayerFinishEstimate.date(now: Date(), position: position, duration: clock.duration, speed: playbackSpeed) {
-                    let time = end.formatted(date: .omitted, time: .shortened)
-                    // One short label for movies and episodes, playing or paused (the time keeps
-                    // moving while paused), like the system player's "Ends at".
-                    let label = L10n.format("player_ends_at", fallback: "Ends at %@", time)
-                    Text(label)
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundColor(.white.opacity(0.76))
-                        .shadow(color: .black.opacity(0.9), radius: 4)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .accessibilityLabel(label)
+                VStack(alignment: .trailing, spacing: 4) {
+                    // The Apple TV's own wall clock, above the estimate, on the pause screen.
+                    // Sized to about the width of the "Ends at" label.
+                    if PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime) {
+                        let now = context.date.formatted(date: .omitted, time: .shortened)
+                        Text(now)
+                            .font(.system(size: 34, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundColor(.white.opacity(0.9))
+                            .shadow(color: .black.opacity(0.9), radius: 4)
+                            .accessibilityLabel(now)
+                    }
+                    if let end = PlayerFinishEstimate.date(now: context.date, position: position, duration: clock.duration, speed: playbackSpeed) {
+                        let time = end.formatted(date: .omitted, time: .shortened)
+                        // One short label for movies and episodes, playing or paused (the time keeps
+                        // moving while paused), like the system player's "Ends at".
+                        let label = L10n.format("player_ends_at", fallback: "Ends at %@", time)
+                        Text(label)
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundColor(.white.opacity(0.76))
+                            .shadow(color: .black.opacity(0.9), radius: 4)
+                            .accessibilityLabel(label)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
     }
@@ -3048,13 +3071,43 @@ extension Animation {
 /// Wraps content in a `GlassEffectContainer` on tvOS 26+ so adjacent glass
 /// surfaces blend/morph together; a plain passthrough otherwise.
 struct GlassControlsContainer<Content: View>: View {
+    /// How near two glass shapes come before they blend. Keep it below the gap between the
+    /// controls, or their glass blends at rest.
+    var spacing: CGFloat = 28
     @ViewBuilder var content: Content
 
     var body: some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            GlassEffectContainer(spacing: 28) { content }
+            GlassEffectContainer(spacing: spacing) { content }
         } else {
             content
+        }
+    }
+}
+
+/// Liquid Glass behind content that isn't a panel of controls, such as a toast, a status panel
+/// or a lone button. Where the Apple TV has no Liquid Glass, or on a glass panel, it draws the
+/// given material and an optional hairline border instead.
+struct GlassOrMaterialBackground<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var material: Material = .ultraThinMaterial
+    /// The fallback's border opacity; the glass draws its own edge.
+    var borderOpacity: Double? = nil
+
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(material, in: shape)
+                .overlay {
+                    if let borderOpacity {
+                        shape.strokeBorder(Color.white.opacity(borderOpacity), lineWidth: 1)
+                    }
+                }
         }
     }
 }
@@ -3116,9 +3169,9 @@ struct TvCardGlassBackground<S: InsettableShape>: ViewModifier {
         } else {
             if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
                 content
-                    .background(Color.black.opacity(0.25), in: shape)
-                    .background(Color.white.opacity(0.08), in: shape)
-                    .glassEffect(.regular, in: shape)
+                    // Controls on this card skip their own glass.
+                    .environment(\.onGlassPanel, true)
+                    .glassEffect(.regular.tint(Color.black.opacity(0.25)), in: shape)
                     .overlay(shape.stroke(Color.white.opacity(0.18), lineWidth: 1))
             } else {
                 content

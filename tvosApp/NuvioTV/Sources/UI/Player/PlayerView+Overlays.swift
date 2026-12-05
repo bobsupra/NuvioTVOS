@@ -429,7 +429,7 @@ private struct ContentWarningsOverlayView: View {
             store: viewModel.debugHUDStore,
             isSuppressed: viewModel.currentErrorDiagnostic?.httpStatusCode == 403
         )
-        .zIndex(1)
+        .zIndex(12)
     }
 }
 

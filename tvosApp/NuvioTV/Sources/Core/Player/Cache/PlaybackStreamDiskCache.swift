@@ -215,6 +215,9 @@ actor PlaybackStreamDiskCache {
     private let freeSpaceProvider: FreeSpaceProvider
     private var cachedChunkIndices: Set<Int> = []
     private var chunkAccessOrder: [Int] = []
+    /// True when the most recent write was skipped because free space is at the reserve boundary.
+    /// Cleared on the next successful write. Surfaced to the debug HUD as a "low disk" indicator.
+    private(set) var lastWriteBlockedByFreeSpace = false
 
     init(
         sessionID: String,
@@ -440,6 +443,7 @@ actor PlaybackStreamDiskCache {
                 let rechecked = freeSpaceProvider(cacheDirectory)
                 if rechecked >= 0 && rechecked - writeOverhead < freeSpaceReserveBytes {
                     diskCacheLog.warning("Free-space reserve boundary reached (\(rechecked) bytes free). Skipping disk write for chunk \(index).")
+                    lastWriteBlockedByFreeSpace = true
                     return false
                 }
             }
@@ -451,6 +455,7 @@ actor PlaybackStreamDiskCache {
                 try data.write(to: fileURL, options: .atomic)
                 cachedChunkIndices.insert(index)
                 touchChunk(index)
+                lastWriteBlockedByFreeSpace = false
                 return enforceBudget(playheadOffset: playheadOffset)
             } catch {
                 diskCacheLog.error("Failed to write chunk \(index): \(error.localizedDescription)")

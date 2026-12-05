@@ -228,10 +228,8 @@ struct SceneDetailView: View {
             .frame(maxWidth: 880)
             .background {
                 if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .fill(Color.black.opacity(0.28))
-                        .background(Color.white.opacity(0.08), in: .rect(cornerRadius: 28))
-                        .glassEffect(.regular, in: .rect(cornerRadius: 28))
+                    Color.clear
+                        .glassEffect(.regular.tint(Color.black.opacity(0.28)), in: .rect(cornerRadius: 28))
                 } else {
                     RoundedRectangle(cornerRadius: 28, style: .continuous)
                         .fill(Color.black.opacity(0.40))

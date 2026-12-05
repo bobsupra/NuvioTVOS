@@ -797,6 +797,8 @@ enum SettingsKey {
     static let detailsActionsBelowInfo = "nuvio.tv.settings.layout.detailsActionsBelowInfo"
     /// Details action row: only the focused button is white and shows its title.
     static let detailsFocusedButtonTitle = "nuvio.tv.settings.layout.detailsFocusedButtonTitle"
+    /// Settings → Layout → Details Page → Show Poster.
+    static let detailsShowPoster = "nuvio.tv.settings.layout.detailsShowPoster"
     /// Settings → Layout → Details Page → IMDb Parental Guide.
     static let detailsShowParentalGuide = "nuvio.tv.settings.layout.detailsShowParentalGuide"
     /// JSON `[String]` of Details page section IDs in the user's preferred order.
@@ -1001,6 +1003,7 @@ enum SettingsKey {
     static let playerShowSubtitles = "nuvio.tv.settings.playback.showSubtitles"
     static let playerShowAudio = "nuvio.tv.settings.playback.showAudio"
     static let playerShowSpeed = "nuvio.tv.settings.playback.showSpeed"
+    static let playerShowCurrentTime = "nuvio.tv.settings.playback.showCurrentTime"
     static let playerShowFinishTime = "nuvio.tv.settings.playback.showFinishTime"
     static let shuffleAllSeries = "nuvio.tv.settings.playback.shuffleAllSeries"
     /// JSON `[String]` of player transport button ids in preferred order.
@@ -1187,7 +1190,7 @@ enum SettingsKey {
         continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
         showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, useNuvioRail, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
         cardCornerRadius, cardSize, liquidGlassCards,
-        hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsFocusedButtonTitle, detailsShowParentalGuide,
+        hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsFocusedButtonTitle, detailsShowPoster, detailsShowParentalGuide,
         detailsSectionOrder, detailsSectionDisabled,
         blurUnwatchedEpisodes, hideUnwatchedEpisodeDescriptions, hideUnwatchedEpisodeTitles, revealNextEpisodeSpoilers,
         traktConnected, traktClientID, traktClientSecret, traktRedirectURI,
@@ -1235,7 +1238,7 @@ enum SettingsKey {
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
         externalPlayerForwardSubtitles, assOverrideMode,
-        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowFinishTime, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
+        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowCurrentTime, playerShowFinishTime, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
         subtitleAutoSync, subtitleAutoSyncToleranceMs,
         landscapeAlwaysBackdropLogo, continueWatchingEpisodeThumbnails, continueWatchingClickAction,
@@ -3424,7 +3427,7 @@ private struct SettingsNoteRow: View {
                 }
         } else {
             line
-                .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+                .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
                 .overlay(
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -5618,7 +5621,7 @@ private struct SettingsFeatureSummaryCard: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 30, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 30, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 30, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
@@ -7731,6 +7734,7 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.focusedPosterBackdropDelay) private var focusedPosterBackdropDelay = 3
     @AppStorage(SettingsKey.detailsActionsBelowInfo) private var detailsActionsBelowInfo = false
     @AppStorage(SettingsKey.detailsFocusedButtonTitle) private var detailsFocusedButtonTitle = DetailsActionButtonLook.focusedButtonTitleByDefault
+    @AppStorage(SettingsKey.detailsShowPoster) private var detailsShowPoster = false
     @AppStorage(SettingsKey.detailsShowParentalGuide) private var detailsShowParentalGuide = false
     @State private var showingHomeCatalogOrderSettings = false
     @State private var showingCollectionsSettings = false
@@ -8319,6 +8323,19 @@ private struct LayoutDiscoverySettingsView: View {
                     accentColor: accentColor
                 )
                 .settingsLeaf(.detail, section: "APPEARANCE")
+
+                SettingsToggleRow(
+                    title: L10n.string(
+                        "tvos_settings_details_poster",
+                        fallback: "Show Poster"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_settings_details_poster_subtitle",
+                        fallback: "Show the title's poster beside the movie information on Details screens"
+                    ),
+                    isOn: $detailsShowPoster,
+                    accentColor: accentColor
+                )
 
                 SettingsToggleRow(
                     title: L10n.string(
@@ -16100,6 +16117,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.playerShowSubtitles) private var playerShowSubtitles = true
     @AppStorage(SettingsKey.playerShowAudio) private var playerShowAudio = true
     @AppStorage(SettingsKey.playerShowSpeed) private var playerShowSpeed = true
+    @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
     @AppStorage(SettingsKey.shuffleAllSeries) private var shuffleAllSeries = false
     @AppStorage(SettingsKey.sceneFeatureEnabled) private var sceneFeatureEnabled = true
@@ -16483,6 +16501,16 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
                 .settingsLeaf(.pbUpnext, section: "NEXT EPISODE")
+
+                SettingsToggleRow(
+                    title: L10n.string("player_show_current_time", fallback: "Show current time"),
+                    subtitle: L10n.string(
+                        "player_show_current_time_subtitle",
+                        fallback: "Show the Apple TV's current time in the player while playback is paused."
+                    ),
+                    isOn: $playerShowCurrentTime,
+                    accentColor: accentColor
+                )
 
                 SettingsToggleRow(
                     title: L10n.string("player_show_finish_time", fallback: "Show estimated finish time"),
@@ -17736,6 +17764,9 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.hybridDiskCacheLimitGB) private var hybridDiskCacheLimitGB = 20
 
     @State private var displayHasDolbyVision = false
+    @State private var isClearingVideoCache = false
+    @State private var clearedVideoCacheStatus: String?
+    @State private var videoCacheSizeBytes: Int64?
 
     private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
@@ -18097,6 +18128,14 @@ private struct AudioVideoProcessingSettingsSection: View {
                     )
                     .settingsLeaf(.pbBuffer, section: "BUFFER AND CACHE")
                 }
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_clear_video_cache", fallback: "Clear Video Cache"),
+                    subtitle: videoCacheSubtitle,
+                    value: videoCacheActionValue,
+                    accentColor: accentColor,
+                    action: clearVideoCache
+                )
             }
             .settingsPlaces([SettingsPlace(.pbBuffer, "BUFFER AND CACHE")])
         }
@@ -18104,6 +18143,41 @@ private struct AudioVideoProcessingSettingsSection: View {
             #if canImport(AetherEngine)
             displayHasDolbyVision = AetherEngine.displayCapabilities.supportsDolbyVision
             #endif
+            videoCacheSizeBytes = await PlaybackStreamCacheManager.currentCacheSizeBytes()
+        }
+    }
+
+    private var videoCacheSubtitle: String {
+        guard let bytes = videoCacheSizeBytes, bytes > 0 else {
+            return L10n.string("tvos_settings_clear_video_cache_subtitle", fallback: "Delete all cached video from the disk.")
+        }
+        let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "Delete all (\(formatted)) cached video from the disk."
+    }
+
+    private var videoCacheActionValue: String {
+        if isClearingVideoCache {
+            return L10n.string("action_clearing", fallback: "Clearing…")
+        }
+        if let status = clearedVideoCacheStatus {
+            return status
+        }
+        return L10n.string("action_clear", fallback: "Clear")
+    }
+
+    private func clearVideoCache() {
+        guard !isClearingVideoCache else { return }
+        isClearingVideoCache = true
+        clearedVideoCacheStatus = nil
+        Task { @MainActor in
+            let freed = await PlaybackStreamCacheManager.shared.clearAllCache()
+            videoCacheSizeBytes = 0
+            isClearingVideoCache = false
+            clearedVideoCacheStatus = freed > 0
+                ? ByteCountFormatter.string(fromByteCount: freed, countStyle: .file) + " freed"
+                : L10n.string("action_cleared", fallback: "Cleared")
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            clearedVideoCacheStatus = nil
         }
     }
 }
@@ -19263,7 +19337,7 @@ private struct SubtitleColorRow: View {
                 }
         } else {
             line
-                .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+                .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
                 .overlay(
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -19363,7 +19437,7 @@ private struct LanguagePickerWindow: View {
                         .font(.system(size: 38, weight: .semibold))
                         .foregroundColor(accentColor)
                         .frame(width: 58, height: 58)
-                        .settingsGlass(shape: Circle(), isProminent: true)
+                        .settingsItemGlass(shape: Circle(), isProminent: true)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(title)
@@ -19547,7 +19621,7 @@ private struct LanguagePickerListRow: View {
             }
             .padding(.horizontal, 24)
             .frame(height: 72)
-            .settingsGlass(shape: Capsule(), isProminent: isFocused)
+            .settingsItemGlass(shape: Capsule(), isProminent: isFocused)
             .overlay(
                 Capsule()
                     .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(isSelected ? 0.28 : 0.12), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -20390,7 +20464,7 @@ private struct LicensesAttributionsSheet: View {
                 }
                 .padding(22)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .settingsGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), isProminent: false)
+                .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), isProminent: false)
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -26553,7 +26627,7 @@ private struct CollectionEditorSheet: View {
                         .font(.system(size: 38, weight: .semibold))
                         .foregroundColor(accentColor)
                         .frame(width: 58, height: 58)
-                        .settingsGlass(shape: Circle(), isProminent: true)
+                        .settingsItemGlass(shape: Circle(), isProminent: true)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(isNew ? L10n.string("tvos_settings_new_collection", fallback: "New Collection") : L10n.string("tvos_settings_edit_collection", fallback: "Edit Collection"))
@@ -27389,7 +27463,7 @@ private struct CollectionFolderEditorCard: View {
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
-                            .settingsGlass(
+                            .settingsItemGlass(
                                 shape: RoundedRectangle(cornerRadius: 18, style: .continuous),
                                 isProminent: false
                             )
@@ -27425,7 +27499,7 @@ private struct CollectionFolderEditorCard: View {
             }
         }
         .padding(22)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: cardRadius, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: cardRadius, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
@@ -27773,7 +27847,7 @@ private struct CollectionCatalogPickerSheet: View {
                                     }
                                     .padding(.horizontal, 24)
                                     .padding(.vertical, 16)
-                                    .settingsGlass(
+                                    .settingsItemGlass(
                                         shape: RoundedRectangle(cornerRadius: 22, style: .continuous),
                                         isProminent: selected
                                     )
@@ -29428,7 +29502,7 @@ private struct SettingsInfoRow: View {
                 }
         } else {
             line
-                .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+                .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
                 .overlay(
                     RoundedRectangle(cornerRadius: 24, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -29687,7 +29761,7 @@ private struct SettingsRowShell<Content: View>: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
             .frame(minHeight: 74)
-            .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+            .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
             .overlay(
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.10), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -29764,7 +29838,7 @@ private struct SettingsMiniButton: View {
                 .font(.system(size: 18, weight: .bold))
                 .foregroundColor(isAtBound ? .white.opacity(0.32) : .white)
                 .frame(width: 44, height: 44)
-                .settingsGlass(shape: Circle(), isProminent: isFocused)
+                .settingsItemGlass(shape: Circle(), isProminent: isFocused)
                 .overlay(
                     Circle()
                         .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.12), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -29779,17 +29853,43 @@ private struct SettingsMiniButton: View {
 }
 
 private extension View {
+    /// Glass for a panel: a sheet's window or a `SettingsGroup` card. It marks its content as
+    /// drawn on glass and never reads that mark itself, so a sheet opened from inside a panel
+    /// still draws its own glass.
     @ViewBuilder
     func settingsGlass<S: InsettableShape>(shape: S, isProminent: Bool) -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             self
-                .background(isProminent ? Color.white.opacity(0.13) : Color.white.opacity(0.045), in: shape)
-                .glassEffect(.regular, in: shape)
+                .environment(\.onGlassPanel, true)
+                // Prominence is the glass's tint, not a fill painted over it.
+                .glassEffect(.regular.tint(Color.white.opacity(isProminent ? 0.13 : 0.045)), in: shape)
         } else {
             self.background(
                 (isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07)),
                 in: shape
             )
+        }
+    }
+
+    /// Glass for a row, chip, icon or card inside other content. On a glass panel it takes the
+    /// fill of Apple TVs without Liquid Glass, since glass on glass is layered glass.
+    func settingsItemGlass<S: InsettableShape>(shape: S, isProminent: Bool) -> some View {
+        modifier(SettingsItemGlass(shape: shape, isProminent: isProminent))
+    }
+}
+
+private struct SettingsItemGlass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let isProminent: Bool
+
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if onGlassPanel {
+            content.background(isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07), in: shape)
+        } else {
+            content.settingsGlass(shape: shape, isProminent: isProminent)
         }
     }
 }
@@ -29863,10 +29963,11 @@ private final class UsenetSettingsModel: ObservableObject {
         case failed(String)
     }
 
-    @Published var servers: [UsenetSavedServer] = UsenetSettings.servers()
+    /// By priority, the saved order within one.
+    @Published var servers: [UsenetSavedServer] = UsenetSettings.byPriority(UsenetSettings.servers())
     @Published var tests: [String: TestState] = [:]
 
-    func reload() { servers = UsenetSettings.servers() }
+    func reload() { servers = UsenetSettings.byPriority(UsenetSettings.servers()) }
 
     func remove(_ server: UsenetSavedServer) {
         UsenetSettings.remove(server.id)
@@ -30227,6 +30328,7 @@ private struct UsenetSettingsSection: View {
     @State private var speedLimit = String(UsenetSettings.speedLimitMbps())
     @State private var autoCheck = String(UsenetSettings.autoCheckCount())
     @State private var pipeline = String(UsenetSettings.pipelineDepth())
+    @State private var playedFirst = UsenetSettings.playedFirst()
     @State private var syncToAccount = UsenetSettings.syncChoice() ?? false
 
     var body: some View {
@@ -30321,6 +30423,16 @@ private struct UsenetSettingsSection: View {
             .settingsLeaf(.usenet, section: "SERVERS")
 
             SettingsToggleRow(
+                title: L10n.string("usenet_played_first_title", fallback: "Played Releases First"),
+                subtitle: L10n.string(
+                    "usenet_played_first_subtitle",
+                    fallback: "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last."
+                ),
+                isOn: $playedFirst,
+                accentColor: accentColor
+            )
+
+            SettingsToggleRow(
                 title: L10n.string("usenet_prefer_own_title", fallback: "Always Use My Servers"),
                 subtitle: L10n.string("usenet_prefer_own_subtitle", fallback: "Ignore servers an add-on sends with its streams. When off, yours are the fallback."),
                 isOn: $prefersOwnServers,
@@ -30361,6 +30473,9 @@ private struct UsenetSettingsSection: View {
         }
         .onChange(of: pipeline) { _, value in
             UsenetSettings.setPipelineDepth(Int(value) ?? 1)
+        }
+        .onChange(of: playedFirst) { _, value in
+            UsenetSettings.setPlayedFirst(value)
         }
         .onReceive(NotificationCenter.default.publisher(for: .usenetServersChanged)) { _ in
             model.reload()
@@ -30439,7 +30554,8 @@ private struct UsenetServerRow: View {
 
     private var subtitleText: String {
         var parts = ["\(server.host):\(server.port)" + (server.useSSL ? " · SSL" : ""),
-                     L10n.format("usenet_connections_count", fallback: "%d connections", server.connections)]
+                     L10n.format("usenet_connections_count", fallback: "%d connections", server.connections),
+                     L10n.format("usenet_priority_value", fallback: "Priority %d", server.priority ?? 1)]
         if !server.isEnabled { parts.append(L10n.string("tvos_settings_disabled", fallback: "Disabled")) }
         if case .failed(let message) = testState { parts.append(message) }
         return parts.joined(separator: " · ")
@@ -30514,6 +30630,7 @@ private struct UsenetServerEditSheet: View {
     @State private var username: String
     @State private var password: String
     @State private var connections: Int
+    @State private var priority: Int
     @State private var isEnabled: Bool
 
     init(server: UsenetSavedServer?, accentColor: Color) {
@@ -30526,6 +30643,7 @@ private struct UsenetServerEditSheet: View {
         _username = State(initialValue: server?.username ?? "")
         _password = State(initialValue: server.map { UsenetCredentialStore.password(forServerID: $0.id) } ?? "")
         _connections = State(initialValue: server?.connections ?? UsenetServerConfig.defaultConnections)
+        _priority = State(initialValue: server?.priority ?? UsenetSettings.newServerPriority())
         _isEnabled = State(initialValue: server?.isEnabled ?? true)
     }
 
@@ -30582,6 +30700,18 @@ private struct UsenetServerEditSheet: View {
                             accentColor: accentColor
                         )
                         UsenetConnectionsGuide()
+                        SettingsStepperRow(
+                            title: L10n.string("usenet_priority", fallback: "Priority"),
+                            subtitle: L10n.string(
+                                "usenet_priority_subtitle",
+                                fallback: "1 is asked first. Servers with the same priority share the downloading; a lower one is a backup for articles the others lack."
+                            ),
+                            value: $priority,
+                            range: UsenetSavedServer.priorities,
+                            step: 1,
+                            suffix: "",
+                            accentColor: accentColor
+                        )
                         SettingsToggleRow(
                             title: L10n.string("usenet_enabled", fallback: "Use This Server"),
                             subtitle: "",
@@ -30638,7 +30768,8 @@ private struct UsenetServerEditSheet: View {
             useSSL: useSSL,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             connections: connections,
-            isEnabled: isEnabled
+            isEnabled: isEnabled,
+            priority: priority
         )
         UsenetSettings.upsert(saved, password: password)
     }

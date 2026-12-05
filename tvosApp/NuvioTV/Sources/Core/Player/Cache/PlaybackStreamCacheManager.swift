@@ -580,7 +580,8 @@ actor PlaybackStreamCacheManager {
     /// filename, Last-Modified date, or ETag shared by different resources is not
     /// proof that their bytes are interchangeable. Renewed URLs remain isolated until
     /// the source supplies a trusted immutable file identity.
-    private func resolveVerifiedSession(
+    // internal (not private) so cache-key reuse can be unit-tested via @testable.
+    func resolveVerifiedSession(
         for remoteURL: URL,
         probe: StreamProbeResult,
         headers: [String: String],
@@ -677,7 +678,8 @@ actor PlaybackStreamCacheManager {
         return (chosenID, manifest)
     }
 
-    private static func requestIdentityKey(
+    // internal (not private) so cache-key derivation can be unit-tested via @testable.
+    static func requestIdentityKey(
         for remoteURL: URL, headers: [String: String], probe: StreamProbeResult
     ) -> String {
         var identity: [String?] = [remoteURL.absoluteString, String(probe.contentLength), probe.etag, probe.lastModified]
@@ -755,7 +757,8 @@ actor PlaybackStreamCacheManager {
             for: remoteURL,
             probe: probe,
             headers: headers,
-            cacheFileIdentity: cacheFileIdentity,
+            cacheFileIdentity: cacheFileIdentity
+                ?? PlaybackCacheFileIdentity(storeRef: remoteURL.absoluteString),
             canonicalMediaKey: canonicalMediaKey,
             filename: filename,
             cacheRoot: root
@@ -871,8 +874,42 @@ actor PlaybackStreamCacheManager {
         }
     }
 
-    private func cancelActiveProbe(forSessionToken token: String?) {
-        guard let probe = activeProbe,
+    /// Stops the active session and removes the entire on-disk hybrid cache (all sessions).
+    /// Returns the number of bytes freed, for user feedback.
+    func clearAllCache(cacheRoot: URL? = nil) async -> Int64 {
+        await stopActiveSession()
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let root = cacheRoot ?? caches.appendingPathComponent("PlaybackStreamCache", isDirectory: true)
+        let freed = Self.directorySize(root)
+        try? FileManager.default.removeItem(at: root)
+        diskCacheLog.notice("Hybrid Disk Cache cleared by user: freed \(freed) bytes")
+        return freed
+    }
+
+    private static func directorySize(_ url: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(
+            at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumerator {
+            let values = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            if values?.isRegularFile == true { total += Int64(values?.fileSize ?? 0) }
+        }
+        return total
+    }
+
+    /// Current on-disk size of the hybrid cache in bytes. Walks the directory off the main actor.
+    nonisolated static func currentCacheSizeBytes(cacheRoot: URL? = nil) async -> Int64 {
+        await Task.detached(priority: .utility) {
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            let root = cacheRoot ?? caches.appendingPathComponent("PlaybackStreamCache", isDirectory: true)
+            return directorySize(root)
+        }.value
+    }
+
+    private func cancelActiveProbe(forSessionToken token: String?) {        guard let probe = activeProbe,
               token == nil || probe.sessionToken == token else { return }
         activeProbe = nil
         probe.task.cancel()
@@ -908,6 +945,20 @@ actor PlaybackStreamCacheManager {
         let total = await server.fileLength
         let cached = await server.currentCachedBytes
         return (cachedBytes: cached, totalBytes: total)
+    }
+
+    /// Smoothed upstream download rate in Mbit/s, or nil when no session is active. Reflects the
+    /// network link (per-fetch EWMA), not the bursty disk-write flushes that `cachedBytes` deltas see.
+    func activeThroughputMbps() async -> Double? {
+        guard let server = activeServer, let bps = await server.currentThroughputBps else { return nil }
+        return bps * 8.0 / 1_000_000.0
+    }
+
+    /// True when disk writes are currently being skipped because free space is at the reserve
+    /// boundary, so the cache cannot persist and plays from RAM only.
+    func activeDiskCacheLowSpace() async -> Bool {
+        guard let server = activeServer else { return false }
+        return await server.diskWriteBlockedByFreeSpace
     }
 
     func activeConcurrencyMetrics() async -> (active: Int, currentMax: Int, configuredMax: Int)? {
@@ -961,5 +1012,13 @@ actor PlaybackStreamCacheManager {
         guard bytesAhead > 0 else { return 0 }
         let fractionAhead = Double(bytesAhead) / Double(totalBytes)
         return fractionAhead * totalDuration
+    }
+
+    func contiguousCachedForwardBytes(playheadSeconds: Double, totalDuration: Double) async -> Int64 {
+        guard let server = activeServer, totalDuration > 0, playheadSeconds >= 0 else { return 0 }
+        let totalBytes = await server.fileLength
+        guard totalBytes > 0 else { return 0 }
+        let playheadByte = min(totalBytes, max(0, Int64((playheadSeconds / totalDuration) * Double(totalBytes))))
+        return await server.contiguousCachedBytesAhead(of: playheadByte)
     }
 }

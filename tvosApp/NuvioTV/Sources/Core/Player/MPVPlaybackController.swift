@@ -108,6 +108,24 @@ enum MPVPlaybackLifecyclePolicy {
         return false
     }
 
+    /// MPV can briefly report a file's final-frame time while playback is still
+    /// well before the end. Live streams are excluded: a timestamp reset (such as
+    /// an MPEG-TS clock wrap) looks like the same jump, but a live stream cannot
+    /// seek back, and MPV continues playing by itself after the reset.
+    static func isImplausibleEndJump(
+        positionMs: Int64,
+        previousPositionMs: Int64?,
+        referenceDurationMs: Int64,
+        isLiveStream: Bool
+    ) -> Bool {
+        guard !isLiveStream else { return false }
+        let previousMs = previousPositionMs ?? positionMs
+        return referenceDurationMs >= 60_000
+            && positionMs >= referenceDurationMs - 5_000
+            && previousMs < referenceDurationMs * 85 / 100
+            && positionMs - previousMs > 30_000
+    }
+
     static func shouldReloadStreamInsteadOfSeek(
         sawMediaServicesReset: Bool,
         hasError: Bool,
@@ -2342,6 +2360,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             : "0.0 s ahead"
 
         let cacheSpeed = getDouble("cache-speed")
+        let speedMbps = cacheSpeed > 0 ? (cacheSpeed * 8) / 1_000_000.0 : 0
         let speedStr = cacheSpeed > 0
             ? String(format: "est %.1f Mbit/s", (cacheSpeed * 8) / 1_000_000.0)
             : "--"
@@ -2393,6 +2412,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             buffer: bufferStr,
             bufferSeconds: bufferSec,
             speed: speedStr,
+            speedMbps: speedMbps,
             ping: "--",
             loaded: loadedStr,
             stalls: "--",
@@ -2908,10 +2928,12 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             let cacheEndMs = milliseconds(from: cacheEnd)
             let previousPositionMs = lastVerifiedPositionMs
             let referenceDurationMs = max(durationMs, lastVerifiedDurationMs ?? 0)
-            let implausibleEndJump = referenceDurationMs >= 60_000
-                && positionMs >= referenceDurationMs - 5_000
-                && (previousPositionMs ?? positionMs) < referenceDurationMs * 85 / 100
-                && positionMs - (previousPositionMs ?? positionMs) > 30_000
+            let implausibleEndJump = MPVPlaybackLifecyclePolicy.isImplausibleEndJump(
+                positionMs: positionMs,
+                previousPositionMs: previousPositionMs,
+                referenceDurationMs: referenceDurationMs,
+                isLiveStream: lastSubmittedLoadRequest?.isLiveStream == true
+            )
 
             if implausibleEndJump, let previousPositionMs {
                 lifecyclePositionMs = previousPositionMs

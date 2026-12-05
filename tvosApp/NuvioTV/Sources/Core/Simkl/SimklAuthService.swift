@@ -112,6 +112,33 @@ final class ProviderOAuthTokenPairStorage {
     private static var bundleSeen: Set<String> = []
     private static var loggedOutScopes: Set<String> = []
     private static var unavailableScopes: Set<String> = []
+    // UserDefaults writes wait until the outermost unlock. A write runs SwiftUI's @AppStorage
+    // observers at once, on the writing thread, and they wait for SwiftUI's update lock: under
+    // this lock, a token refresh in the background and a view on the main thread reading
+    // `tokens` could wait on each other.
+    private static var lockDepth = 0
+    private static var defaultsWritesAfterUnlock: [() -> Void] = []
+
+    private static func enter() {
+        lock.lock()
+        lockDepth += 1
+    }
+
+    private static func leave() {
+        lockDepth -= 1
+        var writes: [() -> Void] = []
+        if lockDepth == 0 {
+            writes = defaultsWritesAfterUnlock
+            defaultsWritesAfterUnlock.removeAll()
+        }
+        lock.unlock()
+        writes.forEach { $0() }
+    }
+
+    /// Call with the lock held.
+    private static func afterUnlock(_ write: @escaping () -> Void) {
+        defaultsWritesAfterUnlock.append(write)
+    }
 
     init(service: String, keychain: ProviderCredentialKeychain, accessMirrorKey: String, refreshMirrorKey: String) {
         self.service = service
@@ -121,13 +148,16 @@ final class ProviderOAuthTokenPairStorage {
     }
 
     func tokens(for profileScope: String) -> ProviderOAuthTokenPair {
-        Self.lock.lock()
-        defer { Self.lock.unlock() }
+        Self.enter()
+        defer { Self.leave() }
         let cacheKey = "\(service)|\(profileScope)"
         let bundleAccount = "credentialPair.\(profileScope)"
         let logoutMarkerKey = Self.logoutMarkerKey(for: service, profileScope: profileScope)
 
-        if UserDefaults.standard.bool(forKey: logoutMarkerKey) || Self.loggedOutScopes.contains(cacheKey) {
+        // The marker carries a logout across launches when the Keychain write failed. Once this
+        // process has the bundle, its own state wins (the marker's removal may still be queued).
+        if Self.loggedOutScopes.contains(cacheKey)
+            || (!Self.bundleSeen.contains(cacheKey) && UserDefaults.standard.bool(forKey: logoutMarkerKey)) {
             Self.cachedPairs[cacheKey] = .loggedOut
             return .loggedOut
         }
@@ -200,8 +230,8 @@ final class ProviderOAuthTokenPairStorage {
     @discardableResult
     func save(accessToken: String, refreshToken: String?, for profileScope: String) -> Bool {
         guard !accessToken.isEmpty else { return false }
-        Self.lock.lock()
-        defer { Self.lock.unlock() }
+        Self.enter()
+        defer { Self.leave() }
         let cacheKey = "\(service)|\(profileScope)"
         let pair = ProviderOAuthTokenPair(accessToken: accessToken, refreshToken: refreshToken)
         guard let data = try? JSONEncoder().encode(pair),
@@ -220,12 +250,13 @@ final class ProviderOAuthTokenPairStorage {
 
     @discardableResult
     func clear(for profileScope: String) -> Bool {
-        Self.lock.lock()
-        defer { Self.lock.unlock() }
+        Self.enter()
+        defer { Self.leave() }
         let cacheKey = "\(service)|\(profileScope)"
         Self.cachedPairs[cacheKey] = .loggedOut
         Self.loggedOutScopes.insert(cacheKey)
-        UserDefaults.standard.set(true, forKey: Self.logoutMarkerKey(for: service, profileScope: profileScope))
+        let markerKey = Self.logoutMarkerKey(for: service, profileScope: profileScope)
+        Self.afterUnlock { UserDefaults.standard.set(true, forKey: markerKey) }
         guard let data = try? JSONEncoder().encode(ProviderOAuthTokenPair.loggedOut),
               let encoded = String(data: data, encoding: .utf8),
               keychain.write(encoded, service: service, account: "credentialPair.\(profileScope)") else {
@@ -240,8 +271,8 @@ final class ProviderOAuthTokenPairStorage {
     }
 
     func set(_ token: String?, accountType: String, for profileScope: String) {
-        Self.lock.lock()
-        defer { Self.lock.unlock() }
+        Self.enter()
+        defer { Self.leave() }
         let cacheKey = "\(service)|\(profileScope)"
         let current = tokens(for: profileScope)
         guard !Self.unavailableScopes.contains(cacheKey) else { return }
@@ -252,10 +283,11 @@ final class ProviderOAuthTokenPairStorage {
         } else if accountType == "accessToken" {
             _ = clear(for: profileScope)
         } else if token == nil {
-            Self.lock.lock()
-            defer { Self.lock.unlock() }
+            Self.enter()
+            defer { Self.leave() }
             _ = keychain.delete(service: service, account: "refreshToken.\(profileScope)")
-            ProfileSettings.store(for: profileScope).removeObject(forKey: refreshMirrorKey)
+            let refreshMirrorKey = refreshMirrorKey
+            Self.afterUnlock { ProfileSettings.store(for: profileScope).removeObject(forKey: refreshMirrorKey) }
         } else if let token, !token.isEmpty {
             _ = keychain.write(token, service: service, account: "refreshToken.\(profileScope)")
         }
@@ -265,18 +297,15 @@ final class ProviderOAuthTokenPairStorage {
         _ = keychain.delete(service: service, account: "accessToken.\(profileScope)")
         _ = keychain.delete(service: service, account: "refreshToken.\(profileScope)")
         let profileStore = ProfileSettings.store(for: profileScope)
-        if profileStore.object(forKey: accessMirrorKey) != nil {
-            profileStore.removeObject(forKey: accessMirrorKey)
-        }
-        if profileStore.object(forKey: refreshMirrorKey) != nil {
-            profileStore.removeObject(forKey: refreshMirrorKey)
+        for key in [accessMirrorKey, refreshMirrorKey] where profileStore.object(forKey: key) != nil {
+            Self.afterUnlock { profileStore.removeObject(forKey: key) }
         }
     }
 
     private func removeLogoutMarker(for profileScope: String) {
         let key = Self.logoutMarkerKey(for: service, profileScope: profileScope)
         if UserDefaults.standard.object(forKey: key) != nil {
-            UserDefaults.standard.removeObject(forKey: key)
+            Self.afterUnlock { UserDefaults.standard.removeObject(forKey: key) }
         }
     }
 
