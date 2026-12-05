@@ -2525,9 +2525,14 @@ final class HomeLayoutSettingsTests: XCTestCase {
         let largeStrip = TVCollectionFolderCardLayout.stripHeight(layoutMode: "Modern", scale: 1.18, showsLabels: false)
         XCTAssertLessThan(compactStrip, standardStrip)
         XCTAssertGreaterThan(largeStrip, standardStrip)
+        XCTAssertEqual(TVHomeGridLayout.effectiveItemsPerRow(7, scale: 1.18), 6)
         XCTAssertEqual(
             TVHomeGridLayout.gridContentWidth(itemsPerRow: 7, scale: 1.18),
-            7 * 248 + 6 * TVHomeGridLayout.itemSpacing
+            6 * 248 + 5 * TVHomeGridLayout.itemSpacing
+        )
+        XCTAssertLessThanOrEqual(
+            TVHomeGridLayout.gridContentWidth(itemsPerRow: 7, scale: 1.18),
+            TVHomeGridLayout.gridContentWidth(itemsPerRow: 7, scale: 1.00)
         )
     }
 
