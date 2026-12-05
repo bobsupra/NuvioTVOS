@@ -4741,6 +4741,41 @@ extension CrossfadingBackdrop: Equatable {
 
 /// Shared full-screen or top-right masked backdrop + gradient scrims used by
 /// both Home and collection folder Rows mode.
+/// The gradient that darkens the leading side of a full-screen backdrop, behind the text.
+/// With Increase Contrast on it is darker and reaches further across.
+enum BackdropScrim {
+    static func leadingStops(_ color: Color, contrast: ColorSchemeContrast) -> [Gradient.Stop] {
+        if contrast == .increased {
+            return [
+                .init(color: color, location: 0),
+                .init(color: color.opacity(0.96), location: 0.30),
+                .init(color: color.opacity(0.86), location: 0.58),
+                .init(color: color.opacity(0.50), location: 0.84),
+                .init(color: .clear, location: 1)
+            ]
+        }
+        return [
+            .init(color: color.opacity(0.96), location: 0),
+            .init(color: color.opacity(0.85), location: 0.22),
+            .init(color: color.opacity(0.52), location: 0.46),
+            .init(color: color.opacity(0.14), location: 0.76),
+            .init(color: .clear, location: 1)
+        ]
+    }
+
+    /// The share of the screen's width the gradient covers.
+    static func widthShare(contrast: ColorSchemeContrast) -> CGFloat {
+        contrast == .increased ? 0.72 : 0.58
+    }
+}
+
+extension ColorSchemeContrast {
+    /// The opacity for grey text over artwork: at least 0.9 with Increase Contrast on.
+    func secondaryTextOpacity(_ base: Double) -> Double {
+        self == .increased ? max(base, 0.9) : base
+    }
+}
+
 struct HomeHeroBackdropView: View, Equatable {
     let url: String?
     var alignment: Alignment = .center
@@ -4748,6 +4783,14 @@ struct HomeHeroBackdropView: View, Equatable {
     let homeLayout: String
     let amoled: Bool
     let bodyColor: String
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    static func == (lhs: HomeHeroBackdropView, rhs: HomeHeroBackdropView) -> Bool {
+        lhs.url == rhs.url && lhs.alignment == rhs.alignment
+            && lhs.fullscreenHeroBackdrop == rhs.fullscreenHeroBackdrop
+            && lhs.homeLayout == rhs.homeLayout && lhs.amoled == rhs.amoled
+            && lhs.bodyColor == rhs.bodyColor
+    }
 
     var body: some View {
         let backdropColor = Color.nuvioBackground(amoled: amoled, body: bodyColor)
@@ -4810,17 +4853,11 @@ struct HomeHeroBackdropView: View, Equatable {
             if fullscreenHeroBackdrop {
                 GeometryReader { proxy in
                     LinearGradient(
-                        stops: [
-                            .init(color: backdropColor.opacity(0.96), location: 0),
-                            .init(color: backdropColor.opacity(0.85), location: 0.22),
-                            .init(color: backdropColor.opacity(0.52), location: 0.46),
-                            .init(color: backdropColor.opacity(0.14), location: 0.76),
-                            .init(color: .clear, location: 1)
-                        ],
+                        stops: BackdropScrim.leadingStops(backdropColor, contrast: contrast),
                         startPoint: .leading,
                         endPoint: .trailing
                     )
-                    .frame(width: proxy.size.width * 0.58, height: proxy.size.height)
+                    .frame(width: proxy.size.width * BackdropScrim.widthShare(contrast: contrast), height: proxy.size.height)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .ignoresSafeArea()
@@ -17991,6 +18028,7 @@ struct TVHeroView: View {
     var continueIsNextEpisodeSpoilerRevealable: Bool = false
     var leadingPadding: CGFloat = TVLayout.rowLeading
     let onSelect: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
     @AppStorage(SettingsKey.hideUnwatchedEpisodeDescriptions) private var hideUnwatchedEpisodeDescriptions = false
     @AppStorage(SettingsKey.hideUnwatchedEpisodeTitles) private var hideUnwatchedEpisodeTitles = false
@@ -18053,7 +18091,7 @@ struct TVHeroView: View {
             if let continueItem {
                 Text(continueItem.isUpNextEntry ? continueItem.upNextBadgeText : continueItem.remainingText.uppercased())
                     .font(.appFont(size: 22, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.66))
+                    .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.66)))
             }
 
             if let description = heroDescription {
@@ -19560,6 +19598,7 @@ struct TVHeroMetaLine: View {
     @State private var fetchedTitleFallbackRatingsKey: String?
     @State private var heroRatingConfigurationIdentity = AddonRatingsService.heroRatingsConfigurationIdentity()
     @State private var heroRatingConfigurationRevision = 0
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var isEpisodeRatingsEnabled: Bool {
         AddonRatingsService.episodeRatingsChoice() != "None"
@@ -19642,7 +19681,7 @@ struct TVHeroMetaLine: View {
                     if hasPrimary {
                         Text(primaryValues.joined(separator: "  •  "))
                             .font(.appFont(size: 22, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.66))
+                            .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.66)))
                             .lineLimit(1)
                     }
 
