@@ -22,6 +22,8 @@ struct UsenetStreamStats: Equatable, Sendable {
     /// Articles no server had an intact copy of (bad CRC), played as they came.
     var damagedArticles = 0
     var fallbackArticles = 0
+    /// Articles each server sharing them sent, when more than one does (same priority).
+    var serverShares: [UsenetServerShare] = []
     /// Connections closed and opened again (idle too long, or dropped).
     var reconnects = 0
     var server = ""
@@ -63,6 +65,7 @@ struct UsenetStreamStats: Equatable, Sendable {
         parts.append("missing \(missingArticles)")
         if damagedArticles > 0 { parts.append("damaged \(damagedArticles)") }
         if fallbackArticles > 0 { parts.append("backup \(fallbackArticles)") }
+        if let shares = sharesText { parts.append(shares) }
         if reconnects > 0 { parts.append("reconnect \(reconnects)") }
         return parts.joined(separator: " · ")
     }
@@ -77,6 +80,18 @@ struct UsenetStreamStats: Equatable, Sendable {
             line += " · tvOS free " + ByteCountFormatter.string(fromByteCount: diskFreeBytes, countStyle: .file)
         }
         return line
+    }
+
+    /// How the servers sharing the articles split them: "eweka 52% / easynews 48%".
+    var sharesText: String? {
+        let total = serverShares.reduce(0) { $0 + $1.articles }
+        guard serverShares.count > 1, total > 0 else { return nil }
+        return serverShares.map { share in
+            // The provider's name: "news.eweka.nl" → "eweka".
+            let labels = share.host.split(separator: ".")
+            let name = labels.count > 2 ? String(labels[1]) : (labels.first.map(String.init) ?? share.host)
+            return "\(name) \(Int((Double(share.articles) * 100 / Double(total)).rounded()))%"
+        }.joined(separator: " / ")
     }
 
     var summary: String { connectionLine + " · " + cacheLine }
@@ -303,7 +318,8 @@ final class UsenetEngineManager: ObservableObject {
         let shared = servers == activeServers ? self.pool : nil
         let preparationPool = shared ?? UsenetConnectionPool(servers: servers.map {
             UsenetServerConfig(host: $0.host, port: $0.port, useSSL: $0.useSSL, username: $0.username,
-                               password: $0.password, maxConnections: min($0.maxConnections, Self.preparationConnections))
+                               password: $0.password, maxConnections: min($0.maxConnections, Self.preparationConnections),
+                               priority: $0.priority)
         })
         do {
             let ready = try await Self.readyRelease(
@@ -360,7 +376,8 @@ final class UsenetEngineManager: ObservableObject {
     private var connectedAhead: ConnectedAhead?
     private var connectedAheadKeeper: Task<Void, Never>?
 
-    /// Connections opened ahead, to the first server: the ones a start needs first.
+    /// Connections opened ahead, to the first server (or spread over the first ones sharing the
+    /// articles): the ones a start needs first.
     static let connectAheadCount = 4
     /// How long they stay after the stream list last showed Usenet streams.
     static let connectAheadLifetime: TimeInterval = 5 * 60
@@ -369,7 +386,7 @@ final class UsenetEngineManager: ObservableObject {
     static let keepAliveAfter: Duration = .seconds(25)
     static let keepAliveCheckEvery: Duration = .seconds(10)
 
-    /// The stream list shows Usenet streams: opens a few connections to their first server
+    /// The stream list shows Usenet streams: opens a few connections to their first server(s)
     /// ahead and keeps them alive, so playing one skips connecting, TLS and the login (about
     /// 0.2 s each). Nothing while a stream plays: it holds its own connections.
     func connectAhead(for spec: UsenetStreamSpec) {
@@ -388,7 +405,7 @@ final class UsenetEngineManager: ObservableObject {
         if let old = connectedAhead { Task { await old.pool.shutdown() } }
         let pool = UsenetConnectionPool(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth)
         connectedAhead = ConnectedAhead(servers: servers, speedLimitMbps: speedLimit, pipelineDepth: pipelineDepth, pool: pool, until: until)
-        let count = min(Self.connectAheadCount, first.maxConnections)
+        let count = Self.connectAheadCount
         let host = first.host
         Task {
             let opened = await pool.connectAhead(count: count)
@@ -570,6 +587,7 @@ final class UsenetEngineManager: ObservableObject {
                 stats.totalConnections = poolStats.totalConnections
                 stats.configuredConnections = poolStats.configuredConnections
                 stats.fallbackArticles = poolStats.fallbackArticles
+                stats.serverShares = poolStats.shares
                 stats.reconnects = poolStats.reconnects
                 stats.bufferedAheadBytes = sessionStats.bufferedAheadBytes
                 stats.bufferedAheadSeconds = sessionStats.bufferedAheadSeconds
