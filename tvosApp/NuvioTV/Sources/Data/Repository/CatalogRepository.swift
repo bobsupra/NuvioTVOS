@@ -1774,7 +1774,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
             return await TmdbDetailsService.localizedMetadata(for: cached)
         }
 
-        return try await loadMetadata(id: id, type: type, cachedIsSeriesHint: cached?.isSeries)
+        return try await AddonHTTPCache.$storedCopyValidSince.withValue(Self.storedAddonAnswersValidSince(id)) {
+            try await loadMetadata(id: id, type: type, cachedIsSeriesHint: cached?.isSeries)
+        }
     }
 
     func refreshMetadata(id: String, type: String) async throws -> NuvioMeta {
@@ -1789,7 +1791,22 @@ final class CinemetaCatalogRepository: CatalogRepository {
         // otherwise refresh falls back to the wrong Cinemeta endpoint.
         let cachedIsSeriesHint = cachedMetadata(for: id)?.isSeries
         removeCachedMetadata(for: id)
-        return try await loadMetadata(id: id, type: type, cachedIsSeriesHint: cachedIsSeriesHint)
+        // Within the title's refresh window (kept across launches), the add-on answers stored
+        // since that refresh are used without a request; otherwise this is a new refresh.
+        let since = Self.storedAddonAnswersValidSince(id)
+        let started = Date()
+        let fresh = try await AddonHTTPCache.$storedCopyValidSince.withValue(since) {
+            try await loadMetadata(id: id, type: type, cachedIsSeriesHint: cachedIsSeriesHint)
+        }
+        if since == nil { AddonRefreshTimes.shared?.noteRefreshed(id, now: started) }
+        return fresh
+    }
+
+    /// For a title refreshed within its window, when that refresh started: add-on answers stored
+    /// since then are used without a request. Nil for what the viewer is waiting on (Details sets
+    /// `AniListClient.isInteractive`), which always asks the add-on, conditionally.
+    private static func storedAddonAnswersValidSince(_ id: String) -> Date? {
+        AniListClient.isInteractive ? nil : AddonRefreshTimes.shared?.refreshedAt(id)
     }
 
     private func loadMetadata(id: String, type: String, cachedIsSeriesHint: Bool? = nil) async throws -> NuvioMeta {
@@ -3709,12 +3726,15 @@ final class CinemetaCatalogRepository: CatalogRepository {
         var request = URLRequest(url: url)
         request.timeoutInterval = 8
         request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await Self.sessionForRequests.data(for: request)
-        guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
-            throw URLError(.badServerResponse)
-        }
+        // Catalog and meta GETs to add-ons are conditional (AddonHTTPCache); others are unchanged.
+        let data = try await AddonHTTPCache.data(for: request, session: Self.sessionForRequests)
         // Each concurrent add-on request gets its own decoder.
-        return try JSONDecoder().decode(T.self, from: data)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            AddonHTTPCache.discard(url)
+            throw error
+        }
     }
 }
 

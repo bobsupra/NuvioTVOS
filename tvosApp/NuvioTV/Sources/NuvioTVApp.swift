@@ -307,6 +307,23 @@ enum TVHomeDebugTrace {
     }
 }
 
+/// A collection folder routes to the Home engine (hero + catalog rows) only for
+/// focused-hero or cinematic folders — matching the old browser's rows path.
+/// Everything else (tabbed grid, plain rows without a hero) keeps the grid
+/// browser. File-scope so both `ContentView` and `TVMainTabView` can route by it.
+func collectionFolderUsesHomeEngine(_ folder: TVCollectionFolderItem) -> Bool {
+    // Read from the active profile's store (the same one every @AppStorage inherits
+    // via .defaultAppStorage); UserDefaults.standard here always missed the
+    // per-profile homeLayout and fell back to "Modern", mis-routing Grid-View
+    // folders to the hero Home engine instead of the CFBV poster grid.
+    let homeLayout = ProfileSettings.current.string(forKey: SettingsKey.homeLayout) ?? "Modern"
+    let usesRows = folder.viewMode.usesCatalogRows(homeLayout: homeLayout)
+    let cinematic = usesRows && ["STREAMING_SERVICE", "STUDIO_FRANCHISE"].contains(
+        folder.presentationStyle?.uppercased() ?? ""
+    )
+    return folder.showsFocusedHero(homeLayout: homeLayout) || cinematic
+}
+
 enum TVScreen: Equatable, CustomStringConvertible {
     case login
     case profileSelection
@@ -314,8 +331,6 @@ enum TVScreen: Equatable, CustomStringConvertible {
     case details(id: String, type: String)
     case player(url: URL, meta: NuvioMeta, subtitle: String, httpHeaders: [String: String], externalSubtitles: [NuvioSubtitle], resumeFrom: Double?)
     case cloudLibrary
-    /// Browse titles inside one collection folder (catalogs grouped under it).
-    case collectionFolder(TVCollectionFolderItem, collectionTitle: String)
     /// All titles from a production company or network.
     case productionBrowse(MetaCompany)
     /// Movies and series associated with a TMDB person.
@@ -329,7 +344,6 @@ enum TVScreen: Equatable, CustomStringConvertible {
         case let .details(id, type): return "details(\(id), \(type))"
         case let .player(_, meta, _, _, _, _): return "player(\(meta.id), \(meta.name))"
         case .cloudLibrary: return "cloudLibrary"
-        case let .collectionFolder(folder, title): return "collectionFolder(\(folder.id), \(title))"
         case let .productionBrowse(company): return "productionBrowse(\(company.name))"
         case let .personBrowse(person): return "personBrowse(\(person.name))"
         }
@@ -350,7 +364,6 @@ public enum PlaybackOrigin {
 
 private enum DetailsReturnDestination {
     case main
-    case collectionFolder(TVCollectionFolderItem, collectionTitle: String)
 }
 
 enum TVTab: Hashable, Identifiable, CaseIterable {
@@ -687,6 +700,10 @@ struct ContentView: View {
     /// Watchdog for maximum profile loading time (capped at 3.0 seconds).
     private static let profileGateTimeout: TimeInterval = 3.0
     @State private var selectedTab: TVTab = .home
+    /// Folders opened from Home (or drilled into) are pushed as transient
+    /// sidebar tabs under Home instead of a full-screen overlay. The stack
+    /// grows one entry per nested folder; Back pops the top.
+    @State private var transientFolderStack: [CollectionHomeDestination] = []
     /// Series context for the current playback, captured at play time so the
     /// player can offer/auto-play the next episode. Empty for movies/trailers.
     @State private var playbackEpisodes: [NuvioVideo] = []
@@ -853,7 +870,7 @@ struct ContentView: View {
                         }
                 }
 
-            case .main, .details, .player, .cloudLibrary, .collectionFolder, .productionBrowse, .personBrowse:
+            case .main, .details, .player, .cloudLibrary, .productionBrowse, .personBrowse:
                 // The tab view (Home included) stays mounted for the whole
                 // session; Details and Player are presented as overlays on TOP
                 // of it rather than replacing it. Returning therefore leaves
@@ -957,6 +974,13 @@ struct ContentView: View {
             if isPreparingProfile, tab != .home, tab != .profile {
                 liftProfileGate(generation: profileGateGeneration)
             }
+            // Leaving the browsing stack for any other tab clears it, so a
+            // folder opened from Home doesn't linger in the sidebar. Selecting
+            // one of the browsing tabs themselves keeps the stack.
+            if !transientFolderStack.isEmpty,
+               !transientFolderStack.contains(where: { .collection($0.id) == tab }) {
+                transientFolderStack.removeAll()
+            }
         }
         .onChange(of: activeScreen) { oldScreen, newScreen in
             TVHomeDebugTrace.log("app.activeScreen changed from \(oldScreen) to \(newScreen)")
@@ -982,7 +1006,7 @@ struct ContentView: View {
                     }
                 }
                 .padding(50)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+                .modifier(GlassOrMaterialBackground(shape: RoundedRectangle(cornerRadius: 24), material: .regularMaterial))
             }
         }
         .background(Color.black.ignoresSafeArea())
@@ -1335,7 +1359,7 @@ struct ContentView: View {
     private var fullScreenOverlayPresented: Bool {
         if isResolvingContinueWatchingStream { return true }
         switch activeScreen {
-        case .details, .player, .cloudLibrary, .collectionFolder, .productionBrowse, .personBrowse: return true
+        case .details, .player, .cloudLibrary, .productionBrowse, .personBrowse: return true
         default: return false
         }
     }
@@ -1350,33 +1374,6 @@ struct ContentView: View {
         case .details, .player: return true
         default: return false
         }
-    }
-
-    /// Keep a collection browser mounted beneath the Details chain it opened.
-    /// Its loaded rows, horizontal positions, focus memory, and watched badges
-    /// then survive the round trip instead of being rebuilt on every Back press.
-    private var presentedCollectionFolder: (
-        folder: TVCollectionFolderItem,
-        collectionTitle: String
-    )? {
-        if case let .collectionFolder(folder, collectionTitle) = activeScreen {
-            return (folder, collectionTitle)
-        }
-
-        switch activeScreen {
-        case .details, .player, .productionBrowse, .personBrowse:
-            if case let .collectionFolder(folder, collectionTitle) = detailsReturnDestination {
-                return (folder, collectionTitle)
-            }
-        default:
-            break
-        }
-        return nil
-    }
-
-    private var isCollectionFolderActive: Bool {
-        if case .collectionFolder = activeScreen { return true }
-        return false
     }
 
     /// Dismisses the current overlay to the same destination its own back action
@@ -1398,7 +1395,7 @@ struct ContentView: View {
             leaveDetails()
         case let .player(_, meta, subtitle, _, _, _):
             dismissPlayer(meta: meta, subtitle: subtitle, protectsBackHandoff: true)
-        case .cloudLibrary, .collectionFolder:
+        case .cloudLibrary:
             withAnimation(.easeInOut(duration: 0.24)) {
                 activeScreen = .main
             }
@@ -1469,12 +1466,7 @@ struct ContentView: View {
                 activeScreen = .personBrowse(person)
             case nil:
                 pendingDetailsFocusRequest = nil
-                switch detailsReturnDestination {
-                case .main:
-                    activeScreen = .main
-                case let .collectionFolder(folder, collectionTitle):
-                    activeScreen = .collectionFolder(folder, collectionTitle: collectionTitle)
-                }
+                activeScreen = .main
                 detailsReturnDestination = .main
                 detailsLibraryWatchedContext = nil
             }
@@ -1536,9 +1528,58 @@ struct ContentView: View {
         )
     }
 
+    /// Push a folder as a transient browsing tab under Home and select it.
+    /// Nested folders stack; a depth-tagged collectionID keeps each `Tab`
+    /// value distinct even if two folders share an id.
+    private func pushTransientFolder(folder: TVCollectionFolderItem, collectionTitle: String) {
+        // Already pinned to the sidebar? Select that tab rather than duplicate
+        // it as a browsing tab. (The selectedTab change clears any open stack.)
+        if let profileID = profileViewModel.activeProfile?.id,
+           let pinned = CollectionHomeDestination.configured(profileID: profileID)
+               .first(where: { $0.folder.id == folder.id }) {
+            selectedTab = .collection(pinned.id)
+            return
+        }
+        // A double-tap on the same folder card shouldn't stack a duplicate.
+        if let top = transientFolderStack.last, top.folder.id == folder.id {
+            selectedTab = .collection(top.id)
+            return
+        }
+        let depth = transientFolderStack.count
+        let id = CollectionHomeID(
+            profileID: CollectionsStore.activeProfileId ?? "",
+            collectionID: "browse:\(depth):\(folder.id)",
+            folderID: folder.id
+        )
+        let destination = CollectionHomeDestination(
+            id: id,
+            collectionTitle: collectionTitle,
+            folder: folder
+        )
+        transientFolderStack.append(destination)
+        selectedTab = .collection(id)
+    }
+
+    /// Pop the top browsing tab and select the one beneath (or Home).
+    /// The selection change is non-animated so returning to the restored Home
+    /// (or parent) is instantaneous rather than sliding/cross-fading.
+    private func popTransientFolder() {
+        if !transientFolderStack.isEmpty {
+            transientFolderStack.removeLast()
+        }
+        let next: TVTab = transientFolderStack.last.map { .collection($0.id) } ?? .home
+        var transaction = Transaction()
+        transaction.animation = nil
+        withTransaction(transaction) { selectedTab = next }
+    }
+
     private var selectedCollectionFolder: TVCollectionFolderItem? {
-        guard case .collection(let id) = selectedTab,
-              id.profileID == profileViewModel.activeProfile?.id else { return nil }
+        guard case .collection(let id) = selectedTab else { return nil }
+        // Transient browsing tabs are not in `configured(...)`.
+        if let folder = transientFolderStack.first(where: { $0.id == id })?.folder {
+            return folder
+        }
+        guard id.profileID == profileViewModel.activeProfile?.id else { return nil }
         return CollectionHomeDestination.configured(profileID: id.profileID)
             .first { $0.id == id }?.folder
     }
@@ -3174,60 +3215,6 @@ struct ContentView: View {
                     .zIndex(1)
             }
 
-            if let collectionContext = presentedCollectionFolder {
-                let folder = collectionContext.folder
-                let collectionTitle = collectionContext.collectionTitle
-                CollectionFolderBrowseView(
-                    folder: folder,
-                    collectionTitle: collectionTitle,
-                    repository: CinemetaCatalogRepository(),
-                    onSelect: { meta in
-                        CinemetaCatalogRepository.cacheCatalogMetadata(meta)
-                        withAnimation(.easeInOut(duration: 0.28)) {
-                            openDetailsRoot(
-                                id: meta.id,
-                                type: meta.type,
-                                returnDestination: .collectionFolder(
-                                    folder,
-                                    collectionTitle: collectionTitle
-                                ),
-                                collectionContext: self.collectionContext(id: meta.id, type: meta.type, folder: folder)
-                            )
-                        }
-                    },
-                    onLongPress: { meta in
-                        cardMenuReturnDestination = .collectionFolder(
-                            folder,
-                            collectionTitle: collectionTitle
-                        )
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            cardMenuMeta = meta
-                        }
-                    },
-                    onBack: {
-                        if ["STREAMING_SERVICE", "STUDIO_FRANCHISE"].contains(
-                            folder.presentationStyle?.uppercased() ?? ""
-                        ) {
-                            var transaction = Transaction()
-                            transaction.animation = nil
-                            withTransaction(transaction) {
-                                activeScreen = .main
-                            }
-                        } else {
-                            withAnimation(.easeInOut(duration: 0.24)) {
-                                activeScreen = .main
-                            }
-                        }
-                    }
-                )
-                .disabled(!isCollectionFolderActive || cardMenuMeta != nil)
-                .transition(.leavingScreen)
-                .onDisappear {
-                    detailsDidDisappearGeneration &+= 1
-                }
-                .zIndex(isCollectionFolderActive ? 1 : 0)
-            }
-
             if case .productionBrowse(let company) = activeScreen {
                 ProductionBrowseView(
                     company: company,
@@ -3310,6 +3297,11 @@ struct ContentView: View {
     private var mainTabView: some View {
         TVMainTabView(
             selectedTab: $selectedTab,
+            transientFolderStack: transientFolderStack,
+            pushTransientFolder: { folder, title in
+                pushTransientFolder(folder: folder, collectionTitle: title)
+            },
+            popTransientFolder: { popTransientFolder() },
             activeProfile: profileViewModel.activeProfile,
             searchViewModel: searchViewModel,
             netflixSearchViewModel: netflixSearchViewModel,
@@ -3489,22 +3481,11 @@ struct ContentView: View {
                 }
             },
             onOpenCollectionFolder: { folder, collectionTitle in
-                if ["STREAMING_SERVICE", "STUDIO_FRANCHISE"].contains(
-                    folder.presentationStyle?.uppercased() ?? ""
-                ) {
-                    // This template owns a full-bleed backdrop and several
-                    // poster rails. Cross-fading it with the equally heavy Home
-                    // tree makes entry hitch, so hand off in one transaction.
-                    var transaction = Transaction()
-                    transaction.animation = nil
-                    withTransaction(transaction) {
-                        activeScreen = .collectionFolder(folder, collectionTitle: collectionTitle)
-                    }
-                } else {
-                    withAnimation(.easeInOut(duration: 0.28)) {
-                        activeScreen = .collectionFolder(folder, collectionTitle: collectionTitle)
-                    }
-                }
+                // Folders open as transient sidebar tabs under Home, not a
+                // full-screen overlay. The STREAMING_SERVICE/STUDIO_FRANCHISE
+                // nil-animation hand-off is no longer needed — tab selection
+                // drives the native sidebar transition.
+                pushTransientFolder(folder: folder, collectionTitle: collectionTitle)
             },
             onResumePlayback: { item in
                 resumePlayback(item)
@@ -5608,6 +5589,11 @@ private struct TVMainTabSettingsObserver: View {
 
 private struct TVMainTabView: View {
     @Binding var selectedTab: TVTab
+    /// Transient browsing tabs (folders opened from Home), rendered as a
+    /// "Browsing" section under Home. Owned by `ContentView`.
+    let transientFolderStack: [CollectionHomeDestination]
+    let pushTransientFolder: (TVCollectionFolderItem, String) -> Void
+    let popTransientFolder: () -> Void
     let activeProfile: Profile?
     let searchViewModel: SearchViewModel
     let netflixSearchViewModel: NetflixSearchViewModel
@@ -5835,7 +5821,8 @@ private struct TVMainTabView: View {
         directCollectionDestinations = collectionDestinations.filter { !$0.isGenreDestination }
         genreCollectionDestinations = collectionDestinations.filter(\.isGenreDestination)
         if case .collection(let id) = selectedTab,
-           !collectionDestinations.contains(where: { $0.id == id }) {
+           !collectionDestinations.contains(where: { $0.id == id }),
+           !transientFolderStack.contains(where: { $0.id == id }) {
             selectedTab = .home
         }
     }
@@ -5987,9 +5974,52 @@ private struct TVMainTabView: View {
             collectionArtwork: collectionSidebarArtwork.images[destination.id],
             onNavigateToDetails: onNavigateToDetails,
             onPlayTitle: onPlayTitle,
-            onLongPressCard: onLongPressCard
+            onLongPressCard: onLongPressCard,
+            onReturnToHome: { selectedTab = .home }
         )
         .id(destination.revision)
+    }
+
+    /// A transient browsing tab. Hero/cinematic folders run on the Home engine
+    /// (same as a pinned collection tab) but with overlay-flavored flags — they
+    /// mount immediately, keep catalogs across a Details round-trip, and Back
+    /// pops the tab. Grid folders keep the poster-grid browser. Drilling into a
+    /// subfolder pushes the next browsing tab.
+    @ViewBuilder
+    private func transientFolderTabContent(_ destination: CollectionHomeDestination) -> some View {
+        let folder = destination.folder
+        if collectionFolderUsesHomeEngine(folder) {
+            CollectionHomeContainer(
+                destination: destination,
+                catalogRevision: homeCatalogRevision,
+                isActive: selectedTab == .collection(destination.id),
+                isFullScreenOverlayPresented: isFullScreenOverlayPresented,
+                isDetailsOrPlayerOverlayPresented: isDetailsOrPlayerOverlayPresented,
+                isVisibleCardMenuPresented: isVisibleCardMenuPresented,
+                detailsDidDisappearGeneration: detailsDidDisappearGeneration,
+                activationDelayNanos: 0,
+                releasesWhenInactive: false,
+                onNavigateToDetails: onNavigateToDetails,
+                onPlayTitle: onPlayTitle,
+                onLongPressCard: onLongPressCard,
+                onOpenCollectionFolder: pushTransientFolder,
+                onBack: { popTransientFolder() }
+            )
+            .id(destination.revision)
+        } else {
+            CollectionFolderBrowseView(
+                folder: folder,
+                collectionTitle: destination.collectionTitle,
+                repository: CinemetaCatalogRepository(),
+                onSelect: { meta in
+                    CinemetaCatalogRepository.cacheCatalogMetadata(meta)
+                    onNavigateToDetails(meta.id, meta.type)
+                },
+                onLongPress: { meta in onLongPressCard(meta) },
+                onBack: { popTransientFolder() }
+            )
+            .id(destination.revision)
+        }
     }
 
     private func collectionTabLabel(_ destination: CollectionHomeDestination) -> some View {
@@ -6051,6 +6081,11 @@ private struct TVMainTabView: View {
             }
             settingsTabContent
                 .tabItem { settingsTabLabel }.tag(TVTab.settings)
+            ForEach(transientFolderStack) { destination in
+                transientFolderTabContent(destination)
+                    .tabItem { collectionTabLabel(destination) }
+                    .tag(TVTab.collection(destination.id))
+            }
             ForEach(directCollectionDestinations + genreCollectionDestinations) { destination in
                 collectionTabContent(destination)
                     .tabItem { collectionTabLabel(destination) }
@@ -6148,8 +6183,17 @@ private struct TVMainTabView: View {
             } label: { settingsTabLabel }
             // A tab builder takes at most 10 direct children.
             Group {
-                if !directCollectionDestinations.isEmpty {
+                if !directCollectionDestinations.isEmpty || !transientFolderStack.isEmpty {
                     TabSection {
+                        // Folders opened from Home sit at the top of Collections
+                        // (newest first) until the stack is left for another tab.
+                        ForEach(transientFolderStack.reversed()) { destination in
+                            Tab(value: TVTab.collection(destination.id)) {
+                                transientFolderTabContent(destination)
+                            } label: {
+                                collectionTabLabel(destination)
+                            }
+                        }
                         ForEach(directCollectionDestinations) { destination in
                             Tab(value: TVTab.collection(destination.id)) {
                                 collectionTabContent(destination)
@@ -6960,8 +7004,8 @@ private final class TVHomeFocusWork {
     var focusSettleTask: Task<Void, Never>?
     var heroEnrichmentTask: Task<Void, Never>?
     var enrichedHeroMetadata: [String: NuvioMeta] = [:]
-    var pendingLandscapeFocusedId: String?
-    var landscapeFocusTask: Task<Void, Never>?
+    /// Drives the focused-poster → backdrop expansion (shared with the Collection view).
+    let landscapeScheduler = LandscapeFocusScheduler()
     var lastFocusTransitionTime: Double = 0
     var fastScrollSettleTask: Task<Void, Never>?
     /// Deferred fallback for the one direction the outer vertical ScrollView
@@ -7043,7 +7087,7 @@ private final class TVHomeFocusWork {
         restoreReleaseTask?.cancel()
         focusSettleTask?.cancel()
         heroEnrichmentTask?.cancel()
-        landscapeFocusTask?.cancel()
+        landscapeScheduler.cancel()
         fastScrollSettleTask?.cancel()
         upwardFocusTask?.cancel()
         rowStageTask?.cancel()
@@ -7080,13 +7124,11 @@ private final class TVHomeFocusWork {
         restoreReleaseTask = nil
         focusSettleTask = nil
         heroEnrichmentTask = nil
-        landscapeFocusTask = nil
         fastScrollSettleTask = nil
         upwardFocusTask = nil
         pendingFocusedMeta = nil
         pendingFocusedFolder = nil
         pendingSectionId = nil
-        pendingLandscapeFocusedId = nil
         defersOverlayPreparation = false
         pendingOverlayRestoreCardID = nil
         restoringOverlayCardID = nil
@@ -7850,6 +7892,16 @@ struct TVHomeView: View {
     var onStartContinueWatchingFromBeginning: ((ContinueWatchingItem) -> Void)? = nil
     var onRemoveFromContinueWatching: ((ContinueWatchingItem) -> Void)? = nil
     var onLongPressCard: ((NuvioMeta) -> Void)? = nil
+    /// When set (collection folder overlay), a Menu/Back press dismisses the
+    /// whole overlay instead of walking Home's internal back chain (return to
+    /// row beginning / top). Nil for the main Home and the collection home tab,
+    /// which keep Home's multi-step back behavior.
+    var onCollectionExitCommand: (() -> Void)? = nil
+    /// Terminal back for a collection tab: when Home's internal back chain is
+    /// exhausted (`.exitToSidebar`), return to the Home tab instead of letting
+    /// the press bubble to the app's exit guard. Nil for the main Home tab,
+    /// which keeps the exit behavior.
+    var onReturnToHome: (() -> Void)? = nil
     /// Raised instead of `onLongPressCard` for cards in the Continue Watching
     /// row, which carry resume actions the generic title menu has no use for.
     var onLongPressContinueWatching: ((ContinueWatchingItem) -> Void)? = nil
@@ -8187,7 +8239,9 @@ struct TVHomeView: View {
             // tab transitions are instantaneous (0ms) and focus/scroll state is preserved.
             // 1 & 2. Crossfading Backdrop + readability gradient scrims
             HomeHeroBackdropView(
-                url: showsLoading || homeLayout == "Grid View" ? nil : homeBackdropURL,
+                url: showsLoading
+                    ? collectionLoadingBackdropURL
+                    : (homeLayout == "Grid View" ? nil : homeBackdropURL),
                 alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
                 fullscreenHeroBackdrop: fullscreenHeroBackdrop,
                 homeLayout: homeLayout,
@@ -8721,7 +8775,13 @@ struct TVHomeView: View {
                     }
                 }
                 viewportRestoreGeneration &+= 1
-                if currentFocusedCardID != nil {
+                // Only drop suppression immediately when no restore is pending
+                // (focus is already correct). While a restore target is pending
+                // — e.g. returning from a browsing collection tab — keep motion
+                // suppressed until the restored card/scroll settle, so the
+                // return is instantaneous instead of animating into place. The
+                // 0.35s fallback below releases it if the restore misfires.
+                if currentFocusedCardID != nil, pendingInitialFocusCardKey == nil {
                     releaseReturnFocusAnimationSuppression()
                 }
                 // Ensure animation suppression and pending focus target are guaranteed to release
@@ -9075,8 +9135,7 @@ struct TVHomeView: View {
         bodyWithModifiersFirstHalf
         .onChange(of: focusedPosterBackdropEnabled) { _, enabled in
             guard !enabled else { return }
-            focusWork.pendingLandscapeFocusedId = nil
-            focusWork.landscapeFocusTask?.cancel()
+            focusWork.landscapeScheduler.cancel()
             landscapeFocusedId = nil
         }
         // Followed by an empty view of its own: read here, the focused card made all of Home
@@ -9960,8 +10019,7 @@ struct TVHomeView: View {
             // so would rebuild every resident shelf before Details can draw.
             if focusWork.defersOverlayPreparation {
                 TVHomeDebugTrace.log("home.overlay.presentation deferring preparation")
-                focusWork.landscapeFocusTask?.cancel()
-                focusWork.pendingLandscapeFocusedId = nil
+                focusWork.landscapeScheduler.cancel()
                 focusWork.focusSettleTask?.cancel()
                 return
             }
@@ -10259,6 +10317,15 @@ struct TVHomeView: View {
     /// The loading spinner should only replace the catalog on a genuine first
     /// load. When returning from a card the sections are already cached in the
     /// store, so we render them straight away instead of flashing the spinner.
+    /// While a collection folder is still loading its rows, use the folder's own
+    /// hero backdrop (if any) behind the spinner instead of a blank screen.
+    private var collectionLoadingBackdropURL: String? {
+        guard let raw = collectionHome?.destination.folder.heroBackdropUrl?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        return raw
+    }
+
     private var showsLoading: Bool {
         // Account progress is available before the add-on catalog requests
         // finish. Do not cover a ready Continue Watching row with the global
@@ -10552,14 +10619,24 @@ struct TVHomeView: View {
               !isFullScreenOverlayPresented,
               overlayRestoreCardID == nil,
               focusWork.restoringOverlayCardID == nil,
-              !showsLoading,
               browsingSection == nil
         else { return false }
 
+        // Collection surfaces (overlay dismiss, transient pop, sidebar tab) must
+        // consume Back even while still loading, so it returns to Home / pops
+        // instead of bubbling to the sidebar and the app's exit guard.
+        if onCollectionExitCommand != nil { return true }
+        if onReturnToHome != nil { return true }
+        guard !showsLoading else { return false }
         return currentBackAction != .exitToSidebar
     }
 
     private func handleBackCommand() {
+        if let onCollectionExitCommand {
+            TVHomeDebugTrace.log("home.handleBackCommand collectionExit")
+            onCollectionExitCommand()
+            return
+        }
         let action = currentBackAction
         TVHomeDebugTrace.log("home.handleBackCommand action=\(action)")
         switch action {
@@ -10570,7 +10647,7 @@ struct TVHomeView: View {
         case .focusGridHero:
             focusGridHeroSlideshow()
         case .exitToSidebar:
-            break
+            onReturnToHome?()
         }
     }
 
@@ -10709,8 +10786,7 @@ struct TVHomeView: View {
     private func returnFocusToRowBeginning(sectionID: String, cardKey: String) {
         TVHomeDebugTrace.log("home.returnFocusToRowBeginning section=\(sectionID) cardKey=\(cardKey)")
         focusWork.upwardFocusTask?.cancel()
-        focusWork.landscapeFocusTask?.cancel()
-        focusWork.pendingLandscapeFocusedId = nil
+        focusWork.landscapeScheduler.cancel()
         landscapeFocusedId = nil
         pendingInitialFocusCardKey = nil
 
@@ -10734,8 +10810,7 @@ struct TVHomeView: View {
     private func moveFocusToContinueWatchingOrTop(sectionID: String, cardKey: String) {
         TVHomeDebugTrace.log("home.moveFocusToContinueWatchingOrTop section=\(sectionID) cardKey=\(cardKey)")
         focusWork.upwardFocusTask?.cancel()
-        focusWork.landscapeFocusTask?.cancel()
-        focusWork.pendingLandscapeFocusedId = nil
+        focusWork.landscapeScheduler.cancel()
         landscapeFocusedId = nil
         pendingInitialFocusCardKey = nil
 
@@ -10798,8 +10873,7 @@ struct TVHomeView: View {
     private func focusGridHeroSlideshow() {
         TVHomeDebugTrace.log("home.focusGridHeroSlideshow")
         focusWork.upwardFocusTask?.cancel()
-        focusWork.landscapeFocusTask?.cancel()
-        focusWork.pendingLandscapeFocusedId = nil
+        focusWork.landscapeScheduler.cancel()
         landscapeFocusedId = nil
         pendingInitialFocusCardKey = nil
 
@@ -12220,7 +12294,7 @@ struct TVHomeView: View {
         heroBackdropEnrichmentPendingMetaID = nil
         focusWork.pendingFocusedMeta = focusedMeta
         landscapeFocusedId = nil
-        focusWork.pendingLandscapeFocusedId = nil
+        focusWork.landscapeScheduler.cancel()
         didRequestInitialCardFocus = false
         didPrepareInitialFocusViewport = false
         pendingInitialFocusCardKey = nil
@@ -13005,40 +13079,13 @@ struct TVHomeView: View {
     }
 
     private func scheduleLandscapeFocus(cardKey: String) {
-        guard !suppressReturnFocusAnimations, focusedPosterBackdropEnabled else {
-            focusWork.pendingLandscapeFocusedId = nil
-            landscapeFocusedId = nil
-            focusWork.landscapeFocusTask?.cancel()
-            return
-        }
-
-        if focusWork.pendingLandscapeFocusedId == cardKey && landscapeFocusedId == nil { return }
-        if landscapeFocusedId == cardKey { return }
-
-        focusWork.pendingLandscapeFocusedId = cardKey
-        if landscapeFocusedId != nil {
-            landscapeFocusedId = nil
-        }
-        focusWork.landscapeFocusTask?.cancel()
-
-        let targetKey = cardKey
-        let delaySeconds = min(10, max(0, focusedPosterBackdropDelay))
-        TVHomeDebugTrace.log(
-            "backdrop.schedule card=\(cardKey) delayMs=\(delaySeconds * 1_000)"
+        focusWork.landscapeScheduler.schedule(
+            cardKey: cardKey,
+            enabled: !suppressReturnFocusAnimations && focusedPosterBackdropEnabled,
+            delaySeconds: focusedPosterBackdropDelay,
+            current: landscapeFocusedId,
+            publish: { key in landscapeFocusedId = key }
         )
-        focusWork.landscapeFocusTask = Task { @MainActor in
-            let started = TVHomeDebugTrace.now()
-            try? await Task.sleep(nanoseconds: UInt64(delaySeconds) * 1_000_000_000)
-            guard !Task.isCancelled,
-                  focusWork.pendingLandscapeFocusedId == targetKey else {
-                return
-            }
-
-            landscapeFocusedId = targetKey
-            TVHomeDebugTrace.log(
-                "backdrop.publish card=\(targetKey) elapsedMs=\(TVHomeDebugTrace.elapsedMilliseconds(since: started))"
-            )
-        }
     }
 
     private func armReturnFocusAnimationSuppression() {
@@ -13051,8 +13098,7 @@ struct TVHomeView: View {
             suppressReturnFocusAnimations = true
             landscapeFocusedId = nil
         }
-        focusWork.pendingLandscapeFocusedId = nil
-        focusWork.landscapeFocusTask?.cancel()
+        focusWork.landscapeScheduler.cancel()
 
         // Safety fallback: Never leave animations suppressed for longer than 0.5s.
         // If focus restoration takes longer, lands on an unpredicted card, or misses
@@ -13119,9 +13165,8 @@ struct TVHomeView: View {
     }
 
     private func clearLandscapeFocus(cardKey: String) {
-        if focusWork.pendingLandscapeFocusedId == cardKey {
-            focusWork.pendingLandscapeFocusedId = nil
-            focusWork.landscapeFocusTask?.cancel()
+        if focusWork.landscapeScheduler.pending == cardKey {
+            focusWork.landscapeScheduler.cancel()
         }
 
         // A long press moves focus into the card's own menu. The card stays expanded under
@@ -17842,6 +17887,8 @@ enum AppCacheManager {
 
         // 3. Wipe row data & repository caches
         CinemetaCatalogRepository.clearMetadataCache()
+        AddonHTTPCache.shared?.clear()
+        AddonRefreshTimes.shared?.clear()
         await StremioManifestDataCache.shared.clear()
         await StreamsRepository.clearManifestCache()
         await TmdbDetailsService.clearCache()
@@ -19730,6 +19777,7 @@ private struct TVLoadingView: View {
 private struct TVErrorView: View {
     let message: String
     let onRetry: () -> Void
+    @FocusState private var retryFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -19740,11 +19788,18 @@ private struct TVErrorView: View {
                 .foregroundColor(.white.opacity(0.68))
             Button(L10n.string("action_retry", fallback: "Retry"), action: onRetry)
                 .buttonStyle(.borderedProminent)
+                .focused($retryFocused)
         }
         .foregroundColor(.white)
         .padding(.leading, TVLayout.contentLeading)
         .frame(maxWidth: .infinity, minHeight: 560, alignment: .leading)
-        .focusable(true)
+        // Make the retry button the focus target. Without an explicit focus
+        // section + default focus the engine has nowhere to land in a driven
+        // context (e.g. a collection tab after all catalogs fail), so Retry
+        // stayed unreachable.
+        .focusSection()
+        .defaultFocusIfAvailable($retryFocused, enabled: true, priority: .userInitiated)
+        .onAppear { retryFocused = true }
     }
 }
 

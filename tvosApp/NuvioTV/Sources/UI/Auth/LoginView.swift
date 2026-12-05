@@ -648,24 +648,10 @@ extension View {
     /// Glass on tvOS 26+, translucent white fill on older versions.
     /// `highlighted` renders the solid-white selected/focused state (pair it
     /// with black text); `prominent` brightens the resting state for the
-    /// primary call-to-action.
-    @ViewBuilder
+    /// primary call-to-action. On a glass panel the capsule takes the fills
+    /// of older versions, since glass on glass is layered glass.
     func loginGlassCapsule(highlighted: Bool, prominent: Bool = false) -> some View {
-        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            glassEffect(
-                highlighted
-                    ? Glass.regular.tint(.white.opacity(0.92))
-                    : prominent ? Glass.regular.tint(.white.opacity(0.75)) : Glass.regular,
-                in: Capsule()
-            )
-        } else {
-            background(
-                highlighted
-                    ? Color.white
-                    : Color.white.opacity(prominent ? 0.92 : 0.12)
-            )
-            .clipShape(Capsule())
-        }
+        modifier(LoginGlassCapsule(highlighted: highlighted, prominent: prominent))
     }
 
     /// Liquid Glass panel behind the whole login card, with a material
@@ -673,7 +659,9 @@ extension View {
     @ViewBuilder
     func loginGlassPanel() -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            // The buttons and fields on the panel skip their own glass.
+            environment(\.onGlassPanel, true)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         } else {
             background(.ultraThinMaterial)
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -682,5 +670,47 @@ extension View {
                         .stroke(Color.white.opacity(0.12), lineWidth: 1)
                 )
         }
+    }
+}
+
+/// What `loginGlassCapsule` draws.
+private struct LoginGlassCapsule: ViewModifier {
+    let highlighted: Bool
+    let prominent: Bool
+
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
+            content.glassEffect(
+                highlighted
+                    ? Glass.regular.tint(.white.opacity(0.92))
+                    : prominent ? Glass.regular.tint(.white.opacity(0.75)) : Glass.regular,
+                in: Capsule()
+            )
+        } else {
+            content
+                .background(
+                    highlighted
+                        ? Color.white
+                        : Color.white.opacity(prominent ? 0.92 : 0.12)
+                )
+                .clipShape(Capsule())
+        }
+    }
+}
+
+private struct OnGlassPanelKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// True for views drawn on a Liquid Glass panel. Apple asks apps not to layer Liquid Glass on
+    /// Liquid Glass, so a glass control that reads this draws the look it has on Apple TVs
+    /// without Liquid Glass. A panel sets it for its content, only where the panel draws glass.
+    var onGlassPanel: Bool {
+        get { self[OnGlassPanelKey.self] }
+        set { self[OnGlassPanelKey.self] = newValue }
     }
 }

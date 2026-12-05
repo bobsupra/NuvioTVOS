@@ -517,8 +517,7 @@ extension PlayerView {
                 .padding(.leading, hasAvatar ? 12 : 28)
                 .padding(.trailing, 28)
                 .padding(.vertical, 12)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.12), lineWidth: 1))
+                .modifier(GlassOrMaterialBackground(shape: Capsule(), borderOpacity: 0.12))
                 .padding(.top, 48)
                 Spacer()
             }
