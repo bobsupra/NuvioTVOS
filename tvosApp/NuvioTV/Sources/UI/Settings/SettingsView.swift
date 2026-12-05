@@ -477,6 +477,7 @@ enum SettingsKey {
     static let playerShowSubtitles = "nuvio.tv.settings.playback.showSubtitles"
     static let playerShowAudio = "nuvio.tv.settings.playback.showAudio"
     static let playerShowSpeed = "nuvio.tv.settings.playback.showSpeed"
+    static let playerShowCurrentTime = "nuvio.tv.settings.playback.showCurrentTime"
     static let playerShowFinishTime = "nuvio.tv.settings.playback.showFinishTime"
     static let shuffleAllSeries = "nuvio.tv.settings.playback.shuffleAllSeries"
     /// JSON `[String]` of player transport button ids in preferred order.
@@ -602,7 +603,7 @@ enum SettingsKey {
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
         externalPlayerForwardSubtitles, assOverrideMode,
-        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowFinishTime, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
+        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowCurrentTime, playerShowFinishTime, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
         subtitleAutoSync, subtitleAutoSyncToleranceMs,
         audioDelayPersistEnabled, persistentAudioDelayMs,
@@ -13977,6 +13978,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.playerShowSubtitles) private var playerShowSubtitles = true
     @AppStorage(SettingsKey.playerShowAudio) private var playerShowAudio = true
     @AppStorage(SettingsKey.playerShowSpeed) private var playerShowSpeed = true
+    @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
     @AppStorage(SettingsKey.shuffleAllSeries) private var shuffleAllSeries = false
     @AppStorage(SettingsKey.sceneFeatureEnabled) private var sceneFeatureEnabled = true
@@ -14332,6 +14334,16 @@ private struct PlaybackSettingsView: View {
                         fallback: "Show paged recommendations with trailer previews and quick play when reaching the end of movies or series."
                     ),
                     isOn: $postPlayRecommendationsEnabled,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("player_show_current_time", fallback: "Show current time"),
+                    subtitle: L10n.string(
+                        "player_show_current_time_subtitle",
+                        fallback: "Show the Apple TV's current time in the player while playback is paused."
+                    ),
+                    isOn: $playerShowCurrentTime,
                     accentColor: accentColor
                 )
 
