@@ -1085,8 +1085,12 @@ enum UsenetHealthCheck {
 
 // MARK: - NZB cache
 
-/// Downloaded NZBs on disk for 14 days (256 MB at most), so resuming or
-/// replaying doesn't wait for the indexer.
+/// Downloaded NZBs on disk for 14 days since they were last used (256 MB at most, the least
+/// recently used go first), so resuming or replaying doesn't wait for the indexer.
+///
+/// An indexer that refused an NZB with HTTP 429 (too many downloads) isn't asked for it again
+/// until its Retry-After (5 minutes without one, a day at most): failover, retries and the
+/// next start fail at once instead (`refusedUntil`). Nuvio on Android TV does the same.
 enum UsenetNZBCache {
     static let maxAge: TimeInterval = 14 * 24 * 60 * 60
     static let maxBytes = 256 << 20
@@ -1106,7 +1110,54 @@ enum UsenetNZBCache {
               let modified = attributes[.modificationDate] as? Date,
               Date().timeIntervalSince(modified) < maxAge,
               let data = try? Data(contentsOf: file) else { return nil }
+        // Used now: its 14 days start again, and pruning keeps it over older ones.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         return data
+    }
+
+    // MARK: Refused downloads (HTTP 429)
+
+    static let refusalDefault: TimeInterval = 5 * 60
+    static let refusalLongest: TimeInterval = 24 * 60 * 60
+    private static let refusalSuffix = ".retry"
+
+    /// Until when the indexer doesn't want to be asked for this NZB again; nil when it may be.
+    static func refusedUntil(_ url: URL, now: Date = Date()) -> Date? {
+        let file = directory.appendingPathComponent(key(for: url) + refusalSuffix)
+        guard let text = try? String(contentsOf: file, encoding: .utf8),
+              let seconds = TimeInterval(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        let until = Date(timeIntervalSince1970: seconds)
+        guard until > now else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        return until
+    }
+
+    /// The indexer refused the NZB (HTTP 429): not again until `retryAfter` (its Retry-After).
+    static func noteRefused(_ url: URL, retryAfter: String?, now: Date = Date()) {
+        let until = now.addingTimeInterval(refusalDelay(retryAfter: retryAfter, now: now))
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? String(until.timeIntervalSince1970).write(
+            to: directory.appendingPathComponent(key(for: url) + refusalSuffix), atomically: true, encoding: .utf8
+        )
+    }
+
+    /// A Retry-After header (seconds, or an HTTP date) as a wait between `refusalDefault`'s
+    /// absence and `refusalLongest`.
+    static func refusalDelay(retryAfter: String?, now: Date = Date()) -> TimeInterval {
+        guard let value = retryAfter?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return refusalDefault }
+        if let seconds = TimeInterval(value), seconds.isFinite {
+            return min(refusalLongest, max(0, seconds))
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = formatter.date(from: value) {
+            return min(refusalLongest, max(0, date.timeIntervalSince(now)))
+        }
+        return refusalDefault
     }
 
     static func store(_ data: Data, for url: URL) {
