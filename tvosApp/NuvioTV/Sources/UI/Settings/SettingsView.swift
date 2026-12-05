@@ -26963,6 +26963,7 @@ private struct UsenetSettingsSection: View {
     @State private var speedLimit = String(UsenetSettings.speedLimitMbps())
     @State private var autoCheck = String(UsenetSettings.autoCheckCount())
     @State private var pipeline = String(UsenetSettings.pipelineDepth())
+    @State private var playedFirst = UsenetSettings.playedFirst()
     @State private var syncToAccount = UsenetSettings.syncChoice() ?? false
 
     var body: some View {
@@ -27050,6 +27051,16 @@ private struct UsenetSettingsSection: View {
             )
 
             SettingsToggleRow(
+                title: L10n.string("usenet_played_first_title", fallback: "Played Releases First"),
+                subtitle: L10n.string(
+                    "usenet_played_first_subtitle",
+                    fallback: "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last."
+                ),
+                isOn: $playedFirst,
+                accentColor: accentColor
+            )
+
+            SettingsToggleRow(
                 title: L10n.string("usenet_prefer_own_title", fallback: "Always Use My Servers"),
                 subtitle: L10n.string("usenet_prefer_own_subtitle", fallback: "Ignore servers an add-on sends with its streams. When off, yours are the fallback."),
                 isOn: $prefersOwnServers,
@@ -27088,6 +27099,9 @@ private struct UsenetSettingsSection: View {
         }
         .onChange(of: pipeline) { _, value in
             UsenetSettings.setPipelineDepth(Int(value) ?? 1)
+        }
+        .onChange(of: playedFirst) { _, value in
+            UsenetSettings.setPlayedFirst(value)
         }
         .onReceive(NotificationCenter.default.publisher(for: .usenetServersChanged)) { _ in
             model.reload()

@@ -90,6 +90,19 @@ enum UsenetSettings {
         store.set(autoCheckOptions.contains(value) ? value : 0, forKey: autoCheckKey)
     }
 
+    /// Played Releases First: Usenet streams that played on these servers lately go before
+    /// the add-on's other streams in the list (`UsenetAvailabilityChecker.ordered`). Off by
+    /// default; incomplete ones go last either way. Kept on this device only.
+    static let playedFirstKey = "nuvio.tv.settings.integrations.usenetPlayedFirst"
+
+    static func playedFirst(store: UserDefaults = ProfileSettings.current) -> Bool {
+        store.bool(forKey: playedFirstKey)
+    }
+
+    static func setPlayedFirst(_ value: Bool, store: UserDefaults = ProfileSettings.current) {
+        store.set(value, forKey: playedFirstKey)
+    }
+
     static let pipelineKey = "nuvio.tv.settings.integrations.usenetPipeline"
     /// Read-ahead requests on one connection at once; 1 is off (the next one goes after the answer).
     static let pipelineOptions = [1, 2, 4]

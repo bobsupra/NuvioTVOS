@@ -4465,7 +4465,9 @@ enum StreamPickerListBuilder {
         cachedOnly: Bool = false,
         preserveAddonStreams: Bool = false,
         episodeTarget: StreamEpisodeTarget? = nil,
-        preferAV1Sources: Bool = false
+        preferAV1Sources: Bool = false,
+        usenetOrder: Int = 0,
+        usenetPlayedFirst: Bool = false
     ) -> StreamPickerListCacheKey {
         StreamPickerListCacheKey(
             revision: revision,
@@ -4475,7 +4477,9 @@ enum StreamPickerListBuilder {
             cachedOnly: cachedOnly,
             preserveAddonStreams: preserveAddonStreams,
             episodeTarget: episodeTarget,
-            preferAV1Sources: preferAV1Sources
+            preferAV1Sources: preferAV1Sources,
+            usenetOrder: usenetOrder,
+            usenetPlayedFirst: usenetPlayedFirst
         )
     }
 
@@ -4765,6 +4769,9 @@ struct StreamPickerListCacheKey: Equatable {
     var preserveAddonStreams: Bool = false
     var episodeTarget: StreamEpisodeTarget? = nil
     var preferAV1Sources: Bool = false
+    /// `UsenetAvailabilityChecker.orderRevision` and Played Releases First.
+    var usenetOrder: Int = 0
+    var usenetPlayedFirst: Bool = false
 }
 
 private enum TvDetailsFocusSection: Hashable {
@@ -13110,7 +13117,9 @@ private struct TvStreamPickerOverlay: View {
             cachedOnly: effectiveCachedOnly,
             preserveAddonStreams: preserveAddonOrder,
             episodeTarget: episodeTarget,
-            preferAV1Sources: effectivePreferAV1Sources
+            preferAV1Sources: effectivePreferAV1Sources,
+            usenetOrder: usenetAvailability.orderRevision,
+            usenetPlayedFirst: UsenetSettings.playedFirst()
         )
     }
 
@@ -13442,17 +13451,22 @@ private struct TvStreamPickerOverlay: View {
             )
             return
         }
-        let refreshedStreams = StreamPickerListBuilder.displayedStreams(
-            streams: streams,
-            groups: groups,
-            selectedAddonId: selectedAddonId,
-            sortOption: pickerSortOption,
-            includeDebrid: includeDebrid,
-            cachedOnly: effectiveCachedOnly,
-            preserveAddonStreams: preserveAddonOrder,
-            includeUnknownCacheStatus: true,
-            episodeTarget: episodeTarget,
-            preferAV1Sources: effectivePreferAV1Sources
+        // Usenet releases known incomplete after their add-on's other streams (and, with Played
+        // Releases First, ones that played before them).
+        let refreshedStreams = usenetAvailability.ordered(
+            StreamPickerListBuilder.displayedStreams(
+                streams: streams,
+                groups: groups,
+                selectedAddonId: selectedAddonId,
+                sortOption: pickerSortOption,
+                includeDebrid: includeDebrid,
+                cachedOnly: effectiveCachedOnly,
+                preserveAddonStreams: preserveAddonOrder,
+                includeUnknownCacheStatus: true,
+                episodeTarget: episodeTarget,
+                preferAV1Sources: effectivePreferAV1Sources
+            ),
+            playedFirst: key.usenetPlayedFirst
         )
         let sourceStreams = StreamPickerListBuilder.sourceStreams(
             streams: streams,
