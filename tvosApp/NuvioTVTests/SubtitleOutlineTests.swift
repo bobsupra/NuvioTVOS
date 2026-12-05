@@ -80,4 +80,45 @@ final class SubtitleOutlineTests: XCTestCase {
         XCTAssertGreaterThan(wrapped.height, oneLine.height)
         XCTAssertLessThanOrEqual(wrapped.width, oneLine.width / 2 + 1)
     }
+
+    private func cues(_ lines: [String]) -> [SubtitleCue] {
+        lines.enumerated().map { SubtitleCue(id: $0.offset, startTime: 0, endTime: 1, body: .text($0.element)) }
+    }
+
+    func testDetectsAPreFlippedFileButNotACorrectOne() {
+        // From a real pre-flipped Hebrew SRT: punctuation first, dash and opening quote last.
+        let preFlipped = [".עד שהיא הופיעה", "...בהתחלה, היה רק אוקיינוס", ",ברבות הימים", ".הנה היא-", "מואנה, הזמן ללמוד\""]
+        XCTAssertTrue(PreFlippedSubtitles.detect(in: cues(preFlipped)))
+        XCTAssertFalse(PreFlippedSubtitles.detect(in: cues(["עד שהיא הופיעה.", "...ואז הכול השתנה", "- מה קורה?", "בסדר."])))
+        XCTAssertFalse(PreFlippedSubtitles.detect(in: cues(["Hello.", ".NET is fine", "...and then", "...and again"])))
+    }
+
+    func testPreFlippedLinesGetTheirPunctuationBack() {
+        func unflipped(_ line: String) -> String {
+            SubtitleAttributedText.make(plain: line, appearance: appearance(), preFlipped: true).string
+        }
+        XCTAssertEqual(unflipped(".עד שהיא הופיעה"), "עד שהיא הופיעה.")
+        XCTAssertEqual(unflipped("...בהתחלה, היה רק אוקיינוס"), "בהתחלה, היה רק אוקיינוס...")
+        XCTAssertEqual(unflipped(".הנה היא-"), "-הנה היא.")
+        XCTAssertEqual(unflipped("?מה קורה -"), "- מה קורה?")
+        XCTAssertEqual(unflipped("מואנה, הזמן ללמוד\""), "\"מואנה, הזמן ללמוד")
+        // Brackets around a line already read right in a left-to-right player, so they stay put.
+        XCTAssertEqual(unflipped("(צוחק)"), "(צוחק)")
+        XCTAssertEqual(unflipped(".(צוחק)"), "(צוחק).")
+        // Line by line, and only the lines in Hebrew or Arabic.
+        XCTAssertEqual(unflipped(".שורה\n?שנייה\nHello."), "שורה.\nשנייה?\nHello.")
+        XCTAssertEqual(SubtitleAttributedText.make(plain: ".שורה", appearance: appearance()).string, ".שורה")
+    }
+
+    func testMovedPunctuationKeepsItsStyle() throws {
+        let runs = [SubtitleTextRun(text: ".", color: nil, isItalic: true), SubtitleTextRun(text: "מואנה-", color: nil)]
+        let text = SubtitleAttributedText.make(runs: runs, appearance: appearance(), preFlipped: true)
+        XCTAssertEqual(text.string, "-מואנה.")
+        func isItalic(at index: Int) throws -> Bool {
+            try XCTUnwrap(text.attribute(.font, at: index, effectiveRange: nil) as? UIFont)
+                .fontDescriptor.symbolicTraits.contains(.traitItalic)
+        }
+        XCTAssertFalse(try isItalic(at: 0))
+        XCTAssertTrue(try isItalic(at: text.length - 1))
+    }
 }
