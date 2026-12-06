@@ -197,7 +197,7 @@ extension PlayerViewModel {
             phase: .reading, subtitleURL: subtitle.url, loadedURL: loadedURL,
             originalDelayMs: subtitleDelayMs)
         run.control = Task { @MainActor [weak self] in
-            let cues = await PlayerViewModel.audioSyncCues(loadedURL)
+            let cues = await PlayerViewModel.audioSyncCues(loadedURL, language: subtitle.language)
             guard !Task.isCancelled, let self, self.audioSyncRun === run else { return }
             self.beginListening(run, cues: cues)
         }
@@ -222,9 +222,9 @@ extension PlayerViewModel {
         audioSyncHeard = nil
     }
 
-    private static func audioSyncCues(_ url: String) async -> [SubtitleTimingCue]? {
+    private static func audioSyncCues(_ url: String, language: String?) async -> [SubtitleTimingCue]? {
         guard let data = try? await SubtitleAutoSync.download(url),
-              let text = SubtitleTiming.decodeText(data),
+              let text = SubtitleTiming.decodeText(data, language: language),
               let format = SubtitleTiming.format(of: text) else { return nil }
         return SubtitleTiming.cues(in: text, format: format)
     }
