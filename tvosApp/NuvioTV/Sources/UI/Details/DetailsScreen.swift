@@ -4179,6 +4179,21 @@ enum StreamSortOption: String, CaseIterable, Identifiable, Sendable {
 /// state so focus movement cannot re-filter/sort, and unit tests can assert
 /// caching/identity behavior without mounting SwiftUI.
 enum StreamPickerListBuilder {
+    /// The row that takes the focus when the focused row [focused], at [oldIndex] before the
+    /// list was rebuilt, went further down because it's incomplete: the one now at its old
+    /// place. Nil when the focus stays on [focused].
+    static func rowTakingPlace(
+        of focused: String?,
+        wasAt oldIndex: Int?,
+        in rowIDs: [String],
+        isIncomplete: (String) -> Bool
+    ) -> String? {
+        guard let focused, let oldIndex,
+              let newIndex = rowIDs.firstIndex(of: focused), newIndex > oldIndex,
+              isIncomplete(focused) else { return nil }
+        return rowIDs[oldIndex]
+    }
+
     enum SelectionMode {
         case manual
         case automatic
@@ -13600,6 +13615,10 @@ private struct TvStreamPickerOverlay: View {
             refreshUsenetRows()
             return
         }
+        // The row the viewer is on, and where it is, for a release found incomplete under it.
+        let rowIDsBefore = activeSourceRowFocusIDs
+        let focusedBefore = focusedItem
+        let focusedIndexBefore = focusedBefore.flatMap { id in rowIDsBefore.firstIndex(of: id) }
         // Usenet releases known incomplete after their add-on's other streams (and, with Played
         // Releases First, ones that played before them).
         let refreshedStreams = UsenetAvailabilityChecker.shared.ordered(
@@ -13638,12 +13657,30 @@ private struct TvStreamPickerOverlay: View {
             in: displayedStreamRowFocusIDs
         )
         refreshUsenetRows()
+        let rowIDs = activeSourceRowFocusIDs
+        keepFocusInPlace(ifIncomplete: focusedBefore, wasAt: focusedIndexBefore, in: rowIDs)
         // Keep the row the viewer is on inside the rendered page. While focus
         // is in flight after a rebuild, that is the row that last held it.
-        let rowIDs = activeSourceRowFocusIDs
         let focusedIndex = focusedItem.flatMap { id in rowIDs.firstIndex(of: id) }
             ?? lastFocusedSourceRowID.flatMap { id in rowIDs.firstIndex(of: id) }
         visibleStreamLimit = max(StreamPickerListBuilder.defaultPageSize, (focusedIndex ?? -1) + 1)
+    }
+
+    /// A release the availability check finds incomplete while it's focused goes last; the
+    /// focus stays where it was, on the stream that moves up into its place, instead of going
+    /// down the list with it.
+    private func keepFocusInPlace(ifIncomplete focused: String?, wasAt oldIndex: Int?, in rowIDs: [String]) {
+        let rows = activeSourceRowsWithFocusIDs
+        guard let replacement = StreamPickerListBuilder.rowTakingPlace(
+            of: focused,
+            wasAt: oldIndex,
+            in: rowIDs,
+            isIncomplete: { id in
+                rows.first(where: { $0.focusID == id }).map { UsenetAvailabilityChecker.shared.isIncomplete($0.stream) } ?? false
+            }
+        ) else { return }
+        lastFocusedSourceRowID = replacement
+        grabFocus(replacement, attempt: 0)
     }
 
     private func refreshLastPlayedSourceMatch(in streams: [NuvioStream], rowFocusIDs: [String]) {
