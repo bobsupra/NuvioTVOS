@@ -358,12 +358,14 @@ struct StreamListStyle: Equatable {
         let descriptionText: String?
     }
 
+    /// `name` is drawn in place of the stream's own name when given.
     static func nameLines(
         for stream: NuvioStream,
+        name: String? = nil,
         hidingFileSize: Bool = false,
         hidingAddonName: Bool = false
     ) -> [String] {
-        var displayedName = Self.displayText(stream.name ?? "", hidingFileSize: hidingFileSize)
+        var displayedName = Self.displayText(name ?? stream.name ?? "", hidingFileSize: hidingFileSize)
         if hidingAddonName, let addon = stream.addonName, !addon.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             displayedName = Self.displayText(displayedName, hidingAddonName: addon)
         }
@@ -376,12 +378,18 @@ struct StreamListStyle: Equatable {
             }
     }
 
-    func resolvedCardText(for stream: NuvioStream) -> ResolvedCardText {
+    /// `name` and `description` are drawn in place of the stream's own when
+    /// given (Settings → Connected Services → Formatting).
+    func resolvedCardText(
+        for stream: NuvioStream,
+        name: String? = nil,
+        description: String? = nil
+    ) -> ResolvedCardText {
         let descriptionText: String?
         if hideDescription {
             descriptionText = nil
         } else {
-            let formatted = stream.description.map {
+            let formatted = (description ?? stream.description).map {
                 Self.displayText($0, hidingFileSize: hideFileSize)
             }
             if let formatted, !formatted.trimmingCharacters(in: Self.invisibleTitleCharacters).isEmpty {
@@ -395,6 +403,7 @@ struct StreamListStyle: Equatable {
             ? []
             : Self.nameLines(
                 for: stream,
+                name: name,
                 hidingFileSize: hideFileSize,
                 hidingAddonName: hideAddonName
             )
