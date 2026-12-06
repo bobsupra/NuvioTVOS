@@ -7742,8 +7742,14 @@ private struct TVHomeSettingsSnapshot: Equatable {
             smoothFocus: bool(SettingsKey.smoothFocus, true),
             homeLayout: string(SettingsKey.homeLayout, "Modern"),
             useTopNavigation: bool(SettingsKey.useTopNavigation, false),
-            gridRows: defaults.object(forKey: SettingsKey.gridRows) as? Int ?? TVHomeGridLayout.defaultRows,
-            gridItemsPerRow: defaults.object(forKey: SettingsKey.gridItemsPerRow) as? Int ?? TVHomeGridLayout.defaultItemsPerRow,
+            gridRows: TVHomeLayout.effectiveGridRows(
+                defaults.object(forKey: SettingsKey.gridRows) as? Int ?? TVHomeGridLayout.defaultRows,
+                layout: string(SettingsKey.homeLayout, "Modern")
+            ),
+            gridItemsPerRow: TVHomeLayout.effectiveGridItemsPerRow(
+                defaults.object(forKey: SettingsKey.gridItemsPerRow) as? Int ?? TVHomeGridLayout.defaultItemsPerRow,
+                layout: string(SettingsKey.homeLayout, "Modern")
+            ),
             heroCatalogsData: defaults.data(forKey: SettingsKey.heroCatalogs) ?? Data(),
             posterLabels: bool(SettingsKey.posterLabels, false),
             catalogAddonNames: bool(SettingsKey.catalogAddonNames, true),
@@ -7794,8 +7800,10 @@ private struct TVHomeSettingsObserver: View {
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
-    @AppStorage(SettingsKey.gridRows) private var gridRows = TVHomeGridLayout.defaultRows
-    @AppStorage(SettingsKey.gridItemsPerRow) private var gridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
+    @AppStorage(SettingsKey.gridRows) private var storedGridRows = TVHomeGridLayout.defaultRows
+    @AppStorage(SettingsKey.gridItemsPerRow) private var storedGridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
+    private var gridRows: Int { TVHomeLayout.effectiveGridRows(storedGridRows, layout: homeLayout) }
+    private var gridItemsPerRow: Int { TVHomeLayout.effectiveGridItemsPerRow(storedGridItemsPerRow, layout: homeLayout) }
     @AppStorage(SettingsKey.heroCatalogs) private var heroCatalogsData = Data()
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
     @AppStorage(SettingsKey.catalogAddonNames) private var catalogAddonNames = true
@@ -7951,6 +7959,8 @@ struct TVHomeView: View {
     private var useTopNavigation: Bool { homeSettings.useTopNavigation }
     private var gridRows: Int { homeSettings.gridRows }
     private var gridItemsPerRow: Int { homeSettings.gridItemsPerRow }
+    /// Grid View or Desktop: the hero slideshow above grid-style catalogs.
+    private var isGridLayout: Bool { TVHomeLayout.isGrid(homeLayout) }
     private var heroCatalogsData: Data { homeSettings.heroCatalogsData }
     private var posterLabels: Bool { homeSettings.posterLabels }
     private var catalogAddonNames: Bool { homeSettings.catalogAddonNames }
@@ -8077,6 +8087,9 @@ struct TVHomeView: View {
     @State private var browsingSection: TVHomeSection?
     @State private var browsePresentationGeneration = 0
     @State private var gridHeroIndex = 0
+    /// Grid View hero titles taken from Home's collections when no catalog row
+    /// can supply them, as the desktop app does.
+    @State private var collectionHeroItems: [NuvioMeta] = []
     @State private var didRequestInitialGridHeroFocus = false
     /// The Grid hero owns its own focus state, so `focusedCardID` goes nil while
     /// it is focused. Home still holds focus then, and arming the focus restore
@@ -8148,7 +8161,7 @@ struct TVHomeView: View {
     /// redraws that row, not all of Home: a change of `focusedCardID` redrew Home on every move,
     /// though its body doesn't read it. Grid View keeps Home's.
     private var usesRowFocus: Bool {
-        homeLayout != "Grid View"
+        !isGridLayout
     }
 
     /// The card holding focus: what the rows reported, or (Grid View) Home's focus state.
@@ -8241,7 +8254,7 @@ struct TVHomeView: View {
             HomeHeroBackdropView(
                 url: showsLoading
                     ? collectionLoadingBackdropURL
-                    : (homeLayout == "Grid View" ? nil : homeBackdropURL),
+                    : (isGridLayout ? nil : homeBackdropURL),
                 alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
                 fullscreenHeroBackdrop: fullscreenHeroBackdrop,
                 homeLayout: homeLayout,
@@ -8280,7 +8293,7 @@ struct TVHomeView: View {
                 } else {
                     // Header Hero Meta block (static, outside the rows). Folder
                     // focus swaps poster meta for emoji + folder title (browse-style).
-                    if heroEnabled && homeLayout != "Grid View" {
+                    if heroEnabled && !isGridLayout {
                         if let folder = focusedCollectionFolder {
                             TVCollectionFolderHeroView(folder: folder)
                                 .equatable()
@@ -8309,7 +8322,7 @@ struct TVHomeView: View {
                             0,
                             (UIScreen.main.bounds.width - proxy.size.width) / 2
                         )
-                        if homeLayout == "Grid View" {
+                        if isGridLayout {
                             // Grid Home has no row strip to hold open, so a
                             // skeleton there would just be an empty heading.
                             // This proxy is laid out inside the horizontal safe
@@ -8552,7 +8565,7 @@ struct TVHomeView: View {
                     .allowsHitTesting(false)
             }
         }
-        .task(id: "\(contentIdentity.profileId):\(contentIdentity.catalogRevision):\(tmdbHomeSettingsKey):\(homeLayout == "Grid View"): \(collectionHome == nil || isActive)") {
+        .task(id: "\(contentIdentity.profileId):\(contentIdentity.catalogRevision):\(tmdbHomeSettingsKey):\(isGridLayout): \(collectionHome == nil || isActive)") {
             guard collectionHome == nil || isActive else { return }
             if collectionHome == nil {
                 isLoading = store.mainCatalogIsLoading
@@ -8577,7 +8590,7 @@ struct TVHomeView: View {
                 identity: identity,
                 catalogInputSignature: currentInputSignature,
                 tmdbSettingsKey: tmdbHomeSettingsKey,
-                isGridLayout: homeLayout == "Grid View"
+                isGridLayout: isGridLayout
             )
             if collectionHome == nil, store.isLoaded(for: identity) {
                 lastLoadedInputSignature = store.loadedCatalogInputSignature
@@ -9396,6 +9409,7 @@ struct TVHomeView: View {
                                 playTitleFromHome(id: selectedMeta.id, type: selectedMeta.type)
                             },
                             backdropBleed: heroBleed,
+                            parallax: homeLayout == "Desktop",
                             onFocusChange: { isFocused in
                                 isGridHeroFocused = isFocused
                                 if isFocused {
@@ -9695,6 +9709,9 @@ struct TVHomeView: View {
                         )
                     }
                 }
+                .task(id: collectionHeroRequestKey) {
+                    await loadCollectionHero(key: collectionHeroRequestKey)
+                }
                 .onChange(of: isGridHeroFocused) { wasFocused, isFocused in
                     if isFocused {
                         guard pendingInitialFocusCardKey == nil, overlayRestoreCardID == nil else { return }
@@ -9723,7 +9740,14 @@ struct TVHomeView: View {
                                 ? TVHomeLayout.fastVerticalScrollAnimation
                                 : TVHomeLayout.verticalScrollAnimation
                             withAnimation(animation) {
-                                verticalScrollProxy.scrollTo(sectionID, anchor: .top)
+                                // Desktop keeps the hero showing above the first row, as on
+                                // desktop. The row sits a little below the middle rather than
+                                // at the bottom edge, so the next row is on screen too and
+                                // Down has somewhere to go.
+                                verticalScrollProxy.scrollTo(
+                                    sectionID,
+                                    anchor: homeLayout == "Desktop" ? UnitPoint(x: 0.5, y: 0.62) : .top
+                                )
                             }
                         }
                     }
@@ -9753,6 +9777,9 @@ struct TVHomeView: View {
             // leading edge under the collapsed sidebar, and the focus engine reads
             // that geometry when deciding where a left press should land.
             .scrollClipDisabledIfAvailable()
+            // The hero's parallax reads its scroll offset in this space, so the
+            // space belongs to the scroll view, not to the content it scrolls.
+            .coordinateSpace(name: TVGridHeroSlideshowView.scrollSpace)
         }
     }
 
@@ -9776,7 +9803,7 @@ struct TVHomeView: View {
                 keys = section.collectionFolders.map {
                     TVHomeCardIdentity.folderKey(rowID: section.id, folder: $0)
                 }
-            } else if homeLayout == "Grid View",
+            } else if isGridLayout,
                       section.id != TVHomeSection.continueWatchingId,
                       section.id != TVHomeSection.upcomingId,
                       section.id != TVHomeSection.calendarTodayId {
@@ -9823,7 +9850,7 @@ struct TVHomeView: View {
               let section = visibleSections.first(where: { $0.id == row.id }),
               !section.isLoadingPlaceholder else { return nil }
 
-        let isGridCatalog = homeLayout == "Grid View"
+        let isGridCatalog = isGridLayout
             && section.collectionFolders.isEmpty
             && section.id != TVHomeSection.continueWatchingId
             && section.id != TVHomeSection.upcomingId
@@ -10355,7 +10382,7 @@ struct TVHomeView: View {
     }
 
     private var profileGateStartupFocusTarget: TVHomeProfileFocusTarget? {
-        if homeLayout == "Grid View", heroEnabled, !gridHeroItems.isEmpty {
+        if isGridLayout, heroEnabled, !gridHeroItems.isEmpty {
             return .gridHero
         }
         for (index, section) in visibleSections.enumerated() {
@@ -10546,7 +10573,7 @@ struct TVHomeView: View {
     // MARK: - Back Navigation (Two-Step Exit Command)
 
     private var currentBackAction: TVHomeBackAction {
-        let hasHero = (homeLayout == "Grid View" && heroEnabled && !gridHeroItems.isEmpty)
+        let hasHero = (isGridLayout && heroEnabled && !gridHeroItems.isEmpty)
 
         let currentSection: TVHomeSection? = {
             if let focusedCardID = currentFocusedCardID,
@@ -11365,7 +11392,7 @@ struct TVHomeView: View {
             if let cardIndex = section.collectionFolders.firstIndex(where: { TVHomeCardIdentity.folderKey(rowID: section.id, folder: $0) == focusKey }) {
                 return (sectionIndex, section.id, cardIndex)
             }
-            if homeLayout == "Grid View",
+            if isGridLayout,
                section.collectionFolders.isEmpty,
                section.id != TVHomeSection.continueWatchingId,
                section.id != TVHomeSection.upcomingId,
@@ -11415,7 +11442,7 @@ struct TVHomeView: View {
         for section: TVHomeSection,
         cardIndex: Int
     ) -> (gridRowIndex: Int, anchor: UnitPoint) {
-        let isGridCatalogSection = homeLayout == "Grid View"
+        let isGridCatalogSection = isGridLayout
             && section.collectionFolders.isEmpty
             && section.id != TVHomeSection.continueWatchingId
             && section.id != TVHomeSection.upcomingId
@@ -11454,7 +11481,7 @@ struct TVHomeView: View {
     }
 
     private func retargetOutOfPreviewGridFocusIfNeeded(in sections: [TVHomeSection]) {
-        guard homeLayout == "Grid View",
+        guard isGridLayout,
               !TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow),
               let focusKey = initialFocusCardKey else { return }
         for section in sections {
@@ -11877,7 +11904,78 @@ struct TVHomeView: View {
                 if result.count == TVHomeGridLayout.heroPageLimit { return result }
             }
         }
-        return result
+        return result.isEmpty ? collectionHeroItems : result
+    }
+
+    /// Identifies the collections and sources the fallback hero is built from;
+    /// nil when the catalog rows supply the hero or no grid layout is showing it.
+    private var collectionHeroRequestKey: String? {
+        guard isGridLayout, heroEnabled else { return nil }
+        let sections = visibleSections
+        let hasCatalogHero = sections.contains {
+            $0.id != TVHomeSection.continueWatchingId && $0.id != TVHomeSection.upcomingId
+                && $0.id != TVHomeSection.calendarTodayId && $0.collectionFolders.isEmpty
+                && !$0.items.isEmpty
+        }
+        guard !hasCatalogHero else { return nil }
+        // Each folder's sources are part of the key, as in the desktop app,
+        // because editing them changes neither the catalog revision nor the
+        // folder ids.
+        let folderKeys = collectionHeroFolders(in: sections).map { folder in
+            folder.id + "[" + folder.sources.map(\.routeKey).joined(separator: "\u{1f}") + "]"
+        }
+        guard !folderKeys.isEmpty else { return nil }
+        return "\(contentIdentity.profileId)|\(contentIdentity.catalogRevision)|" + folderKeys.joined(separator: ",")
+    }
+
+    /// The folders of Home's own collection rows. Jellyfin box-set rows have
+    /// folders too, but the desktop app builds this hero from the user's
+    /// collections only. The request key and the loader both use this list.
+    private func collectionHeroFolders(in sections: [TVHomeSection]) -> [TVCollectionFolderItem] {
+        sections.filter(\.isCollectionRow).flatMap(\.collectionFolders)
+    }
+
+    /// The desktop app's collection hero: the first sources of Home's
+    /// collections, the first titles of each, merged in turn, without
+    /// duplicates, in a fixed shuffled order seeded by the request key.
+    private func loadCollectionHero(key: String?) async {
+        guard let key else {
+            if !collectionHeroItems.isEmpty { collectionHeroItems = [] }
+            return
+        }
+        let sources = Array(collectionHeroFolders(in: visibleSections)
+            .flatMap(\.sources)
+            .prefix(TVHomeGridLayout.collectionHeroSourceLimit))
+        let profileID = contentIdentity.profileId
+        let resolver = CollectionSourceResolver(
+            repository: repository,
+            settings: ProfileSettings.store(for: profileID)
+        )
+        let results: [[NuvioMeta]] = await withTaskGroup(of: (Int, [NuvioMeta]).self) { group in
+            for (index, source) in sources.enumerated() {
+                group.addTask {
+                    let page = try? await resolver.browse(source, cursor: 0)
+                    return (index, Array((page?.items ?? []).prefix(TVHomeGridLayout.collectionHeroSourceItemLimit)))
+                }
+            }
+            var byIndex: [Int: [NuvioMeta]] = [:]
+            for await (index, items) in group { byIndex[index] = items }
+            return sources.indices.map { byIndex[$0] ?? [] }
+        }
+        guard !Task.isCancelled, collectionHeroRequestKey == key else { return }
+        var merged: [NuvioMeta] = []
+        var seen: Set<String> = []
+        let longest = results.map(\.count).max() ?? 0
+        for position in 0..<longest {
+            for items in results where position < items.count {
+                if seen.insert(items[position].homeTitleIdentity).inserted {
+                    merged.append(items[position])
+                }
+            }
+        }
+        var generator = TVHomeSeededGenerator(seed: UInt64(truncatingIfNeeded: key.hashValueStable))
+        merged.shuffle(using: &generator)
+        collectionHeroItems = Array(merged.prefix(TVHomeGridLayout.heroPageLimit))
     }
 
     private func landscapeFocusedId(for sectionId: String) -> String? {
@@ -12039,7 +12137,7 @@ struct TVHomeView: View {
             identity: identity,
             catalogInputSignature: inputSignature,
             tmdbSettingsKey: tmdbHomeSettingsKey,
-            isGridLayout: homeLayout == "Grid View"
+            isGridLayout: isGridLayout
         )
         // Returning from a card: the catalog is still cached in the store, so
         // skip the network round-trip. The saved card re-focuses itself via
@@ -12994,7 +13092,7 @@ struct TVHomeView: View {
                     identity: contentIdentity,
                     catalogInputSignature: repository.homeCatalogInputSignature,
                     tmdbSettingsKey: tmdbHomeSettingsKey,
-                    isGridLayout: homeLayout == "Grid View"
+                    isGridLayout: isGridLayout
                 )
                 guard store.isLoaded(for: key), !store.isLoading(for: contentIdentity) else { return }
                 var protectedSectionIDs = Set<String>()
@@ -18554,8 +18652,20 @@ private struct TVGridHeroSlideshowView: View {
     let onInitialFocusRequested: () -> Void
     let onPlay: (NuvioMeta) -> Void
     var backdropBleed: CGFloat = 0
+    /// Desktop: the art moves at about a third of the page's speed as Home
+    /// scrolls, and stays inside the hero, as the desktop app's hero does.
+    var parallax: Bool = false
     var onFocusChange: ((Bool) -> Void)? = nil
     let onSelect: (NuvioMeta) -> Void
+
+    static let scrollSpace = "home-grid-scroll"
+    /// NuvioDesktop's DESKTOP_HERO_SCROLL_PARALLAX: the art keeps 38% of the
+    /// scroll, so it is shifted back by the other 62%.
+    private static let parallaxHold: CGFloat = 0.62
+    /// The art runs 250 pt past the hero's 830, so it is off screen only once
+    /// Home has scrolled this far.
+    private static let artHeight: CGFloat = 1080
+    @State private var scrolledBy: CGFloat = 0
 
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -18751,6 +18861,7 @@ private struct TVGridHeroSlideshowView: View {
                 placeholder: background,
                 alignment: .top
             )
+            .offset(y: parallax ? scrolledBy * Self.parallaxHold : 0)
 
             #if os(tvOS)
             let previewIdentity = currentTrailerPreviewIdentity ?? trailerPreviewIdentity(for: item)
@@ -18790,6 +18901,7 @@ private struct TVGridHeroSlideshowView: View {
                     }
                 )
                 .id(previewIdentity)
+                .offset(y: parallax ? scrolledBy * Self.parallaxHold : 0)
                 .task(id: "\(previewIdentity)|\(activeTrailerPreviewIdentity == previewIdentity)|\(readyTrailerPreviewIdentity == previewIdentity)") {
                     await enforceTrailerRenderReadinessTimeout(for: previewIdentity)
                 }
@@ -18855,8 +18967,32 @@ private struct TVGridHeroSlideshowView: View {
         .background(alignment: .top) {
             if let activeItem {
                 artLayer(activeItem)
-                    .frame(height: 1080, alignment: .top)
+                    .frame(height: Self.artHeight, alignment: .top)
+                    // Keeps the lagging art inside its own area; the bleed past
+                    // the screen edges stays.
+                    .mask {
+                        if parallax {
+                            Rectangle().padding(.horizontal, -backdropBleed - 200)
+                        } else {
+                            Rectangle().padding(-2000)
+                        }
+                    }
             }
+        }
+        .background {
+            if parallax {
+                GeometryReader { proxy in
+                    // Clamped to the art's height. Once the art is off screen, the
+                    // value stops changing and the hero stops redrawing.
+                    Color.clear.preference(
+                        key: TVGridHeroScrollOffsetKey.self,
+                        value: min(0, max(proxy.frame(in: .named(Self.scrollSpace)).minY, -Self.artHeight))
+                    )
+                }
+            }
+        }
+        .onPreferenceChange(TVGridHeroScrollOffsetKey.self) { minY in
+            scrolledBy = max(0, -minY)
         }
         .onAppear {
             updateLibraryStatus()
@@ -19842,4 +19978,12 @@ extension String {
         }
         return lines.joined(separator: "\n")
     }
+}
+
+
+/// The Desktop hero's top edge in the Home scroll view, clamped to the art's
+/// height, for its parallax.
+private struct TVGridHeroScrollOffsetKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
