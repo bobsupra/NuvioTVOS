@@ -619,7 +619,7 @@ struct NativeSearchView: View {
               overlayRestoreResultID == nil,
               !overlayFocusRestorationActive,
               !discoverOverlayTransitionActive,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               let firstResultID = visibleResults.first?.id else { return }
 
@@ -640,7 +640,7 @@ struct NativeSearchView: View {
                   overlayRestoreResultID == nil,
                   !overlayFocusRestorationActive,
                   !discoverOverlayTransitionActive,
-                  !viewModel.isLoading,
+                  !isShowingBlockingLoading,
                   viewModel.error == nil,
                   visibleResults.first?.id == firstResultID else { return }
             focusedFilterID = nil
@@ -766,7 +766,7 @@ struct NativeSearchView: View {
               !isFullScreenOverlayPresented,
               !discoverOverlayTransitionActive,
               viewModel.hasQuery,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               let presentationGeneration = pendingOverlayLeftPressPresentationGeneration,
               presentationGeneration == overlayRestorePresentationGeneration,
@@ -815,7 +815,7 @@ struct NativeSearchView: View {
               !isFullScreenOverlayPresented,
               !discoverOverlayTransitionActive,
               viewModel.hasQuery,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               pendingOverlayLeftPressPresentationGeneration == snapshot.presentationGeneration || completedOverlayLeftPressPresentationGeneration == snapshot.presentationGeneration,
               overlayRestorePresentationGeneration == snapshot.presentationGeneration,
@@ -875,6 +875,12 @@ struct NativeSearchView: View {
 
             Spacer()
 
+            if viewModel.isLoading && !visibleResults.isEmpty {
+                ProgressView()
+                    .scaleEffect(0.85)
+                    .tint(.white.opacity(0.6))
+            }
+
             if !visibleResults.isEmpty {
                 Text(resultsCountLabel)
                     .font(.system(size: 22, weight: .medium))
@@ -912,13 +918,17 @@ struct NativeSearchView: View {
         return resultsMemo.ids
     }
 
+    private var isShowingBlockingLoading: Bool {
+        viewModel.isLoading && visibleResults.isEmpty
+    }
+
     private var gridSuggestionTitles: [String] {
         let query = viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         let matchingRecent = viewModel.recentSearches.filter {
             $0.localizedCaseInsensitiveContains(query)
         }
-        let titles = viewModel.isLoading || viewModel.error != nil ? [] : visibleResults.map(\.name)
+        let titles = isShowingBlockingLoading || viewModel.error != nil ? [] : visibleResults.map(\.name)
         var seen = Set<String>()
         return (titles + matchingRecent).filter { title in
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -930,13 +940,13 @@ struct NativeSearchView: View {
 
     @ViewBuilder
     private func resultsContainer(isGridMode: Bool) -> some View {
-        if viewModel.isLoading {
+        if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
                     .tint(.white)
             }
-        } else if let error = viewModel.error {
+        } else if let error = viewModel.error, visibleResults.isEmpty {
             centeredState {
                 messageState(icon: "wifi.exclamationmark", title: error)
             }

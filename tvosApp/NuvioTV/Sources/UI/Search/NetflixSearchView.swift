@@ -552,7 +552,7 @@ struct NetflixSearchView: View {
               !isFullScreenOverlayPresented,
               !discoverOverlayTransitionActive,
               viewModel.hasQuery,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               detectedKeyboardMode == .grid || !searchPresented,
               let presentationGeneration = pendingOverlayLeftPressPresentationGeneration,
@@ -604,7 +604,7 @@ struct NetflixSearchView: View {
               !isFullScreenOverlayPresented,
               !discoverOverlayTransitionActive,
               viewModel.hasQuery,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               detectedKeyboardMode == .grid || !searchPresented,
               pendingOverlayLeftPressPresentationGeneration == snapshot.presentationGeneration || completedOverlayLeftPressPresentationGeneration == snapshot.presentationGeneration,
@@ -767,7 +767,7 @@ struct NetflixSearchView: View {
               overlayRestoreItemID == nil,
               !overlayFocusRestorationActive,
               !discoverOverlayTransitionActive,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               let firstResultID = visibleResults.first?.id else { return }
 
@@ -789,7 +789,7 @@ struct NetflixSearchView: View {
                   overlayRestoreItemID == nil,
                   !overlayFocusRestorationActive,
                   !discoverOverlayTransitionActive,
-                  !viewModel.isLoading,
+                  !isShowingBlockingLoading,
                   viewModel.error == nil,
                   visibleResults.first?.id == firstResultID else { return }
             focusedTypeFilterID = nil
@@ -828,6 +828,12 @@ struct NetflixSearchView: View {
 
             Spacer()
 
+            if viewModel.isLoading && !visibleResults.isEmpty {
+                ProgressView()
+                    .scaleEffect(0.85)
+                    .tint(.white.opacity(0.6))
+            }
+
             if !visibleResults.isEmpty {
                 Text(resultsCountLabel)
                     .font(.system(size: 22, weight: .medium))
@@ -858,6 +864,10 @@ struct NetflixSearchView: View {
         return viewModel.results.filter { !ContentReleasePolicy.isUnreleased($0) }
     }
 
+    private var isShowingBlockingLoading: Bool {
+        viewModel.isLoading && visibleResults.isEmpty
+    }
+
     private var visibleResultIDs: [String] { visibleResults.map(\.id) }
 
     private var resultsCountLabel: String {
@@ -870,13 +880,13 @@ struct NetflixSearchView: View {
 
     @ViewBuilder
     private var gridResultsBody: some View {
-        if viewModel.isLoading {
+        if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
                     .tint(.white)
             }
-        } else if let error = viewModel.error {
+        } else if let error = viewModel.error, visibleResults.isEmpty {
             centeredState {
                 messageState(icon: "wifi.exclamationmark", title: error)
             }
@@ -896,13 +906,13 @@ struct NetflixSearchView: View {
 
     @ViewBuilder
     private var resultsBody: some View {
-        if viewModel.isLoading {
+        if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
                     .tint(.white)
             }
-        } else if let error = viewModel.error {
+        } else if let error = viewModel.error, visibleResults.isEmpty {
             centeredState {
                 messageState(icon: "wifi.exclamationmark", title: error)
             }
