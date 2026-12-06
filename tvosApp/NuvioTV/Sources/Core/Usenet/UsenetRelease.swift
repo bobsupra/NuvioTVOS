@@ -1326,6 +1326,32 @@ enum UsenetNZBCache {
         return refusalDefault
     }
 
+    // MARK: Startup reads
+
+    /// Where the player read in a release's file when it started (an MKV's Cues away from its
+    /// end, a resume point), kept beside its NZB like Nuvio on Android keeps an MKV's Cues
+    /// locations: the next start of the same file fetches them with its head and tail.
+    private static let readsSuffix = ".reads"
+    static let maxStartupReads = 8
+
+    static func startupReads(_ url: URL, file: String) -> [Int64] {
+        let path = directory.appendingPathComponent(key(for: url) + readsSuffix)
+        guard let data = try? Data(contentsOf: path),
+              let saved = try? JSONDecoder().decode([String: [Int64]].self, from: data) else { return [] }
+        return Array((saved[file] ?? []).prefix(maxStartupReads))
+    }
+
+    static func noteStartupReads(_ offsets: [Int64], url: URL, file: String) {
+        guard !offsets.isEmpty else { return }
+        let path = directory.appendingPathComponent(key(for: url) + readsSuffix)
+        var saved = (try? Data(contentsOf: path)).flatMap { try? JSONDecoder().decode([String: [Int64]].self, from: $0) } ?? [:]
+        saved[file] = Array(offsets.prefix(maxStartupReads))
+        // A season pack's episodes share one NZB: the latest few files are kept.
+        if saved.count > 16, let oldest = saved.keys.first(where: { $0 != file }) { saved[oldest] = nil }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(saved).write(to: path, options: .atomic)
+    }
+
     static func store(_ data: Data, for url: URL) {
         let fileManager = FileManager.default
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1335,6 +1361,7 @@ enum UsenetNZBCache {
 
     static func remove(_ url: URL) {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(key(for: url)))
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(key(for: url) + readsSuffix))
     }
 
     static func prune() {
