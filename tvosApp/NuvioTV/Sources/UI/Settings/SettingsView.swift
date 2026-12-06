@@ -341,6 +341,8 @@ enum SettingsKey {
     static let p2pEnabled = "nuvio.tv.settings.integrations.p2pEnabled"
     /// Settings → Appearance → Sidebar → Live TV.
     static let nativeIPTVEnabled = "nuvio.tv.settings.integrations.nativeIPTVEnabled"
+    /// Settings → Appearance → Sidebar → Live TV Home row.
+    static let showLiveTVHomeRow = "nuvio.tv.settings.integrations.showLiveTVHomeRow"
     /// Device/profile-local acknowledgement for direct peer-to-peer playback.
     static let p2pConsentAccepted = "nuvio.tv.settings.integrations.p2pConsentAccepted"
     static let p2pHideTorrentStats = "nuvio.tv.settings.integrations.p2pHideTorrentStats"
@@ -580,7 +582,7 @@ enum SettingsKey {
         mdbListUseTomatoes, mdbListUseMetacritic, mdbListUseTrakt,
         mdbListUseLetterboxd, mdbListUseAudience,
         mdbListUseMyAnimeList, mdbListUseTvdb,
-        debridProvider, debridApiKey, debridEnabled, p2pEnabled, p2pConsentAccepted, nativeIPTVEnabled,
+        debridProvider, debridApiKey, debridEnabled, p2pEnabled, p2pConsentAccepted, nativeIPTVEnabled, showLiveTVHomeRow,
         p2pHideTorrentStats, p2pCacheLimitGB, cloudLibraryEnabled,
         torboxAccessToken, premiumizeAccessToken, realDebridAccessToken,
         aiSubtitlesEnabled, aiSubtitlesProvider, aiSubtitlesGeminiAPIKey, aiSubtitlesGeminiModel,
@@ -3070,7 +3072,7 @@ struct ProfilePinManagementView: View {
             .padding(48)
             .loginGlassPanel()
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                AppPanelStyle.shape()
                     .stroke(Color.white.opacity(0.12), lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.38), radius: 32, y: 18)
@@ -3241,6 +3243,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.original.rawValue
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
+    @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
     @State private var showingCustomPosterSettings = false
@@ -3379,6 +3382,17 @@ private struct AppearanceSettingsView: View {
                     isOn: $nativeIPTVEnabled,
                     accentColor: accentColor
                 )
+                if nativeIPTVEnabled {
+                    SettingsToggleRow(
+                        title: L10n.string("iptv_show_home_row", fallback: "Show Live TV Row on Home"),
+                        subtitle: L10n.string(
+                            "iptv_show_home_row_subtitle",
+                            fallback: "Pin your favorite and recent Live TV channels on the Home screen"
+                        ),
+                        isOn: $showLiveTVHomeRow,
+                        accentColor: accentColor
+                    )
+                }
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_double_back_to_exit", fallback: "Press Back Twice to Exit"),
                     subtitle: L10n.string(
@@ -7368,7 +7382,7 @@ private struct IntegrationSettingsView: View {
             store: profileStore
         )
         _p2pCacheLimitGB = AppStorage(
-            wrappedValue: 10,
+            wrappedValue: Int(TorrentSettings.defaultCacheLimitGB),
             SettingsKey.p2pCacheLimitGB,
             store: profileStore
         )
@@ -7827,7 +7841,8 @@ private struct IntegrationSettingsView: View {
 
             UsenetSettingsSection(accentColor: accentColor)
 
-            JellyfinSettingsSection(accentColor: accentColor)
+            JellyfinSettingsSection(serverKind: .jellyfin, accentColor: accentColor)
+            JellyfinSettingsSection(serverKind: .emby, accentColor: accentColor)
             PlexSettingsSection(accentColor: accentColor)
         }
         .onAppear {
@@ -14951,7 +14966,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.preserveSubwooferBassInStereo) private var preserveSubwooferBassInStereo = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
-    @AppStorage(SettingsKey.binauralAudio) private var binauralAudio = "headphones"
+    @AppStorage(SettingsKey.binauralAudio) private var binauralAudio = AetherPlaybackController.defaultBinauralMode
     @AppStorage(SettingsKey.preferDualLayerDolbyVision) private var preferDualLayerDolbyVision = false
     @AppStorage(SettingsKey.dualLayerRoute) private var dualLayerRoute = "softwareHost"
     @AppStorage(SettingsKey.foldsDolbyVisionFEL) private var foldsDolbyVisionFEL = true
@@ -15088,7 +15103,7 @@ private struct AudioVideoProcessingSettingsSection: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_settings_binaural_audio_subtitle",
-                        fallback: "AetherEngine only. Renders 5.1, 7.1, and Atmos/DTS:X into 2-channel binaural HRTF stereo for headphones. Headphones Only activates automatically when Bluetooth or wired headphones are connected."
+                        fallback: "AetherEngine only. Renders 5.1, 7.1, and Atmos/DTS:X into 2-channel binaural HRTF stereo for headphones. Headphones Only activates automatically for standard Bluetooth or wired headphones and leaves native Spatial Audio (e.g. AirPods) untouched."
                     ),
                     selection: $binauralAudio,
                     options: binauralAudioModes,
@@ -16598,9 +16613,9 @@ private struct LanguagePickerWindow: View {
             }
             .padding(34)
             .frame(width: 900)
-            .settingsGlass(shape: RoundedRectangle(cornerRadius: 34, style: .continuous), isProminent: true)
+            .settingsGlass(shape: AppPanelStyle.shape(), isProminent: true)
             .overlay(
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                AppPanelStyle.shape()
                     .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
             )
             .onAppear {
@@ -18074,6 +18089,7 @@ private struct SMBShareSelectionSheet: View {
 // MARK: - Jellyfin (self-hosted media servers)
 
 private struct JellyfinSettingsSection: View {
+    let serverKind: JellyfinServerKind
     let accentColor: Color
 
     @ObservedObject private var serverStore = JellyfinServerStore.shared
@@ -18082,8 +18098,17 @@ private struct JellyfinSettingsSection: View {
     @State private var isAddingServer = false
     @State private var syncingServer: JellyfinServerConfig?
 
+    init(serverKind: JellyfinServerKind = .jellyfin, accentColor: Color) {
+        self.serverKind = serverKind
+        self.accentColor = accentColor
+    }
+
+    private var filteredServers: [JellyfinServerConfig] {
+        serverStore.servers.filter { $0.serverKind == serverKind }
+    }
+
     private var connectedServers: [JellyfinServerConfig] {
-        serverStore.servers.filter { sessionManager.connectionState(for: $0.id).isConnected }
+        filteredServers.filter { sessionManager.connectionState(for: $0.id).isConnected }
     }
 
     private var statusTitle: String {
@@ -18094,17 +18119,39 @@ private struct JellyfinSettingsSection: View {
         if !connectedServers.isEmpty {
             return L10n.string("jellyfin_status_connected_subtitle", fallback: "This profile can browse and play the server's library.")
         }
-        return serverStore.servers.isEmpty
+        return filteredServers.isEmpty
             ? L10n.string("jellyfin_status_no_servers_subtitle", fallback: "Add a server below to browse and play its library.")
             : L10n.string("jellyfin_status_disconnected_subtitle", fallback: "Connect a server below to browse and play its library.")
     }
 
+    private var groupTitle: String {
+        switch serverKind {
+        case .jellyfin:
+            return L10n.string("jellyfin_group_title", fallback: "Jellyfin")
+        case .emby:
+            return L10n.string("emby_group_title", fallback: "Emby")
+        }
+    }
+
+    private var groupSubtitle: String {
+        switch serverKind {
+        case .jellyfin:
+            return L10n.string("jellyfin_group_subtitle", fallback: "Browse and play a self-hosted Jellyfin server's library")
+        case .emby:
+            return L10n.string("emby_group_subtitle", fallback: "Sign in to an Emby server to show its streams and library")
+        }
+    }
+
+    private var integrationLogo: IntegrationLogo {
+        serverKind == .emby ? .emby : .jellyfin
+    }
+
     var body: some View {
         SettingsGroup(
-            title: L10n.string("jellyfin_group_title", fallback: "Jellyfin"),
-            subtitle: L10n.string("jellyfin_group_subtitle", fallback: "Browse and play a self-hosted Jellyfin server's library")
+            title: groupTitle,
+            subtitle: groupSubtitle
         ) {
-            IntegrationStatusRow(logo: .jellyfin, title: statusTitle, subtitle: statusSubtitle)
+            IntegrationStatusRow(logo: integrationLogo, title: statusTitle, subtitle: statusSubtitle)
 
             SettingsActionRow(
                 title: L10n.string("jellyfin_add_server", fallback: "Add Server"),
@@ -18115,7 +18162,7 @@ private struct JellyfinSettingsSection: View {
                 isAddingServer = true
             }
 
-            ForEach(serverStore.servers) { server in
+            ForEach(filteredServers) { server in
                 JellyfinServerRow(
                     server: server,
                     accentColor: accentColor,
@@ -18135,11 +18182,11 @@ private struct JellyfinSettingsSection: View {
             }
         }
         .sheet(isPresented: $isAddingServer) {
-            JellyfinServerEditSheet(server: nil, accentColor: accentColor)
+            JellyfinServerEditSheet(server: nil, serverKind: serverKind, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .sheet(item: $editingServer) { server in
-            JellyfinServerEditSheet(server: server, accentColor: accentColor)
+            JellyfinServerEditSheet(server: server, serverKind: server.serverKind, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .sheet(item: $syncingServer) { server in
@@ -18257,6 +18304,7 @@ private struct JellyfinServerRow: View {
 /// Keychain; in `.apiKey` mode the pasted key is written as-is.
 private struct JellyfinServerEditSheet: View {
     let server: JellyfinServerConfig?
+    let serverKind: JellyfinServerKind
     let accentColor: Color
 
     @Environment(\.dismiss) private var dismiss
@@ -18275,17 +18323,37 @@ private struct JellyfinServerEditSheet: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var saveGeneration: UInt64 = 0
 
-    init(server: JellyfinServerConfig?, accentColor: Color) {
+    init(server: JellyfinServerConfig?, serverKind: JellyfinServerKind = .jellyfin, accentColor: Color) {
         self.server = server
+        let resolvedKind = server?.serverKind ?? serverKind
+        self.serverKind = resolvedKind
         self.accentColor = accentColor
         _displayName = State(initialValue: server?.displayName ?? "")
         _baseURLString = State(initialValue: server?.baseURLString ?? "")
-        _authKind = State(initialValue: server?.authKind ?? .apiKey)
+        _authKind = State(initialValue: server?.authKind ?? resolvedKind.defaultAuthKind)
         _username = State(initialValue: server?.username ?? "")
         let storedToken = server.map { JellyfinCredentialStore.token(forServerID: $0.id) } ?? ""
         _password = State(initialValue: server?.authKind == .login ? storedToken : "")
         _apiKey = State(initialValue: server?.authKind == .apiKey ? storedToken : "")
         _syncAutomatically = State(initialValue: server?.syncAutomatically ?? true)
+    }
+
+    private var connectionSubtitle: String {
+        switch serverKind {
+        case .jellyfin:
+            return L10n.string("jellyfin_connection_subtitle", fallback: "URL of the Jellyfin server")
+        case .emby:
+            return L10n.string("emby_connection_subtitle", fallback: "URL of the Emby server")
+        }
+    }
+
+    private var authenticationSubtitle: String {
+        switch serverKind {
+        case .jellyfin:
+            return L10n.string("jellyfin_authentication_subtitle", fallback: "An API key (Dashboard → API Keys) avoids typing a password on the Apple TV keyboard")
+        case .emby:
+            return L10n.string("emby_authentication_subtitle", fallback: "Sign in with your Emby username and password, or use an API key")
+        }
     }
 
     var body: some View {
@@ -18300,12 +18368,12 @@ private struct JellyfinServerEditSheet: View {
 
                     SettingsGroup(
                         title: L10n.string("smb_connection", fallback: "Connection"),
-                        subtitle: L10n.string("jellyfin_connection_subtitle", fallback: "URL of the Jellyfin server")
+                        subtitle: connectionSubtitle
                     ) {
                         SettingsNativeTextFieldRow(
                             title: L10n.string("smb_display_name", fallback: "Name"),
                             subtitle: L10n.string("smb_display_name_subtitle", fallback: "Shown in Settings and on Home"),
-                            placeholder: "Living Room Server",
+                            placeholder: serverKind == .emby ? "Emby Server" : "Living Room Server",
                             text: $displayName
                         )
                         SettingsNativeTextFieldRow(
@@ -18318,7 +18386,7 @@ private struct JellyfinServerEditSheet: View {
 
                     SettingsGroup(
                         title: L10n.string("smb_authentication", fallback: "Authentication"),
-                        subtitle: L10n.string("jellyfin_authentication_subtitle", fallback: "An API key (Dashboard → API Keys) avoids typing a password on the Apple TV keyboard")
+                        subtitle: authenticationSubtitle
                     ) {
                         SettingsChoiceRow(
                             title: L10n.string("smb_auth_mode", fallback: "Sign-in Method"),
@@ -18396,12 +18464,28 @@ private struct JellyfinServerEditSheet: View {
         .onDisappear(perform: cancelPendingSave)
     }
 
+    private var normalizedBaseURL: URL? {
+        let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        guard let url = URL(string: candidate),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
     private var canSave: Bool {
         guard !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              URL(string: baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)) != nil else { return false }
+              normalizedBaseURL != nil else { return false }
         switch authKind {
         case .apiKey: return !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .login: return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+        case .login:
+            let hasUsername = !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return serverKind == .emby ? hasUsername : (hasUsername && !password.isEmpty)
         }
     }
 
@@ -18409,13 +18493,13 @@ private struct JellyfinServerEditSheet: View {
         Binding(
             get: { authKind.title },
             set: { title in
-                authKind = JellyfinAuthKind.allCases.first { $0.title == title } ?? .apiKey
+                authKind = JellyfinAuthKind.allCases.first { $0.title == title } ?? serverKind.defaultAuthKind
             }
         )
     }
 
     private func save() {
-        guard let baseURL = URL(string: baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+        guard let baseURL = normalizedBaseURL else { return }
         cancelPendingSave()
         let generation = saveGeneration
         isSaving = true
@@ -18423,6 +18507,7 @@ private struct JellyfinServerEditSheet: View {
         let id = server?.id ?? UUID().uuidString
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let selectedKind = serverKind
         let selectedAuthKind = authKind
         let selectedAPIKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let selectedUsername = username
@@ -18439,14 +18524,42 @@ private struct JellyfinServerEditSheet: View {
             do {
                 let token: String
                 let userId: String
+                let resolvedBaseURL: URL
                 switch selectedAuthKind {
                 case .apiKey:
                     token = selectedAPIKey
-                    userId = try await JellyfinClient.currentUserId(baseURL: baseURL, apiKey: token, username: selectedUsername)
+                    let resolved = try await JellyfinClient.resolveAPIKey(
+                        baseURL: baseURL,
+                        apiKey: token,
+                        username: selectedUsername,
+                        serverKind: selectedKind
+                    )
+                    userId = resolved.userId
+                    resolvedBaseURL = resolved.resolvedBaseURL
                 case .login:
-                    let result = try await JellyfinSessionManager.login(baseURL: baseURL, username: selectedUsername, password: selectedPassword)
-                    token = result.accessToken
-                    userId = result.userId
+                    let existingToken = server.map { JellyfinCredentialStore.token(forServerID: $0.id) } ?? ""
+                    let trimmedUsername = selectedUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let existing = server,
+                       existing.authKind == .login,
+                       !existingToken.isEmpty,
+                       !existing.userId.isEmpty,
+                       selectedPassword == existingToken,
+                       trimmedUsername == existing.username,
+                       JellyfinClient.trimmedBaseURL(baseURL) == JellyfinClient.trimmedBaseURL(existing.baseURL ?? baseURL) {
+                        token = existingToken
+                        userId = existing.userId
+                        resolvedBaseURL = existing.baseURL ?? baseURL
+                    } else {
+                        let result = try await JellyfinSessionManager.login(
+                            baseURL: baseURL,
+                            username: selectedUsername,
+                            password: selectedPassword,
+                            serverKind: selectedKind
+                        )
+                        token = result.accessToken
+                        userId = result.userId
+                        resolvedBaseURL = result.resolvedBaseURL
+                    }
                 }
 
                 guard !Task.isCancelled, generation == saveGeneration else { return }
@@ -18454,7 +18567,8 @@ private struct JellyfinServerEditSheet: View {
                 let config = JellyfinServerConfig(
                     id: id,
                     displayName: trimmedName,
-                    baseURLString: baseURL.absoluteString,
+                    baseURLString: resolvedBaseURL.absoluteString,
+                    serverKind: selectedKind,
                     authKind: selectedAuthKind,
                     username: selectedUsername.trimmingCharacters(in: .whitespacesAndNewlines),
                     userId: userId,
@@ -18465,6 +18579,10 @@ private struct JellyfinServerEditSheet: View {
                 )
                 JellyfinCredentialStore.save(token, forServerID: id)
                 JellyfinServerStore.shared.upsert(config)
+                Task {
+                    await JellyfinSessionManager.shared.connect(config)
+                    JellyfinSessionManager.shared.autoSyncConnectedServers()
+                }
                 dismiss()
             } catch {
                 guard !Task.isCancelled, generation == saveGeneration else { return }
@@ -18617,7 +18735,9 @@ private struct JellyfinLibrarySelectionSheet: View {
         case .done(let report):
             SettingsGroup(
                 title: L10n.string("smb_scan_complete", fallback: "Scan Complete"),
-                subtitle: L10n.string("jellyfin_sync_complete_subtitle", fallback: "Matched titles appear on Home as Jellyfin")
+                subtitle: server.serverKind == .emby
+                    ? L10n.string("emby_sync_complete_subtitle", fallback: "Matched titles appear on Home and in Streams as Emby")
+                    : L10n.string("jellyfin_sync_complete_subtitle", fallback: "Matched titles appear on Home as Jellyfin")
             ) {
                 SettingsInfoRow(title: L10n.string("smb_matched_titles", fallback: "Matched Titles"), value: "\(report.matchedTitles)")
                 SettingsInfoRow(title: L10n.string("smb_matched_episodes", fallback: "Matched Episodes"), value: "\(report.matchedEpisodes)")
@@ -24393,12 +24513,12 @@ private struct CollectionEditorSheet: View {
             .padding(.vertical, 34)
             .padding(.horizontal, 48)
             .frame(width: 900)
-            .settingsGlass(shape: RoundedRectangle(cornerRadius: 34, style: .continuous), isProminent: true)
+            .settingsGlass(shape: AppPanelStyle.shape(), isProminent: true)
             .overlay(
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                AppPanelStyle.shape()
                     .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+            .clipShape(AppPanelStyle.shape())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear(perform: loadExisting)
@@ -25472,9 +25592,9 @@ private struct CollectionCatalogPickerSheet: View {
             .padding(.vertical, 34)
             .padding(.horizontal, 48)
             .frame(width: 900)
-            .settingsGlass(shape: RoundedRectangle(cornerRadius: 34, style: .continuous), isProminent: true)
+            .settingsGlass(shape: AppPanelStyle.shape(), isProminent: true)
             .overlay(
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                AppPanelStyle.shape()
                     .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
             )
         }
@@ -26394,9 +26514,9 @@ private func sourceSheetChrome<Content: View, Footer: View>(
         .padding(.vertical, 34)
         .padding(.horizontal, 48)
         .frame(width: 900)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 34, style: .continuous), isProminent: true)
+        .settingsGlass(shape: AppPanelStyle.shape(), isProminent: true)
         .overlay(
-            RoundedRectangle(cornerRadius: 34, style: .continuous)
+            AppPanelStyle.shape()
                 .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
         )
     }
@@ -26548,9 +26668,9 @@ private struct SettingsGroup<Content: View>: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 32, style: .continuous), isProminent: false)
+        .settingsGlass(shape: AppPanelStyle.shape(), isProminent: false)
         .overlay(
-            RoundedRectangle(cornerRadius: 32, style: .continuous)
+            AppPanelStyle.shape()
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
         )
     }
@@ -27357,8 +27477,7 @@ private extension View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             self
                 .environment(\.onGlassPanel, true)
-                // Prominence is the glass's tint, not a fill painted over it.
-                .glassEffect(.regular.tint(Color.white.opacity(isProminent ? 0.13 : 0.045)), in: shape)
+                .glassEffect(.regular, in: shape)
         } else {
             self.background(
                 (isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07)),
@@ -27422,7 +27541,7 @@ private struct SettingsSearchGlassBackground<S: InsettableShape>: ViewModifier {
         if filled {
             content.background(Color.white, in: shape)
         } else if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            content.glassEffect(.regular, in: shape)
+            content.glassEffect(.regular.interactive(), in: shape)
         } else {
             content.background(.ultraThinMaterial, in: shape)
         }

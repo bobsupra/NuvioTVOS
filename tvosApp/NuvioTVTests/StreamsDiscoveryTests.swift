@@ -2156,6 +2156,97 @@ final class StreamsDiscoveryTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testEmbyStreamGroupResolvesUnderLocalEmbyWhenPlayUsesImdbStreamId() async throws {
+        let previousCredentialStorage = JellyfinCredentialStore.storage
+        JellyfinCredentialStore.storage = MemoryJellyfinCredentialStorage()
+        defer { JellyfinCredentialStore.storage = previousCredentialStorage }
+
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousProfileIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let testProfileID = "emby-play-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        defer {
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileIsPrimary)
+            }
+        }
+
+        let serverID = "emby-srv-\(UUID().uuidString)"
+        let server = JellyfinServerConfig(
+            id: serverID,
+            displayName: "Living Room Emby",
+            baseURLString: "http://192.168.1.90:8096/emby",
+            serverKind: .emby,
+            authKind: .login,
+            username: "alice",
+            userId: "emby-user-1",
+            selectedLibraryIDs: ["lib-movies"]
+        )
+        JellyfinServerStore.shared.upsert(server)
+        let testToken = "emby-token-movie"
+        XCTAssertTrue(JellyfinCredentialStore.save(testToken, forServerID: serverID))
+        defer {
+            JellyfinCredentialStore.remove(forServerID: serverID)
+            JellyfinServerStore.shared.remove(serverID)
+        }
+
+        let movieTitle = JellyfinIndexedTitle(
+            contentId: JellyfinLibraryIndex.contentId(serverID: serverID, itemId: "emby-item-99"),
+            serverID: serverID,
+            libraryID: "lib-movies",
+            libraryName: "Movies",
+            itemId: "emby-item-99",
+            type: "movie",
+            name: "Fight Club",
+            overview: nil,
+            year: 1999,
+            genres: ["Drama"],
+            communityRating: 8.8,
+            officialRating: "R",
+            premiereDate: "1999-10-15",
+            runTimeTicks: 139 * 60 * 10_000_000,
+            imdbId: "tt0137523",
+            tmdbId: 550,
+            primaryImageTag: nil,
+            backdropImageTag: nil,
+            cast: nil,
+            directors: nil,
+            items: [
+                JellyfinIndexedItem(
+                    itemId: "emby-item-99",
+                    container: "mkv",
+                    size: 5_000_000_000,
+                    mediaSourceId: "emby-ms-99"
+                )
+            ]
+        )
+        try JellyfinLibraryIndex.shared.replace(titles: [movieTitle], forServerID: serverID)
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences([], in: ProfileSettings.current)
+
+        let streams = await StreamsRepository.shared.collectStreams(type: "movie", videoId: "tt0137523", forceRefresh: true)
+
+        XCTAssertEqual(streams.count, 1)
+        XCTAssertEqual(streams.first?.addonName, "Emby")
+        XCTAssertEqual(streams.first?.name, "Living Room Emby")
+        XCTAssertEqual(streams.first?.addonLogoURL, IntegrationLogo.emby.streamLogoReference)
+
+        let streamURL = try XCTUnwrap(streams.first?.url)
+        let components = try XCTUnwrap(URLComponents(string: streamURL))
+        XCTAssertEqual(components.path, "/emby/Videos/emby-item-99/stream.mkv")
+        let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(query["Static"], "true")
+        XCTAssertEqual(query["MediaSourceId"], "emby-ms-99")
+        XCTAssertEqual(query["api_key"], testToken)
+
+        let state = StreamsRepository.shared.state
+        XCTAssertNil(state.emptyStateReason)
+        let embyGroup = state.groups.first(where: { $0.addonId == "local.emby" })
+        XCTAssertEqual(embyGroup?.displayName, "Emby")
+        XCTAssertEqual(embyGroup?.streams.count, 1)
+        XCTAssertNil(state.groups.first(where: { $0.addonId == "local.jellyfin" }))
+    }
+
     func testAddonPrefixedIMDbIDIsTheIMDbIDWithTheEpisodeKept() {
         XCTAssertEqual(StreamsRepository.imdbRequestID(forAddonPrefixed: "addon:tt0944947"), "tt0944947")
         XCTAssertEqual(StreamsRepository.imdbRequestID(forAddonPrefixed: "addon:tt0944947:1:2"), "tt0944947:1:2")
