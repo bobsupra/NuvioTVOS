@@ -43,12 +43,20 @@ struct IPTVGuideLoader {
     private let session: URLSession
     init(session: URLSession = .shared) { self.session = session }
 
-    func load(url: URL, channelIDs: Set<String>, window: Range<Date>) async throws -> [IPTVProgramme] {
+    func load(
+        url: URL,
+        channelIDs: Set<String>,
+        window: Range<Date>,
+        userAgent: String? = nil,
+        channelNamesByID: [String: [String]] = [:],
+        timeOffsetSeconds: TimeInterval = 0
+    ) async throws -> [IPTVProgramme] {
         try Task.checkCancellation()
         guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty else { throw IPTVGuideLoadError.invalidURL }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+        let resolvedUserAgent = userAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        request.setValue((resolvedUserAgent?.isEmpty == false ? resolvedUserAgent : nil) ?? "NuvioTV", forHTTPHeaderField: "User-Agent")
         let response = try await IPTVGuideDataReceiver().load(request, in: session)
         try Task.checkCancellation()
         let payload = response
@@ -69,7 +77,9 @@ struct IPTVGuideLoader {
                         byteCount: xmlByteCount,
                         channelIDs: channelIDs,
                         window: window,
-                        allowEPGShareAliases: allowEPGShareAliases
+                        allowEPGShareAliases: allowEPGShareAliases,
+                        channelNamesByID: channelNamesByID,
+                        timeOffsetSeconds: timeOffsetSeconds
                     )
                 }
             } else {
@@ -80,7 +90,9 @@ struct IPTVGuideLoader {
                         data,
                         channelIDs: channelIDs,
                         window: window,
-                        allowEPGShareAliases: allowEPGShareAliases
+                        allowEPGShareAliases: allowEPGShareAliases,
+                        channelNamesByID: channelNamesByID,
+                        timeOffsetSeconds: timeOffsetSeconds
                     )
                 case .file(let file):
                     parsed = try withExtendedLifetime(file) {
@@ -89,7 +101,9 @@ struct IPTVGuideLoader {
                             byteCount: payload.byteCount,
                             channelIDs: channelIDs,
                             window: window,
-                            allowEPGShareAliases: allowEPGShareAliases
+                            allowEPGShareAliases: allowEPGShareAliases,
+                            channelNamesByID: channelNamesByID,
+                            timeOffsetSeconds: timeOffsetSeconds
                         )
                     }
                 }
@@ -110,6 +124,9 @@ struct IPTVGuideLoader {
         urls: [URL],
         channelIDs: Set<String>,
         window: Range<Date>,
+        userAgent: String? = nil,
+        channelNamesByID: [String: [String]] = [:],
+        timeOffsetSeconds: TimeInterval = 0,
         onUpdate: @escaping @MainActor @Sendable ([IPTVProgramme]) async -> Void
     ) async throws -> IPTVGuideBatch {
         guard !urls.isEmpty else { return IPTVGuideBatch(programmes: [], failedFeedCount: 0) }
@@ -126,7 +143,14 @@ struct IPTVGuideLoader {
                 let url = urls[index]
                 group.addTask {
                     do {
-                        return (index, try await self.load(url: url, channelIDs: channelIDs, window: window))
+                        return (index, try await self.load(
+                            url: url,
+                            channelIDs: channelIDs,
+                            window: window,
+                            userAgent: userAgent,
+                            channelNamesByID: channelNamesByID,
+                            timeOffsetSeconds: timeOffsetSeconds
+                        ))
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {

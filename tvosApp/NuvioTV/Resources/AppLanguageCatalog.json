@@ -31438,7 +31438,7 @@
     "tvos_settings_badge_placement_subtitle": "Place imported badges and file sizes above or below the stream details",
     "tvos_settings_binaural_always": "Always On",
     "tvos_settings_binaural_audio": "Binaural Headphone Audio (Experimental)",
-    "tvos_settings_binaural_audio_subtitle": "AetherEngine only. Renders 5.1, 7.1, and Atmos/DTS:X into 2-channel binaural HRTF stereo for headphones. Headphones Only activates automatically when Bluetooth or wired headphones are connected.",
+    "tvos_settings_binaural_audio_subtitle": "AetherEngine only. Renders 5.1, 7.1, and Atmos/DTS:X into 2-channel binaural HRTF stereo for headphones. Headphones Only activates automatically for standard Bluetooth or wired headphones and leaves native Spatial Audio (e.g. AirPods) untouched.",
     "tvos_settings_binaural_headphones": "Headphones Only",
     "tvos_settings_border_color_drawn_around_the_text": "Border color drawn around the text",
     "tvos_settings_border_drawn_around_the_text_for_readability": "Border drawn around the text for readability",

@@ -112,4 +112,101 @@ final class IPTVStalkerProtocolTests: XCTestCase {
         XCTAssertEqual(try IPTVStalkerProtocol.categoryNames(from: wrapped)["7"], "News")
         XCTAssertThrowsError(try IPTVStalkerProtocol.categoryNames(from: Data(#"{"js":{}}"#.utf8)))
     }
+
+    func testParsesStalkerVODMoviesSeriesAndSeasons() throws {
+        let sourceID = UUID()
+        let basePortal = URL(string: "https://portal.example.test/server/load.php")!
+        let mixedPayload = Data(#"""
+        {
+          "js": {
+            "total_items": 2,
+            "total_pages": 1,
+            "data": [
+              {
+                "id": "101",
+                "name": "FR | Interstellar (2014)",
+                "cmd": "/media/file_101.mpg",
+                "screenshot_uri": "/posters/101.jpg",
+                "category_id": "5",
+                "year": "2014",
+                "rating_imdb": "8.7",
+                "tmdb_id": "157336",
+                "is_series": 0
+              },
+              {
+                "id": "202",
+                "name": "Dark (2017)",
+                "cmd": "/media/series_202",
+                "category_id": "9",
+                "is_series": 1
+              }
+            ]
+          }
+        }
+        """#.utf8)
+
+        let movies = try IPTVStalkerProtocol.vodPage(
+            from: mixedPayload,
+            sourceID: sourceID,
+            sourceName: "Stalker One",
+            kind: .movie,
+            categoryNames: ["5": "Sci-Fi"],
+            portalBaseURL: basePortal,
+            onlySeriesFlagged: false
+        )
+        XCTAssertEqual(movies.items.count, 1)
+        XCTAssertEqual(movies.items.first?.normalizedTitle, "interstellar")
+        XCTAssertEqual(movies.items.first?.year, 2014)
+        XCTAssertEqual(movies.items.first?.tmdbID, 157336)
+        XCTAssertEqual(movies.items.first?.category, "Sci-Fi")
+        XCTAssertEqual(movies.items.first?.posterURL?.absoluteString, "https://portal.example.test/posters/101.jpg")
+
+        let seriesFallback = try IPTVStalkerProtocol.vodPage(
+            from: mixedPayload,
+            sourceID: sourceID,
+            sourceName: "Stalker One",
+            kind: .series,
+            categoryNames: ["9": "Mystery"],
+            portalBaseURL: basePortal,
+            onlySeriesFlagged: true
+        )
+        XCTAssertEqual(seriesFallback.items.count, 1)
+        XCTAssertEqual(seriesFallback.items.first?.providerID, "202")
+        XCTAssertEqual(seriesFallback.items.first?.category, "Mystery")
+
+        let seasonsPayload = Data(#"""
+        {
+          "js": {
+            "data": [
+              { "id": "s1", "name": "Season 1", "season_number": 1, "cmd": "/media/s1.mpg", "series": [1, 2, 3] }
+            ]
+          }
+        }
+        """#.utf8)
+        let seasons = try IPTVStalkerProtocol.stalkerSeasons(from: seasonsPayload)
+        XCTAssertEqual(seasons.count, 1)
+        XCTAssertEqual(seasons.first?.seasonNumber, 1)
+        XCTAssertEqual(seasons.first?.inlineEpisodeNumbers, [1, 2, 3])
+
+        let seriesItem = try XCTUnwrap(seriesFallback.items.first)
+        let episodesPayload = Data(#"""
+        {
+          "js": {
+            "data": [
+              { "id": "e1", "name": "Secrets", "series_number": 1, "cmd": "/media/ep1.mpg", "time": "52m" }
+            ]
+          }
+        }
+        """#.utf8)
+        let episodes = try IPTVStalkerProtocol.stalkerEpisodes(
+            from: episodesPayload,
+            series: seriesItem,
+            seasonNumber: 1,
+            portalBaseURL: basePortal
+        )
+        XCTAssertEqual(episodes.count, 1)
+        XCTAssertEqual(episodes.first?.season, 1)
+        XCTAssertEqual(episodes.first?.episode, 1)
+        XCTAssertEqual(episodes.first?.stalkerCommand, "/media/ep1.mpg")
+    }
 }

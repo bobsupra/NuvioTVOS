@@ -10,6 +10,7 @@ actor IPTVStalkerClient {
     private var portal: URL
     private let handshakeFallbackPortals: [URL]
     private let mac: String
+    private let customUserAgent: String?
     private let session: URLSession
     private let ownsSession: Bool
     private var token: String?
@@ -17,13 +18,15 @@ actor IPTVStalkerClient {
     private static let maxBytes = 64 * 1024 * 1024
     private static let maximumOrderedPages = 1_000
 
-    init(portal: URL, mac: String, session: URLSession? = nil) throws {
+    init(portal: URL, mac: String, customUserAgent: String? = nil, session: URLSession? = nil) throws {
         guard IPTVStalkerProtocol.requestURL(portal: portal, type: "stb", action: "handshake") != nil else { throw IPTVStalkerError.invalidPortal }
         guard let normalized = IPTVStalkerProtocol.normalizedMAC(mac) else { throw IPTVStalkerError.invalidMAC }
         let endpoints = IPTVStalkerProtocol.portalEndpoints(for: portal)
         self.portal = endpoints.first ?? portal
         self.handshakeFallbackPortals = Array(endpoints.dropFirst())
         self.mac = normalized
+        let trimmedUA = customUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.customUserAgent = (trimmedUA?.isEmpty == false) ? trimmedUA : nil
         if let session {
             self.session = session
             self.ownsSession = false
@@ -127,23 +130,254 @@ actor IPTVStalkerClient {
     }
 
     func resolve(_ channel: IPTVStalkerChannel) async throws -> IPTVStalkerPlayback {
-        let attempt = generation
-        let data: Data
+        try await ensureAuthenticated()
+        return try await resolveCommand(channel.command, type: "itv", episodeNumber: nil)
+    }
+
+    func resolveVOD(command: String, kind: IPTVVODKind, episodeNumber: Int? = nil) async throws -> IPTVStalkerPlayback {
+        try await ensureAuthenticated()
+        let primaryType = kind == .series ? "series" : "vod"
         do {
-            data = try await request(type: "itv", action: "create_link", extra: [URLQueryItem(name: "cmd", value: channel.command)], authorized: true)
+            return try await resolveCommand(command, type: primaryType, episodeNumber: episodeNumber)
+        } catch {
+            try Task.checkCancellation()
+            guard primaryType == "series" else { throw error }
+            return try await resolveCommand(command, type: "vod", episodeNumber: episodeNumber)
+        }
+    }
+
+    func loadVODMovies(sourceID: UUID, sourceName: String, maxPages: Int = 20) async throws -> [IPTVVODItem] {
+        try await ensureAuthenticated()
+        let categories = await fetchVODCategories(type: "vod")
+        return try await fetchVODPages(
+            type: "vod",
+            sourceID: sourceID,
+            sourceName: sourceName,
+            kind: .movie,
+            categories: categories,
+            onlySeriesFlagged: false,
+            maxPages: maxPages
+        )
+    }
+
+    func loadSeries(sourceID: UUID, sourceName: String, maxPages: Int = 20) async throws -> [IPTVVODItem] {
+        try await ensureAuthenticated()
+        let seriesCategories = await fetchVODCategories(type: "series")
+        do {
+            let items = try await fetchVODPages(
+                type: "series",
+                sourceID: sourceID,
+                sourceName: sourceName,
+                kind: .series,
+                categories: seriesCategories,
+                onlySeriesFlagged: false,
+                maxPages: maxPages
+            )
+            if !items.isEmpty { return items }
+        } catch {
+            try Task.checkCancellation()
+        }
+        // Fallback: many Stalker/Ministra portals expose series inside `type=vod` with `is_series=1`.
+        let vodCategories = await fetchVODCategories(type: "vod")
+        return try await fetchVODPages(
+            type: "vod",
+            sourceID: sourceID,
+            sourceName: sourceName,
+            kind: .series,
+            categories: vodCategories,
+            onlySeriesFlagged: true,
+            maxPages: maxPages
+        )
+    }
+
+    func loadSeriesDetails(_ series: IPTVVODItem) async throws -> IPTVVODSeriesDetails {
+        try await ensureAuthenticated()
+        let portalTypes = ["series", "vod"]
+        var resolvedType = "series"
+        var seasons: [IPTVStalkerProtocol.SeasonEntry] = []
+
+        for portalType in portalTypes {
+            do {
+                let data = try await authorizedRequest(
+                    type: portalType,
+                    action: "get_ordered_list",
+                    extra: [
+                        URLQueryItem(name: "movie_id", value: series.providerID),
+                        URLQueryItem(name: "p", value: "1")
+                    ]
+                )
+                let parsed = try IPTVStalkerProtocol.stalkerSeasons(from: data)
+                if !parsed.isEmpty {
+                    seasons = parsed
+                    resolvedType = portalType
+                    break
+                }
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
+
+        var episodesBySeason: [Int: [IPTVVODEpisode]] = [:]
+        for season in seasons {
+            try Task.checkCancellation()
+            if !season.inlineEpisodeNumbers.isEmpty, let cmd = season.command, !cmd.isEmpty {
+                let inlineEpisodes = season.inlineEpisodeNumbers.map { epNum in
+                    IPTVVODEpisode(
+                        id: "\(series.id):\(season.seasonNumber):\(epNum)",
+                        providerID: "\(season.id):\(epNum)",
+                        season: season.seasonNumber,
+                        episode: epNum,
+                        title: "Episode \(epNum)",
+                        plot: nil,
+                        posterURL: series.posterURL,
+                        duration: nil,
+                        streamURL: nil,
+                        stalkerCommand: cmd,
+                        stalkerEpisodeNumber: epNum
+                    )
+                }
+                episodesBySeason[season.seasonNumber] = inlineEpisodes
+                continue
+            }
+
+            do {
+                let data = try await authorizedRequest(
+                    type: resolvedType,
+                    action: "get_ordered_list",
+                    extra: [
+                        URLQueryItem(name: "movie_id", value: series.providerID),
+                        URLQueryItem(name: "season_id", value: season.id),
+                        URLQueryItem(name: "p", value: "1")
+                    ]
+                )
+                let episodes = try IPTVStalkerProtocol.stalkerEpisodes(
+                    from: data,
+                    series: series,
+                    seasonNumber: season.seasonNumber,
+                    portalBaseURL: portal
+                )
+                if !episodes.isEmpty {
+                    episodesBySeason[season.seasonNumber] = episodes
+                }
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
+
+        // Single-season fallback if the portal returned a direct playable command on the series itself.
+        if episodesBySeason.isEmpty, let cmd = series.stalkerCommand, !cmd.isEmpty {
+            episodesBySeason[1] = [
+                IPTVVODEpisode(
+                    id: "\(series.id):1:1",
+                    providerID: series.providerID,
+                    season: 1,
+                    episode: 1,
+                    title: series.name,
+                    plot: series.plot,
+                    posterURL: series.posterURL,
+                    duration: nil,
+                    streamURL: nil,
+                    stalkerCommand: cmd,
+                    stalkerEpisodeNumber: 1
+                )
+            ]
+        }
+
+        return IPTVVODSeriesDetails(
+            item: series,
+            plot: series.plot,
+            backdropURL: series.backdropURL,
+            cast: [],
+            director: [],
+            genres: series.category.map { [$0] } ?? [],
+            seasons: episodesBySeason.keys.sorted(),
+            episodesBySeason: episodesBySeason
+        )
+    }
+
+    private func ensureAuthenticated() async throws {
+        if token != nil { return }
+        let attempt = generation
+        try await refreshToken(attempt: attempt)
+    }
+
+    private func resolveCommand(_ command: String, type: String, episodeNumber: Int?) async throws -> IPTVStalkerPlayback {
+        try await ensureAuthenticated()
+        var extra = [URLQueryItem(name: "cmd", value: command)]
+        if let episodeNumber {
+            extra.append(URLQueryItem(name: "series", value: String(episodeNumber)))
+        }
+        let data = try await authorizedRequest(type: type, action: "create_link", extra: extra)
+        let url = try IPTVStalkerProtocol.playbackURL(from: data)
+        // Playback backends may follow redirects independently of URLSession.
+        // Do not pass portal credentials to them: a redirect could expose them.
+        return IPTVStalkerPlayback(url: url, headers: Self.playbackHeaders(customUserAgent: customUserAgent))
+    }
+
+    private func authorizedRequest(type: String, action: String, extra: [URLQueryItem] = []) async throws -> Data {
+        let attempt = generation
+        do {
+            return try await request(type: type, action: action, extra: extra, authorized: true)
         } catch IPTVStalkerError.httpStatus(let status) where status == 401 || status == 403 {
             try Task.checkCancellation()
             guard generation == attempt else { throw CancellationError() }
             token = nil
             try await refreshToken(attempt: attempt)
-            data = try await request(type: "itv", action: "create_link", extra: [URLQueryItem(name: "cmd", value: channel.command)], authorized: true)
+            return try await request(type: type, action: action, extra: extra, authorized: true)
         }
-        try Task.checkCancellation()
-        guard generation == attempt else { throw CancellationError() }
-        let url = try IPTVStalkerProtocol.playbackURL(from: data)
-        // Playback backends may follow redirects independently of URLSession.
-        // Do not pass portal credentials to them: a redirect could expose them.
-        return IPTVStalkerPlayback(url: url, headers: Self.playbackHeaders())
+    }
+
+    private func fetchVODCategories(type: String) async -> [String: String] {
+        do {
+            let data = try await authorizedRequest(type: type, action: "get_categories")
+            return try IPTVStalkerProtocol.categoryNames(from: data)
+        } catch {
+            return [:]
+        }
+    }
+
+    private func fetchVODPages(
+        type: String,
+        sourceID: UUID,
+        sourceName: String,
+        kind: IPTVVODKind,
+        categories: [String: String],
+        onlySeriesFlagged: Bool,
+        maxPages: Int
+    ) async throws -> [IPTVVODItem] {
+        var collected: [IPTVVODItem] = []
+        var seen = Set<String>()
+        let pageLimit = max(1, min(maxPages, Self.maximumOrderedPages))
+        var rawReceived = 0
+
+        for pageNumber in 1...pageLimit {
+            let data = try await authorizedRequest(
+                type: type,
+                action: "get_ordered_list",
+                extra: [
+                    URLQueryItem(name: "sortby", value: "added"),
+                    URLQueryItem(name: "p", value: String(pageNumber))
+                ]
+            )
+            try Task.checkCancellation()
+            let page = try IPTVStalkerProtocol.vodPage(
+                from: data,
+                sourceID: sourceID,
+                sourceName: sourceName,
+                kind: kind,
+                categoryNames: categories,
+                portalBaseURL: portal,
+                onlySeriesFlagged: onlySeriesFlagged
+            )
+            if page.rawCount == 0 { break }
+            rawReceived += page.rawCount
+            let fresh = page.items.filter { seen.insert($0.id).inserted }
+            collected.append(contentsOf: fresh)
+            if let totalItems = page.totalItems, rawReceived >= totalItems { break }
+            if let lastPage = page.lastPage, pageNumber >= lastPage { break }
+            if fresh.isEmpty && !onlySeriesFlagged { break }
+        }
+        return collected
     }
 
     private func request(type: String, action: String, extra: [URLQueryItem] = [], authorized: Bool, endpoint: URL? = nil) async throws -> Data {
@@ -152,7 +386,7 @@ actor IPTVStalkerClient {
         if authorized, let token { parameters.append(URLQueryItem(name: "token", value: token)) }
         guard let url = IPTVStalkerProtocol.requestURL(portal: endpoint ?? portal, type: type, action: action, extra: parameters) else { throw IPTVStalkerError.invalidPortal }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(customUserAgent ?? Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(Self.deviceAgent, forHTTPHeaderField: "X-User-Agent")
         request.setValue(cookie, forHTTPHeaderField: "Cookie")
         if authorized, let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -175,8 +409,9 @@ actor IPTVStalkerClient {
     private static let deviceAgent = "Model: MAG250; Link: Ethernet"
     private var cookie: String { "mac=\(mac); stb_lang=en; timezone=UTC" }
 
-    nonisolated static func playbackHeaders() -> [String: String] {
-        ["User-Agent": userAgent, "X-User-Agent": deviceAgent]
+    nonisolated static func playbackHeaders(customUserAgent: String? = nil) -> [String: String] {
+        let trimmed = customUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["User-Agent": (trimmed?.isEmpty == false ? trimmed! : userAgent), "X-User-Agent": deviceAgent]
     }
 }
 
