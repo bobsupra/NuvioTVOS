@@ -1313,6 +1313,9 @@ class PlayerViewModel: ObservableObject {
         // A Plex link is pointed at the server's current address, with its
         // token as a header; any other stream is unchanged.
         let (url, httpHeaders) = PlexPlaybackSync.shared.resolve(url: url, headers: httpHeaders)
+        // A Usenet release's subtitle files, posted beside its video, join the stream's own.
+        let externalSubtitles = externalSubtitles + UsenetEngineManager.shared.subtitles(for: url)
+            .filter { usenet in !externalSubtitles.contains { $0.url == usenet.url } }
         PlaybackTimelineRecorder.record(.playbackLoadRequested)
         let isTrailerPlayback = subtitle == PlaybackMarkers.trailerSubtitle
         self.isActionPlaybackSession = isActionPlaybackSession
