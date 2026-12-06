@@ -110,6 +110,7 @@ extension PlayerView {
             videoSurfaceLayer
             playerBottomFadeLayer
             postPlayRecommendationLayer
+            postPlayPreviewLayer
             remoteTouchCatcherLayer
             remoteSeekPressCatcherLayer
             playerStatusOverlay
@@ -259,6 +260,23 @@ extension PlayerView {
         .padding(.trailing, viewModel.postPlayState.isVisible ? 60 : 0)
         .zIndex(viewModel.postPlayState.isVisible ? 5 : 0)
         .ignoresSafeArea(edges: viewModel.postPlayState.isVisible ? [] : .all)
+    }
+
+    /// The small card shown through the credits, top right, while the video keeps the screen.
+    /// It hides while the controls are up, which put the "Ends at" pill in that corner.
+    @ViewBuilder
+    var postPlayPreviewLayer: some View {
+        if viewModel.postPlayState.isPreviewVisible,
+           !viewModel.postPlayState.isVisible,
+           !viewModel.showControls,
+           let recommendation = viewModel.postPlayState.recommendation {
+            PostPlayPreviewCard(recommendation: recommendation, currentTitle: meta.name)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, 50)
+                .padding(.trailing, 60)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder

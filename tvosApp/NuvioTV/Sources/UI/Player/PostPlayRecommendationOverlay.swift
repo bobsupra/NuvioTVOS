@@ -579,3 +579,51 @@ private struct SynopsisSheet: View {
         .background(Color.black.opacity(0.9).ignoresSafeArea())
     }
 }
+
+/// Names the post-play recommendation while the video still plays: a small artwork and two
+/// lines of text on glass. It takes no focus, so the remote keeps driving the player.
+struct PostPlayPreviewCard: View {
+    let recommendation: PostPlayRecommendation
+    let currentTitle: String
+
+    var body: some View {
+        HStack(spacing: 16) {
+            if let artwork = recommendation.backdrop ?? recommendation.poster,
+               let url = URL(string: artwork) {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.08)
+                    }
+                }
+                .frame(width: 144, height: 81)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headerText.uppercased())
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.7))
+                    .lineLimit(1)
+                Text(recommendation.title)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: 360, alignment: .leading)
+        }
+        .padding(12)
+        .padding(.trailing, 12)
+        .fixedSize()
+        .glassRoundedRect(cornerRadius: 22)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var headerText: String {
+        if currentTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return L10n.string("post_play_recommended_for_you", fallback: "Recommended for You")
+        }
+        return L10n.format("post_play_because_you_watched", fallback: "Because you watched %@", currentTitle)
+    }
+}

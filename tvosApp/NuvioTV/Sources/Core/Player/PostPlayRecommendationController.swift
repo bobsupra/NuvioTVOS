@@ -145,8 +145,16 @@ final class PostPlayRecommendationController: ObservableObject {
         )
 
         if !uiState.isVisible {
+            // While the video still plays, it keeps the whole screen and a small card names
+            // the recommendation. The overlay takes the screen only once the video has ended.
+            if !isEnded {
+                let showsPreview = shouldTrigger && !hasBlockingOverlay
+                if uiState.isPreviewVisible != showsPreview { uiState.isPreviewVisible = showsPreview }
+                return
+            }
             if !shouldTrigger || hasBlockingOverlay { return }
 
+            uiState.isPreviewVisible = false
             uiState.isVisible = true
             // Never auto-play a recommendation trailer over still-playing video;
             // wait until playback has actually ended.
@@ -168,6 +176,7 @@ final class PostPlayRecommendationController: ObservableObject {
 
     func showImmediately() {
         guard !uiState.isVisible, let recommendation = uiState.recommendation else { return }
+        uiState.isPreviewVisible = false
         uiState.isVisible = true
         if isPlaybackEnded && !lastHasBlockingOverlay {
             startCountdownIfEligible(for: recommendation)
