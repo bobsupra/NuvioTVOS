@@ -13169,7 +13169,10 @@ struct TVHomeView: View {
             focusWork.landscapeScheduler.cancel()
         }
 
-        if !focusWork.defersOverlayPreparation, landscapeFocusedId == cardKey {
+        // A long press moves focus into the card's own menu. The card stays expanded under
+        // it, so the menu opens beside the card as it was, and Remove dissolves that card.
+        if !focusWork.defersOverlayPreparation, landscapeFocusedId == cardKey,
+           !CardContextMenuPresence.isPresented {
             landscapeFocusedId = nil
         }
     }
