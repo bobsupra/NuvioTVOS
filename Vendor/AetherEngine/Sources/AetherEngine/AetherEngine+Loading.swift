@@ -895,7 +895,8 @@ extension AetherEngine {
         var options = loadedOptions
         options.nativeRemoteHLS = false
         let reader = HLSLiveIngestReader.engineIngest(playlistURL: url, httpHeaders: options.httpHeaders,
-                                                      diagnosticContext: options.sourceDiagnosticsContext)
+                                                      diagnosticContext: options.sourceDiagnosticsContext,
+                                                      allowsNativeFallback: false)
         do {
             _ = try await load(source: .custom(reader, formatHint: "mpegts"), options: options)
         } catch is CancellationError {
@@ -2143,6 +2144,7 @@ extension AetherEngine {
                       isLive: isLive,
                       // AE#440: the join tail, opt-in. The host itself gates this on `isLive`.
                       liveJoinStartsImmediately: loadedOptions.liveJoinStartsImmediately,
+                      steadyStateForwardBufferDuration: isLive ? nil : 12.0,
                       // AE#520: the session knows whether the bitstream it stream-copied carries JOC;
                       // the HDMI route cannot, because Atmos passthrough and a stereo LPCM route
                       // report the same two channels.

@@ -192,4 +192,51 @@ struct Issue220BoundedRangeTests {
         }
         #expect(reader.unproductiveReconnectsForTesting == 0)
     }
+
+    @Test("after backpressure, refills fit window room and complete without cancelling",
+          .timeLimit(.minutes(3)))
+    func refillsAfterBackpressureFitWindowRoom() async throws {
+        let totalSize: Int64 = 128 * 1024 * 1024
+        let server = try #require(ThrottledOriginServer(totalSize: totalSize))
+        defer { server.stop() }
+        let reader = makeReader(server)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        // Wait for the initial 32 MB open to hit the 16 MB high-water mark and end by backpressure.
+        try await waitFor { reader.windowDiagnostics.parked && !reader.hasLiveConnectionForTesting }
+        try await waitForOriginToSettle(server)
+
+        let sliceCap = 256 * 1024
+        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: sliceCap)
+        defer { buf.deallocate() }
+
+        let initialCount = server.requestedRanges.count
+        for _ in 0..<2 {
+            let beforeCount = server.requestedRanges.count
+            // Drain only until the frontier refill starts synchronously inside `read`
+            // (which installs `activeTransfer` before returning), matching playback cadence.
+            while !reader.hasLiveConnectionForTesting && server.requestedRanges.count == beforeCount {
+                let n = reader.read(into: buf, size: Int32(sliceCap))
+                #expect(n > 0)
+            }
+            try await waitFor { !reader.hasLiveConnectionForTesting }
+            try await waitForOriginToSettle(server)
+        }
+
+        let refills = server.requestedRanges.dropFirst(initialCount)
+            .filter { $0.start > 0 && $0.start < totalSize - 4 * 1024 * 1024 }
+        #expect(refills.count >= 2, "expected two frontier refills, got \(server.requestedRanges)")
+        for range in refills {
+            let end = try #require(range.end, "fitted refill was open-ended: \(range)")
+            let length = end - range.start + 1
+            #expect(length < AVIOReader.persistentRangeBytes,
+                    "refill was not fitted to window room: \(length)")
+            #expect(length <= 16 * 1024 * 1024 + Int64(AVIOReader.rangeCheckBytes),
+                    "refill exceeded high-water room + check overlap: \(length)")
+        }
+        #expect(!reader.windowDiagnostics.parked,
+                "fitted refill hit backpressure instead of ending cleanly at connEndedAtRangeEnd")
+        #expect(reader.unproductiveReconnectsForTesting == 0)
+    }
 }

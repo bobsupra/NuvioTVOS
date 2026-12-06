@@ -20,6 +20,7 @@ Nuvio's custom remote playback startup patches, frame extraction, disc image hin
 Two local performance patches must survive a rebase as well, both listed in `Vendor/AetherEngine/CHANGELOG.md` under Unreleased:
 - The persistent thumbnail output (`captureCurrentVideoFrame`) asks AVFoundation for a picture 480 pixels wide (`NativeVideoOutputPolicy.persistentCaptureSize`, `SessionLoadContract.videoFrameCaptureSize`) instead of converting every decoded frame at source size.
 - The pump's "relaxed QoS is slower than real time" verdict (AE#850) is held per session (`PumpRelaxationVerdict`, handed to every producer in `HLSVideoEngine.makeProducer`), so a seek or revive does not re-measure it.
+- Bounded VOD range refills in `AVIOReader` (`sourceOutrunsConsumer`) fit the remaining window room (`winHighWater - keptAhead` plus any AE#958 check overlap) after hitting high-water backpressure, so fast origins (including the local playback disk cache) complete at `connEndedAtRangeEnd` instead of cancelling mid-32MB-range with loopback TCP resets.
 
 Retain the local spatial-bridge patch that reports persistent APAC encoding failures independently of successful TrueHD decoding, along with its regression tests. The patch is merged with the 7.40 bed-split renderer and its telemetry reporting.
 

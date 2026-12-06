@@ -1023,6 +1023,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// winCond-guarded, cleared by `startPersistentConnection`.
     private var connEndedByBackpressure = false
 
+    /// Nuvio host patch: latched when a bounded VOD connection hits `winHighWater`
+    /// (`connEndedByBackpressure`), meaning the origin delivers faster than playback drains.
+    /// Subsequent bounded requests fit the remaining window room (`winHighWater - keptAhead`
+    /// plus any AE#958 check overlap) so they end cleanly at `connEndedAtRangeEnd` instead of
+    /// cancelling mid-32MB-range with TCP resets. Cleared if a fitted range ends with
+    /// `ahead <= winLowWater` (consumer kept up / origin slowed down). winCond-guarded.
+    private var sourceOutrunsConsumer = false
+
     /// #310: bytes that arrived after `connEndedByBackpressure` was set, i.e. after our own
     /// cancel, and whether the one-shot "the cancel did not take" line has been emitted for
     /// this generation. Both winCond-guarded, both cleared by `startPersistentConnection`.
@@ -4190,8 +4198,23 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // needs the START past the end, which cannot happen here), and necessary because
             // waiting for a resolved size would leave the first connection, the one that reads
             // from byte zero, open-ended.
-            if fileSize > offset { return min(Self.persistentRangeBytes, fileSize - offset) }
-            return fileSize <= 0 ? Self.persistentRangeBytes : nil
+            var targetBound = Self.persistentRangeBytes
+            if sourceOutrunsConsumer {
+                let keptAhead: Int
+                if target >= winStart, target <= winStart + Int64(window.count) {
+                    let keptCount = Int(target - winStart)
+                    keptAhead = max(0, keptCount - max(0, Int(position - winStart)))
+                } else {
+                    keptAhead = 0
+                }
+                let room = winHighWater - keptAhead
+                if room >= 1024 * 1024 {
+                    let overlap = target - offset
+                    targetBound = min(Self.persistentRangeBytes, Int64(room) + overlap)
+                }
+            }
+            if fileSize > offset { return min(targetBound, fileSize - offset) }
+            return fileSize <= 0 ? targetBound : nil
         }()
         // #295: a request that begins inside the resident window, or exactly at its end, is a
         // CONTINUATION rather than a reposition. Resetting `winStart` to it dropped every byte
@@ -4668,6 +4691,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if let end = connRangeEnd, winStart + Int64(window.count) > end {
             connEndedAtRangeEnd = true
             connEnded = true
+            if sourceOutrunsConsumer {
+                let aheadAtRangeEnd = window.count - max(0, Int(position - winStart))
+                if aheadAtRangeEnd <= 0 {
+                    sourceOutrunsConsumer = false
+                }
+            }
             if overDelivered {
                 overDeliveredTransfer = activeTransfer
                 activeTransfer = nil
@@ -4694,6 +4723,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if ahead > winHighWater, !connEnded, !isClosed,
            let installed = activeTransfer, !installed.isDemandDriven {
             connEndedByBackpressure = true
+            if !isLive { sourceOutrunsConsumer = true }
             connEnded = true
             toCancel = activeTransfer
             activeTransfer = nil

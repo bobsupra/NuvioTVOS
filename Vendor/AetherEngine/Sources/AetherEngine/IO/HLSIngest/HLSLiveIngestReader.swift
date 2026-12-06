@@ -21,6 +21,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// Audit LOAD-208: an ingest the engine built for its own reroute reads the session's header
     /// store, so `updateRequestHeaders` reaches it. A host-built reader keeps the headers it was given.
     let followsSessionHeaders: Bool
+    /// True when a carriage/encryption refusal (`unsupportedSegmentFormat`, `encryptedNotSupported`,
+    /// `demuxedAudioNotSupported`) may fall back to `nativeRemoteHLS`. False when this reader was
+    /// entered via a fallback from `nativeRemoteHLS` to prevent ping-pong.
+    let allowsNativeFallback: Bool
     private var _headerStore: RequestHeaderStore?
     /// The URL the host gave `httpHeaders` for. A companion inherits its parent's, since its own
     /// playlist URL is one the master named (audit NET-7).
@@ -267,7 +271,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         guard role == .mainVideo else { return nil }
         let fresh = HLSLiveIngestReader(playlistURL: playlistURL, httpHeaders: currentHeaders, role: .mainVideo,
                                         diagnosticContext: diagnosticContext,
-                                        followsSessionHeaders: followsSessionHeaders)
+                                        followsSessionHeaders: followsSessionHeaders,
+                                        allowsNativeFallback: allowsNativeFallback)
         if let store = startLock.withLock({ _headerStore }) { fresh.adoptSessionHeaderStore(store) }
         fresh.setJoinCushion(joinCushionSeconds)
         // AE#1090: a session behind the edge picks up where this reader stopped delivering. The bytes
@@ -284,9 +289,11 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
 
     /// The reader the engine builds for its own live reroutes (AE#168 / AE#363 / AE#199).
     static func engineIngest(playlistURL: URL, httpHeaders: [String: String],
-                             diagnosticContext: SourceNetworkDiagnostics.Context?) -> HLSLiveIngestReader {
+                             diagnosticContext: SourceNetworkDiagnostics.Context?,
+                             allowsNativeFallback: Bool = true) -> HLSLiveIngestReader {
         HLSLiveIngestReader(playlistURL: playlistURL, httpHeaders: httpHeaders, role: .mainVideo,
-                            diagnosticContext: diagnosticContext, followsSessionHeaders: true)
+                            diagnosticContext: diagnosticContext, followsSessionHeaders: true,
+                            allowsNativeFallback: allowsNativeFallback)
     }
 
     /// Called by the engine once the session's store exists, which is after the reader was built.
@@ -302,8 +309,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     init(playlistURL: URL, httpHeaders: [String: String] = [:], role: Role,
          credentialOrigin: URL? = nil,
          diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context,
-         followsSessionHeaders: Bool = false) {
+         followsSessionHeaders: Bool = false,
+         allowsNativeFallback: Bool = false) {
         self.followsSessionHeaders = followsSessionHeaders
+        self.allowsNativeFallback = allowsNativeFallback
         self.diagnosticContext = diagnosticContext
         self.playlistURL = playlistURL
         self.httpHeaders = httpHeaders
@@ -612,7 +621,16 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                         sniffedFirstSegment = true
                         try classifyFirstSegment(head)
                     }
-                    guard fifo.write(head) else { // closed underneath us
+                    let payload: Data
+                    if role == .mainVideo,
+                       head.first != 0x47,
+                       let syncOffset = LiveSegmentFormat.mpegtsSyncOffset(in: head),
+                       syncOffset > 0 {
+                        payload = Data(head.dropFirst(syncOffset))
+                    } else {
+                        payload = head
+                    }
+                    guard fifo.write(payload) else { // closed underneath us
                         group.cancelAll()
                         return false
                     }

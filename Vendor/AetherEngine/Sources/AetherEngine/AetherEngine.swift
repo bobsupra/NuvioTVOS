@@ -5293,7 +5293,8 @@ public final class AetherEngine: ObservableObject {
             options.nativeRemoteHLS = false
             source = .custom(
                 HLSLiveIngestReader.engineIngest(playlistURL: candidate, httpHeaders: options.httpHeaders,
-                                                 diagnosticContext: options.sourceDiagnosticsContext),
+                                                 diagnosticContext: options.sourceDiagnosticsContext,
+                                                 allowsNativeFallback: false),
                 formatHint: "mpegts"
             )
         }
@@ -5750,14 +5751,38 @@ public final class AetherEngine: ObservableObject {
 
         // Custom sources have no URL to reopen from: a failed probe is fatal.
         if case .custom(let reader, _) = source, !probeOpened {
-            // The engine's own live HLS ingest knows why it handed the probe nothing: its playlist
-            // was refused or could not be reached. That is the source's answer, typed as an HTTP
-            // reader's is (`publishLoadFailure`), not a stream the probe could not read: a host that
-            // takes a custom probe failure to mean the format moves the channel to another route for
-            // good, over a 509 an IPTV panel gives while another device holds the account's last slot.
-            if let ingest = reader as? HLSLiveIngestReader, let failure = ingest.terminalFailure {
-                publishLoadFailure(failure, isLiveStart: true)
-                throw failure
+            if let ingest = reader as? HLSLiveIngestReader {
+                // When the engine chose managed live HLS ingestion (`followsSessionHeaders` +
+                // `allowsNativeFallback`) and the playlist uses a carriage only AVPlayer handles
+                // (fMP4 EXT-X-MAP, SAMPLE-AES, or unsupported demuxed audio), fall back to native
+                // remote HLS without re-arming ingest fallback so it cannot ping-pong.
+                if options.isLive,
+                   ingest.followsSessionHeaders,
+                   ingest.allowsNativeFallback,
+                   let ingestError = ingest.terminalError,
+                   Self.shouldFallbackLiveIngestToNativeRemoteHLS(ingestError) {
+                    EngineLog.emit(
+                        "[AetherEngine] live HLS ingest declined carriage (\(ingestError)); "
+                        + "falling back to nativeRemoteHLS",
+                        category: .engine
+                    )
+                    var rerouted = loadedOptions
+                    rerouted.nativeRemoteHLS = true
+                    rerouted.nativeRemoteHLSIngestFallback = false
+                    rerouted.hlsPlaylistProvenByBody = true
+                    continueStartupAcrossReroute()
+                    _ = try await load(source: .url(ingest.budgetOriginURL), startPosition: nil, options: rerouted)
+                    return nil
+                }
+                // The engine's own live HLS ingest knows why it handed the probe nothing: its playlist
+                // was refused or could not be reached. That is the source's answer, typed as an HTTP
+                // reader's is (`publishLoadFailure`), not a stream the probe could not read: a host that
+                // takes a custom probe failure to mean the format moves the channel to another route for
+                // good, over a 509 an IPTV panel gives while another device holds the account's last slot.
+                if let failure = ingest.terminalFailure {
+                    publishLoadFailure(failure, isLiveStart: true)
+                    throw failure
+                }
             }
             publishError(.customSourceProbeFailed, "Failed to load: custom source probe failed", underlying: probeFailure)
             throw probeFailure ?? DemuxerError.openFailed(code: -1)
@@ -5855,28 +5880,6 @@ public final class AetherEngine: ObservableObject {
         // Live fail-fast: a failed probe means the AVIOReader burned its full reconnect budget.
         // Proceeding would dispatch on codec NONE and grind another ~30 s before erroring.
         if options.isLive, !probeOpened {
-            // When the engine chose managed live HLS ingestion (`followsSessionHeaders`) and the
-            // playlist uses a carriage only AVPlayer handles (fMP4 EXT-X-MAP, SAMPLE-AES, or
-            // unsupported demuxed audio), fall back to native remote HLS without re-arming ingest
-            // fallback so it cannot ping-pong.
-            if isCustomSource,
-               let ingest = customReader as? HLSLiveIngestReader,
-               ingest.followsSessionHeaders,
-               let ingestError = ingest.terminalError,
-               Self.shouldFallbackLiveIngestToNativeRemoteHLS(ingestError) {
-                EngineLog.emit(
-                    "[AetherEngine] live HLS ingest declined carriage (\(ingestError)); "
-                    + "falling back to nativeRemoteHLS",
-                    category: .engine
-                )
-                var rerouted = loadedOptions
-                rerouted.nativeRemoteHLS = true
-                rerouted.nativeRemoteHLSIngestFallback = false
-                rerouted.hlsPlaylistProvenByBody = true
-                continueStartupAcrossReroute()
-                _ = try await load(source: .url(ingest.budgetOriginURL), startPosition: nil, options: rerouted)
-                return nil
-            }
             // #796: a live open the origin answered with a status fails with that answer, as the VOD
             // path's does (`publishLoadFailure` types it as sourceRefused / sourceRateLimited and the
             // reader's httpStatus is thrown). A live open that reaches nothing keeps

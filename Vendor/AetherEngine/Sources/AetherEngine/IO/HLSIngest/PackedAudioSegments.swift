@@ -13,7 +13,46 @@ enum LiveSegmentFormat: Equatable {
         if head[0] == 0x47 { return .mpegts }
         if head.count >= 2, head[0] == 0xFF, head[1] & 0xF6 == 0xF0 { return .adtsAAC }
         if head.count >= 3, head[0] == 0x49, head[1] == 0x44, head[2] == 0x33 { return .id3PackedAudio }
+        if mpegtsSyncOffset(in: bytes) != nil { return .mpegts }
         return nil
+    }
+
+    /// Finds the byte offset of a verified 188-byte MPEG-TS packet cadence when a live origin
+    /// prepends a small disguise header (such as a fake PNG/GIF/JPEG header) ahead of real TS
+    /// packets. Rejects ISO BMFF / fMP4 boxes so genuine fMP4 segments fall back to native HLS.
+    static func mpegtsSyncOffset(in bytes: Data, maxScanBytes: Int = 4096) -> Int? {
+        guard !bytes.isEmpty else { return nil }
+        if bytes[bytes.startIndex] == 0x47 { return 0 }
+        if bytes.count >= 8 {
+            let boxType = bytes.subdata(in: (bytes.startIndex + 4)..<(bytes.startIndex + 8))
+            if boxType == Data("ftyp".utf8)
+                || boxType == Data("styp".utf8)
+                || boxType == Data("moof".utf8)
+                || boxType == Data("mdat".utf8)
+                || boxType == Data("sidx".utf8) {
+                return nil
+            }
+        }
+        let packetSize = 188
+        let requiredPackets = bytes.count >= packetSize * 4 ? 4 : 3
+        let neededAfterStart = packetSize * (requiredPackets - 1)
+        let scanLimit = min(maxScanBytes, bytes.count - neededAfterStart - 1)
+        guard scanLimit > 0 else { return nil }
+        return bytes.withUnsafeBytes { raw in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            for offset in 1...scanLimit {
+                guard ptr[offset] == 0x47 else { continue }
+                var matched = true
+                for p in 1..<requiredPackets {
+                    if ptr[offset + p * packetSize] != 0x47 {
+                        matched = false
+                        break
+                    }
+                }
+                if matched { return offset }
+            }
+            return nil
+        }
     }
 }
 
