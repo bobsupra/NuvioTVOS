@@ -3,7 +3,7 @@ import Foundation
 import FoundationXML
 #endif
 
-struct IPTVProgramme: Equatable, Sendable {
+struct IPTVProgramme: Equatable, Codable, Sendable {
     let channelID: String
     let title: String
     let start: Date
@@ -25,7 +25,9 @@ enum IPTVXMLTV {
         _ data: Data,
         channelIDs: Set<String>,
         window: Range<Date>,
-        allowEPGShareAliases: Bool = false
+        allowEPGShareAliases: Bool = false,
+        channelNamesByID: [String: [String]] = [:],
+        timeOffsetSeconds: TimeInterval = 0
     ) throws -> [IPTVProgramme] {
         guard data.count <= maximumXMLBytes else { throw IPTVXMLTVError.tooLarge }
         let parser = XMLParser(data: data)
@@ -33,7 +35,9 @@ enum IPTVXMLTV {
             parser,
             channelIDs: channelIDs,
             window: window,
-            allowEPGShareAliases: allowEPGShareAliases
+            allowEPGShareAliases: allowEPGShareAliases,
+            channelNamesByID: channelNamesByID,
+            timeOffsetSeconds: timeOffsetSeconds
         )
     }
 
@@ -42,7 +46,9 @@ enum IPTVXMLTV {
         byteCount: Int,
         channelIDs: Set<String>,
         window: Range<Date>,
-        allowEPGShareAliases: Bool = false
+        allowEPGShareAliases: Bool = false,
+        channelNamesByID: [String: [String]] = [:],
+        timeOffsetSeconds: TimeInterval = 0
     ) throws -> [IPTVProgramme] {
         guard byteCount <= maximumXMLBytes else { throw IPTVXMLTVError.tooLarge }
         guard let stream = InputStream(url: fileURL) else { throw IPTVXMLTVError.invalidDocument }
@@ -51,7 +57,9 @@ enum IPTVXMLTV {
             parser,
             channelIDs: channelIDs,
             window: window,
-            allowEPGShareAliases: allowEPGShareAliases
+            allowEPGShareAliases: allowEPGShareAliases,
+            channelNamesByID: channelNamesByID,
+            timeOffsetSeconds: timeOffsetSeconds
         )
     }
 
@@ -59,10 +67,18 @@ enum IPTVXMLTV {
         _ parser: XMLParser,
         channelIDs: Set<String>,
         window: Range<Date>,
-        allowEPGShareAliases: Bool
+        allowEPGShareAliases: Bool,
+        channelNamesByID: [String: [String]],
+        timeOffsetSeconds: TimeInterval
     ) throws -> [IPTVProgramme] {
         let aliases = allowEPGShareAliases ? channelAliases(for: channelIDs) : [:]
-        let reader = Reader(channelIDs: channelIDs, aliases: aliases, window: window)
+        let reader = Reader(
+            channelIDs: channelIDs,
+            aliases: aliases,
+            channelNamesByID: channelNamesByID,
+            timeOffsetSeconds: timeOffsetSeconds,
+            window: window
+        )
         parser.delegate = reader
         parser.shouldResolveExternalEntities = false
         guard parser.parse(), reader.sawRoot else {
@@ -97,12 +113,18 @@ enum IPTVXMLTV {
     private final class Reader: NSObject, XMLParserDelegate {
         let channelIDs: Set<String>
         let aliases: [String: String]
+        let channelNamesByID: [String: [String]]
+        let timeOffsetSeconds: TimeInterval
         let window: Range<Date>
         var programmes: [IPTVProgramme] = []
+        var nameMatchedTargets: [String: [String]] = [:]
         var sawRoot = false
         var exceededLimit = false
         var depth = 0
-        var current: (channel: String, start: Date, end: Date)?
+        var current: (channels: [String], start: Date, end: Date)?
+        var currentChannelTagID: String?
+        var displayName = ""
+        var readingDisplayName = false
         var title = ""
         var readingTitle = false
         let formatter: DateFormatter = {
@@ -114,9 +136,17 @@ enum IPTVXMLTV {
             return result
         }()
 
-        init(channelIDs: Set<String>, aliases: [String: String], window: Range<Date>) {
+        init(
+            channelIDs: Set<String>,
+            aliases: [String: String],
+            channelNamesByID: [String: [String]],
+            timeOffsetSeconds: TimeInterval,
+            window: Range<Date>
+        ) {
             self.channelIDs = channelIDs
             self.aliases = aliases
+            self.channelNamesByID = channelNamesByID
+            self.timeOffsetSeconds = timeOffsetSeconds
             self.window = window
         }
 
@@ -125,14 +155,25 @@ enum IPTVXMLTV {
             depth += 1
             if depth == 1 { sawRoot = elementName == "tv" }
             guard sawRoot else { return }
-            if elementName == "programme", depth == 2 {
+            if elementName == "channel", depth == 2, !channelNamesByID.isEmpty {
+                currentChannelTagID = attributes["id"]
+                displayName = ""
+                readingDisplayName = false
+            } else if elementName == "display-name", depth == 3, currentChannelTagID != nil {
+                displayName = ""
+                readingDisplayName = true
+            } else if elementName == "programme", depth == 2 {
                 current = nil
                 title = ""
-                guard let rawID = attributes["channel"], let id = matchedChannelID(rawID),
-                      let rawStart = attributes["start"], let start = parseDate(rawStart),
-                      let rawEnd = attributes["stop"], let end = parseDate(rawEnd),
-                      start < end, start < window.upperBound, end > window.lowerBound else { return }
-                current = (id, start, end)
+                guard let rawID = attributes["channel"] else { return }
+                let targets = matchedChannelIDs(rawID)
+                guard !targets.isEmpty,
+                      let rawStart = attributes["start"], let parsedStart = parseDate(rawStart),
+                      let rawEnd = attributes["stop"], let parsedEnd = parseDate(rawEnd) else { return }
+                let start = timeOffsetSeconds != 0 ? parsedStart.addingTimeInterval(timeOffsetSeconds) : parsedStart
+                let end = timeOffsetSeconds != 0 ? parsedEnd.addingTimeInterval(timeOffsetSeconds) : parsedEnd
+                guard start < end, start < window.upperBound, end > window.lowerBound else { return }
+                current = (targets, start, end)
             } else if elementName == "title", depth == 3, current != nil, title.isEmpty {
                 readingTitle = true
             }
@@ -140,19 +181,39 @@ enum IPTVXMLTV {
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
             if readingTitle { title.append(string) }
+            if readingDisplayName { displayName.append(string) }
         }
 
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+            if elementName == "display-name", depth == 3, readingDisplayName {
+                readingDisplayName = false
+                if let channelTagID = currentChannelTagID {
+                    let normalized = IPTVChannelNameNormalizer.normalizeForEPG(displayName)
+                    if !normalized.isEmpty, let targets = channelNamesByID[normalized], !targets.isEmpty {
+                        var existing = nameMatchedTargets[channelTagID] ?? []
+                        for target in targets where !existing.contains(target) {
+                            existing.append(target)
+                        }
+                        nameMatchedTargets[channelTagID] = existing
+                    }
+                }
+            } else if elementName == "channel", depth == 2 {
+                currentChannelTagID = nil
+                displayName = ""
+                readingDisplayName = false
+            }
             if elementName == "title", depth == 3 { readingTitle = false }
             if elementName == "programme", depth == 2, let entry = current {
                 let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
-                    guard programmes.count < IPTVXMLTV.maximumProgrammes else {
-                        exceededLimit = true
-                        parser.abortParsing()
-                        return
+                    for targetChannelID in entry.channels {
+                        guard programmes.count < IPTVXMLTV.maximumProgrammes else {
+                            exceededLimit = true
+                            parser.abortParsing()
+                            return
+                        }
+                        programmes.append(IPTVProgramme(channelID: targetChannelID, title: trimmed, start: entry.start, end: entry.end))
                     }
-                    programmes.append(IPTVProgramme(channelID: entry.channel, title: trimmed, start: entry.start, end: entry.end))
                 }
                 current = nil
             }
@@ -165,22 +226,30 @@ enum IPTVXMLTV {
             return formatter.date(from: value.contains(" ") ? value : value + " +0000")
         }
 
-        private func matchedChannelID(_ rawID: String) -> String? {
-            if channelIDs.contains(rawID) { return rawID }
-            guard !aliases.isEmpty,
-                  let match = IPTVXMLTV.epgShareChannelIDRegex.firstMatch(in: rawID, range: NSRange(rawID.startIndex..., in: rawID)),
-                  match.numberOfRanges == 4,
-                  let stationRange = Range(match.range(at: 1), in: rawID),
-                  let countryRange = Range(match.range(at: 2), in: rawID),
-                  let suffixRange = Range(match.range(at: 3), in: rawID) else { return nil }
-            let station = IPTVXMLTV.normalizedStation(rawID[stationRange])
-            let country = rawID[countryRange]
-            let suffix = rawID[suffixRange]
-            let key = station + "." + suffix
-            guard country.lowercased() == suffix,
-                  let target = aliases[key],
-                  target.lowercased().hasSuffix("." + suffix) else { return nil }
-            return target
+        private func matchedChannelIDs(_ rawID: String) -> [String] {
+            var matched: [String] = []
+            if channelIDs.contains(rawID) {
+                matched.append(rawID)
+            } else if !aliases.isEmpty,
+                      let match = IPTVXMLTV.epgShareChannelIDRegex.firstMatch(in: rawID, range: NSRange(rawID.startIndex..., in: rawID)),
+                      match.numberOfRanges == 4,
+                      let stationRange = Range(match.range(at: 1), in: rawID),
+                      let countryRange = Range(match.range(at: 2), in: rawID),
+                      let suffixRange = Range(match.range(at: 3), in: rawID) {
+                let station = IPTVXMLTV.normalizedStation(rawID[stationRange])
+                let country = rawID[countryRange]
+                let suffix = rawID[suffixRange]
+                let key = station + "." + suffix
+                if country.lowercased() == suffix,
+                   let target = aliases[key],
+                   target.lowercased().hasSuffix("." + suffix) {
+                    matched.append(target)
+                }
+            }
+            if matched.isEmpty, let byName = nameMatchedTargets[rawID] {
+                matched.append(contentsOf: byName)
+            }
+            return matched
         }
     }
 }

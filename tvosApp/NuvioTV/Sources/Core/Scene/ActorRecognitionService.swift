@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import CoreImage
+import ImageIO
 import Vision
 import CoreML
 
@@ -881,9 +882,7 @@ actor ActorRecognitionService {
         }
 
         guard !Task.isCancelled else { return nil }
-        guard let dataProvider = CGDataProvider(data: data as CFData),
-              let image = CGImage(jpegDataProviderSource: dataProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) ??
-                          CGImage(pngDataProviderSource: dataProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
+        guard let image = Self.decodeUprightImage(from: data) else {
             logReferenceImageFailure(stage: "decode", candidateID: candidate.id, imageIndex: imageIndex)
             return nil
         }
@@ -952,6 +951,25 @@ actor ActorRecognitionService {
             imageHash: imageURL.absoluteString,
             matcherIdentifier: matcher.matcherIdentifier
         )
+    }
+
+    private nonisolated static func decodeUprightImage(from data: Data) -> CGImage? {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1000
+            ]
+            if let transformed = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return transformed
+            }
+            if let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                return raw
+            }
+        }
+        guard let dataProvider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(jpegDataProviderSource: dataProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+            ?? CGImage(pngDataProviderSource: dataProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     private func logReferenceImageFailure(stage: String, candidateID: String, imageIndex: Int, error: Error? = nil) {

@@ -43,29 +43,27 @@
 
 Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/NuvioTVOS/releases), then sideload it with Xcode, Apple Configurator, or your preferred tool. See the release notes for known issues.
 
-> **AltStore / SideStore / Feather Source:** Add `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` · [Add to AltStore](altstore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Add to SideStore](sidestore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json)
+> **AltStore / SideStore / Feather Source:** Add `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` · [Add to AltStore](altstore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Add to SideStore](sidestore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Install with BeamIPA (macOS)](https://beamipa.app/install?repo=bobsupra/NuvioTVOS)
 
 > **New beta alerts:** [Manage notifications](https://github.com/bobsupra/NuvioTVOS/subscription) → choose **Custom → Releases**.
 
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.5.3** is the latest tvOS release.
+**Beta 3.5.5** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.3/NuvioTV-3.5.3-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.3) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.5/NuvioTV-3.5.5-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.5) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.5.3
+### New in Beta 3.5.5
 
-- **Native IPTV & Programme Guide (EPG):** Full browsable live TV guide grid, multi-feed XMLTV merging, and per-source channel preferences.
-- **Plex Multi-Library Scalability:** Shared 150k-item server limit preventing high memory usage, isolated per-library saves on serial background queues, and connection timeout retries.
-- **Anime & Metadata Discovery (AniList, MAL & Kitsu):** User reviews in anime details, long-press card menu ("Find on AniList / MAL / Kitsu"), native metadata for Kitsu and MAL, voice actor pages, and clean season chains.
-- **Core Animation Smoothness:** Details, catalog rows, Home rows, and episode strips migrated to Core Animation with locked title alignment; focus outline restoration and tab switch memory leak fix.
-- **Playback, Usenet & Subtitles:** Usenet read-ahead disk cache for zero-stall forward skipping, dynamic add-on subtitle upgrade, MPVKit cache-accurate bar and Siri/Control Center overlay retention, and official stream badges.
-- **AIOStreams & Plugins (r2):** Removed 15-addon limit, preserved plugin Usenet streams, configurable Node.js memory limits, and ARMv8.0 V8 snapshot.
-- **Authentication & Profiles:** Sign in with short device code, sign-out confirmation dialog, restored sidebar profile switcher, and diagnostic URL redaction.
+- **Usenet Powerhouse & Archives:** Added ARM64 NEON yEnc decoding with hardware zlib CRC32, password-protected/nested RAR & stored 7z playback, Blu-ray/DVD `.iso` streaming, server connection/port tuning, optional NNTP pipelining, archive-aware availability checks, and smarter failover.
+- **Playback, HDR10 & Audio:** Kept heavy optional stages off the active playback path for smoother high-bitrate remuxes, added HDR10 tone-mapping & DV-on-HDR10 controls, binaural/spatial audio options, VideoToolbox-gated **Prefer AV1 Sources**, **Skip Ending** next-episode fix, and a compact two-column Debug HUD.
+- **Stream List, Badges & AIOStreams:** Added multi-pack **Manage Badges** with live preview and **Badge Spacing**, customizable stream card title size/weight, reorderable built-in AIOStreams add-on, optional persistent setup URL, and faster badge/subtitle matching.
+- **Home, Details & IPTV:** Added app-wide **Card Size** presets, Jellyfin BoxSet & focused-hero collections, uniform hero logos, **Focused Button Title** enabled by default, scrollable long reviews with focus restoration, and AetherEngine inline IPTV previews.
+- **Sync, Profiles & Housekeeping:** Improved aired Up Next tracking (Trakt, Simkl, MDBList), missed Trakt pause recovery on next launch, zero-touch Plex/Jellyfin/SMB auto-sync, external-player profile skip, instant cached Calendar loading, and stale Core ML cache cleanup.
 
 ### Built-in Player
 

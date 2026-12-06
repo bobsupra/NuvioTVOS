@@ -57,6 +57,10 @@ final class AIOStreamsHost: ObservableObject {
     /// Node.js' heap limit in MB; 0: set by the Apple TV at each start (`nodeHeapLimitMB`).
     nonisolated static let nodeMemoryLimitKey = "aio.experiment.nodeMemoryLimit"
     nonisolated static let nodeMemoryLimitChoices = [0, 1024, 768, 512]
+    /// Keep the configuration page address: the same setup token every time the sheet opens.
+    nonisolated static let keepSetupAddressKey = "aio.keepSetupAddress"
+    /// The kept setup token's Keychain account.
+    private nonisolated static let keptSetupTokenAccount = "setupToken"
     /// AIOStreams' official image.
     nonisolated static let defaultSource = "ghcr.io/viren070/aiostreams"
     /// Nuvio's own port in nuvio-main.mjs (versions), 127.0.0.1 only.
@@ -131,6 +135,9 @@ final class AIOStreamsHost: ObservableObject {
     @Published private(set) var autoStart: Bool
     @Published private(set) var addonEnabled: Bool
     @Published private(set) var detailedLog: Bool
+    /// The configuration page keeps its address (and QR code) between openings of the sheet,
+    /// so a bookmark on a computer keeps working. Off: a new address each time.
+    @Published private(set) var keepSetupAddress: Bool
     /// Where AIOStreams comes from: an image or a package address.
     @Published private(set) var source: String
     @Published private(set) var installProgress: String?
@@ -190,6 +197,7 @@ final class AIOStreamsHost: ObservableObject {
         autoStart = UserDefaults.standard.bool(forKey: Self.autoStartKey)
         addonEnabled = UserDefaults.standard.object(forKey: Self.addonKey) as? Bool ?? true
         detailedLog = UserDefaults.standard.bool(forKey: Self.detailedLogKey)
+        keepSetupAddress = UserDefaults.standard.bool(forKey: Self.keepSetupAddressKey)
         manifestURL = Self.loadManifest()
         source = UserDefaults.standard.string(forKey: Self.sourceKey) ?? Self.defaultSource
         packageVersion = UserDefaults.standard.string(forKey: Self.versionKey) ?? ""
@@ -253,6 +261,42 @@ final class AIOStreamsHost: ObservableObject {
             guard let uuid = uuid(fromManifest: url.absoluteString) else { return true }
             return !installed.contains { $0.absoluteString.contains("/stremio/\(uuid)/") }
         }
+    }
+
+    // MARK: - Its place among the add-ons
+
+    /// Where this Apple TV's AIOStreams addon goes among the profile's add-ons
+    /// (the order streams are asked in, and Settings → Add-ons): before the
+    /// add-on with this manifest URL. Unset, or that add-on no longer
+    /// installed: after all add-ons and plugins, as before. Kept in the
+    /// profile's settings but outside `SettingsKey.all`, so it never reaches
+    /// the account or iCloud — the addon only exists on this Apple TV.
+    nonisolated static let addonPlacementKey = "nuvio.aio.addonPlacedBefore"
+
+    nonisolated static func addonPlacedBefore(in defaults: UserDefaults) -> String? {
+        guard let value = defaults.string(forKey: addonPlacementKey), !value.isEmpty else { return nil }
+        return value
+    }
+
+    nonisolated static func setAddonPlacedBefore(_ manifestURL: String?, in defaults: UserDefaults) {
+        if let manifestURL, !manifestURL.isEmpty {
+            defaults.set(manifestURL, forKey: addonPlacementKey)
+        } else {
+            defaults.removeObject(forKey: addonPlacementKey)
+        }
+    }
+
+    /// Where the addon goes in `installed` (the enabled add-ons, in order):
+    /// before the add-on it was placed before — or, that one turned off, before
+    /// the next enabled one after it in `configured` (all add-ons, in order).
+    /// Nil: no place chosen or the add-on is gone, so after everything.
+    nonisolated static func addonInsertionIndex(installed: [URL], configured: [URL], placedBefore: String?) -> Int? {
+        guard let placedBefore,
+              let position = configured.firstIndex(where: { $0.absoluteString == placedBefore }) else { return nil }
+        for url in configured[position...] {
+            if let index = installed.firstIndex(where: { $0.absoluteString == url.absoluteString }) { return index }
+        }
+        return installed.count
     }
 
     /// Posted when the addon appears, changes or goes away: Home loads its
@@ -396,6 +440,54 @@ final class AIOStreamsHost: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: Self.autoStartKey)
     }
 
+    /// Off forgets the kept token, so the old address stops working; on again makes a new one.
+    /// The address changes at once either way.
+    func setKeepSetupAddress(_ enabled: Bool) {
+        guard keepSetupAddress != enabled else { return }
+        keepSetupAddress = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.keepSetupAddressKey)
+        if !enabled { Self.removeKeychainData(account: Self.keptSetupTokenAccount) }
+        guard setupEligible else { return }
+        setupRenewalTimer?.invalidate()
+        setupRenewalTimer = nil
+        setupPairingToken = nil
+        setupGeneration &+= 1
+        setupCloseRevisionSent = nil
+        reconcileConfigurationSetup()
+    }
+
+    /// The token the configuration page keeps (made the first time); nil when the
+    /// address isn't kept, or Keychain can't keep it (then it changes this time).
+    private func keptSetupToken() -> String? {
+        guard keepSetupAddress else { return nil }
+        let (_, stored) = Self.keychainData(account: Self.keptSetupTokenAccount)
+        if let stored, let token = String(data: stored, encoding: .utf8), Self.isKeptSetupToken(token) {
+            return token
+        }
+        let token = Self.makeKeptSetupToken()
+        guard Self.storeKeychainData(Data(token.utf8), account: Self.keptSetupTokenAccount,
+                                     accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly) else {
+            Self.note("could not keep the configuration page address in Keychain; it changes this time")
+            return nil
+        }
+        return token
+    }
+
+    /// 32 random bytes, base64url: what `validKeptToken` in aio-setup-gate.mjs takes.
+    nonisolated static func makeKeptSetupToken() -> String {
+        var generator = SystemRandomNumberGenerator()
+        let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    nonisolated static func isKeptSetupToken(_ token: String) -> Bool {
+        (43...128).contains(token.count)
+            && token.unicodeScalars.allSatisfy { CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_").contains($0) }
+    }
+
     func setAddonEnabled(_ enabled: Bool) {
         addonEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: Self.addonKey)
@@ -458,8 +550,9 @@ final class AIOStreamsHost: ObservableObject {
         return "http://\(host):\(Self.lanPort)/stremio/configure"
     }
 
-    /// The QR URL exchanges a fresh, short lived setup token for a browser cookie,
-    /// then redirects to the existing create or edit path without carrying the token.
+    /// The QR URL exchanges a short lived setup token (a new one each time, or the kept
+    /// one: ``keepSetupAddress``) for a browser cookie, then redirects to the existing
+    /// create or edit path without carrying the token.
     nonisolated static func configurationSetupURL(host: String, manifestURL: String?, token: String) -> String? {
         guard let cleanURL = URLComponents(string: configurationPageURL(host: host, manifestURL: manifestURL)),
               !cleanURL.percentEncodedPath.isEmpty else { return nil }
@@ -543,7 +636,8 @@ final class AIOStreamsHost: ObservableObject {
             if setupGeneration != revision { reconcileConfigurationSetup() }
         }
         guard setupEligible, revision == setupGeneration,
-              let answer = await control("POST", "/setup", timeout: 5, setupRevision: revision),
+              let answer = await control("POST", "/setup", timeout: 5, setupRevision: revision,
+                                         setupToken: keptSetupToken()),
               let token = answer["token"] as? String, !token.isEmpty else { return }
         guard setupEligible, revision == setupGeneration else { return }
         setupPairingToken = token
@@ -667,6 +761,10 @@ final class AIOStreamsHost: ObservableObject {
             // to spare a shared instance. The "Nuvio plugins" card makes one addon per plugin,
             // so a plugin repository alone could be more: no limit worth the name here.
             "MAX_ADDONS": "1000",
+            // Each stream also carries AIOStreams' own reading of its release (`streamData`:
+            // resolution, source, audio, languages…). Nuvio's badge rules match it too, so a
+            // formatter that shows less still gets its badges (`StreamBadgeMatcher`).
+            "PROVIDE_STREAM_DATA": "true",
             // Every request in the log costs work on the TV: warnings and errors unless asked.
             "LOG_LEVEL": detailedLog ? "info" : "warn",
             // process.exit() would close Nuvio: nuvio-main.mjs turns it into a stop.
@@ -1126,7 +1224,11 @@ final class AIOStreamsHost: ObservableObject {
     }
 
     /// Update an existing item in place, or add it only when no item exists.
-    private nonisolated static func storeKeychainData(_ data: Data, account: String) -> Bool {
+    private nonisolated static func storeKeychainData(
+        _ data: Data,
+        account: String,
+        accessible: CFString = kSecAttrAccessibleAfterFirstUnlock
+    ) -> Bool {
         let query = keychainQuery(account: account)
         let attributes: [String: Any] = [kSecValueData as String: data]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
@@ -1134,7 +1236,7 @@ final class AIOStreamsHost: ObservableObject {
         guard status == errSecItemNotFound else { return false }
         var item = query
         item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        item[kSecAttrAccessible as String] = accessible
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
@@ -1214,7 +1316,8 @@ final class AIOStreamsHost: ObservableObject {
         _ method: String,
         _ path: String,
         timeout: TimeInterval = 30,
-        setupRevision: UInt64? = nil
+        setupRevision: UInt64? = nil,
+        setupToken: String? = nil
     ) async -> [String: Any]? {
         guard let url = URL(string: "http://127.0.0.1:\(Self.controlPort)\(path)") else { return nil }
         var request = URLRequest(url: url)
@@ -1223,6 +1326,9 @@ final class AIOStreamsHost: ObservableObject {
         request.setValue(controlToken, forHTTPHeaderField: "x-nuvio-token")
         if let setupRevision {
             request.setValue(String(setupRevision), forHTTPHeaderField: "x-nuvio-setup-generation")
+        }
+        if let setupToken {
+            request.setValue(setupToken, forHTTPHeaderField: "x-nuvio-setup-token")
         }
         guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]

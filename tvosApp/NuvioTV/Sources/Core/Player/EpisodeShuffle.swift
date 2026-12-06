@@ -136,6 +136,10 @@ final class EpisodeShuffle {
         episode.season > 0 && EpisodeReleasePolicy.hasAired(episode.released)
     }
 
+    static func isEligible(_ episode: NuvioVideo, in episodes: [NuvioVideo]?) -> Bool {
+        episode.season > 0 && EpisodeReleasePolicy.hasAired(episode.released, in: episodes)
+    }
+
     private func pick(
         from episodes: [NuvioVideo],
         excluding currentID: String?,
@@ -143,7 +147,7 @@ final class EpisodeShuffle {
         isWatched: (NuvioVideo) -> Bool
     ) -> NuvioVideo? {
         let candidates = episodes.filter {
-            Self.isEligible($0) && $0.id != currentID && !played.contains($0.id)
+            Self.isEligible($0, in: episodes) && $0.id != currentID && !played.contains($0.id)
         }
         let unwatched = candidates.filter { !isWatched($0) }
         let pool = unwatched.isEmpty ? candidates : unwatched

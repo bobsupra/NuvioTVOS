@@ -68,8 +68,41 @@ final class AppleTVCapabilityTests: XCTestCase {
     func testAppleTV4K2ndAnd3rdGenEnableLiquidGlass() {
         let secondGen = AppleTVCapability.capability(for: "AppleTV11,1")
         XCTAssertTrue(secondGen.supportsLiquidGlass)
+        XCTAssertFalse(secondGen.supportsAV1HardwareDecode)
 
         let thirdGen = AppleTVCapability.capability(for: "AppleTV14,1")
         XCTAssertTrue(thirdGen.supportsLiquidGlass)
+        XCTAssertFalse(thirdGen.supportsAV1HardwareDecode)
+    }
+
+    func testPre4thGenModelsNeverReportAV1HardwareDecodeEvenIfProbeTrue() {
+        for identifier in ["AppleTV5,3", "AppleTV6,2", "AppleTV11,1", "AppleTV14,1"] {
+            let capability = AppleTVCapability.capability(for: identifier, av1HardwareDecodeSupported: { true })
+            XCTAssertFalse(capability.supportsAV1HardwareDecode, identifier)
+        }
+    }
+
+    func testNewerAppleTVProbesNativeAV1HardwareDecodeAndGatesSyncedPreference() {
+        let suiteName = "AppleTVCapabilityTests.\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suiteName)!
+        defer { store.removePersistentDomain(forName: suiteName) }
+
+        let fourthGen = AppleTVCapability.capability(for: "AppleTV17,1", av1HardwareDecodeSupported: { true })
+        let legacyUnknown = AppleTVCapability.capability(for: "AppleTV99,1", av1HardwareDecodeSupported: { false })
+        let thirdGen = AppleTVCapability.capability(for: "AppleTV14,1")
+
+        XCTAssertTrue(fourthGen.supportsAV1HardwareDecode)
+        XCTAssertFalse(legacyUnknown.supportsAV1HardwareDecode)
+        XCTAssertFalse(thirdGen.supportsAV1HardwareDecode)
+
+        // Default is off even on 4th gen.
+        XCTAssertFalse(fourthGen.shouldPreferAV1Sources(in: store))
+
+        // Synced/enabled preference applies on 4th gen, never on <4th gen.
+        store.set(true, forKey: SettingsKey.preferAV1Sources)
+        XCTAssertTrue(fourthGen.shouldPreferAV1Sources(in: store))
+        XCTAssertFalse(legacyUnknown.shouldPreferAV1Sources(in: store))
+        XCTAssertFalse(thirdGen.shouldPreferAV1Sources(in: store))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.preferAV1Sources))
     }
 }

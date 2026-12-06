@@ -378,6 +378,11 @@ final class JellyfinSessionManager: ObservableObject {
         connectionStates[serverID] ?? .disconnected
     }
 
+    func isConnectedToActiveProfile(for serverID: String) -> Bool {
+        connectionProfileIDs[serverID] == (ProfileSettings.activeProfileID ?? "default")
+            && connectionState(for: serverID).isConnected
+    }
+
     func syncState(for serverID: String) -> JellyfinSyncState {
         if let syncProfileID = syncProfileIDs[serverID], syncProfileID != (ProfileSettings.activeProfileID ?? "default") {
             return .idle
@@ -429,22 +434,53 @@ final class JellyfinSessionManager: ObservableObject {
     /// Skips servers where `syncAutomatically` is false, libraries are not selected,
     /// a sync is already in flight, or `lastSyncDate` is fresher than `minimumInterval`.
     func autoSyncConnectedServers(minimumInterval: TimeInterval? = nil) {
-        for server in JellyfinServerStore.shared.servers {
+        for var server in JellyfinServerStore.shared.servers {
             guard server.syncAutomatically,
-                  !server.selectedLibraryIDs.isEmpty,
-                  connectionState(for: server.id).isConnected else {
+                  case .connected(let libraries) = connectionState(for: server.id) else {
                 continue
             }
             if case .syncing = syncState(for: server.id) {
                 continue
             }
-            if let lastSync = server.lastSyncDate, let minimumInterval {
+            // A server just added: its movie, TV, and BoxSet libraries, so the
+            // Library's Servers tab fills without a trip to Settings.
+            if Self.picksVideoLibrariesOnFirstSync(server) {
+                let video = Self.videoLibraryIDs(libraries)
+                guard !video.isEmpty else { continue }
+                server.selectedLibraryIDs = video
+                JellyfinServerStore.shared.upsert(server)
+            }
+            guard !server.selectedLibraryIDs.isEmpty else { continue }
+            let indexedTitles = JellyfinLibraryIndex.shared.titlesByServerID[server.id]?.count ?? 0
+            if let lastSync = server.lastSyncDate, let minimumInterval,
+               !Self.needsFirstSyncHere(server, indexedTitles: indexedTitles) {
                 guard Date().timeIntervalSince(lastSync) >= minimumInterval else {
                     continue
                 }
             }
             sync(server)
         }
+    }
+
+    /// A server added since its last sync, with no library picked yet. One whose
+    /// libraries were all unpicked later keeps its sync date.
+    nonisolated static func picksVideoLibrariesOnFirstSync(_ server: JellyfinServerConfig) -> Bool {
+        server.selectedLibraryIDs.isEmpty && server.lastSyncDate == nil
+    }
+
+    /// The playable media libraries and BoxSet collections.
+    nonisolated static func videoLibraryIDs(_ libraries: [JellyfinLibrary]) -> [String] {
+        libraries.filter {
+            guard let type = $0.collectionType?.lowercased() else { return false }
+            return type == "movies" || type == "tvshows" || type == "boxsets" || type == "mixed"
+        }.map(\.id)
+    }
+
+    /// Nothing indexed on this Apple TV for a server that never synced, or that
+    /// had titles when it last did, as after a fresh install with the servers
+    /// restored by settings sync: it syncs whatever the interval says.
+    nonisolated static func needsFirstSyncHere(_ server: JellyfinServerConfig, indexedTitles: Int) -> Bool {
+        indexedTitles == 0 && (server.lastSyncDate == nil || (server.lastSyncTitleCount ?? 0) > 0)
     }
 
     func connect(_ server: JellyfinServerConfig) async {
@@ -462,16 +498,29 @@ final class JellyfinSessionManager: ObservableObject {
         do {
             let token = JellyfinCredentialStore.token(forServerID: server.id)
             var resolvedUserId = server.userId
+            var resolvedBaseURL = baseURL
             if resolvedUserId.isEmpty {
-                resolvedUserId = try await JellyfinClient.currentUserId(baseURL: baseURL, apiKey: token, username: server.username)
+                let resolved = try await JellyfinClient.resolveAPIKey(
+                    baseURL: baseURL,
+                    apiKey: token,
+                    username: server.username,
+                    serverKind: server.serverKind
+                )
+                resolvedUserId = resolved.userId
+                resolvedBaseURL = resolved.resolvedBaseURL
                 guard connectionGenerations[server.id] == generation,
                       (ProfileSettings.activeProfileID ?? "default") == profileID,
                       !Task.isCancelled else { return }
                 var updated = server
                 updated.userId = resolvedUserId
+                updated.baseURLString = resolvedBaseURL.absoluteString
                 JellyfinServerStore.shared.upsert(updated)
             }
-            let client = JellyfinClient(baseURL: baseURL, accessToken: token)
+            let client = JellyfinClient(
+                baseURL: resolvedBaseURL,
+                accessToken: token,
+                serverKind: server.serverKind
+            )
             try await client.ping()
             guard connectionGenerations[server.id] == generation,
                   (ProfileSettings.activeProfileID ?? "default") == profileID,
@@ -555,7 +604,10 @@ final class JellyfinSessionManager: ObservableObject {
                 for library in selectedLibraries {
                     try Task.checkCancellation()
                     guard self.isCurrentSync(server, generation: generation, profileID: profileID) else { return }
-                    let itemEntity = "items:\(library.id)"
+                    let isBoxSetLibrary = library.collectionType?.caseInsensitiveCompare("boxsets") == .orderedSame
+                    // Keep BoxSet pages separate from a pre-existing movie/TV
+                    // checkpoint for this same library id.
+                    let itemEntity = isBoxSetLibrary ? "boxsets:\(library.id)" : "items:\(library.id)"
                     self.publishSyncProgress(
                         serverID: server.id,
                         server: server,
@@ -581,6 +633,7 @@ final class JellyfinSessionManager: ObservableObject {
                         _ = try await client.items(
                             userId: server.userId,
                             libraryId: library.id,
+                            includeItemTypes: isBoxSetLibrary ? "BoxSet" : "Movie,Series,Episode",
                             startingAt: checkpoint.nextStartIndex(for: itemEntity),
                             seenItemIDs: savedItemIDs
                         ) { [weak self] page in
@@ -819,7 +872,17 @@ final class JellyfinSessionManager: ObservableObject {
     /// Exchanges username/password for an access token and user id, storing
     /// the token in Keychain immediately — called from the edit sheet before
     /// the server config itself is saved.
-    static func login(baseURL: URL, username: String, password: String) async throws -> JellyfinClient.AuthResult {
-        try await JellyfinClient.authenticate(baseURL: baseURL, username: username, password: password)
+    static func login(
+        baseURL: URL,
+        username: String,
+        password: String,
+        serverKind: JellyfinServerKind = .jellyfin
+    ) async throws -> JellyfinClient.AuthResult {
+        try await JellyfinClient.authenticate(
+            baseURL: baseURL,
+            username: username,
+            password: password,
+            serverKind: serverKind
+        )
     }
 }

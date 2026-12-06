@@ -31,14 +31,39 @@ final class PostPlayRecommendationController: ObservableObject {
 
     private var recommendationLoadAttempted = false
     private var autoPlayTrailerEnabled = true
-    private var hasReportedVisibility = false
+    private var isPlaybackEnded = false
+    private var lastHasBlockingOverlay = false
+
+    private let autoPlayTrailerSettingProvider: () -> Bool
+    private let candidatesFetcher: (@MainActor (NuvioMeta) async -> [RelatedTitle])?
+    private let candidateResolver: (@MainActor (RelatedTitle) async -> PostPlayRecommendation)?
+    private let trailerResolver: @MainActor (NuvioMeta) async -> TrailerPlaybackSource?
+    private let countdownStepNanoseconds: UInt64
+
+    init(
+        autoPlayTrailerSettingProvider: @escaping () -> Bool = {
+            ProfileSettings.current.object(forKey: SettingsKey.trailersEnabled) as? Bool ?? true
+        },
+        candidatesFetcher: (@MainActor (NuvioMeta) async -> [RelatedTitle])? = nil,
+        candidateResolver: (@MainActor (RelatedTitle) async -> PostPlayRecommendation)? = nil,
+        trailerResolver: @escaping @MainActor (NuvioMeta) async -> TrailerPlaybackSource? = {
+            await YouTubeTrailerResolver.shared.resolvePreview(for: $0)
+        },
+        countdownStepNanoseconds: UInt64 = 1_000_000_000
+    ) {
+        self.autoPlayTrailerSettingProvider = autoPlayTrailerSettingProvider
+        self.candidatesFetcher = candidatesFetcher
+        self.candidateResolver = candidateResolver
+        self.trailerResolver = trailerResolver
+        self.countdownStepNanoseconds = countdownStepNanoseconds
+    }
 
     func start(contentId: String, contentType: String, meta: NuvioMeta) {
         stop()
         self.currentContentId = contentId
         self.currentContentType = contentType
         self.currentMeta = meta
-        self.autoPlayTrailerEnabled = ProfileSettings.current.object(forKey: SettingsKey.trailersEnabled) as? Bool ?? true
+        self.autoPlayTrailerEnabled = autoPlayTrailerSettingProvider()
     }
 
     func stop() {
@@ -61,7 +86,8 @@ final class PostPlayRecommendationController: ObservableObject {
         recommendationCandidates.removeAll()
         recommendationCache.removeAll()
         recommendationLoadAttempted = false
-        hasReportedVisibility = false
+        isPlaybackEnded = false
+        lastHasBlockingOverlay = false
         uiState = PostPlayRecommendationUiState()
     }
 
@@ -76,6 +102,9 @@ final class PostPlayRecommendationController: ObservableObject {
         enabled: Bool
     ) {
         guard let meta = currentMeta else { return }
+
+        isPlaybackEnded = isEnded
+        lastHasBlockingOverlay = hasBlockingOverlay
 
         let shouldUse = PostPlayRecommendationRules.shouldUsePostPlayRecommendation(
             contentType: currentContentType ?? meta.type,
@@ -116,30 +145,41 @@ final class PostPlayRecommendationController: ObservableObject {
         )
 
         if !uiState.isVisible {
+            // While the video still plays, it keeps the whole screen and a small card names
+            // the recommendation. The overlay takes the screen only once the video has ended.
+            if !isEnded {
+                let showsPreview = shouldTrigger && !hasBlockingOverlay
+                if uiState.isPreviewVisible != showsPreview { uiState.isPreviewVisible = showsPreview }
+                return
+            }
             if !shouldTrigger || hasBlockingOverlay { return }
 
+            uiState.isPreviewVisible = false
             uiState.isVisible = true
-            if recommendation.hasTrailer && autoPlayTrailerEnabled {
-                uiState.countdownSeconds = PostPlayRecommendationRules.trailerCountdownSeconds
-                startCountdownTimer()
+            // Never auto-play a recommendation trailer over still-playing video;
+            // wait until playback has actually ended.
+            if isEnded {
+                startCountdownIfEligible(for: recommendation)
             } else {
                 uiState.countdownSeconds = nil
             }
             return
         }
 
-        // 3. If playback ends while overlay is already visible with trailer countdown active -> start trailer
-        if isEnded && uiState.countdownSeconds != nil && !uiState.isTrailerPlaying {
-            startTrailer()
+        // 3. Only run the post-play trailer countdown after playback has ended and no blocking overlay is up.
+        if !isEnded || hasBlockingOverlay {
+            cancelCountdownTimer()
+        } else {
+            startCountdownIfEligible(for: recommendation)
         }
     }
 
     func showImmediately() {
         guard !uiState.isVisible, let recommendation = uiState.recommendation else { return }
+        uiState.isPreviewVisible = false
         uiState.isVisible = true
-        if recommendation.hasTrailer && autoPlayTrailerEnabled {
-            uiState.countdownSeconds = PostPlayRecommendationRules.trailerCountdownSeconds
-            startCountdownTimer()
+        if isPlaybackEnded && !lastHasBlockingOverlay {
+            startCountdownIfEligible(for: recommendation)
         } else {
             uiState.countdownSeconds = nil
         }
@@ -235,7 +275,9 @@ final class PostPlayRecommendationController: ObservableObject {
 
     private func fetchFilteredCandidates(for meta: NuvioMeta) async -> [RelatedTitle] {
         let rawCandidates: [RelatedTitle]
-        if TraktSettingsStore.moreLikeThisSource == .trakt && TraktAuthStore.isAuthenticated {
+        if let candidatesFetcher {
+            rawCandidates = await candidatesFetcher(meta)
+        } else if TraktSettingsStore.moreLikeThisSource == .trakt && TraktAuthStore.isAuthenticated {
             rawCandidates = await TraktDetailsService.fetchRelated(for: meta, limit: 16)
         } else {
             rawCandidates = await TmdbDetailsService.fetchMoreLikeThis(for: meta, limit: 16)
@@ -288,6 +330,12 @@ final class PostPlayRecommendationController: ObservableObject {
     private func startCandidateResolution(index: Int, candidate: RelatedTitle) {
         guard candidateResolutionTasks[index] == nil else { return }
         candidateResolutionTasks[index] = Task { () -> PostPlayRecommendation? in
+            if let candidateResolver {
+                let resolved = await candidateResolver(candidate)
+                guard !Task.isCancelled else { return nil }
+                return resolved
+            }
+
             let baseMeta = candidate.asMeta
             let localizedMeta = await TmdbDetailsService.localizedMetadata(for: baseMeta)
             guard !Task.isCancelled else { return nil }
@@ -357,7 +405,7 @@ final class PostPlayRecommendationController: ObservableObject {
         guard trailerResolutionTasks[index] == nil else { return }
         trailerResolutionTasks[index] = Task {
             let meta = recommendation.asMeta
-            let previewSource = await YouTubeTrailerResolver.shared.resolvePreview(for: meta)
+            let previewSource = await trailerResolver(meta)
             guard !Task.isCancelled else { return }
             _ = TrailerPlaybackDiagnostics.shared.recordResolution(
                 meta: meta,
@@ -373,6 +421,7 @@ final class PostPlayRecommendationController: ObservableObject {
                 if uiState.recommendationIndex == index {
                     uiState.recommendation = updated
                     uiState.isLoadingTrailer = false
+                    startCountdownIfEligible(for: updated)
                 }
             } else {
                 if uiState.recommendationIndex == index {
@@ -387,12 +436,10 @@ final class PostPlayRecommendationController: ObservableObject {
         let targetIndex = uiState.recommendationIndex + offset
         guard targetIndex >= 0, targetIndex < recommendationCandidates.count else { return }
 
-        countdownTimerTask?.cancel()
-        countdownTimerTask = nil
+        cancelCountdownTimer()
         uiState.isTrailerPlaying = false
         autoPlayTrailerEnabled = false
         uiState.isChangingRecommendation = true
-        uiState.countdownSeconds = nil
 
         selectionTask?.cancel()
         selectionTask = Task {
@@ -411,8 +458,36 @@ final class PostPlayRecommendationController: ObservableObject {
         }
     }
 
+    private func startCountdownIfEligible(for recommendation: PostPlayRecommendation) {
+        guard isPlaybackEnded,
+              !lastHasBlockingOverlay,
+              uiState.isVisible,
+              !uiState.hasReturnedToPlayer,
+              recommendation.hasTrailer,
+              autoPlayTrailerEnabled,
+              !uiState.hasAutoPlayedTrailer,
+              !uiState.isTrailerPlaying,
+              countdownTimerTask == nil else {
+            return
+        }
+        uiState.countdownSeconds = PostPlayRecommendationRules.trailerCountdownSeconds
+        startCountdownTimer()
+    }
+
+    private func cancelCountdownTimer() {
+        countdownTimerTask?.cancel()
+        countdownTimerTask = nil
+        if uiState.countdownSeconds != nil {
+            uiState.countdownSeconds = nil
+        }
+    }
+
     private func startCountdownTimer() {
-        guard autoPlayTrailerEnabled,
+        guard isPlaybackEnded,
+              !lastHasBlockingOverlay,
+              uiState.isVisible,
+              !uiState.hasReturnedToPlayer,
+              autoPlayTrailerEnabled,
               countdownTimerTask == nil,
               !uiState.isTrailerPlaying,
               !uiState.hasAutoPlayedTrailer,
@@ -420,15 +495,28 @@ final class PostPlayRecommendationController: ObservableObject {
             return
         }
 
+        let stepNanoseconds = countdownStepNanoseconds
         countdownTimerTask = Task {
+            defer { countdownTimerTask = nil }
             for seconds in (1...PostPlayRecommendationRules.trailerCountdownSeconds).reversed() {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled,
+                      isPlaybackEnded,
+                      !lastHasBlockingOverlay,
+                      uiState.isVisible,
+                      !uiState.hasReturnedToPlayer else {
+                    return
+                }
                 uiState.countdownSeconds = seconds
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: stepNanoseconds)
             }
-            if !Task.isCancelled {
-                startTrailer()
+            guard !Task.isCancelled,
+                  isPlaybackEnded,
+                  !lastHasBlockingOverlay,
+                  uiState.isVisible,
+                  !uiState.hasReturnedToPlayer else {
+                return
             }
+            startTrailer()
         }
     }
 }

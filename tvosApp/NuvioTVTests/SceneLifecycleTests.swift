@@ -1029,6 +1029,102 @@ extension SceneLifecycleTests {
         XCTAssertFalse(missingFallback.diagnostics.contains("reason=ok"))
     }
 
+    @MainActor
+    func testSceneFrameCaptureDiagnosticsClassifiesPermanentAndTransientFailures() {
+        let dv4k = SceneFrameCaptureDiagnostics.classify(
+            "route=resident-dovi-rpu sourceFormat=dolbyVision sourceDVProfile=5 reason=software-4k-dv-unsupported"
+        )
+        XCTAssertFalse(dv4k.isTransient)
+        XCTAssertTrue(dv4k.reason.contains("4K Dolby Vision"))
+
+        let dvUnsupported = SceneFrameCaptureDiagnostics.classify(
+            "route=native-output sourceFormat=dolbyVision reason=dv-native-output-unsupported"
+        )
+        XCTAssertFalse(dvUnsupported.isTransient)
+        XCTAssertTrue(dvUnsupported.reason.contains("Dolby Vision"))
+
+        let yieldFailure = SceneFrameCaptureDiagnostics.classify(
+            "route=resident-dovi-rpu sourceDVProfile=5 reason=playback-priority-yield"
+        )
+        XCTAssertTrue(yieldFailure.isTransient)
+    }
+
+    @MainActor
+    func testPermanentCaptureFailureReportsUnavailableInsteadOfNoMatch() async {
+        let provider = DiagnosticStubFrameProvider(results: [
+            SceneFrameCaptureResult(
+                frame: nil,
+                unavailabilityReason: "InSight face recognition is unavailable for 4K Dolby Vision streams.",
+                isTransientFailure: false
+            )
+        ])
+        let coordinator = SceneCoordinator(
+            frameProvider: provider,
+            castProvider: EmptySceneCastProvider()
+        )
+        coordinator.updateContext(SceneContext(
+            canonicalId: "dv-4k-movie",
+            mediaType: "movie",
+            title: "DV 4K Movie"
+        ))
+        coordinator.setPlaybackProviders(isPlaying: { false }, sourceTime: { 15.0 })
+
+        coordinator.openPanel()
+        for _ in 0..<25 {
+            if case .unavailable = coordinator.currentSnapshot.actorStatus { break }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(
+            coordinator.currentSnapshot.actorStatus,
+            .unavailable(reason: "InSight face recognition is unavailable for 4K Dolby Vision streams.")
+        )
+        XCTAssertEqual(provider.captureCount, 1)
+        coordinator.closePanel()
+    }
+
+    @MainActor
+    func testTransientPausedCaptureFailureRetriesBeforeUnavailable() async {
+        let frameImage = sceneAnalysisTestImage()
+        let context = SceneContext(
+            canonicalId: "paused-retry-movie",
+            mediaType: "movie",
+            title: "Paused Retry"
+        )
+        let provider = DiagnosticStubFrameProvider(results: [
+            SceneFrameCaptureResult(
+                frame: nil,
+                unavailabilityReason: "Unable to capture the current video frame.",
+                isTransientFailure: true
+            ),
+            SceneFrameCaptureResult(
+                frame: SceneFrame(
+                    image: frameImage,
+                    sourceTime: 25.0,
+                    sessionID: context.sessionID,
+                    generation: context.timelineGeneration
+                ),
+                unavailabilityReason: nil,
+                isTransientFailure: false
+            )
+        ])
+        let coordinator = SceneCoordinator(
+            frameProvider: provider,
+            castProvider: StubSceneCastProvider(candidates: [
+                SceneCastCandidate(id: "1", name: "Actor One", character: "Hero")
+            ])
+        )
+        coordinator.updateContext(context)
+        coordinator.setPlaybackProviders(isPlaying: { false }, sourceTime: { 25.0 })
+
+        coordinator.openPanel()
+        for _ in 0..<40 {
+            if provider.captureCount >= 2 { break }
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+        XCTAssertEqual(provider.captureCount, 2, "Paused transient capture failure should schedule a bounded retry")
+        coordinator.closePanel()
+    }
+
     private func sceneAnalysisTestImage() -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = CGContext(
@@ -1050,6 +1146,30 @@ private final class StubSceneCastProvider: SceneCastProviding, @unchecked Sendab
     func fetchCast(context: SceneContext) async throws -> [SceneCastCandidate] {
         fetchCount += 1
         return candidates
+    }
+}
+
+@MainActor
+private final class DiagnosticStubFrameProvider: SceneFrameProviding {
+    let isSupported = true
+    let capabilityMessage: String? = nil
+    private var results: [SceneFrameCaptureResult]
+    private(set) var captureCount = 0
+
+    init(results: [SceneFrameCaptureResult]) {
+        self.results = results
+    }
+
+    func captureCurrentFrame(maxWidth: Int, context: SceneContext) async -> SceneFrame? {
+        await captureCurrentFrameWithDiagnostics(maxWidth: maxWidth, context: context).frame
+    }
+
+    func captureCurrentFrameWithDiagnostics(maxWidth: Int, context: SceneContext) async -> SceneFrameCaptureResult {
+        captureCount += 1
+        if results.isEmpty {
+            return SceneFrameCaptureResult(frame: nil, unavailabilityReason: "No more results", isTransientFailure: false)
+        }
+        return results.removeFirst()
     }
 }
 

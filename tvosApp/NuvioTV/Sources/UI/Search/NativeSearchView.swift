@@ -231,6 +231,11 @@ private enum NativeSearchGridMetrics {
     static let pageInset: CGFloat = 49
     static let topPadding: CGFloat = 68
     static let contentTopPadding: CGFloat = 210
+
+    static func scaledLinearWidth(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(linearPosterWidth, by: scale) }
+    static func scaledLinearHeight(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(linearPosterHeight, by: scale) }
+    static func scaledGridWidth(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(gridPosterWidth, by: scale) }
+    static func scaledGridHeight(_ scale: CGFloat) -> CGFloat { AppCardStyle.scaled(gridPosterHeight, by: scale) }
 }
 
 // MARK: - NativeSearchView
@@ -247,6 +252,7 @@ struct NativeSearchView: View {
 
     @AppStorage("nuvio.keyboard.detectedLayout") private var detectedKeyboardMode: TVOSKeyboardLayoutMode = .linear
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
+    @Environment(\.cardAppearance) private var cardAppearance
 
     @FocusState private var focusedResultID: String?
     @FocusState private var focusedFilterID: String?
@@ -779,7 +785,7 @@ struct NativeSearchView: View {
         }
 
         let columns = effectiveLayoutMode == .grid
-            ? Int(NativeSearchGridMetrics.gridColumnCount)
+            ? effectiveGridColumnCount
             : nativeGridColumnCount
         let column = sourceIndex % columns
         let destination: NativeSearchLeftPressDestination
@@ -824,7 +830,7 @@ struct NativeSearchView: View {
               !clearRecentFocused,
               visibleResultIDs == snapshot.resultIDs,
               snapshot.layoutMode == effectiveLayoutMode,
-              snapshot.columns == (effectiveLayoutMode == .grid ? Int(NativeSearchGridMetrics.gridColumnCount) : nativeGridColumnCount) else { return }
+              snapshot.columns == (effectiveLayoutMode == .grid ? effectiveGridColumnCount : nativeGridColumnCount) else { return }
 
         overlayRestoreGeneration &+= 1
         resultFocusGeneration &+= 1
@@ -958,7 +964,13 @@ struct NativeSearchView: View {
 
     private func resultsGrid(isGridMode: Bool) -> some View {
         let cols = isGridMode ? gridModeColumns : linearModeColumns
-        let colCount = isGridMode ? Int(NativeSearchGridMetrics.gridColumnCount) : nativeGridColumnCount
+        let colCount = isGridMode ? effectiveGridColumnCount : nativeGridColumnCount
+        let cardWidth = isGridMode
+            ? NativeSearchGridMetrics.scaledGridWidth(cardSizeScale)
+            : NativeSearchGridMetrics.scaledLinearWidth(cardSizeScale)
+        let cardHeight = isGridMode
+            ? NativeSearchGridMetrics.scaledGridHeight(cardSizeScale)
+            : NativeSearchGridMetrics.scaledLinearHeight(cardSizeScale)
 
         return ScrollViewReader { proxy in
             ScrollView {
@@ -970,8 +982,8 @@ struct NativeSearchView: View {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         PosterGridCard(
                             meta: item,
-                            width: NativeSearchGridMetrics.linearPosterWidth,
-                            height: NativeSearchGridMetrics.linearPosterHeight,
+                            width: cardWidth,
+                            height: cardHeight,
                             externalFocus: $focusedResultID,
                             retainFocusAppearance: overlayRestoreResultID == item.id,
                             onFocus: { _ in handleNativeResultFocusChange(true, focusID: item.id) },
@@ -1012,7 +1024,8 @@ struct NativeSearchView: View {
                             index: index,
                             columns: colCount,
                             mode: isGridMode ? 1 : 0,
-                            retainsFocusAppearance: overlayRestoreResultID == item.id
+                            retainsFocusAppearance: overlayRestoreResultID == item.id,
+                            width: cardWidth
                         ))
                         .disabled(overlayRestoreResultID != nil && overlayRestoreResultID != item.id)
                     }
@@ -1051,9 +1064,24 @@ struct NativeSearchView: View {
         return visibleResults.first?.id
     }
 
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
+
+    /// Grid-mode columns that fit the fixed grid width at the current card size, so larger
+    /// cards reflow into fewer columns instead of overflowing the keyboard-adjacent column.
+    private var effectiveGridColumnCount: Int {
+        let standard = Int(NativeSearchGridMetrics.gridColumnCount)
+        return min(standard, AppCardStyle.columnsFitting(
+            standardCount: standard,
+            baseWidth: NativeSearchGridMetrics.gridPosterWidth,
+            gap: NativeSearchGridMetrics.gridPosterGap,
+            scale: cardSizeScale
+        ))
+    }
+
     private var linearModeColumns: [GridItem] {
-        [GridItem(
-            .adaptive(minimum: NativeSearchGridMetrics.linearPosterWidth, maximum: NativeSearchGridMetrics.linearPosterWidth),
+        let width = NativeSearchGridMetrics.scaledLinearWidth(cardSizeScale)
+        return [GridItem(
+            .adaptive(minimum: width, maximum: width),
             spacing: NativeSearchGridMetrics.linearPosterGap,
             alignment: .top
         )]
@@ -1061,14 +1089,14 @@ struct NativeSearchView: View {
 
     private var gridModeColumns: [GridItem] {
         Array(
-            repeating: GridItem(.fixed(NativeSearchGridMetrics.gridPosterWidth), spacing: NativeSearchGridMetrics.gridPosterGap, alignment: .top),
-            count: Int(NativeSearchGridMetrics.gridColumnCount)
+            repeating: GridItem(.fixed(NativeSearchGridMetrics.scaledGridWidth(cardSizeScale)), spacing: NativeSearchGridMetrics.gridPosterGap, alignment: .top),
+            count: effectiveGridColumnCount
         )
     }
 
     private func updateNativeGridColumnCount(for width: CGFloat) {
         let contentWidth = max(0, width - (NativeSearchGridMetrics.gridContentInset * 2))
-        let step = NativeSearchGridMetrics.linearPosterWidth + NativeSearchGridMetrics.linearPosterGap
+        let step = NativeSearchGridMetrics.scaledLinearWidth(cardSizeScale) + NativeSearchGridMetrics.linearPosterGap
         let count = max(1, Int((contentWidth + NativeSearchGridMetrics.linearPosterGap) / step))
         if nativeGridColumnCount != count {
             nativeGridColumnCount = count
@@ -1084,33 +1112,35 @@ struct NativeSearchView: View {
                 .foregroundColor(.white.opacity(0.8))
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(viewModel.recentSearches, id: \.self) { term in
-                        GlassChip(title: term, isSelected: false, leadingSystemImage: "clock.arrow.circlepath") {
-                            viewModel.applyRecent(term)
+                GlassControlsContainer(spacing: 6) {
+                    HStack(spacing: 12) {
+                        ForEach(viewModel.recentSearches, id: \.self) { term in
+                            GlassChip(title: term, isSelected: false, leadingSystemImage: "clock.arrow.circlepath") {
+                                viewModel.applyRecent(term)
+                            }
                         }
-                    }
 
-                    Button { viewModel.clearRecent() } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "trash")
-                            Text(L10n.string("action_clear", fallback: "Clear"))
+                        Button { viewModel.clearRecent() } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "trash")
+                                Text(L10n.string("action_clear", fallback: "Clear"))
+                            }
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(clearRecentFocused ? .black : .white.opacity(0.85))
+                            .padding(.horizontal, 22)
+                            .frame(height: 50)
+                            .modifier(GlassChipBackground(filled: clearRecentFocused))
                         }
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(clearRecentFocused ? .black : .white.opacity(0.85))
-                        .padding(.horizontal, 22)
-                        .frame(height: 50)
-                        .modifier(GlassChipBackground(filled: clearRecentFocused))
+                        .buttonStyle(PosterCardButtonStyle())
+                        .focused($clearRecentFocused)
+                        .focusEffectDisabledIfAvailable()
+                        .scaleEffect(clearRecentFocused ? 1.06 : 1.0)
+                        .animation(.easeOut(duration: 0.14), value: clearRecentFocused)
                     }
-                    .buttonStyle(PosterCardButtonStyle())
-                    .focused($clearRecentFocused)
-                    .focusEffectDisabledIfAvailable()
-                    .scaleEffect(clearRecentFocused ? 1.06 : 1.0)
-                    .animation(.easeOut(duration: 0.14), value: clearRecentFocused)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 4)
+                    .padding(.trailing, 80)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 4)
-                .padding(.trailing, 80)
             }
             .scrollClipDisabledIfAvailable()
         }

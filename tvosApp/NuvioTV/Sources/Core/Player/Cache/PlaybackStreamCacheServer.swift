@@ -489,18 +489,23 @@ actor PlaybackStreamCacheServer {
     private var playerPlayheadOffset: Int64 = 0
     /// Active download offset read by the local HTTP client/socket.
     private var clientReadOffset: Int64? = nil
-    private var clientReadGeneration: UInt64 = 0
-    /// An established HTTP playback read is authoritative when near the player playhead.
-    /// Auxiliary reads (such as index, moov/cues or subtitle track reads near EOF) do not misanchor forward fill.
+    private var anchorSeekEpoch: UInt64 = 0
+    private var pendingSeekAnchor = false
+    private var activeAnchorReadOffsets: [UUID: Int64] = [:]
+    private var pendingJumpCandidateOffset: Int64? = nil
+    private static let sequentialForwardToleranceBytes: Int64 = 8 * 1024 * 1024
+    private static let sequentialBackwardToleranceBytes: Int64 = 16 * 1024 * 1024
+    private static let seekTailGuardBytes: Int64 = 64 * 1024 * 1024
+    private static let anchorHoldSeconds: TimeInterval = 15.0
+    private var lastAnchorActivityTime: CFAbsoluteTime? = nil
+    /// An established HTTP playback read is authoritative over linear VBR byte estimates,
+    /// while auxiliary side reads (subtitles, probes) are excluded from moving the anchor.
     private var effectiveAnchorOffset: Int64 {
+        if let activeMin = activeAnchorReadOffsets.values.min() {
+            return activeMin
+        }
         if let clientOffset = clientReadOffset {
-            let diff = clientOffset - playerPlayheadOffset
-            if diff >= 0 && diff < 256 * 1024 * 1024 {
-                return clientOffset
-            }
-            if diff < 0 && abs(diff) < 64 * 1024 * 1024 {
-                return clientOffset
-            }
+            return clientOffset
         }
         return playerPlayheadOffset
     }
@@ -512,6 +517,8 @@ actor PlaybackStreamCacheServer {
     private let burstSeconds: Double = 60.0
     private let burstFallbackBytes: Int64 = 256 * 1024 * 1024 // 256 MB fallback
     static let defaultBatchChunks = 4 // Default batch up to 4 chunks (8 MiB) per upstream request
+    /// Longest one upstream range request may take from start to finish.
+    static let upstreamResourceTimeoutSeconds: TimeInterval = 600
     let maxBatchChunks: Int
     private static let tailFetchSpanBytes: Int64 = 64 * 1024
 
@@ -565,7 +572,11 @@ actor PlaybackStreamCacheServer {
         if isSeek {
             seekGeneration &+= 1
             cancelObsoletePrefetch()
-            clientReadGeneration &+= 1
+            anchorSeekEpoch &+= 1
+            pendingSeekAnchor = true
+            pendingJumpCandidateOffset = nil
+            lastAnchorActivityTime = nil
+            activeAnchorReadOffsets.removeAll()
             clientReadOffset = playheadOffset
             let total = diskCache.totalChunks
             archiveScanCursor = total > 0
@@ -577,18 +588,89 @@ actor PlaybackStreamCacheServer {
         playerPlayheadOffset = playheadOffset
     }
 
-    private func handleClientReadJump(newOffset: Int64) {
-        guard newOffset >= 0 else { return }
-        // Client read jumps occur during container probing (tail, indexes, audio/subtitle packets).
-        // Forward prefetch is anchored to playerPlayheadOffset / effectiveAnchorOffset, so we do not
-        // cancel forward prefetch here; prefetch is cancelled only on explicit seek (updateTimeline isSeek: true).
-        clientReadGeneration &+= 1
-        clientReadOffset = newOffset
+    private func beginPlaybackRead(id: UUID, startOffset: Int64, endOffset: Int64) -> UInt64? {
+        guard startOffset >= 0 else { return nil }
+        let epoch = anchorSeekEpoch
+        let tailGuard = Self.seekTailGuardBytes
+        let totalLength = diskCache.fileLength
+
+        if clientReadOffset == nil || pendingSeekAnchor {
+            if pendingSeekAnchor,
+               totalLength > tailGuard,
+               startOffset >= totalLength - tailGuard,
+               playerPlayheadOffset < totalLength - (tailGuard * 4) {
+                return nil
+            }
+            pendingSeekAnchor = false
+            pendingJumpCandidateOffset = nil
+            clientReadOffset = startOffset
+            activeAnchorReadOffsets[id] = startOffset
+            lastAnchorActivityTime = CFAbsoluteTimeGetCurrent()
+            return epoch
+        }
+
+        guard let current = clientReadOffset else { return nil }
+        let lowerBound = current > Self.sequentialBackwardToleranceBytes ? current - Self.sequentialBackwardToleranceBytes : 0
+        let upperBound = current <= Int64.max - Self.sequentialForwardToleranceBytes ? current + Self.sequentialForwardToleranceBytes : Int64.max
+        if startOffset >= lowerBound && startOffset <= upperBound {
+            pendingJumpCandidateOffset = nil
+            activeAnchorReadOffsets[id] = startOffset
+            clientReadOffset = activeAnchorReadOffsets.values.min() ?? startOffset
+            lastAnchorActivityTime = CFAbsoluteTimeGetCurrent()
+            return epoch
+        }
+
+        if !activeAnchorReadOffsets.isEmpty {
+            return nil
+        }
+
+        if let lastActivity = lastAnchorActivityTime,
+           CFAbsoluteTimeGetCurrent() - lastActivity < Self.anchorHoldSeconds {
+            return nil
+        }
+
+        if durationSeconds != nil {
+            let candidateDistance = startOffset >= playerPlayheadOffset
+                ? startOffset - playerPlayheadOffset
+                : playerPlayheadOffset - startOffset
+            let currentDistance = current >= playerPlayheadOffset
+                ? current - playerPlayheadOffset
+                : playerPlayheadOffset - current
+            if candidateDistance >= currentDistance {
+                return nil
+            }
+        }
+
+        if let candidate = pendingJumpCandidateOffset {
+            let candidateLower = candidate > Self.sequentialBackwardToleranceBytes ? candidate - Self.sequentialBackwardToleranceBytes : 0
+            let candidateUpper = candidate <= Int64.max - Self.sequentialForwardToleranceBytes ? candidate + Self.sequentialForwardToleranceBytes : Int64.max
+            if startOffset >= candidateLower && startOffset <= candidateUpper {
+                pendingJumpCandidateOffset = nil
+                clientReadOffset = startOffset
+                activeAnchorReadOffsets[id] = startOffset
+                lastAnchorActivityTime = CFAbsoluteTimeGetCurrent()
+                return epoch
+            }
+        }
+
+        pendingJumpCandidateOffset = endOffset < Int64.max ? endOffset + 1 : endOffset
+        return nil
     }
 
-    private func updateClientReadOffset(_ offset: Int64, generation: UInt64) {
-        guard generation == clientReadGeneration else { return }
-        clientReadOffset = offset
+    private func updatePlaybackRead(id: UUID, offset: Int64, epoch: UInt64) {
+        guard epoch == anchorSeekEpoch, activeAnchorReadOffsets[id] != nil else { return }
+        activeAnchorReadOffsets[id] = offset
+        lastAnchorActivityTime = CFAbsoluteTimeGetCurrent()
+        if let minActive = activeAnchorReadOffsets.values.min() {
+            clientReadOffset = minActive
+        }
+    }
+
+    private func endPlaybackRead(id: UUID, finalOffset: Int64, epoch: UInt64) {
+        guard activeAnchorReadOffsets.removeValue(forKey: id) != nil,
+              epoch == anchorSeekEpoch else { return }
+        lastAnchorActivityTime = CFAbsoluteTimeGetCurrent()
+        clientReadOffset = activeAnchorReadOffsets.values.min() ?? finalOffset
     }
 
     private func cancelObsoletePrefetch() {
@@ -615,6 +697,15 @@ actor PlaybackStreamCacheServer {
         }
     }
 
+    /// Smoothed upstream transfer rate (bytes/s) from the per-fetch measurements, for diagnostics.
+    /// Reflects the network link, not the bursty disk-write flushes.
+    var currentThroughputBps: Double? { lastMeasuredBps }
+
+    /// True when the disk cache is skipping writes because free space is at the reserve boundary.
+    var diskWriteBlockedByFreeSpace: Bool {
+        get async { await diskCache.lastWriteBlockedByFreeSpace }
+    }
+
     /// Concurrency throttle and rate-limit backoff state
     private var maxConcurrentUpstream = 4
     private let configuredMaxConcurrentUpstream: Int
@@ -630,6 +721,13 @@ actor PlaybackStreamCacheServer {
     private let transportRetryBaseDelay: TimeInterval
     private var transportRetryStreak = 0
     private var transportRetryNotBefore: Date?
+    /// Read-ahead's own backoff after a throttle signal (a 429/503, a timeout, repeated connection
+    /// failures). The first signal holds it for `rateLimitCooldown`; each further one with no
+    /// successful fetch in between doubles the hold, up to a minute. So a single hiccup costs
+    /// about a second of read-ahead, and an origin that keeps refusing is probed once a minute.
+    private var readAheadBackoffStreak = 0
+    private var readAheadResumeAt: Date?
+    private static let readAheadBackoffMaxSeconds: TimeInterval = 60
 
     static func defaultMaxConcurrentUpstream(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
         let gibPhysical = Double(physicalMemoryBytes) / 1_073_741_824.0
@@ -700,8 +798,12 @@ actor PlaybackStreamCacheServer {
         self.knownDiskChunks = self.diskCache.initialCachedChunkIndices
 
         let config = sessionConfiguration ?? URLSessionConfiguration.default
+        // Twenty seconds without a byte is a stalled connection. The whole-transfer limit is only a
+        // backstop: at 60 s a batch (32 MiB as the app configures it) had to average 4.5 Mbit/s per
+        // connection or be thrown away near its end and counted as a timeout, which throttled the
+        // session exactly when the link was already the slow part.
         config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 60
+        config.timeoutIntervalForResource = Self.upstreamResourceTimeoutSeconds
         config.httpMaximumConnectionsPerHost = max(8, self.configuredMaxConcurrentUpstream + 2)
         self.urlSession = URLSession(configuration: config)
     }
@@ -852,7 +954,14 @@ actor PlaybackStreamCacheServer {
         checkThrottleRecovery()
         let coolingDown = throttleUntil.map { $0 > Date() } ?? false
         let transportCoolingDown = transportRetryNotBefore.map { $0 > Date() } ?? false
-        guard !coolingDown && !transportCoolingDown && !isThrottled else { return false }
+        // Read-ahead waits out the cooldowns above and its own backoff, and nothing longer. It used
+        // to stop for as long as `isThrottled` was set, which one upstream timeout sets for
+        // `throttleRecoveryInterval` (five minutes): playback then ran on demand fetches alone, one
+        // connection and a new request every batch, with nothing buffered ahead. A throttle still
+        // halves the concurrency this step may use, and an origin that keeps refusing is asked
+        // less and less often (`noteReadAheadThrottleSignal`).
+        let backingOff = readAheadResumeAt.map { $0 > Date() } ?? false
+        guard !coolingDown && !transportCoolingDown && !backingOff else { return false }
         let currentSeekGeneration = seekGeneration
         let playhead = effectiveAnchorOffset
         let totalLen = diskCache.fileLength
@@ -900,7 +1009,8 @@ actor PlaybackStreamCacheServer {
             if Task.isCancelled { break }
             let isCached = await diskCache.isChunkCached(chunk)
             guard currentSeekGeneration == seekGeneration else { return dispatched > 0 }
-            if !isCached && inFlightDemandFetches[chunk] == nil && inFlightBatchFetches[chunk] == nil {
+            if !isCached && !isAwaitingPersistence(chunk)
+                && inFlightDemandFetches[chunk] == nil && inFlightBatchFetches[chunk] == nil {
                 let canPrefetch = await diskCache.canPrefetchChunk(
                     chunk, playheadOffset: playhead, evictBehindPlayhead: true
                 )
@@ -912,7 +1022,8 @@ actor PlaybackStreamCacheServer {
                     let next = chunk + batchCount
                     let nextIsCached = await diskCache.isChunkCached(next)
                     guard currentSeekGeneration == seekGeneration else { return dispatched > 0 }
-                    if nextIsCached || inFlightDemandFetches[next] != nil || inFlightBatchFetches[next] != nil { break }
+                    if nextIsCached || isAwaitingPersistence(next)
+                        || inFlightDemandFetches[next] != nil || inFlightBatchFetches[next] != nil { break }
                     batchCount += 1
                 }
                 dispatchBatchFetch(startingAt: chunk, count: batchCount, priority: .forward)
@@ -1083,6 +1194,13 @@ actor PlaybackStreamCacheServer {
         return result
     }
 
+    /// The chunk was downloaded and is queued for the disk or being written now. Read-ahead looks
+    /// for chunks that are not on disk; without this, one that is on its way there counts as
+    /// missing and can be downloaded a second time.
+    private func isAwaitingPersistence(_ index: Int) -> Bool {
+        activeWrite?.index == index || pendingWrites.contains { $0.index == index }
+    }
+
     private func cachedCompleteChunk(_ index: Int) async -> Data? {
         if let cached = recentChunks[index] { return cached }
         if let write = activeWrite, write.index == index { return write.data }
@@ -1187,6 +1305,7 @@ actor PlaybackStreamCacheServer {
                 throw PlaybackStreamRangeError.invalidBodyLength
             }
             resetTransportRetryBackoff()
+            noteUpstreamSuccess()
             let elapsed = CFAbsoluteTimeGetCurrent() - startedAt
             if elapsed > 0.05 { updateThroughput(Double(range.count) / elapsed) }
             lastSuccessfulFetchAt = Date()
@@ -1490,6 +1609,7 @@ actor PlaybackStreamCacheServer {
                     throw PlaybackStreamRangeError.invalidBodyLength
                 }
                 resetTransportRetryBackoff()
+                noteUpstreamSuccess()
                 let elapsed = CFAbsoluteTimeGetCurrent() - t0
                 if elapsed > 0.05 {
                     updateThroughput(Double(batchRange.count) / elapsed)
@@ -1682,6 +1802,7 @@ actor PlaybackStreamCacheServer {
 
     private func applyRateLimitThrottle(retryAfter: String?) -> TimeInterval {
         isThrottled = true
+        noteReadAheadThrottleSignal()
         throttleCeiling = maxConcurrentUpstream
         maxConcurrentUpstream = max(1, maxConcurrentUpstream / 2)
         rampInterval = min(Self.rampIntervalMax, max(Self.rampIntervalMin, rampInterval * 2))
@@ -1726,8 +1847,24 @@ actor PlaybackStreamCacheServer {
         transportRetryNotBefore = nil
     }
 
+    private func noteReadAheadThrottleSignal() {
+        readAheadBackoffStreak = min(readAheadBackoffStreak + 1, 16)
+        let hold = min(
+            Self.readAheadBackoffMaxSeconds,
+            rateLimitCooldown * pow(2.0, Double(readAheadBackoffStreak - 1))
+        )
+        readAheadResumeAt = max(readAheadResumeAt ?? .distantPast, Date().addingTimeInterval(hold))
+    }
+
+    /// The origin served a complete range: whatever it was refusing, it is not refusing now.
+    private func noteUpstreamSuccess() {
+        readAheadBackoffStreak = 0
+        readAheadResumeAt = nil
+    }
+
     private func noteUpstreamTimeout() {
         isThrottled = true
+        noteReadAheadThrottleSignal()
         maxConcurrentUpstream = max(1, maxConcurrentUpstream / 2)
         throttleCeiling = maxConcurrentUpstream
         rampInterval = min(Self.rampIntervalMax, max(Self.rampIntervalMin, rampInterval * 2))
@@ -1852,10 +1989,16 @@ actor PlaybackStreamCacheServer {
         // HEAD and small metadata/tail probes must not steal the sequential
         // playback anchor. Only a substantive GET range establishes ownership.
         let tracksPlaybackAnchor = method.uppercased() == "GET" && responseLength >= 256 * 1024
-        if tracksPlaybackAnchor {
-            handleClientReadJump(newOffset: requestedStart)
+        let anchorReadID = UUID()
+        let anchorEpoch: UInt64? = tracksPlaybackAnchor
+            ? beginPlaybackRead(id: anchorReadID, startOffset: requestedStart, endOffset: requestedEnd)
+            : nil
+        var currentOffset = requestedStart
+        defer {
+            if let anchorEpoch {
+                endPlaybackRead(id: anchorReadID, finalOffset: currentOffset, epoch: anchorEpoch)
+            }
         }
-        let readGeneration = clientReadGeneration
 
         let requestStartTime = CFAbsoluteTimeGetCurrent()
         let startChunkIdx = diskCache.chunkIndex(forByteOffset: requestedStart)
@@ -1899,7 +2042,6 @@ actor PlaybackStreamCacheServer {
         }
 
         // Stream range to client using Demand Priority, clamped to chunk boundaries
-        var currentOffset = requestedStart
         var firstChunkDelivered = false
         while currentOffset <= requestedEnd && !Task.isCancelled {
             let chunkIdx = diskCache.chunkIndex(forByteOffset: currentOffset)
@@ -1942,8 +2084,8 @@ actor PlaybackStreamCacheServer {
                 diskCacheLog.debug("[DiskCacheWatchdog] ⚡ TTFB: \(String(format: "%.1f", ttfbMs))ms for chunk [\(chunkIdx)] (origin: \(fetchOrigin), chunkFetch: \(String(format: "%.1f", chunkElapsedMs))ms)")
             }
             currentOffset += Int64(bytesToSend.count)
-            if tracksPlaybackAnchor {
-                updateClientReadOffset(currentOffset, generation: readGeneration)
+            if let anchorEpoch {
+                updatePlaybackRead(id: anchorReadID, offset: currentOffset, epoch: anchorEpoch)
             }
         }
 
@@ -1966,8 +2108,34 @@ actor PlaybackStreamCacheServer {
         }
     }
 
+    var currentEffectiveAnchorOffset: Int64 {
+        effectiveAnchorOffset
+    }
+
     func contiguousCachedBytesAhead(of byteOffset: Int64) async -> Int64 {
         await diskCache.contiguousCachedBytesAhead(of: byteOffset)
+    }
+
+    func contiguousCachedBytesAheadOfAnchor() async -> Int64 {
+        await diskCache.contiguousCachedBytesAhead(of: effectiveAnchorOffset)
+    }
+
+    func contiguousCachedForwardFractionFromAnchor() async -> (bytesAhead: Int64, fractionAhead: Double) {
+        let totalBytes = diskCache.fileLength
+        guard totalBytes > 0 else { return (0, 0) }
+        let anchor = min(totalBytes, max(0, effectiveAnchorOffset))
+        let remainingBytes = max(0, totalBytes - anchor)
+        if remainingBytes == 0 {
+            let eofCached = await diskCache.hasByteRangeCached((totalBytes - 1)..<totalBytes)
+            return (0, eofCached ? 1.0 : 0.0)
+        }
+        let rawBytesAhead = await diskCache.contiguousCachedBytesAhead(of: anchor)
+        let chunkSize = diskCache.chunkSize
+        let exactBytesAhead: Int64 = rawBytesAhead > 0
+            ? min(remainingBytes, max(0, rawBytesAhead - (anchor % chunkSize)))
+            : 0
+        let fraction = min(1.0, Double(exactBytesAhead) / Double(remainingBytes))
+        return (exactBytesAhead, fraction)
     }
 
     func cachedByteRanges() async -> [Range<Int64>] {

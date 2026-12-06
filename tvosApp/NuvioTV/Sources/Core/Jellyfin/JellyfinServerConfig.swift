@@ -1,6 +1,34 @@
 import Foundation
 
-/// How a configured Jellyfin server authenticates. Distinct from the
+/// Which MediaBrowser-family server a configured entry talks to.
+/// Existing configs persisted before Emby support decode as `.jellyfin`.
+enum JellyfinServerKind: String, Codable, CaseIterable, Equatable, Sendable {
+    case jellyfin
+    case emby
+
+    var displayName: String {
+        switch self {
+        case .jellyfin: return "Jellyfin"
+        case .emby: return "Emby"
+        }
+    }
+
+    var addonID: String {
+        switch self {
+        case .jellyfin: return "local.jellyfin"
+        case .emby: return "local.emby"
+        }
+    }
+
+    var defaultAuthKind: JellyfinAuthKind {
+        switch self {
+        case .jellyfin: return .apiKey
+        case .emby: return .login
+        }
+    }
+}
+
+/// How a configured Jellyfin or Emby server authenticates. Distinct from the
 /// resulting access token (which never lives here, see
 /// `JellyfinCredentialStore`): this is the persisted, `Codable` choice.
 enum JellyfinAuthKind: String, Codable, CaseIterable, Equatable {
@@ -28,10 +56,11 @@ struct JellyfinServerConfig: Codable, Identifiable, Equatable {
     /// e.g. `"http://192.168.1.10:8096"` — scheme and port included, no
     /// trailing slash.
     var baseURLString: String
+    var serverKind: JellyfinServerKind
     var authKind: JellyfinAuthKind
     var username: String
-    /// Jellyfin's internal user id, captured from `AuthenticateByName`'s
-    /// response (login mode) or from `/Users/Me` (API-key mode). Needed by
+    /// Internal user id, captured from `AuthenticateByName`'s response
+    /// (login mode) or from `/Users/Me` / `/Users` (API-key mode). Needed by
     /// almost every other endpoint.
     var userId: String
     /// Libraries ("Views") selected for syncing, from the library-selection
@@ -50,6 +79,7 @@ struct JellyfinServerConfig: Codable, Identifiable, Equatable {
         id: String = UUID().uuidString,
         displayName: String,
         baseURLString: String,
+        serverKind: JellyfinServerKind = .jellyfin,
         authKind: JellyfinAuthKind = .apiKey,
         username: String = "",
         userId: String = "",
@@ -61,6 +91,7 @@ struct JellyfinServerConfig: Codable, Identifiable, Equatable {
         self.id = id
         self.displayName = displayName
         self.baseURLString = baseURLString
+        self.serverKind = serverKind
         self.authKind = authKind
         self.username = username
         self.userId = userId
@@ -71,7 +102,7 @@ struct JellyfinServerConfig: Codable, Identifiable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, displayName, baseURLString, authKind, username, userId, selectedLibraryIDs, lastSyncDate, lastSyncTitleCount, syncAutomatically
+        case id, displayName, baseURLString, serverKind, authKind, username, userId, selectedLibraryIDs, lastSyncDate, lastSyncTitleCount, syncAutomatically
     }
 
     init(from decoder: Decoder) throws {
@@ -79,6 +110,7 @@ struct JellyfinServerConfig: Codable, Identifiable, Equatable {
         id = try container.decode(String.self, forKey: .id)
         displayName = try container.decode(String.self, forKey: .displayName)
         baseURLString = try container.decode(String.self, forKey: .baseURLString)
+        serverKind = try container.decodeIfPresent(JellyfinServerKind.self, forKey: .serverKind) ?? .jellyfin
         authKind = try container.decode(JellyfinAuthKind.self, forKey: .authKind)
         username = try container.decode(String.self, forKey: .username)
         userId = try container.decode(String.self, forKey: .userId)
@@ -93,6 +125,7 @@ struct JellyfinServerConfig: Codable, Identifiable, Equatable {
         try container.encode(id, forKey: .id)
         try container.encode(displayName, forKey: .displayName)
         try container.encode(baseURLString, forKey: .baseURLString)
+        try container.encode(serverKind, forKey: .serverKind)
         try container.encode(authKind, forKey: .authKind)
         try container.encode(username, forKey: .username)
         try container.encode(userId, forKey: .userId)

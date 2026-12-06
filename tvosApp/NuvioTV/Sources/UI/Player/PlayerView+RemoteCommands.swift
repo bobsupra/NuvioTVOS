@@ -72,6 +72,7 @@ extension PlayerView {
         if viewModel.postPlayState.isVisible {
             if viewModel.postPlayState.isTrailerPlaying {
                 viewModel.stopPostPlayTrailer()
+                return
             }
             let endGuard: Double = max(0, viewModel.time.duration - 3)
             if viewModel.postPlayState.canReturnToPlayer,
@@ -107,6 +108,7 @@ extension PlayerView {
             viewModel.hideControls()
             return
         }
+        viewModel.handBackLivePreviewIfEligible()
         onRemoteBack()
     }
 }

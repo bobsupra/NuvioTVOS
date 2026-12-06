@@ -21,6 +21,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// Audit LOAD-208: an ingest the engine built for its own reroute reads the session's header
     /// store, so `updateRequestHeaders` reaches it. A host-built reader keeps the headers it was given.
     let followsSessionHeaders: Bool
+    /// True when a carriage/encryption refusal (`unsupportedSegmentFormat`, `encryptedNotSupported`,
+    /// `demuxedAudioNotSupported`) may fall back to `nativeRemoteHLS`. False when this reader was
+    /// entered via a fallback from `nativeRemoteHLS` to prevent ping-pong.
+    let allowsNativeFallback: Bool
     private var _headerStore: RequestHeaderStore?
     /// The URL the host gave `httpHeaders` for. A companion inherits its parent's, since its own
     /// playlist URL is one the master named (audit NET-7).
@@ -267,7 +271,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         guard role == .mainVideo else { return nil }
         let fresh = HLSLiveIngestReader(playlistURL: playlistURL, httpHeaders: currentHeaders, role: .mainVideo,
                                         diagnosticContext: diagnosticContext,
-                                        followsSessionHeaders: followsSessionHeaders)
+                                        followsSessionHeaders: followsSessionHeaders,
+                                        allowsNativeFallback: allowsNativeFallback)
         if let store = startLock.withLock({ _headerStore }) { fresh.adoptSessionHeaderStore(store) }
         fresh.setJoinCushion(joinCushionSeconds)
         // AE#1090: a session behind the edge picks up where this reader stopped delivering. The bytes
@@ -284,9 +289,11 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
 
     /// The reader the engine builds for its own live reroutes (AE#168 / AE#363 / AE#199).
     static func engineIngest(playlistURL: URL, httpHeaders: [String: String],
-                             diagnosticContext: SourceNetworkDiagnostics.Context?) -> HLSLiveIngestReader {
+                             diagnosticContext: SourceNetworkDiagnostics.Context?,
+                             allowsNativeFallback: Bool = true) -> HLSLiveIngestReader {
         HLSLiveIngestReader(playlistURL: playlistURL, httpHeaders: httpHeaders, role: .mainVideo,
-                            diagnosticContext: diagnosticContext, followsSessionHeaders: true)
+                            diagnosticContext: diagnosticContext, followsSessionHeaders: true,
+                            allowsNativeFallback: allowsNativeFallback)
     }
 
     /// Called by the engine once the session's store exists, which is after the reader was built.
@@ -302,8 +309,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     init(playlistURL: URL, httpHeaders: [String: String] = [:], role: Role,
          credentialOrigin: URL? = nil,
          diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context,
-         followsSessionHeaders: Bool = false) {
+         followsSessionHeaders: Bool = false,
+         allowsNativeFallback: Bool = false) {
         self.followsSessionHeaders = followsSessionHeaders
+        self.allowsNativeFallback = allowsNativeFallback
         self.diagnosticContext = diagnosticContext
         self.playlistURL = playlistURL
         self.httpHeaders = httpHeaders
@@ -375,9 +384,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         do {
             let (resolvedURL, seedPlaylist) = try await resolveMediaPlaylistURL()
             var mediaURL = resolvedURL
-            // A media playlist the host's URL led to directly (through redirects, as an IPTV panel's
-            // tokenized session URL), which that URL can lead to afresh when the session expires.
-            let mediaURLIsReresolvable = seedPlaylist != nil && mediaURL != playlistURL
+            // Either a redirected media playlist (seedPlaylist != nil) or a master-selected variant
+            // whose URL differs from the original portal entry (`playlistURL`) can be resolved afresh
+            // through `playlistURL` when the tokenized session URL expires or is refused (509/4xx).
+            let mediaURLIsReresolvable = mediaURL != playlistURL
             let joinPoint = self.joinPoint
             var tracker = HLSPlaylistTracker.joining(cushion: joinCushionSeconds, at: joinPoint)
             // AE#1090: set by a join behind the live edge, dropped when the tracker loses that position.
@@ -611,7 +621,16 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                         sniffedFirstSegment = true
                         try classifyFirstSegment(head)
                     }
-                    guard fifo.write(head) else { // closed underneath us
+                    let payload: Data
+                    if role == .mainVideo,
+                       head.first != 0x47,
+                       let syncOffset = LiveSegmentFormat.mpegtsSyncOffset(in: head),
+                       syncOffset > 0 {
+                        payload = Data(head.dropFirst(syncOffset))
+                    } else {
+                        payload = head
+                    }
+                    guard fifo.write(payload) else { // closed underneath us
                         group.cancelAll()
                         return false
                     }
@@ -819,7 +838,24 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
             startLock.withLock { _playlistRetryAfter = nil }
             do {
                 let (playlist, finalURL) = try await fetchPlaylist(url)
-                guard case .media(let media) = playlist else {
+                let media: HLSMediaPlaylist
+                let refreshedURL: URL
+                switch playlist {
+                case .media(let parsedMedia):
+                    media = parsedMedia
+                    refreshedURL = finalURL
+                case .master(let master) where canReresolve && url == playlistURL:
+                    guard let best = master.variants.max(by: { $0.bandwidth < $1.bandwidth }),
+                          let variantURL = HLSPlaylistParser.resolve(uri: best.uri, against: finalURL) else {
+                        throw HLSIngestError.playlistInvalid(reason: "no usable variant on refresh")
+                    }
+                    let (variantPlaylist, variantFinalURL) = try await fetchPlaylist(variantURL)
+                    guard case .media(let parsedMedia) = variantPlaylist else {
+                        throw HLSIngestError.playlistInvalid(reason: "expected media playlist on variant refresh")
+                    }
+                    media = parsedMedia
+                    refreshedURL = variantFinalURL
+                case .master:
                     throw HLSIngestError.playlistInvalid(reason: "expected media playlist on refresh")
                 }
                 if failures > 0 || url != mediaURL {
@@ -830,7 +866,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                         category: .engine
                     )
                 }
-                return (media, finalURL)
+                return (media, refreshedURL)
             } catch let error as HLSIngestError {
                 guard case .playlistUnreachable(let status) = error else { throw error }
                 if Self.isGoneStatus(status) {

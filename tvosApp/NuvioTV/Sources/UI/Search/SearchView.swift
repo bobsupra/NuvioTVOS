@@ -3,7 +3,7 @@ import UIKit
 
 /// Same poster geometry as the See All catalog and Grid Home. Seven columns fit
 /// only because of `pageInset` — the old 80pt inset left room for six.
-private enum SearchGridMetrics {
+private enum SearchGridMetrics: ScalablePosterMetrics {
     static let posterWidth: CGFloat = 210
     static let posterHeight: CGFloat = 315
     static let posterGap: CGFloat = 28
@@ -24,6 +24,8 @@ struct SearchView: View {
     let showDiscover: Bool
     let onContentClick: (String, String) -> Void
     var onLongPress: ((NuvioMeta) -> Void)? = nil
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     @FocusState private var searchBarFocused: Bool
     @FocusState private var focusedResultID: String?
@@ -233,19 +235,21 @@ struct SearchView: View {
     // MARK: - Type filter
 
     private var typeFilter: some View {
-        HStack(spacing: 16) {
-            ForEach(SearchContentType.allCases) { type in
-                GlassChip(title: type.title, isSelected: viewModel.selectedType == type) {
-                    viewModel.setType(type)
+        GlassControlsContainer(spacing: 8) {
+            HStack(spacing: 16) {
+                ForEach(SearchContentType.allCases) { type in
+                    GlassChip(title: type.title, isSelected: viewModel.selectedType == type) {
+                        viewModel.setType(type)
+                    }
                 }
-            }
 
-            Spacer()
+                Spacer()
 
-            if !visibleResults.isEmpty {
-                Text(resultsCountLabel)
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundColor(.white.opacity(0.5))
+                if !visibleResults.isEmpty {
+                    Text(resultsCountLabel)
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(.white.opacity(0.5))
+                }
             }
         }
     }
@@ -297,8 +301,8 @@ struct SearchView: View {
                 ForEach(visibleResults) { item in
                     PosterGridCard(
                         meta: item,
-                        width: SearchGridMetrics.posterWidth,
-                        height: SearchGridMetrics.posterHeight,
+                        width: SearchGridMetrics.scaledWidth(cardSizeScale),
+                        height: SearchGridMetrics.scaledHeight(cardSizeScale),
                         externalFocus: $focusedResultID,
                         retainFocusAppearance: overlayRestoreResultID == item.id,
                         onLongPress: onLongPress.map { cb in { cb(item) } },
@@ -332,8 +336,9 @@ struct SearchView: View {
     }
 
     private var gridColumns: [GridItem] {
-        [GridItem(
-            .adaptive(minimum: SearchGridMetrics.posterWidth, maximum: SearchGridMetrics.posterWidth),
+        let width = SearchGridMetrics.scaledWidth(cardSizeScale)
+        return [GridItem(
+            .adaptive(minimum: width, maximum: width),
             spacing: SearchGridMetrics.posterGap,
             alignment: .top
         )]
@@ -350,33 +355,35 @@ struct SearchView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(viewModel.recentSearches, id: \.self) { term in
-                        GlassChip(title: term, isSelected: false, leadingSystemImage: "clock.arrow.circlepath") {
-                            viewModel.applyRecent(term)
+                GlassControlsContainer(spacing: 6) {
+                    HStack(spacing: 12) {
+                        ForEach(viewModel.recentSearches, id: \.self) { term in
+                            GlassChip(title: term, isSelected: false, leadingSystemImage: "clock.arrow.circlepath") {
+                                viewModel.applyRecent(term)
+                            }
                         }
-                    }
 
-                    Button { viewModel.clearRecent() } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "trash")
-                            Text(L10n.string("action_clear", fallback: "Clear"))
+                        Button { viewModel.clearRecent() } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "trash")
+                                Text(L10n.string("action_clear", fallback: "Clear"))
+                            }
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(clearRecentFocused ? .black : .white.opacity(0.85))
+                            .padding(.horizontal, 22)
+                            .frame(height: 50)
+                            .modifier(GlassChipBackground(filled: clearRecentFocused))
                         }
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(clearRecentFocused ? .black : .white.opacity(0.85))
-                        .padding(.horizontal, 22)
-                        .frame(height: 50)
-                        .modifier(GlassChipBackground(filled: clearRecentFocused))
+                        .buttonStyle(PosterCardButtonStyle())
+                        .focused($clearRecentFocused)
+                        .focusEffectDisabledIfAvailable()
+                        .scaleEffect(clearRecentFocused ? 1.06 : 1.0)
+                        .animation(.easeOut(duration: 0.14), value: clearRecentFocused)
                     }
-                    .buttonStyle(PosterCardButtonStyle())
-                    .focused($clearRecentFocused)
-                    .focusEffectDisabledIfAvailable()
-                    .scaleEffect(clearRecentFocused ? 1.06 : 1.0)
-                    .animation(.easeOut(duration: 0.14), value: clearRecentFocused)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 4)
+                    .padding(.trailing, 80)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 4)
-                .padding(.trailing, 80)
             }
             .scrollClipDisabledIfAvailable()
         }
@@ -532,6 +539,8 @@ struct GlassChip: View {
 struct GlassCapsule: ViewModifier {
     let focused: Bool
 
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
     func body(content: Content) -> some View {
         glassed(content)
             .overlay(
@@ -546,8 +555,8 @@ struct GlassCapsule: ViewModifier {
 
     @ViewBuilder
     private func glassed(_ content: Content) -> some View {
-        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            content.glassEffect(.regular, in: Capsule())
+        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
+            content.glassEffect(.regular.interactive(), in: Capsule())
         } else {
             content.background(.ultraThinMaterial, in: Capsule())
         }
@@ -590,7 +599,7 @@ struct GlassChipBackground: ViewModifier {
         if filled {
             content.background(Color.white, in: Capsule())
         } else if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            content.glassEffect(.regular, in: Capsule())
+            content.glassEffect(.regular.interactive(), in: Capsule())
         } else {
             content.background(.ultraThinMaterial, in: Capsule())
         }

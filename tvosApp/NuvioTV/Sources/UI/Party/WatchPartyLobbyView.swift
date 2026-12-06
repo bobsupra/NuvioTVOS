@@ -366,7 +366,7 @@ struct WatchPartyLobbyView: View {
         }
         .padding(16)
         .frame(width: 390, height: 166, alignment: .leading)
-        .modifier(LiquidGlassSurface(cornerRadius: 24))
+        .modifier(LiquidGlassSurface(cornerRadius: AppPanelStyle.compactCornerRadius))
         .overlay {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(
@@ -511,7 +511,7 @@ struct WatchPartyLobbyView: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity, minHeight: 360, alignment: .topLeading)
-        .modifier(LiquidGlassSurface(cornerRadius: 30, prominent: true))
+        .modifier(LiquidGlassSurface(cornerRadius: AppPanelStyle.outerCornerRadius, prominent: true))
     }
 
     private var joinRoomCard: some View {
@@ -607,7 +607,7 @@ struct WatchPartyLobbyView: View {
         }
         .padding(28)
         .frame(maxWidth: .infinity, minHeight: 360, alignment: .topLeading)
-        .modifier(LiquidGlassSurface(cornerRadius: 30, prominent: true))
+        .modifier(LiquidGlassSurface(cornerRadius: AppPanelStyle.outerCornerRadius, prominent: true))
     }
 
     private func recentRoomPreviewCard(_ room: WatchPartyRecentRoom) -> some View {
@@ -1094,7 +1094,7 @@ struct WatchPartyLobbyView: View {
         }
         .padding(30)
         .frame(maxWidth: .infinity, minHeight: 320, alignment: .topLeading)
-        .modifier(LiquidGlassSurface(cornerRadius: 32))
+        .modifier(LiquidGlassSurface(cornerRadius: AppPanelStyle.outerCornerRadius))
     }
 
     @ViewBuilder
@@ -1197,7 +1197,7 @@ struct WatchPartyLobbyView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .modifier(LiquidGlassSurface(cornerRadius: 22))
+            .modifier(LiquidGlassSurface(cornerRadius: AppPanelStyle.compactCornerRadius))
         }
     }
 
@@ -1257,8 +1257,11 @@ struct WatchPartyLobbyView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                // The focused row's white hides any material under it, so none is drawn.
+                if !isFocused {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                }
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(isFocused ? Color.white.opacity(0.98) : Color.white.opacity(emphasized ? 0.22 : 0.08))
             }
@@ -1288,8 +1291,11 @@ struct WatchPartyLobbyView: View {
         .frame(maxWidth: .infinity, minHeight: 66)
         .background {
             ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                // The focused row's white hides any material under it, so none is drawn.
+                if !isFocused {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                }
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(isFocused ? Color.white.opacity(0.98) : Color.white.opacity(0.08))
             }
@@ -1336,12 +1342,10 @@ struct WatchPartyLobbyView: View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             label
                 .background(
-                    shape.fill(isFocused ? Color.white.opacity(0.08) : Color.black.opacity(0.22))
+                    shape.fill(Color.white.opacity(isFocused ? 0.98 : 0))
                 )
                 .glassEffect(
-                    isFocused
-                        ? Glass.regular.tint(.white.opacity(0.92))
-                        : Glass.regular,
+                    isFocused ? .identity : .regular,
                     in: shape
                 )
                 .overlay {

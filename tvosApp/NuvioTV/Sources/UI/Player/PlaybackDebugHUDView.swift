@@ -1,10 +1,81 @@
 import SwiftUI
 
+/// Rolling history of recent network download-speed samples (Mbit/s), fed once per
+/// debug-HUD refresh (~1s), so the overlay can draw a speed-over-time sparkline (last ~5 minutes).
+@MainActor
+final class PlaybackSpeedHistory: ObservableObject {
+    static let shared = PlaybackSpeedHistory()
+    static let capacity = 300
+
+    @Published private(set) var samples: [Double] = []
+
+    func record(_ mbps: Double) {
+        samples.append(max(0, mbps))
+        if samples.count > Self.capacity {
+            samples.removeFirst(samples.count - Self.capacity)
+        }
+    }
+
+    func reset() { samples.removeAll() }
+}
+
+/// Minimal filled sparkline for the speed history. Scales to the largest sample,
+/// draws a zero baseline, and marks any zero-speed sample so stalls stand out.
+struct SpeedSparkline: View {
+    let samples: [Double]
+    let peak: Double
+
+    var body: some View {
+        Canvas { context, size in
+            let maxV = max(peak, 0.1)
+            let w = size.width
+            let h = size.height
+
+            var baseline = Path()
+            baseline.move(to: CGPoint(x: 0, y: h - 0.5))
+            baseline.addLine(to: CGPoint(x: w, y: h - 0.5))
+            context.stroke(baseline, with: .color(.white.opacity(0.18)), lineWidth: 1)
+
+            guard samples.count > 1 else { return }
+            let stepX = w / CGFloat(samples.count - 1)
+
+            func point(_ index: Int) -> CGPoint {
+                let value = min(samples[index], maxV)
+                return CGPoint(x: CGFloat(index) * stepX, y: h * (1 - CGFloat(value / maxV)))
+            }
+
+            var area = Path()
+            area.move(to: CGPoint(x: 0, y: h))
+            for index in samples.indices { area.addLine(to: point(index)) }
+            area.addLine(to: CGPoint(x: w, y: h))
+            area.closeSubpath()
+            context.fill(area, with: .color(.green.opacity(0.22)))
+
+            var line = Path()
+            for index in samples.indices {
+                if index == 0 { line.move(to: point(index)) } else { line.addLine(to: point(index)) }
+            }
+            context.stroke(line, with: .color(.green.opacity(0.9)), lineWidth: 1.5)
+
+            for index in samples.indices where samples[index] <= 0.0001 {
+                let center = point(index)
+                let radius: CGFloat = 1.5
+                let dot = Path(ellipseIn: CGRect(
+                    x: center.x - radius, y: center.y - radius,
+                    width: radius * 2, height: radius * 2
+                ))
+                context.fill(dot, with: .color(.red))
+            }
+        }
+    }
+}
+
 /// Comprehensive playback diagnostics and telemetry overlay matching the HUD specification.
 struct PlaybackDebugHUDView: View {
     let info: PlaybackDebugInfo
     let reason: String
 
+    @ObservedObject private var speedHistory = PlaybackSpeedHistory.shared
     @AppStorage private var hideTorrentStats: Bool
 
     init(info: PlaybackDebugInfo, reason: String) {
@@ -18,29 +89,29 @@ struct PlaybackDebugHUDView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Top Section: SOURCE & Clock
-            sourceSection
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 8) {
+                    sourceSection
+                    sectionDivider
+                    videoSection
+                    sectionDivider
+                    audioSection
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            sectionDivider
+                Rectangle()
+                    .fill(Color.white.opacity(0.12))
+                    .frame(width: 1)
 
-            // VIDEO Section
-            videoSection
-
-            sectionDivider
-
-            // AUDIO Section
-            audioSection
-
-            sectionDivider
-
-            // NETWORK Section
-            networkSection
-
-            sectionDivider
-
-            // SYSTEM Section
-            systemSection
+                VStack(alignment: .leading, spacing: 8) {
+                    networkSection
+                    sectionDivider
+                    systemSection
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
 
             // Optional Backend Diagnostics / Policy Trace
             if !reason.isEmpty || !info.diagnostics.isEmpty {
@@ -48,9 +119,9 @@ struct PlaybackDebugHUDView: View {
                 diagnosticsSection
             }
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 16)
-        .frame(width: 680, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .frame(width: 1080, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .fill(Color.black.opacity(0.88))
@@ -59,10 +130,10 @@ struct PlaybackDebugHUDView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(Color.white.opacity(0.16), lineWidth: 1)
         )
-        .shadow(color: Color.black.opacity(0.7), radius: 24, x: 0, y: 10)
+        .clipped()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .padding(.trailing, 48)
-        .padding(.top, 36)
+        .padding(.trailing, 24)
+        .padding(.vertical, 16)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Playback debug overlay")
@@ -73,11 +144,11 @@ struct PlaybackDebugHUDView: View {
     private var sourceSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("SOURCE")
-                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.55))
                 .tracking(1.2)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 hudRow(label: "Add-on", value: info.addon.isEmpty ? "Direct" : info.addon)
                 hudRow(label: "Provider", value: info.provider.isEmpty ? "Direct" : info.provider)
                 if !hideTorrentStats && TorrentEngineManager.shared.isStreaming {
@@ -110,23 +181,23 @@ struct PlaybackDebugHUDView: View {
             statusDotSpacer
 
             Text("File")
-                .font(.system(size: 14, weight: .regular, design: .monospaced))
+                .font(.system(size: 13, weight: .regular, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.60))
-                .frame(width: 105, alignment: .leading)
+                .frame(width: 96, alignment: .leading)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text(info.fileExtension.isEmpty ? "MKV" : info.fileExtension.uppercased())
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundColor(Color.white.opacity(0.90))
                     .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 1)
                     .background(
                         RoundedRectangle(cornerRadius: 3, style: .continuous)
                             .fill(Color.white.opacity(0.12))
                     )
 
                 Text(info.fileName.isEmpty ? "Top.Gun.Maverick.2022.L" : info.fileName)
-                    .font(.system(size: 14, weight: .medium, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .foregroundColor(Color.white.opacity(0.95))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -141,11 +212,11 @@ struct PlaybackDebugHUDView: View {
     private var videoSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("VIDEO")
-                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.55))
                 .tracking(1.2)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 hudRow(label: "Video", value: info.video.isEmpty ? "Unavailable" : info.video)
                 if let upscaling = info.videoUpscaling, !upscaling.isEmpty {
                     hudRow(
@@ -156,6 +227,17 @@ struct PlaybackDebugHUDView: View {
                     )
                 }
                 hudRow(label: "HDR", value: info.hdr.isEmpty ? "Unavailable" : info.hdr)
+                if let toneMapping = info.videoToneMapping, !toneMapping.isEmpty {
+                    let toneMapDot: Color = toneMapping.hasPrefix("Disabled")
+                        ? .yellow
+                        : (toneMapping == "Off" || toneMapping.hasPrefix("Skipped") ? .gray : .green)
+                    hudRow(
+                        label: "Tone map",
+                        value: toneMapping,
+                        hasDot: true,
+                        dotColor: toneMapDot
+                    )
+                }
                 hudRow(label: "V bitrate", value: info.vBitrate.isEmpty ? "Unavailable" : info.vBitrate)
                 hudRow(
                     label: "DV",
@@ -182,11 +264,11 @@ struct PlaybackDebugHUDView: View {
     private var audioSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("AUDIO")
-                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.55))
                 .tracking(1.2)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 hudRow(label: "Audio", value: info.audio.isEmpty ? "Unavailable" : info.audio, hasDot: true, dotColor: info.audio == "Unavailable" ? .gray : .green)
                 hudRow(label: "A bitrate", value: info.aBitrate.isEmpty ? "Unavailable" : info.aBitrate)
                 hudRow(label: "Underruns", value: info.underruns.isEmpty ? "0 · native 0" : info.underruns, hasDot: true, dotColor: info.underrunsCount > 0 ? .yellow : .green)
@@ -201,22 +283,23 @@ struct PlaybackDebugHUDView: View {
     private var networkSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("NETWORK")
-                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.55))
                 .tracking(1.2)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 hudRow(
                     label: "RAM buffer",
                     value: info.buffer.isEmpty ? "--" : info.buffer,
                     hasDot: true,
-                    dotColor: (info.buffer.contains("cushion") || info.bufferSeconds >= 1.0) ? .green : (info.bufferSeconds > 0 ? .yellow : .green)
+                    dotColor: (info.buffer.contains("cushion") || info.bufferSeconds >= 1.0) ? .green : (info.bufferSeconds > 0 ? .yellow : .red)
                 )
                 hudRow(
                     label: "Disk cache",
                     value: info.diskBuffer.isEmpty ? "--" : info.diskBuffer,
                     hasDot: true,
-                    dotColor: info.diskBufferSeconds >= 10.0 ? .green : (info.diskBufferSeconds > 0 ? .yellow : .gray)
+                    dotColor: info.diskCachePaused ? .red
+                        : (info.diskBufferSeconds >= 10.0 ? .green : (info.diskBufferSeconds > 0 ? .yellow : .gray))
                 )
                 hudRow(
                     label: "Concurrency",
@@ -224,7 +307,8 @@ struct PlaybackDebugHUDView: View {
                     hasDot: true,
                     dotColor: (info.concurrency.isEmpty || info.concurrency == "--") ? .gray : (info.concurrency.contains("idle") ? .yellow : .green)
                 )
-                hudRow(label: "Speed", value: info.speed.isEmpty ? "Unavailable" : info.speed, hasDot: true, dotColor: info.speed == "Unavailable" ? .gray : .green)
+                speedRow
+                speedGraphRow
                 hudRow(label: "Ping", value: info.ping.isEmpty ? "--" : info.ping, hasDot: true, dotColor: info.ping == "--" ? .gray : .green)
                 hudRow(label: "Loaded", value: info.loaded.isEmpty ? "Unavailable" : info.loaded)
                 hudRow(
@@ -286,11 +370,11 @@ struct PlaybackDebugHUDView: View {
     private var systemSection: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("SYSTEM")
-                .font(.system(size: 14, weight: .bold, design: .monospaced))
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.55))
                 .tracking(1.2)
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 hudRow(
                     label: "App CPU",
                     value: info.appCpu.isEmpty ? "-- %" : info.appCpu,
@@ -312,18 +396,20 @@ struct PlaybackDebugHUDView: View {
     // MARK: - Optional Diagnostics / Policy Section
 
     private var diagnosticsSection: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             if !reason.isEmpty {
                 Text("POLICY   \(reason)")
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .foregroundColor(.yellow.opacity(0.9))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            ForEach(info.diagnostics, id: \.self) { line in
-                Text(line)
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .foregroundColor(.yellow.opacity(0.9))
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+            }
+            ForEach(Array(info.diagnostics.suffix(6).enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundColor(.cyan.opacity(0.85))
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
     }
@@ -334,12 +420,57 @@ struct PlaybackDebugHUDView: View {
         Rectangle()
             .fill(Color.white.opacity(0.12))
             .frame(height: 1)
-            .padding(.vertical, 2)
+            .padding(.vertical, 1)
     }
 
     private var statusDotSpacer: some View {
         Color.clear
-            .frame(width: 14, height: 14)
+            .frame(width: 12, height: 12)
+    }
+
+    private var speedRow: some View {
+        let peak = speedHistory.samples.max() ?? 0
+        return HStack(alignment: .firstTextBaseline, spacing: 0) {
+            statusDot(info.speed == "Unavailable" ? .gray : .green)
+
+            Text("Speed")
+                .font(.system(size: 13, weight: .regular, design: .monospaced))
+                .foregroundColor(Color.white.opacity(0.60))
+                .frame(width: 96, alignment: .leading)
+
+            Text(info.speed.isEmpty ? "Unavailable" : info.speed)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundColor(Color.white.opacity(0.95))
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 8)
+
+            if peak > 0 {
+                Text(String(format: "peak %.1f Mbit/s", peak))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundColor(Color.white.opacity(0.75))
+            }
+        }
+    }
+
+    private var speedGraphRow: some View {
+        let samples = speedHistory.samples
+        let peak = samples.max() ?? 0
+        return HStack(alignment: .center, spacing: 0) {
+            statusDotSpacer
+
+            if samples.count > 1 {
+                SpeedSparkline(samples: samples, peak: peak)
+                    .frame(height: 40)
+                    .frame(maxWidth: .infinity)
+            } else {
+                Text("collecting…")
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundColor(Color.white.opacity(0.45))
+                Spacer(minLength: 0)
+            }
+        }
     }
 
     private func statusDot(_ color: Color) -> some View {
@@ -348,7 +479,7 @@ struct PlaybackDebugHUDView: View {
                 .fill(color)
                 .frame(width: 6, height: 6)
         }
-        .frame(width: 14, height: 14)
+        .frame(width: 12, height: 12)
     }
 
     private func hudRow(
@@ -365,12 +496,12 @@ struct PlaybackDebugHUDView: View {
             }
 
             Text(label)
-                .font(.system(size: 14, weight: .regular, design: .monospaced))
+                .font(.system(size: 13, weight: .regular, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.60))
-                .frame(width: 105, alignment: .leading)
+                .frame(width: 96, alignment: .leading)
 
             Text(value)
-                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
                 .foregroundColor(Color.white.opacity(0.95))
                 .lineLimit(1)
                 .truncationMode(.tail)

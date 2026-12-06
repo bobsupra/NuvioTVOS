@@ -72,7 +72,7 @@ public struct ProfilePinView: View {
             .padding(48)
             .loginGlassPanel()
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                AppPanelStyle.shape()
                     .stroke(Color.white.opacity(0.12), lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.38), radius: 32, y: 18)

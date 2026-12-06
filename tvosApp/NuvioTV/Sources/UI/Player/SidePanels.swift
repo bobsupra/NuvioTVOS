@@ -5,6 +5,7 @@ import SwiftUI
 enum PlayerSidePanel: Equatable {
     case episodes
     case sources
+    case liveChannels
 }
 
 // MARK: - Chrome
@@ -12,10 +13,11 @@ enum PlayerSidePanel: Equatable {
 /// Right-anchored in-player side sheet (episodes / sources).
 struct PlayerSidePanelChrome<Content: View>: View {
     let title: String
+    var width: CGFloat = 640
     var onExit: () -> Void = {}
     @ViewBuilder var content: Content
 
-    private let panelCornerRadius: CGFloat = 34
+    private let panelCornerRadius: CGFloat = AppPanelStyle.outerCornerRadius
 
     var body: some View {
         HStack(spacing: 0) {
@@ -34,7 +36,7 @@ struct PlayerSidePanelChrome<Content: View>: View {
                     .frame(maxHeight: .infinity)
             }
             .padding(28)
-            .frame(width: 640, alignment: .topLeading)
+            .frame(width: width, alignment: .topLeading)
             .frame(maxHeight: .infinity, alignment: .topLeading)
             .background {
                 RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous)
@@ -61,8 +63,6 @@ struct PlayerSidePanelChrome<Content: View>: View {
 struct PlayerPanelRow: View {
     let title: String
     var subtitle: String?
-    var trailing: String?
-    var selected: Bool = false
     var isFocused: Bool = false
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
@@ -89,22 +89,6 @@ struct PlayerPanelRow: View {
             }
             .layoutPriority(1)
             Spacer(minLength: 8)
-            if let trailing, !trailing.isEmpty {
-                Text(trailing)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(isFocused ? .black.opacity(0.7) : .white.opacity(0.75))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule().fill(isFocused ? Color.black.opacity(0.08) : Color.white.opacity(0.12))
-                    )
-                    .fixedSize()
-            }
-            if selected {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(isFocused ? .black : .white)
-            }
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 16)
@@ -408,6 +392,12 @@ struct PlayerSourcesPanel: View {
     @State private var visibleSourceLimit: Int = 20
     @State private var didSeedSourceFocus = false
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
+    /// The sources use the stream list's own cards, so its style and badges apply here too
+    /// (Settings > Layout > Stream List).
+    @StateObject private var cards = PlayerSourceCards()
+
+    /// Wide enough for the stream list's cards, add-on logo included.
+    private static let panelWidth: CGFloat = 900
 
     private var rowCornerRadius: CGFloat {
         AppCardStyle.cornerRadius(for: cardCornerRadiusSetting, fallback: 18)
@@ -443,10 +433,10 @@ struct PlayerSourcesPanel: View {
         let displayedCount = sourcesToShow.count
         let hasMore = totalCount > displayedCount
 
-        PlayerSidePanelChrome(title: "Sources", onExit: { viewModel.closeSidePanel() }) {
+        PlayerSidePanelChrome(title: "Sources", width: Self.panelWidth, onExit: { viewModel.closeSidePanel() }) {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    LazyVStack(spacing: cards.style.metrics.cardSpacing) {
                         if viewModel.isLoadingSources && sourcesToShow.isEmpty {
                             Button {} label: {
                                 HStack(spacing: 14) {
@@ -483,21 +473,17 @@ struct PlayerSourcesPanel: View {
                             .id("empty")
                         } else {
                             ForEach(sourcesToShow, id: \.id) { stream in
-                                let selected = viewModel.isCurrentSource(stream)
-                                Button {
-                                    viewModel.selectSource(stream)
-                                } label: {
-                                    PlayerPanelRow(
-                                        title: stream.panelTitle,
-                                        subtitle: stream.panelSubtitle,
-                                        trailing: stream.panelResolutionLabel,
-                                        selected: selected,
-                                        isFocused: focusedID == stream.id
-                                    )
-                                }
-                                .buttonStyle(PosterCardButtonStyle())
-                                .focusEffectDisabledIfAvailable()
-                                .focused($focusedID, equals: stream.id)
+                                // The same card as the stream list on the Details page.
+                                TvStreamCard(
+                                    stream: stream,
+                                    presentation: cards.presentation(for: stream),
+                                    style: cards.style,
+                                    focusID: stream.id,
+                                    isPlaying: viewModel.isCurrentSource(stream),
+                                    externalFocus: $focusedID,
+                                    action: { viewModel.selectSource(stream) }
+                                )
+                                .equatable()
                                 .id(stream.id)
                                 .onAppear {
                                     if let index = sourcesToShow.firstIndex(where: { $0.id == stream.id }),
@@ -536,10 +522,14 @@ struct PlayerSourcesPanel: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 10)
+                    // Room for the focused card's 1.025 scale and 4-point outline,
+                    // which the scroll view would otherwise clip at the sides.
+                    .padding(.horizontal, 14)
                     .padding(.vertical, 12)
                 }
                 .focusSection()
+                // The badges of the cards being shown, matched off the main thread.
+                .task(id: sourcesToShow) { await cards.match(sourcesToShow, around: targetSourceId) }
                 .onAppear {
                     didSeedSourceFocus = false
                     viewModel.loadSourcesIfNeeded()
@@ -579,39 +569,58 @@ struct PlayerSourcesPanel: View {
     }
 }
 
-// MARK: - Stream display helpers
+/// The Sources panel's cards. The stream list's style and badge settings are read once, when
+/// the panel opens. The badges of the cards being shown are matched off the main thread, as on
+/// the Details page, and a card is matched again when its stream changes.
+@MainActor
+private final class PlayerSourceCards: ObservableObject {
+    let style = StreamListStyle.current()
+    let badgeSettings = StreamBadgeSettingsStore.snapshot
+    @Published private var matched: [String: Match] = [:]
 
-private extension NuvioStream {
-    var panelTitle: String {
-        let raw = name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let raw, !raw.isEmpty { return raw }
-        if let filename, !filename.isEmpty { return filename }
-        return "Stream"
+    private struct Match {
+        let stream: NuvioStream
+        let presentation: TvStreamCardPresentation
     }
 
-    var panelSubtitle: String {
-        var parts: [String] = []
-        if debridCacheStatusUnavailable == true {
-            parts.append(L10n.string(
-                "debrid_cache_status_unavailable",
-                fallback: "Cache status unavailable"
-            ))
-        }
-        if let addonName, !addonName.isEmpty { parts.append(addonName) }
-        if let description, !description.isEmpty,
-           description.caseInsensitiveCompare(panelTitle) != .orderedSame {
-            parts.append(description)
-        }
-        if isDebridResolvable { parts.append("Debrid") }
-        return parts.joined(separator: " · ")
+    /// The card's badges once they are matched for this stream, and none until then.
+    func presentation(for stream: NuvioStream) -> TvStreamCardPresentation {
+        if let match = matched[stream.id], match.stream == stream { return match.presentation }
+        return TvStreamCardPresentation(pending: badgeSettings)
     }
 
-    var panelResolutionLabel: String? {
-        let blob = [name, description, filename].compactMap { $0 }.joined(separator: " ").lowercased()
-        if blob.contains("2160") || blob.contains("4k") || blob.contains("uhd") { return "4K" }
-        if blob.contains("1080") { return "1080p" }
-        if blob.contains("720") { return "720p" }
-        if blob.contains("480") { return "480p" }
-        return nil
+    /// The panel opens on the playing card, so the cards around `focusID` are matched first.
+    /// As on the Details page, the cards go in batches, so the ones on screen get their badges,
+    /// and their final height, soonest.
+    func match(_ streams: [NuvioStream], around focusID: String?) async {
+        var missing = streams.enumerated().filter { matched[$0.element.id]?.stream != $0.element }
+        guard !missing.isEmpty else { return }
+        if let target = focusID.flatMap({ id in streams.firstIndex(where: { $0.id == id }) }) {
+            let window = (target - 2)..<(target + 4)
+            missing.sort { lhs, rhs in
+                (window.contains(lhs.offset) ? 0 : 1, lhs.offset) < (window.contains(rhs.offset) ? 0 : 1, rhs.offset)
+            }
+        }
+        let ordered = missing.map(\.element)
+        var start = 0
+        var batchSize = 6
+        while start < ordered.count {
+            let batch = Array(ordered[start..<min(start + batchSize, ordered.count)])
+            let built = await TvStreamCardPresentationBuilder.shared.build(
+                streams: batch,
+                rowFocusIDs: batch.map(\.id),
+                settings: badgeSettings
+            )
+            guard !Task.isCancelled else { return }
+            var next = matched
+            for stream in batch {
+                if let presentation = built[stream.id] {
+                    next[stream.id] = Match(stream: stream, presentation: presentation)
+                }
+            }
+            matched = next
+            start += batchSize
+            batchSize = 16
+        }
     }
 }

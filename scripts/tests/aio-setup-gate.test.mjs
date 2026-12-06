@@ -10,6 +10,7 @@ import {
   setupCookie,
   setupRoute,
   stripSetupCookie,
+  validKeptToken,
 } from '../../tvosApp/NuvioTV/AIOInstaller/aio-setup-gate.mjs';
 
 const baseURL = 'http://192.168.1.50:8767';
@@ -110,6 +111,52 @@ test('revoke, a new setup sheet, and expiry close previously authorized peer soc
   now += ttl;
   assert.equal(gate.authorize(nextPeer).allowed, false);
   assert.equal(nextPeer.socket.destroyed, true, 'expiry drops authenticated peer connections');
+});
+
+test('a kept token gives the same address every time the sheet opens, still only while it is open', () => {
+  let now = 100;
+  let serial = 0;
+  const ttl = 15 * 60 * 1000;
+  const kept = 'k'.repeat(43);
+  const gate = new AIOSetupGate({ baseURL, ttlMs: ttl, now: () => now, makeToken: () => `random-${++serial}` });
+
+  const first = gate.begin(1, kept);
+  assert.equal(first.token, kept);
+  const exchange = gate.exchange(fakeRequest({ origin: baseURL }), kept, '/stremio/configure');
+  assert.ok(exchange);
+  assert.notEqual(exchange.cookie, kept, 'the browser gets a new random cookie, not the token');
+  const peer = fakeRequest({ cookie: `${setupCookie}=${exchange.cookie}`, origin: baseURL });
+  assert.equal(gate.authorize(peer).allowed, true);
+
+  assert.equal(gate.revoke(1), true, 'closing the sheet still ends access');
+  assert.equal(peer.socket.destroyed, true);
+  assert.equal(gate.exchange(fakeRequest({ origin: baseURL }), kept, '/stremio/configure'), null,
+    'the kept address does not open the page while the sheet is closed');
+
+  const reopened = gate.begin(2, kept);
+  assert.equal(reopened.token, kept, 'the same address after reopening');
+  const again = gate.exchange(fakeRequest({ origin: baseURL }), kept, '/stremio/configure');
+  assert.ok(again);
+  assert.notEqual(again.cookie, exchange.cookie);
+  now += ttl;
+  assert.equal(gate.exchange(fakeRequest({ origin: baseURL }), kept, '/stremio/configure'), null, 'it still expires');
+  assert.equal(gate.begin(3, kept).token, kept, 'and the renewal keeps it');
+
+  assert.equal(gate.begin(4).token.startsWith('random-'), true, 'without a kept token, a new random one');
+});
+
+test('only a long base64url token can be kept', () => {
+  assert.equal(validKeptToken('A'.repeat(43)), true);
+  assert.equal(validKeptToken('abc_DEF-123'.padEnd(64, 'x')), true);
+  assert.equal(validKeptToken('short'), false);
+  assert.equal(validKeptToken('a'.repeat(42)), false);
+  assert.equal(validKeptToken('a'.repeat(129)), false);
+  assert.equal(validKeptToken(`${'a'.repeat(43)}=`), false);
+  assert.equal(validKeptToken(`${'a'.repeat(43)}/`), false);
+  assert.equal(validKeptToken(undefined), false);
+  const gate = new AIOSetupGate({ baseURL, ttlMs: 60_000 });
+  assert.equal(gate.begin(1, 'short'), null, 'an invalid kept token starts no setup');
+  assert.equal(gate.setup, null);
 });
 
 test('generation numbers make a late start or close harmless after a sheet closes and reopens', () => {

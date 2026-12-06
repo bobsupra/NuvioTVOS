@@ -109,6 +109,9 @@ extension PlayerView {
                 onRemoteBack: onRemoteBack
             )
             .transition(.opacity)
+        } else if IPTVLivePreviewHandoffStore.shared.hasPending(matching: url),
+                  viewModel.status == .idle {
+            EmptyView()
         } else {
             switch viewModel.status {
             case .buffering, .idle:
@@ -217,7 +220,7 @@ struct PlaybackErrorOverlayView: View {
                 .frame(maxWidth: 620, alignment: .leading)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityElement(children: .combine)
             }
 
@@ -290,7 +293,7 @@ struct PlaybackErrorOverlayView: View {
         }
         .padding(.horizontal, 50)
         .padding(.vertical, 38)
-        .glassRoundedRect(cornerRadius: 28)
+        .glassRoundedRect(cornerRadius: AppPanelStyle.outerCornerRadius)
         .shadow(color: .black.opacity(0.7), radius: 24, y: 8)
         .focusSection()
         .onExitCommand(perform: onRemoteBack)
@@ -423,15 +426,27 @@ private struct ContentWarningsOverlayView: View {
 
     @ViewBuilder
     var debugOverlayLayer: some View {
-        if viewModel.isPlaybackDebugHUDVisible,
-           viewModel.currentErrorDiagnostic?.httpStatusCode != 403,
-           let info = viewModel.playbackDebugInfo {
+        PlaybackDebugHUDContainer(
+            store: viewModel.debugHUDStore,
+            isSuppressed: viewModel.currentErrorDiagnostic?.httpStatusCode == 403
+        )
+        .zIndex(12)
+    }
+}
+
+private struct PlaybackDebugHUDContainer: View {
+    @ObservedObject var store: PlaybackDebugHUDStore
+    let isSuppressed: Bool
+
+    var body: some View {
+        if store.isVisible,
+           !isSuppressed,
+           let info = store.info {
             PlaybackDebugHUDView(
                 info: info,
-                reason: viewModel.playbackDebugReason
+                reason: store.reason
             )
-            .transition(.opacity.combined(with: .move(edge: .trailing)))
-            .zIndex(1)
+            .transition(.opacity)
         }
     }
 }

@@ -4,6 +4,10 @@ import AVKit
 import CoreGraphics
 
 enum PlayerControlFocus: Hashable {
+    case liveMultiview
+    case livePrevChannel
+    case liveNextChannel
+    case liveChannels
     case pip
     case episodes
     case sources
@@ -69,6 +73,7 @@ struct PlayerControls: View {
     var onFocusSkipSegment: () -> Void = {}
     var onFocusNextEpisode: () -> Void = {}
     var onRemoteBackAction: () -> Void = {}
+    var onOpenLiveMultiview: () -> Void = {}
 
     @FocusState private var focusedControl: PlayerControlFocus?
     @State private var isAuxiliaryCardFocusActive = false
@@ -87,13 +92,15 @@ struct PlayerControls: View {
     @AppStorage(SettingsKey.playerShowSubtitles) private var playerShowSubtitles = true
     @AppStorage(SettingsKey.playerShowAudio) private var playerShowAudio = true
     @AppStorage(SettingsKey.playerShowSpeed) private var playerShowSpeed = true
+    @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
 
     var body: some View {
         ZStack {
-            GlassControlsContainer {
+            // Below the transport row's 18 pt gap, so its resting buttons don't blend.
+            GlassControlsContainer(spacing: 12) {
                 VStack {
                     Spacer(minLength: 0)
                     bottomControls
@@ -155,6 +162,7 @@ struct PlayerControls: View {
                     clock: viewModel.clock,
                     playbackSpeed: Double(viewModel.playbackSpeed.rawValue),
                     status: viewModel.status,
+                    showsCurrentTime: playerShowCurrentTime,
                     isScrubbing: viewModel.isScrubbing,
                     pendingSeekDelta: viewModel.pendingSeekDelta
                 )
@@ -245,6 +253,21 @@ struct PlayerControls: View {
                 DispatchQueue.main.async {
                     focusedControl = initialFocusControl
                 }
+            }
+        }
+        // Controls that appeared while the stream was starting got "…" (the timeline can't take
+        // focus yet). Once playback starts, that focus moves on to the timeline instead of
+        // staying on "…"; the handlers above set it before this flag flips.
+        .onChange(of: didReportPlaybackStarted) { _, started in
+            guard started else { return }
+            DispatchQueue.main.async {
+                guard let target = PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                    currentFocus: focusedControl,
+                    isLiveStream: viewModel.isLiveStream,
+                    transportFocusOrder: transportFocusOrder,
+                    canMoveFocus: canMoveFocusAfterPlaybackStarts
+                ) else { return }
+                focusedControl = target
             }
         }
         .onChange(of: viewModel.showControls) { _, isVisible in
@@ -1063,7 +1086,10 @@ struct PlayerControls: View {
 
     private var initialFocusControl: PlayerControlFocus {
         guard didReportPlaybackStarted else { return .settings }
-        return viewModel.isLiveStream ? (transportFocusOrder.first ?? .settings) : .timeline
+        return PlayerControlsStartupFocusPolicy.initialFocus(
+            isLiveStream: viewModel.isLiveStream,
+            transportFocusOrder: transportFocusOrder
+        )
     }
 
     /// Transport + timeline are focusable whenever chrome is up. Do not gate on
@@ -1083,6 +1109,15 @@ struct PlayerControls: View {
             && viewModel.sidePanel == nil
     }
 
+    private var canMoveFocusAfterPlaybackStarts: Bool {
+        controlsInteractable
+            && activeQuickMenu == nil
+            && requestedFocus == nil
+            && !viewModel.controlsAutoHideSuspended
+            && !isSkipSegmentFocused
+            && !isNextEpisodeFocused
+    }
+
     private var canRestoreFocusAfterNextEpisode: Bool {
         controlsInteractable
             && focusedControl == nil
@@ -1094,7 +1129,10 @@ struct PlayerControls: View {
 
     /// Left-to-right order of currently visible transport buttons.
     private var transportFocusOrder: [PlayerControlFocus] {
-        availableTransportButtons.map(\.focusKey) + [.settings]
+        let liveButtons: [PlayerControlFocus] = viewModel.canShowLiveChannelsPanel
+            ? [.liveMultiview, .livePrevChannel, .liveNextChannel, .liveChannels]
+            : []
+        return liveButtons + availableTransportButtons.map(\.focusKey) + [.settings]
     }
 
     private var availableTransportButtons: [TVPlayerButton] {
@@ -1122,8 +1160,12 @@ struct PlayerControls: View {
         playerButtonOrder = order
     }
 
+    /// Whether `subtitlePanelOptions` would list anything, without building the list. The body
+    /// asks on every pass; the list costs a locale lookup and a track search per add-on subtitle.
+    /// Every add-on subtitle is an option, and with none of them no track is filtered out.
     private var canShowSubtitlePicker: Bool {
-        !subtitlePanelOptions(for: viewModel).isEmpty
+        !viewModel.availableExternalSubtitles.isEmpty
+            || viewModel.subtitles.contains { $0.id != "off" }
     }
 
     private var canShowAudioPicker: Bool {
@@ -1305,6 +1347,60 @@ struct PlayerControls: View {
 
     private var transportRow: some View {
         HStack(spacing: 18) {
+            if viewModel.canShowLiveChannelsPanel {
+                glassIconButton(
+                    size: 70,
+                    iconSize: 26,
+                    focusKey: .liveMultiview,
+                    isFocused: focusedControl == .liveMultiview
+                ) {
+                    onOpenLiveMultiview()
+                } icon: {
+                    Image(systemName: "rectangle.split.2x1")
+                }
+                .accessibilityLabel(L10n.string("iptv_multiview_title", fallback: "Multiview"))
+                .id("live_multiview_button")
+
+                glassIconButton(
+                    size: 70,
+                    iconSize: 26,
+                    focusKey: .livePrevChannel,
+                    isFocused: focusedControl == .livePrevChannel
+                ) {
+                    viewModel.zapLiveChannel(delta: -1)
+                } icon: {
+                    Image(systemName: "chevron.up")
+                }
+                .accessibilityLabel(L10n.string("iptv_player_prev_channel", fallback: "Previous Channel"))
+                .id("live_prev_channel_button")
+
+                glassIconButton(
+                    size: 70,
+                    iconSize: 26,
+                    focusKey: .liveNextChannel,
+                    isFocused: focusedControl == .liveNextChannel
+                ) {
+                    viewModel.zapLiveChannel(delta: 1)
+                } icon: {
+                    Image(systemName: "chevron.down")
+                }
+                .accessibilityLabel(L10n.string("iptv_player_next_channel", fallback: "Next Channel"))
+                .id("live_next_channel_button")
+
+                glassIconButton(
+                    size: 70,
+                    iconSize: 26,
+                    focusKey: .liveChannels,
+                    isFocused: focusedControl == .liveChannels
+                ) {
+                    viewModel.openSidePanel(.liveChannels)
+                } icon: {
+                    Image(systemName: "list.bullet.rectangle")
+                }
+                .accessibilityLabel(L10n.string("iptv_player_channels_title", fallback: "Live Channels"))
+                .id("live_channels_button")
+            }
+
             ForEach(availableTransportButtons) { button in
                 transportButton(button)
             }
@@ -1574,7 +1670,8 @@ struct PlayerControls: View {
                 isStale: viewModel.scrubThumbnailIsStale,
                 naturalSize: viewModel.videoNaturalSize,
                 speedMultiplier: viewModel.seekSpeedMultiplier,
-                wheelEngaged: viewModel.wheelEngaged
+                wheelEngaged: viewModel.wheelEngaged,
+                showsCard: viewModel.shouldShowSeekPreviewCard
             )
             .offset(y: -(270 + 16))
             .allowsHitTesting(false)
@@ -1670,13 +1767,10 @@ struct PlayerQuickMenuSnapshot {
 }
 
 private enum PlayerQuickMenuGlassEffect {
-    /// Liquid Glass surface on tvOS 26+ capable Apple TVs with a subtle dark neutral tint
-    /// for crisp text contrast across bright and dark scenes; falls back to dark blur on older systems.
+    /// Pure Liquid Glass surface on tvOS 26+ capable Apple TVs; falls back to dark blur on older systems.
     static func make() -> UIVisualEffect {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            let effect = UIGlassEffect(style: .regular)
-            effect.tintColor = UIColor(white: 0.08, alpha: 0.24)
-            return effect
+            return UIGlassEffect(style: .regular)
         }
         return UIBlurEffect(style: .dark)
     }
@@ -2521,6 +2615,7 @@ private struct SeekPreviewTimelineCard: View {
     var naturalSize: CGSize = CGSize(width: 16, height: 9)
     var speedMultiplier: Int? = nil
     var wheelEngaged: Bool = false
+    var showsCard: Bool = true
 
     private var target: Double {
         if isScrubbing {
@@ -2543,7 +2638,7 @@ private struct SeekPreviewTimelineCard: View {
             let targetX = geo.size.width * fraction
             let cardX = min(max(targetX, cardHalfW + 16), geo.size.width - cardHalfW - 16)
 
-            if isScrubbing || isHoldingSeek {
+            if showsCard && (isScrubbing || isHoldingSeek) {
                 SeekPreviewCard(image: image, width: width, naturalSize: naturalSize, isStale: isStale)
                     .position(x: cardX, y: 270 - cardSize.height / 2)
             }
@@ -2564,29 +2659,50 @@ enum PlayerFinishEstimate {
     }
 }
 
+enum PlayerCurrentTimeVisibility {
+    /// The wall clock belongs to the pause screen, so playback and the setting both have to allow it.
+    static func shouldShow(status: PlayerStatus, enabled: Bool) -> Bool {
+        enabled && status == .paused
+    }
+}
+
 private struct PlayerEstimatedFinishTime: View {
     @ObservedObject var clock: PlaybackClock
     let playbackSpeed: Double
     let status: PlayerStatus
+    let showsCurrentTime: Bool
     let isScrubbing: Bool
     let pendingSeekDelta: Double
 
     var body: some View {
         if status == .playing || status == .paused {
-            TimelineView(.periodic(from: .now, by: 30)) { _ in
+            TimelineView(.periodic(from: .now, by: 1)) { context in
                 let position = isScrubbing ? (clock.scrubTarget ?? clock.position) : clock.position + pendingSeekDelta
-                if let end = PlayerFinishEstimate.date(now: Date(), position: position, duration: clock.duration, speed: playbackSpeed) {
-                    let time = end.formatted(date: .omitted, time: .shortened)
-                    // One short label for movies and episodes, playing or paused (the time keeps
-                    // moving while paused), like the system player's "Ends at".
-                    let label = L10n.format("player_ends_at", fallback: "Ends at %@", time)
-                    Text(label)
-                        .font(.system(size: 19, weight: .medium))
-                        .foregroundColor(.white.opacity(0.76))
-                        .shadow(color: .black.opacity(0.9), radius: 4)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .accessibilityLabel(label)
+                VStack(alignment: .trailing, spacing: 4) {
+                    // The Apple TV's own wall clock, above the estimate, on the pause screen.
+                    // Sized to about the width of the "Ends at" label.
+                    if PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime) {
+                        let now = context.date.formatted(date: .omitted, time: .shortened)
+                        Text(now)
+                            .font(.system(size: 34, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundColor(.white.opacity(0.9))
+                            .shadow(color: .black.opacity(0.9), radius: 4)
+                            .accessibilityLabel(now)
+                    }
+                    if let end = PlayerFinishEstimate.date(now: context.date, position: position, duration: clock.duration, speed: playbackSpeed) {
+                        let time = end.formatted(date: .omitted, time: .shortened)
+                        // One short label for movies and episodes, playing or paused (the time keeps
+                        // moving while paused), like the system player's "Ends at".
+                        let label = L10n.format("player_ends_at", fallback: "Ends at %@", time)
+                        Text(label)
+                            .font(.system(size: 19, weight: .medium))
+                            .foregroundColor(.white.opacity(0.76))
+                            .shadow(color: .black.opacity(0.9), radius: 4)
+                            .accessibilityLabel(label)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
     }
@@ -3006,13 +3122,43 @@ extension Animation {
 /// Wraps content in a `GlassEffectContainer` on tvOS 26+ so adjacent glass
 /// surfaces blend/morph together; a plain passthrough otherwise.
 struct GlassControlsContainer<Content: View>: View {
+    /// How near two glass shapes come before they blend. Keep it below the gap between the
+    /// controls, or their glass blends at rest.
+    var spacing: CGFloat = 28
     @ViewBuilder var content: Content
 
     var body: some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            GlassEffectContainer(spacing: 28) { content }
+            GlassEffectContainer(spacing: spacing) { content }
         } else {
             content
+        }
+    }
+}
+
+/// Liquid Glass behind content that isn't a panel of controls, such as a toast, a status panel
+/// or a lone button. Where the Apple TV has no Liquid Glass, or on a glass panel, it draws the
+/// given material and an optional hairline border instead.
+struct GlassOrMaterialBackground<S: InsettableShape>: ViewModifier {
+    let shape: S
+    var material: Material = .ultraThinMaterial
+    /// The fallback's border opacity; the glass draws its own edge.
+    var borderOpacity: Double? = nil
+
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(material, in: shape)
+                .overlay {
+                    if let borderOpacity {
+                        shape.strokeBorder(Color.white.opacity(borderOpacity), lineWidth: 1)
+                    }
+                }
         }
     }
 }
@@ -3047,14 +3193,15 @@ extension View {
 
     @ViewBuilder
     func glassRoundedRect(cornerRadius: CGFloat, tint: Color? = nil) -> some View {
+        let shape = AppPanelStyle.shape(cornerRadius)
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             if let tint {
-                glassEffect(.regular.tint(tint), in: .rect(cornerRadius: cornerRadius))
+                glassEffect(.regular.tint(tint), in: shape)
             } else {
-                glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+                glassEffect(.regular, in: shape)
             }
         } else {
-            background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+            background(.ultraThinMaterial, in: shape)
         }
     }
 }
@@ -3074,8 +3221,8 @@ struct TvCardGlassBackground<S: InsettableShape>: ViewModifier {
         } else {
             if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
                 content
-                    .background(Color.black.opacity(0.25), in: shape)
-                    .background(Color.white.opacity(0.08), in: shape)
+                    // Controls on this card skip their own glass.
+                    .environment(\.onGlassPanel, true)
                     .glassEffect(.regular, in: shape)
                     .overlay(shape.stroke(Color.white.opacity(0.18), lineWidth: 1))
             } else {
@@ -3101,6 +3248,7 @@ struct NextEpisodeOverlay: View {
     let isAutoPlayCancelled: Bool
     /// The series plays in shuffle: this is a random episode, not the following one.
     var isShuffled: Bool = false
+    var isPlayableOverride: Bool? = nil
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.blurUnwatchedEpisodes) private var blurUnwatchedEpisodes = false
@@ -3125,7 +3273,7 @@ struct NextEpisodeOverlay: View {
     }
 
     private var isPlayable: Bool {
-        EpisodeReleasePolicy.hasAired(episode.released)
+        isPlayableOverride ?? EpisodeReleasePolicy.hasAired(episode.released)
     }
 
     private var airDateText: String {
@@ -3261,9 +3409,9 @@ struct SkipSegmentOverlay: View {
         .padding(.trailing, 20)
         .padding(.vertical, 14)
         .frame(width: 330)
-        .glassRoundedRect(cornerRadius: 24)
+        .glassRoundedRect(cornerRadius: AppPanelStyle.compactCornerRadius)
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            AppPanelStyle.shape(AppPanelStyle.compactCornerRadius)
                 .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.14), lineWidth: isFocused ? AppFocusOutline.width : 1)
         )
         .shadow(color: .black.opacity(0.55), radius: 22, x: 0, y: 10)
@@ -5388,6 +5536,49 @@ private struct PlaybackLogsPage: View {
     @State private var entries: [PlaybackDiagnosticLogEntry] = []
     @State private var isRefreshPaused = false
     @State private var didScrollToLatest = false
+    @State private var exportServer = PlaybackDiagnosticExportServer()
+    @State private var exportURL: URL?
+    @State private var exportQRImage: UIImage?
+    @State private var exportMessage = ""
+
+    private func startDiagnosticsExport() {
+        exportServer.stop()
+        exportURL = nil
+        exportQRImage = nil
+        exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
+        let report = PlaybackDiagnosticsSnapshotStore.shared.makeExportReport(timeline: nil)
+        guard let data = report.encoded() else {
+            exportMessage = L10n.string("diagnostic_export_prepare_failed", fallback: "The diagnostic report could not be prepared.")
+            return
+        }
+        exportServer.start(report: data) { state in
+            Task { @MainActor in
+                switch state {
+                case .starting:
+                    exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
+                case .ready(let url):
+                    exportURL = url
+                    exportQRImage = QRCode.image(from: url.absoluteString)
+                    exportMessage = L10n.string("diagnostic_export_ready", fallback: "Scan on the same local network to download redacted JSON (credentials and tokens removed).")
+                case .failed:
+                    exportURL = nil
+                    exportQRImage = nil
+                    exportMessage = L10n.string("diagnostic_export_failed", fallback: "Local download could not start. Check the Apple TV network connection.")
+                case .stopped:
+                    exportURL = nil
+                    exportQRImage = nil
+                    exportMessage = ""
+                }
+            }
+        }
+    }
+
+    private func stopDiagnosticsExport() {
+        exportServer.stop()
+        exportURL = nil
+        exportQRImage = nil
+        exportMessage = ""
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -5401,11 +5592,52 @@ private struct PlaybackLogsPage: View {
                 }
                 .buttonStyle(PosterCardButtonStyle())
 
+                Button(exportURL == nil ? L10n.string("player_logs_export", fallback: "Export diagnostics") : L10n.string("diagnostic_history_stop_download", fallback: "Stop Download")) {
+                    if exportURL == nil {
+                        startDiagnosticsExport()
+                    } else {
+                        stopDiagnosticsExport()
+                    }
+                }
+                .buttonStyle(PosterCardButtonStyle())
+
                 Button(L10n.string("player_logs_clear", fallback: "Clear logs")) {
+                    stopDiagnosticsExport()
                     PlaybackDiagnosticLogStore.shared.clear()
+                    PlaybackDiagnosticsSnapshotStore.shared.clear()
                     entries = []
                 }
                 .buttonStyle(PosterCardButtonStyle())
+            }
+
+            if !exportMessage.isEmpty || exportURL != nil {
+                HStack(spacing: 20) {
+                    if let image = exportQRImage {
+                        Image(uiImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 148, height: 148)
+                            .padding(8)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                            .accessibilityLabel("Playback diagnostics download QR code")
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let url = exportURL {
+                            Text(url.absoluteString)
+                                .font(.system(size: 18, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.92))
+                        }
+                        if !exportMessage.isEmpty {
+                            Text(exportMessage)
+                                .font(.system(size: 19))
+                                .foregroundColor(.white.opacity(0.72))
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
             }
 
             Text(L10n.string("player_logs_description", fallback: "Recent playback events are shown here. For crash details, collect the Apple TV unified log in Console (subsystem com.pyksel.nuviotvos, category playback-diagnostics)."))
@@ -5453,6 +5685,10 @@ private struct PlaybackLogsPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onDisappear { stopDiagnosticsExport() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            stopDiagnosticsExport()
+        }
     }
 }
 

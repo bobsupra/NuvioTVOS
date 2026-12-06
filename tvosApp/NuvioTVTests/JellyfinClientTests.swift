@@ -416,7 +416,8 @@ final class JellyfinClientTests: XCTestCase {
                             "Type": "Movie",
                             "Overview": "Movie overview",
                             "ProductionYear": 2024,
-                            "CommunityRating": 8.5
+                            "CommunityRating": 8.5,
+                            "ImageTags": { "Primary": "poster-v1" }
                         }
                     ]
                 }
@@ -438,6 +439,73 @@ final class JellyfinClientTests: XCTestCase {
         XCTAssertEqual(items[0].type, "Movie")
         XCTAssertEqual(items[0].productionYear, 2024)
         XCTAssertEqual(items[0].communityRating, 8.5)
+        XCTAssertEqual(items[0].primaryImageTag, "poster-v1")
+        XCTAssertNil(items[0].primaryImageAspectRatio)
+        let ordinaryTitle = try XCTUnwrap(JellyfinLibraryResolver.resolve(items, serverID: "server-1").titles.first)
+        XCTAssertNil(ordinaryTitle.primaryImageAspectRatio)
+        let ordinaryMeta = JellyfinLibraryIndex.meta(
+            for: ordinaryTitle,
+            requestedContentId: ordinaryTitle.contentId,
+            serverAccessByID: ["server-1": JellyfinServerAccess(baseURL: baseURL, accessToken: "token")]
+        )
+        XCTAssertNil(ordinaryMeta?.posterShape)
+    }
+
+    func testBoxSetItemsPreserveWidePrimaryArtworkAndCollectionOrder() async throws {
+        var capturedQuery: [String: String] = [:]
+        JellyfinMockURLProtocol.requestHandler = { request in
+            guard let url = request.url else {
+                return (HTTPURLResponse(url: URL(string: "http://invalid")!, statusCode: 400, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            capturedQuery = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).compactMap {
+                guard let value = $0.value else { return nil }
+                return ($0.name, value)
+            })
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let json = """
+            {
+                "Items": [{
+                    "Id": "boxset-1",
+                    "Name": "Discover",
+                    "Type": "BoxSet",
+                    "ImageTags": { "Primary": "wide-cover-v2" },
+                    "BackdropImageTags": ["wide-backdrop-v1"],
+                    "PrimaryImageAspectRatio": 1.7777778
+                }],
+                "TotalRecordCount": 1,
+                "StartIndex": 0
+            }
+            """
+            return (response, Data(json.utf8))
+        }
+
+        let client = JellyfinClient(baseURL: baseURL, accessToken: "test-token", session: session)
+        let items = try await client.items(userId: "user-1", libraryId: "boxsets-1", includeItemTypes: "BoxSet")
+        XCTAssertEqual(capturedQuery["IncludeItemTypes"], "BoxSet")
+        XCTAssertTrue(capturedQuery["Fields"]?.contains("PrimaryImageAspectRatio") == true)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.type, "BoxSet")
+        XCTAssertEqual(item.primaryImageTag, "wide-cover-v2")
+        XCTAssertEqual(item.primaryImageAspectRatio ?? 0, 1.7777778, accuracy: 0.0001)
+
+        let title = try XCTUnwrap(JellyfinLibraryResolver.resolve(
+            items,
+            serverID: "server-1",
+            libraryID: "boxsets-1",
+            libraryName: "Collections"
+        ).titles.first)
+        XCTAssertEqual(title.type, "boxset")
+        XCTAssertEqual(title.collectionOrder, 0)
+        XCTAssertEqual(title.primaryImageTag, "wide-cover-v2")
+        XCTAssertEqual(CollectionTileShape.fromAspectRatio(title.primaryImageAspectRatio), .landscape)
+        let meta = try XCTUnwrap(JellyfinLibraryIndex.meta(
+            for: title,
+            requestedContentId: title.contentId,
+            serverAccessByID: ["server-1": JellyfinServerAccess(baseURL: baseURL, accessToken: "token")]
+        ))
+        XCTAssertEqual(meta.posterShape, CollectionTileShape.landscape.rawValue)
+        let posterURL = try XCTUnwrap(URLComponents(string: try XCTUnwrap(meta.posterUrl)))
+        XCTAssertEqual(posterURL.queryItems?.first(where: { $0.name == "tag" })?.value, "wide-cover-v2")
     }
 
     func testItemsPaginatesWhenTotalRecordCountExceedsPageSize() async throws {
@@ -637,5 +705,209 @@ final class JellyfinClientTests: XCTestCase {
         XCTAssertEqual(episodes[0].parentIndexNumber, 1)
         XCTAssertEqual(episodes[1].id, "ep-2")
         XCTAssertEqual(episodes[1].seriesId, "series-abc")
+    }
+
+    // MARK: - Emby Support
+
+    func testEmbyAuthenticateUsesEmbyPrefixAndEmbyAuthorizationHeader() async throws {
+        var capturedRequest: URLRequest?
+
+        JellyfinMockURLProtocol.requestHandler = { request in
+            capturedRequest = request
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let json = """
+            {
+                "User": { "Id": "emby-user-1" },
+                "AccessToken": "emby-token-abc"
+            }
+            """
+            return (response, Data(json.utf8))
+        }
+
+        let result = try await JellyfinClient.authenticate(
+            baseURL: baseURL,
+            username: "alice",
+            password: "secret",
+            serverKind: .emby,
+            session: session
+        )
+
+        XCTAssertEqual(result.userId, "emby-user-1")
+        XCTAssertEqual(result.accessToken, "emby-token-abc")
+        XCTAssertEqual(result.resolvedBaseURL.absoluteString, "http://192.168.1.100:8096/emby")
+
+        let req = try XCTUnwrap(capturedRequest)
+        XCTAssertEqual(req.url?.path, "/emby/Users/AuthenticateByName")
+        XCTAssertEqual(req.httpMethod, "POST")
+        let embyAuth = try XCTUnwrap(req.value(forHTTPHeaderField: "X-Emby-Authorization"))
+        XCTAssertTrue(embyAuth.starts(with: "MediaBrowser "))
+        XCTAssertTrue(embyAuth.contains("Client=\"Nuvio\""))
+        XCTAssertNil(req.value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testEmbyAuthenticateFallsBackToRootWhenEmbyPrefixReturns404() async throws {
+        var requestedPaths: [String] = []
+
+        JellyfinMockURLProtocol.requestHandler = { request in
+            let path = request.url?.path ?? ""
+            requestedPaths.append(path)
+            if path == "/emby/Users/AuthenticateByName" {
+                let response = HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!
+                return (response, Data())
+            }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let json = """
+            {
+                "User": { "Id": "emby-root-user" },
+                "AccessToken": "emby-root-token"
+            }
+            """
+            return (response, Data(json.utf8))
+        }
+
+        let result = try await JellyfinClient.authenticate(
+            baseURL: baseURL,
+            username: "alice",
+            password: "secret",
+            serverKind: .emby,
+            session: session
+        )
+
+        XCTAssertEqual(requestedPaths, ["/emby/Users/AuthenticateByName", "/Users/AuthenticateByName"])
+        XCTAssertEqual(result.userId, "emby-root-user")
+        XCTAssertEqual(result.resolvedBaseURL.absoluteString, "http://192.168.1.100:8096")
+    }
+
+    func testEmbyAuthenticateDoesNotDoubleEmbyPrefix() async throws {
+        var requestedPaths: [String] = []
+
+        JellyfinMockURLProtocol.requestHandler = { request in
+            requestedPaths.append(request.url?.path ?? "")
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let json = """
+            {
+                "User": { "Id": "emby-user-2" },
+                "AccessToken": "emby-token-def"
+            }
+            """
+            return (response, Data(json.utf8))
+        }
+
+        let prefixedURL = URL(string: "https://media.example.com/emby/")!
+        let result = try await JellyfinClient.authenticate(
+            baseURL: prefixedURL,
+            username: "bob",
+            password: "pw",
+            serverKind: .emby,
+            session: session
+        )
+
+        XCTAssertEqual(requestedPaths, ["/emby/Users/AuthenticateByName"])
+        XCTAssertEqual(result.resolvedBaseURL.absoluteString, "https://media.example.com/emby")
+    }
+
+    func testEmbyClientRequestsUseEmbyHeadersAndDecodeProviderIdsAndMediaSourceId() async throws {
+        var capturedRequest: URLRequest?
+
+        JellyfinMockURLProtocol.requestHandler = { request in
+            capturedRequest = request
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let json = """
+            {
+                "Items": [
+                    {
+                        "Id": "1042",
+                        "Name": "Fight Club",
+                        "Type": "Movie",
+                        "ProductionYear": 1999,
+                        "ProviderIds": { "imdb": "tt0137523", "tmdb": "550" },
+                        "People": [
+                            { "Name": "Brad Pitt", "Type": "Actor" },
+                            { "Name": "David Fincher", "Type": "Director" }
+                        ],
+                        "MediaSources": [
+                            { "Id": "mediasource_1042", "Container": "mkv", "Size": 4200000000 }
+                        ]
+                    }
+                ],
+                "TotalRecordCount": 1,
+                "StartIndex": 0
+            }
+            """
+            return (response, Data(json.utf8))
+        }
+
+        let embyBase = URL(string: "http://192.168.1.50:8096/emby")!
+        let client = JellyfinClient(baseURL: embyBase, accessToken: "emby-secret", serverKind: .emby, session: session)
+        let items = try await client.items(userId: "u1", libraryId: "lib1")
+
+        let req = try XCTUnwrap(capturedRequest)
+        XCTAssertEqual(req.url?.path, "/emby/Users/u1/Items")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "X-Emby-Token"), "emby-secret")
+        let embyAuth = try XCTUnwrap(req.value(forHTTPHeaderField: "X-Emby-Authorization"))
+        XCTAssertTrue(embyAuth.contains("Token=\"emby-secret\""))
+        XCTAssertNil(req.value(forHTTPHeaderField: "Authorization"))
+
+        XCTAssertEqual(items.count, 1)
+        let movie = items[0]
+        XCTAssertEqual(movie.imdbId, "tt0137523")
+        XCTAssertEqual(movie.tmdbId, 550)
+        XCTAssertEqual(movie.cast, ["Brad Pitt"])
+        XCTAssertEqual(movie.directors, ["David Fincher"])
+        XCTAssertEqual(movie.mediaSourceId, "mediasource_1042")
+        XCTAssertEqual(movie.container, "mkv")
+    }
+
+    func testEmbyStreamURLFormatsDirectStreamParameters() throws {
+        let embyBase = URL(string: "http://192.168.1.50:8096/emby")!
+        let mkvItem = JellyfinIndexedItem(itemId: "1042", container: "mkv", size: 4200, mediaSourceId: "ms-1042")
+        let mkvURL = try XCTUnwrap(mkvItem.streamURL(baseURL: embyBase, accessToken: "tok", serverKind: .emby))
+        let mkvComponents = try XCTUnwrap(URLComponents(url: mkvURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(mkvComponents.path, "/emby/Videos/1042/stream.mkv")
+        let mkvQuery = Dictionary(uniqueKeysWithValues: (mkvComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(mkvQuery["Static"], "true")
+        XCTAssertEqual(mkvQuery["MediaSourceId"], "ms-1042")
+        XCTAssertEqual(mkvQuery["api_key"], "tok")
+        XCTAssertEqual(mkvQuery["container"], "mkv")
+
+        let multiContainerItem = JellyfinIndexedItem(itemId: "1043", container: "mov,mp4,m4a,3gp,3g2,mj2", size: 1200)
+        let multiURL = try XCTUnwrap(multiContainerItem.streamURL(baseURL: embyBase, accessToken: "tok", serverKind: .emby))
+        let multiComponents = try XCTUnwrap(URLComponents(url: multiURL, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(multiComponents.path, "/emby/Videos/1043/stream")
+        let multiQuery = Dictionary(uniqueKeysWithValues: (multiComponents.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(multiQuery["MediaSourceId"], "1043")
+        XCTAssertNil(multiQuery["container"])
+    }
+
+    func testServerConfigBackwardsCompatibilityAndEmbyRoundTrip() throws {
+        let legacyJSON = """
+        {
+            "id": "legacy-1",
+            "displayName": "Home Jellyfin",
+            "baseURLString": "http://192.168.1.10:8096",
+            "authKind": "apiKey",
+            "username": "",
+            "userId": "u1",
+            "selectedLibraryIDs": ["lib1"]
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(JellyfinServerConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decodedLegacy.serverKind, .jellyfin)
+
+        let embyServer = JellyfinServerConfig(
+            id: "emby-1",
+            displayName: "My Emby",
+            baseURLString: "http://192.168.1.20:8096/emby",
+            serverKind: .emby,
+            authKind: .login,
+            username: "alice",
+            userId: "emby-u1"
+        )
+        let encoded = try JSONEncoder().encode(embyServer)
+        let decodedEmby = try JSONDecoder().decode(JellyfinServerConfig.self, from: encoded)
+        XCTAssertEqual(decodedEmby.serverKind, .emby)
+        XCTAssertEqual(decodedEmby.authKind, .login)
+        XCTAssertEqual(IntegrationLogo.emby.assetName, "integration_emby")
+        XCTAssertEqual(JellyfinServerKind.emby.addonID, "local.emby")
     }
 }

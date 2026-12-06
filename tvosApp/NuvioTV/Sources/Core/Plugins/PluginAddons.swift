@@ -129,6 +129,8 @@ final class PluginAddonRegistry: @unchecked Sendable {
     /// - `ratings`: for the provider's `idPrefixes` (all ids when it has
     ///   none), with its `ratingSources`.
     static func manifest(for scraper: PluginScraperRecord, only: Set<String>? = nil) -> [String: Any]? {
+        // A CloudStream extension's catalogs come from its main page (CS3Bridge).
+        if scraper.cs3 != nil { return CS3Addon.manifest(for: scraper, only: only) }
         func wanted(_ resource: String) -> Bool {
             scraper.provides(resource) && (only?.contains(resource) ?? true)
         }
@@ -346,6 +348,7 @@ enum PluginAddonService {
 
     /// One uncached plugin call for a route (the Test button uses it directly).
     static func call(_ scraper: PluginScraperRecord, route: Route) async -> Reply {
+        if scraper.cs3 != nil { return await CS3Addon.reply(scraper: scraper, route: route) }
         guard let code = await PluginStore.shared.code(for: scraper) else {
             return .failure("The provider's code is not available. Refresh the repository.")
         }
@@ -364,7 +367,7 @@ enum PluginAddonService {
             arguments.append(context)
         }
         let settings = PluginSettingsVault.settings(scraperID: scraper.id)
-        await PluginConcurrency.shared.acquire()
+        guard await PluginConcurrency.shared.acquire() else { return .failure("Cancelled") }
         defer { Task { await PluginConcurrency.shared.release() } }
         do {
             let result = try await PluginRuntime.call(
@@ -508,6 +511,21 @@ final class PluginAddonURLProtocol: URLProtocol {
     static func install(in configuration: URLSessionConfiguration) {
         configuration.protocolClasses = [PluginAddonURLProtocol.self] + (configuration.protocolClasses ?? [])
     }
+
+    /// How long the app waits for a virtual add-on: a CloudStream extension's site may take
+    /// longer than an add-on's 8–10 s (a bot check first, CS3Bridge). JavaScript plugins
+    /// still stop themselves after ``PluginAddonService/timeout``.
+    static let requestTimeout: TimeInterval = 90
+
+    /// The session for virtual add-ons' requests, with ``requestTimeout``.
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = requestTimeout + 10
+        configuration.waitsForConnectivity = false
+        install(in: configuration)
+        return URLSession(configuration: configuration)
+    }()
 
     override class func canInit(with request: URLRequest) -> Bool {
         request.url.map(PluginAddonRegistry.isVirtualAddon) ?? false

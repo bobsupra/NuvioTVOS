@@ -85,6 +85,12 @@ struct UsenetWaitQueue<Element> {
         return nil
     }
 
+    /// The first non-urgent element that `matches`.
+    mutating func popFirstNormal(where matches: (Element) -> Bool) -> Element? {
+        guard let index = normal.firstIndex(where: matches) else { return nil }
+        return normal.remove(at: index)
+    }
+
     mutating func removeAll() -> [Element] {
         defer {
             urgent = []
@@ -99,6 +105,10 @@ struct UsenetWaitQueue<Element> {
 /// Each server gets up to its `maxConnections`. An article is tried on the
 /// servers in order: a missing article (430) moves on to the next server, a
 /// dropped connection is replaced and retried, a rejected login stops.
+/// Neighbouring servers with the same `priority` are a group that shares the articles: each
+/// article starts on one of them, picked in turn by their free connections, then tries the
+/// rest of the group, then the groups after it (backups, asked only for what the group
+/// before them lacks), the way Nuvio on Android TV does.
 /// A server that turns away one more connection while others are open has
 /// reached the plan's limit: the stream keeps to the connections it has.
 ///
@@ -118,6 +128,21 @@ actor UsenetConnectionPool {
     /// providers drop idle connections after one to a few minutes.
     static let maxIdle: Duration = .seconds(60)
 
+    /// A fetch waiting for a connection.
+    struct Waiter {
+        let continuation: CheckedContinuation<UsenetNNTPConnection?, Never>
+        /// A read-ahead that may share a connection with other read-ahead (pipelining).
+        let shareable: Bool
+    }
+
+    /// A connection in use, with pipelining on: how many fetches wait for its answers and
+    /// whether more may join them.
+    struct BusyConnection {
+        let connection: UsenetNNTPConnection
+        var inFlight: Int
+        var shareable: Bool
+    }
+
     private struct ServerState {
         let config: UsenetServerConfig
         /// Connections this stream may open: `maxConnections`, lowered when
@@ -127,7 +152,9 @@ actor UsenetConnectionPool {
         var open = 0
         /// Each waiter is handed a released connection directly, or nil when
         /// a slot frees up (or the pool closes) and it should try again.
-        var waiters = UsenetWaitQueue<CheckedContinuation<UsenetNNTPConnection?, Never>>()
+        var waiters = UsenetWaitQueue<Waiter>()
+        /// Connections in use, with pipelining on.
+        var busy: [ObjectIdentifier: BusyConnection] = [:]
 
         init(config: UsenetServerConfig) {
             self.config = config
@@ -138,17 +165,91 @@ actor UsenetConnectionPool {
     private var servers: [ServerState]
     private var closed = false
     private let limiter: UsenetRateLimiter?
+    /// The groups of servers sharing the articles (`groups(of:)`), first to last.
+    private let tiers: [Range<Int>]
+    /// Per group, the turn for picking where the next article starts.
+    private var turns: [UInt64]
+    /// Articles each server sent.
+    private var served: [Int]
 
     /// Connections across all servers, the limit for concurrent fetches.
     nonisolated let totalConnections: Int
+    /// The first group's connections for this stream as they stand: their settings, lowered
+    /// when a server turns one away and by the one seek previews hold. Every article is asked
+    /// for there first (later groups only fill in what it lacks), so the read-ahead keeps to these.
+    nonisolated var primaryConnections: Int { primaryLimit.value }
+    private nonisolated let primaryLimit: UsenetLimitBox
     /// The speed cap in Mbit/s, 0 for none.
     nonisolated let speedLimitMbps: Int
+    /// Read-ahead requests one connection may have on the wire at once (pipelining); 1 sends
+    /// the next request after the answer.
+    nonisolated let pipelineDepth: Int
+    private var pipelined: Bool { pipelineDepth > 1 }
 
-    init(servers: [UsenetServerConfig], speedLimitMbps: Int = 0) {
+    init(servers: [UsenetServerConfig], speedLimitMbps: Int = 0, pipelineDepth: Int = 1) {
         self.servers = servers.map { ServerState(config: $0) }
+        let tiers = Self.groups(of: servers)
+        self.tiers = tiers
+        self.turns = Array(repeating: 0, count: tiers.count)
+        self.served = Array(repeating: 0, count: servers.count)
         self.totalConnections = max(1, servers.reduce(0) { $0 + $1.maxConnections })
+        let first = tiers.first.map { servers[$0].reduce(0) { $0 + $1.maxConnections } } ?? 1
+        self.primaryLimit = UsenetLimitBox(max(1, first))
         self.speedLimitMbps = max(0, speedLimitMbps)
+        self.pipelineDepth = min(8, max(1, pipelineDepth))
         self.limiter = UsenetRateLimiter(megabitsPerSecond: speedLimitMbps)
+    }
+
+    /// The servers in groups that share the articles: neighbours with the same priority. One
+    /// without a priority is a group of its own.
+    static func groups(of servers: [UsenetServerConfig]) -> [Range<Int>] {
+        var groups: [Range<Int>] = []
+        var start = 0
+        for index in servers.indices.dropFirst() {
+            let priority = servers[index].priority
+            if priority == nil || priority != servers[index - 1].priority {
+                groups.append(start..<index)
+                start = index
+            }
+        }
+        if !servers.isEmpty { groups.append(start..<servers.count) }
+        return groups
+    }
+
+    /// Where an article starts inside a group sharing the articles: each server in turn,
+    /// as often as it has connections free (at least once), so a busier or smaller plan gets
+    /// fewer.
+    static func start(in group: Range<Int>, free: [Int], turn: UInt64) -> Int {
+        guard group.count > 1 else { return group.lowerBound }
+        let weights = free.map { max(1, $0) }
+        let total = weights.reduce(0, +)
+        var slot = Int(turn % UInt64(total))
+        for (offset, weight) in weights.enumerated() {
+            if slot < weight { return group.lowerBound + offset }
+            slot -= weight
+        }
+        return group.lowerBound
+    }
+
+    /// The servers to ask for one article: each group in order, starting inside one at
+    /// `start(in:free:turn:)` and going round it.
+    private func order() -> [Int] {
+        guard servers.count > 1 else { return Array(servers.indices) }
+        var result: [Int] = []
+        result.reserveCapacity(servers.count)
+        for (number, group) in tiers.enumerated() {
+            guard group.count > 1 else {
+                result.append(group.lowerBound)
+                continue
+            }
+            let free = group.map { servers[$0].limit - (servers[$0].open - servers[$0].idle.count) }
+            let first = Self.start(in: group, free: free, turn: turns[number])
+            turns[number] &+= 1
+            for step in 0..<group.count {
+                result.append(group.lowerBound + (first - group.lowerBound + step) % group.count)
+            }
+        }
+        return result
     }
 
     enum FetchOutcome: Sendable {
@@ -180,8 +281,13 @@ actor UsenetConnectionPool {
     }
 
     /// Fetches an article body, trying every server before giving up.
+    ///
+    /// `isIntact` checks each copy (the yEnc CRC): a damaged copy sends it on to the next
+    /// server, like a missing article. With no intact copy anywhere, the last damaged one
+    /// comes back, for the caller to tell (it checks the copy itself).
     func fetch(messageID: String, expectedBytes: Int = 0, priority: FetchPriority = .startup,
-               onProgress: (@Sendable (FetchProgress) -> Void)? = nil) async throws -> FetchOutcome {
+               onProgress: (@Sendable (FetchProgress) -> Void)? = nil,
+               isIntact: (@Sendable (Data) async -> Bool)? = nil) async throws -> FetchOutcome {
         var charged = 0
         if let limiter, expectedBytes > 0 {
             switch priority {
@@ -199,8 +305,11 @@ actor UsenetConnectionPool {
         var onConnected: (@Sendable () -> Void)?
         if let onProgress { onConnected = { @Sendable in onProgress(.connected) } }
         do {
+            // Only read-ahead shares a connection: what the player waits for never queues
+            // behind other answers.
+            let shareable = pipelined && (priority == .next || priority == .readAhead)
             switch try await run(messageID: messageID, statOnly: false, urgent: priority == .playback,
-                                 onConnected: onConnected) {
+                                 shareable: shareable, onConnected: onConnected, isIntact: isIntact) {
             case .body(let body): return .body(body)
             case .exists, .missing: return .missing
             }
@@ -230,27 +339,37 @@ actor UsenetConnectionPool {
         var configuredConnections = 0
         /// Articles a later server had after the first one didn't.
         var fallbackArticles = 0
+        /// Copies that failed their CRC, each sent on to the next server.
+        var damagedCopies = 0
         /// Connections replaced by fresh ones: dropped by the server, idle too
         /// long, or gone with another one that was dropped.
         var reconnects = 0
         var primaryHost = ""
         var serverCount = 0
+        /// Articles each server of the first group sent, when more than one shares them.
+        var shares: [UsenetServerShare] = []
     }
 
     func stats() -> Stats {
-        Stats(
+        let first = tiers.first ?? 0..<0
+        return Stats(
             busyConnections: servers.reduce(0) { $0 + max(0, $1.open - $1.idle.count) },
             openConnections: servers.reduce(0) { $0 + $1.open },
             totalConnections: servers.reduce(0) { $0 + $1.limit },
             configuredConnections: totalConnections,
             fallbackArticles: fallbackArticles,
+            damagedCopies: damagedCopies,
             reconnects: reconnects,
             primaryHost: servers.first?.config.host ?? "",
-            serverCount: servers.count
+            serverCount: servers.count,
+            shares: first.count > 1
+                ? first.map { UsenetServerShare(host: servers[$0].config.host, articles: served[$0]) }
+                : []
         )
     }
 
     private var fallbackArticles = 0
+    private var damagedCopies = 0
     private var reconnects = 0
 
     private enum Answer {
@@ -259,8 +378,11 @@ actor UsenetConnectionPool {
         case missing
     }
 
-    private func run(messageID: String, statOnly: Bool, urgent: Bool,
-                     onConnected: (@Sendable () -> Void)? = nil) async throws -> Answer {
+    private func run(messageID: String, statOnly: Bool, urgent: Bool, shareable: Bool = false,
+                     onConnected: (@Sendable () -> Void)? = nil,
+                     isIntact: (@Sendable (Data) async -> Bool)? = nil) async throws -> Answer {
+        // The last copy that failed `isIntact`, returned when no server has a better one.
+        var damaged: Data?
         var authError: UsenetNNTPError?
         // Every server turning the connection away (all connections in use,
         // maybe by another device) is not a missing article.
@@ -268,14 +390,14 @@ actor UsenetConnectionPool {
         var answered = false
         // The last time a connection failed instead of answering.
         var connectionError: UsenetNNTPError?
-        for index in servers.indices {
+        for index in order() {
             var attempt = 0
             while attempt < 3 {
                 attempt += 1
                 try Task.checkCancellation()
                 let connection: UsenetNNTPConnection
                 do {
-                    connection = try await acquire(index, urgent: urgent, onConnected: onConnected)
+                    connection = try await acquire(index, urgent: urgent, shareable: shareable, onConnected: onConnected)
                 } catch let error as UsenetNNTPError {
                     if case .authenticationFailed = error { authError = error; break }
                     if case .badGreeting = error { refusal = error; break }
@@ -293,7 +415,16 @@ actor UsenetConnectionPool {
                     } else {
                         let body = try await connection.fetchBody(messageID: messageID)
                         release(connection, to: index)
-                        if index > 0 { fallbackArticles += 1 }
+                        if let isIntact, !(await isIntact(body)) {
+                            damagedCopies += 1
+                            usenetLog.notice("usenet: \(self.servers[index].config.host, privacy: .public) sent a damaged copy of an article (CRC), asking the next server")
+                            damaged = body
+                            answered = true
+                            attempt = 3          // next server
+                            continue
+                        }
+                        if let first = tiers.first, !first.contains(index) { fallbackArticles += 1 }
+                        served[index] += 1
                         return .body(body)
                     }
                 } catch let error as UsenetNNTPError {
@@ -307,11 +438,12 @@ actor UsenetConnectionPool {
                         authError = error
                         attempt = 3
                     default:
-                        discard(connection, from: index)
+                        // With pipelining the other requests on it fail too: one reconnect.
+                        let counted = discard(connection, from: index)
                         connectionError = error
                         // The others waiting idle most likely went with it (a pause, a
                         // full buffer): the next attempt opens a fresh connection.
-                        if error.isTransient {
+                        if error.isTransient, counted {
                             reconnects += 1
                             dropIdle(index)
                         }
@@ -323,6 +455,7 @@ actor UsenetConnectionPool {
                 }
             }
         }
+        if let damaged { return .body(damaged) }
         if let authError {
             throw UsenetError.serverRejected(Self.describe(authError))
         }
@@ -347,8 +480,9 @@ actor UsenetConnectionPool {
             Task { await connection.close() }
             throw CancellationError()
         }
+        servers[index].busy[ObjectIdentifier(connection)] = nil
         servers[index].open = max(0, servers[index].open - 1)
-        servers[index].limit = max(1, servers[index].limit - 1)
+        setLimit(index, max(1, servers[index].limit - 1))
         return connection
     }
 
@@ -366,9 +500,125 @@ actor UsenetConnectionPool {
             let connections = servers[index].idle.map(\.connection)
             servers[index].idle = []
             servers[index].open = 0
+            servers[index].busy = [:]
             let waiters = servers[index].waiters.removeAll()
-            waiters.forEach { $0.resume(returning: nil) }
+            waiters.forEach { $0.continuation.resume(returning: nil) }
             Task { for connection in connections { await connection.close() } }
+        }
+    }
+
+    // MARK: - Connected ahead
+
+    /// Opens up to `count` connections to the first group of servers (spread over the ones
+    /// sharing the articles) before anything asks for an article (connecting, TLS and the
+    /// login), within their limits, and leaves them idle for the fetches to come. A fetch
+    /// already waiting gets one straight away. Returns how many opened.
+    @discardableResult
+    func connectAhead(count: Int) async -> Int {
+        guard !closed, let first = tiers.first else { return 0 }
+        let plan = Self.spread(count, over: first.map { servers[$0].limit - servers[$0].open })
+            .map { first.lowerBound + $0 }
+        guard !plan.isEmpty else { return 0 }
+        for index in plan { servers[index].open += 1 }
+        let configs = plan.map { servers[$0].config }
+        let connections = await withTaskGroup(of: (Int, UsenetNNTPConnection?).self,
+                                              returning: [(Int, UsenetNNTPConnection?)].self) { group in
+            for (number, config) in configs.enumerated() {
+                group.addTask {
+                    let connection = UsenetNNTPConnection(config: config)
+                    do {
+                        try await connection.open()
+                        return (number, connection)
+                    } catch {
+                        await connection.close()
+                        return (number, nil)
+                    }
+                }
+            }
+            var all: [(Int, UsenetNNTPConnection?)] = []
+            for await connection in group { all.append(connection) }
+            return all
+        }
+        var opened = 0
+        for (number, candidate) in connections {
+            let index = plan[number]
+            guard let connection = candidate else {
+                // Its slot is free again; shutdown() already zeroed the count.
+                if !closed {
+                    servers[index].open = max(0, servers[index].open - 1)
+                    wakeOne(index)
+                }
+                continue
+            }
+            guard !closed else {
+                Task { await connection.close() }
+                continue
+            }
+            handOver(connection, to: index)
+            opened += 1
+        }
+        return opened
+    }
+
+    /// `count` connections spread in turn over servers with `room` free each: the server of
+    /// each one, by its place in `room`.
+    static func spread(_ count: Int, over room: [Int]) -> [Int] {
+        var left = room.map { max(0, $0) }
+        var plan: [Int] = []
+        while plan.count < count, left.contains(where: { $0 > 0 }) {
+            for offset in left.indices where plan.count < count && left[offset] > 0 {
+                plan.append(offset)
+                left[offset] -= 1
+            }
+        }
+        return plan
+    }
+
+    /// Keeps idle connections a provider would drop as unused: each one idle for longer than
+    /// `after` asks about an article that doesn't exist (`STAT`, nothing downloaded) and waits
+    /// again from now. One that fails is closed and its slot freed. Returns how many closed.
+    @discardableResult
+    func keepIdleAlive(after: Duration) async -> Int {
+        guard !closed else { return 0 }
+        var dropped = 0
+        for index in servers.indices {
+            let now = ContinuousClock.now
+            let due = servers[index].idle.filter { now - $0.since > after }
+            guard !due.isEmpty else { continue }
+            servers[index].idle.removeAll { entry in due.contains { $0.connection === entry.connection } }
+            for entry in due {
+                let probe = "nuvio-keepalive-\(UInt32.random(in: 0...UInt32.max))@invalid"
+                do {
+                    _ = try await entry.connection.stat(messageID: probe)
+                    guard !closed else {
+                        Task { await entry.connection.close() }
+                        continue
+                    }
+                    handOver(entry.connection, to: index)
+                } catch {
+                    dropped += 1
+                    Task { await entry.connection.close() }
+                    // Its slot is free again; shutdown() already zeroed the count.
+                    if !closed {
+                        servers[index].open = max(0, servers[index].open - 1)
+                        wakeOne(index)
+                    }
+                }
+            }
+        }
+        return dropped
+    }
+
+    /// Connections open and waiting unused.
+    var idleConnections: Int { servers.reduce(0) { $0 + $1.idle.count } }
+
+    /// A connection no fetch holds (opened ahead, or kept alive): to the first fetch waiting,
+    /// else the idle list. Not `release`, which takes back a connection from a fetch.
+    private func handOver(_ connection: UsenetNNTPConnection, to index: Int) {
+        if let waiter = servers[index].waiters.popFirst() {
+            waiter.continuation.resume(returning: connection)
+        } else {
+            servers[index].idle.append(IdleConnection(connection: connection, since: .now))
         }
     }
 
@@ -376,7 +626,7 @@ actor UsenetConnectionPool {
 
     /// `onConnected` runs as soon as the fetch has a connection or a slot to
     /// open one: from then on it will download and isn't worth moving up.
-    private func acquire(_ index: Int, urgent: Bool,
+    private func acquire(_ index: Int, urgent: Bool, shareable: Bool = false,
                          onConnected: (@Sendable () -> Void)? = nil) async throws -> UsenetNNTPConnection {
         while true {
             guard !closed else { throw CancellationError() }
@@ -387,7 +637,7 @@ actor UsenetConnectionPool {
                     continue
                 }
                 onConnected?()
-                return connection
+                return taken(connection, at: index, shareable: shareable)
             }
             if servers[index].open < servers[index].limit {
                 servers[index].open += 1
@@ -395,7 +645,7 @@ actor UsenetConnectionPool {
                 let connection = UsenetNNTPConnection(config: servers[index].config)
                 do {
                     try await connection.open()
-                    return connection
+                    return taken(connection, at: index, shareable: shareable)
                 } catch {
                     servers[index].open -= 1
                     if let limit = Self.limitAfterRefusal(error, open: servers[index].open, limit: servers[index].limit) {
@@ -405,30 +655,77 @@ actor UsenetConnectionPool {
                             let configured = servers[index].config.maxConnections
                             usenetLog.info("usenet: \(host, privacy: .public) turned away a connection, using \(limit) of \(configured)")
                         }
-                        servers[index].limit = limit
+                        setLimit(index, limit)
                         continue
                     }
                     wakeOne(index)
                     throw error
                 }
             }
+            // Every connection in use: a read-ahead joins one that has room in its pipeline.
+            if shareable, let shared = joinable(index) {
+                servers[index].busy[ObjectIdentifier(shared)]?.inFlight += 1
+                onConnected?()
+                return shared
+            }
             let handed = await withCheckedContinuation { (continuation: CheckedContinuation<UsenetNNTPConnection?, Never>) in
-                servers[index].waiters.append(continuation, urgent: urgent)
+                servers[index].waiters.append(Waiter(continuation: continuation, shareable: shareable), urgent: urgent)
             }
             // A read-ahead cancelled while it waited (the player seeked away)
             // passes its turn on instead of downloading.
             if Task.isCancelled {
-                if let handed { release(handed, to: index) } else { wakeOne(index) }
+                if let handed {
+                    // A whole connection handed over is noted first, so giving it back counts.
+                    if pipelined, servers[index].busy[ObjectIdentifier(handed)] == nil {
+                        _ = taken(handed, at: index, shareable: false)
+                    }
+                    release(handed, to: index)
+                } else {
+                    wakeOne(index)
+                }
                 throw CancellationError()
             }
             guard let handed else { continue }      // a slot freed up: try again
+            // A connection shared from a pipeline was counted when it was handed over.
+            if pipelined, servers[index].busy[ObjectIdentifier(handed)] != nil {
+                onConnected?()
+                return handed
+            }
             if await handed.isClosed {
                 servers[index].open -= 1
                 continue
             }
             onConnected?()
-            return handed
+            return taken(handed, at: index, shareable: shareable)
         }
+    }
+
+    /// Notes a connection taken for one fetch, with pipelining on.
+    private func taken(_ connection: UsenetNNTPConnection, at index: Int, shareable: Bool) -> UsenetNNTPConnection {
+        if pipelined {
+            servers[index].busy[ObjectIdentifier(connection)] = BusyConnection(connection: connection, inFlight: 1, shareable: shareable)
+            fillPipeline(connection, at: index)
+        }
+        return connection
+    }
+
+    /// Hands a read-ahead connection to waiting read-ahead until its pipeline is full.
+    private func fillPipeline(_ connection: UsenetNNTPConnection, at index: Int) {
+        let id = ObjectIdentifier(connection)
+        while let entry = servers[index].busy[id], entry.shareable, entry.inFlight < pipelineDepth,
+              let waiter = servers[index].waiters.popFirstNormal(where: \.shareable) {
+            servers[index].busy[id]?.inFlight += 1
+            waiter.continuation.resume(returning: connection)
+        }
+    }
+
+    /// The read-ahead connection with the fewest answers pending, when one has room.
+    private func joinable(_ index: Int) -> UsenetNNTPConnection? {
+        guard pipelined else { return nil }
+        return servers[index].busy.values
+            .filter { $0.shareable && $0.inFlight < pipelineDepth }
+            .min { $0.inFlight < $1.inFlight }?
+            .connection
     }
 
     /// What a new connection the server turned away means. While other
@@ -439,6 +736,13 @@ actor UsenetConnectionPool {
     /// failure, such as a wrong password: nil. Refusals at the greeting
     /// arrive before the accepted connections finish logging in, so "open"
     /// counts those too.
+    private func setLimit(_ index: Int, _ limit: Int) {
+        servers[index].limit = limit
+        if let first = tiers.first, first.contains(index) {
+            primaryLimit.value = max(1, first.reduce(0) { $0 + servers[$1].limit })
+        }
+    }
+
     static func limitAfterRefusal(_ error: Error, open: Int, limit: Int) -> Int? {
         guard open > 0, let error = error as? UsenetNNTPError else { return nil }
         switch error {
@@ -456,8 +760,21 @@ actor UsenetConnectionPool {
             Task { await connection.close() }
             return
         }
+        if pipelined {
+            let id = ObjectIdentifier(connection)
+            // Discarded meanwhile (it failed for another fetch): nothing to give back.
+            guard var entry = servers[index].busy[id] else { return }
+            entry.inFlight -= 1
+            if entry.inFlight > 0 {
+                // Still answering others: waiting read-ahead may join them.
+                servers[index].busy[id] = entry
+                fillPipeline(connection, at: index)
+                return
+            }
+            servers[index].busy[id] = nil
+        }
         if let waiter = servers[index].waiters.popFirst() {
-            waiter.resume(returning: connection)
+            waiter.continuation.resume(returning: connection)
         } else {
             servers[index].idle.append(IdleConnection(connection: connection, since: .now))
         }
@@ -500,16 +817,23 @@ actor UsenetConnectionPool {
         return (fresh, stale)
     }
 
-    private func discard(_ connection: UsenetNNTPConnection, from index: Int) {
+    /// Closes a failed connection; false when another request on it already did (pipelining).
+    @discardableResult
+    private func discard(_ connection: UsenetNNTPConnection, from index: Int) -> Bool {
+        // With pipelining, every fetch on a failed connection discards it: only the first counts.
+        if pipelined, servers[index].busy.removeValue(forKey: ObjectIdentifier(connection)) == nil {
+            return false
+        }
         Task { await connection.close() }
         servers[index].open = max(0, servers[index].open - 1)
         wakeOne(index)
+        return true
     }
 
     /// A slot freed up (a connection closed or failed to open): the first
     /// waiter may open a new one.
     private func wakeOne(_ index: Int) {
-        servers[index].waiters.popFirst()?.resume(returning: nil)
+        servers[index].waiters.popFirst()?.continuation.resume(returning: nil)
     }
 
     static func describe(_ error: UsenetNNTPError) -> String {
@@ -525,5 +849,24 @@ actor UsenetConnectionPool {
         default:
             return L10n.string("usenet_error_generic", fallback: "The Usenet server returned an error.")
         }
+    }
+}
+
+/// The articles one server of a group sharing them sent (Playback Debug Overlay).
+struct UsenetServerShare: Equatable, Sendable {
+    var host: String
+    var articles: Int
+}
+
+/// A connection count other actors read without waiting for the pool.
+final class UsenetLimitBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Int
+
+    init(_ value: Int) { stored = value }
+
+    var value: Int {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
     }
 }

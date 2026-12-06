@@ -148,6 +148,9 @@ struct PostPlayRecommendationUiState: Equatable {
     var countdownSeconds: Int? = nil
     var isTrailerPlaying: Bool = false
     var hasAutoPlayedTrailer: Bool = false
+    /// The video is still playing through its credits: a small card names the recommendation
+    /// while the video keeps the screen. The full-screen overlay waits for the video to end.
+    var isPreviewVisible: Bool = false
 
     init(
         recommendation: PostPlayRecommendation? = nil,

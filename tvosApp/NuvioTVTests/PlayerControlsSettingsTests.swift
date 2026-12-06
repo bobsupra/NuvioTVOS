@@ -772,6 +772,56 @@ final class PlayerControlsSettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testStartupFocusMovesFromSettingsOnceThePlaybackStarts() {
+        let order: [PlayerControlFocus] = [.episodes, .subtitles, .settings]
+        XCTAssertEqual(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .settings, isLiveStream: false, transportFocusOrder: order, canMoveFocus: true
+            ),
+            .timeline,
+            "Focus the controls got before the timeline could take it must move to the timeline"
+        )
+        XCTAssertEqual(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .settings, isLiveStream: true, transportFocusOrder: order, canMoveFocus: true
+            ),
+            .episodes,
+            "A live stream starts on its first transport button"
+        )
+        XCTAssertNil(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .settings, isLiveStream: true, transportFocusOrder: [.settings], canMoveFocus: true
+            ),
+            "With only \"…\" in a live stream's row there is nowhere else to go"
+        )
+        XCTAssertNil(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .episodes, isLiveStream: false, transportFocusOrder: order, canMoveFocus: true
+            ),
+            "Focus on another control stays where it is"
+        )
+        XCTAssertNil(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: nil, isLiveStream: false, transportFocusOrder: order, canMoveFocus: true
+            )
+        )
+        XCTAssertNil(
+            PlayerControlsStartupFocusPolicy.focusAfterPlaybackStarts(
+                currentFocus: .settings, isLiveStream: false, transportFocusOrder: order, canMoveFocus: false
+            ),
+            "A menu, panel, prompt or overlay keeps focus where it is"
+        )
+        XCTAssertEqual(
+            PlayerControlsStartupFocusPolicy.initialFocus(isLiveStream: false, transportFocusOrder: order),
+            .timeline
+        )
+        XCTAssertEqual(
+            PlayerControlsStartupFocusPolicy.initialFocus(isLiveStream: true, transportFocusOrder: []),
+            .settings
+        )
+    }
+
+    @MainActor
     func testVerticalNavigationFromTimelineAndSkipSegment() {
         XCTAssertEqual(
             PlayerControlsVerticalNavigationPolicy.timelineUpTarget(transportFocusOrder: [.episodes, .subtitles, .settings]),
@@ -2854,6 +2904,54 @@ extension PlayerControlsSettingsTests {
     }
 
     @MainActor
+    func testSkipEndingWithAutoPlayStartsNextEpisodeInsteadOfSeekingToTheEnd() {
+        let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
+        let resolver = DeferredNextStreamResolver()
+        defer {
+            resolver.release(nil)
+            model.cancelStartupBenchmark()
+            model.shutdown()
+        }
+        let current = NuvioVideo(id: "series:2:20", title: "Episode 20", season: 2, episode: 20)
+        let next = NuvioVideo(id: "series:2:21", title: "Episode 21", season: 2, episode: 21, released: "2012-03-03T00:00:00.000Z")
+        model.configureNextEpisode(
+            episodes: [current, next],
+            current: current,
+            autoPlayEnabled: true,
+            autoPlayCountdownSeconds: 10,
+            resolver: { _, _ in await resolver.resolve() }
+        )
+        model.time = PlayerTime(current: 1_294, duration: 1_323.2)
+        model.status = .playing
+
+        // An IntroDB outro that ends on the file's last frame.
+        model.skipInterval(SkipInterval(startTime: 1_293.6, endTime: 1_323.2, type: "outro", provider: "introdb"))
+
+        XCTAssertTrue(model.isAdvancingEpisode)
+    }
+
+    @MainActor
+    func testSkipEndingWithoutAutoPlayStaysOnTheCurrentEpisode() {
+        let model = PlayerViewModel(sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }))
+        defer { model.shutdown() }
+        let current = NuvioVideo(id: "series:2:20", title: "Episode 20", season: 2, episode: 20)
+        let next = NuvioVideo(id: "series:2:21", title: "Episode 21", season: 2, episode: 21, released: "2012-03-03T00:00:00.000Z")
+        model.configureNextEpisode(
+            episodes: [current, next],
+            current: current,
+            autoPlayEnabled: false,
+            autoPlayCountdownSeconds: 10,
+            resolver: { _, _ in nil }
+        )
+        model.time = PlayerTime(current: 1_294, duration: 1_323.2)
+        model.status = .playing
+
+        model.skipInterval(SkipInterval(startTime: 1_293.6, endTime: 1_323.2, type: "outro", provider: "introdb"))
+
+        XCTAssertFalse(model.isAdvancingEpisode)
+    }
+
+    @MainActor
     func testNextEpisodeResolutionKeepsFreshClockAndCancelsPauseOverlayWork() async {
         let coordinator = PlaybackSessionCoordinator(aetherControllerFactory: { nil })
         let model = PlayerViewModel(
@@ -3594,6 +3692,68 @@ final class ExternalPlayerTests: XCTestCase {
             XCTAssertNotNil(player.menuIcon, player.rawValue)
         }
         XCTAssertTrue(ExternalPlayer.builtIn.isInstalled)
+    }
+
+    /// Every stream card's Play with menu reads these: each player's app is
+    /// looked up once, and its menu icon drawn once, until Nuvio is active again.
+    @MainActor
+    func testExternalPlayersAreLookedUpAndTheirIconsDrawnOnce() {
+        let cache = ExternalPlayerInstallCache()
+        var asked: [String] = []
+        cache.probe = { url in
+            asked.append(url.scheme ?? "")
+            return url.scheme == ExternalPlayer.infuse.probeScheme
+        }
+        for _ in 0..<3 {
+            XCTAssertTrue(cache.isInstalled(.builtIn))
+            XCTAssertTrue(cache.isInstalled(.infuse))
+            XCTAssertFalse(cache.isInstalled(.vlc))
+        }
+        XCTAssertEqual(asked, ["infuse", "vlc"])
+
+        let icon = cache.menuIcon(.vlc)
+        XCTAssertNotNil(icon)
+        XCTAssertTrue(icon === cache.menuIcon(.vlc), "the faded icon is drawn once")
+        XCTAssertEqual(asked, ["infuse", "vlc"])
+
+        NotificationCenter.default.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertFalse(cache.isInstalled(.vlc))
+        XCTAssertEqual(asked, ["infuse", "vlc", "vlc"], "asked again once Nuvio is active again")
+        XCTAssertFalse(icon === cache.menuIcon(.vlc))
+    }
+
+    /// The first return within six hours of opening an external player skips
+    /// Choose Profile on Return; later returns and stale marks don't.
+    func testOnlyTheFirstRecentReturnFromAnExternalPlayerCounts() throws {
+        let suiteName = "PlayerControlsSettingsTests.externalReturn"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let opened = Date(timeIntervalSince1970: 1_800_000_000)
+        let window = ExternalPlayerReturn.window
+
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened, defaults: defaults))
+
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        XCTAssertTrue(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(2 * 60 * 60), defaults: defaults))
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(2 * 60 * 60 + 5), defaults: defaults))
+
+        // The window ends at six hours exactly.
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        XCTAssertTrue(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(window - 1), defaults: defaults))
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(window), defaults: defaults))
+        XCTAssertNil(defaults.object(forKey: ExternalPlayerReturn.key))
+
+        // A clock set back since the player opened doesn't count either.
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened.addingTimeInterval(-60), defaults: defaults))
+        XCTAssertNil(defaults.object(forKey: ExternalPlayerReturn.key))
+
+        // A player that didn't open leaves nothing behind.
+        ExternalPlayerReturn.markOpened(at: opened, defaults: defaults)
+        ExternalPlayerReturn.clear(defaults: defaults)
+        XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened, defaults: defaults))
     }
 
     /// With Nuvio Branding on, the built-in player shows the chosen Nuvio icon.
@@ -4456,5 +4616,284 @@ final class PlayerQuickMenuPanelTests: XCTestCase {
         XCTAssertFalse(subtitles.content.items.isEmpty)
         XCTAssertFalse(audio.content.items.isEmpty)
         XCTAssertEqual(speed.content.items.count, PlaybackSpeed.allCases.count)
+    }
+}
+
+// MARK: - Live TV Channel Surfing (Left / Right while controls are hidden)
+
+@MainActor
+final class LiveChannelSurfingTests: XCTestCase {
+    private func makeLivePlayerModel(initialChannel: IPTVBaseChannel) -> PlayerViewModel {
+        let model = PlayerViewModel(
+            sessionCoordinator: PlaybackSessionCoordinator(
+                engineSettingProvider: { "MPVKit" },
+                loadDispatcher: { _, _, _ in }
+            )
+        )
+        model.load(
+            url: initialChannel.streamURL ?? URL(string: "https://example.test/live/\(initialChannel.id).m3u8")!,
+            meta: NuvioMeta(id: "iptv:\(initialChannel.id)", name: initialChannel.name, type: "channel"),
+            subtitle: "",
+            resumeFrom: nil
+        )
+        model.status = .playing
+        model.showControls = false
+        return model
+    }
+
+    private func makeTestLiveChannel(id: String, name: String) -> IPTVBaseChannel {
+        IPTVBaseChannel(
+            id: id,
+            sourceID: UUID(),
+            sourceName: "TestIPTV",
+            rawChannelID: id,
+            name: name,
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: nil,
+            brandColorIndex: 0,
+            logoText: id.uppercased(),
+            streamURL: URL(string: "https://example.test/live/\(id).m3u8")
+        )
+    }
+
+    private func configureLiveBridgeForSurfTests(
+        channels: [IPTVBaseChannel],
+        currentChannelID: String,
+        tunedLog: @escaping (String) -> Void
+    ) {
+        IPTVLivePlaybackBridge.shared.configure(
+            channels: channels,
+            favoriteChannelIDs: [],
+            recentChannelIDs: [],
+            currentChannelID: currentChannelID,
+            guideProvider: { _ in [] },
+            resolveStream: { channel, backupIndex, addonAttempt in
+                IPTVResolvedLiveStream(
+                    url: channel.streamURL ?? URL(string: "https://example.test/live/\(channel.id).m3u8")!,
+                    headers: [:],
+                    channel: channel,
+                    backupIndex: backupIndex,
+                    addonAttempt: addonAttempt,
+                    backupLabel: nil,
+                    programmes: []
+                )
+            },
+            onChannelTuned: { channel in
+                tunedLog(channel.id)
+            }
+        )
+    }
+
+    @MainActor
+    func testCanSurfLiveChannelsWithDirectionRequiresHiddenControlsAndMultipleChannels() {
+        XCTAssertTrue(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Buffering during consecutive channel zaps must stay eligible.
+        XCTAssertTrue(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .buffering,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Must NOT zap when on-screen controls are visible.
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: true,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Must NOT zap when paused, a panel is open, or only 1 channel exists.
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .paused,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: true,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 1,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+    }
+
+    @MainActor
+    func test3rdGenRemoteLeftRightSurfsLiveChannelsOnlyWhenControlsAreHidden() async throws {
+        defer { IPTVLivePlaybackBridge.shared.clear() }
+        let ch1 = makeTestLiveChannel(id: "c1", name: "ESPN")
+        let ch2 = makeTestLiveChannel(id: "c2", name: "CNN")
+        let ch3 = makeTestLiveChannel(id: "c3", name: "BBC")
+        var tunedIDs: [String] = []
+        configureLiveBridgeForSurfTests(channels: [ch1, ch2, ch3], currentChannelID: "c1") { tunedIDs.append($0) }
+
+        let model = makeLivePlayerModel(initialChannel: ch1)
+        defer { model.shutdown() }
+        XCTAssertTrue(model.isLiveStream)
+
+        // Press Right on 3rd Gen D-pad while controls hidden -> channel 2
+        model.handleMoveSeek(direction: .right)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertFalse(model.showControls, "Zapping must keep on-screen controls hidden")
+
+        // Rapid second Right press while still buffering/resolving -> steps sequentially to channel 3
+        model.handleMoveSeek(direction: .right)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c3")
+
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+        XCTAssertEqual(tunedIDs.last, "c3")
+
+        // Press Left -> goes back to channel 2
+        model.handleMoveSeek(direction: .left)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+
+        // Wrap Left twice from c2 -> c1 -> c3
+        model.handleMoveSeek(direction: .left)
+        model.handleMoveSeek(direction: .left)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c3")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+
+        // While controls ARE shown, pressing Left/Right must NOT zap channels
+        model.showControls = true
+        model.handleMoveSeek(direction: .right)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+
+        // Holding Left/Right briefly when controls hidden zaps once without entering hold-seek
+        model.showControls = false
+        model.beginRepeatingSkipBackward()
+        model.stopRepeatingSkip()
+        XCTAssertFalse(model.isHoldingSeek)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertFalse(model.showControls)
+    }
+
+    @MainActor
+    func test1stGenRemoteEdgeClickAndTapSurfLiveChannelsWhenControlsHidden() async throws {
+        defer { IPTVLivePlaybackBridge.shared.clear() }
+        let ch1 = makeTestLiveChannel(id: "c1", name: "Channel One")
+        let ch2 = makeTestLiveChannel(id: "c2", name: "Channel Two")
+        let ch3 = makeTestLiveChannel(id: "c3", name: "Channel Three")
+        configureLiveBridgeForSurfTests(channels: [ch1, ch2, ch3], currentChannelID: "c1") { _ in }
+
+        let model = makeLivePlayerModel(initialChannel: ch1)
+        defer { model.shutdown() }
+        XCTAssertTrue(model.isLiveStream)
+
+        // 1. Default mode (isGestureCaptureActive == false): right edge click zaps +1 without pausing
+        model.handleGCButtonA(isPressed: true, touchX: 0.8)
+        model.handleGCButtonA(isPressed: false, touchX: 0.8)
+        model.handleSelectTap()
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertEqual(model.status, .playing, "Edge click must surf channels, not toggle pause")
+
+        // 2. Gesture capture active mode (isGestureCaptureActive == true): dpad touch + select click zaps -1 (wrap to c1)
+        model.isGestureCaptureActive = true
+        model.dpadSample(x: -0.8, y: 0.0)
+        model.handleGCButtonA(isPressed: true, touchX: -0.8)
+        model.handleGCButtonA(isPressed: false, touchX: -0.8)
+        model.handleSelectTap()
+        model.dpadSample(x: 0.0, y: 0.0)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c1")
+        XCTAssertFalse(model.peekVisible)
+
+        // 3. Light edge tap without click (isGestureCaptureActive == false) zaps +1
+        model.isGestureCaptureActive = false
+        try await Task.sleep(nanoseconds: 380_000_000)
+        model.dpadSample(x: 0.8, y: 0.0)
+        model.dpadSample(x: 0.0, y: 0.0)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+
+        // 4. Center click does NOT zap channels (leaves liveZapBannerChannel unchanged / toggles play/pause)
+        model.dpadSample(x: 0.0, y: 0.0)
+        model.handleGCButtonA(isPressed: true, touchX: 0.0)
+        model.handleGCButtonA(isPressed: false, touchX: 0.0)
+        model.handleSelectTap()
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
     }
 }

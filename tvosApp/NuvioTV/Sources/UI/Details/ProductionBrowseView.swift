@@ -384,6 +384,8 @@ struct NetworkBrowseRail: View, Equatable {
 
     @State private var focusedIndex = 0
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     /// What the rail shows; `onSelect` is left out (closures can't be compared), so the page
     /// redrawing (loading, its scroll shadow) no longer rebuilds every card of every rail.
@@ -404,7 +406,7 @@ struct NetworkBrowseRail: View, Equatable {
             if movesByCA {
                 TVCAStrip(
                     index: focusedIndex,
-                    step: TmdbBrowseGridMetrics.posterWidth + TmdbBrowseGridMetrics.posterGap,
+                    step: TmdbBrowseGridMetrics.scaledWidth(cardSizeScale) + TmdbBrowseGridMetrics.posterGap,
                     animated: smoothFocus
                 ) {
                     // Lazy, as below.
@@ -770,7 +772,7 @@ struct PersonBrowseView: View {
     }
 }
 
-enum TmdbBrowseGridMetrics {
+enum TmdbBrowseGridMetrics: ScalablePosterMetrics {
     static let posterWidth: CGFloat = 210
     static let posterHeight: CGFloat = 315
     static let posterGap: CGFloat = 28
@@ -797,6 +799,8 @@ struct ProductionBrowseCard: View {
     @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
     private var cardCornerRadius: CGFloat {
         AppCardStyle.cornerRadius(for: cardCornerRadiusSetting, fallback: 16)
@@ -843,7 +847,7 @@ struct ProductionBrowseCard: View {
                                     .scaledToFill()
                             }
                         }
-                        .frame(width: TmdbBrowseGridMetrics.posterWidth, height: TmdbBrowseGridMetrics.posterHeight)
+                        .frame(width: TmdbBrowseGridMetrics.scaledWidth(cardSizeScale), height: TmdbBrowseGridMetrics.scaledHeight(cardSizeScale))
                         .clipped()
                     } else {
                         Image(systemName: "film")
@@ -851,7 +855,7 @@ struct ProductionBrowseCard: View {
                             .foregroundColor(.white.opacity(0.4))
                     }
                 }
-                .frame(width: TmdbBrowseGridMetrics.posterWidth, height: TmdbBrowseGridMetrics.posterHeight)
+                .frame(width: TmdbBrowseGridMetrics.scaledWidth(cardSizeScale), height: TmdbBrowseGridMetrics.scaledHeight(cardSizeScale))
                 .clipShape(shape)
                 .modifier(
                     LiquidGlassCardModifier(
@@ -881,7 +885,7 @@ struct ProductionBrowseCard: View {
                             .foregroundColor(.white.opacity(0.45))
                             .lineLimit(1)
                     }
-                    .frame(width: TmdbBrowseGridMetrics.posterWidth, alignment: .leading)
+                    .frame(width: TmdbBrowseGridMetrics.scaledWidth(cardSizeScale), alignment: .leading)
                 }
             }
         }

@@ -228,7 +228,7 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         case .detail: return L10n.string("tvos_settings_page_detail_subtitle", fallback: "Settings for the detail and episode screens")
         case .topshelf: return L10n.string("tvos_settings_page_top_shelf_subtitle", fallback: "What Nuvio shows on the Apple TV Home screen")
         case .cd: return L10n.string("tvos_settings_page_content_discovery_subtitle", fallback: "Manage add-ons and discovery sources")
-        case .servers: return L10n.string("tvos_settings_page_media_servers_subtitle", fallback: "Plex, Jellyfin, and network shares")
+        case .servers: return L10n.string("tvos_settings_page_media_servers_subtitle", fallback: "Plex, Jellyfin, Emby, and network shares")
         case .usenet: return L10n.string("tvos_settings_page_usenet_subtitle", fallback: "Usenet servers and performance")
         case .pb: return SettingsCategory.playback.subtitle
         case .pbPlayer: return L10n.string("tvos_settings_page_player_subtitle", fallback: "Player engine and external player")
@@ -475,6 +475,12 @@ enum SettingsKey {
     /// synced from the webapp or Android app.
     static let homeCatalogCustomTitles = "nuvio.tv.settings.layout.homeCatalogCustomTitles"
     static let homeCatalogShowType = "nuvio.tv.settings.layout.homeCatalogShowType"
+    /// When true, Home catalog rows follow each add-on's manifest order
+    /// (in configured add-on order) instead of a saved custom or synced order.
+    static let followAddonCatalogOrder = "nuvio.tv.settings.layout.followAddonCatalogOrder"
+    /// Derived per-profile map of normalized manifest URL -> ordered catalog
+    /// settings keys from the add-on's manifest. Not part of `all`.
+    static let homeCatalogAddonManifestOrder = "nuvio.tv.settings.layout.homeCatalogAddonManifestOrder"
     static let heroEnabled = "nuvio.tv.settings.layout.heroEnabled"
     /// JSON `[String]` of Home section ids selected as Grid View hero sources.
     /// Empty means all available catalog rows.
@@ -535,6 +541,10 @@ enum SettingsKey {
     static let hideUnreleased = "nuvio.tv.settings.layout.hideUnreleased"
     static let showFullDates = "nuvio.tv.settings.layout.showFullDates"
     static let detailsActionsBelowInfo = "nuvio.tv.settings.layout.detailsActionsBelowInfo"
+    /// Details action row: only the focused button is white and shows its title.
+    static let detailsFocusedButtonTitle = "nuvio.tv.settings.layout.detailsFocusedButtonTitle"
+    /// Settings → Layout → Details Page → Show Poster.
+    static let detailsShowPoster = "nuvio.tv.settings.layout.detailsShowPoster"
     /// Settings → Layout → Details Page → IMDb Parental Guide.
     static let detailsShowParentalGuide = "nuvio.tv.settings.layout.detailsShowParentalGuide"
     /// JSON `[String]` of Details page section IDs in the user's preferred order.
@@ -603,6 +613,8 @@ enum SettingsKey {
     static let p2pEnabled = "nuvio.tv.settings.integrations.p2pEnabled"
     /// Settings → Appearance → Sidebar → Live TV.
     static let nativeIPTVEnabled = "nuvio.tv.settings.integrations.nativeIPTVEnabled"
+    /// Settings → Appearance → Sidebar → Live TV Home row.
+    static let showLiveTVHomeRow = "nuvio.tv.settings.integrations.showLiveTVHomeRow"
     /// Device/profile-local acknowledgement for direct peer-to-peer playback.
     static let p2pConsentAccepted = "nuvio.tv.settings.integrations.p2pConsentAccepted"
     static let p2pHideTorrentStats = "nuvio.tv.settings.integrations.p2pHideTorrentStats"
@@ -641,16 +653,20 @@ enum SettingsKey {
     static let plexLocalRowEnabled = "nuvio.tv.settings.integrations.plexLocalRowEnabled"
 
     static let trueHDSpatialAudio = "nuvio.tv.settings.playback.trueHDSpatialAudio"
+    static let trueHDSpatialAudioLayout = "nuvio.tv.settings.playback.trueHDSpatialAudioLayout"
     static let preferDualLayerDolbyVision = "nuvio.tv.settings.playback.preferDualLayerDolbyVision"
     static let dualLayerRoute = "nuvio.tv.settings.playback.dualLayerRoute"
     static let foldsDolbyVisionFEL = "nuvio.tv.settings.playback.foldsDolbyVisionFEL"
+    static let dolbyVisionOnHDR10Mode = "nuvio.tv.settings.playback.dolbyVisionOnHDR10Mode"
     static let preferHDR10Plus = "nuvio.tv.settings.playback.preferHDR10Plus"
     static let lowResUpscaling = "nuvio.tv.settings.playback.lowResUpscaling"
     static let upscaleScaler = "nuvio.tv.settings.playback.upscaleScaler"
+    static let hdr10ToneMapTargetPeakNits = "nuvio.tv.settings.playback.hdr10ToneMapTargetPeakNits"
     static let losslessAudioBridge = "nuvio.tv.settings.playback.losslessAudioBridge"
     static let preserveSubwooferBassInStereo = "nuvio.tv.settings.playback.preserveSubwooferBassInStereo"
     static let loudnessNormalizer = "nuvio.tv.settings.playback.loudnessNormalizer"
     static let loudnessTargetPreset = "nuvio.tv.settings.playback.loudnessTargetPreset"
+    static let binauralAudio = "nuvio.tv.settings.playback.binauralAudio"
     static let playerEngine = "nuvio.tv.settings.playback.playerEngine"
     static let trickplayServer = "nuvio.tv.settings.playback.trickplayServer"
     static let externalPlayer = "nuvio.tv.settings.playback.externalPlayer"
@@ -664,6 +680,7 @@ enum SettingsKey {
     static let backgroundStreamPreFetch = "nuvio.tv.settings.playback.backgroundStreamPreFetch"
     static let cachedOnlyStreams = "nuvio.tv.settings.playback.cachedOnlyStreams"
     static let preferHardwareDecodedStreams = "nuvio.tv.settings.playback.preferHardwareDecodedStreams"
+    static let preferAV1Sources = "nuvio.tv.settings.playback.preferAV1Sources"
     static let preserveAddonStreamOrder = "nuvio.tv.settings.playback.preserveAddonStreamOrder"
     static let streamSortOption = "nuvio.tv.settings.playback.streamSortOption"
     /// Local picker preference; the shared stream sort contract does not know this mode.
@@ -682,10 +699,14 @@ enum SettingsKey {
     static let streamListExpandFocused = "nuvio.tv.settings.playback.streamListExpandFocused"
     static let streamListHideFileSize = "nuvio.tv.settings.playback.streamListHideFileSize"
     static let streamListHideAddonName = "nuvio.tv.settings.playback.streamListHideAddonName"
+    static let streamListHideTitle = "nuvio.tv.settings.playback.streamListHideTitle"
     static let streamListHideDescription = "nuvio.tv.settings.playback.streamListHideDescription"
     static let streamListSymbolIcons = "nuvio.tv.settings.playback.streamListSymbolIcons"
+    static let streamListTitleSize = "nuvio.tv.settings.playback.streamListTitleSize"
+    static let streamListTitleWeight = "nuvio.tv.settings.playback.streamListTitleWeight"
     static let streamListDetailSize = "nuvio.tv.settings.playback.streamListDetailSize"
     static let streamListBadgeSize = "nuvio.tv.settings.playback.streamListBadgeSize"
+    static let streamListBadgeSpacing = "nuvio.tv.settings.playback.streamListBadgeSpacing"
     static let streamListLogoSize = "nuvio.tv.settings.playback.streamListLogoSize"
     static let streamListSpacing = "nuvio.tv.settings.playback.streamListSpacing"
     static let streamListHeight = "nuvio.tv.settings.playback.streamListHeight"
@@ -730,6 +751,7 @@ enum SettingsKey {
     static let playerShowSubtitles = "nuvio.tv.settings.playback.showSubtitles"
     static let playerShowAudio = "nuvio.tv.settings.playback.showAudio"
     static let playerShowSpeed = "nuvio.tv.settings.playback.showSpeed"
+    static let playerShowCurrentTime = "nuvio.tv.settings.playback.showCurrentTime"
     static let playerShowFinishTime = "nuvio.tv.settings.playback.showFinishTime"
     static let shuffleAllSeries = "nuvio.tv.settings.playback.shuffleAllSeries"
     /// JSON `[String]` of player transport button ids in preferred order.
@@ -802,12 +824,12 @@ enum SettingsKey {
         profileName, profilePinEnabled, profileAutoSelectLast, profileRequireSelectionAfterBackground,
         accountSyncWatchState,
         theme, bodyColor, font, language, amoled, amoledSurfaces, reduceMotion,
-        homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
+        homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
         searchStyle, preferAddonArtworkInSearch,
         continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
         showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
         cardCornerRadius, cardSize, liquidGlassCards,
-        hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsShowParentalGuide,
+        hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsFocusedButtonTitle, detailsShowPoster, detailsShowParentalGuide,
         detailsSectionOrder, detailsSectionDisabled,
         blurUnwatchedEpisodes, hideUnwatchedEpisodeDescriptions, hideUnwatchedEpisodeTitles, revealNextEpisodeSpoilers,
         traktConnected, traktClientID, traktClientSecret, traktRedirectURI,
@@ -832,7 +854,7 @@ enum SettingsKey {
         mdbListUseTomatoes, mdbListUseMetacritic, mdbListUseTrakt,
         mdbListUseLetterboxd, mdbListUseAudience,
         mdbListUseMyAnimeList, mdbListUseTvdb,
-        debridProvider, debridApiKey, debridEnabled, p2pEnabled, p2pConsentAccepted, nativeIPTVEnabled,
+        debridProvider, debridApiKey, debridEnabled, p2pEnabled, p2pConsentAccepted, nativeIPTVEnabled, showLiveTVHomeRow,
         p2pHideTorrentStats, p2pCacheLimitGB, cloudLibraryEnabled,
         torboxAccessToken, premiumizeAccessToken, realDebridAccessToken,
         aiSubtitlesEnabled, aiSubtitlesProvider, aiSubtitlesGeminiAPIKey, aiSubtitlesGeminiModel,
@@ -844,18 +866,18 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexAccountName, plexLocalRowEnabled,
-        playerEngine, trueHDSpatialAudio, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, preferHDR10Plus, lowResUpscaling, upscaleScaler, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, dolbyVisionOnHDR10Mode, preferHDR10Plus, lowResUpscaling, upscaleScaler, hdr10ToneMapTargetPeakNits, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
-        cachedOnlyStreams, preferHardwareDecodedStreams, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
+        cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
-        streamListHideAddonName, streamListHideDescription, streamListSymbolIcons,
-        streamListDetailSize, streamListBadgeSize, streamListLogoSize, streamListSpacing, streamListHeight,
+        streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons,
+        streamListTitleSize, streamListTitleWeight, streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
         autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
         externalPlayerForwardSubtitles, assOverrideMode,
-        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowFinishTime, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
+        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowCurrentTime, playerShowFinishTime, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
         subtitleAutoSync, subtitleAutoSyncToleranceMs,
         audioDelayPersistEnabled, persistentAudioDelayMs,
@@ -1447,17 +1469,22 @@ final class SubtitleStylePresetStore: @unchecked Sendable {
 enum SubtitleLanguagePreferences {
     static let disabledValues = ["System", "None"]
     static let supportedLanguages = [
-        "English", "Arabic", "Bulgarian", "Chinese", "Croatian", "Czech",
-        "Danish", "Dutch", "Finnish", "French", "German", "Greek", "Hebrew",
-        "Hindi", "Hungarian", "Indonesian", "Italian", "Japanese", "Korean",
-        "Norwegian", "Polish", "Portuguese", "Romanian", "Russian", "Spanish",
-        "Swedish", "Thai", "Turkish", "Ukrainian", "Vietnamese"
+        "English", "Albanian", "Arabic", "Bengali", "Bosnian", "Bulgarian",
+        "Chinese", "Croatian", "Czech", "Danish", "Dutch", "Finnish", "French",
+        "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Indonesian",
+        "Italian", "Japanese", "Korean", "Lithuanian", "Norwegian", "Polish",
+        "Portuguese", "Romanian", "Russian", "Serbian", "Slovak", "Slovenian",
+        "Spanish", "Swedish", "Tamil", "Thai", "Turkish", "Ukrainian",
+        "Vietnamese"
     ]
     static let settingsOptions = ["System"] + supportedLanguages
     static let audioSettingsOptions = ["System", "Original"] + supportedLanguages
 
     private static let languageCodes: [String: [String]] = [
+        "Albanian": ["alb", "sqi", "sq"],
         "Arabic": ["ara", "ar"],
+        "Bengali": ["ben", "bn"],
+        "Bosnian": ["bos", "bs"],
         "Bulgarian": ["bul", "bg"],
         "Chinese": ["chi", "zho", "zh", "cn"],
         "Croatian": ["hrv", "hr"],
@@ -1476,13 +1503,18 @@ enum SubtitleLanguagePreferences {
         "Italian": ["ita", "it"],
         "Japanese": ["jpn", "ja"],
         "Korean": ["kor", "ko"],
+        "Lithuanian": ["lit", "lt"],
         "Norwegian": ["nor", "nb", "no"],
         "Polish": ["pol", "pl"],
         "Portuguese": ["por", "pt", "pob", "pb"],
         "Romanian": ["rum", "ron", "ro"],
         "Russian": ["rus", "ru"],
+        "Serbian": ["srp", "sr"],
+        "Slovak": ["slo", "slk", "sk"],
+        "Slovenian": ["slv", "sl"],
         "Spanish": ["spa", "es"],
         "Swedish": ["swe", "sv"],
+        "Tamil": ["tam", "ta"],
         "Thai": ["tha", "th"],
         "Turkish": ["tur", "tr"],
         "Ukrainian": ["ukr", "uk"],
@@ -1490,6 +1522,7 @@ enum SubtitleLanguagePreferences {
     ]
 
     private static let languageAliases: [String: [String]] = [
+        "Bengali": ["bangla"],
         "Chinese": ["chinese", "mandarin", "cantonese"],
         "Dutch": ["dutch", "nederlands"],
         "Greek": ["greek", "ellinika"],
@@ -1620,6 +1653,23 @@ enum SubtitleLanguagePreferences {
         let codes = languages.flatMap { exactCodes(for: $0) }
             .filter { seen.insert($0).inserted }
         return codes.isEmpty ? nil : codes.joined(separator: ",")
+    }
+
+    /// Expands display language names into ISO 639 codes alongside the original tag
+    /// so engines with smaller English-name synonym tables still match at first frame.
+    static func aetherLanguageTags(for languages: [String]) -> [String] {
+        var seen: Set<String> = []
+        var tags: [String] = []
+        for language in languages {
+            let trimmed = language.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !isDisabled(trimmed) else { continue }
+            for candidate in [trimmed] + exactCodes(for: trimmed) {
+                if seen.insert(candidate.lowercased()).inserted {
+                    tags.append(candidate)
+                }
+            }
+        }
+        return tags
     }
 
     static func preferredAudioLanguage(
@@ -3270,7 +3320,7 @@ struct ProfilePinManagementView: View {
             .padding(48)
             .loginGlassPanel()
             .overlay {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                AppPanelStyle.shape()
                     .stroke(Color.white.opacity(0.12), lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.38), radius: 32, y: 18)
@@ -3429,6 +3479,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.amoledSurfaces) private var amoledSurfaces = false
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
+    @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
     @AppStorage(SettingsKey.showCalendarTab) private var showCalendarTab = true
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
@@ -3440,12 +3491,14 @@ private struct AppearanceSettingsView: View {
     @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.original.rawValue
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
+    @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
     @State private var showingCustomPosterSettings = false
     @ObservedObject private var localeManager = AppLocaleManager.shared
 
     private let cardRadiusOptions = CardCornerRadiusOption.allCases.map(\.rawValue)
+    private let cardSizeOptions = CardSizeOption.allCases.map(\.rawValue)
 
     private var customPosterStatusSummary: String {
         let trimmedPattern = customPosterURLPattern.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3482,10 +3535,28 @@ private struct AppearanceSettingsView: View {
                 CardStyleLivePreview(
                     customPosterURLPattern: customPosterURLPattern,
                     cornerRadiusOption: CardCornerRadiusOption.from(rawValue: cardCornerRadius),
-                    isLiquidGlass: liquidGlassCards
+                    isLiquidGlass: liquidGlassCards,
+                    sizeScale: AppCardStyle.cardSizeScale(for: cardSize)
                 )
                 .id(customPosterURLPattern)
                 .settingsLeaf(.poster, section: "POSTER CARD STYLE")
+
+                SettingsOptionRow(
+                    title: L10n.string("settings_poster_card_size", fallback: "Card Size"),
+                    subtitle: L10n.string(
+                        "tvos_card_size_subtitle",
+                        fallback: "Scale posters and cards across Home, Search, Library, and Discover"
+                    ),
+                    selection: $cardSize,
+                    options: cardSizeOptions,
+                    accentColor: accentColor
+                )
+                .settingsEntryAnchor()
+                .onAppear {
+                    if CardSizeOption(rawValue: cardSize) == nil {
+                        cardSize = CardSizeOption.from(rawValue: cardSize).rawValue
+                    }
+                }
 
                 SettingsOptionRow(
                     title: L10n.string("settings_poster_card_radius", fallback: "Corner Radius"),
@@ -3497,7 +3568,6 @@ private struct AppearanceSettingsView: View {
                     options: cardRadiusOptions,
                     accentColor: accentColor
                 )
-                .settingsEntryAnchor()
                 .onAppear {
                     if CardCornerRadiusOption(rawValue: cardCornerRadius) == nil {
                         cardCornerRadius = CardCornerRadiusOption.from(rawValue: cardCornerRadius).rawValue
@@ -3569,6 +3639,18 @@ private struct AppearanceSettingsView: View {
                     accentColor: accentColor
                 )
                 .settingsLeaf(.lay, section: "Navigation Bar")
+                if nativeIPTVEnabled {
+                    SettingsToggleRow(
+                        title: L10n.string("iptv_show_home_row", fallback: "Show Live TV Row on Home"),
+                        subtitle: L10n.string(
+                            "iptv_show_home_row_subtitle",
+                            fallback: "Pin your favorite and recent Live TV channels on the Home screen"
+                        ),
+                        isOn: $showLiveTVHomeRow,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.lay, section: "Navigation Bar")
+                }
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_double_back_to_exit", fallback: "Press Back Twice to Exit"),
                     subtitle: L10n.string(
@@ -3760,6 +3842,9 @@ private struct AppearanceSettingsView: View {
         .onChange(of: cardCornerRadius) { _, _ in
             ProfileSettings.notifySettingsChanged()
         }
+        .onChange(of: cardSize) { _, _ in
+            ProfileSettings.notifySettingsChanged()
+        }
         .onChange(of: theme) { _, _ in
             ProfileSettings.notifySettingsChanged()
         }
@@ -3812,6 +3897,7 @@ private struct CustomPosterSettingsSection: View {
 
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
+    @AppStorage(SettingsKey.cardSize) private var cardSize = AppCardStyle.defaultCardSizeRaw
     @State private var customPosterURLDraft = ""
 
     private var hasConfiguredURL: Bool {
@@ -3827,7 +3913,8 @@ private struct CustomPosterSettingsSection: View {
                 CardStyleLivePreview(
                     customPosterURLPattern: customPosterURLPattern,
                     cornerRadiusOption: cornerRadiusOption,
-                    isLiquidGlass: isLiquidGlass
+                    isLiquidGlass: isLiquidGlass,
+                    sizeScale: AppCardStyle.cardSizeScale(for: cardSize)
                 )
                 .id(customPosterURLPattern)
 
@@ -3904,6 +3991,11 @@ private struct CardStyleLivePreview: View {
     let customPosterURLPattern: String
     let cornerRadiusOption: CardCornerRadiusOption
     let isLiquidGlass: Bool
+    var sizeScale: CGFloat = 1.0
+
+    private var portraitW: CGFloat { AppCardStyle.scaled(140, by: sizeScale) }
+    private var portraitH: CGFloat { AppCardStyle.scaled(210, by: sizeScale) }
+    private var landscapeW: CGFloat { AppCardStyle.scaled(373, by: sizeScale) }
 
     @State private var selectedTitle = PreviewTitle.random()
     @State private var loadedMetadata: NuvioMeta?
@@ -3978,13 +4070,13 @@ private struct CardStyleLivePreview: View {
                     CachedPosterArtwork(
                         urlString: customPortraitArtworkURL ?? previewMetadata.posterUrl,
                         fallbackURLString: customPortraitArtworkURL == nil ? nil : previewMetadata.posterUrl,
-                        width: 140,
-                        height: 210,
-                        maximumWidth: 140
+                        width: portraitW,
+                        height: portraitH,
+                        maximumWidth: portraitW
                     ) {
                         Rectangle().fill(Color.white.opacity(0.07))
                     }
-                    .frame(width: 140, height: 210)
+                    .frame(width: portraitW, height: portraitH)
                     .clipShape(RoundedRectangle(cornerRadius: portraitRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: portraitRadius, style: .continuous)
@@ -4008,7 +4100,7 @@ private struct CardStyleLivePreview: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.white.opacity(0.78))
                         .lineLimit(1)
-                        .frame(width: 140, alignment: .leading)
+                        .frame(width: portraitW, alignment: .leading)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -4020,13 +4112,13 @@ private struct CardStyleLivePreview: View {
                     CachedPosterArtwork(
                         urlString: customLandscapeArtworkURL ?? originalLandscapeArtworkURL,
                         fallbackURLString: customLandscapeArtworkURL == nil ? nil : originalLandscapeArtworkURL,
-                        width: 373,
-                        height: 210,
-                        maximumWidth: 373
+                        width: landscapeW,
+                        height: portraitH,
+                        maximumWidth: landscapeW
                     ) {
                         Rectangle().fill(Color.white.opacity(0.07))
                     }
-                    .frame(width: 373, height: 210)
+                    .frame(width: landscapeW, height: portraitH)
                     .clipShape(RoundedRectangle(cornerRadius: portraitRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: portraitRadius, style: .continuous)
@@ -4046,7 +4138,7 @@ private struct CardStyleLivePreview: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(.white.opacity(0.78))
                         .lineLimit(1)
-                        .frame(width: 373, alignment: .leading)
+                        .frame(width: landscapeW, alignment: .leading)
                 }
             }
             .padding(.vertical, 16)
@@ -4063,6 +4155,7 @@ private struct CardStyleLivePreview: View {
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.78), value: cornerRadiusOption)
         .animation(.spring(response: 0.32, dampingFraction: 0.78), value: isLiquidGlass)
+        .animation(.spring(response: 0.32, dampingFraction: 0.78), value: sizeScale)
         .task(id: selectedTitle.id) {
             loadedMetadata = nil
             do {
@@ -4631,7 +4724,7 @@ private struct SettingsFeatureSummaryCard: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 30, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 30, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 30, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
@@ -4649,8 +4742,11 @@ private struct StreamListStyleEditor: View {
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
 
     @AppStorage(SettingsKey.streamListTextScale) private var textScale = 100
+    @AppStorage(SettingsKey.streamListTitleSize) private var titleSize = StreamListStyle.TitleSize.standard.rawValue
+    @AppStorage(SettingsKey.streamListTitleWeight) private var titleWeight = StreamListStyle.TitleWeight.standard.rawValue
     @AppStorage(SettingsKey.streamListDetailSize) private var detailSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.streamListBadgeSize) private var badgeSize = StreamListStyle.Step.standard.rawValue
+    @AppStorage(SettingsKey.streamListBadgeSpacing) private var badgeSpacing = StreamListStyle.Spacing.standard.rawValue
     @AppStorage(SettingsKey.streamListLogoSize) private var logoSize = StreamListStyle.Step.standard.rawValue
     @AppStorage(SettingsKey.showAddonLogo) private var showAddonLogo = false
     @AppStorage(SettingsKey.streamNuvioBadges) private var nuvioBadges = false
@@ -4665,13 +4761,12 @@ private struct StreamListStyleEditor: View {
     @AppStorage(SettingsKey.streamListExpandFocused) private var expandFocused = false
     @AppStorage(SettingsKey.streamListHideFileSize) private var hideFileSize = false
     @AppStorage(SettingsKey.streamListHideAddonName) private var hideAddonName = false
+    @AppStorage(SettingsKey.streamListHideTitle) private var hideTitle = false
     @AppStorage(SettingsKey.streamListHideDescription) private var hideDescription = false
     @AppStorage(SettingsKey.streamListSymbolIcons) private var symbolIcons = false
 
-    @State private var streamBadgeURL = ""
-    @State private var streamBadgeImportError: String?
-    @State private var isImportingStreamBadges = false
     @State private var streamBadgeSettingsRevision = 0
+    @State private var showingBadgeManager = false
 
     private var style: StreamListStyle {
         StreamListStyle(
@@ -4680,10 +4775,13 @@ private struct StreamListStyleEditor: View {
             episodeHeader: episodeHeader, expandFocused: expandFocused,
             hideFileSize: hideFileSize,
             hideAddonName: hideAddonName,
+            hideTitle: hideTitle,
             hideDescription: hideDescription,
             symbolIcons: symbolIcons,
+            titleSize: titleSize,
+            titleWeight: titleWeight,
             detailSize: detailSize, badgeSize: badgeSize, logoSize: logoSize,
-            spacing: spacing, height: height)
+            spacing: spacing, height: height, badgeSpacing: badgeSpacing)
     }
 
     var body: some View {
@@ -4718,7 +4816,7 @@ private struct StreamListStyleEditor: View {
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(.white.opacity(0.55))
                         StreamListPreview(style: style, showAddonLogo: showAddonLogo, width: previewWidth)
-                            .id("\(streamBadgeSettingsRevision)_\(showAddonLogo)_\(hideAddonName)_\(hideDescription)_\(hideFileSize)_\(nuvioBadges)_\(symbolIcons)")
+                            .id("\(streamBadgeSettingsRevision)_\(showAddonLogo)_\(hideAddonName)_\(hideTitle)_\(hideDescription)_\(hideFileSize)_\(titleSize)_\(titleWeight)_\(nuvioBadges)_\(symbolIcons)")
                     }
                     .padding(.top, 110)
                 }
@@ -4729,20 +4827,15 @@ private struct StreamListStyleEditor: View {
         .onReceive(NotificationCenter.default.publisher(for: StreamBadgeSettingsStore.changedNotification).receive(on: RunLoop.main)) { _ in
             streamBadgeSettingsRevision &+= 1
         }
+        .fullScreenCover(isPresented: $showingBadgeManager) {
+            StreamBadgeManager(accentColor: accentColor)
+                .defaultAppStorage(ProfileSettings.current)
+        }
     }
 
     @ViewBuilder
     private var rows: some View {
         let _ = streamBadgeSettingsRevision
-        let importedRules = StreamBadgeSettingsStore.snapshot.rules
-        let placementBinding = Binding<String>(
-            get: { streamBadgePlacement == StreamBadgePlacement.top.rawValue ? "Top" : "Bottom" },
-            set: { value in
-                let placement: StreamBadgePlacement = value == "Top" ? .top : .bottom
-                streamBadgePlacement = placement.rawValue
-                StreamBadgeSettingsStore.setPlacement(placement)
-            }
-        )
 
         SettingsOptionRow(
             title: L10n.string("tvos_settings_stream_list_text_size", fallback: "Text Size"),
@@ -4755,15 +4848,26 @@ private struct StreamListStyleEditor: View {
             optionLabel: { $0 }
         )
 
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_stream_list_title_size", fallback: "Title Size"),
+            subtitle: L10n.string("tvos_settings_stream_list_title_size_subtitle", fallback: "Size of the stream title, or match details"),
+            selection: labelBinding($titleSize, StreamListStyle.TitleSize.allCases, \.label),
+            options: StreamListStyle.TitleSize.allCases.map(\.label),
+            accentColor: accentColor
+        )
+
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_stream_list_title_weight", fallback: "Title Weight"),
+            subtitle: L10n.string("tvos_settings_stream_list_title_weight_subtitle", fallback: "Font weight of the stream title"),
+            selection: labelBinding($titleWeight, StreamListStyle.TitleWeight.allCases, \.label),
+            options: StreamListStyle.TitleWeight.allCases.map(\.label),
+            accentColor: accentColor
+        )
+
         stepRow(
             title: L10n.string("tvos_settings_stream_list_detail_size", fallback: "Details Size"),
             subtitle: L10n.string("tvos_settings_stream_list_detail_size_subtitle", fallback: "The file name and details against the name"),
             value: $detailSize)
-
-        stepRow(
-            title: L10n.string("tvos_settings_stream_list_badge_size", fallback: "Badge Size"),
-            subtitle: L10n.string("tvos_settings_stream_list_badge_size_subtitle", fallback: "Imported badges and the file size"),
-            value: $badgeSize)
 
         SettingsOptionRow(
             title: L10n.string("tvos_settings_stream_list_card_size", fallback: "Card Size"),
@@ -4840,6 +4944,13 @@ private struct StreamListStyleEditor: View {
         )
 
         SettingsToggleRow(
+            title: L10n.string("tvos_settings_stream_list_hide_title", fallback: "Hide Stream Title"),
+            subtitle: L10n.string("tvos_settings_stream_list_hide_title_subtitle", fallback: "Hide the stream title when details are shown"),
+            isOn: $hideTitle,
+            accentColor: accentColor
+        )
+
+        SettingsToggleRow(
             title: L10n.string("tvos_settings_stream_list_hide_description", fallback: "Hide Description"),
             subtitle: L10n.string("tvos_settings_stream_list_hide_description_subtitle", fallback: "Hide the file name and description details"),
             isOn: $hideDescription,
@@ -4860,73 +4971,13 @@ private struct StreamListStyleEditor: View {
             accentColor: accentColor
         )
 
-        SettingsOptionRow(
-            title: L10n.string("tvos_settings_badge_placement", fallback: "Badge Placement"),
-            subtitle: L10n.string("tvos_settings_badge_placement_subtitle", fallback: "Place imported badges and file sizes above or below the stream details"),
-            selection: placementBinding,
-            options: ["Top", "Bottom"],
+        SettingsActionRow(
+            title: L10n.string("tvos_settings_manage_badges", fallback: "Manage Badges"),
+            subtitle: StreamBadgeManager.summary(useNuvioBadges: nuvioBadges),
+            value: "",
             accentColor: accentColor
-        )
-
-        SettingsToggleRow(
-            title: L10n.string("tvos_settings_nuvio_badges", fallback: "Nuvio Badges"),
-            subtitle: L10n.string("tvos_settings_nuvio_badges_subtitle", fallback: "Draw quality badges with the official Dolby, DTS, HDR10+ and Blu-ray marks and streaming service logos instead of the badge pack's images"),
-            isOn: Binding(
-                get: { nuvioBadges },
-                set: { newValue in
-                    nuvioBadges = newValue
-                    StreamBadgeSettingsStore.setUseNuvioBadges(newValue)
-                }
-            ),
-            accentColor: accentColor
-        )
-
-        SettingsToggleRow(
-            title: L10n.string("tvos_settings_addon_logo", fallback: "Add-on Logo"),
-            subtitle: L10n.string("tvos_settings_addon_logo_subtitle", fallback: "Show the source add-on logo beside each stream"),
-            isOn: Binding(
-                get: { showAddonLogo },
-                set: { newValue in
-                    showAddonLogo = newValue
-                    StreamBadgeSettingsStore.setShowAddonLogo(newValue)
-                }
-            ),
-            accentColor: accentColor
-        )
-
-        SettingsNativeTextFieldRow(
-            title: L10n.string("tvos_settings_badge_pack_url", fallback: "Badge Pack URL"),
-            subtitle: streamBadgeImportError ?? L10n.string("tvos_settings_badge_pack_url_subtitle", fallback: "Paste an Android TV-compatible JSON URL; it imports when you press Done (up to 3)"),
-            placeholder: "https://…",
-            text: $streamBadgeURL,
-            fieldWidth: 220,
-            subtitleLineLimit: 3,
-            onCommit: importStreamBadgePack
-        )
-        .opacity(isImportingStreamBadges ? 0.55 : 1)
-        .disabled(isImportingStreamBadges)
-
-        if importedRules.imports.isEmpty {
-            SettingsInfoRow(
-                title: L10n.string("tvos_settings_imported_packs", fallback: "Imported Packs"),
-                value: L10n.string("action_none", fallback: "None")
-            )
-        } else {
-            ForEach(importedRules.imports) { imported in
-                StreamBadgePackSettingsRow(
-                    badgePack: imported,
-                    accentColor: accentColor,
-                    onEnabledChange: { isEnabled in
-                        StreamBadgeSettingsStore.setSourceEnabled(
-                            imported.sourceUrl,
-                            isEnabled: isEnabled
-                        )
-                    },
-                    onDelete: {
-                        StreamBadgeSettingsStore.removeSource(imported.sourceUrl)
-                    }
-                )
-            }
+        ) {
+            showingBadgeManager = true
         }
 
         SettingsActionRow(
@@ -4965,8 +5016,11 @@ private struct StreamListStyleEditor: View {
 
     private func reset() {
         textScale = 100
+        titleSize = StreamListStyle.TitleSize.standard.rawValue
+        titleWeight = StreamListStyle.TitleWeight.standard.rawValue
         detailSize = StreamListStyle.Step.standard.rawValue
         badgeSize = StreamListStyle.Step.standard.rawValue
+        badgeSpacing = StreamListStyle.Spacing.standard.rawValue
         logoSize = StreamListStyle.Step.standard.rawValue
         showAddonLogo = false
         StreamBadgeSettingsStore.setShowAddonLogo(false)
@@ -4984,66 +5038,1024 @@ private struct StreamListStyleEditor: View {
         expandFocused = false
         hideFileSize = false
         hideAddonName = false
+        hideTitle = false
         hideDescription = false
         symbolIcons = false
     }
+}
 
-    private func importStreamBadgePack() {
-        importStreamBadgePack(from: streamBadgeURL, clearDraft: true)
+// MARK: - Manage Badges
+
+/// Stream List › Manage Badges: badges from several packs at once. It opens over the Stream
+/// List editor, and a group opens over it (`StreamBadgeGroupEditor`); Menu closes the top one.
+/// The choices are a `StreamBadgeMix`, kept per profile beside the rules.
+private struct StreamBadgeManager: View {
+    let accentColor: Color
+
+    struct OpenGroup: Identifiable {
+        let id: String
     }
 
-    private func importStreamBadgePack(from rawURL: String, clearDraft: Bool) {
-        let url = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isImportingStreamBadges, !url.isEmpty else { return }
-        isImportingStreamBadges = true
-        streamBadgeImportError = nil
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @AppStorage(SettingsKey.streamListBadgeSize) private var badgeSize = StreamListStyle.Step.standard.rawValue
+    @AppStorage(SettingsKey.streamListBadgeSpacing) private var badgeSpacing = StreamListStyle.Spacing.standard.rawValue
+    @AppStorage(SettingsKey.showAddonLogo) private var showAddonLogo = false
+    @AppStorage(SettingsKey.streamNuvioBadges) private var nuvioBadges = false
+    @AppStorage(SettingsKey.streamBadgePlacement) private var placement = StreamBadgePlacement.bottom.rawValue
+
+    @State private var revision = 0
+    /// The rules as last read; read again when the badge settings change, not on every redraw.
+    @State private var rules = StreamBadgeSettingsStore.snapshot.rules
+    @State private var packURL = ""
+    @State private var importError: String?
+    @State private var isImporting = false
+    @State private var openGroup: OpenGroup?
+    /// The group being moved (Up and Down move it, Select drops it, Menu puts it back).
+    /// While it moves, the order is kept here and saved once, when it is dropped.
+    @State private var movingGroup: String?
+    @State private var movingOrder: [String] = []
+    @FocusState private var focusedGroup: String?
+
+    var body: some View {
+        let mix = rules.mix ?? StreamBadgeSettingsStore.seededMix(for: rules)
+        let groups = Self.ordered(StreamBadgeLayout.groups(rules: rules, mix: mix), by: movingGroup == nil ? [] : movingOrder)
+
+        GeometryReader { proxy in
+            let previewWidth = max(proxy.size.width - 64 - 640 - 48 - 64, 400)
+            ZStack(alignment: .topLeading) {
+                Color.nuvioBackground(amoled: amoled, body: bodyColor)
+                    .ignoresSafeArea()
+
+                HStack(alignment: .top, spacing: 48) {
+                    ScrollViewReader { scroller in
+                        ScrollView(showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                StreamBadgeEditorTitle(
+                                    title: L10n.string("tvos_settings_manage_badges", fallback: "Manage Badges"),
+                                    subtitle: L10n.string("tvos_settings_manage_badges_subtitle", fallback: "The groups' order is the badges' order on a card")
+                                )
+
+                                Group {
+                                    packRows(rules: rules, mix: mix)
+                                }
+                                .disabled(movingGroup != nil)
+                                .opacity(movingGroup != nil ? 0.5 : 1)
+
+                                groupRows(groups)
+
+                                Group {
+                                    displayRows(mix: mix)
+                                }
+                                .disabled(movingGroup != nil)
+                                .opacity(movingGroup != nil ? 0.5 : 1)
+                            }
+                            .padding(.vertical, 38)
+                        }
+                        // A moved row keeps the focus, so the list doesn't follow it by itself:
+                        // scroll just enough to keep it on screen.
+                        .onChange(of: movingOrder) { _, _ in
+                            guard let movingGroup else { return }
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                scroller.scrollTo(movingGroup)
+                            }
+                        }
+                    }
+                    .frame(width: 640)
+                    .focusSection()
+
+                    StreamBadgePreviewColumn(
+                        showAddonLogo: showAddonLogo,
+                        width: previewWidth,
+                        refreshKey: "\(revision)_\(showAddonLogo)_\(nuvioBadges)_\(badgeSize)_\(badgeSpacing)_\(placement)"
+                    )
+                }
+                .padding(.horizontal, 64)
+            }
+        }
+        .onExitCommand {
+            if movingGroup != nil {
+                cancelMove()
+            } else {
+                dismiss()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: StreamBadgeSettingsStore.changedNotification).receive(on: RunLoop.main)) { _ in
+            rules = StreamBadgeSettingsStore.snapshot.rules
+            revision &+= 1
+        }
+        .fullScreenCover(item: $openGroup) { open in
+            StreamBadgeGroupEditor(groupKey: open.id, accentColor: accentColor)
+                .defaultAppStorage(ProfileSettings.current)
+        }
+    }
+
+    // MARK: Packs
+
+    @ViewBuilder
+    private func packRows(rules: StreamBadgeRules, mix: StreamBadgeMix) -> some View {
+        StreamBadgeSectionTitle(
+            title: L10n.string("tvos_settings_manage_badges_packs", fallback: "PACKS"),
+            trailing: L10n.string("tvos_settings_manage_badges_hold", fallback: "Hold Select for more")
+        )
+
+        ForEach(rules.imports) { pack in
+            let isOn = mix.isOn(pack: pack.sourceUrl)
+            StreamBadgeMixPackRow(
+                name: Self.packName(pack.sourceUrl),
+                detail: Self.packDetail(pack, mix: mix),
+                isOn: isOn,
+                accentColor: accentColor,
+                onToggle: { StreamBadgeSettingsStore.setPackOn(pack.sourceUrl, isOn: !isOn) },
+                onAllGroups: { on in StreamBadgeSettingsStore.setAllGroups(ofPack: pack.sourceUrl, isOn: on) },
+                onDelete: { StreamBadgeSettingsStore.removePack(pack.sourceUrl) }
+            )
+        }
+
+        SettingsNativeTextFieldRow(
+            title: L10n.string("tvos_settings_manage_badges_add_pack", fallback: "Add Badge Pack"),
+            subtitle: importError ?? String(
+                format: L10n.string("tvos_settings_manage_badges_add_pack_subtitle", fallback: "An Android TV-compatible JSON URL; it imports when you press Done (up to %d packs)"),
+                StreamBadgeRules.importLimit
+            ),
+            placeholder: "https://…",
+            text: $packURL,
+            fieldWidth: 220,
+            subtitleLineLimit: 3,
+            onCommit: importPack
+        )
+        .opacity(isImporting ? 0.55 : 1)
+        .disabled(isImporting)
+    }
+
+    private func importPack() {
+        let url = packURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isImporting, !url.isEmpty else { return }
+        isImporting = true
+        importError = nil
         Task { @MainActor in
             do {
-                _ = try await StreamBadgeSettingsStore.importRules(from: url)
-                if clearDraft {
-                    streamBadgeURL = ""
-                }
+                try await StreamBadgeSettingsStore.importPack(from: url)
+                packURL = ""
             } catch {
-                streamBadgeImportError = error.localizedDescription
+                importError = error.localizedDescription
             }
-            isImportingStreamBadges = false
+            isImporting = false
         }
+    }
+
+    // MARK: Groups
+
+    @ViewBuilder
+    private func groupRows(_ groups: [StreamBadgeLayout.Group]) -> some View {
+        StreamBadgeSectionTitle(
+            title: L10n.string("tvos_settings_manage_badges_groups", fallback: "GROUPS"),
+            trailing: movingGroup == nil
+                ? L10n.string("tvos_settings_manage_badges_hold", fallback: "Hold Select for more")
+                : L10n.string("tvos_settings_manage_badges_moving", fallback: "Up and Down move it · Select drops it")
+        )
+
+        if groups.isEmpty {
+            SettingsInfoRow(
+                title: L10n.string("tvos_settings_manage_badges_groups_title", fallback: "Groups"),
+                value: L10n.string("tvos_settings_manage_badges_no_groups", fallback: "Turn a pack on")
+            )
+        }
+
+        ForEach(Array(groups.enumerated()), id: \.element.key) { index, group in
+            let isMoving = movingGroup == group.key
+            let isDimmed = movingGroup != nil && !isMoving
+            StreamBadgeGroupRow(
+                number: index + 1,
+                group: group,
+                packName: Self.packName(group.packURL),
+                isMoving: isMoving,
+                focus: $focusedGroup,
+                accentColor: accentColor,
+                action: {
+                    if movingGroup != nil {
+                        dropMove()
+                    } else {
+                        openGroup = OpenGroup(id: group.key)
+                    }
+                },
+                onStartMove: { startMove(group.key) },
+                onToggle: { StreamBadgeSettingsStore.setGroupOn(group.key, isOn: !group.isOn) },
+                onMoveToEnd: { top in moveToEnd(group.key, top: top) },
+                onMoveCommand: { direction in step(direction) }
+            )
+            .id(group.key)
+            .disabled(isDimmed)
+            .opacity(isDimmed ? 0.5 : 1)
+        }
+    }
+
+    /// `groups` in `order` (keys), the rest after them; `order` empty: as they are.
+    static func ordered<Item: Identifiable>(_ items: [Item], by order: [String]) -> [Item] where Item.ID == String {
+        guard !order.isEmpty else { return items }
+        var rank: [String: Int] = [:]
+        for (index, key) in order.enumerated() where rank[key] == nil { rank[key] = index }
+        return items.enumerated().sorted { lhs, rhs in
+            switch (rank[lhs.element.id], rank[rhs.element.id]) {
+            case let (left?, right?): return left < right
+            case (.some, .none): return true
+            case (.none, .some): return false
+            case (.none, .none): return lhs.offset < rhs.offset
+            }
+        }.map(\.element)
+    }
+
+    private func currentGroupKeys() -> [String] {
+        let mix = rules.mix ?? StreamBadgeSettingsStore.seededMix(for: rules)
+        return StreamBadgeLayout.groups(rules: rules, mix: mix).map(\.key)
+    }
+
+    private func startMove(_ key: String) {
+        movingOrder = currentGroupKeys()
+        movingGroup = key
+        focusedGroup = key
+    }
+
+    private func step(_ direction: MoveCommandDirection) {
+        guard let moving = movingGroup, let index = movingOrder.firstIndex(of: moving) else { return }
+        let target: Int
+        switch direction {
+        case .up: target = index - 1
+        case .down: target = index + 1
+        default: return
+        }
+        guard movingOrder.indices.contains(target) else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            movingOrder.swapAt(index, target)
+        }
+    }
+
+    private func dropMove() {
+        let order = movingOrder
+        movingGroup = nil
+        if order != currentGroupKeys() {
+            StreamBadgeSettingsStore.setGroupOrder(order)
+        }
+    }
+
+    private func moveToEnd(_ key: String, top: Bool) {
+        var keys = currentGroupKeys()
+        guard let index = keys.firstIndex(of: key) else { return }
+        keys.remove(at: index)
+        if top { keys.insert(key, at: 0) } else { keys.append(key) }
+        StreamBadgeSettingsStore.setGroupOrder(keys)
+    }
+
+    private func cancelMove() {
+        movingGroup = nil
+    }
+
+    // MARK: Display
+
+    @ViewBuilder
+    private func displayRows(mix: StreamBadgeMix) -> some View {
+        StreamBadgeSectionTitle(title: L10n.string("tvos_settings_manage_badges_display", fallback: "DISPLAY"))
+
+        SettingsToggleRow(
+            title: L10n.string("tvos_settings_nuvio_badges", fallback: "Nuvio Badges"),
+            subtitle: L10n.string("tvos_settings_nuvio_badges_subtitle", fallback: "Draw quality badges with the official Dolby, DTS, HDR10+ and Blu-ray marks and streaming service logos instead of the badge pack's images"),
+            isOn: Binding(
+                get: { nuvioBadges },
+                set: { newValue in
+                    nuvioBadges = newValue
+                    StreamBadgeSettingsStore.setUseNuvioBadges(newValue)
+                }
+            ),
+            accentColor: accentColor
+        )
+
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_badge_placement", fallback: "Badge Placement"),
+            subtitle: L10n.string("tvos_settings_badge_placement_subtitle", fallback: "Place imported badges and file sizes above or below the stream details"),
+            selection: Binding(
+                get: { placement == StreamBadgePlacement.top.rawValue ? "Top" : "Bottom" },
+                set: { value in
+                    let chosen: StreamBadgePlacement = value == "Top" ? .top : .bottom
+                    placement = chosen.rawValue
+                    StreamBadgeSettingsStore.setPlacement(chosen)
+                }
+            ),
+            options: ["Top", "Bottom"],
+            accentColor: accentColor
+        )
+
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_stream_list_badge_size", fallback: "Badge Size"),
+            subtitle: L10n.string("tvos_settings_stream_list_badge_size_subtitle", fallback: "Imported badges and the file size"),
+            selection: Binding(
+                get: {
+                    (StreamListStyle.Step(rawValue: badgeSize) ?? .standard).label
+                },
+                set: { label in
+                    if let step = StreamListStyle.Step.allCases.first(where: { $0.label == label }) {
+                        badgeSize = step.rawValue
+                    }
+                }
+            ),
+            options: StreamListStyle.Step.allCases.map(\.label),
+            accentColor: accentColor
+        )
+
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_manage_badges_spacing", fallback: "Badge Spacing"),
+            subtitle: L10n.string("tvos_settings_manage_badges_spacing_subtitle", fallback: "The space between two badges on a card"),
+            selection: Binding(
+                get: { (StreamListStyle.Spacing(rawValue: badgeSpacing) ?? .standard).label },
+                set: { label in
+                    if let choice = StreamListStyle.Spacing.allCases.first(where: { $0.label == label }) {
+                        badgeSpacing = choice.rawValue
+                    }
+                }
+            ),
+            options: StreamListStyle.Spacing.allCases.map(\.label),
+            accentColor: accentColor
+        )
+
+        SettingsOptionRow(
+            title: L10n.string("tvos_settings_manage_badges_per_card", fallback: "Badges per Card"),
+            subtitle: L10n.string("tvos_settings_manage_badges_per_card_subtitle", fallback: "At most; the last groups' badges give way first"),
+            selection: Binding(
+                get: { Self.perCardLabel(mix.perCard) },
+                set: { label in
+                    let count = StreamBadgeMix.perCardChoices.first { Self.perCardLabel($0) == label } ?? 0
+                    StreamBadgeSettingsStore.setPerCard(count)
+                }
+            ),
+            options: StreamBadgeMix.perCardChoices.map(Self.perCardLabel),
+            accentColor: accentColor,
+            optionLabel: { $0 }
+        )
+
+        SettingsToggleRow(
+            title: L10n.string("tvos_settings_addon_logo", fallback: "Add-on Logo"),
+            subtitle: L10n.string("tvos_settings_addon_logo_subtitle", fallback: "Show the source add-on logo beside each stream"),
+            isOn: Binding(
+                get: { showAddonLogo },
+                set: { newValue in
+                    showAddonLogo = newValue
+                    StreamBadgeSettingsStore.setShowAddonLogo(newValue)
+                }
+            ),
+            accentColor: accentColor
+        )
+    }
+
+    // MARK: Text
+
+    static func perCardLabel(_ count: Int) -> String {
+        count > 0 ? "\(count)" : L10n.string("tvos_settings_manage_badges_per_card_all", fallback: "All")
+    }
+
+    /// `owner/repo` for a pack on GitHub, else the file's name.
+    static func packName(_ sourceUrl: String) -> String {
+        if sourceUrl.caseInsensitiveCompare(StreamBadgeSettingsStore.goldBadgePackURL) == .orderedSame {
+            return "Gold Badge Pack"
+        }
+        guard let url = URL(string: sourceUrl) else { return "Badge Pack" }
+        let parts = url.path.split(separator: "/").map(String.init)
+        let host = url.host?.lowercased() ?? ""
+        if host == "raw.githubusercontent.com" || host == "cdn.jsdelivr.net", parts.count >= 2 {
+            let owner = parts[0] == "gh" && parts.count >= 3 ? parts[1] : parts[0]
+            let repo = parts[0] == "gh" && parts.count >= 3 ? parts[2] : parts[1]
+            return "\(owner)/\(repo.split(separator: "@").first.map(String.init) ?? repo)"
+        }
+        if host == "github.com", parts.count >= 2 {
+            return "\(parts[0])/\(parts[1])"
+        }
+        let file = url.deletingPathExtension().lastPathComponent
+        return file.isEmpty ? (url.host ?? "Badge Pack") : file
+    }
+
+    static func packDetail(_ pack: StreamBadgeImport, mix: StreamBadgeMix) -> String {
+        let groups = StreamBadgeLayout.groups(of: pack, mix: mix)
+        guard mix.isOn(pack: pack.sourceUrl) else {
+            return String(
+                format: L10n.string("tvos_settings_manage_badges_pack_detail", fallback: "%d groups · %d badges"),
+                groups.count, pack.filters.count
+            )
+        }
+        return String(
+            format: L10n.string("tvos_settings_manage_badges_pack_detail_on", fallback: "%d of %d groups on · %d badges"),
+            groups.filter(\.isOn).count, groups.count, pack.filters.count
+        )
+    }
+
+    /// For the Stream List editor's Manage Badges row.
+    static func summary(useNuvioBadges: Bool) -> String {
+        let rules = StreamBadgeSettingsStore.snapshot.rules
+        guard !rules.imports.isEmpty else {
+            return L10n.string("tvos_settings_manage_badges_empty", fallback: "Add badge packs and pick their badges")
+        }
+        let mix = rules.mix ?? StreamBadgeSettingsStore.seededMix(for: rules)
+        let groups = StreamBadgeLayout.groups(rules: rules, mix: mix)
+        let packsOn = rules.imports.filter { mix.isOn(pack: $0.sourceUrl) }.count
+        var parts = [
+            "\(packsOn) of \(rules.imports.count) packs on",
+            "\(groups.filter(\.isOn).count) of \(groups.count) groups"
+        ]
+        if mix.perCard > 0 { parts.append("up to \(mix.perCard) per card") }
+        if useNuvioBadges { parts.append("Nuvio Badges") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// A badge group's badges: on or off, and their order. Opens over Manage Badges.
+private struct StreamBadgeGroupEditor: View {
+    let groupKey: String
+    let accentColor: Color
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @AppStorage(SettingsKey.showAddonLogo) private var showAddonLogo = false
+
+    @State private var revision = 0
+    @State private var rules = StreamBadgeSettingsStore.snapshot.rules
+    /// The badge being moved; while it moves, the order is kept here and saved on drop.
+    @State private var movingBadge: String?
+    @State private var movingOrder: [String] = []
+    @FocusState private var focusedBadge: String?
+
+    var body: some View {
+        let mix = rules.mix ?? StreamBadgeSettingsStore.seededMix(for: rules)
+        let groups = StreamBadgeLayout.groups(rules: rules, mix: mix)
+        let index = groups.firstIndex { $0.key == groupKey }
+
+        GeometryReader { proxy in
+            let previewWidth = max(proxy.size.width - 64 - 640 - 48 - 64, 400)
+            ZStack(alignment: .topLeading) {
+                Color.nuvioBackground(amoled: amoled, body: bodyColor)
+                    .ignoresSafeArea()
+
+                HStack(alignment: .top, spacing: 48) {
+                    ScrollViewReader { scroller in
+                        ScrollView(showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                if let index {
+                                    content(group: groups[index], index: index, groups: groups)
+                                } else {
+                                    StreamBadgeEditorTitle(
+                                        title: L10n.string("tvos_settings_manage_badges_group_gone", fallback: "Group Not Shown"),
+                                        subtitle: L10n.string("tvos_settings_manage_badges_group_gone_subtitle", fallback: "Its pack is off or was removed")
+                                    )
+                                }
+                            }
+                            .padding(.vertical, 38)
+                        }
+                        .onChange(of: movingOrder) { _, _ in
+                            guard let movingBadge else { return }
+                            withAnimation(.easeInOut(duration: 0.15)) {
+                                scroller.scrollTo(movingBadge)
+                            }
+                        }
+                    }
+                    .frame(width: 640)
+                    .focusSection()
+
+                    StreamBadgePreviewColumn(
+                        showAddonLogo: showAddonLogo,
+                        width: previewWidth,
+                        refreshKey: "\(revision)_\(showAddonLogo)"
+                    )
+                }
+                .padding(.horizontal, 64)
+            }
+        }
+        .onExitCommand {
+            if movingBadge != nil {
+                cancelMove()
+            } else {
+                dismiss()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: StreamBadgeSettingsStore.changedNotification).receive(on: RunLoop.main)) { _ in
+            rules = StreamBadgeSettingsStore.snapshot.rules
+            revision &+= 1
+        }
+    }
+
+    @ViewBuilder
+    private func content(group: StreamBadgeLayout.Group, index: Int, groups: [StreamBadgeLayout.Group]) -> some View {
+        StreamBadgeEditorTitle(
+            title: group.name,
+            subtitle: String(
+                format: L10n.string("tvos_settings_manage_badges_group_subtitle", fallback: "%@ · group %d of %d on the card"),
+                StreamBadgeManager.packName(group.packURL), index + 1, groups.count
+            )
+        )
+
+        SettingsToggleRow(
+            title: L10n.string("tvos_settings_manage_badges_show_group", fallback: "Show This Group"),
+            subtitle: L10n.string("tvos_settings_manage_badges_show_group_subtitle", fallback: "Off leaves all its badges out"),
+            isOn: Binding(
+                get: { group.isOn },
+                set: { StreamBadgeSettingsStore.setGroupOn(group.key, isOn: $0) }
+            ),
+            accentColor: accentColor
+        )
+        .disabled(movingBadge != nil)
+        .opacity(movingBadge != nil ? 0.5 : 1)
+
+        StreamBadgeSectionTitle(
+            title: L10n.string("tvos_settings_manage_badges_badges", fallback: "BADGES"),
+            trailing: movingBadge == nil
+                ? L10n.string("tvos_settings_manage_badges_hold", fallback: "Hold Select for more")
+                : L10n.string("tvos_settings_manage_badges_moving", fallback: "Up and Down move it · Select drops it")
+        )
+
+        ForEach(StreamBadgeManager.ordered(group.badges, by: movingBadge == nil ? [] : movingOrder)) { badge in
+            let isMoving = movingBadge == badge.key
+            let isDimmed = movingBadge != nil && !isMoving
+            StreamBadgeBadgeRow(
+                badge: badge,
+                groupIsOn: group.isOn,
+                isMoving: isMoving,
+                focus: $focusedBadge,
+                accentColor: accentColor,
+                action: {
+                    if movingBadge != nil {
+                        dropMove()
+                    } else {
+                        StreamBadgeSettingsStore.setBadgeOn(group: group.key, badge: badge.key, isOn: !badge.isOn)
+                    }
+                },
+                onStartMove: { startMove(badge.key) },
+                onMoveToEnd: { top in moveToEnd(badge.key, top: top) },
+                onMoveCommand: { direction in step(direction) }
+            )
+            .id(badge.key)
+            .disabled(isDimmed)
+            .opacity(isDimmed ? 0.5 : 1)
+        }
+
+        ForEach(Self.overlaps(of: group, in: groups), id: \.self) { note in
+            StreamBadgeNote(text: note)
+        }
+
+        SettingsActionRow(
+            title: L10n.string("tvos_settings_manage_badges_reset_group", fallback: "Reset Group"),
+            subtitle: L10n.string("tvos_settings_manage_badges_reset_group_subtitle", fallback: "On, with all its badges on, in the pack's order"),
+            value: L10n.string("tvos_settings_reset", fallback: "Reset"),
+            accentColor: accentColor
+        ) {
+            StreamBadgeSettingsStore.resetGroup(group.key)
+        }
+        .disabled(movingBadge != nil)
+        .opacity(movingBadge != nil ? 0.5 : 1)
+    }
+
+    /// Notes on the badges another pack's group that is on has too: a stream gets one.
+    static func overlaps(of group: StreamBadgeLayout.Group, in groups: [StreamBadgeLayout.Group]) -> [String] {
+        guard let index = groups.firstIndex(where: { $0.key == group.key }) else { return [] }
+        let names = Set(group.badges.filter(\.isOn).map { StreamBadgeLayout.sameBadgeName($0.filter.name) })
+        var notes: [String] = []
+        for (otherIndex, other) in groups.enumerated()
+        where other.key != group.key && other.isOn && other.packURL.caseInsensitiveCompare(group.packURL) != .orderedSame {
+            let shared = other.badges
+                .filter { $0.isOn && names.contains(StreamBadgeLayout.sameBadgeName($0.filter.name)) }
+                .map(\.filter.name)
+            guard !shared.isEmpty else { continue }
+            let which = otherIndex > index
+                ? L10n.string("tvos_settings_manage_badges_overlap_this", fallback: "this group's, as it is higher")
+                : L10n.string("tvos_settings_manage_badges_overlap_that", fallback: "that group's, as it is higher")
+            notes.append(String(
+                format: L10n.string("tvos_settings_manage_badges_overlap", fallback: "%@ › %@ has %@ too. A stream gets one of them: %@."),
+                StreamBadgeManager.packName(other.packURL), other.name,
+                shared.prefix(3).joined(separator: ", "), which
+            ))
+        }
+        return notes
+    }
+
+    private func currentBadgeKeys() -> [String] {
+        let mix = rules.mix ?? StreamBadgeSettingsStore.seededMix(for: rules)
+        return StreamBadgeLayout.groups(rules: rules, mix: mix)
+            .first { $0.key == groupKey }?
+            .badges.map(\.key) ?? []
+    }
+
+    private func startMove(_ key: String) {
+        movingOrder = currentBadgeKeys()
+        movingBadge = key
+        focusedBadge = key
+    }
+
+    private func step(_ direction: MoveCommandDirection) {
+        guard let moving = movingBadge, let index = movingOrder.firstIndex(of: moving) else { return }
+        let target: Int
+        switch direction {
+        case .up: target = index - 1
+        case .down: target = index + 1
+        default: return
+        }
+        guard movingOrder.indices.contains(target) else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            movingOrder.swapAt(index, target)
+        }
+    }
+
+    private func dropMove() {
+        let order = movingOrder
+        movingBadge = nil
+        if order != currentBadgeKeys() {
+            StreamBadgeSettingsStore.setBadgeOrder(group: groupKey, badges: order)
+        }
+    }
+
+    private func moveToEnd(_ key: String, top: Bool) {
+        var keys = currentBadgeKeys()
+        guard let index = keys.firstIndex(of: key) else { return }
+        keys.remove(at: index)
+        if top { keys.insert(key, at: 0) } else { keys.append(key) }
+        StreamBadgeSettingsStore.setBadgeOrder(group: groupKey, badges: keys)
+    }
+
+    private func cancelMove() {
+        movingBadge = nil
+    }
+}
+
+private struct StreamBadgeEditorTitle: View {
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .font(.system(size: 36, weight: .bold))
+                .foregroundColor(.white)
+                .lineLimit(1)
+            Text(subtitle)
+                .font(.system(size: 20, weight: .medium))
+                .foregroundColor(.white.opacity(0.62))
+                .lineLimit(2)
+        }
+        .padding(.bottom, 10)
+    }
+}
+
+private struct StreamBadgeSectionTitle: View {
+    let title: String
+    var trailing: String? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(title)
+                .font(.system(size: 17, weight: .semibold))
+                .tracking(1.4)
+            Spacer(minLength: 12)
+            if let trailing {
+                Text(trailing)
+                    .font(.system(size: 17, weight: .medium))
+                    .lineLimit(1)
+            }
+        }
+        .foregroundColor(.white.opacity(0.56))
+        .padding(.top, 12)
+    }
+}
+
+private struct StreamBadgePreviewColumn: View {
+    let showAddonLogo: Bool
+    let width: CGFloat
+    let refreshKey: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L10n.string("tvos_settings_stream_list_preview", fallback: "Live preview · sample streams"))
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(.white.opacity(0.55))
+            StreamListPreview(style: StreamListStyle.current(), showAddonLogo: showAddonLogo, width: width)
+                .id(refreshKey)
+        }
+        .padding(.top, 110)
+    }
+}
+
+/// An on/off switch drawn like `SettingsToggleRow`'s.
+private struct StreamBadgeSwitch: View {
+    let isOn: Bool
+    let accentColor: Color
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(isOn ? accentColor : Color.white.opacity(0.24))
+            .frame(width: 54, height: 30)
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Circle()
+                    .fill(isOn && accentColor == .white ? Color.black : Color.white)
+                    .frame(width: 22, height: 22)
+                    .padding(4)
+            }
+    }
+}
+
+/// A badge's image as the pack draws it, or its name until the image is there.
+private struct StreamBadgeThumb: View {
+    let filter: StreamBadgeFilter
+    var height: CGFloat = 30
+
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: height * 4)
+            } else {
+                Text(filter.name)
+                    .font(.system(size: height * 0.5, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .frame(height: height)
+                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+        }
+        .frame(height: height)
+        .task(id: filter.imageURL) {
+            let text = filter.imageURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty, let url = URL(string: text) else { return }
+            if let cached = StreamBadgeImageStore.shared.cachedImage(for: url) {
+                image = cached
+                return
+            }
+            image = await StreamBadgeImageStore.shared.image(for: url)
+        }
+    }
+}
+
+private struct StreamBadgeNote: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 20, weight: .semibold))
+            Text(text)
+                .font(.system(size: 17, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .foregroundColor(.white.opacity(0.72))
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
+        )
+    }
+}
+
+private struct StreamBadgeMixPackRow: View {
+    let name: String
+    let detail: String
+    let isOn: Bool
+    let accentColor: Color
+    let onToggle: () -> Void
+    let onAllGroups: (Bool) -> Void
+    let onDelete: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button(action: onToggle) {
+                SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                    SettingsRowText(title: name, subtitle: detail)
+                    Spacer(minLength: 16)
+                    StreamBadgeSwitch(isOn: isOn, accentColor: accentColor)
+                }
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focused($isFocused)
+            .focusEffectDisabledIfAvailable()
+            .entryLockable()
+            .contextMenu {
+                Button(L10n.string("tvos_settings_manage_badges_all_groups_on", fallback: "All Groups On")) { onAllGroups(true) }
+                Button(L10n.string("tvos_settings_manage_badges_all_groups_off", fallback: "All Groups Off")) { onAllGroups(false) }
+            }
+
+            AddonReorderButton(systemImage: "trash", disabled: false, action: onDelete)
+        }
+    }
+}
+
+private struct StreamBadgeGroupRow: View {
+    let number: Int
+    let group: StreamBadgeLayout.Group
+    let packName: String
+    let isMoving: Bool
+    let focus: FocusState<String?>.Binding
+    let accentColor: Color
+    let action: () -> Void
+    let onStartMove: () -> Void
+    let onToggle: () -> Void
+    let onMoveToEnd: (Bool) -> Void
+    let onMoveCommand: (MoveCommandDirection) -> Void
+
+    private var isFocused: Bool { focus.wrappedValue == group.key }
+
+    private var detail: String {
+        guard group.isOn else {
+            return "\(packName) · " + L10n.string("tvos_settings_manage_badges_group_off", fallback: "group off")
+        }
+        let count = group.badges.count
+        let on = group.onCount
+        return "\(packName) · " + (on == count ? "all \(count) on" : "\(on) of \(count) on")
+    }
+
+    var body: some View {
+        Button(action: action) {
+            SettingsRowShell(isFocused: isFocused || isMoving, accentColor: accentColor) {
+                Group {
+                    if isMoving {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundColor(.white)
+                    } else {
+                        Text("\(number)")
+                            .font(.system(size: 20, weight: .bold))
+                            .foregroundColor(.white.opacity(0.56))
+                    }
+                }
+                .frame(width: 30)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(group.name)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(group.isOn ? .white : .white.opacity(0.46))
+                        .lineLimit(1)
+                    Text(detail)
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundColor(.white.opacity(group.isOn ? 0.56 : 0.36))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 12)
+
+                HStack(spacing: 6) {
+                    ForEach(group.badges.filter(\.isOn).prefix(2)) { badge in
+                        StreamBadgeThumb(filter: badge.filter, height: 26)
+                    }
+                }
+                .opacity(group.isOn ? 1 : 0.45)
+
+                StreamBadgeSwitch(isOn: group.isOn, accentColor: accentColor)
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(accentColor)
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused(focus, equals: group.key)
+        .focusEffectDisabledIfAvailable()
+        .entryLockable()
+        .contextMenu {
+            if !isMoving {
+                Button(L10n.string("tvos_settings_manage_badges_move", fallback: "Move"), action: onStartMove)
+                Button(group.isOn
+                       ? L10n.string("tvos_settings_manage_badges_turn_off", fallback: "Turn Off")
+                       : L10n.string("tvos_settings_manage_badges_turn_on", fallback: "Turn On"),
+                       action: onToggle)
+                Button(L10n.string("tvos_settings_manage_badges_move_top", fallback: "Move to Top")) { onMoveToEnd(true) }
+                Button(L10n.string("tvos_settings_manage_badges_move_bottom", fallback: "Move to Bottom")) { onMoveToEnd(false) }
+            }
+        }
+        .onMoveCommand(perform: onMoveCommand)
+    }
+}
+
+private struct StreamBadgeBadgeRow: View {
+    let badge: StreamBadgeLayout.Badge
+    let groupIsOn: Bool
+    let isMoving: Bool
+    let focus: FocusState<String?>.Binding
+    let accentColor: Color
+    let action: () -> Void
+    let onStartMove: () -> Void
+    let onMoveToEnd: (Bool) -> Void
+    let onMoveCommand: (MoveCommandDirection) -> Void
+
+    private var isFocused: Bool { focus.wrappedValue == badge.key }
+
+    private var detail: String {
+        if !badge.filter.isEnabled {
+            return L10n.string("tvos_settings_manage_badges_badge_pack_off", fallback: "Off in its pack")
+        }
+        return badge.isOn
+            ? L10n.string("tvos_settings_manage_badges_badge_on", fallback: "Shown when a stream matches")
+            : L10n.string("tvos_settings_manage_badges_badge_off", fallback: "Off")
+    }
+
+    var body: some View {
+        Button(action: action) {
+            SettingsRowShell(isFocused: isFocused || isMoving, accentColor: accentColor) {
+                if isMoving {
+                    Image(systemName: "arrow.up.arrow.down")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 30)
+                }
+
+                StreamBadgeThumb(filter: badge.filter, height: 40)
+                    .opacity(badge.isOn && groupIsOn ? 1 : 0.45)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(badge.filter.name)
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(badge.isOn ? .white : .white.opacity(0.46))
+                        .lineLimit(1)
+                    Text(detail)
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundColor(.white.opacity(badge.isOn ? 0.56 : 0.36))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 12)
+
+                StreamBadgeSwitch(isOn: badge.isOn, accentColor: accentColor)
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused(focus, equals: badge.key)
+        .focusEffectDisabledIfAvailable()
+        .entryLockable()
+        .contextMenu {
+            if !isMoving {
+                Button(L10n.string("tvos_settings_manage_badges_move", fallback: "Move"), action: onStartMove)
+                Button(L10n.string("tvos_settings_manage_badges_move_top", fallback: "Move to Top")) { onMoveToEnd(true) }
+                Button(L10n.string("tvos_settings_manage_badges_move_bottom", fallback: "Move to Bottom")) { onMoveToEnd(false) }
+            }
+        }
+        .onMoveCommand(perform: onMoveCommand)
     }
 }
 
 private struct SettingsFeatureSettingsSheet<Content: View>: View {
     let title: String
     let subtitle: String
-    @ViewBuilder let content: Content
+    private let content: (ScrollViewProxy) -> Content
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+
+    init(
+        title: String,
+        subtitle: String,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.content = { _ in content() }
+    }
+
+    init(
+        title: String,
+        subtitle: String,
+        @ViewBuilder scrollableContent: @escaping (ScrollViewProxy) -> Content
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.content = scrollableContent
+    }
 
     var body: some View {
         ZStack {
             Color.nuvioBackground(amoled: amoled, body: bodyColor)
                 .ignoresSafeArea()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(title)
-                            .font(.system(size: 36, weight: .bold))
-                            .foregroundColor(.white)
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(title)
+                                .font(.system(size: 36, weight: .bold))
+                                .foregroundColor(.white)
 
-                        Text(subtitle)
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundColor(.white.opacity(0.62))
+                            Text(subtitle)
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundColor(.white.opacity(0.62))
+                        }
+
+                        content(scrollProxy)
                     }
-
-                    content
+                    .frame(width: 1_000, alignment: .leading)
+                    .padding(.horizontal, 52)
+                    .padding(.vertical, 38)
                 }
-                .frame(width: 1_000, alignment: .leading)
-                .padding(.horizontal, 52)
-                .padding(.vertical, 38)
+                .focusSection()
             }
-            .focusSection()
         }
         .onExitCommand { dismiss() }
     }
@@ -5088,6 +6100,8 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
     @AppStorage(SettingsKey.focusedPosterBackdropDelay) private var focusedPosterBackdropDelay = 3
     @AppStorage(SettingsKey.detailsActionsBelowInfo) private var detailsActionsBelowInfo = false
+    @AppStorage(SettingsKey.detailsFocusedButtonTitle) private var detailsFocusedButtonTitle = DetailsActionButtonLook.focusedButtonTitleByDefault
+    @AppStorage(SettingsKey.detailsShowPoster) private var detailsShowPoster = false
     @AppStorage(SettingsKey.detailsShowParentalGuide) private var detailsShowParentalGuide = false
     @State private var showingHomeCatalogOrderSettings = false
     @State private var showingCollectionsSettings = false
@@ -5612,6 +6626,32 @@ private struct LayoutDiscoverySettingsView: View {
 
                 SettingsToggleRow(
                     title: L10n.string(
+                        "tvos_settings_details_focused_button_title",
+                        fallback: "Focused Button Title"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_settings_details_focused_button_title_subtitle",
+                        fallback: "Only the focused action button is white and shows its title. The others show their icon."
+                    ),
+                    isOn: $detailsFocusedButtonTitle,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string(
+                        "tvos_settings_details_poster",
+                        fallback: "Show Poster"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_settings_details_poster_subtitle",
+                        fallback: "Show the title's poster beside the movie information on Details screens"
+                    ),
+                    isOn: $detailsShowPoster,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string(
                         "tvos_settings_details_parental_guide",
                         fallback: "IMDb Parental Guide"
                     ),
@@ -5740,10 +6780,11 @@ private struct LayoutDiscoverySettingsView: View {
         .fullScreenCover(isPresented: $showingHomeCatalogOrderSettings, onDismiss: refreshHomeCatalogSummaryCount) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_home_catalogs", fallback: "Home Catalogs"),
-                subtitle: L10n.string("tvos_settings_controls_catalog_and_collection_row_orde_b7069193", fallback: "Controls catalog and collection row order on Home")
-            ) {
-                HomeCatalogOrderSection(accentColor: accentColor)
-            }
+                subtitle: L10n.string("tvos_settings_controls_catalog_and_collection_row_orde_b7069193", fallback: "Controls catalog and collection row order on Home"),
+                scrollableContent: { scrollProxy in
+                    HomeCatalogOrderSection(accentColor: accentColor, scrollProxy: scrollProxy)
+                }
+            )
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .fullScreenCover(isPresented: $showingCollectionsSettings, onDismiss: refreshCollectionsSummaryCount) {
@@ -6476,6 +7517,11 @@ private func layoutVisibleHomeCatalogRows() -> [TVHomeCatalogOrder.SnapshotRow] 
         }
     }
 
+    if TVHomeCatalogOrder.isFollowAddonOrderEnabled() {
+        let pinnedCollectionIDs = Set(CollectionsStore.collections().filter(\.pinToTop).map(\.id))
+        return TVHomeCatalogOrder.applyAddonOrder(toSnapshotRows: merged, pinnedCollectionIDs: pinnedCollectionIDs)
+    }
+
     let orderKeys = TVHomeCatalogOrder.effectiveOrderKeys()
     if !orderKeys.isEmpty {
         var indexByKey: [String: Int] = [:]
@@ -6657,7 +7703,7 @@ private struct IntegrationSettingsView: View {
             store: profileStore
         )
         _p2pCacheLimitGB = AppStorage(
-            wrappedValue: 10,
+            wrappedValue: Int(TorrentSettings.defaultCacheLimitGB),
             SettingsKey.p2pCacheLimitGB,
             store: profileStore
         )
@@ -7167,7 +8213,9 @@ private struct IntegrationSettingsView: View {
             UsenetSettingsSection(accentColor: accentColor)
             .settingsLeaf(.usenet, section: nil)
 
-            JellyfinSettingsSection(accentColor: accentColor)
+            JellyfinSettingsSection(serverKind: .jellyfin, accentColor: accentColor)
+            .settingsLeaf(.servers, section: nil)
+            JellyfinSettingsSection(serverKind: .emby, accentColor: accentColor)
             .settingsLeaf(.servers, section: nil)
             PlexSettingsSection(accentColor: accentColor)
             .settingsLeaf(.servers, section: nil)
@@ -7350,6 +8398,7 @@ private struct IntegrationSettingsView: View {
             ) {
                 PluginsSettingsSection(accentColor: accentColor)
             }
+            .cs3BusyGate()
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .onChange(of: traktViewModel.mode) { _, mode in
@@ -13272,6 +14321,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.smartSubtitleMatching) private var smartSubtitleMatching = true
     @AppStorage(SettingsKey.cachedOnlyStreams) private var cachedOnlyStreams = false
     @AppStorage(SettingsKey.preferHardwareDecodedStreams) private var preferHardwareDecodedStreams = true
+    @AppStorage(SettingsKey.preferAV1Sources) private var preferAV1Sources = false
     @AppStorage(SettingsKey.preserveAddonStreamOrder) private var preserveAddonStreamOrder = false
     @AppStorage(SettingsKey.streamSortOption) private var streamSortOption = StreamSortOption.quality.rawValue
     @AppStorage(SettingsKey.recommendedStreamSort) private var recommendedStreamSort = false
@@ -13319,6 +14369,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.playerShowSubtitles) private var playerShowSubtitles = true
     @AppStorage(SettingsKey.playerShowAudio) private var playerShowAudio = true
     @AppStorage(SettingsKey.playerShowSpeed) private var playerShowSpeed = true
+    @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
     @AppStorage(SettingsKey.shuffleAllSeries) private var shuffleAllSeries = false
     @AppStorage(SettingsKey.sceneFeatureEnabled) private var sceneFeatureEnabled = true
@@ -13697,6 +14748,17 @@ private struct PlaybackSettingsView: View {
                 .settingsLeaf(.pbUpnext, section: "NEXT EPISODE")
 
                 SettingsToggleRow(
+                    title: L10n.string("player_show_current_time", fallback: "Show current time"),
+                    subtitle: L10n.string(
+                        "player_show_current_time_subtitle",
+                        fallback: "Show the Apple TV's current time in the player while playback is paused."
+                    ),
+                    isOn: $playerShowCurrentTime,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.pbIface, section: "Player interface")
+
+                SettingsToggleRow(
                     title: L10n.string("player_show_finish_time", fallback: "Show estimated finish time"),
                     subtitle: L10n.string("player_show_finish_time_subtitle", fallback: "Show when the current video is expected to finish in the player controls."),
                     isOn: $playerShowFinishTime,
@@ -14062,6 +15124,31 @@ private struct PlaybackSettingsView: View {
                 )
                 .settingsLeaf(.pbStream, section: "SOURCE FILTERS & SORTING")
 
+                let supportsNativeAV1 = AppleTVCapability.current.supportsAV1HardwareDecode
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_prefer_av1_sources", fallback: "Prefer AV1 Sources"),
+                    subtitle: supportsNativeAV1
+                        ? L10n.string(
+                            "tvos_settings_prefer_av1_sources_subtitle",
+                            fallback: "Prioritize AV1 streams over HEVC and H.264 when this Apple TV natively supports hardware AV1 decoding"
+                        )
+                        : L10n.string(
+                            "tvos_settings_prefer_av1_sources_unsupported_subtitle",
+                            fallback: "Requires an Apple TV with native hardware AV1 decoding. This Apple TV does not support hardware AV1 decode, so AV1 sources will not be prioritized here."
+                        ),
+                    isOn: Binding(
+                        get: { supportsNativeAV1 && preferAV1Sources },
+                        set: { newValue in
+                            guard supportsNativeAV1 else { return }
+                            preferAV1Sources = newValue
+                        }
+                    ),
+                    accentColor: accentColor
+                )
+                .disabled(!supportsNativeAV1)
+                .opacity(supportsNativeAV1 ? 1 : 0.46)
+                .settingsLeaf(.pbStream, section: "SOURCE FILTERS & SORTING")
+
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_preserve_addon_order", fallback: "Preserve Addon Results & Order"),
                     subtitle: L10n.string("tvos_settings_preserve_addon_order_subtitle", fallback: "Use add-on stream results directly without quality-based filtering or reordering (ideal for AIOStreams and pre-filtered setups)"),
@@ -14311,22 +15398,35 @@ private struct PlaybackSettingsView: View {
 private struct AudioVideoProcessingSettingsSection: View {
     let accentColor: Color
 
-    @AppStorage(SettingsKey.trueHDSpatialAudio) private var trueHDSpatialAudio = false
+    @AppStorage(SettingsKey.trueHDSpatialAudio) private var trueHDSpatialAudio = SpatialAudioSettings.defaultEnabled
+    @AppStorage(SettingsKey.trueHDSpatialAudioLayout) private var trueHDSpatialAudioLayout = SpatialAudioSettings.defaultLayout.rawValue
     @AppStorage(SettingsKey.losslessAudioBridge) private var losslessAudioBridge = false
     @AppStorage(SettingsKey.preserveSubwooferBassInStereo) private var preserveSubwooferBassInStereo = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
+    @AppStorage(SettingsKey.binauralAudio) private var binauralAudio = AetherPlaybackController.defaultBinauralMode
     @AppStorage(SettingsKey.preferDualLayerDolbyVision) private var preferDualLayerDolbyVision = false
     @AppStorage(SettingsKey.dualLayerRoute) private var dualLayerRoute = "softwareHost"
-    @AppStorage(SettingsKey.foldsDolbyVisionFEL) private var foldsDolbyVisionFEL = false
-    @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = true
+    @AppStorage(SettingsKey.foldsDolbyVisionFEL) private var foldsDolbyVisionFEL = true
+    @AppStorage(SettingsKey.dolbyVisionOnHDR10Mode) private var dolbyVisionOnHDR10Mode = "hdr10PlusFirst"
+    @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = AetherPlaybackController.defaultUpscalingEnabled
     @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
+    @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
     @AppStorage(SettingsKey.hybridDiskCacheEnabled) private var hybridDiskCacheEnabled = false
     @AppStorage(SettingsKey.hybridDiskCacheLimitGB) private var hybridDiskCacheLimitGB = 20
 
+    @State private var displayHasDolbyVision = false
+    @State private var isClearingVideoCache = false
+    @State private var clearedVideoCacheStatus: String?
+    @State private var videoCacheSizeBytes: Int64?
+
+    private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
+    private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
+    private let hdr10ToneMapTargets = ["off", "300", "400", "600", "800", "1000", "1500"]
     private let loudnessTargetPresets = ["standard", "night", "boost"]
+    private let binauralAudioModes = ["off", "headphones", "always"]
     private let diskCacheLimitOptions = ["5 GB", "10 GB", "20 GB", "30 GB", "50 GB"]
 
     var body: some View {
@@ -14338,14 +15438,35 @@ private struct AudioVideoProcessingSettingsSection: View {
                     fallback: "Spatial audio, lossless audio bridge, bass downmixing, and loudness normalization"
                 )
             ) {
-                SettingsToggleRow(
+                SettingsOptionRow(
                     title: L10n.string("tvos_settings_truehd_spatial_audio", fallback: "Atmos & DTS:X Spatial Audio (Beta)"),
                     subtitle: L10n.string(
                         "tvos_settings_truehd_spatial_audio_subtitle",
-                        fallback: "Render TrueHD Atmos and DTS:X to 9.1.6 using lossy APAC. Requires tvOS 26+ and AetherEngine; applies to the next playback."
+                        fallback: "Renders TrueHD Atmos and DTS:X to your speaker layout. HDMI and other direct outputs use lossless 24-bit LPCM. AirPlay uses lossy APAC. Requires AetherEngine and tvOS 26+. Applies to the next playback."
                     ),
-                    isOn: $trueHDSpatialAudio,
-                    accentColor: accentColor
+                    selection: Binding(
+                        get: {
+                            guard trueHDSpatialAudio else { return "off" }
+                            return SpatialSpeakerLayout(rawValue: trueHDSpatialAudioLayout)?.rawValue
+                                ?? SpatialAudioSettings.defaultLayout.rawValue
+                        },
+                        set: { newValue in
+                            if newValue == "off" {
+                                trueHDSpatialAudio = false
+                            } else {
+                                trueHDSpatialAudioLayout = newValue
+                                trueHDSpatialAudio = true
+                            }
+                        }
+                    ),
+                    options: spatialAudioOptions,
+                    accentColor: accentColor,
+                    optionLabel: { option in
+                        if option == "off" {
+                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
+                        }
+                        return option
+                    }
                 )
                 .settingsEntryAnchor()
                 .disabled(!SpatialAudioSettings.isSupported)
@@ -14412,6 +15533,30 @@ private struct AudioVideoProcessingSettingsSection: View {
                         }
                     )
                 }
+
+                SettingsOptionRow(
+                    title: L10n.string(
+                        "tvos_settings_binaural_audio",
+                        fallback: "Binaural Headphone Audio (Experimental)"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_settings_binaural_audio_subtitle",
+                        fallback: "AetherEngine only. Renders 5.1, 7.1, and Atmos/DTS:X into 2-channel binaural HRTF stereo for headphones. Headphones Only activates automatically for standard Bluetooth or wired headphones and leaves native Spatial Audio (e.g. AirPods) untouched."
+                    ),
+                    selection: $binauralAudio,
+                    options: binauralAudioModes,
+                    accentColor: accentColor,
+                    optionLabel: { mode in
+                        switch mode {
+                        case "headphones":
+                            return L10n.string("tvos_settings_binaural_headphones", fallback: "Headphones Only")
+                        case "always":
+                            return L10n.string("tvos_settings_binaural_always", fallback: "Always On")
+                        default:
+                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
+                        }
+                    }
+                )
             }
 
             SettingsGroup(
@@ -14474,11 +15619,51 @@ private struct AudioVideoProcessingSettingsSection: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_settings_folds_dolby_vision_fel_subtitle",
-                        fallback: "AetherEngine only. On performs full scene-by-scene Profile 7 FEL curve reshaping for HDR displays. Off uses fast Profile 8.1 fallback for instantaneous seeks on 4K remuxes."
+                        fallback: "AetherEngine only. On (default) folds Profile 7 FEL enhancement-layer luma curves scene-by-scene into the Profile 8.1 RPU on the native route. Off uses plain Profile 8.1 conversion for faster seeks on 4K remuxes."
                     ),
                     isOn: $foldsDolbyVisionFEL,
                     accentColor: accentColor
                 )
+
+                SettingsOptionRow(
+                    title: L10n.string(
+                        "tvos_settings_dv_on_hdr10_displays",
+                        fallback: "Dolby Vision on HDR10 Displays"
+                    ),
+                    subtitle: displayHasDolbyVision
+                        ? L10n.string(
+                            "tvos_settings_dv_on_hdr10_displays_dv_tv_subtitle",
+                            fallback: "AetherEngine only. Your display supports Dolby Vision natively, so this setting is not needed."
+                        )
+                        : L10n.string(
+                            "tvos_settings_dv_on_hdr10_displays_subtitle",
+                            fallback: "AetherEngine only. On HDR10-only TVs (such as Samsung), applies Dolby Vision dynamic metadata through Apple TV instead of falling back to static HDR10. HDR10+ First (default) preserves native HDR10+ when present. Applies next playback."
+                        ),
+                    selection: Binding(
+                        get: {
+                            dolbyVisionOnHDR10Modes.contains(dolbyVisionOnHDR10Mode)
+                                ? dolbyVisionOnHDR10Mode
+                                : "hdr10PlusFirst"
+                        },
+                        set: { newValue in
+                            dolbyVisionOnHDR10Mode = newValue
+                        }
+                    ),
+                    options: dolbyVisionOnHDR10Modes,
+                    accentColor: accentColor,
+                    optionLabel: { mode in
+                        switch mode {
+                        case "on":
+                            return L10n.string("tvos_settings_on", fallback: "On")
+                        case "off":
+                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
+                        default:
+                            return L10n.string("tvos_settings_dv_on_hdr10_hdr10plus_first", fallback: "HDR10+ First")
+                        }
+                    }
+                )
+                .disabled(displayHasDolbyVision)
+                .opacity(displayHasDolbyVision ? 0.46 : 1)
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_settings_upscale_scaler", fallback: "Upscaling Mode"),
@@ -14517,6 +15702,35 @@ private struct AudioVideoProcessingSettingsSection: View {
                         }
                     }
                 )
+
+                SettingsOptionRow(
+                    title: L10n.string("tvos_settings_hdr10_tone_mapping", fallback: "HDR10 Tone Mapping (BT.2390)"),
+                    subtitle: L10n.string(
+                        "tvos_settings_hdr10_tone_mapping_subtitle",
+                        fallback: "AetherEngine only (tvOS 26+). Maps high-nit HDR10 masters to your TV's peak brightness and rewrites HDR10 metadata so the TV does not dim midtones. Skips Dolby Vision and HDR10+; uses software output (E-AC-3 Atmos plays as surround bed). Applies next playback."
+                    ),
+                    selection: Binding(
+                        get: {
+                            guard AetherPlaybackController.supportsHDR10ToneMapping else { return "off" }
+                            return hdr10ToneMapTargets.contains(hdr10ToneMapTargetPeakNits)
+                                ? hdr10ToneMapTargetPeakNits
+                                : "off"
+                        },
+                        set: { newValue in
+                            hdr10ToneMapTargetPeakNits = newValue
+                        }
+                    ),
+                    options: hdr10ToneMapTargets,
+                    accentColor: accentColor,
+                    optionLabel: { option in
+                        if option == "off" {
+                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
+                        }
+                        return "\(option) nits"
+                    }
+                )
+                .disabled(!AetherPlaybackController.supportsHDR10ToneMapping)
+                .opacity(AetherPlaybackController.supportsHDR10ToneMapping ? 1 : 0.46)
             }
 
             SettingsGroup(
@@ -14553,7 +15767,55 @@ private struct AudioVideoProcessingSettingsSection: View {
                         accentColor: accentColor
                     )
                 }
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_clear_video_cache", fallback: "Clear Video Cache"),
+                    subtitle: videoCacheSubtitle,
+                    value: videoCacheActionValue,
+                    accentColor: accentColor,
+                    action: clearVideoCache
+                )
             }
+        }
+        .task {
+            #if canImport(AetherEngine)
+            displayHasDolbyVision = AetherEngine.displayCapabilities.supportsDolbyVision
+            #endif
+            videoCacheSizeBytes = await PlaybackStreamCacheManager.currentCacheSizeBytes()
+        }
+    }
+
+    private var videoCacheSubtitle: String {
+        guard let bytes = videoCacheSizeBytes, bytes > 0 else {
+            return L10n.string("tvos_settings_clear_video_cache_subtitle", fallback: "Delete all cached video from the disk.")
+        }
+        let formatted = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        return "Delete all (\(formatted)) cached video from the disk."
+    }
+
+    private var videoCacheActionValue: String {
+        if isClearingVideoCache {
+            return L10n.string("action_clearing", fallback: "Clearing…")
+        }
+        if let status = clearedVideoCacheStatus {
+            return status
+        }
+        return L10n.string("action_clear", fallback: "Clear")
+    }
+
+    private func clearVideoCache() {
+        guard !isClearingVideoCache else { return }
+        isClearingVideoCache = true
+        clearedVideoCacheStatus = nil
+        Task { @MainActor in
+            let freed = await PlaybackStreamCacheManager.shared.clearAllCache()
+            videoCacheSizeBytes = 0
+            isClearingVideoCache = false
+            clearedVideoCacheStatus = freed > 0
+                ? ByteCountFormatter.string(fromByteCount: freed, countStyle: .file) + " freed"
+                : L10n.string("action_cleared", fallback: "Cleared")
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            clearedVideoCacheStatus = nil
         }
     }
 }
@@ -15641,7 +16903,7 @@ private struct SubtitleColorRow: View {
         .padding(.horizontal, 20)
         .frame(minHeight: 74)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -15717,7 +16979,7 @@ private struct LanguagePickerWindow: View {
                         .font(.system(size: 38, weight: .semibold))
                         .foregroundColor(accentColor)
                         .frame(width: 58, height: 58)
-                        .settingsGlass(shape: Circle(), isProminent: true)
+                        .settingsItemGlass(shape: Circle(), isProminent: true)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(title)
@@ -15789,9 +17051,9 @@ private struct LanguagePickerWindow: View {
             }
             .padding(34)
             .frame(width: 900)
-            .settingsGlass(shape: RoundedRectangle(cornerRadius: 34, style: .continuous), isProminent: true)
+            .settingsGlass(shape: AppPanelStyle.shape(), isProminent: true)
             .overlay(
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                AppPanelStyle.shape()
                     .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
             )
             .onAppear {
@@ -15901,7 +17163,7 @@ private struct LanguagePickerListRow: View {
             }
             .padding(.horizontal, 24)
             .frame(height: 72)
-            .settingsGlass(shape: Capsule(), isProminent: isFocused)
+            .settingsItemGlass(shape: Capsule(), isProminent: isFocused)
             .overlay(
                 Capsule()
                     .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(isSelected ? 0.28 : 0.12), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -16678,7 +17940,7 @@ private struct LicensesAttributionsSheet: View {
                 }
                 .padding(22)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .settingsGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), isProminent: false)
+                .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), isProminent: false)
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -17298,6 +18560,7 @@ private struct SMBShareSelectionSheet: View {
 // MARK: - Jellyfin (self-hosted media servers)
 
 private struct JellyfinSettingsSection: View {
+    let serverKind: JellyfinServerKind
     let accentColor: Color
 
     @ObservedObject private var serverStore = JellyfinServerStore.shared
@@ -17306,8 +18569,17 @@ private struct JellyfinSettingsSection: View {
     @State private var isAddingServer = false
     @State private var syncingServer: JellyfinServerConfig?
 
+    init(serverKind: JellyfinServerKind = .jellyfin, accentColor: Color) {
+        self.serverKind = serverKind
+        self.accentColor = accentColor
+    }
+
+    private var filteredServers: [JellyfinServerConfig] {
+        serverStore.servers.filter { $0.serverKind == serverKind }
+    }
+
     private var connectedServers: [JellyfinServerConfig] {
-        serverStore.servers.filter { sessionManager.connectionState(for: $0.id).isConnected }
+        filteredServers.filter { sessionManager.connectionState(for: $0.id).isConnected }
     }
 
     private var statusTitle: String {
@@ -17318,17 +18590,39 @@ private struct JellyfinSettingsSection: View {
         if !connectedServers.isEmpty {
             return L10n.string("jellyfin_status_connected_subtitle", fallback: "This profile can browse and play the server's library.")
         }
-        return serverStore.servers.isEmpty
+        return filteredServers.isEmpty
             ? L10n.string("jellyfin_status_no_servers_subtitle", fallback: "Add a server below to browse and play its library.")
             : L10n.string("jellyfin_status_disconnected_subtitle", fallback: "Connect a server below to browse and play its library.")
     }
 
+    private var groupTitle: String {
+        switch serverKind {
+        case .jellyfin:
+            return L10n.string("jellyfin_group_title", fallback: "Jellyfin")
+        case .emby:
+            return L10n.string("emby_group_title", fallback: "Emby")
+        }
+    }
+
+    private var groupSubtitle: String {
+        switch serverKind {
+        case .jellyfin:
+            return L10n.string("jellyfin_group_subtitle", fallback: "Browse and play a self-hosted Jellyfin server's library")
+        case .emby:
+            return L10n.string("emby_group_subtitle", fallback: "Sign in to an Emby server to show its streams and library")
+        }
+    }
+
+    private var integrationLogo: IntegrationLogo {
+        serverKind == .emby ? .emby : .jellyfin
+    }
+
     var body: some View {
         SettingsGroup(
-            title: L10n.string("jellyfin_group_title", fallback: "Jellyfin"),
-            subtitle: L10n.string("jellyfin_group_subtitle", fallback: "Browse and play a self-hosted Jellyfin server's library")
+            title: groupTitle,
+            subtitle: groupSubtitle
         ) {
-            IntegrationStatusRow(logo: .jellyfin, title: statusTitle, subtitle: statusSubtitle)
+            IntegrationStatusRow(logo: integrationLogo, title: statusTitle, subtitle: statusSubtitle)
 
             SettingsActionRow(
                 title: L10n.string("jellyfin_add_server", fallback: "Add Server"),
@@ -17339,7 +18633,7 @@ private struct JellyfinSettingsSection: View {
                 isAddingServer = true
             }
 
-            ForEach(serverStore.servers) { server in
+            ForEach(filteredServers) { server in
                 JellyfinServerRow(
                     server: server,
                     accentColor: accentColor,
@@ -17359,11 +18653,11 @@ private struct JellyfinSettingsSection: View {
             }
         }
         .sheet(isPresented: $isAddingServer) {
-            JellyfinServerEditSheet(server: nil, accentColor: accentColor)
+            JellyfinServerEditSheet(server: nil, serverKind: serverKind, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .sheet(item: $editingServer) { server in
-            JellyfinServerEditSheet(server: server, accentColor: accentColor)
+            JellyfinServerEditSheet(server: server, serverKind: server.serverKind, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .sheet(item: $syncingServer) { server in
@@ -17481,6 +18775,7 @@ private struct JellyfinServerRow: View {
 /// Keychain; in `.apiKey` mode the pasted key is written as-is.
 private struct JellyfinServerEditSheet: View {
     let server: JellyfinServerConfig?
+    let serverKind: JellyfinServerKind
     let accentColor: Color
 
     @Environment(\.dismiss) private var dismiss
@@ -17499,17 +18794,37 @@ private struct JellyfinServerEditSheet: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var saveGeneration: UInt64 = 0
 
-    init(server: JellyfinServerConfig?, accentColor: Color) {
+    init(server: JellyfinServerConfig?, serverKind: JellyfinServerKind = .jellyfin, accentColor: Color) {
         self.server = server
+        let resolvedKind = server?.serverKind ?? serverKind
+        self.serverKind = resolvedKind
         self.accentColor = accentColor
         _displayName = State(initialValue: server?.displayName ?? "")
         _baseURLString = State(initialValue: server?.baseURLString ?? "")
-        _authKind = State(initialValue: server?.authKind ?? .apiKey)
+        _authKind = State(initialValue: server?.authKind ?? resolvedKind.defaultAuthKind)
         _username = State(initialValue: server?.username ?? "")
         let storedToken = server.map { JellyfinCredentialStore.token(forServerID: $0.id) } ?? ""
         _password = State(initialValue: server?.authKind == .login ? storedToken : "")
         _apiKey = State(initialValue: server?.authKind == .apiKey ? storedToken : "")
         _syncAutomatically = State(initialValue: server?.syncAutomatically ?? true)
+    }
+
+    private var connectionSubtitle: String {
+        switch serverKind {
+        case .jellyfin:
+            return L10n.string("jellyfin_connection_subtitle", fallback: "URL of the Jellyfin server")
+        case .emby:
+            return L10n.string("emby_connection_subtitle", fallback: "URL of the Emby server")
+        }
+    }
+
+    private var authenticationSubtitle: String {
+        switch serverKind {
+        case .jellyfin:
+            return L10n.string("jellyfin_authentication_subtitle", fallback: "An API key (Dashboard → API Keys) avoids typing a password on the Apple TV keyboard")
+        case .emby:
+            return L10n.string("emby_authentication_subtitle", fallback: "Sign in with your Emby username and password, or use an API key")
+        }
     }
 
     var body: some View {
@@ -17524,12 +18839,12 @@ private struct JellyfinServerEditSheet: View {
 
                     SettingsGroup(
                         title: L10n.string("smb_connection", fallback: "Connection"),
-                        subtitle: L10n.string("jellyfin_connection_subtitle", fallback: "URL of the Jellyfin server")
+                        subtitle: connectionSubtitle
                     ) {
                         SettingsNativeTextFieldRow(
                             title: L10n.string("smb_display_name", fallback: "Name"),
                             subtitle: L10n.string("smb_display_name_subtitle", fallback: "Shown in Settings and on Home"),
-                            placeholder: "Living Room Server",
+                            placeholder: serverKind == .emby ? "Emby Server" : "Living Room Server",
                             text: $displayName
                         )
                         SettingsNativeTextFieldRow(
@@ -17542,7 +18857,7 @@ private struct JellyfinServerEditSheet: View {
 
                     SettingsGroup(
                         title: L10n.string("smb_authentication", fallback: "Authentication"),
-                        subtitle: L10n.string("jellyfin_authentication_subtitle", fallback: "An API key (Dashboard → API Keys) avoids typing a password on the Apple TV keyboard")
+                        subtitle: authenticationSubtitle
                     ) {
                         SettingsChoiceRow(
                             title: L10n.string("smb_auth_mode", fallback: "Sign-in Method"),
@@ -17620,12 +18935,28 @@ private struct JellyfinServerEditSheet: View {
         .onDisappear(perform: cancelPendingSave)
     }
 
+    private var normalizedBaseURL: URL? {
+        let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        guard let url = URL(string: candidate),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
+    }
+
     private var canSave: Bool {
         guard !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              URL(string: baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)) != nil else { return false }
+              normalizedBaseURL != nil else { return false }
         switch authKind {
         case .apiKey: return !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .login: return !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+        case .login:
+            let hasUsername = !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return serverKind == .emby ? hasUsername : (hasUsername && !password.isEmpty)
         }
     }
 
@@ -17633,13 +18964,13 @@ private struct JellyfinServerEditSheet: View {
         Binding(
             get: { authKind.title },
             set: { title in
-                authKind = JellyfinAuthKind.allCases.first { $0.title == title } ?? .apiKey
+                authKind = JellyfinAuthKind.allCases.first { $0.title == title } ?? serverKind.defaultAuthKind
             }
         )
     }
 
     private func save() {
-        guard let baseURL = URL(string: baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+        guard let baseURL = normalizedBaseURL else { return }
         cancelPendingSave()
         let generation = saveGeneration
         isSaving = true
@@ -17647,6 +18978,7 @@ private struct JellyfinServerEditSheet: View {
         let id = server?.id ?? UUID().uuidString
         let trimmedName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
 
+        let selectedKind = serverKind
         let selectedAuthKind = authKind
         let selectedAPIKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let selectedUsername = username
@@ -17663,14 +18995,42 @@ private struct JellyfinServerEditSheet: View {
             do {
                 let token: String
                 let userId: String
+                let resolvedBaseURL: URL
                 switch selectedAuthKind {
                 case .apiKey:
                     token = selectedAPIKey
-                    userId = try await JellyfinClient.currentUserId(baseURL: baseURL, apiKey: token, username: selectedUsername)
+                    let resolved = try await JellyfinClient.resolveAPIKey(
+                        baseURL: baseURL,
+                        apiKey: token,
+                        username: selectedUsername,
+                        serverKind: selectedKind
+                    )
+                    userId = resolved.userId
+                    resolvedBaseURL = resolved.resolvedBaseURL
                 case .login:
-                    let result = try await JellyfinSessionManager.login(baseURL: baseURL, username: selectedUsername, password: selectedPassword)
-                    token = result.accessToken
-                    userId = result.userId
+                    let existingToken = server.map { JellyfinCredentialStore.token(forServerID: $0.id) } ?? ""
+                    let trimmedUsername = selectedUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let existing = server,
+                       existing.authKind == .login,
+                       !existingToken.isEmpty,
+                       !existing.userId.isEmpty,
+                       selectedPassword == existingToken,
+                       trimmedUsername == existing.username,
+                       JellyfinClient.trimmedBaseURL(baseURL) == JellyfinClient.trimmedBaseURL(existing.baseURL ?? baseURL) {
+                        token = existingToken
+                        userId = existing.userId
+                        resolvedBaseURL = existing.baseURL ?? baseURL
+                    } else {
+                        let result = try await JellyfinSessionManager.login(
+                            baseURL: baseURL,
+                            username: selectedUsername,
+                            password: selectedPassword,
+                            serverKind: selectedKind
+                        )
+                        token = result.accessToken
+                        userId = result.userId
+                        resolvedBaseURL = result.resolvedBaseURL
+                    }
                 }
 
                 guard !Task.isCancelled, generation == saveGeneration else { return }
@@ -17678,7 +19038,8 @@ private struct JellyfinServerEditSheet: View {
                 let config = JellyfinServerConfig(
                     id: id,
                     displayName: trimmedName,
-                    baseURLString: baseURL.absoluteString,
+                    baseURLString: resolvedBaseURL.absoluteString,
+                    serverKind: selectedKind,
                     authKind: selectedAuthKind,
                     username: selectedUsername.trimmingCharacters(in: .whitespacesAndNewlines),
                     userId: userId,
@@ -17689,6 +19050,10 @@ private struct JellyfinServerEditSheet: View {
                 )
                 JellyfinCredentialStore.save(token, forServerID: id)
                 JellyfinServerStore.shared.upsert(config)
+                Task {
+                    await JellyfinSessionManager.shared.connect(config)
+                    JellyfinSessionManager.shared.autoSyncConnectedServers()
+                }
                 dismiss()
             } catch {
                 guard !Task.isCancelled, generation == saveGeneration else { return }
@@ -17841,7 +19206,9 @@ private struct JellyfinLibrarySelectionSheet: View {
         case .done(let report):
             SettingsGroup(
                 title: L10n.string("smb_scan_complete", fallback: "Scan Complete"),
-                subtitle: L10n.string("jellyfin_sync_complete_subtitle", fallback: "Matched titles appear on Home as Jellyfin")
+                subtitle: server.serverKind == .emby
+                    ? L10n.string("emby_sync_complete_subtitle", fallback: "Matched titles appear on Home and in Streams as Emby")
+                    : L10n.string("jellyfin_sync_complete_subtitle", fallback: "Matched titles appear on Home as Jellyfin")
             ) {
                 SettingsInfoRow(title: L10n.string("smb_matched_titles", fallback: "Matched Titles"), value: "\(report.matchedTitles)")
                 SettingsInfoRow(title: L10n.string("smb_matched_episodes", fallback: "Matched Episodes"), value: "\(report.matchedEpisodes)")
@@ -18692,6 +20059,11 @@ private struct AddonsSettingsSection: View {
     @State private var addons: [AddonItem] = AddonsSettingsSection.initialLocalAddons()
     @State private var syncedAddons: [SyncedAddon] = []
     @State private var syncRefreshGeneration: UInt = 0
+    /// The AIOStreams running in Nuvio on this Apple TV: its addon is listed with
+    /// the others so it can be moved (it used to be always last, unlisted).
+    @ObservedObject private var aio = AIOStreamsHost.shared
+    @State private var aioPlacedBefore: String? = AIOStreamsHost.addonPlacedBefore(in: ProfileSettings.current)
+    @State private var aioManifestAddon: SyncedAddon?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
@@ -18725,58 +20097,68 @@ private struct AddonsSettingsSection: View {
                     }
                 )
 
-                ForEach(Array(syncedAddons.enumerated()), id: \.element.id) { index, addon in
-                    VStack(alignment: .leading, spacing: 12) {
-                        SyncedAddonSettingsRow(
-                            addon: addon,
-                            accentColor: accentColor,
-                            canMoveUp: index > 0,
-                            canMoveDown: index < syncedAddons.count - 1,
-                            onEnabledChange: { isEnabled in setAddonEnabled(at: index, isEnabled: isEnabled) },
-                            onRename: {
-                                if renamingAddonID == addon.id {
-                                    renamingAddonID = nil
-                                    renamingText = ""
-                                } else {
-                                    renamingAddonID = addon.id
-                                    renamingText = addon.customName ?? addon.name
-                                }
-                            },
-                            onDelete: {
-                                if renamingAddonID == addon.id {
-                                    renamingAddonID = nil
-                                    renamingText = ""
-                                }
-                                removeAddon(at: index)
-                            },
-                            onMove: { up in
-                                if renamingAddonID == addon.id {
-                                    renamingAddonID = nil
-                                    renamingText = ""
-                                }
-                                moveAddon(at: index, up: up)
-                            }
-                        )
-
-                        if renamingAddonID == addon.id {
-                            HStack(spacing: 14) {
-                                SettingsTextFieldRow(
-                                    title: L10n.string("tvos_settings_rename_addon", fallback: "Rename Add-on"),
-                                    subtitle: L10n.string("tvos_settings_rename_addon_subtitle", fallback: "Custom title for this add-on"),
-                                    placeholder: addon.name,
-                                    text: $renamingText,
-                                    fieldWidth: 500,
-                                    onCommit: { saveRenamedAddon(at: index) }
+                // One list with the AIOStreams row among the synced ones, each with its own
+                // identity, so a moved row keeps the focus (as moved add-ons always did).
+                ForEach(addonListEntries, id: \.self) { entry in
+                    switch entry {
+                    case .aio:
+                        aioAddonRow
+                    case .synced(let addonID):
+                        if let index = syncedAddons.firstIndex(where: { $0.id == addonID }) {
+                            let addon = syncedAddons[index]
+                            VStack(alignment: .leading, spacing: 12) {
+                                SyncedAddonSettingsRow(
+                                    addon: addon,
+                                    accentColor: accentColor,
+                                    canMoveUp: displayedPosition(ofSynced: index) > 0,
+                                    canMoveDown: displayedPosition(ofSynced: index) < displayedRowCount - 1,
+                                    onEnabledChange: { isEnabled in setAddonEnabled(at: index, isEnabled: isEnabled) },
+                                    onRename: {
+                                        if renamingAddonID == addon.id {
+                                            renamingAddonID = nil
+                                            renamingText = ""
+                                        } else {
+                                            renamingAddonID = addon.id
+                                            renamingText = addon.customName ?? addon.name
+                                        }
+                                    },
+                                    onDelete: {
+                                        if renamingAddonID == addon.id {
+                                            renamingAddonID = nil
+                                            renamingText = ""
+                                        }
+                                        removeSyncedAddon(at: index)
+                                    },
+                                    onMove: { up in
+                                        if renamingAddonID == addon.id {
+                                            renamingAddonID = nil
+                                            renamingText = ""
+                                        }
+                                        moveSyncedAddon(at: index, up: up)
+                                    }
                                 )
-                                AddonReorderButton(systemImage: "checkmark", disabled: false) {
-                                    saveRenamedAddon(at: index)
-                                }
-                                AddonReorderButton(systemImage: "xmark", disabled: false) {
-                                    renamingAddonID = nil
-                                    renamingText = ""
+
+                                if renamingAddonID == addon.id {
+                                    HStack(spacing: 14) {
+                                        SettingsTextFieldRow(
+                                            title: L10n.string("tvos_settings_rename_addon", fallback: "Rename Add-on"),
+                                            subtitle: L10n.string("tvos_settings_rename_addon_subtitle", fallback: "Custom title for this add-on"),
+                                            placeholder: addon.name,
+                                            text: $renamingText,
+                                            fieldWidth: 500,
+                                            onCommit: { saveRenamedAddon(at: index) }
+                                        )
+                                        AddonReorderButton(systemImage: "checkmark", disabled: false) {
+                                            saveRenamedAddon(at: index)
+                                        }
+                                        AddonReorderButton(systemImage: "xmark", disabled: false) {
+                                            renamingAddonID = nil
+                                            renamingText = ""
+                                        }
+                                    }
+                                    .padding(.leading, 20)
                                 }
                             }
-                            .padding(.leading, 20)
                         }
                     }
                 }
@@ -18813,6 +20195,9 @@ private struct AddonsSettingsSection: View {
         .task(id: "\(syncRefreshGeneration)\n\(streamAddonManifestURL)\n\(streamAddonManifestURLs)\n\(streamAddonManifestStates)") {
             await loadSyncedAddons()
         }
+        .task(id: "\(aio.manifestURL ?? "")\n\(aio.phase == .running)") {
+            await loadAIOManifest()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NuvioSyncManager.homeContentSyncedNotification).receive(on: RunLoop.main)) { _ in
             syncRefreshGeneration &+= 1
         }
@@ -18826,6 +20211,131 @@ private struct AddonsSettingsSection: View {
         guard syncedAddons.indices.contains(index), syncedAddons.indices.contains(target) else { return }
         syncedAddons.swapAt(index, target)
         persistSyncedAddons()
+    }
+
+    // MARK: AIOStreams on this Apple TV
+
+    /// The addon of the AIOStreams running in Nuvio here, once it is set up —
+    /// unless the same configuration was also added by hand and is on (then the
+    /// streams come from that row, as `AIOStreamsHost.aioAddonURLs` does).
+    private var aioRowURL: URL? {
+        guard let manifest = aio.manifestURL, let url = URL(string: manifest) else { return nil }
+        if let uuid = AIOStreamsHost.uuid(fromManifest: manifest),
+           syncedAddons.contains(where: { $0.isEnabled && $0.url.absoluteString.contains("/stremio/\(uuid)/") }) {
+            return nil
+        }
+        return url
+    }
+
+    /// The AIOStreams row's place among the synced rows: before the add-on it was
+    /// put before; never moved (or that add-on is gone), after all of them.
+    private var aioIndex: Int {
+        guard let aioPlacedBefore,
+              let index = syncedAddons.firstIndex(where: { $0.url.absoluteString == aioPlacedBefore }) else {
+            return syncedAddons.count
+        }
+        return index
+    }
+
+    private enum AddonListEntry: Hashable {
+        case synced(String)
+        case aio
+    }
+
+    private var addonListEntries: [AddonListEntry] {
+        var entries = syncedAddons.map { AddonListEntry.synced($0.id) }
+        if aioRowURL != nil { entries.insert(.aio, at: min(aioIndex, entries.count)) }
+        return entries
+    }
+
+    private var displayedRowCount: Int {
+        syncedAddons.count + (aioRowURL == nil ? 0 : 1)
+    }
+
+    private func displayedPosition(ofSynced index: Int) -> Int {
+        index + (aioRowURL != nil && aioIndex <= index ? 1 : 0)
+    }
+
+    @ViewBuilder
+    private var aioAddonRow: some View {
+        if let url = aioRowURL {
+            let addon: SyncedAddon = {
+                var addon = (aioManifestAddon?.url == url ? aioManifestAddon : nil)
+                    ?? SyncedAddon(url: url, isEnabled: aio.addonEnabled, customName: "AIOStreams")
+                addon.isEnabled = aio.addonEnabled
+                return addon
+            }()
+            SyncedAddonSettingsRow(
+                addon: addon,
+                accentColor: accentColor,
+                badge: L10n.string("tvos_settings_aio_addon_badge", fallback: "This Apple TV"),
+                subtitle: aioRowSubtitle,
+                canMoveUp: aioIndex > 0,
+                canMoveDown: aioIndex < syncedAddons.count,
+                onEnabledChange: { aio.setAddonEnabled($0) },
+                onMove: { up in moveAIOAddon(up: up) }
+            )
+        }
+    }
+
+    private var aioRowSubtitle: String {
+        switch aio.phase {
+        case .running:
+            return L10n.string("tvos_settings_aio_addon_running", fallback: "AIOStreams running in Nuvio on this Apple TV — its place sets the stream order")
+        case .starting:
+            return L10n.string("tvos_settings_aio_addon_starting", fallback: "AIOStreams is starting on this Apple TV")
+        default:
+            return L10n.string("tvos_settings_aio_addon_stopped", fallback: "AIOStreams on this Apple TV — not running now (Settings → AIOStreams)")
+        }
+    }
+
+    /// The addon's name, version and logo from its manifest while AIOStreams runs.
+    private func loadAIOManifest() async {
+        guard let url = aioRowURL, aio.phase == .running else { return }
+        guard let manifest = await StremioManifest.fetch(from: url), !Task.isCancelled else { return }
+        var addon = SyncedAddon(url: url, isEnabled: aio.addonEnabled)
+        addon.apply(manifest)
+        aioManifestAddon = addon
+    }
+
+    /// Puts the AIOStreams row before the synced add-on at `index` (past the end:
+    /// after all of them). Kept on this Apple TV only, per profile.
+    private func placeAIOAddon(at index: Int) {
+        let before = syncedAddons.indices.contains(index) ? syncedAddons[index].url.absoluteString : nil
+        aioPlacedBefore = before
+        AIOStreamsHost.setAddonPlacedBefore(before, in: ProfileSettings.current)
+    }
+
+    private func moveAIOAddon(up: Bool) {
+        let index = aioIndex
+        placeAIOAddon(at: up ? max(0, index - 1) : min(syncedAddons.count, index + 1))
+    }
+
+    /// Moves a synced add-on past the AIOStreams row by moving that row instead
+    /// (the synced order stays as it is); otherwise as before, with the AIOStreams
+    /// row kept where it is shown.
+    private func moveSyncedAddon(at index: Int, up: Bool) {
+        guard aioRowURL != nil else {
+            moveAddon(at: index, up: up)
+            return
+        }
+        let aioAt = aioIndex
+        if up, aioAt == index {
+            placeAIOAddon(at: index + 1)
+        } else if !up, aioAt == index + 1 {
+            placeAIOAddon(at: index)
+        } else {
+            moveAddon(at: index, up: up)
+            placeAIOAddon(at: aioAt)
+        }
+    }
+
+    /// Uninstalling the add-on the AIOStreams row stood before keeps the row in
+    /// its place (before the next one) instead of sending it to the end.
+    private func removeSyncedAddon(at index: Int) {
+        let aioAt = aioRowURL != nil ? aioIndex : nil
+        removeAddon(at: index)
+        if aioAt == index { placeAIOAddon(at: index) }
     }
 
     private func setAddonEnabled(at index: Int, isEnabled: Bool) {
@@ -18925,6 +20435,7 @@ private struct AddonsSettingsSection: View {
     /// manifest as the fetches come back.
     private func loadSyncedAddons() async {
         let activeProfileID = ProfileSettings.activeProfileID
+        aioPlacedBefore = AIOStreamsHost.addonPlacedBefore(in: ProfileSettings.current)
         let preferences = CinemetaCatalogRepository.configuredStreamAddonPreferences
         // Keep already-resolved names/descriptions (e.g. across a reorder) so
         // rows don't flash back to host-derived names.
@@ -18943,6 +20454,7 @@ private struct AddonsSettingsSection: View {
         onSyncedAddonsChange?(resolved)
 
         var pendingRowUpdates: [(addonID: String, addonName: String, additions: [TVHomeCatalogOrder.SnapshotRow])] = []
+        var pendingManifestOrders: [(manifestURL: URL, catalogKeys: [String])] = []
 
         for index in resolved.indices {
             guard !Task.isCancelled else { return }
@@ -18957,6 +20469,15 @@ private struct AddonsSettingsSection: View {
             if resolved[index].isEnabled,
                let addonID = manifest.id,
                addonID != CinemetaCatalogRepository.cinemetaAddonId {
+                let manifestKeys = (manifest.catalogs ?? []).compactMap { catalog -> String? in
+                    guard let type = catalog.type, let catalogID = catalog.id else { return nil }
+                    return TVHomeCatalogOrder.catalogSettingsKey(
+                        addonId: addonID,
+                        contentType: type,
+                        catalogId: catalogID
+                    )
+                }
+                pendingManifestOrders.append((manifestURL: resolved[index].url, catalogKeys: manifestKeys))
                 let rows = resolvedHomeRows(
                     manifest: manifest,
                     manifestURL: resolved[index].url,
@@ -18967,6 +20488,9 @@ private struct AddonsSettingsSection: View {
             }
         }
 
+        if !pendingManifestOrders.isEmpty, !Task.isCancelled, ProfileSettings.activeProfileID == activeProfileID {
+            TVHomeCatalogOrder.recordManifestCatalogOrders(pendingManifestOrders)
+        }
         if !pendingRowUpdates.isEmpty, !Task.isCancelled, ProfileSettings.activeProfileID == activeProfileID {
             TVHomeCatalogOrder.batchReplaceSnapshotRows(pendingRowUpdates)
         }
@@ -19293,6 +20817,10 @@ struct StremioManifestCatalogExtra: Decodable {
 private struct SyncedAddonSettingsRow: View {
     let addon: SyncedAddon
     let accentColor: Color
+    /// The label beside the name; nil = "Synced".
+    var badge: String? = nil
+    /// The line under the name; nil = the add-on's description (or host).
+    var subtitle: String? = nil
     var canMoveUp: Bool = false
     var canMoveDown: Bool = false
     var onEnabledChange: ((Bool) -> Void)? = nil
@@ -19344,11 +20872,11 @@ private struct SyncedAddonSettingsRow: View {
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundColor(.white.opacity(0.4))
                         }
-                        Text(L10n.string("tvos_settings_synced", fallback: "Synced"))
+                        Text(badge ?? L10n.string("tvos_settings_synced", fallback: "Synced"))
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(accentColor)
                     }
-                    Text(addon.subtitle)
+                    Text(subtitle ?? addon.subtitle)
                         .font(.system(size: 16, weight: .medium))
                         .foregroundColor(.white.opacity(addon.isEnabled ? 0.56 : 0.36))
                         .lineLimit(2)
@@ -19399,68 +20927,6 @@ private struct SyncedAddonSettingsRow: View {
     }
 }
 
-/// Mirrors installed add-ons: selecting a pack enables or disables it, while
-/// the adjacent trash button removes the downloaded rules altogether.
-private struct StreamBadgePackSettingsRow: View {
-    let badgePack: StreamBadgeImport
-    let accentColor: Color
-    let onEnabledChange: (Bool) -> Void
-    let onDelete: () -> Void
-
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Button(action: { onEnabledChange(!badgePack.isActive) }) {
-                SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
-                    Image(systemName: "tag.fill")
-                        .font(.system(size: 25, weight: .semibold))
-                        .foregroundColor(badgePack.isActive ? accentColor : .white.opacity(0.38))
-                        .frame(width: 48, height: 48)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(packName)
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundColor(badgePack.isActive ? .white : .white.opacity(0.46))
-                            .lineLimit(1)
-
-                        Text("\(badgePack.enabledFilterCount) badge rules · \(badgePack.sourceUrl)")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundColor(.white.opacity(badgePack.isActive ? 0.56 : 0.36))
-                            .lineLimit(2)
-                    }
-
-                    Spacer(minLength: 20)
-
-                    Text(badgePack.isActive ? "Active" : "Disabled")
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundColor(badgePack.isActive ? .white.opacity(0.7) : .white.opacity(0.42))
-                        .lineLimit(1)
-                }
-            }
-            .buttonStyle(PosterCardButtonStyle())
-            .focused($isFocused)
-            .focusEffectDisabledIfAvailable()
-            .entryLockable()
-
-            AddonReorderButton(systemImage: "trash", disabled: false, action: onDelete)
-        }
-    }
-
-    private var packName: String {
-        if badgePack.sourceUrl.caseInsensitiveCompare(StreamBadgeSettingsStore.goldBadgePackURL) == .orderedSame {
-            return "Gold Badge Pack"
-        }
-        let filename = URL(string: badgePack.sourceUrl)?
-            .deletingPathExtension()
-            .lastPathComponent
-            .replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "-", with: " ")
-            .capitalized ?? ""
-        return filename.isEmpty ? "Badge Pack" : filename
-    }
-}
-
 /// Chevron button for moving an add-on up/down in the priority order.
 private struct AddonReorderButton: View {
     let systemImage: String
@@ -19503,12 +20969,36 @@ private struct PluginsSettingsSection: View {
     @State private var addFailed = false
     @State private var isAdding = false
     @State private var settingsScraper: PluginScraperRecord?
+    @State private var cs3SettingsScraper: PluginScraperRecord?
     @State private var logScraper: PluginScraperRecord?
     @State private var testScraper: PluginScraperRecord?
     @State private var showingWebSetup = false
     @State private var syncSettingsToAccount = PluginSettingsSync.syncChoice() ?? false
+    /// Repositories shown the other way than they start (see `isExpanded`).
+    @State private var toggledRepositories: Set<String> = []
+
+    /// A repository with more providers than this gets a Show / Hide row.
+    static let collapsibleAbove = 3
+    /// One with more than this starts collapsed, so the next repository is a few presses away.
+    static let collapsedAbove = 8
+
+    private var scrapersByRepository: [String: [PluginScraperRecord]] {
+        // The providers that are on first: one turned on or off moves there, or back, at once.
+        let installed = Set(store.state.scrapers.filter(\.enabled).map(\.id))
+        // Stable: the repository's own order within each part.
+        let ordered = store.state.scrapers.filter { installed.contains($0.id) }
+            + store.state.scrapers.filter { !installed.contains($0.id) }
+        return Dictionary(grouping: ordered, by: \.repositoryURL)
+    }
+
+    private func isExpanded(_ repositoryURL: String, providers: Int) -> Bool {
+        guard providers > Self.collapsibleAbove else { return true }
+        let startsExpanded = providers <= Self.collapsedAbove
+        return toggledRepositories.contains(repositoryURL) ? !startsExpanded : startsExpanded
+    }
 
     var body: some View {
+        let byRepository = scrapersByRepository
         VStack(alignment: .leading, spacing: 28) {
             SettingsGroup(
                 title: L10n.string("tvos_settings_plugins", fallback: "Plugins"),
@@ -19520,8 +21010,8 @@ private struct PluginsSettingsSection: View {
                 SettingsTextFieldRow(
                     title: L10n.string("tvos_settings_plugin_repository_url", fallback: "Repository URL"),
                     subtitle: addStatus ?? L10n.string(
-                        "tvos_settings_plugin_repository_url_subtitle",
-                        fallback: "Paste the link to a plugin manifest.json — a GitHub link works too"
+                        "tvos_settings_plugin_repository_url_subtitle_cs3",
+                        fallback: "Paste the link to a plugin manifest.json — a GitHub link works too — or to a CloudStream repository (repo.json, plugins.json)"
                     ),
                     placeholder: isAdding
                         ? L10n.string("tvos_settings_plugin_adding", fallback: "Adding…")
@@ -19589,6 +21079,10 @@ private struct PluginsSettingsSection: View {
                 }
             }
 
+            if store.state.repositories.contains(where: { $0.cloudStream == true }) {
+                CS3SettingsGroup(accentColor: accentColor)
+            }
+
             ForEach(Array(store.state.repositories.enumerated()), id: \.element.id) { index, repository in
                 SettingsGroup(title: repository.name, subtitle: subtitle(for: repository)) {
                     HStack(spacing: 14) {
@@ -19616,28 +21110,63 @@ private struct PluginsSettingsSection: View {
                         }
                     }
 
-                    SettingsToggleRow(
-                        title: L10n.string("tvos_settings_plugin_developer_mode", fallback: "Developer Mode"),
-                        subtitle: L10n.string(
-                            "tvos_settings_plugin_developer_mode_subtitle",
-                            fallback: "Download the providers' code again before every search, so changes show without updating the repository"
-                        ),
-                        isOn: Binding(
-                            get: { repository.alwaysReload == true },
-                            set: { store.setAlwaysReload(repository.manifestURL, enabled: $0) }
-                        ),
-                        accentColor: accentColor
-                    )
-
-                    ForEach(store.state.scrapers.filter { $0.repositoryURL == repository.manifestURL }) { scraper in
-                        PluginScraperSettingsRow(
-                            scraper: scraper,
-                            accentColor: accentColor,
-                            onToggle: { store.setScraperEnabled(scraper.id, enabled: !scraper.enabled) },
-                            onSettings: { settingsScraper = scraper },
-                            onTest: { testScraper = scraper },
-                            onLogs: { logScraper = scraper }
+                    if repository.cloudStream != true {
+                        SettingsToggleRow(
+                            title: L10n.string("tvos_settings_plugin_developer_mode", fallback: "Developer Mode"),
+                            subtitle: L10n.string(
+                                "tvos_settings_plugin_developer_mode_subtitle",
+                                fallback: "Download the providers' code again before every search, so changes show without updating the repository"
+                            ),
+                            isOn: Binding(
+                                get: { repository.alwaysReload == true },
+                                set: { store.setAlwaysReload(repository.manifestURL, enabled: $0) }
+                            ),
+                            accentColor: accentColor
                         )
+                    }
+
+                    let scrapers = byRepository[repository.manifestURL] ?? []
+                    let expanded = isExpanded(repository.manifestURL, providers: scrapers.count)
+                    if scrapers.count > Self.collapsibleAbove {
+                        SettingsActionRow(
+                            title: L10n.string("tvos_settings_plugin_providers", fallback: "Providers"),
+                            subtitle: L10n.format(
+                                "tvos_settings_plugin_providers_summary",
+                                fallback: "%ld providers · %ld active",
+                                scrapers.count,
+                                scrapers.filter { $0.enabled && $0.manifestEnabled }.count
+                            ),
+                            value: expanded
+                                ? L10n.string("tvos_settings_plugin_providers_hide", fallback: "Hide")
+                                : L10n.string("tvos_settings_plugin_providers_show", fallback: "Show"),
+                            accentColor: accentColor
+                        ) {
+                            toggledRepositories.formSymmetricDifference([repository.manifestURL])
+                        }
+                    }
+
+                    // Collapsed, the installed ones still show, so they needn't be looked for.
+                    let shown = expanded ? scrapers : scrapers.filter(\.enabled)
+                    if !shown.isEmpty {
+                        // Built as they scroll into view: a CloudStream repository has dozens.
+                        LazyVStack(spacing: 12) {
+                            ForEach(shown) { scraper in
+                                PluginScraperSettingsRow(
+                                    scraper: scraper,
+                                    accentColor: accentColor,
+                                    onToggle: { store.setScraperEnabled(scraper.id, enabled: !scraper.enabled) },
+                                    onSettings: {
+                                        if scraper.cs3 != nil {
+                                            cs3SettingsScraper = scraper
+                                        } else {
+                                            settingsScraper = scraper
+                                        }
+                                    },
+                                    onTest: { testScraper = scraper },
+                                    onLogs: { logScraper = scraper }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -19654,16 +21183,25 @@ private struct PluginsSettingsSection: View {
             PluginScraperSettingsSheet(scraper: scraper, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
+        .sheet(item: $cs3SettingsScraper) { scraper in
+            // Opening it can load (and convert) the extension first.
+            CS3ExtensionSettingsSheet(scraper: scraper, accentColor: accentColor)
+                .cs3BusyGate()
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
         .sheet(item: $logScraper) { scraper in
             PluginLogSheet(scraper: scraper, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .sheet(item: $testScraper) { scraper in
             PluginTestSheet(scraper: scraper, accentColor: accentColor)
+                .cs3BusyGate()
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .sheet(isPresented: $showingWebSetup) {
+            // Turning on a CloudStream extension in the browser converts it while this is up.
             PluginWebSetupSheet(accentColor: accentColor)
+                .cs3BusyGate()
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
     }
@@ -19672,6 +21210,7 @@ private struct PluginsSettingsSection: View {
         var parts: [String] = []
         if let version = repository.version, !version.isEmpty { parts.append("v\(version)") }
         if let author = repository.author, !author.isEmpty { parts.append(author) }
+        if repository.cloudStream == true { parts.append("CloudStream") }
         parts.append(settingsCountSummary(repository.scraperCount, singular: "provider", plural: "providers"))
         var text = parts.joined(separator: " · ")
         if let description = repository.description, !description.isEmpty { text += "\n" + description }
@@ -19714,8 +21253,16 @@ private struct PluginScraperSettingsRow: View {
     let onLogs: () -> Void
 
     @FocusState private var isFocused: Bool
+    @State private var logoImage: UIImage?
 
     private var isActive: Bool { scraper.enabled && scraper.manifestEnabled }
+
+    /// A CloudStream extension's own settings screen opens once the engine has said it has one (or, for one
+    /// that's on and hasn't loaded since, to find out).
+    private var settingsAvailable: Bool {
+        guard let info = scraper.cs3 else { return true }
+        return info.hasSettings ?? scraper.enabled
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -19755,7 +21302,7 @@ private struct PluginScraperSettingsRow: View {
             .entryLockable()
             .disabled(!scraper.manifestEnabled)
 
-            AddonReorderButton(systemImage: "gearshape", disabled: false, action: onSettings)
+            AddonReorderButton(systemImage: "gearshape", disabled: !settingsAvailable, action: onSettings)
             AddonReorderButton(systemImage: "play.circle", disabled: false, action: onTest)
             AddonReorderButton(systemImage: "doc.text.magnifyingglass", disabled: false, action: onLogs)
         }
@@ -19775,31 +21322,96 @@ private struct PluginScraperSettingsRow: View {
         if scraper.throughAIO == true {
             parts.insert("Through AIOStreams", at: 0)
         }
+        if let info = scraper.cs3 {
+            parts.insert(info.loadedVersion == info.fileVersion ? "CloudStream · ready" : "CloudStream", at: 0)
+            if info.status == 3 { parts.append("Beta") }
+            if info.status == 0 { parts.append("Down") }
+            if let error = info.lastError { parts.append("✕ " + error) }
+        }
         return parts.joined(separator: " · ")
     }
 
+    private var logoURL: URL? {
+        scraper.logo.flatMap { URL(string: $0) }
+    }
+
+    /// The logo at the size it shows, downloaded once and kept in memory: a CloudStream
+    /// repository's dozens of full-size icons were decoded again for every row built.
     private var artwork: some View {
         Group {
-            if let logo = scraper.logo, let url = URL(string: logo) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().aspectRatio(contentMode: .fit)
-                    } else {
-                        fallbackGlyph
-                    }
-                }
+            if let image = logoImage ?? logoURL.flatMap({ IPTVLogoImageCache.shared.cachedImage(for: $0) }) {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
             } else {
                 fallbackGlyph
             }
         }
         .frame(width: 48, height: 48)
         .opacity(isActive ? 1 : 0.42)
+        .task(id: scraper.logo) {
+            guard let url = logoURL else {
+                logoImage = nil
+                return
+            }
+            logoImage = await IPTVLogoImageCache.shared.loadImage(for: url, maxPixelSize: 96)
+        }
     }
 
     private var fallbackGlyph: some View {
         Image(systemName: "puzzlepiece.extension")
             .font(.system(size: 26))
             .foregroundColor(isActive ? accentColor : .white.opacity(0.38))
+    }
+}
+
+/// CS3Bridge: the runtime CloudStream extensions run in (downloaded once) and its log.
+private struct CS3SettingsGroup: View {
+    let accentColor: Color
+
+    @ObservedObject private var runtime = CS3Runtime.shared
+    @State private var showingLog = false
+    @State private var message: String?
+
+    var body: some View {
+        SettingsGroup(
+            title: L10n.string("cs3_settings_title", fallback: "CloudStream Plugins"),
+            subtitle: L10n.string(
+                "cs3_settings_subtitle",
+                fallback: "CloudStream extensions run on this Apple TV. Turning one on downloads it and converts it for Apple TV once (up to a few minutes for big ones); they need CloudStream support, a one-time download of about 40 MB. They give streams for any title, and their own catalogs, search and details."
+            )
+        ) {
+            SettingsActionRow(
+                title: L10n.string("cs3_settings_runtime", fallback: "CloudStream Support"),
+                subtitle: message ?? runtime.statusText,
+                value: runtime.isReady
+                    ? L10n.string("cs3_settings_runtime_remove", fallback: "Remove")
+                    : L10n.string("cs3_settings_runtime_download", fallback: "Download"),
+                accentColor: accentColor
+            ) {
+                if runtime.isReady {
+                    message = runtime.remove()
+                        ? nil
+                        : L10n.string("cs3_settings_runtime_removed_later", fallback: "Removed when Nuvio starts the next time")
+                } else {
+                    message = nil
+                    Task { @MainActor in try? await runtime.install() }
+                }
+            }
+            SettingsActionRow(
+                title: L10n.string("cs3_settings_log", fallback: "CloudStream Log"),
+                subtitle: L10n.string(
+                    "cs3_settings_log_subtitle",
+                    fallback: "What the extensions, the engine and its browser did; also at /cs3 of the setup page on a computer"
+                ),
+                value: L10n.string("cs3_settings_log_action", fallback: "Show"),
+                accentColor: accentColor
+            ) {
+                showingLog = true
+            }
+        }
+        .sheet(isPresented: $showingLog) {
+            CS3LogSheet()
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
     }
 }
 
@@ -20013,6 +21625,694 @@ private struct PluginScraperSettingsSheet: View {
                 status = L10n.string("tvos_settings_plugin_settings_no_verify", fallback: "This provider cannot check its settings")
             }
         }
+    }
+}
+
+// MARK: - CloudStream extension settings
+
+/// A CloudStream extension's own settings, as its gear opens them in CloudStream: the engine runs the
+/// extension's screen and this draws its windows with Nuvio's rows (`CS3Screens`). Back closes the top
+/// window, as on Android; once the last one goes, what was changed applies (the extension reloads).
+private struct CS3ExtensionSettingsSheet: View {
+    let scraper: PluginScraperRecord
+    let accentColor: Color
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @StateObject private var flow: CS3SettingsFlow
+
+    init(scraper: PluginScraperRecord, accentColor: Color) {
+        self.scraper = scraper
+        self.accentColor = accentColor
+        _flow = StateObject(wrappedValue: CS3SettingsFlow(scraper: scraper))
+    }
+
+    var body: some View {
+        ZStack {
+            Color.nuvioBackground(amoled: amoled, body: bodyColor)
+                .ignoresSafeArea()
+
+            if flow.phase == .open, let screen = flow.screen {
+                CS3ScreenView(screen: screen, name: scraper.name, accentColor: accentColor)
+            } else {
+                status
+            }
+        }
+        .environment(\.settingsEntryLocked, false)
+        .task { await flow.start() }
+        .onDisappear { flow.leave() }
+        .onExitCommand {
+            if flow.phase == .open, let screen = flow.screen {
+                screen.back()
+            } else {
+                dismiss()
+            }
+        }
+        .onChange(of: flow.phase) { _, phase in
+            switch phase {
+            case .finished(applied: false, problem: nil):
+                dismiss()
+            case .finished(applied: true, problem: nil):
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { dismiss() }
+            default:
+                break
+            }
+        }
+    }
+
+    private var status: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            Text(scraper.name)
+                .font(.system(size: 36, weight: .bold))
+                .foregroundColor(.white)
+
+            switch flow.phase {
+            case .opening, .open:
+                HStack(spacing: 18) {
+                    ProgressView()
+                    Text(L10n.string("cs3_settings_opening", fallback: "Opening the plugin's settings…"))
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(.white.opacity(0.7))
+                }
+            case .applying:
+                HStack(spacing: 18) {
+                    ProgressView()
+                    Text(L10n.string("cs3_settings_applying", fallback: "Applying the settings: the plugin is loading again…"))
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(.white.opacity(0.7))
+                }
+            case .finished(let applied, let problem):
+                if applied {
+                    Text(L10n.string("cs3_settings_applied", fallback: "Settings applied. The plugin uses them from its next search."))
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(.white.opacity(0.8))
+                }
+                if let problem {
+                    SettingsInfoRow(
+                        title: L10n.string("cs3_settings_stopped", fallback: "The plugin's screen stopped"),
+                        value: problem.isEmpty ? "—" : problem,
+                        isDiagnostic: true
+                    )
+                }
+            case .failed(let message):
+                SettingsInfoRow(
+                    title: L10n.string("tvos_settings_plugin_settings_error", fallback: "Settings unavailable"),
+                    value: message,
+                    isDiagnostic: true
+                )
+            }
+
+            CS3PillButton(
+                title: flow.phase == .opening
+                    ? L10n.string("cs3_settings_cancel", fallback: "Cancel")
+                    : L10n.string("cs3_log_close", fallback: "Close"),
+                symbol: nil,
+                accentColor: accentColor
+            ) { dismiss() }
+        }
+        .frame(width: 1_000, alignment: .leading)
+        .padding(.horizontal, 52)
+        .padding(.vertical, 38)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .focusSection()
+    }
+}
+
+/// An open extension screen: its bottom window as the page, and the top one (a dialog) over it.
+private struct CS3ScreenView: View {
+    @ObservedObject var screen: CS3Screen
+    let name: String
+    let accentColor: Color
+
+    var body: some View {
+        let windows = screen.windows
+        let bottom = windows.first
+        let top = windows.count > 1 ? windows.last : nil
+        ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    HStack(alignment: .top, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(bottom?.title ?? name)
+                                .font(.system(size: 36, weight: .bold))
+                                .foregroundColor(.white)
+                            Text(L10n.string(
+                                "cs3_settings_subtitle",
+                                fallback: "The plugin's own settings, as in CloudStream. They apply when you close this screen."
+                            ))
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundColor(.white.opacity(0.62))
+                        }
+                        Spacer(minLength: 24)
+                        CS3PillButton(
+                            title: L10n.string("cs3_settings_done", fallback: "Done"),
+                            symbol: "checkmark",
+                            accentColor: accentColor
+                        ) { screen.back() }
+                    }
+
+                    if top == nil, let notice = screen.notice {
+                        CS3NoticeView(text: notice)
+                    }
+
+                    if let bottom {
+                        CS3NodeView(node: bottom.root, label: nil, inRow: false, screen: screen, accentColor: accentColor)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(width: 1_000, alignment: .leading)
+                .padding(.horizontal, 52)
+                .padding(.vertical, 38)
+            }
+            .focusSection()
+            // Behind a dialog nothing takes the focus: the remote acts on the dialog.
+            .disabled(top != nil)
+
+            if let top {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                CS3WindowCard(window: top, screen: screen, accentColor: accentColor)
+                    .id(top.id)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: top?.id)
+    }
+}
+
+/// A window over the screen's page (a dialog, a pop-up): a card with its content, and Close when Back may close it.
+private struct CS3WindowCard: View {
+    let window: CS3UiWindow
+    @ObservedObject var screen: CS3Screen
+    let accentColor: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let title = window.title {
+                Text(title)
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundColor(.white)
+            }
+            if let notice = screen.notice {
+                CS3NoticeView(text: notice)
+            }
+            ViewThatFits(in: .vertical) {
+                content
+                ScrollView { content }
+            }
+            .frame(maxHeight: 640)
+            if window.cancelable {
+                HStack {
+                    Spacer()
+                    CS3PillButton(
+                        title: L10n.string("cs3_log_close", fallback: "Close"),
+                        symbol: "xmark",
+                        accentColor: accentColor
+                    ) { screen.back() }
+                }
+            }
+        }
+        .padding(36)
+        .frame(width: 980)
+        .background(
+            RoundedRectangle(cornerRadius: 36, style: .continuous)
+                .fill(Color(white: 0.11))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 36, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        .focusSection()
+    }
+
+    private var content: some View {
+        CS3NodeView(node: window.root, label: nil, inRow: false, screen: screen, accentColor: accentColor)
+            // Room for a focused row's outline.
+            .padding(8)
+    }
+}
+
+/// One node of an extension's window, drawn with Nuvio's rows; what the person does goes to the extension.
+private struct CS3NodeView: View {
+    let node: CS3UiNode
+    /// Words that label it (the text before a field).
+    let label: String?
+    /// In a row: buttons as pills, side by side.
+    let inRow: Bool
+    let screen: CS3Screen
+    let accentColor: Color
+
+    var body: some View {
+        content
+            .disabled(!node.enabled)
+            .opacity(node.enabled ? 1 : 0.46)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if node.isContainer {
+            container
+        } else {
+            leaf
+        }
+    }
+
+    private func click() {
+        screen.act(node.id, "click")
+    }
+
+    @ViewBuilder
+    private var container: some View {
+        if let row = node.toggleRow {
+            if row.extras.isEmpty {
+                CS3ToggleRowView(toggle: row.toggle, title: row.title, subtitle: row.subtitle, screen: screen, accentColor: accentColor)
+            } else {
+                // The toggle with its words, its buttons beside it.
+                HStack(spacing: 14) {
+                    CS3ToggleRowView(toggle: row.toggle, title: row.title, subtitle: row.subtitle, screen: screen, accentColor: accentColor)
+                        .frame(maxWidth: .infinity)
+                    ForEach(row.extras) { extra in
+                        CS3NodeView(node: extra, label: nil, inRow: true, screen: screen, accentColor: accentColor)
+                    }
+                }
+            }
+        } else if let tile = node.tappableTile {
+            if inRow && tile.subtitle == nil {
+                // A row's "Save" beside its title: a pill, as a button there.
+                CS3PillButton(title: tile.title, symbol: nil, accentColor: accentColor, action: click)
+            } else {
+                CS3TapRow(title: tile.title, subtitle: tile.subtitle, accentColor: accentColor, action: click)
+            }
+        } else if let label = node.tappableImage {
+            CS3PillButton(title: label, symbol: CS3UiNode.symbol(for: label) ?? "hand.tap", accentColor: accentColor, action: click)
+        } else if node.kind == .row {
+            HStack(alignment: .center, spacing: 14) {
+                ForEach(node.children) { child in
+                    CS3NodeView(node: child, label: nil, inRow: true, screen: screen, accentColor: accentColor)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(CS3UiNode.column(node.children)) { item in
+                    CS3NodeView(node: item.node, label: item.label, inRow: false, screen: screen, accentColor: accentColor)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var leaf: some View {
+        switch node.kind {
+        case .text:
+            if let words = node.words, node.text?.isEmpty == false {
+                if node.tappable {
+                    if let arrow = CS3UiNode.arrowSymbol(words) {
+                        // A page's "‹" back and the like: an icon button.
+                        CS3PillButton(title: "", symbol: arrow, accentColor: accentColor, action: click)
+                    } else if inRow {
+                        CS3PillButton(title: words, symbol: nil, accentColor: accentColor, action: click)
+                    } else {
+                        CS3TapRow(title: words, subtitle: nil, accentColor: accentColor, action: click)
+                    }
+                } else {
+                    CS3TextBlock(text: words, heading: node.heading)
+                }
+            }
+        case .button:
+            if inRow {
+                CS3PillButton(title: node.words ?? "…", symbol: nil, accentColor: accentColor, action: click)
+            } else {
+                CS3TapRow(title: node.words ?? "…", subtitle: nil, accentColor: accentColor, action: click)
+            }
+        case .iconButton:
+            CS3PillButton(title: node.words ?? "", symbol: CS3UiNode.symbol(for: node.words) ?? "hand.tap", accentColor: accentColor, action: click)
+        case .image:
+            if node.tappable {
+                CS3PillButton(title: node.words ?? "", symbol: CS3UiNode.symbol(for: node.words) ?? "hand.tap", accentColor: accentColor, action: click)
+            }
+        case .checkbox, .toggle, .radio:
+            CS3ToggleRowView(toggle: node, title: node.words ?? label ?? "", subtitle: nil, screen: screen, accentColor: accentColor)
+        case .field:
+            CS3FieldRow(node: node, label: label, screen: screen)
+        case .dropdown:
+            CS3DropdownRow(node: node, title: label ?? node.words, screen: screen, accentColor: accentColor)
+        case .slider:
+            CS3SliderRow(node: node, title: label ?? node.words, screen: screen, accentColor: accentColor)
+        case .progress:
+            if let max = node.max, max > 0 {
+                ProgressView(value: Double(min(node.value ?? 0, max)), total: Double(max))
+                    .progressViewStyle(.linear)
+            } else {
+                ProgressView()
+            }
+        case .page:
+            SettingsInfoRow(
+                title: L10n.string("cs3_settings_page", fallback: "Web page"),
+                value: L10n.string("cs3_settings_page_detail", fallback: "The plugin shows a web page here, which Apple TV can't display.")
+            )
+        case .column, .row, .list, .other:
+            EmptyView()
+        }
+    }
+}
+
+/// Words in an extension's window. A long passage takes the focus, so the remote can scroll to it.
+private struct CS3TextBlock: View {
+    let text: String
+    let heading: Bool
+
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        if text.count > 120 {
+            words
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(focused ? 0.1 : 0))
+                )
+                .focusable()
+                .focused($focused)
+        } else {
+            words
+        }
+    }
+
+    private var words: some View {
+        Text(text)
+            .font(.appFont(size: heading ? 26 : 20, weight: heading ? .bold : .medium))
+            .foregroundColor(.white.opacity(heading ? 1 : 0.78))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, heading ? 8 : 0)
+    }
+}
+
+/// A button, a tappable text or a card: a full-width row.
+private struct CS3TapRow: View {
+    let title: String
+    let subtitle: String?
+    let accentColor: Color
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button(action: action) {
+            SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                CS3RowText(title: title, subtitle: subtitle)
+                Spacer(minLength: 24)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(accentColor)
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+    }
+}
+
+/// A row's title and, when it has one, its subtitle.
+private struct CS3RowText: View {
+    let title: String
+    let subtitle: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.appFont(size: 22, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.82)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.appFont(size: 17, weight: .medium))
+                    .foregroundColor(.white.opacity(0.56))
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.82)
+            }
+        }
+    }
+}
+
+/// A button among others in a row, or an icon button: a pill.
+private struct CS3PillButton: View {
+    let title: String
+    let symbol: String?
+    let accentColor: Color
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 19, weight: .bold))
+                }
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 20, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundColor(isFocused ? .black : .white)
+            .padding(.horizontal, 24)
+            .frame(minWidth: 56, minHeight: 56)
+            .background(Capsule().fill(isFocused ? Color.white : Color.white.opacity(0.12)))
+            .scaleEffect(isFocused ? 1.05 : 1)
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+        .animation(.easeOut(duration: 0.12), value: isFocused)
+    }
+}
+
+/// A checkbox, switch or radio with its words: one row, its state at the end.
+private struct CS3ToggleRowView: View {
+    let toggle: CS3UiNode
+    let title: String
+    let subtitle: String?
+    let screen: CS3Screen
+    let accentColor: Color
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button {
+            screen.act(toggle.id, "click")
+        } label: {
+            SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                CS3RowText(title: title, subtitle: subtitle)
+                Spacer(minLength: 24)
+                indicator
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+        .disabled(!toggle.enabled)
+        .opacity(toggle.enabled ? 1 : 0.46)
+        .accessibilityValue(toggle.checked ? L10n.string("subtitle_on", fallback: "On") : L10n.string("playback_afr_off", fallback: "Off"))
+    }
+
+    @ViewBuilder
+    private var indicator: some View {
+        switch toggle.kind {
+        case .toggle:
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(toggle.checked ? accentColor : Color.white.opacity(0.24))
+                .frame(width: 54, height: 30)
+                .overlay(alignment: toggle.checked ? .trailing : .leading) {
+                    Circle()
+                        .fill(toggle.checked && accentColor == .white ? Color.black : Color.white)
+                        .frame(width: 22, height: 22)
+                        .padding(4)
+                }
+        case .radio:
+            Image(systemName: toggle.checked ? "largecircle.fill.circle" : "circle")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundColor(toggle.checked ? accentColor : .white.opacity(0.5))
+        default:
+            Image(systemName: toggle.checked ? "checkmark.square.fill" : "square")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundColor(toggle.checked ? accentColor : .white.opacity(0.5))
+        }
+    }
+}
+
+/// A text field the extension's field mirrors: what's typed reaches the extension as it's typed, and
+/// leaving the keyboard after a change submits it (Android's Done key).
+private struct CS3FieldRow: View {
+    let node: CS3UiNode
+    let label: String?
+    let screen: CS3Screen
+
+    @FocusState private var isFocused: Bool
+    @State private var text: String
+    @State private var isEditing = false
+    @State private var textBefore = ""
+
+    init(node: CS3UiNode, label: String?, screen: CS3Screen) {
+        self.node = node
+        self.label = label
+        self.screen = screen
+        _text = State(initialValue: node.text ?? "")
+    }
+
+    var body: some View {
+        Button {
+            isEditing = true
+        } label: {
+            SettingsRowShell(isFocused: isFocused, accentColor: .white) {
+                CS3RowText(title: label ?? node.label ?? node.hint ?? "", subtitle: label != nil ? node.hint : nil)
+                Spacer(minLength: 24)
+                SettingsGlassTextField(
+                    text: $text,
+                    placeholder: node.hint ?? "",
+                    isSecure: node.input == "password",
+                    focused: isFocused,
+                    isEditing: $isEditing,
+                    fieldWidth: 420,
+                    keyboardType: keyboard
+                )
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+        .onChange(of: text) { _, typed in
+            if isEditing { screen.type(node.id, typed) }
+        }
+        .onChange(of: isEditing) { _, editing in
+            if editing {
+                textBefore = text
+            } else if text != textBefore {
+                screen.type(node.id, text)
+                screen.act(node.id, "submit")
+            }
+        }
+        // The extension's own changes (a Reset), when the person isn't typing.
+        .onChange(of: node.text) { _, own in
+            if !isEditing { text = own ?? "" }
+        }
+    }
+
+    private var keyboard: UIKeyboardType {
+        switch node.input {
+        case "number": return .numberPad
+        case "email": return .emailAddress
+        case "url": return .URL
+        default: return .default
+        }
+    }
+}
+
+/// A dropdown: its choice at the end of the row, and every option in a list.
+private struct CS3DropdownRow: View {
+    let node: CS3UiNode
+    let title: String?
+    let screen: CS3Screen
+    let accentColor: Color
+
+    @FocusState private var isFocused: Bool
+    @State private var showOptions = false
+
+    private var current: String {
+        guard let selected = node.selected, node.options.indices.contains(selected) else { return "—" }
+        return node.options[selected]
+    }
+
+    var body: some View {
+        Button { showOptions = true } label: {
+            SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                CS3RowText(title: title ?? L10n.string("cs3_settings_choose", fallback: "Choose"), subtitle: nil)
+                Spacer(minLength: 24)
+                HStack(spacing: 10) {
+                    Text(current)
+                        .font(.appFont(size: 19, weight: .bold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(accentColor)
+                }
+                .frame(maxWidth: 380, alignment: .trailing)
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+        .confirmationDialog(title ?? "", isPresented: $showOptions, titleVisibility: title == nil ? .hidden : .visible) {
+            ForEach(Array(node.options.enumerated()), id: \.offset) { index, option in
+                Button(option) {
+                    if index != node.selected { screen.act(node.id, "select", index) }
+                }
+            }
+        }
+    }
+}
+
+/// A slider, as − and + (a remote has no drag): each step reaches the extension.
+private struct CS3SliderRow: View {
+    let node: CS3UiNode
+    let title: String?
+    let screen: CS3Screen
+    let accentColor: Color
+
+    private var maximum: Int { max(node.max ?? 100, 1) }
+    private var value: Int { min(max(node.value ?? 0, 0), maximum) }
+    private var step: Int { max(1, maximum / 20) }
+
+    var body: some View {
+        SettingsRowShell(isFocused: false, accentColor: accentColor) {
+            CS3RowText(title: title ?? "", subtitle: nil)
+            Spacer(minLength: 24)
+            HStack(spacing: 12) {
+                SettingsMiniButton(systemName: "minus", accentColor: accentColor, isAtBound: value <= 0) {
+                    screen.act(node.id, "slide", max(0, value - step))
+                }
+                Text("\(value)")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(minWidth: 78)
+                SettingsMiniButton(systemName: "plus", accentColor: accentColor, isAtBound: value >= maximum) {
+                    screen.act(node.id, "slide", min(maximum, value + step))
+                }
+            }
+        }
+    }
+}
+
+/// A toast of the extension's, a link it wanted to open, or why an action failed.
+private struct CS3NoticeView: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 20, weight: .semibold))
+            Text(text)
+                .font(.system(size: 19, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundColor(.white.opacity(0.85))
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+        )
     }
 }
 
@@ -20452,15 +22752,24 @@ private enum HomeCatalogOrderFocus: Hashable {
 @MainActor
 private struct HomeCatalogOrderSection: View {
     let accentColor: Color
+    var scrollProxy: ScrollViewProxy? = nil
     @AppStorage(SettingsKey.catalogAutoRefreshInterval) private var catalogAutoRefreshInterval = "30 Minutes"
     private let catalogAutoRefreshOptions = ["Disabled", "15 Minutes", "30 Minutes", "1 Hour", "Always"]
+    private let catalogOrderModeOptions = ["Custom Order", "Addon Order"]
+    @State private var followAddonCatalogOrder = TVHomeCatalogOrder.isFollowAddonOrderEnabled()
     @State private var rows: [TVHomeCatalogOrder.SnapshotRow] = []
     @FocusState private var focusedControl: HomeCatalogOrderFocus?
     @State private var deletionFocusRequest: DeletionFocusRequest?
+    @State private var scrollRequest: ScrollRequest?
 
     private struct DeletionFocusRequest: Equatable {
         let target: HomeCatalogOrderFocus
         let profileID: String?
+    }
+
+    private struct ScrollRequest: Equatable {
+        let rowID: String
+        let generation: Int
     }
 
     /// Enabled state per row, read once on appear and updated by the taps here.
@@ -20488,6 +22797,28 @@ private struct HomeCatalogOrderSection: View {
                 accentColor: accentColor
             )
 
+            SettingsOptionRow(
+                title: L10n.string("tvos_settings_catalog_order_mode", fallback: "Catalog Order"),
+                subtitle: L10n.string(
+                    "tvos_settings_catalog_order_mode_subtitle",
+                    fallback: "Addon Order follows each add-on's manifest order; Custom Order restores your saved arrangement"
+                ),
+                selection: Binding(
+                    get: { followAddonCatalogOrder ? "Addon Order" : "Custom Order" },
+                    set: { setFollowAddonCatalogOrder($0 == "Addon Order") }
+                ),
+                options: catalogOrderModeOptions,
+                accentColor: accentColor,
+                optionLabel: { option in
+                    switch option {
+                    case "Addon Order":
+                        return L10n.string("tvos_settings_catalog_order_addon", fallback: "Addon Order")
+                    default:
+                        return L10n.string("tvos_settings_catalog_order_custom", fallback: "Custom Order")
+                    }
+                }
+            )
+
             if rows.isEmpty {
                 SettingsInfoRow(title: L10n.string("tvos_settings_no_rows_recorded_yet", fallback: "No rows recorded yet"), value: L10n.string("tvos_settings_open_home_once", fallback: "Open Home once"))
             } else {
@@ -20500,18 +22831,31 @@ private struct HomeCatalogOrderSection: View {
                         isEnabled: enabledByRowId[row.id] ?? true,
                         canToggle: row.settingsKey != nil,
                         accentColor: accentColor,
-                        canMoveUp: index > 0,
-                        canMoveDown: index < rows.count - 1,
+                        canMoveUp: !followAddonCatalogOrder && index > 0,
+                        canMoveDown: !followAddonCatalogOrder && index < rows.count - 1,
                         canDelete: row.settingsKey != nil,
                         onToggle: { setEnabled(row, isEnabled: !(enabledByRowId[row.id] ?? true)) },
                         onDelete: row.settingsKey != nil ? { deleteRow(row) } : nil,
                         onMove: { up in move(index, up: up) }
                     )
+                    .id(row.id)
                 }
             }
         }
         .onAppear(perform: reload)
-        .onDisappear { deletionFocusRequest = nil }
+        .onDisappear {
+            deletionFocusRequest = nil
+            scrollRequest = nil
+        }
+        .task(id: scrollRequest) {
+            guard let request = scrollRequest else { return }
+            // Let SwiftUI commit the swapped row order before scrolling to follow it.
+            await Task.yield()
+            guard !Task.isCancelled, rows.contains(where: { $0.id == request.rowID }) else { return }
+            withAnimation(.easeInOut(duration: 0.15)) {
+                scrollProxy?.scrollTo(request.rowID, anchor: .center)
+            }
+        }
         .task(id: deletionFocusRequest) {
             guard let request = deletionFocusRequest else { return }
             // Let SwiftUI remove the deleted button and bind the surviving row
@@ -20545,11 +22889,19 @@ private struct HomeCatalogOrderSection: View {
     }
 
     private func reload() {
+        followAddonCatalogOrder = TVHomeCatalogOrder.isFollowAddonOrderEnabled()
         rows = layoutVisibleHomeCatalogRows()
         let visibility = TVHomeCatalogOrder.homeVisibilityContext()
         enabledByRowId = Dictionary(
             uniqueKeysWithValues: rows.map { ($0.id, TVHomeCatalogOrder.isRowEnabled($0, context: visibility)) }
         )
+    }
+
+    private func setFollowAddonCatalogOrder(_ enabled: Bool) {
+        guard followAddonCatalogOrder != enabled else { return }
+        followAddonCatalogOrder = enabled
+        TVHomeCatalogOrder.setFollowAddonOrderEnabled(enabled)
+        reload()
     }
 
     private func setEnabled(_ row: TVHomeCatalogOrder.SnapshotRow, isEnabled: Bool) {
@@ -20578,12 +22930,15 @@ private struct HomeCatalogOrderSection: View {
     }
 
     private func move(_ index: Int, up: Bool) {
+        guard !followAddonCatalogOrder else { return }
         let target = up ? index - 1 : index + 1
         guard rows.indices.contains(index), rows.indices.contains(target) else { return }
+        let movedRowID = rows[index].id
         rows.swapAt(index, target)
         TVHomeCatalogOrder.save(rows.map(\.id))
         TVHomeCatalogOrder.writeSnapshotRows(rows)
         NuvioSyncManager.current?.noteHomeCatalogSettingsChangedLocally()
+        scrollRequest = ScrollRequest(rowID: movedRowID, generation: (scrollRequest?.generation ?? 0) + 1)
     }
 }
 
@@ -22405,6 +24760,7 @@ private struct CollectionEditorSheet: View {
     @State private var focusGlowEnabled = true
     @State private var viewMode = "TABBED_GRID"
     @State private var showAllTab = true
+    @State private var showFocusedHero = true
     @State private var sidebarLayoutLocked = false
     @State private var folders: [[String: Any]] = []
     @State private var sourcePicker: FolderSourcePicker?
@@ -22460,7 +24816,7 @@ private struct CollectionEditorSheet: View {
                         .font(.system(size: 38, weight: .semibold))
                         .foregroundColor(accentColor)
                         .frame(width: 58, height: 58)
-                        .settingsGlass(shape: Circle(), isProminent: true)
+                        .settingsItemGlass(shape: Circle(), isProminent: true)
 
                     VStack(alignment: .leading, spacing: 5) {
                         Text(isNew ? L10n.string("tvos_settings_new_collection", fallback: "New Collection") : L10n.string("tvos_settings_edit_collection", fallback: "Edit Collection"))
@@ -22537,6 +24893,14 @@ private struct CollectionEditorSheet: View {
                         }
                         .disabled(sidebarLayoutLocked)
                         .opacity(sidebarLayoutLocked ? 0.45 : 1)
+
+                        SettingsToggleRow(
+                            title: L10n.string("tvos_settings_show_focused_hero", fallback: "Show focused-title hero"),
+                            subtitle: L10n.string("tvos_settings_show_focused_hero_subtitle", fallback: "Show focused title backdrop, logo, and details above Rows"),
+                            isOn: $showFocusedHero,
+                            accentColor: accentColor,
+                            enabled: !sidebarLayoutLocked
+                        )
 
                         if sidebarLayoutLocked {
                             Text(L10n.string(
@@ -22620,12 +24984,12 @@ private struct CollectionEditorSheet: View {
             .padding(.vertical, 34)
             .padding(.horizontal, 48)
             .frame(width: 900)
-            .settingsGlass(shape: RoundedRectangle(cornerRadius: 34, style: .continuous), isProminent: true)
+            .settingsGlass(shape: AppPanelStyle.shape(), isProminent: true)
             .overlay(
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                AppPanelStyle.shape()
                     .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
             )
-            .clipShape(RoundedRectangle(cornerRadius: 34, style: .continuous))
+            .clipShape(AppPanelStyle.shape())
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear(perform: loadExisting)
@@ -22672,6 +25036,7 @@ private struct CollectionEditorSheet: View {
         focusGlowEnabled = (existing["focusGlowEnabled"] as? Bool) ?? true
         viewMode = (existing["viewMode"] as? String) ?? "TABBED_GRID"
         showAllTab = (existing["showAllTab"] as? Bool) ?? true
+        showFocusedHero = (existing["showFocusedHero"] as? Bool) ?? true
         folders = (existing["folders"] as? [[String: Any]]) ?? []
         if folders.isEmpty {
             folders = [Self.makeEmptyFolder(title: "")]
@@ -22718,6 +25083,7 @@ private struct CollectionEditorSheet: View {
             "focusGlowEnabled": focusGlowEnabled,
             "viewMode": viewMode,
             "showAllTab": showAllTab,
+            "showFocusedHero": showFocusedHero,
             "folders": savedFolders
         ]
         if let backdrop = existing?["backdropImageUrl"] as? String {
@@ -23286,7 +25652,7 @@ private struct CollectionFolderEditorCard: View {
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
-                            .settingsGlass(
+                            .settingsItemGlass(
                                 shape: RoundedRectangle(cornerRadius: 18, style: .continuous),
                                 isProminent: false
                             )
@@ -23322,7 +25688,7 @@ private struct CollectionFolderEditorCard: View {
             }
         }
         .padding(22)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: cardRadius, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: cardRadius, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: cardRadius, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
@@ -23670,7 +26036,7 @@ private struct CollectionCatalogPickerSheet: View {
                                     }
                                     .padding(.horizontal, 24)
                                     .padding(.vertical, 16)
-                                    .settingsGlass(
+                                    .settingsItemGlass(
                                         shape: RoundedRectangle(cornerRadius: 22, style: .continuous),
                                         isProminent: selected
                                     )
@@ -23697,9 +26063,9 @@ private struct CollectionCatalogPickerSheet: View {
             .padding(.vertical, 34)
             .padding(.horizontal, 48)
             .frame(width: 900)
-            .settingsGlass(shape: RoundedRectangle(cornerRadius: 34, style: .continuous), isProminent: true)
+            .settingsGlass(shape: AppPanelStyle.shape(), isProminent: true)
             .overlay(
-                RoundedRectangle(cornerRadius: 34, style: .continuous)
+                AppPanelStyle.shape()
                     .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
             )
         }
@@ -24619,9 +26985,9 @@ private func sourceSheetChrome<Content: View, Footer: View>(
         .padding(.vertical, 34)
         .padding(.horizontal, 48)
         .frame(width: 900)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 34, style: .continuous), isProminent: true)
+        .settingsGlass(shape: AppPanelStyle.shape(), isProminent: true)
         .overlay(
-            RoundedRectangle(cornerRadius: 34, style: .continuous)
+            AppPanelStyle.shape()
                 .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
         )
     }
@@ -24782,9 +27148,9 @@ private struct SettingsGroup<Content: View>: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .settingsGlass(shape: RoundedRectangle(cornerRadius: 32, style: .continuous), isProminent: false)
+            .settingsGlass(shape: AppPanelStyle.shape(), isProminent: false)
             .overlay(
-                RoundedRectangle(cornerRadius: 32, style: .continuous)
+                AppPanelStyle.shape()
                     .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
             )
         }
@@ -24905,6 +27271,7 @@ private struct SettingsChoiceRow: View {
     let options: [String]
     var optionLabels: [String: String]? = nil
     let accentColor: Color
+    var subtitleLineLimit: Int = 2
 
     @FocusState private var isFocused: Bool
     @State private var showOptions = false
@@ -24912,7 +27279,7 @@ private struct SettingsChoiceRow: View {
     var body: some View {
         Button { showOptions = true } label: {
             SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
-                SettingsRowText(title: title, subtitle: subtitle)
+                SettingsRowText(title: title, subtitle: subtitle, subtitleLineLimit: subtitleLineLimit)
 
                 Spacer(minLength: 24)
 
@@ -25325,7 +27692,7 @@ private struct SettingsInfoRow: View {
         }
         .padding(.horizontal, 20)
         .frame(minHeight: 64)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
@@ -25512,7 +27879,7 @@ private struct SettingsRowShell<Content: View>: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .frame(minHeight: 74)
-        .settingsGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
+        .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 24, style: .continuous), isProminent: false)
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.10), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -25568,7 +27935,7 @@ private struct SettingsMiniButton: View {
                 .font(.system(size: 18, weight: .bold))
                 .foregroundColor(isAtBound ? .white.opacity(0.32) : .white)
                 .frame(width: 44, height: 44)
-                .settingsGlass(shape: Circle(), isProminent: isFocused)
+                .settingsItemGlass(shape: Circle(), isProminent: isFocused)
                 .overlay(
                     Circle()
                         .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.12), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -25583,17 +27950,42 @@ private struct SettingsMiniButton: View {
 }
 
 private extension View {
+    /// Glass for a panel: a sheet's window or a `SettingsGroup` card. It marks its content as
+    /// drawn on glass and never reads that mark itself, so a sheet opened from inside a panel
+    /// still draws its own glass.
     @ViewBuilder
     func settingsGlass<S: InsettableShape>(shape: S, isProminent: Bool) -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             self
-                .background(isProminent ? Color.white.opacity(0.13) : Color.white.opacity(0.045), in: shape)
+                .environment(\.onGlassPanel, true)
                 .glassEffect(.regular, in: shape)
         } else {
             self.background(
                 (isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07)),
                 in: shape
             )
+        }
+    }
+
+    /// Glass for a row, chip, icon or card inside other content. On a glass panel it takes the
+    /// fill of Apple TVs without Liquid Glass, since glass on glass is layered glass.
+    func settingsItemGlass<S: InsettableShape>(shape: S, isProminent: Bool) -> some View {
+        modifier(SettingsItemGlass(shape: shape, isProminent: isProminent))
+    }
+}
+
+private struct SettingsItemGlass<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let isProminent: Bool
+
+    @Environment(\.onGlassPanel) private var onGlassPanel
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if onGlassPanel {
+            content.background(isProminent ? Color.white.opacity(0.18) : Color.white.opacity(0.07), in: shape)
+        } else {
+            content.settingsGlass(shape: shape, isProminent: isProminent)
         }
     }
 }
@@ -25630,7 +28022,7 @@ private struct SettingsSearchGlassBackground<S: InsettableShape>: ViewModifier {
         if filled {
             content.background(Color.white, in: shape)
         } else if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            content.glassEffect(.regular, in: shape)
+            content.glassEffect(.regular.interactive(), in: shape)
         } else {
             content.background(.ultraThinMaterial, in: shape)
         }
@@ -25667,10 +28059,11 @@ private final class UsenetSettingsModel: ObservableObject {
         case failed(String)
     }
 
-    @Published var servers: [UsenetSavedServer] = UsenetSettings.servers()
+    /// By priority, the saved order within one.
+    @Published var servers: [UsenetSavedServer] = UsenetSettings.byPriority(UsenetSettings.servers())
     @Published var tests: [String: TestState] = [:]
 
-    func reload() { servers = UsenetSettings.servers() }
+    func reload() { servers = UsenetSettings.byPriority(UsenetSettings.servers()) }
 
     func remove(_ server: UsenetSavedServer) {
         UsenetSettings.remove(server.id)
@@ -25695,6 +28088,227 @@ private final class UsenetSettingsModel: ObservableObject {
                 tests[server.id] = .failed(error.localizedDescription)
             }
         }
+    }
+}
+
+/// Runs `UsenetConnectionTuner` for one server and applies what it recommends.
+@MainActor
+private final class UsenetTuneModel: ObservableObject {
+    enum State: Equatable {
+        case idle
+        case running
+        case finished
+        case failed
+        case stopped
+    }
+
+    @Published var state = State.idle
+    @Published var progress: UsenetTuneProgress?
+    @Published var result: UsenetTuneResult?
+    @Published var failure: String?
+    @Published var applied = false
+    let server: UsenetSavedServer
+    private var tuner: UsenetConnectionTuner?
+    private var task: Task<Void, Never>?
+
+    init(server: UsenetSavedServer) {
+        self.server = server
+    }
+
+    var changes: Bool {
+        guard let result else { return false }
+        return result.port != server.port || min(result.connections, UsenetServerConfig.maxConnectionsLimit) != server.connections
+    }
+
+    func start() {
+        let config = server.config(password: UsenetCredentialStore.password(forServerID: server.id))
+        let tuner = UsenetConnectionTuner(server: config)
+        self.tuner = tuner
+        state = .running
+        result = nil
+        failure = nil
+        progress = nil
+        applied = false
+        task = Task { [weak self] in
+            do {
+                let result = try await tuner.run { progress in
+                    Task { @MainActor [weak self] in self?.progress = progress }
+                }
+                self?.result = result
+                self?.state = .finished
+            } catch is CancellationError {
+                self?.state = .stopped
+            } catch let failure as UsenetTuneFailure {
+                self?.failure = Self.describe(failure)
+                self?.state = .failed
+            } catch {
+                self?.failure = error.localizedDescription
+                self?.state = .failed
+            }
+        }
+    }
+
+    func stop() {
+        let tuner = tuner
+        Task { await tuner?.stop() }
+        task?.cancel()
+    }
+
+    func apply() {
+        guard let result else { return }
+        var updated = server
+        updated.port = result.port
+        updated.connections = max(1, min(result.connections, UsenetServerConfig.maxConnectionsLimit))
+        UsenetSettings.upsert(updated, password: nil)
+        applied = true
+    }
+
+    static func describe(_ failure: UsenetTuneFailure) -> String {
+        switch failure {
+        case .connect(let message): return message
+        case .testData: return L10n.string("usenet_tune_test_data", fallback: "The test file's NZB couldn't be downloaded.")
+        case .missingArticles: return L10n.string("usenet_tune_missing", fallback: "Your server doesn't have the test file.")
+        case .tooSlow: return L10n.string("usenet_tune_too_slow", fallback: "Too little arrived to measure a speed.")
+        }
+    }
+}
+
+/// Settings → Usenet → a server → Tune: what the tuner measures and recommends.
+private struct UsenetTuneSheet: View {
+    let server: UsenetSavedServer
+    let accentColor: Color
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @StateObject private var model: UsenetTuneModel
+
+    init(server: UsenetSavedServer, accentColor: Color) {
+        self.server = server
+        self.accentColor = accentColor
+        _model = StateObject(wrappedValue: UsenetTuneModel(server: server))
+    }
+
+    var body: some View {
+        ZStack {
+            Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(L10n.format("usenet_tune_title", fallback: "Tune %@", server.displayName))
+                        .font(.system(size: 36, weight: .bold))
+                        .foregroundColor(.white)
+                    if model.state == .idle {
+                        line(L10n.string(
+                            "usenet_tune_intro",
+                            fallback: "Finds how many connections your plan accepts, then measures which port and how many connections download fastest, with a public test file posted for speed tests. It takes a minute or two and uses data; stop it any time."
+                        ), secondary: true)
+                    }
+                    if model.state == .running {
+                        HStack(spacing: 14) {
+                            ProgressView()
+                            line(progressText)
+                        }
+                    }
+                    if let result = model.result {
+                        summary(result)
+                    }
+                    if let failure = model.failure {
+                        line(failure)
+                    }
+                    if model.state == .stopped {
+                        line(L10n.string("usenet_tune_stopped", fallback: "Stopped."), secondary: true)
+                    }
+                    ForEach(Array(readings.enumerated()), id: \.offset) { _, reading in
+                        Text(L10n.format("usenet_tune_reading", fallback: "Port %d · %d connections · %@ Mbit/s",
+                                         reading.port, reading.connections, Self.mbps(reading.megabitsPerSecond)))
+                            .font(.system(size: 20, weight: .medium, design: .monospaced))
+                            .foregroundColor(.white.opacity(0.6))
+                    }
+                    HStack(spacing: 16) {
+                        buttons
+                    }
+                    .padding(.top, 12)
+                }
+                .padding(.horizontal, 90)
+                .padding(.vertical, 60)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .onDisappear { model.stop() }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        switch model.state {
+        case .running:
+            SMBRowButton(title: L10n.string("usenet_tune_stop", fallback: "Stop"), accentColor: accentColor) { model.stop() }
+        case .idle:
+            SMBRowButton(title: L10n.string("usenet_tune_start", fallback: "Start"), accentColor: accentColor) { model.start() }
+            SMBRowButton(title: L10n.string("usenet_tune_close", fallback: "Close"), accentColor: accentColor) { dismiss() }
+        default:
+            if model.changes, !model.applied {
+                SMBRowButton(title: L10n.string("usenet_tune_apply", fallback: "Apply"), accentColor: accentColor) {
+                    model.apply()
+                }
+            }
+            SMBRowButton(title: L10n.string("usenet_tune_again", fallback: "Again"), accentColor: accentColor) { model.start() }
+            SMBRowButton(title: L10n.string("usenet_tune_close", fallback: "Close"), accentColor: accentColor) { dismiss() }
+        }
+    }
+
+    private var readings: [UsenetTuneReading] {
+        model.result?.readings ?? model.progress?.readings ?? []
+    }
+
+    private var progressText: String {
+        guard let progress = model.progress else {
+            return L10n.string("usenet_tune_preparing", fallback: "Preparing…")
+        }
+        switch progress.phase {
+        case .testData:
+            return L10n.string("usenet_tune_test_data_running", fallback: "Downloading the test file's NZB…")
+        case .limit:
+            return L10n.format("usenet_tune_limit_running", fallback: "Checking the connection limit: %d open…", progress.connections)
+        case .port:
+            return L10n.format("usenet_tune_port_running", fallback: "Measuring port %d with %d connections…", progress.port, progress.connections)
+        case .connections:
+            return L10n.format("usenet_tune_connections_running", fallback: "Measuring %d connections…", progress.connections)
+        }
+    }
+
+    @ViewBuilder
+    private func summary(_ result: UsenetTuneResult) -> some View {
+        if let limit = result.limit {
+            line(L10n.format("usenet_tune_limit", fallback: "Your plan accepts %d connections.", limit))
+            if server.connections > UsenetTunePlan.usable(limit: limit, tried: result.tried) {
+                line(L10n.format("usenet_tune_over_limit", fallback: "%d are set: more than it accepts, so some are turned away.", server.connections))
+            }
+        } else {
+            line(L10n.format("usenet_tune_no_limit", fallback: "No limit up to %d connections.", result.tried))
+        }
+        line(L10n.format("usenet_tune_fastest", fallback: "Fastest: %d connections, %@ Mbit/s.",
+                         result.fastestConnections, Self.mbps(result.megabitsPerSecond)))
+        if model.applied {
+            line(L10n.string("usenet_tune_applied", fallback: "Saved."))
+        } else if model.changes {
+            line(L10n.format("usenet_tune_recommended", fallback: "Recommended: port %d, %d connections.",
+                             result.port, min(result.connections, UsenetServerConfig.maxConnectionsLimit)))
+        } else {
+            line(L10n.string("usenet_tune_unchanged", fallback: "Your settings are already right."))
+        }
+        line(L10n.format("usenet_tune_data", fallback: "Data used: %@",
+                         ByteCountFormatter.string(fromByteCount: result.downloadedBytes, countStyle: .file)), secondary: true)
+    }
+
+    private func line(_ text: String, secondary: Bool = false) -> some View {
+        Text(text)
+            .font(.system(size: secondary ? 22 : 26, weight: secondary ? .regular : .semibold))
+            .foregroundColor(.white.opacity(secondary ? 0.65 : 0.95))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static func mbps(_ value: Double) -> String {
+        String(format: "%.0f", value)
     }
 }
 
@@ -25803,10 +28417,14 @@ private struct UsenetSettingsSection: View {
 
     @StateObject private var model = UsenetSettingsModel()
     @State private var editingServer: UsenetSavedServer?
+    @State private var tuningServer: UsenetSavedServer?
     @State private var isAddingServer = false
     @State private var profile = UsenetSettings.profile().rawValue
     @State private var prefersOwnServers = UsenetSettings.prefersOwnServers()
     @State private var speedLimit = String(UsenetSettings.speedLimitMbps())
+    @State private var autoCheck = String(UsenetSettings.autoCheckCount())
+    @State private var pipeline = String(UsenetSettings.pipelineDepth())
+    @State private var playedFirst = UsenetSettings.playedFirst()
     @State private var syncToAccount = UsenetSettings.syncChoice() ?? false
 
     var body: some View {
@@ -25830,6 +28448,7 @@ private struct UsenetSettingsSection: View {
                     testState: model.tests[server.id] ?? .idle,
                     onEdit: { editingServer = server },
                     onTest: { model.test(server) },
+                    onTune: { tuningServer = server },
                     onDelete: { model.remove(server) }
                 )
             }
@@ -25854,7 +28473,53 @@ private struct UsenetSettingsSection: View {
                 accentColor: accentColor
             )
 
+            SettingsChoiceRow(
+                title: L10n.string("usenet_pipeline_title", fallback: "Requests per Connection"),
+                subtitle: L10n.string(
+                    "usenet_pipeline_subtitle",
+                    fallback: "Read-ahead asks each connection for several articles at once instead of waiting for the server between them. Helps with few connections or a distant server; what the player waits for always comes first."
+                ),
+                selection: $pipeline,
+                options: UsenetSettings.pipelineOptions.map(String.init),
+                optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.pipelineOptions.map {
+                    (String($0), $0 == 1 ? L10n.string("usenet_pipeline_off", fallback: "Off") : "\($0)")
+                }),
+                accentColor: accentColor,
+                subtitleLineLimit: 4
+            )
+
             UsenetDiskReadAheadRows(accentColor: accentColor)
+
+            SettingsChoiceRow(
+                title: L10n.string("usenet_auto_check_title", fallback: "Check Availability on Usenet"),
+                subtitle: L10n.string(
+                    "usenet_auto_check_subtitle",
+                    fallback: "When the stream list opens, the first Usenet streams are checked on your servers and each card shows the result. Every check downloads the stream's NZB, which counts against your indexer's API and download limits, so a premium indexer account is recommended."
+                ),
+                selection: $autoCheck,
+                options: UsenetSettings.autoCheckOptions.map(String.init),
+                optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.autoCheckOptions.map { count -> (String, String) in
+                    let label: String
+                    switch count {
+                    case 0: label = L10n.string("usenet_auto_check_off", fallback: "Off")
+                    case -1: label = L10n.string("usenet_auto_check_all", fallback: "All")
+                    default: label = L10n.format("usenet_auto_check_first", fallback: "First %d", count)
+                    }
+                    return (String(count), label)
+                }),
+                accentColor: accentColor,
+                subtitleLineLimit: 4
+            )
+
+            SettingsToggleRow(
+                title: L10n.string("usenet_played_first_title", fallback: "Played Releases First"),
+                subtitle: L10n.string(
+                    "usenet_played_first_subtitle",
+                    fallback: "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last."
+                ),
+                isOn: $playedFirst,
+                accentColor: accentColor
+            )
 
             SettingsToggleRow(
                 title: L10n.string("usenet_prefer_own_title", fallback: "Always Use My Servers"),
@@ -25890,6 +28555,15 @@ private struct UsenetSettingsSection: View {
         .onChange(of: speedLimit) { _, value in
             UsenetSettings.setSpeedLimitMbps(Int(value) ?? 0)
         }
+        .onChange(of: autoCheck) { _, value in
+            UsenetSettings.setAutoCheckCount(Int(value) ?? 0)
+        }
+        .onChange(of: pipeline) { _, value in
+            UsenetSettings.setPipelineDepth(Int(value) ?? 1)
+        }
+        .onChange(of: playedFirst) { _, value in
+            UsenetSettings.setPlayedFirst(value)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .usenetServersChanged)) { _ in
             model.reload()
             // An account pull may have brought servers and settings in.
@@ -25901,6 +28575,9 @@ private struct UsenetSettingsSection: View {
         .sheet(isPresented: $isAddingServer) {
             UsenetServerEditSheet(server: nil, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+        .fullScreenCover(item: $tuningServer) { server in
+            UsenetTuneSheet(server: server, accentColor: accentColor)
         }
         .sheet(item: $editingServer) { server in
             UsenetServerEditSheet(server: server, accentColor: accentColor)
@@ -25915,6 +28592,7 @@ private struct UsenetServerRow: View {
     let testState: UsenetSettingsModel.TestState
     let onEdit: () -> Void
     let onTest: () -> Void
+    let onTune: () -> Void
     let onDelete: () -> Void
 
     @FocusState private var isFocused: Bool
@@ -25946,6 +28624,11 @@ private struct UsenetServerRow: View {
                     isLoading: testState == .testing,
                     action: onTest
                 )
+                SMBRowButton(
+                    title: L10n.string("usenet_tune", fallback: "Tune"),
+                    accentColor: accentColor,
+                    action: onTune
+                )
                 Spacer()
                 SMBDeleteButton(action: onDelete)
             }
@@ -25955,7 +28638,8 @@ private struct UsenetServerRow: View {
 
     private var subtitleText: String {
         var parts = ["\(server.host):\(server.port)" + (server.useSSL ? " · SSL" : ""),
-                     L10n.format("usenet_connections_count", fallback: "%d connections", server.connections)]
+                     L10n.format("usenet_connections_count", fallback: "%d connections", server.connections),
+                     L10n.format("usenet_priority_value", fallback: "Priority %d", server.priority ?? 1)]
         if !server.isEnabled { parts.append(L10n.string("tvos_settings_disabled", fallback: "Disabled")) }
         if case .failed(let message) = testState { parts.append(message) }
         return parts.joined(separator: " · ")
@@ -26030,6 +28714,7 @@ private struct UsenetServerEditSheet: View {
     @State private var username: String
     @State private var password: String
     @State private var connections: Int
+    @State private var priority: Int
     @State private var isEnabled: Bool
 
     init(server: UsenetSavedServer?, accentColor: Color) {
@@ -26042,6 +28727,7 @@ private struct UsenetServerEditSheet: View {
         _username = State(initialValue: server?.username ?? "")
         _password = State(initialValue: server.map { UsenetCredentialStore.password(forServerID: $0.id) } ?? "")
         _connections = State(initialValue: server?.connections ?? UsenetServerConfig.defaultConnections)
+        _priority = State(initialValue: server?.priority ?? UsenetSettings.newServerPriority())
         _isEnabled = State(initialValue: server?.isEnabled ?? true)
     }
 
@@ -26098,6 +28784,18 @@ private struct UsenetServerEditSheet: View {
                             accentColor: accentColor
                         )
                         UsenetConnectionsGuide()
+                        SettingsStepperRow(
+                            title: L10n.string("usenet_priority", fallback: "Priority"),
+                            subtitle: L10n.string(
+                                "usenet_priority_subtitle",
+                                fallback: "1 is asked first. Servers with the same priority share the downloading; a lower one is a backup for articles the others lack."
+                            ),
+                            value: $priority,
+                            range: UsenetSavedServer.priorities,
+                            step: 1,
+                            suffix: "",
+                            accentColor: accentColor
+                        )
                         SettingsToggleRow(
                             title: L10n.string("usenet_enabled", fallback: "Use This Server"),
                             subtitle: "",
@@ -26154,7 +28852,8 @@ private struct UsenetServerEditSheet: View {
             useSSL: useSSL,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             connections: connections,
-            isEnabled: isEnabled
+            isEnabled: isEnabled,
+            priority: priority
         )
         UsenetSettings.upsert(saved, password: password)
     }
@@ -26274,6 +28973,13 @@ private struct AIOStreamsHostSheet: View {
                     title: "Start with Nuvio",
                     subtitle: "Run AIOStreams whenever Nuvio runs",
                     isOn: Binding(get: { aio.autoStart }, set: { aio.setAutoStart($0) }),
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: "Keep the configuration page address",
+                    subtitle: "The address and QR code stay the same while the Apple TV keeps its network address, so a bookmark on your computer keeps working (a fixed address for the Apple TV in your router keeps it so). The page still opens only while this window is open. Turning it off makes a new address.",
+                    isOn: Binding(get: { aio.keepSetupAddress }, set: { aio.setKeepSetupAddress($0) }),
                     accentColor: accentColor
                 )
 

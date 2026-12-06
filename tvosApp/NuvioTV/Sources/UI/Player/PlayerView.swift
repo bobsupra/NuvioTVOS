@@ -77,6 +77,7 @@ struct PlayerView: View {
     var onPlaybackStarted: (() -> Void)? = nil
     var onPlayRecommendation: ((_ meta: NuvioMeta, _ playManually: Bool) -> Void)? = nil
     var onOpenRecommendationDetails: ((_ meta: NuvioMeta) -> Void)? = nil
+    var onOpenLiveMultiview: ((IPTVMultiviewLaunchContext) -> Void)? = nil
     var onBack: () -> Void
     var onRemoteBack: () -> Void
     let partyPlayback: WatchPartyPlayerMount?
@@ -127,6 +128,7 @@ struct PlayerView: View {
         onPlaybackStarted: (() -> Void)? = nil,
         onPlayRecommendation: ((NuvioMeta, Bool) -> Void)? = nil,
         onOpenRecommendationDetails: ((NuvioMeta) -> Void)? = nil,
+        onOpenLiveMultiview: ((IPTVMultiviewLaunchContext) -> Void)? = nil,
         viewModel: PlayerViewModel? = nil,
         partyPlayback: WatchPartyPlayerMount? = nil,
         partyPlaybackIdentity: UUID? = nil,
@@ -179,6 +181,7 @@ struct PlayerView: View {
         self.onPlaybackStarted = onPlaybackStarted
         self.onPlayRecommendation = onPlayRecommendation
         self.onOpenRecommendationDetails = onOpenRecommendationDetails
+        self.onOpenLiveMultiview = onOpenLiveMultiview
         self.onBack = onBack
         self.onRemoteBack = onRemoteBack ?? onBack
     }
@@ -203,6 +206,12 @@ struct PlayerView: View {
         layersWithRemoteCommands
             .onAppear {
                 refreshNextEpisodeSpoilerEligibility()
+                // CloudStream extensions make room for the video (CS3Bridge).
+                CS3Runtime.shared.releaseMemoryForPlayback()
+            }
+            .onDisappear {
+                // Stream searches stopped for the video run again.
+                CS3Runtime.shared.playbackEnded()
             }
             .onChange(of: revealNextEpisodeSpoilers) { _, _ in
                 refreshNextEpisodeSpoilerEligibility()

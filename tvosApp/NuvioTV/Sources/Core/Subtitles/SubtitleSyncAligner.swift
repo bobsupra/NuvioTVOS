@@ -69,7 +69,7 @@ struct SubtitleSyncAlignment: Equatable, Sendable {
 enum SubtitleSyncAligner {
     /// 1 first: it wins a tie. Then the PAL speed-up both ways, 24 against 23.976, 25 against 24.
     static let scales: [Double] = [1, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25 / 24, 24 / 25]
-    static let maxOffset: Double = 180
+    static let maxOffset: Double = 300
     static let binWidth: Double = 0.1
     static let smoothingBins = 3
     static let peaksPerScale = 3
@@ -94,7 +94,7 @@ enum SubtitleSyncAligner {
     static let minStartLift: Double = 1.5
     /// The main mapping has to put this share of the line starts on the reference before
     /// parts are looked for.
-    static let partsMinStartShare: Double = 0.5
+    static let partsMinStartShare: Double = 0.35
     /// A refined frame rate ratio at most this far from the voted one (czmask smoothDrift: 0.2 %).
     static let maxDrift: Double = 0.002
     /// A different mapping with this share of the best one's matched starts makes the result
@@ -175,9 +175,15 @@ enum SubtitleSyncAligner {
         let enoughLines = checkable >= max(Double(minLines), 0.5 * Double(lines.count))
         let covered = fit.coverage >= minCoverage
             || (fit.coverage >= minSparseCoverage && lift >= sparseLift && Double(fit.startMatches) >= minStartShare * checkable)
+        let splitTranslatedStarts = fit.coverage >= 0.78 && lift >= 1.6
+            && Double(fit.startMatches) >= max(Double(minLines), 0.25 * checkable)
+            && fit.startChance > 0 && startLift >= 1.5
         let enoughStarts = Double(fit.startMatches) >= max(Double(minLines), minStartShare * checkable)
+            || splitTranslatedStarts
+        let strongOverlap = fit.coverage >= 0.75 && lift >= 1.5 && (fit.startChance == 0 || startLift >= 1.4)
+        let allowedMissRun = strongOverlap ? max(maxMissRun, min(30, Int(checkable) / 30)) : maxMissRun
         let lifted = lift >= minLift || (fit.chance >= denseReferenceChance && startLift >= minStartLift)
-        guard enoughLines, covered, enoughStarts, fit.longestMiss <= maxMissRun, lifted else {
+        guard enoughLines, covered, enoughStarts, fit.longestMiss <= allowedMissRun, lifted else {
             return SubtitleSyncAlignment(fit: fit, verdict: .noMatch, plan: plan, remarks: remarks)
         }
         // A rival is a different mapping that fits about as well. One that matches a part of the
@@ -602,11 +608,18 @@ enum SubtitleSyncReference {
                 pool = clean
             }
         }
-        let text = !pool.isEmpty
-        if !text {
-            pool = usable.filter { $0.track.isPGS }
+        let pgsPool = usable.filter { $0.track.isPGS }
+        let sparseTextOnly = !pool.isEmpty && targetLineCount > 0 && {
+            let maxTextLines = pool.map(\.cues.count).max() ?? 0
+            let fullTextThreshold = max(minLines, Int(0.35 * Double(targetLineCount)))
+            return maxTextLines < fullTextThreshold && pgsPool.contains { $0.cues.count >= fullTextThreshold }
+        }()
+        if pool.isEmpty {
+            pool = pgsPool
+        } else if sparseTextOnly {
+            pool += pgsPool
         } else {
-            for picture in usable where picture.track.isPGS {
+            for picture in pgsPool {
                 skipped[picture.track.number] = "PGS, text tracks first"
             }
         }
@@ -658,7 +671,7 @@ enum SubtitleSyncReference {
         func tier(_ track: MatroskaSubtitleTrack) -> Int {
             if track.isPGS {
                 let named = matches(fullDialogueName, track.name)
-                return (isEnglish(track) ? 0 : 2) + (named ? 0 : 1)
+                return 4 + (isEnglish(track) ? 0 : 2) + (named ? 0 : 1)
             }
             switch (isEnglish(track), track.isASS) {
             case (true, true): return 0

@@ -11,7 +11,7 @@ import SwiftUI
 /// Reuses `PosterGridCard`, `GlassChip`, `GlassCapsule`,
 /// `GlassChipBackground`, `PosterCardButtonStyle`, `DiscoverSection`,
 /// `SearchContentType` and `ContentReleasePolicy` from `SearchView.swift`.
-private enum NetflixSearchMetrics {
+private enum NetflixSearchMetrics: ScalablePosterMetrics {
     /// Sits on top of tvOS's own ~80pt overscan safe area, so this only needs
     /// to be big enough that a focused key/card's scale-up doesn't visually
     /// touch the safe-area boundary.
@@ -74,6 +74,27 @@ struct NetflixSearchView: View {
     let isActive: Bool
     let onContentClick: (String, String) -> Void
     var onLongPress: ((NuvioMeta) -> Void)? = nil
+    @Environment(\.cardAppearance) private var cardAppearance
+    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
+
+    /// Grid-mode columns that fit the fixed grid width at the current card size, so larger
+    /// cards reflow into fewer columns instead of overflowing the keyboard-adjacent column.
+    private var effectiveGridColumnCount: Int {
+        reflowedColumnCount(standardCount: NetflixSearchMetrics.gridColumnCount)
+    }
+
+    private var effectiveLinearColumnCount: Int {
+        reflowedColumnCount(standardCount: NetflixSearchMetrics.linearColumnCount)
+    }
+
+    private func reflowedColumnCount(standardCount: Int) -> Int {
+        min(standardCount, AppCardStyle.columnsFitting(
+            standardCount: standardCount,
+            baseWidth: NetflixSearchMetrics.posterWidth,
+            gap: NetflixSearchMetrics.posterGap,
+            scale: cardSizeScale
+        ))
+    }
 
     /// Separate list and poster focus IDs preserve overlay restoration in linear mode.
     @FocusState private var focusedItemID: String?
@@ -551,8 +572,8 @@ struct NetflixSearchView: View {
         }
 
         let columns = detectedKeyboardMode == .grid
-            ? NetflixSearchMetrics.gridColumnCount
-            : NetflixSearchMetrics.linearColumnCount
+            ? effectiveGridColumnCount
+            : effectiveLinearColumnCount
         let column = sourceIndex % columns
         let destination: NetflixSearchLeftPressDestination
         if column == 0 {
@@ -598,7 +619,7 @@ struct NetflixSearchView: View {
               focusedTypeFilterID == nil,
               visibleResultIDs == snapshot.resultIDs,
               snapshot.layoutMode == detectedKeyboardMode,
-              snapshot.columns == (detectedKeyboardMode == .grid ? NetflixSearchMetrics.gridColumnCount : NetflixSearchMetrics.linearColumnCount) else { return }
+              snapshot.columns == (detectedKeyboardMode == .grid ? effectiveGridColumnCount : effectiveLinearColumnCount) else { return }
 
         overlayRestoreGeneration &+= 1
         resultFocusGeneration &+= 1
@@ -986,11 +1007,11 @@ struct NetflixSearchView: View {
                 LazyVGrid(columns: gridColumns, alignment: .leading, spacing: NetflixSearchMetrics.posterGap) {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         let focusID = "grid:\(item.id)"
-                        let colCount = detectedKeyboardMode == .grid ? NetflixSearchMetrics.gridColumnCount : gridColumns.count
+                        let colCount = detectedKeyboardMode == .grid ? effectiveGridColumnCount : gridColumns.count
                         PosterGridCard(
                             meta: item,
-                            width: NetflixSearchMetrics.posterWidth,
-                            height: NetflixSearchMetrics.posterHeight,
+                            width: NetflixSearchMetrics.scaledWidth(cardSizeScale),
+                            height: NetflixSearchMetrics.scaledHeight(cardSizeScale),
                             externalFocus: $focusedItemID,
                             focusValue: focusID,
                             retainFocusAppearance: overlayRestoreItemID == focusID,
@@ -1074,11 +1095,11 @@ struct NetflixSearchView: View {
     /// Keep posters within the content column beside either keyboard layout.
     private var gridColumns: [GridItem] {
         let count = detectedKeyboardMode == .grid
-            ? NetflixSearchMetrics.gridColumnCount
-            : NetflixSearchMetrics.linearColumnCount
+            ? effectiveGridColumnCount
+            : effectiveLinearColumnCount
         return Array(
             repeating: GridItem(
-                .fixed(NetflixSearchMetrics.posterWidth),
+                .fixed(NetflixSearchMetrics.scaledWidth(cardSizeScale)),
                 spacing: NetflixSearchMetrics.posterGap,
                 alignment: .top
             ),
@@ -1095,40 +1116,42 @@ struct NetflixSearchView: View {
                 .foregroundColor(.white.opacity(0.8))
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(viewModel.recentSearches, id: \.self) { term in
-                        GlassChip(
-                            title: term,
-                            isSelected: false,
-                            leadingSystemImage: "clock.arrow.circlepath",
-                            externalFocus: $focusedRecentSearchID,
-                            focusValue: "recent:\(term)"
-                        ) {
-                            viewModel.applyRecent(term)
+                GlassControlsContainer(spacing: 6) {
+                    HStack(spacing: 12) {
+                        ForEach(viewModel.recentSearches, id: \.self) { term in
+                            GlassChip(
+                                title: term,
+                                isSelected: false,
+                                leadingSystemImage: "clock.arrow.circlepath",
+                                externalFocus: $focusedRecentSearchID,
+                                focusValue: "recent:\(term)"
+                            ) {
+                                viewModel.applyRecent(term)
+                            }
                         }
-                    }
 
-                    Button { viewModel.clearRecent() } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "trash")
-                            Text(L10n.string("action_clear", fallback: "Clear"))
+                        Button { viewModel.clearRecent() } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "trash")
+                                Text(L10n.string("action_clear", fallback: "Clear"))
+                            }
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(clearRecentFocused ? .black : .white.opacity(0.85))
+                            .padding(.horizontal, 22)
+                            .frame(height: 50)
+                            .modifier(GlassChipBackground(filled: clearRecentFocused))
                         }
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(clearRecentFocused ? .black : .white.opacity(0.85))
-                        .padding(.horizontal, 22)
-                        .frame(height: 50)
-                        .modifier(GlassChipBackground(filled: clearRecentFocused))
+                        .buttonStyle(PosterCardButtonStyle())
+                        .focused($clearRecentFocused)
+                        .modifier(ExternalFocusBinding(binding: $focusedRecentSearchID, id: "recent:clear"))
+                        .focusEffectDisabledIfAvailable()
+                        .scaleEffect(clearRecentFocused ? 1.06 : 1.0)
+                        .animation(.easeOut(duration: 0.14), value: clearRecentFocused)
                     }
-                    .buttonStyle(PosterCardButtonStyle())
-                    .focused($clearRecentFocused)
-                    .modifier(ExternalFocusBinding(binding: $focusedRecentSearchID, id: "recent:clear"))
-                    .focusEffectDisabledIfAvailable()
-                    .scaleEffect(clearRecentFocused ? 1.06 : 1.0)
-                    .animation(.easeOut(duration: 0.14), value: clearRecentFocused)
+                    .padding(.vertical, 8)
+                    .padding(.horizontal, 4)
+                    .padding(.trailing, 80)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 4)
-                .padding(.trailing, 80)
             }
             .scrollClipDisabledIfAvailable()
         }

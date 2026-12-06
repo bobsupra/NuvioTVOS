@@ -1139,14 +1139,31 @@ extension HLSVideoEngine {
             onConsumerReengageNeeded?(anchor)
             // The nudge is cheap and reversible, but it is not guaranteed: if the consumer is still
             // silent after the grace, fall back to the re-anchor rather than leaving it wedged.
-            afterGraceIfConsumerStaysSilent(capturedPosition: pos) { [weak self] _ in
-                guard let self else { return }
-                EngineLog.emit(
-                    "[HLSVideoEngine] #421 nudge did not re-engage the consumer within "
-                    + "\(Int(Self.consumerReengageGraceSeconds))s; re-anchoring producer to seg\(idx) after all",
-                    category: .session
-                )
-                self.requestRestart(at: idx, authoritative: true)
+            // Conversely, if the nudge DID re-engage the consumer, the wedged producer has already
+            // exited; resume a fresh producer at the forward frontier of the stored band so playback
+            // does not drain the cached segments down to 0.0 s with no active pump behind it.
+            let fetchesBefore = provider?.mediaFetchCount ?? 0
+            let epoch = sessionEpochSnapshot()
+            BlockingWork.detached(priority: .userInitiated) { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(Self.consumerReengageGraceSeconds * 1_000_000_000))
+                guard let self, self.isSessionEpochCurrent(epoch) else { return }
+                guard self.playIntentProvider?() == true else { return }
+                if (self.provider?.mediaFetchCount ?? 0) == fetchesBefore {
+                    EngineLog.emit(
+                        "[HLSVideoEngine] #421 nudge did not re-engage the consumer within "
+                        + "\(Int(Self.consumerReengageGraceSeconds))s; re-anchoring producer to seg\(idx) after all",
+                        category: .session
+                    )
+                    self.requestRestart(at: idx, authoritative: true)
+                } else if self.currentProducerFinished, !self.restartInFlight,
+                          let frontier = self.nextUnproducedSegmentIndex(from: idx) {
+                    EngineLog.emit(
+                        "[HLSVideoEngine] #421 nudge re-engaged consumer while wedged producer had exited; "
+                        + "resuming producer at forward frontier seg\(frontier)",
+                        category: .session
+                    )
+                    self.requestRestart(at: frontier, authoritative: true)
+                }
             }
             return
         }
@@ -1184,6 +1201,20 @@ extension HLSVideoEngine {
 
     static func wedgeRepair(targetStored: Bool) -> WedgeRepair {
         return targetStored ? .nudgeConsumerFirst : .reanchorProducer
+    }
+
+    /// Next unproduced segment index past the contiguous stored band starting at `startIndex`,
+    /// or nil when the remainder of the VOD segment plan is already stored.
+    func nextUnproducedSegmentIndex(from startIndex: Int) -> Int? {
+        restartLock.lock()
+        let planCount = segmentPlan.count
+        let activeCache = cache
+        restartLock.unlock()
+        guard planCount > 0 else { return nil }
+        let clampedStart = min(max(0, startIndex), planCount - 1)
+        let frontier = activeCache?.contiguousForwardFrontier(from: clampedStart) ?? (clampedStart - 1)
+        let next = frontier + 1
+        return next < planCount ? next : nil
     }
 
     /// Run `follow` once the grace window has passed WITHOUT the consumer fetching anything, so a

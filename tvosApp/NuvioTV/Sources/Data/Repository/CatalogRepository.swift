@@ -625,10 +625,13 @@ final class CinemetaCatalogRepository: CatalogRepository {
         let deleted = TVHomeCatalogOrder.deletedCatalogKeys()
             .sorted()
             .joined(separator: ",")
-        let order = TVHomeCatalogOrder.syncedCatalogOrderIndex()
-            .sorted { $0.key < $1.key }
-            .map { "\($0.key)=\($0.value)" }
-            .joined(separator: ",")
+        let followAddonOrder = TVHomeCatalogOrder.isFollowAddonOrderEnabled()
+        let order = followAddonOrder
+            ? ""
+            : TVHomeCatalogOrder.syncedCatalogOrderIndex()
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
         let customTitles = TVHomeCatalogOrder.customCatalogTitles()
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
@@ -639,7 +642,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
         }).sorted().joined(separator: "|")
         let explicitHomeKeys = visibility.explicitHomeKeys.sorted().joined(separator: ",")
         let showType = ProfileSettings.current.object(forKey: SettingsKey.homeCatalogShowType) as? Bool ?? true
-        return "cinemeta:\(cinemetaEnabled) simklPlan:\(simklPlanEnabled) urls:[\(urls)] disabled:[\(disabled)] disabledAddonIDs:[\(disabledAddonIDs)] disabledAddonNames:[\(disabledAddonNames)] deleted:[\(deleted)] order:[\(order)] customTitles:[\(customTitles)] folderSources:[\(folderSources)] explicitHome:[\(explicitHomeKeys)] showType:\(showType) metadata:[\(Self.metadataCacheContext)] homeTmdb:\(TmdbDetailsService.useHomeEnrichment) \(AniListSettings.sourceSignature)"
+        return "cinemeta:\(cinemetaEnabled) simklPlan:\(simklPlanEnabled) urls:[\(urls)] disabled:[\(disabled)] disabledAddonIDs:[\(disabledAddonIDs)] disabledAddonNames:[\(disabledAddonNames)] deleted:[\(deleted)] followAddonOrder:\(followAddonOrder) order:[\(order)] customTitles:[\(customTitles)] folderSources:[\(folderSources)] explicitHome:[\(explicitHomeKeys)] showType:\(showType) metadata:[\(Self.metadataCacheContext)] homeTmdb:\(TmdbDetailsService.useHomeEnrichment) \(AniListSettings.sourceSignature)"
     }
     private let baseURL = URL(string: "https://v3-cinemeta.strem.io")!
     private static var cachedMetaById: [String: NuvioMeta] = [:]
@@ -1442,6 +1445,14 @@ final class CinemetaCatalogRepository: CatalogRepository {
                 posterShape: catalog.posterShape
             )
         }
+        let manifestCatalogKeys = (manifest.catalogs ?? []).map { catalog in
+            TVHomeCatalogOrder.catalogSettingsKey(
+                addonId: manifest.id,
+                contentType: catalog.type,
+                catalogId: catalog.id
+            )
+        }
+        TVHomeCatalogOrder.recordManifestCatalogOrder(manifestCatalogKeys, forManifestURL: manifestURL)
         TVHomeCatalogOrder.replaceSnapshotRows(
             forAddonID: manifest.id,
             addonName: addonDisplayName,
@@ -1727,6 +1738,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     private func orderedAddonCatalogs(_ catalogs: [NuvioCatalog]) -> [NuvioCatalog] {
+        guard !TVHomeCatalogOrder.isFollowAddonOrderEnabled() else { return catalogs }
         // Order the add-on rows to match the account's Home layout. Rows the
         // account hasn't placed keep their natural (manifest) order, after the
         // placed ones — mirroring the phone/Google-TV apps.
@@ -1751,18 +1763,23 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     func getMetadata(id: String, type: String) async throws -> NuvioMeta {
-        if let jellyfinMeta = await JellyfinLibraryIndex.shared.meta(forContentId: id) {
+        if let jellyfinMeta = await JellyfinLibraryIndex.shared.metaForDetails(forContentId: id) {
             return jellyfinMeta
         }
         if let plexMeta = await PlexLibraryIndex.shared.meta(forContentId: id) {
             return plexMeta
+        }
+        if let iptvVODMeta = await IPTVVODLibraryIndex.shared.metaForDetails(forContentId: id) {
+            return iptvVODMeta
         }
         let cached = cachedMetadata(for: id)
         if let cached, isCachedFullMetadata(id: id) {
             return await TmdbDetailsService.localizedMetadata(for: cached)
         }
 
-        return try await loadMetadata(id: id, type: type, cachedIsSeriesHint: cached?.isSeries)
+        return try await AddonHTTPCache.$storedCopyValidSince.withValue(Self.storedAddonAnswersValidSince(id)) {
+            try await loadMetadata(id: id, type: type, cachedIsSeriesHint: cached?.isSeries)
+        }
     }
 
     func refreshMetadata(id: String, type: String) async throws -> NuvioMeta {
@@ -1772,12 +1789,30 @@ final class CinemetaCatalogRepository: CatalogRepository {
         if let plexMeta = await PlexLibraryIndex.shared.meta(forContentId: id) {
             return plexMeta
         }
+        if let iptvVODMeta = await IPTVVODLibraryIndex.shared.metaForDetails(forContentId: id) {
+            return iptvVODMeta
+        }
         // A catalog can report `type: movie` while its nonempty videos prove
         // that it is a series. Keep that inference while replacing the cache,
         // otherwise refresh falls back to the wrong Cinemeta endpoint.
         let cachedIsSeriesHint = cachedMetadata(for: id)?.isSeries
         removeCachedMetadata(for: id)
-        return try await loadMetadata(id: id, type: type, cachedIsSeriesHint: cachedIsSeriesHint)
+        // Within the title's refresh window (kept across launches), the add-on answers stored
+        // since that refresh are used without a request; otherwise this is a new refresh.
+        let since = Self.storedAddonAnswersValidSince(id)
+        let started = Date()
+        let fresh = try await AddonHTTPCache.$storedCopyValidSince.withValue(since) {
+            try await loadMetadata(id: id, type: type, cachedIsSeriesHint: cachedIsSeriesHint)
+        }
+        if since == nil { AddonRefreshTimes.shared?.noteRefreshed(id, now: started) }
+        return fresh
+    }
+
+    /// For a title refreshed within its window, when that refresh started: add-on answers stored
+    /// since then are used without a request. Nil for what the viewer is waiting on (Details sets
+    /// `AniListClient.isInteractive`), which always asks the add-on, conditionally.
+    private static func storedAddonAnswersValidSince(_ id: String) -> Date? {
+        AniListClient.isInteractive ? nil : AddonRefreshTimes.shared?.refreshedAt(id)
     }
 
     private func loadMetadata(id: String, type: String, cachedIsSeriesHint: Bool? = nil) async throws -> NuvioMeta {
@@ -2174,14 +2209,29 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     static func configuredStreamAddonManifestURLs(in defaults: UserDefaults) -> [URL] {
-        let installed = configuredStreamAddonPreferences(in: defaults).compactMap { preference -> URL? in
+        let preferences = configuredStreamAddonPreferences(in: defaults)
+        let installed = preferences.compactMap { preference -> URL? in
             guard preference.enabled else { return nil }
             return normalizedManifestURL(from: preference.url)
         }
         // Plugins with catalogs, metadata or ratings act as add-ons that exist
         // only on this Apple TV, and the AIOStreams addon
         // running on it; never part of the synced add-on list.
-        return installed + PluginAddonRegistry.shared.manifestURLs + AIOStreamsHost.aioAddonURLs(besides: installed)
+        let plugins = PluginAddonRegistry.shared.manifestURLs
+        let aio = AIOStreamsHost.aioAddonURLs(besides: installed)
+        // The AIOStreams addon at the place it was moved to in Settings → Add-ons;
+        // never moved, after everything as before.
+        if !aio.isEmpty,
+           let index = AIOStreamsHost.addonInsertionIndex(
+               installed: installed,
+               configured: preferences.compactMap { normalizedManifestURL(from: $0.url) },
+               placedBefore: AIOStreamsHost.addonPlacedBefore(in: defaults)
+           ) {
+            var ordered = installed
+            ordered.insert(contentsOf: aio, at: index)
+            return ordered + plugins
+        }
+        return installed + plugins + aio
     }
 
     static func configuredStreamAddonPreferences(in defaults: UserDefaults = ProfileSettings.current) -> [StreamAddonPreference] {
@@ -3680,14 +3730,20 @@ final class CinemetaCatalogRepository: CatalogRepository {
 
     private func fetch<T: Decodable>(_ url: URL) async throws -> T {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8
+        // A plugin's virtual add-on (a CloudStream extension's site) may take longer.
+        let virtual = PluginAddonRegistry.isVirtualAddon(url)
+        request.timeoutInterval = virtual ? PluginAddonURLProtocol.requestTimeout : 8
         request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await Self.sessionForRequests.data(for: request)
-        guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
-            throw URLError(.badServerResponse)
-        }
+        let session = virtual && Self.networkSessionOverrideForTesting == nil ? PluginAddonURLProtocol.session : Self.sessionForRequests
+        // Catalog and meta GETs to add-ons are conditional (AddonHTTPCache); others are unchanged.
+        let data = try await AddonHTTPCache.data(for: request, session: session)
         // Each concurrent add-on request gets its own decoder.
-        return try JSONDecoder().decode(T.self, from: data)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            AddonHTTPCache.discard(url)
+            throw error
+        }
     }
 }
 

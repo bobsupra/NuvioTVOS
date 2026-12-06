@@ -21,7 +21,7 @@ struct PostPlayRecommendationOverlay: View {
     let onNextRecommendation: () -> Void
     let onBack: () -> Void
 
-    @State private var trailerPlayer = AVPlayer()
+    @StateObject private var trailerPlayerHolder = TrailerPlayerHolder()
     @State private var trailerLoadTask: Task<Void, Never>?
     @State private var trailerPlaybackGeneration: UInt64 = 0
     @State private var isTrailerReady = false
@@ -58,7 +58,9 @@ struct PostPlayRecommendationOverlay: View {
                 onBack()
             }
             .onChange(of: trailerSound) { _, soundEnabled in
-                applyTrailerSound(soundEnabled)
+                if let player = trailerPlayerHolder.player {
+                    applyTrailerSound(soundEnabled, to: player)
+                }
             }
             .sheet(isPresented: $showSynopsisModal) {
                 if let desc = recommendation.description, !desc.isEmpty {
@@ -96,7 +98,8 @@ struct PostPlayRecommendationOverlay: View {
                 NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: RunLoop.main)
             ) { notification in
                 guard let item = notification.object as? AVPlayerItem,
-                      item == trailerPlayer.currentItem else {
+                      let player = trailerPlayerHolder.player,
+                      item == player.currentItem else {
                     return
                 }
                 onStopTrailer()
@@ -129,8 +132,13 @@ struct PostPlayRecommendationOverlay: View {
                 .id("backdrop-\(recommendation.id)")
             }
 
-            if state.isTrailerPlaying {
-                TrailerPlayerSurface(player: trailerPlayer) {
+            if state.isTrailerPlaying, let player = trailerPlayerHolder.player {
+                TrailerPlayerSurface(
+                    player: player,
+                    onLayerAvailable: { layer in
+                        trailerPlayerHolder.attachedLayer = layer
+                    }
+                ) {
                     isTrailerReady = true
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -513,8 +521,7 @@ struct PostPlayRecommendationOverlay: View {
         trailerPlaybackGeneration &+= 1
         trailerLoadTask?.cancel()
         trailerLoadTask = nil
-        trailerPlayer.pause()
-        trailerPlayer.replaceCurrentItem(with: nil)
+        trailerPlayerHolder.detachAndReleasePlayer()
         isTrailerReady = false
     }
 
@@ -527,14 +534,18 @@ struct PostPlayRecommendationOverlay: View {
 
     private func playTrailerItem(_ item: AVPlayerItem) {
         item.preferredForwardBufferDuration = 2.0
-        trailerPlayer.replaceCurrentItem(with: item)
-        applyTrailerSound(trailerSound)
-        trailerPlayer.play()
+        if trailerPlayerHolder.player?.currentItem != nil {
+            trailerPlayerHolder.detachAndReleasePlayer()
+        }
+        let player = trailerPlayerHolder.ensurePlayer()
+        player.replaceCurrentItem(with: item)
+        applyTrailerSound(trailerSound, to: player)
+        player.play()
     }
 
-    private func applyTrailerSound(_ soundEnabled: Bool) {
-        trailerPlayer.isMuted = !soundEnabled
-        trailerPlayer.volume = soundEnabled ? 1.0 : 0.0
+    private func applyTrailerSound(_ soundEnabled: Bool, to player: AVPlayer) {
+        player.isMuted = !soundEnabled
+        player.volume = soundEnabled ? 1.0 : 0.0
     }
 }
 
@@ -566,5 +577,53 @@ private struct SynopsisSheet: View {
         .padding(50)
         .frame(maxWidth: 1000, maxHeight: 700)
         .background(Color.black.opacity(0.9).ignoresSafeArea())
+    }
+}
+
+/// Names the post-play recommendation while the video still plays: a small artwork and two
+/// lines of text on glass. It takes no focus, so the remote keeps driving the player.
+struct PostPlayPreviewCard: View {
+    let recommendation: PostPlayRecommendation
+    let currentTitle: String
+
+    var body: some View {
+        HStack(spacing: 16) {
+            if let artwork = recommendation.backdrop ?? recommendation.poster,
+               let url = URL(string: artwork) {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Color.white.opacity(0.08)
+                    }
+                }
+                .frame(width: 144, height: 81)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(headerText.uppercased())
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.7))
+                    .lineLimit(1)
+                Text(recommendation.title)
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: 360, alignment: .leading)
+        }
+        .padding(12)
+        .padding(.trailing, 12)
+        .fixedSize()
+        .glassRoundedRect(cornerRadius: 22)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var headerText: String {
+        if currentTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return L10n.string("post_play_recommended_for_you", fallback: "Recommended for You")
+        }
+        return L10n.format("post_play_because_you_watched", fallback: "Because you watched %@", currentTitle)
     }
 }

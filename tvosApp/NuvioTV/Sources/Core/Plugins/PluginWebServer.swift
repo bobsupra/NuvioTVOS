@@ -169,6 +169,9 @@ final class PluginHTTPServerCore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "nuvio.plugins.web", qos: .userInitiated)
     private var listener: NWListener?
     private var connections: [UUID: NWConnection] = [:]
+    /// The work for a connection's request while it runs; cancelled when the
+    /// connection closes before the answer (the client gave up).
+    private var handlers: [UUID: Task<Void, Never>] = [:]
     private var idleTimer: DispatchWorkItem?
     private var onState: (@Sendable (State) -> Void)?
     private var onActivity: (@Sendable () -> Void)?
@@ -206,8 +209,9 @@ final class PluginHTTPServerCore: @unchecked Sendable {
             parameters.allowLocalEndpointReuse = true
             let localPort = port.flatMap { NWEndpoint.Port(rawValue: $0) } ?? .any
             parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: localPort)
+            // No `newConnectionLimit`: it counts every connection since the start and
+            // stops accepting at zero. `accept` caps the connections open at once.
             let listener = try NWListener(using: parameters)
-            listener.newConnectionLimit = 32
             self.listener = listener
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 guard let self, !self.stopped, let listener, self.listener === listener else { return }
@@ -245,8 +249,11 @@ final class PluginHTTPServerCore: @unchecked Sendable {
         }
     }
 
+    /// Connections open at once; one more is refused straight away.
+    static let maxOpenConnections = 16
+
     private func accept(_ connection: NWConnection) {
-        guard !stopped, connections.count < 16 else {
+        guard !stopped, connections.count < Self.maxOpenConnections else {
             connection.cancel()
             return
         }
@@ -270,6 +277,8 @@ final class PluginHTTPServerCore: @unchecked Sendable {
         listener = nil
         connections.values.forEach { $0.cancel() }
         connections.removeAll()
+        handlers.values.forEach { $0.cancel() }
+        handlers.removeAll()
         onState?(state)
         onState = nil
         onActivity = nil
@@ -284,7 +293,22 @@ final class PluginHTTPServerCore: @unchecked Sendable {
     }
 
     private func close(_ id: UUID) {
+        handlers.removeValue(forKey: id)?.cancel()
         connections.removeValue(forKey: id)?.cancel()
+    }
+
+    /// Notices a client that hangs up before its answer is ready (AIOStreams
+    /// stopped waiting, the player moved on): the request's work is cancelled
+    /// then, so it doesn't hold a plugin slot nobody waits for.
+    private func watchForHangUp(_ connection: NWConnection, id: UUID) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, complete, error in
+            guard let self, self.connections[id] != nil else { return }
+            if error != nil || (complete && (data?.isEmpty ?? true)) {
+                self.close(id)
+            } else {
+                self.watchForHangUp(connection, id: id)
+            }
+        }
     }
 
     private func receive(_ connection: NWConnection, id: UUID, buffered: Data) {
@@ -331,10 +355,11 @@ final class PluginHTTPServerCore: @unchecked Sendable {
         )
         let handler = self.handler
         let isHead = request.method == "HEAD"
-        Task {
+        handlers[id] = Task {
             let response = await handler(inner)
             self.queue.async { self.send(response, on: connection, id: id, withBody: !isHead) }
         }
+        watchForHangUp(connection, id: id)
     }
 
     private func send(_ response: Response, on connection: NWConnection, id: UUID, withBody: Bool = true) {

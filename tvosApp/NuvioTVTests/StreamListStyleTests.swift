@@ -132,8 +132,11 @@ final class StreamListStyleTests: XCTestCase {
         let style = StreamListStyle(
             textScale: 75, cardSize: "huge", width: "giant",
             nameLines: 0, descriptionLines: 0, episodeHeader: false, expandFocused: true,
+            titleSize: "huge", titleWeight: "heavy",
             detailSize: "tiny", badgeSize: "", logoSize: "xl", spacing: "wide", height: "max")
         XCTAssertEqual(style.textScale, 100)
+        XCTAssertEqual(style.titleSize, .standard)
+        XCTAssertEqual(style.titleWeight, .standard)
         XCTAssertEqual(style.detailSize, .standard)
         XCTAssertEqual(style.badgeSize, .standard)
         XCTAssertEqual(style.logoSize, .standard)
@@ -179,7 +182,10 @@ final class StreamListStyleTests: XCTestCase {
         settings.set("loose", forKey: SettingsKey.streamListSpacing)
         settings.set("tall", forKey: SettingsKey.streamListHeight)
         settings.set(true, forKey: SettingsKey.streamListHideAddonName)
+        settings.set(true, forKey: SettingsKey.streamListHideTitle)
         settings.set(true, forKey: SettingsKey.streamListHideDescription)
+        settings.set("details", forKey: SettingsKey.streamListTitleSize)
+        settings.set("regular", forKey: SettingsKey.streamListTitleWeight)
         let style = StreamListStyle.current(in: settings)
         XCTAssertEqual(style.textScale, 80)
         XCTAssertEqual(style.cardSize, .compact)
@@ -188,7 +194,10 @@ final class StreamListStyleTests: XCTestCase {
         XCTAssertNil(style.descriptionLines)
         XCTAssertFalse(style.episodeHeader)
         XCTAssertTrue(style.hideAddonName)
+        XCTAssertTrue(style.hideTitle)
         XCTAssertTrue(style.hideDescription)
+        XCTAssertEqual(style.titleSize, .matchDetails)
+        XCTAssertEqual(style.titleWeight, .regular)
         XCTAssertEqual(style.detailSize, .large)
         XCTAssertEqual(style.badgeSize, .small)
         XCTAssertEqual(style.logoSize, .large)
@@ -204,6 +213,96 @@ final class StreamListStyleTests: XCTestCase {
         let bracketInput = "[RD+] Torrentio\n1080p"
         let bracketOutput = StreamListStyle.displayText(bracketInput, hidingAddonName: "Torrentio")
         XCTAssertEqual(bracketOutput, "[RD+]\n1080p")
+    }
+
+    func testTitleSizeMatchesDetailsAndScalesCleanly() {
+        var style = StreamListStyle()
+        XCTAssertEqual(style.primaryTitleFontSize, 34)
+        XCTAssertEqual(style.secondaryTitleFontSize, 38)
+
+        style.titleSize = .matchDetails
+        XCTAssertEqual(style.primaryTitleFontSize, style.detailFont(26))
+        XCTAssertEqual(style.secondaryTitleFontSize, style.detailFont(26))
+
+        style.detailSize = .large
+        style.textScale = 80
+        XCTAssertEqual(style.primaryTitleFontSize, style.detailFont(26))
+        XCTAssertEqual(style.secondaryTitleFontSize, style.detailFont(26))
+
+        style.textScale = 100
+        style.titleSize = .small
+        XCTAssertEqual(style.primaryTitleFontSize, 29)
+        XCTAssertEqual(style.secondaryTitleFontSize, 32)
+
+        style.titleSize = .large
+        XCTAssertEqual(style.primaryTitleFontSize, 39)
+        XCTAssertEqual(style.secondaryTitleFontSize, 44)
+    }
+
+    func testBlankAndHiddenTitlesOmitStreamFallbackWhenDetailsExist() {
+        let style = StreamListStyle()
+
+        let blankTitleWithDescription = NuvioStream(
+            url: "https://example.com/1.mkv",
+            name: nil,
+            description: "4K REMUX · 42.1 GB",
+            addonName: "AIOStreams"
+        )
+        let resolvedBlank = style.resolvedCardText(for: blankTitleWithDescription)
+        XCTAssertNil(resolvedBlank.primaryName)
+        XCTAssertNil(resolvedBlank.secondaryName)
+        XCTAssertEqual(resolvedBlank.descriptionText, "4K REMUX · 42.1 GB")
+
+        let zeroWidthTitle = NuvioStream(
+            url: "https://example.com/2.mkv",
+            name: "\u{200B}\u{FEFF}",
+            description: "1080p WEB-DL",
+            addonName: "AIOStreams"
+        )
+        let resolvedZeroWidth = style.resolvedCardText(for: zeroWidthTitle)
+        XCTAssertNil(resolvedZeroWidth.primaryName)
+        XCTAssertEqual(resolvedZeroWidth.descriptionText, "1080p WEB-DL")
+
+        let blankTitleWithoutDescription = NuvioStream(
+            url: "https://example.com/3.mkv",
+            name: nil,
+            description: nil,
+            addonName: "AIOStreams"
+        )
+        let resolvedFallback = style.resolvedCardText(for: blankTitleWithoutDescription)
+        XCTAssertEqual(resolvedFallback.primaryName, "Stream")
+        XCTAssertNil(resolvedFallback.descriptionText)
+
+        var hiddenTitleStyle = StreamListStyle()
+        hiddenTitleStyle.hideTitle = true
+        let namedWithDescription = NuvioStream(
+            url: "https://example.com/4.mkv",
+            name: "Torrentio\n4K HDR",
+            description: "Movie.2025.2160p.mkv",
+            addonName: "Torrentio"
+        )
+        let resolvedHidden = hiddenTitleStyle.resolvedCardText(for: namedWithDescription)
+        XCTAssertNil(resolvedHidden.primaryName)
+        XCTAssertNil(resolvedHidden.secondaryName)
+        XCTAssertEqual(resolvedHidden.descriptionText, "Movie.2025.2160p.mkv")
+
+        var hideBothStyle = hiddenTitleStyle
+        hideBothStyle.hideDescription = true
+        let resolvedBothHidden = hideBothStyle.resolvedCardText(for: namedWithDescription)
+        XCTAssertEqual(resolvedBothHidden.primaryName, "Stream")
+        XCTAssertNil(resolvedBothHidden.descriptionText)
+
+        var hideAddonStyle = StreamListStyle()
+        hideAddonStyle.hideAddonName = true
+        let addonOnlyTitle = NuvioStream(
+            url: "https://example.com/5.mkv",
+            name: "Torrentio",
+            description: "Movie.2025.1080p.mkv",
+            addonName: "Torrentio"
+        )
+        let resolvedAddonStripped = hideAddonStyle.resolvedCardText(for: addonOnlyTitle)
+        XCTAssertNil(resolvedAddonStripped.primaryName)
+        XCTAssertEqual(resolvedAddonStripped.descriptionText, "Movie.2025.1080p.mkv")
     }
 
     @MainActor

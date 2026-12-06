@@ -1516,7 +1516,7 @@ final class CollectionFolderPaginationTests: XCTestCase {
         let items = (0..<40).map { NuvioMeta(id: "item_\($0)", name: "Item \($0)", type: "movie") }
         let page = CatalogPage(items: items, hasMore: false, page: 1)
 
-        let initial = CollectionFolderBrowseView.calculatePagination(page: page, source: source, requestedCursor: 0, pageSize: 40)
+        let initial = CollectionHomeModel.calculatePagination(page: page, source: source, requestedCursor: 0, pageSize: 40)
         XCTAssertEqual(initial.displayItems.count, 40)
         XCTAssertEqual(initial.nextCursor, 40)
         XCTAssertFalse(initial.hasMore)
@@ -1528,7 +1528,7 @@ final class CollectionFolderPaginationTests: XCTestCase {
 
         // Initial load returns 60 items with hasMore = false (e.g. all in one batch from source)
         let page1 = CatalogPage(items: allItems, hasMore: false, page: 1)
-        let p1 = CollectionFolderBrowseView.calculatePagination(page: page1, source: source, requestedCursor: 0, pageSize: 40)
+        let p1 = CollectionHomeModel.calculatePagination(page: page1, source: source, requestedCursor: 0, pageSize: 40)
         XCTAssertEqual(p1.displayItems.count, 40)
         XCTAssertEqual(p1.displayItems.map(\.id), (0..<40).map { "item_\($0)" })
         XCTAssertEqual(p1.nextCursor, 40)
@@ -1537,7 +1537,7 @@ final class CollectionFolderPaginationTests: XCTestCase {
         // Next load requests cursor 40, receives remaining items 40..<60 (20 items)
         let page2Items = Array(allItems.dropFirst(40))
         let page2 = CatalogPage(items: page2Items, hasMore: false, page: 2)
-        let p2 = CollectionFolderBrowseView.calculatePagination(page: page2, source: source, requestedCursor: 40, pageSize: 40)
+        let p2 = CollectionHomeModel.calculatePagination(page: page2, source: source, requestedCursor: 40, pageSize: 40)
         XCTAssertEqual(p2.displayItems.count, 20)
         XCTAssertEqual(p2.displayItems.map(\.id), (40..<60).map { "item_\($0)" })
         XCTAssertEqual(p2.nextCursor, 60)
@@ -1554,21 +1554,21 @@ final class CollectionFolderPaginationTests: XCTestCase {
 
         // Load 1: cursor 0
         let page1 = CatalogPage(items: allItems, hasMore: false, page: 1)
-        let p1 = CollectionFolderBrowseView.calculatePagination(page: page1, source: source, requestedCursor: 0, pageSize: 40)
+        let p1 = CollectionHomeModel.calculatePagination(page: page1, source: source, requestedCursor: 0, pageSize: 40)
         XCTAssertEqual(p1.displayItems.count, 40)
         XCTAssertEqual(p1.nextCursor, 40)
         XCTAssertTrue(p1.hasMore)
 
         // Load 2: cursor 40 (source returns items 40..<100 = 60 items)
         let page2 = CatalogPage(items: Array(allItems.dropFirst(40)), hasMore: false, page: 2)
-        let p2 = CollectionFolderBrowseView.calculatePagination(page: page2, source: source, requestedCursor: 40, pageSize: 40)
+        let p2 = CollectionHomeModel.calculatePagination(page: page2, source: source, requestedCursor: 40, pageSize: 40)
         XCTAssertEqual(p2.displayItems.count, 40)
         XCTAssertEqual(p2.nextCursor, 80)
         XCTAssertTrue(p2.hasMore)
 
         // Load 3: cursor 80 (source returns items 80..<100 = 20 items)
         let page3 = CatalogPage(items: Array(allItems.dropFirst(80)), hasMore: false, page: 3)
-        let p3 = CollectionFolderBrowseView.calculatePagination(page: page3, source: source, requestedCursor: 80, pageSize: 40)
+        let p3 = CollectionHomeModel.calculatePagination(page: page3, source: source, requestedCursor: 80, pageSize: 40)
         XCTAssertEqual(p3.displayItems.count, 20)
         XCTAssertEqual(p3.nextCursor, 100)
         XCTAssertFalse(p3.hasMore)
@@ -1583,7 +1583,7 @@ final class CollectionFolderPaginationTests: XCTestCase {
         let allItems = (0..<140).map { NuvioMeta(id: "item_\($0)", name: "Item \($0)", type: "movie") }
 
         // Load 1: cursor 0 -> returns items 0..<100 (hasMore = true)
-        let p1 = CollectionFolderBrowseView.calculatePagination(
+        let p1 = CollectionHomeModel.calculatePagination(
             page: CatalogPage(items: Array(allItems.prefix(100)), hasMore: true, page: 1),
             source: source,
             requestedCursor: 0,
@@ -1594,7 +1594,7 @@ final class CollectionFolderPaginationTests: XCTestCase {
         XCTAssertTrue(p1.hasMore)
 
         // Load 2: cursor 40 -> returns items 40..<140 (100 items, hasMore = true)
-        let p2 = CollectionFolderBrowseView.calculatePagination(
+        let p2 = CollectionHomeModel.calculatePagination(
             page: CatalogPage(items: Array(allItems.dropFirst(40).prefix(100)), hasMore: true, page: 2),
             source: source,
             requestedCursor: 40,
@@ -1605,7 +1605,7 @@ final class CollectionFolderPaginationTests: XCTestCase {
         XCTAssertTrue(p2.hasMore)
 
         // Load 3: cursor 80 -> returns items 80..<140 (60 items, hasMore = false)
-        let p3 = CollectionFolderBrowseView.calculatePagination(
+        let p3 = CollectionHomeModel.calculatePagination(
             page: CatalogPage(items: Array(allItems.dropFirst(80)), hasMore: false, page: 3),
             source: source,
             requestedCursor: 80,
@@ -1616,7 +1616,7 @@ final class CollectionFolderPaginationTests: XCTestCase {
         XCTAssertTrue(p3.hasMore)
 
         // Load 4: cursor 120 -> returns items 120..<140 (20 items, hasMore = false)
-        let p4 = CollectionFolderBrowseView.calculatePagination(
+        let p4 = CollectionHomeModel.calculatePagination(
             page: CatalogPage(items: Array(allItems.dropFirst(120)), hasMore: false, page: 4),
             source: source,
             requestedCursor: 120,
@@ -1635,7 +1635,7 @@ final class CollectionFolderPaginationTests: XCTestCase {
         let source = NuvioCollectionSource(provider: "addon", addonId: "cinemeta", type: "movie", catalogId: "top")
         let items = (0..<40).map { NuvioMeta(id: "dup_\($0)", name: "Dup \($0)", type: "movie") }
         let page = CatalogPage(items: items, hasMore: true, page: 1)
-        let result = CollectionFolderBrowseView.calculatePagination(page: page, source: source, requestedCursor: 0, pageSize: 40)
+        let result = CollectionHomeModel.calculatePagination(page: page, source: source, requestedCursor: 0, pageSize: 40)
         XCTAssertEqual(result.displayItems.count, 40)
         XCTAssertEqual(result.nextCursor, 40)
         XCTAssertTrue(result.hasMore)

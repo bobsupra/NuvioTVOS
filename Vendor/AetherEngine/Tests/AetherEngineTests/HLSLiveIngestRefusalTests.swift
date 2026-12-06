@@ -385,4 +385,143 @@ struct HLSLiveIngestRefusalTests {
         #expect(next(5, from: loaded) == loaded)
         #expect(next(9, from: session, canReresolve: false) == session)
     }
+
+    @Test("a master playlist variant refused with 509 re-resolves through the original portal URL")
+    func refusedMasterVariantIsResolvedAfresh() async throws {
+        let origin = try #require(ScriptedOrigin { path, index in
+            switch path {
+            case "/live/portal/1.m3u8":
+                let session = index + 1
+                let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000\n/hls/session\(session)/variant.m3u8\n"
+                return .init(status: 200, body: Data(master.utf8))
+            case "/hls/session1/variant.m3u8":
+                return index == 0
+                    ? .init(status: 200, body: Self.playlist(count: 8, endList: false))
+                    : .init(status: 509)
+            case "/hls/session2/variant.m3u8":
+                return .init(status: 200, body: Self.playlist(count: 16, endList: true))
+            default:
+                if let segment = Self.segmentIndex(path) { return .init(status: 200, body: Self.segment(segment)) }
+                return .init(status: 404)
+            }
+        })
+        defer { origin.stop() }
+
+        let reader = HLSLiveIngestReader(playlistURL: origin.url("/live/portal/1.m3u8"))
+        defer { reader.close() }
+
+        let expected = (1..<16).map(Self.segment).reduce(Data(), +)
+        let got = try await drain(reader, expectedBytes: expected.count)
+
+        #expect(reader.terminalError == nil)
+        #expect(got == expected)
+        #expect(origin.requestCount("/live/portal/1.m3u8") == 2)
+        #expect(origin.requestCount("/hls/session1/variant.m3u8")
+                == 1 + HLSLiveIngestReader.sessionURLRefusalsBeforeReresolve)
+        #expect(origin.requestCount("/hls/session2/seg15.ts") == 1)
+    }
+
+    @Test("live ingest only falls back to nativeRemoteHLS for non-TS carriage or unsupported encryption")
+    func liveIngestFallbackErrorFilter() {
+        #expect(AetherEngine.shouldFallbackLiveIngestToNativeRemoteHLS(.unsupportedSegmentFormat))
+        #expect(AetherEngine.shouldFallbackLiveIngestToNativeRemoteHLS(.encryptedNotSupported))
+        #expect(AetherEngine.shouldFallbackLiveIngestToNativeRemoteHLS(.demuxedAudioNotSupported))
+        #expect(!AetherEngine.shouldFallbackLiveIngestToNativeRemoteHLS(.playlistUnreachable(status: 509)))
+        #expect(!AetherEngine.shouldFallbackLiveIngestToNativeRemoteHLS(.playlistInvalid(reason: "bad")))
+        #expect(!AetherEngine.shouldFallbackLiveIngestToNativeRemoteHLS(.ingestStalled))
+        #expect(!AetherEngine.shouldFallbackLiveIngestToNativeRemoteHLS(.segmentDecryptFailed(reason: "key")))
+    }
+
+    @Test("disguised PNG-prefixed MPEG-TS live segments are stripped to the TS sync boundary while fMP4 stays rejected")
+    func disguisedPNGPrefixedMPEGTSIsStrippedAndIngested() async throws {
+        // Verify genuine fMP4 / HTML are never misclassified as disguised MPEG-TS.
+        let ftyp = Data([0x00, 0x00, 0x00, 0x18]) + Data("ftypiso5".utf8) + Data(repeating: 0x47, count: 1024)
+        #expect(LiveSegmentFormat.mpegtsSyncOffset(in: ftyp) == nil)
+        #expect(LiveSegmentFormat.classify(ftyp) == nil)
+        let html = Data("<html><body>403 Forbidden</body></html>".utf8)
+        #expect(LiveSegmentFormat.mpegtsSyncOffset(in: html) == nil)
+        #expect(LiveSegmentFormat.classify(html) == nil)
+
+        // Build a 4-packet MPEG-TS segment disguised behind a fake 16-byte PNG header.
+        let pngPrefix = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52])
+        @Sendable func tsSegment(_ id: Int) -> Data {
+            var data = Data()
+            for p in 0..<4 {
+                var pkt = Data(repeating: UInt8((id + p) & 0x7F), count: 188)
+                pkt[0] = 0x47
+                data.append(pkt)
+            }
+            return data
+        }
+
+        let origin = try #require(ScriptedOrigin { path, _ in
+            if path == "/sports/live.m3u8" {
+                let body = """
+                #EXTM3U
+                #EXT-X-VERSION:3
+                #EXT-X-TARGETDURATION:2
+                #EXT-X-MEDIA-SEQUENCE:1
+                #EXTINF:2.0,
+                /sports/seg1.png
+                #EXTINF:2.0,
+                /sports/seg2.png
+                #EXT-X-ENDLIST
+                """
+                return .init(status: 200, body: Data(body.utf8))
+            }
+            if path == "/sports/seg1.png" { return .init(status: 200, body: pngPrefix + tsSegment(1)) }
+            if path == "/sports/seg2.png" { return .init(status: 200, body: pngPrefix + tsSegment(2)) }
+            return .init(status: 404)
+        })
+        defer { origin.stop() }
+
+        let reader = HLSLiveIngestReader(playlistURL: origin.url("/sports/live.m3u8"))
+        defer { reader.close() }
+
+        let expected = tsSegment(1) + tsSegment(2)
+        let got = try await drain(reader, expectedBytes: expected.count)
+
+        #expect(reader.terminalError == nil)
+        #expect(got == expected)
+        #expect(got.first == 0x47)
+    }
+
+    @Test("live fMP4 EXT-X-MAP playlist falls back from managed ingest to nativeRemoteHLS instead of failing with unsupportedSegmentFormat")
+    @MainActor
+    func liveEngineFallsBackToNativeRemoteHLSOnFMP4Playlist() async throws {
+        let fmp4Playlist = """
+        #EXTM3U
+        #EXT-X-VERSION:7
+        #EXT-X-TARGETDURATION:4
+        #EXT-X-MEDIA-SEQUENCE:100
+        #EXT-X-MAP:URI="/live/init.mp4"
+        #EXTINF:4.0,
+        /live/seg100.m4s
+        #EXTINF:4.0,
+        /live/seg101.m4s
+        """
+        let origin = try #require(ScriptedOrigin { path, _ in
+            switch path {
+            case "/live/nba.m3u8":
+                return .init(status: 200, body: Data(fmp4Playlist.utf8))
+            default:
+                return .init(status: 200, body: Data([0x00, 0x00, 0x00, 0x18]) + Data("ftypiso5".utf8))
+            }
+        })
+        defer { origin.stop() }
+
+        let engine = try AetherEngine()
+        defer { engine.stop(resetDisplayCriteria: false) }
+
+        let options = LoadOptions(
+            isLive: true,
+            nativeRemoteHLS: false,
+            autoplay: false
+        )
+        // Must not throw HLSIngestError.unsupportedSegmentFormat; instead falls back to nativeRemoteHLS.
+        let probe = try await engine.load(url: origin.url("/live/nba.m3u8"), options: options)
+        #expect(probe == nil)
+        #expect(engine.playbackBackend == .native)
+        #expect(engine.errorInfo == nil)
+    }
 }

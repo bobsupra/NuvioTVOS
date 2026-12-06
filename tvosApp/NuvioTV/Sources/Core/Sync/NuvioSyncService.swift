@@ -107,6 +107,27 @@ enum ProfileSettingsSnapshot {
     }
 }
 
+/// A flag one thread sets and another clears, for coalescing work that is queued across threads.
+final class PendingSettingsChangeCheck: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isPending = false
+
+    /// True when the caller should queue the work; false when one is queued already.
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isPending else { return false }
+        isPending = true
+        return true
+    }
+
+    func release() {
+        lock.lock()
+        isPending = false
+        lock.unlock()
+    }
+}
+
 @MainActor
 final class NuvioSyncManager: ObservableObject {
     /// Posted by the Settings add-on list after an order/enabled-state change.
@@ -226,6 +247,9 @@ final class NuvioSyncManager: ObservableObject {
     private var isApplyingRemoteProfiles = false
     private var didAttach = false
     private var lastKnownSettingsSnapshot: [String: Any] = [:]
+    /// Whether a settings-change check is already queued for the main actor. Claimed on whichever
+    /// thread wrote the defaults, released by the queued check.
+    private let settingsChangeCheck = PendingSettingsChangeCheck()
     private var lastObservedNuvioWatchedGeneration = WatchedStore.nuvioSyncChangeGeneration
 
     private func snapshotSettingsKeys(for profileId: String?) -> [String: Any] {
@@ -324,8 +348,14 @@ final class NuvioSyncManager: ObservableObject {
             forName: UserDefaults.didChangeNotification,
             object: nil,
             queue: nil
-        ) { [weak self] _ in
+        ) { [weak self, settingsChangeCheck] _ in
+            // One check for a burst of writes. Every write used to queue its own main-actor task,
+            // and each task read about 300 keys and deep-compared them with the last snapshot.
+            // The check that is already queued sees every write made before it runs.
+            guard settingsChangeCheck.claim() else { return }
             Task { @MainActor [weak self] in
+                // Released before the snapshot is read, so a write that lands after it asks again.
+                settingsChangeCheck.release()
                 guard let self, !self.isApplyingRemote else { return }
                 let currentSnapshot = self.snapshotSettingsKeys(for: self.observedActiveProfileId)
                 guard !ProfileSettingsSnapshot.areEqual(currentSnapshot, self.lastKnownSettingsSnapshot) else { return }
@@ -2190,7 +2220,7 @@ final class NuvioSyncManager: ObservableObject {
         // A profile that reads the primary profile's plugins doesn't own that list.
         guard remoteProfileId == 1 || !activeProfile.usesPrimaryPlugins else { return }
         let rows: [[String: Any]] = PluginStore.shared.repositoryURLsForSync.enumerated().map { index, item in
-            ["url": item.url, "name": item.name, "enabled": true, "sort_order": index]
+            ["url": item.url, "name": item.name, "enabled": true, "sort_order": index, "repo_type": item.repoType]
         }
 
         Task { @MainActor [weak self] in
@@ -3030,15 +3060,15 @@ enum PlayerSettingsSyncMapper {
             guard let rawRemote = remote[remoteKey] else { continue }
             if let encoded = rawRemote as? [String: Any],
                let value = decodeValue(encoded) {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = rawRemote as? String {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = rawRemote as? Bool {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = rawRemote as? Int {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = (rawRemote as? NSNumber)?.intValue {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             }
         }
 
@@ -3052,9 +3082,9 @@ enum PlayerSettingsSyncMapper {
         }()
 
         if let translated = autoPlayModeFromWire(rawAutoPlayMode) {
-            defaults.set(translated.useTopResult, forKey: SettingsKey.smartStreamUseTopResult)
+            defaults.setIfChanged(translated.useTopResult, forKey: SettingsKey.smartStreamUseTopResult)
             if remote[smartStreamSelectionRemoteKey] == nil {
-                defaults.set(translated.smartSelection, forKey: SettingsKey.smartStreamSelection)
+                defaults.setIfChanged(translated.smartSelection, forKey: SettingsKey.smartStreamSelection)
             }
         } else if let rawTopResult = remote[smartStreamUseTopResultRemoteKey] {
             let useTop: Bool = {
@@ -3063,9 +3093,9 @@ enum PlayerSettingsSyncMapper {
                 }
                 return (rawTopResult as? Bool) ?? false
             }()
-            defaults.set(useTop, forKey: SettingsKey.smartStreamUseTopResult)
+            defaults.setIfChanged(useTop, forKey: SettingsKey.smartStreamUseTopResult)
             if useTop {
-                defaults.set(true, forKey: SettingsKey.smartStreamSelection)
+                defaults.setIfChanged(true, forKey: SettingsKey.smartStreamSelection)
             }
         }
     }
@@ -3175,15 +3205,15 @@ enum ThemeSettingsSyncMapper {
 
         let rawTheme = (remote["selectedTheme"] as? [String: Any])?["value"] as? String ?? remote["selectedTheme"] as? String
         if let localTheme = wireToTheme(rawTheme) {
-            defaults.set(localTheme, forKey: SettingsKey.theme)
+            defaults.setIfChanged(localTheme, forKey: SettingsKey.theme)
         }
 
         if let rawAmoled = (remote["amoledEnabled"] as? [String: Any])?["value"] as? Bool ?? remote["amoledEnabled"] as? Bool {
-            defaults.set(rawAmoled, forKey: SettingsKey.amoled)
+            defaults.setIfChanged(rawAmoled, forKey: SettingsKey.amoled)
         }
 
         if let rawLiquidGlass = (remote["liquidGlassNativeTabBarEnabled"] as? [String: Any])?["value"] as? Bool ?? remote["liquidGlassNativeTabBarEnabled"] as? Bool {
-            defaults.set(rawLiquidGlass, forKey: SettingsKey.liquidGlassCards)
+            defaults.setIfChanged(rawLiquidGlass, forKey: SettingsKey.liquidGlassCards)
         }
     }
 }
@@ -4579,20 +4609,20 @@ final class NuvioAPIClient {
 
         // Android's replaceFromSyncPayload clears the feature before applying
         // the remote values, so omitted optional values do not leave stale
-        // settings from the previous profile/account behind.
-        defaults.removeObject(forKey: SettingsKey.streamBadgeRules)
-        mappings.forEach { _, localKey in
-            defaults.removeObject(forKey: localKey)
-        }
+        // settings from the previous profile/account behind: a value the
+        // account omits is removed here too.
+        defaults.setIfChanged(nil, forKey: SettingsKey.streamBadgeRules)
         for (remoteKey, localKey) in mappings {
+            var value: Any?
             if let encoded = remote[remoteKey] as? [String: Any],
-               let value = Self.decodeSettingValue(encoded) {
-                defaults.set(value, forKey: localKey)
-            } else if let value = remote[remoteKey] as? String {
-                defaults.set(value, forKey: localKey)
-            } else if let value = remote[remoteKey] as? Bool {
-                defaults.set(value, forKey: localKey)
+               let decoded = Self.decodeSettingValue(encoded) {
+                value = decoded
+            } else if let string = remote[remoteKey] as? String {
+                value = string
+            } else if let bool = remote[remoteKey] as? Bool {
+                value = bool
             }
+            defaults.setIfChanged(value, forKey: localKey)
         }
 
         // Stream badge rules are large JSON structures that must never be written
@@ -4638,10 +4668,10 @@ final class NuvioAPIClient {
             )
         )
         if let pattern = imported.pattern {
-            defaults.set(pattern, forKey: SettingsKey.customPosterURLPattern)
+            defaults.setIfChanged(pattern, forKey: SettingsKey.customPosterURLPattern)
         }
         if let screens = imported.enabledScreens {
-            defaults.set(screens, forKey: SettingsKey.customPosterEnabledScreens)
+            defaults.setIfChanged(screens, forKey: SettingsKey.customPosterEnabledScreens)
         }
     }
 
@@ -4656,7 +4686,7 @@ final class NuvioAPIClient {
                   let value = Self.decodeSettingValue(encoded) else {
                 return
             }
-            defaults.set(value, forKey: key)
+            defaults.setIfChanged(value, forKey: key)
         }
         if let encoded = remote[SettingsKey.trailerSound] as? [String: Any],
            Self.decodeSettingValue(encoded) != nil {
@@ -4782,12 +4812,12 @@ final class NuvioAPIClient {
         for (androidKey, localKey) in mappings {
             if let encoded = remote[androidKey] as? [String: Any],
                let value = Self.decodeSettingValue(encoded) {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = remote[androidKey] as? String {
                 // Tolerate raw strings from older Android TV builds.
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = remote[androidKey] as? Bool {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             }
         }
     }
@@ -4883,10 +4913,10 @@ final class NuvioAPIClient {
         }
 
         if let enabled = boolValue([AndroidDebridKey.enabled, "debrid_enabled"]) {
-            defaults.set(enabled, forKey: SettingsKey.debridEnabled)
+            defaults.setIfChanged(enabled, forKey: SettingsKey.debridEnabled)
         }
         if let cloudEnabled = boolValue([AndroidDebridKey.cloudLibrary, "debrid_cloud_library_enabled", "cloud_library_enabled"]) {
-            defaults.set(cloudEnabled, forKey: SettingsKey.cloudLibraryEnabled)
+            defaults.setIfChanged(cloudEnabled, forKey: SettingsKey.cloudLibraryEnabled)
         }
 
         if let torbox = stringValue([AndroidDebridKey.torbox, AndroidDebridKey.torboxPrefixed, "torbox_access_token"]) {
@@ -4935,7 +4965,7 @@ final class NuvioAPIClient {
         }
 
         if selected != .none {
-            defaults.set(selected.rawValue, forKey: SettingsKey.debridProvider)
+            defaults.setIfChanged(selected.rawValue, forKey: SettingsKey.debridProvider)
             let token = DebridCredentials.token(for: selected, store: defaults)
             _ = ProviderCredentialStore.set(token, forKey: SettingsKey.debridApiKey, in: defaults, profileScope: localProfileId)
         }
@@ -5029,18 +5059,18 @@ final class NuvioAPIClient {
         let defaults = ProfileSettings.store(for: localProfileId)
         let (isVisible, upNext, showUnaired, sortMode, _) = ContinueWatchingSyncMapper.importPayload(remote)
         if let isVisible {
-            defaults.set(isVisible, forKey: SettingsKey.continueWatchingVisible)
+            defaults.setIfChanged(isVisible, forKey: SettingsKey.continueWatchingVisible)
         }
         if let upNext {
-            defaults.set(upNext, forKey: SettingsKey.upNextFromFurthestEpisode)
+            defaults.setIfChanged(upNext, forKey: SettingsKey.upNextFromFurthestEpisode)
         }
         if let showUnaired {
-            defaults.set(showUnaired, forKey: SettingsKey.showUnairedNextUp)
+            defaults.setIfChanged(showUnaired, forKey: SettingsKey.showUnairedNextUp)
         }
         if let sortMode {
             let currentLocal = defaults.string(forKey: SettingsKey.continueWatchingSort)
             if currentLocal != "Separate Upcoming Row" || sortMode == "Streaming Style" {
-                defaults.set(sortMode, forKey: SettingsKey.continueWatchingSort)
+                defaults.setIfChanged(sortMode, forKey: SettingsKey.continueWatchingSort)
             }
         }
         let dismissalImport = ContinueWatchingSyncMapper.dismissalKeysForImport(
@@ -5095,15 +5125,15 @@ final class NuvioAPIClient {
             guard let rawRemote = remote[remoteKey] else { continue }
             if let encoded = rawRemote as? [String: Any],
                let value = Self.decodeSettingValue(encoded) {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = rawRemote as? String {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = rawRemote as? Bool {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = rawRemote as? Int {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             } else if let value = (rawRemote as? NSNumber)?.intValue {
-                defaults.set(value, forKey: localKey)
+                defaults.setIfChanged(value, forKey: localKey)
             }
         }
     }
@@ -5651,5 +5681,22 @@ private struct RemoteWatchProgress: Decodable {
         duration = (try? container.decode(Int64.self, forKey: .duration)) ?? 0
         lastWatched = (try? container.decode(Int64.self, forKey: .lastWatched)) ?? 0
         progressKey = (try? container.decode(String.self, forKey: .progressKey)) ?? contentId
+    }
+}
+
+extension UserDefaults {
+    /// Writes a setting only when its value differs (nil removes it, if set). Writing the
+    /// same value still tells every observer that settings changed
+    /// (`UserDefaults.didChangeNotification`, `@AppStorage`), and an account pull imports
+    /// every setting it carries: each screen that reads settings, Details and the stream
+    /// list among them, was computed again once per setting while the pull ran.
+    func setIfChanged(_ value: Any?, forKey key: String) {
+        let current = object(forKey: key)
+        guard let value else {
+            if current != nil { removeObject(forKey: key) }
+            return
+        }
+        if let current = current as? NSObject, current.isEqual(value) { return }
+        set(value, forKey: key)
     }
 }

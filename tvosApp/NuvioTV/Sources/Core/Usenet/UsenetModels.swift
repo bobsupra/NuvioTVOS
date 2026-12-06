@@ -9,14 +9,19 @@ struct UsenetServerConfig: Sendable, Equatable, Hashable {
     var password: String?
     /// Simultaneous connections the provider allows for this account.
     var maxConnections: Int
+    /// Lower comes first. Neighbouring servers with the same priority share the articles
+    /// (`UsenetConnectionPool`); nil: a priority of its own, after the servers before it.
+    var priority: Int?
 
-    init(host: String, port: Int, useSSL: Bool, username: String?, password: String?, maxConnections: Int) {
+    init(host: String, port: Int, useSSL: Bool, username: String?, password: String?, maxConnections: Int,
+         priority: Int? = nil) {
         self.host = host
         self.port = port
         self.useSSL = useSSL
         self.username = username
         self.password = password
         self.maxConnections = min(Self.maxConnectionsLimit, max(1, maxConnections))
+        self.priority = priority
     }
 
     static let defaultConnections = 5
@@ -26,7 +31,8 @@ struct UsenetServerConfig: Sendable, Equatable, Hashable {
     static let maxConnectionsLimit = 100
 
     /// Parses a Stremio-style server URL: `nntps://user:pass@host:563/5`
-    /// (`nntp://` for plain text; the path is the connection count).
+    /// (`nntp://` for plain text; the path is the connection count, `?priority=N` an optional
+    /// priority, the same parameter Nuvio on Android TV reads).
     init?(url string: String) {
         guard let components = URLComponents(string: string.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = components.scheme?.lowercased(), scheme == "nntp" || scheme == "nntps" || scheme == "snews",
@@ -35,15 +41,23 @@ struct UsenetServerConfig: Sendable, Equatable, Hashable {
         let connections = components.path
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             .split(separator: "/").first.flatMap { Int($0) } ?? Self.defaultConnections
+        let priority = components.queryItems?
+            .first { $0.name.lowercased() == "priority" }?.value
+            .flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            .map { min(Self.priorityRange.upperBound, max(0, $0)) }
         self.init(
             host: host,
             port: components.port ?? (ssl ? 563 : 119),
             useSSL: ssl,
             username: components.user?.removingPercentEncoding ?? components.user,
             password: components.password?.removingPercentEncoding ?? components.password,
-            maxConnections: connections
+            maxConnections: connections,
+            priority: priority
         )
     }
+
+    /// Priorities a server can have: 1–5 in Settings, 0 from an add-on comes before them.
+    static let priorityRange = 0...5
 
     /// Back to the URL form (used to carry addon-supplied servers inside a stream URL).
     var urlString: String {
@@ -54,6 +68,7 @@ struct UsenetServerConfig: Sendable, Equatable, Hashable {
         if let username, !username.isEmpty { components.percentEncodedUser = Self.encode(username) }
         if let password, !password.isEmpty { components.percentEncodedPassword = Self.encode(password) }
         components.path = "/\(maxConnections)"
+        if let priority { components.queryItems = [URLQueryItem(name: "priority", value: String(priority))] }
         return components.string ?? ""
     }
 
@@ -123,6 +138,8 @@ enum UsenetError: LocalizedError, Equatable {
     case serverRejected(String)
     case archiveCompressed(String)
     case archiveEncrypted
+    /// The NZB's password doesn't open the archive.
+    case wrongPassword
     case releaseIncomplete
     case fileNotInPack
 
@@ -137,7 +154,7 @@ enum UsenetError: LocalizedError, Equatable {
         case .noPlayableFile:
             return L10n.string("usenet_error_no_file", fallback: "The NZB has no video file to play.")
         case .archiveNotSupported(let name):
-            return L10n.format("usenet_error_archive", fallback: "%@ is packed in a 7z/zip archive, which can't be streamed.", name)
+            return L10n.format("usenet_error_archive", fallback: "%@ is packed in an archive that can't be streamed.", name)
         case .firstSegmentUnavailable:
             return L10n.string("usenet_error_first_segment", fallback: "The release is incomplete on your Usenet servers.")
         case .serverRejected(let message):
@@ -146,6 +163,8 @@ enum UsenetError: LocalizedError, Equatable {
             return L10n.format("usenet_error_archive_compressed", fallback: "%@ is compressed inside its archive and can't be streamed.", name)
         case .archiveEncrypted:
             return L10n.string("usenet_error_archive_encrypted", fallback: "The release is password protected.")
+        case .wrongPassword:
+            return L10n.string("usenet_error_wrong_password", fallback: "The password in the NZB doesn't open this release.")
         case .releaseIncomplete:
             return L10n.string("usenet_error_incomplete", fallback: "Parts of this release are missing on your Usenet servers.")
         case .fileNotInPack:

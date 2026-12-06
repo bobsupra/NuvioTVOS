@@ -453,4 +453,26 @@ final class JellyfinAutoSyncTests: XCTestCase {
             sizeBytes: nil
         )
     }
+
+    /// A server just added picks its movie, TV, and BoxSet libraries; a restored one with
+    /// nothing indexed here syncs whatever the interval says.
+    func testANewServerPicksItsVideoLibrariesAndARestoredOneSyncs() {
+        let fresh = JellyfinServerConfig(id: "j1", displayName: "Jellyfin", baseURLString: baseURL.absoluteString)
+        XCTAssertTrue(JellyfinSessionManager.picksVideoLibrariesOnFirstSync(fresh))
+        let libraries = [
+            JellyfinLibrary(id: "m", name: "Movies", collectionType: "movies"),
+            JellyfinLibrary(id: "t", name: "Shows", collectionType: "tvshows"),
+            JellyfinLibrary(id: "b", name: "Collections", collectionType: "boxsets"),
+            JellyfinLibrary(id: "x", name: "Music", collectionType: "music"),
+        ]
+        XCTAssertEqual(JellyfinSessionManager.videoLibraryIDs(libraries), ["m", "t", "b"])
+
+        let restored = JellyfinServerConfig(
+            id: "j2", displayName: "Jellyfin", baseURLString: baseURL.absoluteString,
+            selectedLibraryIDs: ["m"], lastSyncDate: Date(), lastSyncTitleCount: 40
+        )
+        XCTAssertFalse(JellyfinSessionManager.picksVideoLibrariesOnFirstSync(restored))
+        XCTAssertTrue(JellyfinSessionManager.needsFirstSyncHere(restored, indexedTitles: 0))
+        XCTAssertFalse(JellyfinSessionManager.needsFirstSyncHere(restored, indexedTitles: 40))
+    }
 }

@@ -397,23 +397,17 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
 
     #if canImport(UIKit)
     /// Whether the player's app is on this Apple TV. The built-in player
-    /// always is.
+    /// always is. Asked once (`ExternalPlayerInstallCache`).
     @MainActor var isInstalled: Bool {
-        guard let scheme = probeScheme, let url = URL(string: "\(scheme)://") else { return true }
-        return UIApplication.shared.canOpenURL(url)
+        ExternalPlayerInstallCache.shared.isInstalled(self)
     }
 
     /// The icon for the Play with menu, faded when the player's app is not on
     /// this Apple TV. The fade is drawn into the image, because tvOS menus
-    /// draw an item's image without its view modifiers.
+    /// draw an item's image without its view modifiers. Drawn once
+    /// (`ExternalPlayerInstallCache`).
     @MainActor var menuIcon: UIImage? {
-        guard let icon = UIImage(named: iconAssetName) else { return nil }
-        guard !isInstalled else { return icon.withRenderingMode(.alwaysOriginal) }
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = icon.scale
-        return UIGraphicsImageRenderer(size: icon.size, format: format).image { _ in
-            icon.draw(at: .zero, blendMode: .normal, alpha: 0.35)
-        }.withRenderingMode(.alwaysOriginal)
+        ExternalPlayerInstallCache.shared.menuIcon(self)
     }
     #endif
 
@@ -839,6 +833,34 @@ struct ExternalPlaybackSession: Codable, Equatable {
     var startPosition: Double? = nil
 }
 
+/// Choose Profile on Return doesn't ask on the first return within `window`
+/// of Nuvio opening an external player: that return continues the same
+/// viewing. The time is kept in the standard defaults, so it also counts when
+/// tvOS closed Nuvio while the player was up.
+enum ExternalPlayerReturn {
+    static let key = "nuvio.tv.device.externalPlayerOpenedAt"
+    /// Long enough for a long film. A return later than this asks again.
+    static let window: TimeInterval = 6 * 60 * 60
+
+    static func markOpened(at date: Date = Date(), defaults: UserDefaults = .standard) {
+        defaults.set(date, forKey: key)
+    }
+
+    /// Forgets the time, for a player that didn't open after all.
+    static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+
+    /// Whether this return follows an external player Nuvio opened within
+    /// `window`. Only the first return after opening one counts.
+    static func consumeRecentReturn(now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+        guard let opened = defaults.object(forKey: key) as? Date else { return false }
+        clear(defaults: defaults)
+        let elapsed = now.timeIntervalSince(opened)
+        return elapsed >= 0 && elapsed < window
+    }
+}
+
 enum ExternalPlaybackSessionStore {
     private static let key = "nuvio.tv.externalPlaybackSession.v1"
 
@@ -942,7 +964,9 @@ extension SubtitleLanguagePreferences {
 /// seamless in-place advance. Built by the app layer's resolver (reusing the
 /// same add-on fetch + smart-stream selection the details screen uses).
 struct PreparedNextStream {
-    let url: URL
+    /// A `nuvio-usenet://` URL when the Usenet stream was only got ready ahead: the player
+    /// starts it (`UsenetEngineManager.startStream`) when it plays it.
+    var url: URL
     /// Stable torrent file identity for the resolved URL, when the resolver
     /// can prove the selected file index is unchanged.
     var cacheFileIdentity: PlaybackCacheFileIdentity? = nil
@@ -992,3 +1016,64 @@ struct PlayerTime: Equatable {
         }
     }
 }
+
+#if canImport(UIKit)
+/// Which players' apps are on this Apple TV, and their Play with menu icons.
+/// Every stream card's Play with menu reads them each time the card updates,
+/// and `canOpenURL` is a synchronous call to the system, so each player is
+/// asked once and its icon drawn once. Both are asked again when Nuvio is
+/// active again: an app may have been installed or removed meanwhile.
+@MainActor
+final class ExternalPlayerInstallCache {
+    static let shared = ExternalPlayerInstallCache()
+
+    /// Whether an app opens the URL; tests replace it.
+    var probe: @MainActor (URL) -> Bool = { UIApplication.shared.canOpenURL($0) }
+
+    private var installed: [ExternalPlayer: Bool] = [:]
+    private var icons: [ExternalPlayer: UIImage] = [:]
+    private var activeObserver: NSObjectProtocol?
+
+    init() {
+        // UIKit posts it on the main thread; nil runs the block there at once.
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reset() }
+        }
+    }
+
+    func isInstalled(_ player: ExternalPlayer) -> Bool {
+        guard let scheme = player.probeScheme, let url = URL(string: "\(scheme)://") else { return true }
+        if let known = installed[player] { return known }
+        let answer = probe(url)
+        installed[player] = answer
+        return answer
+    }
+
+    func menuIcon(_ player: ExternalPlayer) -> UIImage? {
+        if let icon = icons[player] { return icon }
+        guard let icon = UIImage(named: player.iconAssetName) else { return nil }
+        let drawn: UIImage
+        if isInstalled(player) {
+            drawn = icon.withRenderingMode(.alwaysOriginal)
+        } else {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = icon.scale
+            drawn = UIGraphicsImageRenderer(size: icon.size, format: format).image { _ in
+                icon.draw(at: .zero, blendMode: .normal, alpha: 0.35)
+            }.withRenderingMode(.alwaysOriginal)
+        }
+        icons[player] = drawn
+        return drawn
+    }
+
+    /// Forget the answers and icons, so they are asked and drawn again.
+    func reset() {
+        installed.removeAll()
+        icons.removeAll()
+    }
+}
+#endif

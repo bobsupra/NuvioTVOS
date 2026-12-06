@@ -20,14 +20,23 @@ enum SubtitleTextFormat: String, Sendable {
     var fileExtension: String { rawValue }
 }
 
-/// Reads the timing of an add-on subtitle file: its text (any of the encodings Czech and Slovak
-/// subtitles come in), its format, and when each line shows.
+/// Reads the timing of an add-on subtitle file: its text (UTF-8, UTF-16, or legacy encodings
+/// such as Czech/Slovak Windows-1250 and Arabic Windows-1256 / ISO-8859-6), its format, and
+/// when each line shows.
 enum SubtitleTiming {
     // MARK: Text
 
+    private static let windows1250 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+        CFStringEncoding(CFStringEncodings.windowsLatin2.rawValue)))
+    private static let windows1256 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+        CFStringEncoding(CFStringEncodings.windowsArabic.rawValue)))
+    private static let isoLatinArabic = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+        CFStringEncoding(CFStringEncodings.isoLatinArabic.rawValue)))
+
     /// The file's text: gzip is unpacked, a byte order mark decides UTF-8 / UTF-16, otherwise UTF-8
-    /// when it decodes cleanly, then Windows-1250 (older Czech and Slovak subtitles), then Latin-1.
-    static func decodeText(_ raw: Data) -> String? {
+    /// when it decodes cleanly, then Windows-1256 / ISO-8859-6 when the subtitle is Arabic (by
+    /// language hint or byte profile), then Windows-1250 (Czech and Slovak), then Latin-1.
+    static func decodeText(_ raw: Data, language: String? = nil) -> String? {
         var data = raw
         if data.count > 18, data[data.startIndex] == 0x1F, data[data.startIndex + 1] == 0x8B {
             guard let unpacked = gunzip(data) else { return nil }
@@ -41,10 +50,43 @@ enum SubtitleTiming {
             return String(data: data, encoding: .utf16)
         }
         if let text = String(data: data, encoding: .utf8) { return text }
-        let windows1250 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
-            CFStringEncoding(CFStringEncodings.windowsLatin2.rawValue)))
+        if data.contains(0) {
+            if let text = String(data: data, encoding: .utf16LittleEndian), format(of: text) != nil { return text }
+            if let text = String(data: data, encoding: .utf16BigEndian), format(of: text) != nil { return text }
+        }
+        if isArabicLanguage(language) || looksLikeWindows1256(data) {
+            if let text = String(data: data, encoding: windows1256) { return text }
+            if let text = String(data: data, encoding: isoLatinArabic) { return text }
+        }
         if let text = String(data: data, encoding: windows1250) { return text }
+        if let text = String(data: data, encoding: windows1256) { return text }
         return String(data: data, encoding: .isoLatin1)
+    }
+
+    private static func isArabicLanguage(_ language: String?) -> Bool {
+        guard let raw = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else { return false }
+        let base = raw.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? raw
+        return base == "ar" || base == "ara" || base == "arabic"
+    }
+
+    /// True when non-ASCII bytes are overwhelmingly Windows-1256 Arabic letters (0xC1–0xDA,
+    /// 0xDC–0xED) and outnumber ASCII letters, avoiding false hits on Czech/Slovak Windows-1250.
+    private static func looksLikeWindows1256(_ data: Data) -> Bool {
+        var asciiLetters = 0
+        var nonASCII = 0
+        var arabicBytes = 0
+        for byte in data {
+            if (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte) {
+                asciiLetters += 1
+            } else if byte >= 0x80 {
+                nonASCII += 1
+                if (0xC1...0xDA).contains(byte) || (0xDC...0xED).contains(byte) {
+                    arabicBytes += 1
+                }
+            }
+        }
+        return arabicBytes >= 8 && arabicBytes > asciiLetters && arabicBytes * 5 >= nonASCII * 4
     }
 
     /// A gzip member's payload (RFC 1952): the header is skipped and the raw deflate stream inflated.
