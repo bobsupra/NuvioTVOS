@@ -36,6 +36,9 @@ struct UsenetStreamSource: Sendable {
     var predicted: [String: UsenetRarVolume] = [:]
     /// The NZB's password, for reading a predicted volume's headers when they arrive.
     var password: String? = nil
+    /// The Blu-ray folder the played clip belongs to (`BDMV/…`): the player opens it as a
+    /// disc, with its playlists, clips and their languages.
+    var disc: [UsenetDiscFile] = []
 
     /// The bytes the extents hold: the file's own, or for an encrypted file the encrypted
     /// ones, padded to whole blocks.
@@ -129,6 +132,15 @@ enum UsenetFileRole: Equatable, Sendable {
     case sidecar
     /// No telling from the name: obfuscated, or an extension nobody uses.
     case unknown
+}
+
+/// A file of a Blu-ray folder in a release: its path from the disc's root
+/// (`BDMV/STREAM/00001.m2ts`) and where its bytes are.
+struct UsenetDiscFile: Sendable {
+    var path: String
+    var source: UsenetStreamSource
+    /// The clip the stream plays: served through the stream's own session.
+    var isPlayed = false
 }
 
 /// A subtitle file of a release, posted as a file of its own in the NZB (`Movie.en.srt`).
@@ -280,6 +292,16 @@ struct UsenetReleaseResolver {
                 extents: [UsenetExtent(volume: 0, offset: 0, length: Self.fileSize(head))],
                 firstArticles: [head]
             )
+            if let loose = Self.looseDiscFiles(names: names, chosen: index) {
+                // Without the folder the clip still plays on its own.
+                do {
+                    source.disc = try await looseDisc(loose, played: index, heads: &heads)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    usenetLog.notice("usenet: Blu-ray files unreadable (\(error.localizedDescription)), playing the clip alone")
+                }
+            }
         case .split(let indices):
             let volumeHeads = try await requireHeads(indices, heads: &heads)
             let extents = volumeHeads.enumerated().map {
@@ -316,6 +338,9 @@ struct UsenetReleaseResolver {
                 source.predicted[key] = volume
             }
             source.password = nzb.password
+            if rarDetails[indices] != nil, let root = Self.discRoot(of: chosen.name) {
+                source.disc = discFolder(root: root, played: chosen.name, parsed: parsed)
+            }
         case .nestedRar(let indices, let innerNames):
             guard let parsed = rarDetails[indices]?.parsed, !parsed.isEmpty else { throw UsenetError.noPlayableFile }
             let outer = parsed.map(\.volume)
@@ -501,6 +526,91 @@ struct UsenetReleaseResolver {
             firstArticles: kept.map { parsed[$0].head },
             cipher: mapping.cipher
         )
+    }
+
+    // MARK: - Blu-ray folders
+
+    /// Where the disc a clip belongs to starts (`Movie/` of `Movie/BDMV/STREAM/00001.m2ts`, ""
+    /// for `BDMV/STREAM/…`), or nil for a file of no Blu-ray folder.
+    static func discRoot(of name: String) -> String? {
+        let path = name.replacingOccurrences(of: "\\", with: "/")
+        guard let range = path.range(of: "BDMV/STREAM/", options: .caseInsensitive) else { return nil }
+        let root = String(path[..<range.lowerBound])
+        guard root.isEmpty || root.hasSuffix("/") else { return nil }
+        return root
+    }
+
+    /// The files of the Blu-ray folder at `root` in a multi-file RAR set, each mapped through
+    /// the set: its `BDMV/` files (and `CERTIFICATE/`), by their paths from the root. None
+    /// unless it has a playlist, without which it's no disc the player can open.
+    private func discFolder(root: String, played: String,
+                            parsed: [(index: Int, head: UsenetYEncSegment, volume: UsenetRarVolume)]) -> [UsenetDiscFile] {
+        let volumes = parsed.map(\.volume)
+        var files: [UsenetDiscFile] = []
+        for entry in volumes.flatMap(\.entries) where !entry.isDirectory && !entry.continuesFromPrevious {
+            let path = entry.name.replacingOccurrences(of: "\\", with: "/")
+            guard path.count > root.count, path.lowercased().hasPrefix(root.lowercased()) else { continue }
+            let relative = String(path.dropFirst(root.count))
+            let top = relative.split(separator: "/").first.map { $0.uppercased() }
+            guard top == "BDMV" || top == "CERTIFICATE",
+                  let mapping = try? Self.rarMapping(volumes, innerName: entry.name, password: nzb.password),
+                  let fileSource = try? rarSource(entry.name, mapping: mapping, parsed: parsed) else { continue }
+            files.append(UsenetDiscFile(path: relative, source: fileSource, isPlayed: entry.name == played))
+        }
+        guard files.contains(where: { $0.path.lowercased().hasSuffix(".mpls") }),
+              files.contains(where: \.isPlayed) else { return [] }
+        usenetLog.notice("usenet: Blu-ray folder of \(files.count) files, opened as a disc")
+        return files
+    }
+
+    /// A Blu-ray posted file by file without its folders (`00001.m2ts`, `00800.mpls`,
+    /// `00001.clpi`, `index.bdmv`): the NZB files of the disc the chosen clip is, with the path
+    /// each takes in its folder. Nil unless the chosen file is such a clip, one disc's worth
+    /// (every name once) beside at least one playlist.
+    static func looseDiscFiles(names: [String], chosen: Int) -> [(index: Int, path: String)]? {
+        guard chosen < names.count, let chosenPath = loosePath(names[chosen]),
+              chosenPath.hasPrefix("BDMV/STREAM/") else { return nil }
+        var found: [(index: Int, path: String)] = []
+        var seen = Set<String>()
+        for index in names.indices {
+            guard let path = loosePath(names[index]) else { continue }
+            // The same name twice: several discs posted one after another, not one folder.
+            guard seen.insert(path.lowercased()).inserted else { return nil }
+            found.append((index, path))
+        }
+        guard found.count <= 400, found.contains(where: { $0.path.hasSuffix(".mpls") }) else { return nil }
+        return found
+    }
+
+    /// The path a bare Blu-ray file name takes in its folder, or nil for any other file.
+    static func loosePath(_ name: String) -> String? {
+        let base = (name.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent
+        let stem = (base as NSString).deletingPathExtension
+        let fiveDigits = stem.count == 5 && stem.allSatisfy(\.isNumber)
+        switch (base as NSString).pathExtension.lowercased() {
+        case "m2ts" where fiveDigits: return "BDMV/STREAM/\(stem).m2ts"
+        case "mpls" where fiveDigits: return "BDMV/PLAYLIST/\(stem).mpls"
+        case "clpi" where fiveDigits: return "BDMV/CLIPINF/\(stem).clpi"
+        case "bdmv" where ["index", "movieobject"].contains(stem.lowercased()):
+            return "BDMV/\(stem.lowercased() == "index" ? "index" : "MovieObject").bdmv"
+        default: return nil
+        }
+    }
+
+    /// The loose disc's files as plain sources, their first articles read in parallel.
+    private func looseDisc(_ loose: [(index: Int, path: String)], played: Int,
+                           heads: inout [Int: UsenetYEncSegment]) async throws -> [UsenetDiscFile] {
+        let files = nzb.files
+        let found = try await requireHeads(loose.map(\.index), heads: &heads)
+        let disc = zip(loose, found).map { file, head in
+            UsenetDiscFile(path: file.path, source: UsenetStreamSource(
+                name: (file.path as NSString).lastPathComponent, kind: .plain, volumes: [files[file.index]],
+                extents: [UsenetExtent(volume: 0, offset: 0, length: Self.fileSize(head))],
+                firstArticles: [head]
+            ), isPlayed: file.index == played)
+        }
+        usenetLog.notice("usenet: Blu-ray posted without its folders, \(disc.count) files opened as a disc")
+        return disc
     }
 
     // MARK: - Predicted RAR volumes
