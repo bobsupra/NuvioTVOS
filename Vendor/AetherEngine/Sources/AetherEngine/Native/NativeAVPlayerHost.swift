@@ -568,6 +568,11 @@ final class NativeAVPlayerHost {
         /// 4 s matches the loopback segment cadence; the remote-HLS bypass passes 0 (system adaptive),
         /// where 4 s forced a 3-4 s black screen on bandwidth-limited Jellyfin live transcodes.
         var forwardBufferDuration: Double = 4.0
+        /// Steady-state VOD loopback forward buffer target applied once playback is rolling
+        /// and not seeking. Initial load and seeks stay on `forwardBufferDuration` (4 s) so
+        /// startup and seek-landing latency do not regress; nil keeps `forwardBufferDuration`
+        /// throughout (live loopback and remote-HLS bypass).
+        var steadyStateForwardBufferDuration: Double? = nil
         /// `LoadOptions.liveEdgeCushionSeconds` on the remote-HLS bypass, validated: the item's
         /// `configuredTimeOffsetFromLive`, kept across stalls. nil leaves the origin's HOLD-BACK in
         /// charge. The loopback states its cushion in the playlist it serves instead.
@@ -618,6 +623,19 @@ final class NativeAVPlayerHost {
     /// `load` (`swapItem` delegates to it), so this hook is the one place that knows, and a swap path
     /// added later inherits it without anyone remembering to arm at the call site.
     var onWillAttachItem: (@MainActor () -> Void)?
+
+    private func applyPreferredForwardBufferDuration(steadyState: Bool) {
+        guard let item = playerItem else { return }
+        let target: Double
+        if steadyState, let steady = sessionContract.steadyStateForwardBufferDuration {
+            target = steady
+        } else {
+            target = sessionContract.forwardBufferDuration
+        }
+        if item.preferredForwardBufferDuration != target {
+            item.preferredForwardBufferDuration = target
+        }
+    }
 
     /// Replace the item under a session that survives the swap, keeping the contract that session was
     /// loaded under (#440 round 5).
@@ -980,6 +998,9 @@ final class NativeAVPlayerHost {
                    Self.playingIsThisItemsRoll(itemIsReadyToPlay: self.playerItem?.status == .readyToPlay) {
                     self.hasEverPlayed = true
                     self.mountSeekPending = false
+                    if !self.seekInFlight {
+                        self.applyPreferredForwardBufferDuration(steadyState: true)
+                    }
                 }
                 if status == .playing, !self.didSampleSettledRoute {
                     self.didSampleSettledRoute = true
@@ -2438,6 +2459,7 @@ final class NativeAVPlayerHost {
         seekGeneration &+= 1
         let gen = seekGeneration
         seekInFlight = true
+        applyPreferredForwardBufferDuration(steadyState: false)
         liveHLSStarvationPolicy.resetObservation()
         publishedClockPeak = nil
         // AE#629: this seek's own landing publishes the clock from here on.
@@ -2451,7 +2473,12 @@ final class NativeAVPlayerHost {
                     guard resumeGuard.claim() else { return } // landing already won the race
                     // Clear seekInFlight for the latest generation so the periodic observer un-gates and the
                     // engine can fold AVPlayer's real position back in. Do not cancel the underlying seek.
-                    if let self, gen == self.seekGeneration { self.seekInFlight = false }
+                    if let self, gen == self.seekGeneration {
+                        self.seekInFlight = false
+                        if self.avPlayer.timeControlStatus == .playing {
+                            self.applyPreferredForwardBufferDuration(steadyState: true)
+                        }
+                    }
                     cont.resume(returning: false)
                 }
             }
@@ -2471,6 +2498,9 @@ final class NativeAVPlayerHost {
                     // Superseded seek: leave the newer generation's flags intact.
                     if gen == self.seekGeneration {
                         self.seekInFlight = false
+                        if self.avPlayer.timeControlStatus == .playing {
+                            self.applyPreferredForwardBufferDuration(steadyState: true)
+                        }
                         if actual.isFinite {
                             self.currentTime = actual
                             // #49: settle renderedTime so sourceTime settles immediately, BUT only when the

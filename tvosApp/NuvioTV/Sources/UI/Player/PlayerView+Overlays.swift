@@ -109,6 +109,9 @@ extension PlayerView {
                 onRemoteBack: onRemoteBack
             )
             .transition(.opacity)
+        } else if IPTVLivePreviewHandoffStore.shared.hasPending(matching: url),
+                  viewModel.status == .idle {
+            EmptyView()
         } else {
             switch viewModel.status {
             case .buffering, .idle:
@@ -219,7 +222,7 @@ struct PlaybackErrorOverlayView: View {
                 .frame(maxWidth: 620, alignment: .leading)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .accessibilityElement(children: .combine)
             }
 
@@ -292,7 +295,7 @@ struct PlaybackErrorOverlayView: View {
         }
         .padding(.horizontal, 50)
         .padding(.vertical, 38)
-        .glassRoundedRect(cornerRadius: 28)
+        .glassRoundedRect(cornerRadius: AppPanelStyle.outerCornerRadius)
         .shadow(color: .black.opacity(0.7), radius: 24, y: 8)
         .focusSection()
         .onExitCommand(perform: onRemoteBack)

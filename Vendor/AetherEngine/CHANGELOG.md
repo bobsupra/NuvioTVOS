@@ -27,6 +27,11 @@ the public-API contract.
   frame and 33 MB per 4K frame. It now asks for the displayed picture scaled down to 480 pixels wide
   (`NativeVideoOutputPolicy.persistentCaptureSize`), in the source's aspect. On-demand captures
   (`captureVideoFrameForAnalysis`) keep their own transient full-size output.
+- **Bounded VOD refills fit remaining window room after backpressure (Nuvio host patch).** Once a
+  bounded VOD connection hits `winHighWater` (`connEndedByBackpressure`), `AVIOReader` latches
+  `sourceOutrunsConsumer` and caps subsequent bounded requests to `winHighWater - keptAhead` plus
+  any AE#958 check overlap, so fast origins (such as the local playback cache server) complete
+  cleanly at `connEndedAtRangeEnd` instead of tearing down 32 MB transfers mid-flight.
 
 ## [7.76.0] - 2026-11-26
 

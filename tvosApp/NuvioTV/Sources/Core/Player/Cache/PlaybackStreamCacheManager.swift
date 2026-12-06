@@ -1002,23 +1002,31 @@ actor PlaybackStreamCacheManager {
         await server.updateTimeline(playheadOffset: playheadByte, durationSeconds: totalDuration)
     }
 
-    func contiguousCachedForwardSeconds(playheadSeconds: Double, totalDuration: Double) async -> Double {
-        guard let server = activeServer, totalDuration > 0, playheadSeconds >= 0 else { return 0 }
+    func contiguousCachedForwardProgress(
+        playheadSeconds: Double,
+        totalDuration: Double
+    ) async -> (secondsAhead: Double, bytesAhead: Int64, fractionAhead: Double) {
+        guard let server = activeServer, totalDuration > 0, playheadSeconds >= 0 else {
+            return (0, 0, 0)
+        }
         let totalBytes = await server.fileLength
-        guard totalBytes > 0 else { return 0 }
+        guard totalBytes > 0 else { return (0, 0, 0) }
         let playheadByte = min(totalBytes, max(0, Int64((playheadSeconds / totalDuration) * Double(totalBytes))))
         await server.updateTimeline(playheadOffset: playheadByte, durationSeconds: totalDuration)
-        let bytesAhead = await server.contiguousCachedBytesAhead(of: playheadByte)
-        guard bytesAhead > 0 else { return 0 }
-        let fractionAhead = Double(bytesAhead) / Double(totalBytes)
-        return fractionAhead * totalDuration
+        let progress = await server.contiguousCachedForwardFractionFromAnchor()
+        let remainingDuration = max(0, totalDuration - playheadSeconds)
+        let secondsAhead = progress.fractionAhead > 0 ? progress.fractionAhead * remainingDuration : 0
+        return (secondsAhead, progress.bytesAhead, progress.fractionAhead)
+    }
+
+    func contiguousCachedForwardSeconds(playheadSeconds: Double, totalDuration: Double) async -> Double {
+        await contiguousCachedForwardProgress(playheadSeconds: playheadSeconds, totalDuration: totalDuration).secondsAhead
     }
 
     func contiguousCachedForwardBytes(playheadSeconds: Double, totalDuration: Double) async -> Int64 {
         guard let server = activeServer, totalDuration > 0, playheadSeconds >= 0 else { return 0 }
         let totalBytes = await server.fileLength
         guard totalBytes > 0 else { return 0 }
-        let playheadByte = min(totalBytes, max(0, Int64((playheadSeconds / totalDuration) * Double(totalBytes))))
-        return await server.contiguousCachedBytesAhead(of: playheadByte)
+        return await server.contiguousCachedForwardFractionFromAnchor().bytesAhead
     }
 }

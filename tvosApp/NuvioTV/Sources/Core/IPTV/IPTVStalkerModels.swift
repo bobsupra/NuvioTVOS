@@ -2,7 +2,7 @@ import Foundation
 
 /// Stalker channels require a portal call to obtain a playback URL. `command`
 /// and the portal response can contain account information: never log either.
-struct IPTVStalkerChannel: Equatable, Identifiable, Sendable {
+struct IPTVStalkerChannel: Equatable, Identifiable, Codable, Sendable {
     let id: String
     let name: String
     let command: String
@@ -232,5 +232,206 @@ enum IPTVStalkerProtocol {
         try Task.checkCancellation()
         return IPTVStalkerPage(channels: channels, rawCount: decoded.js.data.values.count,
                                totalItems: decoded.js.totalItems?.value, lastPage: decoded.js.lastPage)
+    }
+
+    struct VODPage {
+        let items: [IPTVVODItem]
+        let rawCount: Int
+        let totalItems: Int?
+        let lastPage: Int?
+    }
+
+    struct SeasonEntry: Equatable {
+        let id: String
+        let seasonNumber: Int
+        let name: String
+        let command: String?
+        let inlineEpisodeNumbers: [Int]
+    }
+
+    /// Parses a Stalker `type=vod` or `type=series` `get_ordered_list` payload into normalized `IPTVVODItem`s.
+    static func vodPage(
+        from data: Data,
+        sourceID: UUID,
+        sourceName: String,
+        kind: IPTVVODKind,
+        categoryNames: [String: String] = [:],
+        portalBaseURL: URL? = nil,
+        onlySeriesFlagged: Bool = false
+    ) throws -> VODPage {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let js = root["js"] as? [String: Any],
+              let rows = js["data"] as? [[String: Any]] else {
+            throw IPTVStalkerError.invalidResponse
+        }
+        let totalItems = flexibleInt(js["total_items"])
+        let totalPages = flexibleInt(js["total_pages"]).flatMap { $0 > 0 ? $0 : nil }
+        var items: [IPTVVODItem] = []
+        items.reserveCapacity(rows.count)
+        var seen = Set<String>()
+
+        for (index, row) in rows.enumerated() {
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
+            let isSeriesRow = flexibleBool(row["is_series"])
+            if onlySeriesFlagged && !isSeriesRow { continue }
+            if kind == .movie && !onlySeriesFlagged && isSeriesRow { continue }
+
+            guard let rawID = flexibleString(row["id"]), !rawID.isEmpty,
+                  let rawName = (flexibleString(row["name"]) ?? flexibleString(row["o_name"])),
+                  !rawName.isEmpty else { continue }
+            let cmd = flexibleString(row["cmd"])
+            if kind == .movie && (cmd == nil || cmd?.isEmpty == true) { continue }
+
+            let contentID = IPTVVODItem.makeContentID(sourceID: sourceID, kind: kind, providerID: rawID)
+            guard seen.insert(contentID).inserted else { continue }
+            let explicitYear = flexibleString(row["year"]) ?? flexibleString(row["added"])
+            let parsed = IPTVVODTitleMatcher.parseTitleAndYear(rawName, explicitYear: explicitYear)
+            let categoryID = flexibleString(row["category_id"]) ?? flexibleString(row["genre_id"])
+            let rating = flexibleDouble(row["rating_imdb"]) ?? flexibleDouble(row["rating_kinopoisk"])
+            let poster = resolveArtworkURL(flexibleString(row["screenshot_uri"]) ?? flexibleString(row["pic"]), relativeTo: portalBaseURL)
+            let plot = flexibleString(row["description"])
+            let tmdbID = flexibleInt(row["tmdb_id"]).flatMap { $0 > 0 ? $0 : nil }
+
+            items.append(IPTVVODItem(
+                id: contentID,
+                sourceID: sourceID,
+                sourceName: sourceName,
+                sourceKind: .stalker,
+                kind: kind,
+                providerID: rawID,
+                name: rawName,
+                normalizedTitle: parsed.normalizedTitle,
+                year: parsed.year,
+                tmdbID: tmdbID,
+                posterURL: poster,
+                backdropURL: nil,
+                category: categoryID.flatMap { categoryNames[$0] },
+                rating: rating.map { min($0, 10.0) },
+                plot: plot,
+                containerExtension: nil,
+                streamURL: nil,
+                stalkerCommand: cmd
+            ))
+        }
+        return VODPage(items: items, rawCount: rows.count, totalItems: totalItems, lastPage: totalPages)
+    }
+
+    static func stalkerSeasons(from data: Data) throws -> [SeasonEntry] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let js = root["js"] as? [String: Any],
+              let rows = js["data"] as? [[String: Any]] else {
+            throw IPTVStalkerError.invalidResponse
+        }
+        var seasons: [SeasonEntry] = []
+        for (index, row) in rows.enumerated() {
+            guard let id = flexibleString(row["id"]), !id.isEmpty else { continue }
+            let name = flexibleString(row["name"]) ?? "Season \(index + 1)"
+            let seasonNum = flexibleInt(row["season_number"])
+                ?? extractTrailingNumber(from: name)
+                ?? (index + 1)
+            let command = flexibleString(row["cmd"])
+            var inlineNumbers: [Int] = []
+            if let list = row["series"] as? [Any] {
+                inlineNumbers = list.compactMap(flexibleInt).filter { $0 > 0 }.sorted()
+            }
+            seasons.append(SeasonEntry(
+                id: id,
+                seasonNumber: max(1, seasonNum),
+                name: name,
+                command: command,
+                inlineEpisodeNumbers: inlineNumbers
+            ))
+        }
+        return seasons.sorted { $0.seasonNumber < $1.seasonNumber }
+    }
+
+    static func stalkerEpisodes(
+        from data: Data,
+        series: IPTVVODItem,
+        seasonNumber: Int,
+        portalBaseURL: URL? = nil
+    ) throws -> [IPTVVODEpisode] {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let js = root["js"] as? [String: Any],
+              let rows = js["data"] as? [[String: Any]] else {
+            throw IPTVStalkerError.invalidResponse
+        }
+        var episodes: [IPTVVODEpisode] = []
+        for (index, row) in rows.enumerated() {
+            guard let id = flexibleString(row["id"]), !id.isEmpty else { continue }
+            let cmd = flexibleString(row["cmd"])
+            let epNum = flexibleInt(row["series_number"])
+                ?? flexibleInt(row["episode_num"])
+                ?? extractTrailingNumber(from: flexibleString(row["name"]) ?? "")
+                ?? (index + 1)
+            guard let cmd, !cmd.isEmpty else { continue }
+            let title = flexibleString(row["name"]) ?? "Episode \(epNum)"
+            let plot = flexibleString(row["description"])
+            let thumb = resolveArtworkURL(flexibleString(row["screenshot_uri"]), relativeTo: portalBaseURL)
+            episodes.append(IPTVVODEpisode(
+                id: "\(series.id):\(seasonNumber):\(epNum)",
+                providerID: id,
+                season: max(1, seasonNumber),
+                episode: max(1, epNum),
+                title: title,
+                plot: plot,
+                posterURL: thumb,
+                duration: flexibleString(row["time"]),
+                streamURL: nil,
+                stalkerCommand: cmd,
+                stalkerEpisodeNumber: nil
+            ))
+        }
+        return episodes.sorted { $0.episode < $1.episode }
+    }
+
+    private static func resolveArtworkURL(_ raw: String?, relativeTo portalBaseURL: URL?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        guard let url = URL(string: raw, relativeTo: portalBaseURL)?.absoluteURL,
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
+    private static func extractTrailingNumber(from text: String) -> Int? {
+        let digits = text.components(separatedBy: CharacterSet.decimalDigits.inverted).filter { !$0.isEmpty }
+        return digits.last.flatMap(Int.init)
+    }
+
+    private static func flexibleString(_ value: Any?) -> String? {
+        if let string = value as? String {
+            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let number = value as? Int { return String(number) }
+        if let number = value as? NSNumber { return number.stringValue }
+        return nil
+    }
+
+    private static func flexibleInt(_ value: Any?) -> Int? {
+        if let number = value as? Int { return number }
+        if let number = value as? NSNumber { return number.intValue }
+        if let string = value as? String { return Int(string.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        return nil
+    }
+
+    private static func flexibleDouble(_ value: Any?) -> Double? {
+        if let number = value as? Double { return number > 0 ? number : nil }
+        if let number = value as? NSNumber { return number.doubleValue > 0 ? number.doubleValue : nil }
+        if let string = value as? String, let val = Double(string.trimmingCharacters(in: .whitespacesAndNewlines)), val > 0 {
+            return val
+        }
+        return nil
+    }
+
+    private static func flexibleBool(_ value: Any?) -> Bool {
+        if let flag = value as? Bool { return flag }
+        if let number = value as? Int { return number != 0 }
+        if let number = value as? NSNumber { return number.intValue != 0 }
+        if let string = value as? String {
+            let lower = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return lower == "1" || lower == "true" || lower == "yes"
+        }
+        return false
     }
 }

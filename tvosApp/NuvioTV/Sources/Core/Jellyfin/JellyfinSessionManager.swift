@@ -472,7 +472,7 @@ final class JellyfinSessionManager: ObservableObject {
     nonisolated static func videoLibraryIDs(_ libraries: [JellyfinLibrary]) -> [String] {
         libraries.filter {
             guard let type = $0.collectionType?.lowercased() else { return false }
-            return type == "movies" || type == "tvshows" || type == "boxsets"
+            return type == "movies" || type == "tvshows" || type == "boxsets" || type == "mixed"
         }.map(\.id)
     }
 
@@ -498,16 +498,29 @@ final class JellyfinSessionManager: ObservableObject {
         do {
             let token = JellyfinCredentialStore.token(forServerID: server.id)
             var resolvedUserId = server.userId
+            var resolvedBaseURL = baseURL
             if resolvedUserId.isEmpty {
-                resolvedUserId = try await JellyfinClient.currentUserId(baseURL: baseURL, apiKey: token, username: server.username)
+                let resolved = try await JellyfinClient.resolveAPIKey(
+                    baseURL: baseURL,
+                    apiKey: token,
+                    username: server.username,
+                    serverKind: server.serverKind
+                )
+                resolvedUserId = resolved.userId
+                resolvedBaseURL = resolved.resolvedBaseURL
                 guard connectionGenerations[server.id] == generation,
                       (ProfileSettings.activeProfileID ?? "default") == profileID,
                       !Task.isCancelled else { return }
                 var updated = server
                 updated.userId = resolvedUserId
+                updated.baseURLString = resolvedBaseURL.absoluteString
                 JellyfinServerStore.shared.upsert(updated)
             }
-            let client = JellyfinClient(baseURL: baseURL, accessToken: token)
+            let client = JellyfinClient(
+                baseURL: resolvedBaseURL,
+                accessToken: token,
+                serverKind: server.serverKind
+            )
             try await client.ping()
             guard connectionGenerations[server.id] == generation,
                   (ProfileSettings.activeProfileID ?? "default") == profileID,
@@ -859,7 +872,17 @@ final class JellyfinSessionManager: ObservableObject {
     /// Exchanges username/password for an access token and user id, storing
     /// the token in Keychain immediately — called from the edit sheet before
     /// the server config itself is saved.
-    static func login(baseURL: URL, username: String, password: String) async throws -> JellyfinClient.AuthResult {
-        try await JellyfinClient.authenticate(baseURL: baseURL, username: username, password: password)
+    static func login(
+        baseURL: URL,
+        username: String,
+        password: String,
+        serverKind: JellyfinServerKind = .jellyfin
+    ) async throws -> JellyfinClient.AuthResult {
+        try await JellyfinClient.authenticate(
+            baseURL: baseURL,
+            username: username,
+            password: password,
+            serverKind: serverKind
+        )
     }
 }

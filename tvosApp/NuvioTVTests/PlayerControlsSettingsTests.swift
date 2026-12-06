@@ -4618,3 +4618,282 @@ final class PlayerQuickMenuPanelTests: XCTestCase {
         XCTAssertEqual(speed.content.items.count, PlaybackSpeed.allCases.count)
     }
 }
+
+// MARK: - Live TV Channel Surfing (Left / Right while controls are hidden)
+
+@MainActor
+final class LiveChannelSurfingTests: XCTestCase {
+    private func makeLivePlayerModel(initialChannel: IPTVBaseChannel) -> PlayerViewModel {
+        let model = PlayerViewModel(
+            sessionCoordinator: PlaybackSessionCoordinator(
+                engineSettingProvider: { "MPVKit" },
+                loadDispatcher: { _, _, _ in }
+            )
+        )
+        model.load(
+            url: initialChannel.streamURL ?? URL(string: "https://example.test/live/\(initialChannel.id).m3u8")!,
+            meta: NuvioMeta(id: "iptv:\(initialChannel.id)", name: initialChannel.name, type: "channel"),
+            subtitle: "",
+            resumeFrom: nil
+        )
+        model.status = .playing
+        model.showControls = false
+        return model
+    }
+
+    private func makeTestLiveChannel(id: String, name: String) -> IPTVBaseChannel {
+        IPTVBaseChannel(
+            id: id,
+            sourceID: UUID(),
+            sourceName: "TestIPTV",
+            rawChannelID: id,
+            name: name,
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: nil,
+            brandColorIndex: 0,
+            logoText: id.uppercased(),
+            streamURL: URL(string: "https://example.test/live/\(id).m3u8")
+        )
+    }
+
+    private func configureLiveBridgeForSurfTests(
+        channels: [IPTVBaseChannel],
+        currentChannelID: String,
+        tunedLog: @escaping (String) -> Void
+    ) {
+        IPTVLivePlaybackBridge.shared.configure(
+            channels: channels,
+            favoriteChannelIDs: [],
+            recentChannelIDs: [],
+            currentChannelID: currentChannelID,
+            guideProvider: { _ in [] },
+            resolveStream: { channel, backupIndex, addonAttempt in
+                IPTVResolvedLiveStream(
+                    url: channel.streamURL ?? URL(string: "https://example.test/live/\(channel.id).m3u8")!,
+                    headers: [:],
+                    channel: channel,
+                    backupIndex: backupIndex,
+                    addonAttempt: addonAttempt,
+                    backupLabel: nil,
+                    programmes: []
+                )
+            },
+            onChannelTuned: { channel in
+                tunedLog(channel.id)
+            }
+        )
+    }
+
+    @MainActor
+    func testCanSurfLiveChannelsWithDirectionRequiresHiddenControlsAndMultipleChannels() {
+        XCTAssertTrue(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Buffering during consecutive channel zaps must stay eligible.
+        XCTAssertTrue(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .buffering,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Must NOT zap when on-screen controls are visible.
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: true,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Must NOT zap when paused, a panel is open, or only 1 channel exists.
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .paused,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: true,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 1,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+    }
+
+    @MainActor
+    func test3rdGenRemoteLeftRightSurfsLiveChannelsOnlyWhenControlsAreHidden() async throws {
+        defer { IPTVLivePlaybackBridge.shared.clear() }
+        let ch1 = makeTestLiveChannel(id: "c1", name: "ESPN")
+        let ch2 = makeTestLiveChannel(id: "c2", name: "CNN")
+        let ch3 = makeTestLiveChannel(id: "c3", name: "BBC")
+        var tunedIDs: [String] = []
+        configureLiveBridgeForSurfTests(channels: [ch1, ch2, ch3], currentChannelID: "c1") { tunedIDs.append($0) }
+
+        let model = makeLivePlayerModel(initialChannel: ch1)
+        defer { model.shutdown() }
+        XCTAssertTrue(model.isLiveStream)
+
+        // Press Right on 3rd Gen D-pad while controls hidden -> channel 2
+        model.handleMoveSeek(direction: .right)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertFalse(model.showControls, "Zapping must keep on-screen controls hidden")
+
+        // Rapid second Right press while still buffering/resolving -> steps sequentially to channel 3
+        model.handleMoveSeek(direction: .right)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c3")
+
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+        XCTAssertEqual(tunedIDs.last, "c3")
+
+        // Press Left -> goes back to channel 2
+        model.handleMoveSeek(direction: .left)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+
+        // Wrap Left twice from c2 -> c1 -> c3
+        model.handleMoveSeek(direction: .left)
+        model.handleMoveSeek(direction: .left)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c3")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+
+        // While controls ARE shown, pressing Left/Right must NOT zap channels
+        model.showControls = true
+        model.handleMoveSeek(direction: .right)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+
+        // Holding Left/Right briefly when controls hidden zaps once without entering hold-seek
+        model.showControls = false
+        model.beginRepeatingSkipBackward()
+        model.stopRepeatingSkip()
+        XCTAssertFalse(model.isHoldingSeek)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertFalse(model.showControls)
+    }
+
+    @MainActor
+    func test1stGenRemoteEdgeClickAndTapSurfLiveChannelsWhenControlsHidden() async throws {
+        defer { IPTVLivePlaybackBridge.shared.clear() }
+        let ch1 = makeTestLiveChannel(id: "c1", name: "Channel One")
+        let ch2 = makeTestLiveChannel(id: "c2", name: "Channel Two")
+        let ch3 = makeTestLiveChannel(id: "c3", name: "Channel Three")
+        configureLiveBridgeForSurfTests(channels: [ch1, ch2, ch3], currentChannelID: "c1") { _ in }
+
+        let model = makeLivePlayerModel(initialChannel: ch1)
+        defer { model.shutdown() }
+        XCTAssertTrue(model.isLiveStream)
+
+        // 1. Default mode (isGestureCaptureActive == false): right edge click zaps +1 without pausing
+        model.handleGCButtonA(isPressed: true, touchX: 0.8)
+        model.handleGCButtonA(isPressed: false, touchX: 0.8)
+        model.handleSelectTap()
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertEqual(model.status, .playing, "Edge click must surf channels, not toggle pause")
+
+        // 2. Gesture capture active mode (isGestureCaptureActive == true): dpad touch + select click zaps -1 (wrap to c1)
+        model.isGestureCaptureActive = true
+        model.dpadSample(x: -0.8, y: 0.0)
+        model.handleGCButtonA(isPressed: true, touchX: -0.8)
+        model.handleGCButtonA(isPressed: false, touchX: -0.8)
+        model.handleSelectTap()
+        model.dpadSample(x: 0.0, y: 0.0)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c1")
+        XCTAssertFalse(model.peekVisible)
+
+        // 3. Light edge tap without click (isGestureCaptureActive == false) zaps +1
+        model.isGestureCaptureActive = false
+        try await Task.sleep(nanoseconds: 380_000_000)
+        model.dpadSample(x: 0.8, y: 0.0)
+        model.dpadSample(x: 0.0, y: 0.0)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+
+        // 4. Center click does NOT zap channels (leaves liveZapBannerChannel unchanged / toggles play/pause)
+        model.dpadSample(x: 0.0, y: 0.0)
+        model.handleGCButtonA(isPressed: true, touchX: 0.0)
+        model.handleGCButtonA(isPressed: false, touchX: 0.0)
+        model.handleSelectTap()
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+    }
+}

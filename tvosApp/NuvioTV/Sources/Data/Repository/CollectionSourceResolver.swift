@@ -141,7 +141,7 @@ struct CollectionSourceResolver {
             throw CollectionSourceError.invalidJellyfinSource
         }
 
-        let context = await MainActor.run { () -> (String, String, URL, String, String)? in
+        let context = await MainActor.run { () -> (String, String, URL, String, String, JellyfinServerKind)? in
             guard let server = JellyfinServerStore.shared.server(id: serverID),
                   let baseURL = server.baseURL,
                   !server.userId.isEmpty,
@@ -150,13 +150,13 @@ struct CollectionSourceResolver {
             let profileScope = ProfileSettings.activeProfileScope
             let token = JellyfinCredentialStore.token(forServerID: serverID, profileScope: profileScope)
             guard !token.isEmpty else { return nil }
-            return (profileID, profileScope, baseURL, server.userId, token)
+            return (profileID, profileScope, baseURL, server.userId, token, server.serverKind)
         }
-        guard let (profileID, profileScope, baseURL, userID, token) = context else {
+        guard let (profileID, profileScope, baseURL, userID, token, serverKind) = context else {
             throw CollectionSourceError.unavailableJellyfinServer
         }
 
-        let client = JellyfinClient(baseURL: baseURL, accessToken: token, session: session)
+        let client = JellyfinClient(baseURL: baseURL, accessToken: token, serverKind: serverKind, session: session)
         var requestCursor = cursor
         var latestPage: JellyfinItemsPage?
         var resolution = JellyfinLibraryResolution(titles: [], unmatched: [], completedAt: Date())

@@ -204,6 +204,9 @@ final class SeekPreviewLaneTests: XCTestCase {
         XCTAssertNil(origin(playback: proxy), "a cache proxy needs its descriptor or header source")
         XCTAssertEqual(origin(playback: proxy, descriptor: remote), remote)
         XCTAssertEqual(origin(playback: proxy, headerSource: remote), remote)
+
+        let torrent = URL(string: "http://127.0.0.1:8888/torrent/abc-token")!
+        XCTAssertNil(origin(playback: torrent), "a P2P torrent URL must not open a preview lane origin")
     }
 
     private func origin(playback: URL, headerSource: URL? = nil, descriptor: URL? = nil,
@@ -640,6 +643,49 @@ extension SeekPreviewLaneTests {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
         XCTAssertEqual(model.chapterThumbnails.images.count, 2)
+    }
+
+    @MainActor
+    func testTorrentURLSkipsBoundedSnapshotAndDisabledSeekPreviewHidesCard() async {
+        let torrentURL = URL(string: "http://127.0.0.1:8888/torrent/test-session")!
+        let context = PlaybackThumbnailSourceContext(
+            generation: 1,
+            playbackURL: torrentURL,
+            headerSourceURL: nil,
+            requestHeaders: [:],
+            isLive: false,
+            isKnownHLS: false,
+            streamKey: "torrent-test"
+        )
+        let cancellation = PlaybackThumbnailRequestCancellation()
+        let snapshot = await PlaybackThumbnailSourceFallback.boundedSnapshot(
+            sourceContext: context,
+            atSeconds: 30,
+            maxWidth: 320,
+            allowsOrigin: true,
+            cancellation: cancellation,
+            isCurrent: { true }
+        )
+        XCTAssertNil(snapshot, "P2P torrent URLs must never open an independent FrameExtractor")
+
+        let defaults = ProfileSettings.current
+        let prevPreview = defaults.object(forKey: SettingsKey.seekPreviewEnabled)
+        defer { defaults.set(prevPreview, forKey: SettingsKey.seekPreviewEnabled) }
+
+        let provider = FallbackChapterThumbnailProvider(image: makeImage())
+        let coordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil },
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator, scrubThumbnailProvider: provider)
+        defer { coordinator.stopAll() }
+
+        defaults.set(false, forKey: SettingsKey.seekPreviewEnabled)
+        XCTAssertFalse(model.shouldShowSeekPreviewCard)
+
+        defaults.set(true, forKey: SettingsKey.seekPreviewEnabled)
+        XCTAssertTrue(model.shouldShowSeekPreviewCard)
     }
 
     /// One 3840x2160 HEVC keyframe in MP4 (`ffmpeg -f lavfi -i color=c=blue:s=3840x2160:r=1:d=1

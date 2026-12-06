@@ -117,12 +117,27 @@ final class StreamsRepository: ObservableObject {
     }
 
     private func jellyfinStreamGroup(videoId: String) -> AddonStreamGroup? {
+        mediaBrowserStreamGroup(videoId: videoId, serverKind: .jellyfin)
+    }
+
+    private func embyStreamGroup(videoId: String) -> AddonStreamGroup? {
+        mediaBrowserStreamGroup(videoId: videoId, serverKind: .emby)
+    }
+
+    private func mediaBrowserStreamGroup(videoId: String, serverKind: JellyfinServerKind) -> AddonStreamGroup? {
         let contentId = Self.baseContentId(from: videoId)
         let episode = Self.seasonEpisode(fromVideoId: videoId)
         let matchingTitles = JellyfinLibraryIndex.shared.titles(matching: contentId)
         guard !matchingTitles.isEmpty else { return nil }
 
-        let servers = Dictionary(uniqueKeysWithValues: JellyfinServerStore.shared.servers.map { ($0.id, $0) })
+        let servers = Dictionary(uniqueKeysWithValues: JellyfinServerStore.shared.servers
+            .filter { $0.serverKind == serverKind }
+            .map { ($0.id, $0) })
+        guard !servers.isEmpty else { return nil }
+
+        let logoReference: String = serverKind == .emby
+            ? IntegrationLogo.emby.streamLogoReference
+            : IntegrationLogo.jellyfin.streamLogoReference
         var streams: [NuvioStream] = []
 
         for title in matchingTitles {
@@ -132,7 +147,7 @@ final class StreamsRepository: ObservableObject {
             let matchingItems = title.items
                 .filter { $0.season == episode.season && $0.episode == episode.episode }
             for item in matchingItems {
-                guard let url = item.streamURL(baseURL: baseURL, accessToken: token) else { continue }
+                guard let url = item.streamURL(baseURL: baseURL, accessToken: token, serverKind: serverKind) else { continue }
                 streams.append(
                     NuvioStream(
                         url: url.absoluteString,
@@ -140,8 +155,8 @@ final class StreamsRepository: ObservableObject {
                         description: item.size.map {
                             ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
                         },
-                        addonName: "Jellyfin",
-                        addonLogoURL: IntegrationLogo.jellyfin.streamLogoReference,
+                        addonName: serverKind.displayName,
+                        addonLogoURL: logoReference,
                         videoSize: item.size
                     )
                 )
@@ -149,8 +164,8 @@ final class StreamsRepository: ObservableObject {
         }
         guard !streams.isEmpty else { return nil }
         return AddonStreamGroup(
-            addonId: "local.jellyfin",
-            displayName: "Jellyfin",
+            addonId: serverKind.addonID,
+            displayName: serverKind.displayName,
             streams: streams,
             isLoading: false
         )
@@ -279,7 +294,7 @@ final class StreamsRepository: ObservableObject {
             if let index = groups.firstIndex(where: { $0.addonId == plex.addonId }) {
                 groups[index] = plex
             } else {
-                let owned: Set<String> = ["local.smb", "local.jellyfin"]
+                let owned: Set<String> = ["local.smb", "local.jellyfin", "local.emby"]
                 groups.insert(plex, at: groups.prefix { owned.contains($0.addonId) }.count)
             }
             // Only the groups change. The loading and resolved-targets flags
@@ -314,7 +329,10 @@ final class StreamsRepository: ObservableObject {
         videoId: String,
         season: Int? = nil,
         episode: Int? = nil,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        titleHint: String? = nil,
+        yearHint: Int? = nil,
+        tmdbIDHint: Int? = nil
     ) {
         let se = (season == nil && episode == nil)
             ? Self.seasonEpisode(fromVideoId: videoId)
@@ -349,7 +367,10 @@ final class StreamsRepository: ObservableObject {
                 requestKey: key,
                 type: type,
                 videoId: videoId,
-                addonManifestURLs: addonManifestURLs
+                addonManifestURLs: addonManifestURLs,
+                titleHint: titleHint,
+                yearHint: yearHint,
+                tmdbIDHint: tmdbIDHint
             )
         }
     }
@@ -500,8 +521,45 @@ final class StreamsRepository: ObservableObject {
 
     // MARK: - Discovery
 
+    private func iptvVODStreamGroup(
+        videoId: String,
+        type: String,
+        titleHint: String?,
+        yearHint: Int?,
+        tmdbIDHint: Int?
+    ) async -> AddonStreamGroup? {
+        let streams: [NuvioStream] = await withTaskGroup(of: [NuvioStream]?.self) { group in
+            group.addTask {
+                await IPTVVODLibraryIndex.shared.resolveStreams(
+                    videoId: videoId,
+                    type: type,
+                    titleHint: titleHint,
+                    yearHint: yearHint,
+                    tmdbIDHint: tmdbIDHint
+                )
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? []
+        }
+        guard !streams.isEmpty else { return nil }
+        return AddonStreamGroup(
+            addonId: "local.iptv.vod",
+            displayName: L10n.string("iptv_vod_stream_group_title", fallback: "IPTV Portal"),
+            streams: streams,
+            isLoading: false
+        )
+    }
+
     private func runDiscovery(requestKey: String, type: String, videoId: String,
-                              addonManifestURLs: [URL]) async {
+                              addonManifestURLs: [URL],
+                              titleHint: String? = nil,
+                              yearHint: Int? = nil,
+                              tmdbIDHint: Int? = nil) async {
         guard !Task.isCancelled else { return }
         discoveryRun &+= 1
         let run = discoveryRun
@@ -520,7 +578,21 @@ final class StreamsRepository: ObservableObject {
         }
         let plexTracks = await plexTracks(videoId: videoId)
         guard !Task.isCancelled else { return }
-        let ownedGroups = [localStreamGroup(videoId: videoId), jellyfinStreamGroup(videoId: videoId), plexStreamGroup(videoId: videoId, tracks: plexTracks)]
+        let iptvGroup = await iptvVODStreamGroup(
+            videoId: videoId,
+            type: type,
+            titleHint: titleHint,
+            yearHint: yearHint,
+            tmdbIDHint: tmdbIDHint
+        )
+        guard !Task.isCancelled else { return }
+        let ownedGroups = [
+            localStreamGroup(videoId: videoId),
+            jellyfinStreamGroup(videoId: videoId),
+            embyStreamGroup(videoId: videoId),
+            plexStreamGroup(videoId: videoId, tracks: plexTracks),
+            iptvGroup
+        ]
             .compactMap { $0 }
         // The owned groups as shown now, with Plex streams a slow lookup added.
         func currentOwnedGroups() -> [AddonStreamGroup] {
@@ -710,7 +782,7 @@ final class StreamsRepository: ObservableObject {
             let addedDuringMerge = state.groups.filter { !mergedIDs.contains($0.addonId) }
             if !addedDuringMerge.isEmpty {
                 let mergedAdditions = Self.mergingExternalSubtitles(externalSubtitles, into: addedDuringMerge)
-                let owned: Set<String> = ["local.smb", "local.jellyfin"]
+                let owned: Set<String> = ["local.smb", "local.jellyfin", "local.emby"]
                 for addition in mergedAdditions {
                     let insertIndex = finalGroups.prefix { owned.contains($0.addonId) }.count
                     finalGroups.insert(addition, at: insertIndex)

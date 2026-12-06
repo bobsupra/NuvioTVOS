@@ -82,8 +82,110 @@ actor SceneCoreMLFacePipeline: FaceEmbeddingModelProtocol {
         self.sFaceModel = sFace
     }
 
+    private static let smallFaceRefinementCanvasThreshold: CGFloat = 160
+    private static let smallFaceRefinementMaxFaces = 4
+    private static let smallFaceRefinementPaddingScale: CGFloat = 0.9
+    private static let smallFaceRefinementMinIoU: CGFloat = 0.30
+
     /// Detects faces and returns Vision-style boxes with top-left pixel landmarks.
+    /// Small faces on wide shots are re-evaluated on a padded crop so YuNet predicts
+    /// sub-pixel landmarks for SFace alignment instead of quantized 640px-canvas coordinates.
     func detectFaces(in image: CGImage) async throws -> [SceneCoreMLDetectedFace] {
+        let detections = try await detectFacesSinglePass(in: image)
+        guard !detections.isEmpty else { return detections }
+        return await refineSmallFaceDetections(detections, in: image)
+    }
+
+    private func refineSmallFaceDetections(
+        _ detections: [SceneCoreMLDetectedFace],
+        in image: CGImage
+    ) async -> [SceneCoreMLDetectedFace] {
+        let sourceWidth = CGFloat(image.width)
+        let sourceHeight = CGFloat(image.height)
+        guard sourceWidth > 0, sourceHeight > 0 else { return detections }
+        let fitScale = min(CGFloat(Self.inputSize) / sourceWidth, CGFloat(Self.inputSize) / sourceHeight)
+
+        let candidateIndices = detections.indices
+            .filter { index in
+                let box = detections[index].boundingBox
+                let pixelW = box.width * sourceWidth
+                let pixelH = box.height * sourceHeight
+                let canvasMax = max(pixelW, pixelH) * fitScale
+                return canvasMax < Self.smallFaceRefinementCanvasThreshold
+                    && max(pixelW, pixelH) < min(sourceWidth, sourceHeight) * 0.55
+            }
+            .sorted { lhs, rhs in
+                let a = detections[lhs].boundingBox
+                let b = detections[rhs].boundingBox
+                return (a.width * a.height) > (b.width * b.height)
+            }
+            .prefix(Self.smallFaceRefinementMaxFaces)
+
+        guard !candidateIndices.isEmpty else { return detections }
+
+        var refined = detections
+        let imageBounds = CGRect(x: 0, y: 0, width: sourceWidth, height: sourceHeight)
+        for index in candidateIndices {
+            if Task.isCancelled { break }
+            let original = detections[index]
+            let bx = original.boundingBox.minX * sourceWidth
+            let by = (1 - original.boundingBox.maxY) * sourceHeight
+            let bw = original.boundingBox.width * sourceWidth
+            let bh = original.boundingBox.height * sourceHeight
+            let pad = max(bw, bh) * Self.smallFaceRefinementPaddingScale
+            let cropRect = CGRect(
+                x: bx - pad,
+                y: by - pad,
+                width: bw + (2 * pad),
+                height: bh + (2 * pad)
+            ).intersection(imageBounds).integral
+
+            guard !cropRect.isNull,
+                  cropRect.width >= 32,
+                  cropRect.height >= 32,
+                  cropRect.width < sourceWidth || cropRect.height < sourceHeight,
+                  let cropped = image.cropping(to: cropRect),
+                  let pass = try? await detectFacesSinglePass(in: cropped),
+                  !pass.isEmpty else {
+                continue
+            }
+
+            let cropW = CGFloat(cropped.width)
+            let cropH = CGFloat(cropped.height)
+            var bestCandidate: (face: SceneCoreMLDetectedFace, mappedBox: CGRect, iou: CGFloat)?
+            for candidate in pass {
+                let cLeft = cropRect.minX + candidate.boundingBox.minX * cropW
+                let cTop = cropRect.minY + (1 - candidate.boundingBox.maxY) * cropH
+                let cWidth = candidate.boundingBox.width * cropW
+                let cHeight = candidate.boundingBox.height * cropH
+                let mappedBox = CGRect(
+                    x: cLeft / sourceWidth,
+                    y: 1 - ((cTop + cHeight) / sourceHeight),
+                    width: cWidth / sourceWidth,
+                    height: cHeight / sourceHeight
+                )
+                let iou = Self.intersectionOverUnion(original.boundingBox, mappedBox)
+                guard iou >= Self.smallFaceRefinementMinIoU else { continue }
+                if bestCandidate == nil || iou > bestCandidate!.iou {
+                    bestCandidate = (candidate, mappedBox, iou)
+                }
+            }
+
+            if let best = bestCandidate {
+                let mappedLandmarks = best.face.landmarks.map { point in
+                    CGPoint(x: point.x + cropRect.minX, y: point.y + cropRect.minY)
+                }
+                refined[index] = SceneCoreMLDetectedFace(
+                    boundingBox: best.mappedBox,
+                    landmarks: mappedLandmarks,
+                    confidence: max(original.confidence, best.face.confidence)
+                )
+            }
+        }
+        return refined
+    }
+
+    private func detectFacesSinglePass(in image: CGImage) async throws -> [SceneCoreMLDetectedFace] {
         let sourceWidth = image.width
         let sourceHeight = image.height
         guard sourceWidth > 0, sourceHeight > 0 else {

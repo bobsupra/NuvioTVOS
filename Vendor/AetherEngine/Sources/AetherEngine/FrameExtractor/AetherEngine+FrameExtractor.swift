@@ -156,7 +156,8 @@ extension AetherEngine {
         let software = softwareHost
         let session = nativeVideoSession
         let nativeSessionID = native?.sessionID
-        let width = min(960, max(1, maxWidth))
+        let width = min(1920, max(1, maxWidth))
+        let cpuReshapeWidth = min(960, width)
         let route = Self.videoFrameAnalysisRoute(
             sourceVideoFormat: sourceFormat,
             sourceDVProfile: sourceProfile,
@@ -257,7 +258,7 @@ extension AetherEngine {
             let cancellation = ProbeCancellation()
             let still = await extractor.boundedSnapshot(
                 at: 0,
-                maxSize: CGSize(width: width, height: width),
+                maxSize: CGSize(width: cpuReshapeWidth, height: cpuReshapeWidth),
                 limits: limits,
                 cancellation: cancellation,
                 firstFrameOffset: firstFrameOffset,
@@ -296,7 +297,16 @@ extension AetherEngine {
 
         let pixelBuffer = await native.captureDisplayedFrame()
         guard requestIsCurrent() else { return result(reason: "cancelled-or-superseded") }
-        guard let pixelBuffer else { return result(reason: "native-output-frame-unavailable") }
+        guard let pixelBuffer else {
+            if native.sessionContract.allowsVideoFrameCapture,
+               let fallbackImage = native.captureCurrentFrame(maxWidth: width) {
+                let capturedSourceTime = sourceTime
+                guard requestIsCurrent() else { return result(reason: "cancelled-or-superseded") }
+                return result(image: fallbackImage, reason: "ok", detail: "persistent-output-fallback",
+                              sourceTime: capturedSourceTime)
+            }
+            return result(reason: "native-output-frame-unavailable")
+        }
         var frameMetadata: String?
         let image = native.renderThumbnail(from: pixelBuffer, maxWidth: width, diagnosticsCreated: {
             frameMetadata = $0

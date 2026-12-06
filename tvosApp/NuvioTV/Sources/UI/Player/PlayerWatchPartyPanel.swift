@@ -568,7 +568,7 @@ struct PlayerWatchPartyPanel: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
         .frame(width: width, height: 256, alignment: .topLeading)
-        .modifier(TvCardGlassBackground(isFocused: false, shape: RoundedRectangle(cornerRadius: 32, style: .continuous)))
+        .modifier(TvCardGlassBackground(isFocused: false, shape: AppPanelStyle.shape()))
     }
 
     private func actionLabel(

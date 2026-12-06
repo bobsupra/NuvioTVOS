@@ -79,6 +79,25 @@ final class SceneCoreMLFacePipelineTests: XCTestCase {
         XCTAssertGreaterThan(distance, 0.001)
     }
 
+    func testDetectFacesHandlesLargeFrameWithoutCrash() async throws {
+        let pipeline = try SceneCoreMLFacePipeline(bundle: .main)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = CGContext(
+            data: nil,
+            width: 1280,
+            height: 720,
+            bitsPerComponent: 8,
+            bytesPerRow: 1280 * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(CGColor(gray: 0.25, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 1280, height: 720))
+        let image = try XCTUnwrap(context.makeImage())
+        let detections = try await pipeline.detectFaces(in: image)
+        XCTAssertTrue(detections.isEmpty)
+    }
+
     private func makeSyntheticImage(drawing: (CGContext) -> Void) -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let context = CGContext(

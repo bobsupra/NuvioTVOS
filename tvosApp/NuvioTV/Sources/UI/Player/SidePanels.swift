@@ -5,6 +5,7 @@ import SwiftUI
 enum PlayerSidePanel: Equatable {
     case episodes
     case sources
+    case liveChannels
 }
 
 // MARK: - Chrome
@@ -16,7 +17,7 @@ struct PlayerSidePanelChrome<Content: View>: View {
     var onExit: () -> Void = {}
     @ViewBuilder var content: Content
 
-    private let panelCornerRadius: CGFloat = 34
+    private let panelCornerRadius: CGFloat = AppPanelStyle.outerCornerRadius
 
     var body: some View {
         HStack(spacing: 0) {

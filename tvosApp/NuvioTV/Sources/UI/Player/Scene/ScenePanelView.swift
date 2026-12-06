@@ -504,7 +504,7 @@ struct ScenePanelView: View {
         .padding(.vertical, 16)
         .padding(.horizontal, 12)
         .frame(width: 184, height: 256)
-        .modifier(TvCardGlassBackground(isFocused: false, shape: RoundedRectangle(cornerRadius: 32, style: .continuous)))
+        .modifier(TvCardGlassBackground(isFocused: false, shape: AppPanelStyle.shape()))
     }
     
     // MARK: - Info Tab Content (Horizontal Playback Telemetry)
@@ -586,7 +586,7 @@ struct ScenePanelView: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
         .frame(width: width, height: height, alignment: .topLeading)
-        .modifier(TvCardGlassBackground(isFocused: false, shape: RoundedRectangle(cornerRadius: 32, style: .continuous)))
+        .modifier(TvCardGlassBackground(isFocused: false, shape: AppPanelStyle.shape()))
     }
     
     private var networkSpeedSection: some View {

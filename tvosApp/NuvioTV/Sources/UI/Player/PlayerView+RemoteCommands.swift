@@ -108,6 +108,7 @@ extension PlayerView {
             viewModel.hideControls()
             return
         }
+        viewModel.handBackLivePreviewIfEligible()
         onRemoteBack()
     }
 }

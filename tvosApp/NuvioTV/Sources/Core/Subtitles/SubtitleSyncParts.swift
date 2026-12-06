@@ -184,7 +184,7 @@ enum SubtitleSyncParts {
     static let fineGain = 1.25
     static let window = 8
     static let windowStride = 4
-    static let searchRange: Double = 20
+    static let searchRange: Double = 35
     static let minWindowGain = 0.35
     static let maxCandidates = 12
     static let splitPenalty = 2.5

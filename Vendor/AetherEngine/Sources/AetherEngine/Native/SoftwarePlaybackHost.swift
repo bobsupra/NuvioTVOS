@@ -4738,9 +4738,9 @@ final class SoftwarePlaybackHost {
         }
 
         // Pause the master clock when the audio lead is genuinely exhausted, resume once the
-        // rebuffer target is met. For VOD this loop has no ring to distinguish decode lag
-        // from a dry source, so a sub-threshold lead IS treated as source-starved - the
-        // pauseArmOpen latch keeps that from firing on realtime-paced sources that never had
+        // rebuffer target is met. When `readAhead` is attached, its queued packet count
+        // distinguishes a genuinely dry source from transient decode lag; without a readAhead,
+        // the pauseArmOpen latch keeps this from firing on realtime-paced sources that never had
         // a lead to lose.
         func applyAudioClockAction() {
             guard decoupleAudio, !backgroundAudioOnly(), clockArmed(), let aOut = audioOutput else { return }
@@ -4760,13 +4760,19 @@ final class SoftwarePlaybackHost {
             } else {
                 pauseArmOpen = AudioLookaheadPolicy.pauseArmOpens(wasOpen: pauseArmOpen, lead: lead)
                 guard pauseArmOpen, isPlaying() || rebuffering else { return }
+                let sourceDry: Bool
+                if !rebuffering, lead < AudioLookaheadPolicy.underrunPauseLeadSeconds, let readAhead {
+                    sourceDry = readAhead.queuedPacketCount == 0
+                } else {
+                    sourceDry = true
+                }
                 action = AudioLookaheadPolicy.clockAction(
                     rebuffering: rebuffering,
                     lastFedAudioPTS: lastEnqueuedAudioPtsSec,
                     clockSeconds: aOut.currentTimeSeconds,
-                    atRingEnd: true,
-                    // End of media releases the hold explicitly in the read path below; there is no
-                    // ring here whose end this could be read from.
+                    atRingEnd: sourceDry,
+                    // End of media releases the hold explicitly in the read path below; when
+                    // `readAhead` is present its queued count distinguishes decode lag from a dry source.
                     sourceEnded: false
                 )
             }

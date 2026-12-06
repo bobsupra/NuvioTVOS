@@ -1769,6 +1769,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
         if let plexMeta = await PlexLibraryIndex.shared.meta(forContentId: id) {
             return plexMeta
         }
+        if let iptvVODMeta = await IPTVVODLibraryIndex.shared.metaForDetails(forContentId: id) {
+            return iptvVODMeta
+        }
         let cached = cachedMetadata(for: id)
         if let cached, isCachedFullMetadata(id: id) {
             return await TmdbDetailsService.localizedMetadata(for: cached)
@@ -1785,6 +1788,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
         }
         if let plexMeta = await PlexLibraryIndex.shared.meta(forContentId: id) {
             return plexMeta
+        }
+        if let iptvVODMeta = await IPTVVODLibraryIndex.shared.metaForDetails(forContentId: id) {
+            return iptvVODMeta
         }
         // A catalog can report `type: movie` while its nonempty videos prove
         // that it is a series. Keep that inference while replacing the cache,

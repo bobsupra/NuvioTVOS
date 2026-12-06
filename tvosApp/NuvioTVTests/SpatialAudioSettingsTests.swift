@@ -140,12 +140,42 @@ final class SpatialAudioSettingsTests: XCTestCase {
     }
 
     func testBinauralAudioSettingModesAndAudioShapingPrecedence() {
-        XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))
+        XCTAssertEqual(AetherPlaybackController.defaultBinauralMode, "off")
+        XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: false))
+        XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: "invalid", isHeadphoneRoute: true))
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: "off", isHeadphoneRoute: true))
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: "headphones", isHeadphoneRoute: false))
         XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: "headphones", isHeadphoneRoute: true))
         XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: "always", isHeadphoneRoute: false))
+
+        // Standard wired/Bluetooth headphones qualify for automatic binaural; AirPods with native
+        // Spatial Audio enabled are excluded so they keep native Spatial Audio & E-AC-3 Atmos.
+        XCTAssertTrue(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothA2DP, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertTrue(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothLE, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertTrue(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .headphones, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothA2DP, isSpatialAudioEnabled: true)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothLE, isSpatialAudioEnabled: true)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothA2DP, isSpatialAudioEnabled: true),
+            (portType: .headphones, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .HDMI, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .airPlay, isSpatialAudioEnabled: false)
+        ]))
 
         let hdmiBinauralHeadphones = AetherPlaybackController.resolvedAudioShaping(
             dialogue: .off,

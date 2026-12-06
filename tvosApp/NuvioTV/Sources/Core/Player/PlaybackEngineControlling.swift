@@ -556,9 +556,23 @@ enum PlaybackSystemMonitor {
         return "HDMI · 0 changes"
     }
 
-    /// Returns true when the active AVAudioSession output route is wired or Bluetooth headphones.
+    /// Returns true when the active AVAudioSession output route is standard wired or Bluetooth
+    /// headphones without native Apple Spatial Audio enabled (so AirPods Pro/Max keep native
+    /// Spatial Audio and E-AC-3 Atmos passthrough).
     static var isHeadphoneAudioRouteActive: Bool {
-        AVAudioSession.sharedInstance().currentRoute.outputs.contains { output in
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map {
+            (portType: $0.portType, isSpatialAudioEnabled: $0.isSpatialAudioEnabled)
+        }
+        return isBinauralHeadphoneRoute(outputs: outputs)
+    }
+
+    static func isBinauralHeadphoneRoute(
+        outputs: [(portType: AVAudioSession.Port, isSpatialAudioEnabled: Bool)]
+    ) -> Bool {
+        guard !outputs.contains(where: \.isSpatialAudioEnabled) else {
+            return false
+        }
+        return outputs.contains { output in
             let portType = output.portType
             return portType == .headphones
                 || portType == .bluetoothA2DP

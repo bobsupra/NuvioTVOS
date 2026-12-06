@@ -31,6 +31,15 @@ enum IPTVFailureKind: Equatable {
             case .httpStatus(let code): return status(code)
             }
         }
+        if let error = error as? IPTVAddonError {
+            switch error {
+            case .invalidManifestURL, .invalidCatalog: return .invalidAddress
+            case .catalogNotFound, .invalidResponse, .noPlayableStream: return .invalidContent
+            case .tooLarge: return .tooLarge
+            case .rateLimited: return .network
+            case .httpStatus(let code): return status(code)
+            }
+        }
         if error is IPTVPlaylistParser.ParserError || error is DecodingError { return .invalidContent }
         if let error = error as? IPTVSourceStoreError {
             switch error {

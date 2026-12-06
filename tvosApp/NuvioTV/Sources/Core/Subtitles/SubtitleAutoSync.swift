@@ -271,7 +271,8 @@ actor SubtitleAutoSync {
             report.subtitle = "download failed: \(error.localizedDescription)"
             return await finish(.downloadFailed)
         }
-        guard let text = SubtitleTiming.decodeText(data), let format = SubtitleTiming.format(of: text) else {
+        guard let text = SubtitleTiming.decodeText(data, language: subtitle.language),
+              let format = SubtitleTiming.format(of: text) else {
             report.subtitle = "\(data.count / 1024) kB, format not recognized"
             return await finish(.unsupportedFormat)
         }

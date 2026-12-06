@@ -275,36 +275,81 @@ enum TorrentEngineError: LocalizedError {
 }
 
 final class PieceWaiterRegistry: @unchecked Sendable {
+    private final class WaiterEntry: @unchecked Sendable {
+        var continuation: CheckedContinuation<Void, Never>?
+        var cancelled = false
+    }
+
     private let lock = NSLock()
-    private var waiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private var waiters: [Int: [WaiterEntry]] = [:]
 
     func wait(_ index: Int, hasPiece: @Sendable (Int) -> Bool) async {
-        if hasPiece(index) { return }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            lock.lock()
-            if hasPiece(index) {
+        if Task.isCancelled || hasPiece(index) { return }
+        let entry = WaiterEntry()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if entry.cancelled || Task.isCancelled || hasPiece(index) {
+                    lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                entry.continuation = continuation
+                waiters[index, default: []].append(entry)
                 lock.unlock()
-                continuation.resume()
-                return
             }
-            waiters[index, default: []].append(continuation)
+        } onCancel: {
+            lock.lock()
+            entry.cancelled = true
+            let pending = entry.continuation
+            entry.continuation = nil
+            if pending != nil, var list = waiters[index] {
+                list.removeAll { $0 === entry }
+                if list.isEmpty {
+                    waiters.removeValue(forKey: index)
+                } else {
+                    waiters[index] = list
+                }
+            }
             lock.unlock()
+            pending?.resume()
         }
     }
 
     func fulfill(_ index: Int) {
         lock.lock()
-        let continuations = waiters.removeValue(forKey: index)
+        let entries = waiters.removeValue(forKey: index) ?? []
+        var continuations: [CheckedContinuation<Void, Never>] = []
+        continuations.reserveCapacity(entries.count)
+        for entry in entries {
+            if let continuation = entry.continuation {
+                entry.continuation = nil
+                continuations.append(continuation)
+            }
+        }
         lock.unlock()
-        continuations?.forEach { $0.resume() }
+        for continuation in continuations {
+            continuation.resume()
+        }
     }
 
     func fulfillAll() {
         lock.lock()
         let all = waiters
         waiters.removeAll()
+        var continuations: [CheckedContinuation<Void, Never>] = []
+        for entries in all.values {
+            for entry in entries {
+                if let continuation = entry.continuation {
+                    entry.continuation = nil
+                    continuations.append(continuation)
+                }
+            }
+        }
         lock.unlock()
-        all.values.forEach { $0.forEach { $0.resume() } }
+        for continuation in continuations {
+            continuation.resume()
+        }
     }
 }
 
