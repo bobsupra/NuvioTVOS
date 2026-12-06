@@ -190,6 +190,14 @@ actor TorrentSession {
         }()
         streamFile = chosen
         engine.selectFile(chosen.index)
+        let protectedNames = TorrentSettings.topLevelCacheItemNames(
+            for: files.map(\.path),
+            in: saveDirectory
+        )
+        TorrentSettings.pruneCacheIfNeeded(
+            in: saveDirectory,
+            protectedItemNames: protectedNames
+        )
         let sizeMB = chosen.length / (1024 * 1024)
         torrentLog.notice("[Watchdog:FileSelected] '\(chosen.path)' (index: \(chosen.index), size: \(sizeMB) MB)")
     }

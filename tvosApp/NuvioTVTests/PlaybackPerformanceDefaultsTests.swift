@@ -24,6 +24,17 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
         )
         XCTAssertFalse(disabled.upscalesLowResolutionVideo)
         XCTAssertFalse(disabled.upscalesFullHDVideo)
+
+        for choice in ["smart", "automatic", "lineArt"] {
+            let liveDisabled = AetherPlaybackController.resolvedUpscaleConfiguration(
+                choice: choice,
+                lowResEnabled: true,
+                isAnime: choice == "lineArt",
+                isLive: true
+            )
+            XCTAssertFalse(liveDisabled.upscalesLowResolutionVideo, "Expected live upscaling off for \(choice)")
+            XCTAssertFalse(liveDisabled.upscalesFullHDVideo, "Expected live FullHD upscaling off for \(choice)")
+        }
     }
 
     func testSessionCacheBudgetFollowsTheForwardWindow() {
@@ -36,6 +47,34 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
         XCTAssertEqual(AetherPlaybackController.resolvedSessionCacheByteBudget(forwardBufferSegments: 2700), 1024 * mib)
         // Below this much free space the engine fails segment writes, so it stays small.
         XCTAssertEqual(AetherPlaybackController.sessionCacheFreeReserveBytes, 512 * mib)
+    }
+
+    func testLocalPlaybackCacheDisablesHeldSourceConnection() {
+        XCTAssertFalse(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: true, isRemote: false, isUsenetStream: false
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: true, isRemote: true, isUsenetStream: false
+            )
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: false, isRemote: true, isUsenetStream: false
+            )
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: false, isRemote: false, isUsenetStream: true
+            )
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: false, isRemote: false, isUsenetStream: false, isTorrentStream: true
+            )
+        )
     }
 
     @MainActor
