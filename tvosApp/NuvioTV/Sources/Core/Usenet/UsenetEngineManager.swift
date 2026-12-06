@@ -97,6 +97,14 @@ struct UsenetStreamStats: Equatable, Sendable {
     var summary: String { connectionLine + " · " + cacheLine }
 }
 
+/// A file of the playing Blu-ray folder: its path from the disc's root, its size and where the
+/// stream server serves it.
+struct UsenetDiscListing: Sendable, Equatable {
+    var path: String
+    var size: Int64
+    var url: URL
+}
+
 /// Starts and stops the one active Usenet stream, the way
 /// `TorrentEngineManager` does for torrents.
 @MainActor
@@ -118,6 +126,10 @@ final class UsenetEngineManager: ObservableObject {
     private(set) var activeStreamURL: URL?
     /// The playing release's subtitle files, as the player offers them.
     private var activeSubtitles: [NuvioSubtitle] = []
+    /// The playing Blu-ray folder's files and where the server serves them (the player opens
+    /// them as a disc), and the sessions streaming them.
+    private var activeDisc: [UsenetDiscListing] = []
+    private var activeServedStreams: [UsenetServedStream] = []
     /// The playing stream, for remembering it damaged.
     private var activeSpec: UsenetStreamSpec?
     /// The uploads (`uploadIDs(of:)`) that failed to start or played damaged in this run of the
@@ -208,13 +220,19 @@ final class UsenetEngineManager: ObservableObject {
                 throw CancellationError()
             }
             let server = UsenetStreamServer(session: session, fileName: source.name, fileLength: source.totalSize)
-            let url = try await server.start()
-            let subtitles = await Self.serveSubtitles(source.subtitles, on: server, at: url, pool: pool)
+            let serverURL = try await server.start()
+            let subtitles = Self.servedSubtitles(source.subtitles, on: server, at: serverURL, pool: pool)
+            let disc = Self.servedDisc(source, session: session, on: server, at: serverURL, pool: pool, generation: current)
+            await server.serve(subtitles.served.merging(disc?.served ?? [:]) { first, _ in first })
+            // A Blu-ray folder plays as a disc: its address names the folder, not the clip.
+            let url = disc?.url ?? serverURL
             self.session = session
             self.server = server
             self.pool = pool
             self.activeStreamURL = url
-            self.activeSubtitles = subtitles
+            self.activeSubtitles = subtitles.list
+            self.activeDisc = disc?.files ?? []
+            self.activeServedStreams = disc?.streams ?? []
             self.activeSpec = spec
             self.activeUploadIDs = uploadIDs
             self.activeServers = servers
@@ -256,11 +274,18 @@ final class UsenetEngineManager: ObservableObject {
         url == activeStreamURL ? activeSubtitles : []
     }
 
-    /// Puts `files` on `server` beside the stream at `url`, each read whole when the player
-    /// first asks for it, and returns them as the player lists subtitles.
-    private static func serveSubtitles(_ files: [UsenetSubtitleFile], on server: UsenetStreamServer,
-                                       at url: URL, pool: UsenetConnectionPool) async -> [NuvioSubtitle] {
-        guard !files.isEmpty, let port = url.port.flatMap(UInt16.init(exactly:)) else { return [] }
+    /// The playing Blu-ray folder's files (path from the disc's root, size, address), for the
+    /// player to open as a disc; nil for any other URL.
+    func discFiles(for url: URL) -> [UsenetDiscListing]? {
+        guard url == activeStreamURL, !activeDisc.isEmpty else { return nil }
+        return activeDisc
+    }
+
+    /// `files` as served beside the stream at `url`, each read whole when the player first asks
+    /// for it, and as the player lists subtitles.
+    private static func servedSubtitles(_ files: [UsenetSubtitleFile], on server: UsenetStreamServer,
+                                        at url: URL, pool: UsenetConnectionPool) -> (served: [String: UsenetServedFile], list: [NuvioSubtitle]) {
+        guard !files.isEmpty, let port = url.port.flatMap(UInt16.init(exactly:)) else { return ([:], []) }
         var served: [String: UsenetServedFile] = [:]
         var subtitles: [NuvioSubtitle] = []
         for (index, file) in files.enumerated() {
@@ -275,9 +300,62 @@ final class UsenetEngineManager: ObservableObject {
                 source: "Usenet"
             ))
         }
-        await server.serve(served)
-        return subtitles
+        return (served, subtitles)
     }
+
+    /// The Blu-ray folder of `source` served file by file under `disc/` (the played clip
+    /// through the stream's own session, every other file through one of its own made when the
+    /// player first asks for it), with the folder's address; nil when it's no disc.
+    private static func servedDisc(_ source: UsenetStreamSource, session: UsenetStreamSession, on server: UsenetStreamServer,
+                                   at url: URL, pool: UsenetConnectionPool, generation: Int)
+        -> (url: URL, served: [String: UsenetServedFile], files: [UsenetDiscListing], streams: [UsenetServedStream])? {
+        guard !source.disc.isEmpty, let port = url.port.flatMap(UInt16.init(exactly:)),
+              let discURL = server.url(ofServed: "disc.bdmv", port: port) else { return nil }
+        let profile = UsenetSettings.profile()
+        let articles = UsenetDiscArticles(pool: pool)
+        var served: [String: UsenetServedFile] = [:]
+        var files: [UsenetDiscListing] = []
+        var streams: [UsenetServedStream] = []
+        for file in source.disc {
+            let path = "disc/" + file.path.split(separator: "/").map {
+                $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0)
+            }.joined(separator: "/")
+            guard let fileURL = server.url(ofServed: path, port: port) else { continue }
+            let name = (file.path as NSString).lastPathComponent
+            let isClip = (name as NSString).pathExtension.lowercased() == "m2ts"
+            files.append(UsenetDiscListing(path: file.path, size: file.source.totalSize, url: fileURL))
+            if !file.isPlayed, !isClip, file.source.totalSize <= Self.wholeDiscFileBytes {
+                // A playlist or clip index: read whole, from the articles the folder's small files share.
+                let fileSource = file.source
+                served[path] = .whole(UsenetWholeFile(name: name) { try await articles.contents(of: fileSource) })
+                continue
+            }
+            let stream: UsenetServedStream
+            if file.isPlayed {
+                stream = UsenetServedStream(name: name, length: source.totalSize, session: session)
+                // Anything reading the folder's own address gets the played clip.
+                served["disc.bdmv"] = .stream(stream)
+            } else {
+                let fileSource = file.source
+                // Another clip plays like the main one; anything else bigger gets the smallest buffers.
+                let fileProfile = isClip ? profile : .lowMemory
+                stream = UsenetServedStream(name: name, length: fileSource.totalSize) {
+                    let made = UsenetStreamSession(source: fileSource, pool: pool, profile: fileProfile, diskReadAhead: nil) {
+                        Task { @MainActor in UsenetEngineManager.shared.reportDamage(generation: generation) }
+                    }
+                    try await made.prepare()
+                    return made
+                }
+            }
+            served[path] = .stream(stream)
+            streams.append(stream)
+        }
+        return (discURL, served, files, streams)
+    }
+
+    /// A disc's file up to this size that is no clip is read whole (playlists, clip indexes,
+    /// menus' pictures); bigger ones stream.
+    static let wholeDiscFileBytes: Int64 = 8 << 20
 
     /// What a start that failed for missing articles showed, for the stream list to remember:
     /// the release check's numbers, or that it wouldn't start (its files' first articles gone).
@@ -518,6 +596,9 @@ final class UsenetEngineManager: ObservableObject {
         self.pool = nil
         activeStreamURL = nil
         activeSubtitles = []
+        let servedStreams = activeServedStreams
+        activeDisc = []
+        activeServedStreams = []
         activeSpec = nil
         activeUploadIDs = []
         activeServers = []
@@ -531,6 +612,7 @@ final class UsenetEngineManager: ObservableObject {
             UsenetNZBCache.noteStartupReads(reads, url: startedSpec.nzbURL, file: startedFile)
         }
         await server?.stop()
+        for stream in servedStreams { await stream.stop(keeping: session) }
         await session?.stop()
     }
 

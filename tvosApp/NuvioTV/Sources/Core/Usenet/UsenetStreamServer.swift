@@ -253,6 +253,8 @@ actor UsenetStreamServer {
         let data: Data
         let name: String
         switch file {
+        case .stream(let stream):
+            return try await respond(streaming: stream, method: method, rangeHeader: rangeHeader, on: connection)
         case .whole(let whole):
             name = whole.name
             do {
@@ -271,7 +273,8 @@ actor UsenetStreamServer {
         }
         let range = parsed ?? 0...(length - 1)
         var headers = [
-            "Content-Type": Self.subtitleMimeType(for: name),
+            "Content-Type": UsenetSubtitleFile.extensions.contains((name as NSString).pathExtension.lowercased())
+                ? Self.subtitleMimeType(for: name) : "application/octet-stream",
             "Accept-Ranges": "bytes",
             "Content-Length": "\(range.upperBound - range.lowerBound + 1)",
             "Connection": "keep-alive",
@@ -284,6 +287,42 @@ actor UsenetStreamServer {
         try await sendHead(connection, status, headers)
         guard method != "HEAD" else { return true }
         try await NetworkIO.send(connection, data.subdata(in: Int(range.lowerBound)..<Int(range.upperBound + 1)))
+        return true
+    }
+
+    /// A file streamed through a session of its own (a disc's clip): the asked range, chunk by
+    /// chunk as the session reads it.
+    private func respond(streaming stream: UsenetServedStream, method: String, rangeHeader: String?,
+                         on connection: NWConnection) async throws -> Bool {
+        let length = stream.length
+        guard length > 0, let parsed = Self.parseRange(rangeHeader, fileLength: length) else {
+            try await sendHead(connection, "416 Range Not Satisfiable",
+                               ["Content-Range": "bytes */\(length)", "Connection": "close"])
+            return false
+        }
+        let range = parsed ?? 0...(length - 1)
+        var headers = [
+            "Content-Type": Self.mimeType(for: stream.name),
+            "Accept-Ranges": "bytes",
+            "Content-Length": "\(range.upperBound - range.lowerBound + 1)",
+            "Connection": "keep-alive",
+        ]
+        var status = "200 OK"
+        if parsed != nil {
+            status = "206 Partial Content"
+            headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(length)"
+        }
+        try await sendHead(connection, status, headers)
+        guard method != "HEAD" else { return true }
+        var position = range.lowerBound
+        while position <= range.upperBound {
+            try Task.checkCancellation()
+            let wanted = Int(min(Int64(Self.chunkBytes), range.upperBound - position + 1))
+            let chunk = try await stream.read(offset: position, maxLength: wanted)
+            guard !chunk.isEmpty else { throw NetworkIO.Failure.closed }
+            try await NetworkIO.send(connection, chunk)
+            position += Int64(chunk.count)
+        }
         return true
     }
 
@@ -316,10 +355,12 @@ actor UsenetStreamServer {
     }
 
     /// The preview path of a stream URL (`/usenet/<token>/preview/<name>`), nil for anything else.
+    /// A Blu-ray folder's address has none: it plays as a disc, which keeps a disc's previews.
     nonisolated static func previewURL(for url: URL) -> URL? {
         guard isStreamURL(url) else { return nil }
         let parts = url.path.split(separator: "/").map(String.init)
-        guard parts.count == 3, parts[0] == "usenet", parts[2] != "preview" else { return nil }
+        guard parts.count == 3, parts[0] == "usenet", parts[2] != "preview",
+              parts[2].lowercased() != "disc.bdmv" else { return nil }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.path = "/usenet/\(parts[1])/preview/\(parts[2])"
         components?.query = nil

@@ -5918,6 +5918,16 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                         startPosition: (start ?? 0) > 0 ? start : nil,
                         options: options
                     )
+                } else if let disc = UsenetEngineManager.shared.discFiles(for: request.videoURL) {
+                    // A Blu-ray folder from Usenet: one address per file, opened as a disc.
+                    let reader = HTTPDiscDirectoryReader(
+                        files: disc.map { HTTPDiscDirectoryReader.File(path: $0.path, size: $0.size, url: $0.url) }
+                    )
+                    probe = try await self.engine.load(
+                        source: .custom(reader, formatHint: nil),
+                        startPosition: (start ?? 0) > 0 ? start : nil,
+                        options: options
+                    )
                 } else if let start, start > 0 {
                     guard !Task.isCancelled, self.loadGeneration == gen else { return }
                     probe = try await self.engine.load(
