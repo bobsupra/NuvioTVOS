@@ -163,6 +163,8 @@ class NetflixSearchViewModel: ObservableObject {
     func performSearch(query: String) {
         invalidateSourceCacheIfNeeded()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        // CloudStream searches for other words stop: nobody waits for them (CS3Bridge).
+        CS3Runtime.shared.stop([.search], except: { $0 == .search(CS3Work.Purpose.words(trimmed)) })
         let cacheKey = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         searchGeneration &+= 1
         let generation = searchGeneration

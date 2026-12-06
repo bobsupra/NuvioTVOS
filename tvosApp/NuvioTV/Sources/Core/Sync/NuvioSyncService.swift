@@ -2239,7 +2239,7 @@ final class NuvioSyncManager: ObservableObject {
         // A profile that reads the primary profile's plugins doesn't own that list.
         guard remoteProfileId == 1 || !activeProfile.usesPrimaryPlugins else { return }
         let rows: [[String: Any]] = PluginStore.shared.repositoryURLsForSync.enumerated().map { index, item in
-            ["url": item.url, "name": item.name, "enabled": true, "sort_order": index]
+            ["url": item.url, "name": item.name, "enabled": true, "sort_order": index, "repo_type": item.repoType]
         }
 
         Task { @MainActor [weak self] in

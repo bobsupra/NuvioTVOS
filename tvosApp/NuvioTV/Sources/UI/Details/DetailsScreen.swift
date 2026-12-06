@@ -493,6 +493,9 @@ struct DetailsScreen: View {
                     }
                 )
                 .ignoresSafeArea()
+                // A CloudStream extension updated since it was converted is converted again
+                // as it searches: its progress over the picker, not behind it.
+                .cs3BusyGate()
             } else {
                 Color.black.ignoresSafeArea()
             }
@@ -658,6 +661,11 @@ struct DetailsScreen: View {
         isDetailsPlaybackContextActive = false
         cancelStartupRequest()
         cleanupPreFetchedResources()
+        // CloudStream work for this title stops (CS3Bridge); stopped stream searches run again
+        // when it opens the next time, rather than their part being taken as all there is.
+        if CS3Runtime.shared.stop([.details, .streams]) > 0 {
+            StreamsRepository.shared.forgetUnfinishedRequest()
+        }
         TVHomeDebugTrace.log("details.back.cancelTasks id=\(id)")
         if let requestID = pendingInitialPlaybackRequestID {
             finishInitialPlaybackRequest(requestID)
@@ -7623,6 +7631,7 @@ private struct TvDetailsBackdrop: View {
     /// The backdrop blurred once, faded in over the sharp one instead of blurring it live (a
     /// full-screen blur worked out again on every frame).
     @State private var blurredBackdrop: UIImage?
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var targetArtworkURL: URL? {
         for candidate in [meta.backgroundUrl, meta.landscapePosterUrl, meta.posterUrl] {
@@ -7708,17 +7717,11 @@ private struct TvDetailsBackdrop: View {
 
             GeometryReader { proxy in
                 LinearGradient(
-                    stops: [
-                        .init(color: backdropColor.opacity(0.96), location: 0),
-                        .init(color: backdropColor.opacity(0.85), location: 0.22),
-                        .init(color: backdropColor.opacity(0.52), location: 0.46),
-                        .init(color: backdropColor.opacity(0.14), location: 0.76),
-                        .init(color: .clear, location: 1)
-                    ],
+                    stops: BackdropScrim.leadingStops(backdropColor, contrast: contrast),
                     startPoint: .leading,
                     endPoint: .trailing
                 )
-                .frame(width: proxy.size.width * 0.58, height: proxy.size.height)
+                .frame(width: proxy.size.width * BackdropScrim.widthShare(contrast: contrast), height: proxy.size.height)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
 
@@ -8779,6 +8782,7 @@ private struct TvDetailsSummary: View {
     var simkl: SimklTitleRatings? = nil
     var isBackgroundTrailerPlaying: Bool = false
     var isSynopsisFocused: Bool = false
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var textOpacity: Double {
         if isBackgroundTrailerPlaying && !isSynopsisFocused {
@@ -8792,7 +8796,7 @@ private struct TvDetailsSummary: View {
             if let creatorLine {
                 Text(creatorLine)
                     .font(.appFont(size: 28, weight: .regular))
-                    .foregroundColor(.white.opacity(0.65))
+                    .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.65)))
                     .padding(.bottom, 24)
             }
 
@@ -8816,7 +8820,7 @@ private struct TvDetailsSummary: View {
                     if !primaryMetaItems.isEmpty {
                         Text(primaryMetaItems.joined(separator: "  •  "))
                             .font(.appFont(size: 27, weight: .medium))
-                            .foregroundColor(.white.opacity(0.60))
+                            .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.60)))
                             .lineLimit(2)
                     }
 
@@ -15870,6 +15874,7 @@ private struct TvStreamImportedBadge: View {
     /// again by `AsyncImage`, with a spinner, every time the card came on screen).
     @State private var image: UIImage?
     @State private var failed = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     init(badge: StreamBadgeFilter, scale: CGFloat, flatArtwork: Bool, gap: CGFloat = 1) {
         self.badge = badge
@@ -15937,9 +15942,9 @@ private struct TvStreamImportedBadge: View {
     private var background: Color {
         guard badge.tagStyle.caseInsensitiveCompare("filled") == .orderedSame,
               let color = color(from: badge.tagColor) else {
-            return Color.white.opacity(0.10)
+            return reduceTransparency ? Color(white: 0.18) : Color.white.opacity(0.10)
         }
-        return color.opacity(0.84)
+        return color.opacity(reduceTransparency ? 1 : 0.84)
     }
 
     private var border: Color {

@@ -921,13 +921,16 @@ final class PostPlayRecommendationTests: XCTestCase {
             enabled: true
         )
 
-        XCTAssertTrue(controller.uiState.isVisible)
+        // The video keeps the screen: only the preview card shows.
+        XCTAssertFalse(controller.uiState.isVisible)
+        XCTAssertTrue(controller.uiState.isPreviewVisible)
         XCTAssertNil(controller.uiState.countdownSeconds)
         XCTAssertFalse(controller.uiState.isTrailerPlaying)
 
         // Wait longer than the full 5-step countdown while episode is still playing
         try? await Task.sleep(nanoseconds: 150_000_000)
-        XCTAssertTrue(controller.uiState.isVisible)
+        XCTAssertFalse(controller.uiState.isVisible)
+        XCTAssertTrue(controller.uiState.isPreviewVisible)
         XCTAssertNil(controller.uiState.countdownSeconds)
         XCTAssertFalse(controller.uiState.isTrailerPlaying)
         XCTAssertFalse(controller.uiState.hasAutoPlayedTrailer)
@@ -937,7 +940,7 @@ final class PostPlayRecommendationTests: XCTestCase {
     func testPostPlayControllerAutoPlaysTrailerOnlyAfterPlaybackEnds() async {
         let controller = await makeLoadedPostPlayController(autoPlayTrailer: true, countdownStepNanoseconds: 15_000_000)
 
-        // Show overlay during credits while still playing
+        // During the credits, while still playing, only the preview card shows
         controller.updateTimeline(
             position: 920,
             duration: 1000,
@@ -948,7 +951,8 @@ final class PostPlayRecommendationTests: XCTestCase {
             hasBlockingOverlay: false,
             enabled: true
         )
-        XCTAssertTrue(controller.uiState.isVisible)
+        XCTAssertFalse(controller.uiState.isVisible)
+        XCTAssertTrue(controller.uiState.isPreviewVisible)
         XCTAssertFalse(controller.uiState.isTrailerPlaying)
 
         // Now playback ends
@@ -963,6 +967,8 @@ final class PostPlayRecommendationTests: XCTestCase {
             enabled: true
         )
 
+        XCTAssertTrue(controller.uiState.isVisible)
+        XCTAssertFalse(controller.uiState.isPreviewVisible)
         XCTAssertEqual(controller.uiState.countdownSeconds, PostPlayRecommendationRules.trailerCountdownSeconds)
         XCTAssertFalse(controller.uiState.isTrailerPlaying)
 
@@ -1036,7 +1042,11 @@ final class PostPlayRecommendationTests: XCTestCase {
             hasBlockingOverlay: false,
             enabled: true
         )
+        // Skipping the ending shows the overlay while the video still plays.
+        XCTAssertFalse(controller.uiState.isVisible)
+        controller.showImmediately()
         XCTAssertTrue(controller.uiState.isVisible)
+        XCTAssertFalse(controller.uiState.isPreviewVisible)
 
         let viewModel = PlayerViewModel(postPlayController: controller)
         viewModel.status = .playing

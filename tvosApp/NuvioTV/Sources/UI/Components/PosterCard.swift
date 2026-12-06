@@ -261,6 +261,7 @@ struct PosterCard: View {
     let onClick: () -> Void
 
     @Environment(\.cardAppearance) private var cardAppearance
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
@@ -729,6 +730,8 @@ struct PosterCard: View {
     private var shownOrigin: CollectionOriginPresentation? {
         if let collectionOrigin, !continueIsUpNext { return collectionOrigin }
         if let sourceBadge { return sourceBadge }
+        // A CloudStream extension's title: its logo.
+        if let badge = CS3Badges.badge(for: meta.id) { return badge }
         if showsAniListOrigin, let badge = AnimeSource.badge(for: meta.id) { return badge }
         return nil
     }
@@ -746,7 +749,15 @@ struct PosterCard: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background {
-                    if liquidGlassCards {
+                    if reduceTransparency {
+                        // Solid, so the poster doesn't show through: black under the fill.
+                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                            .fill(Color.black)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                    .fill(continueBadgeFill)
+                            )
+                    } else if liquidGlassCards {
                         RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
                             .fill(continueBadgeFill.opacity(0.75))
                             .modifier(
@@ -814,7 +825,7 @@ struct PosterCard: View {
                 .font(.system(size: 20, weight: .bold))
                 .foregroundColor(.white)
                 .padding(9)
-                .background(Circle().fill(Color.black.opacity(0.62)))
+                .background(Circle().fill(Color.black.opacity(reduceTransparency ? 1 : 0.62)))
                 .padding(.trailing, 22)
                 .padding(.bottom, continueProgress != nil && !continueIsUpNext ? 32 : 16)
                 .frame(width: cardWidth, height: cardHeight, alignment: .bottomTrailing)
@@ -1969,8 +1980,10 @@ struct PosterGridCard: View {
             .overlay(alignment: .bottomTrailing) {
                 // Settings → Integrations → AniList: tells AniList's results from the add-ons'
                 // copies of the same anime in Search.
+                // A CloudStream extension's title: its logo.
                 if let badge = sourceBadge
-                    ?? (customPosterScreen == .search ? AnimeSource.badge(for: meta.id) : nil) {
+                    ?? (customPosterScreen == .search ? AnimeSource.badge(for: meta.id) : nil)
+                    ?? CS3Badges.badge(for: meta.id) {
                     CollectionOriginBadge(origin: badge)
                         .padding(10)
                 }
@@ -2173,7 +2186,7 @@ struct LiquidGlassCardModifier: ViewModifier {
     private var cardFill: some View {
         #if os(tvOS)
         if isFocused {
-            if #available(tvOS 26.0, *) {
+            if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
                 if glassSettled {
                     shape
                         .fill(Color.white.opacity(0.16))

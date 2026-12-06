@@ -282,6 +282,9 @@ struct PluginRepositoryRecord: Codable, Identifiable, Equatable {
     /// Developer mode: download the scrapers' code again before every call, so
     /// edits on the author's computer show up without updating the repository.
     var alwaysReload: Bool?
+    /// A CloudStream repository (`repo.json` or `plugins.json`), as Nuvio on Android adds
+    /// them to the same list (its `EXTERNAL_DEX` repositories); run by CS3Bridge (Core/CS3).
+    var cloudStream: Bool?
 }
 
 /// One scraper from a repository. `id` matches Android's
@@ -323,6 +326,9 @@ struct PluginScraperRecord: Codable, Identifiable, Equatable {
     /// "Through AIOStreams": the plugin reaches AIOStreams
     /// in Nuvio as an add-on, and Nuvio shows it only there (``PluginAIOBridge``).
     var throughAIO: Bool?
+    /// A CloudStream extension (.cs3) of a CloudStream repository: no JavaScript, it runs in
+    /// CS3Bridge's engine (Core/CS3).
+    var cs3: CS3PluginInfo?
 
     func supports(type: String) -> Bool {
         supportedTypes.contains(PluginTypes.normalized(type))
@@ -334,6 +340,8 @@ struct PluginScraperRecord: Codable, Identifiable, Equatable {
 
     /// Whether the provider handles this content id (its `idPrefixes`).
     func accepts(id: String) -> Bool {
+        // A CloudStream extension finds any title by its name, and its own ids only.
+        if cs3 != nil { return CS3IDs.accepts(scraperID: self.id, id: id) }
         guard let idPrefixes, !idPrefixes.isEmpty else { return true }
         return idPrefixes.contains { id.hasPrefix($0) }
     }
@@ -341,6 +349,36 @@ struct PluginScraperRecord: Codable, Identifiable, Equatable {
     static func makeID(repositoryURL: String, scraperID: String) -> String {
         "\(repositoryURL.lowercased()):\(scraperID)"
     }
+}
+
+/// CS3Bridge: what Nuvio knows of a CloudStream extension — from its repository's
+/// `plugins.json`, and from the engine once it loaded the extension.
+struct CS3PluginInfo: Codable, Equatable {
+    /// The .cs3 file's address.
+    var fileURL: String
+    var internalName: String
+    /// The repository's version of the file: a new one is downloaded and converted again.
+    var fileVersion: Int
+    /// CloudStream's types (`Movie`, `TvSeries`, `Anime`…).
+    var tvTypes: [String]
+    var language: String?
+    /// CloudStream's status: 0 down, 1 ok, 2 slow, 3 beta.
+    var status: Int?
+    var authors: [String]?
+    /// The extension's main provider, as the engine described it when it loaded the file.
+    var provider: String?
+    var hasMainPage: Bool?
+    /// Its main page's sections (Nuvio's catalogs).
+    var sections: [String]?
+    /// A TmdbProvider (StreamPlay and its kind): loads a title from its TMDB id.
+    var tmdb: Bool?
+    var lang: String?
+    /// Whether the extension has a settings screen of its own (known once the engine has loaded it).
+    var hasSettings: Bool?
+    /// The file version the engine last loaded.
+    var loadedVersion: Int?
+    /// Why the last load failed, until one succeeds.
+    var lastError: String?
 }
 
 /// One field of the settings form a plugin describes in `onSettings()` —
