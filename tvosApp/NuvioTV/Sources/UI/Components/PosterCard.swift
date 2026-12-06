@@ -261,6 +261,7 @@ struct PosterCard: View {
     let onClick: () -> Void
 
     @Environment(\.cardAppearance) private var cardAppearance
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
@@ -724,7 +725,15 @@ struct PosterCard: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background {
-                    if liquidGlassCards {
+                    if reduceTransparency {
+                        // Solid, so the poster doesn't show through: black under the fill.
+                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                            .fill(Color.black)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                    .fill(continueBadgeFill)
+                            )
+                    } else if liquidGlassCards {
                         RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
                             .fill(continueBadgeFill.opacity(0.75))
                             .modifier(
@@ -792,7 +801,7 @@ struct PosterCard: View {
                 .font(.system(size: 20, weight: .bold))
                 .foregroundColor(.white)
                 .padding(9)
-                .background(Circle().fill(Color.black.opacity(0.62)))
+                .background(Circle().fill(Color.black.opacity(reduceTransparency ? 1 : 0.62)))
                 .padding(.trailing, 22)
                 .padding(.bottom, continueProgress != nil && !continueIsUpNext ? 32 : 16)
                 .frame(width: cardWidth, height: cardHeight, alignment: .bottomTrailing)

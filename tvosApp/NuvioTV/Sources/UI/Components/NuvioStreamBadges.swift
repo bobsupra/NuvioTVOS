@@ -246,6 +246,8 @@ struct NuvioStreamBadgeView: View {
     let badge: NuvioStreamBadge
     var scale: CGFloat = 1
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     private var textSize: CGFloat { (17 * scale).rounded() }
     private var pillHeight: CGFloat { (36 * scale).rounded() }
 
@@ -268,7 +270,8 @@ struct NuvioStreamBadgeView: View {
         .foregroundStyle(Color.white.opacity(0.92))
         .padding(.horizontal, 12 * scale)
         .frame(height: pillHeight)
-        .background(Capsule().fill(Color.white.opacity(0.12)))
+        // Solid with Reduce Transparency on, so the video doesn't show through.
+        .background(Capsule().fill(reduceTransparency ? Color(white: 0.20) : Color.white.opacity(0.12)))
         .overlay(Capsule().stroke(Color.white.opacity(0.20), lineWidth: 1))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(badge.accessibilityName)
