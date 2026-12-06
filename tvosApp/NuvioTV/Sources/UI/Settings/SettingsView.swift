@@ -8008,6 +8008,7 @@ private struct IntegrationSettingsView: View {
             ) {
                 PluginsSettingsSection(accentColor: accentColor)
             }
+            .cs3BusyGate()
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .onChange(of: traktViewModel.mode) { _, mode in
@@ -20377,12 +20378,36 @@ private struct PluginsSettingsSection: View {
     @State private var addFailed = false
     @State private var isAdding = false
     @State private var settingsScraper: PluginScraperRecord?
+    @State private var cs3SettingsScraper: PluginScraperRecord?
     @State private var logScraper: PluginScraperRecord?
     @State private var testScraper: PluginScraperRecord?
     @State private var showingWebSetup = false
     @State private var syncSettingsToAccount = PluginSettingsSync.syncChoice() ?? false
+    /// Repositories shown the other way than they start (see `isExpanded`).
+    @State private var toggledRepositories: Set<String> = []
+
+    /// A repository with more providers than this gets a Show / Hide row.
+    static let collapsibleAbove = 3
+    /// One with more than this starts collapsed, so the next repository is a few presses away.
+    static let collapsedAbove = 8
+
+    private var scrapersByRepository: [String: [PluginScraperRecord]] {
+        // The providers that are on first: one turned on or off moves there, or back, at once.
+        let installed = Set(store.state.scrapers.filter(\.enabled).map(\.id))
+        // Stable: the repository's own order within each part.
+        let ordered = store.state.scrapers.filter { installed.contains($0.id) }
+            + store.state.scrapers.filter { !installed.contains($0.id) }
+        return Dictionary(grouping: ordered, by: \.repositoryURL)
+    }
+
+    private func isExpanded(_ repositoryURL: String, providers: Int) -> Bool {
+        guard providers > Self.collapsibleAbove else { return true }
+        let startsExpanded = providers <= Self.collapsedAbove
+        return toggledRepositories.contains(repositoryURL) ? !startsExpanded : startsExpanded
+    }
 
     var body: some View {
+        let byRepository = scrapersByRepository
         VStack(alignment: .leading, spacing: 28) {
             SettingsGroup(
                 title: L10n.string("tvos_settings_plugins", fallback: "Plugins"),
@@ -20394,8 +20419,8 @@ private struct PluginsSettingsSection: View {
                 SettingsTextFieldRow(
                     title: L10n.string("tvos_settings_plugin_repository_url", fallback: "Repository URL"),
                     subtitle: addStatus ?? L10n.string(
-                        "tvos_settings_plugin_repository_url_subtitle",
-                        fallback: "Paste the link to a plugin manifest.json — a GitHub link works too"
+                        "tvos_settings_plugin_repository_url_subtitle_cs3",
+                        fallback: "Paste the link to a plugin manifest.json — a GitHub link works too — or to a CloudStream repository (repo.json, plugins.json)"
                     ),
                     placeholder: isAdding
                         ? L10n.string("tvos_settings_plugin_adding", fallback: "Adding…")
@@ -20463,6 +20488,10 @@ private struct PluginsSettingsSection: View {
                 }
             }
 
+            if store.state.repositories.contains(where: { $0.cloudStream == true }) {
+                CS3SettingsGroup(accentColor: accentColor)
+            }
+
             ForEach(Array(store.state.repositories.enumerated()), id: \.element.id) { index, repository in
                 SettingsGroup(title: repository.name, subtitle: subtitle(for: repository)) {
                     HStack(spacing: 14) {
@@ -20490,28 +20519,63 @@ private struct PluginsSettingsSection: View {
                         }
                     }
 
-                    SettingsToggleRow(
-                        title: L10n.string("tvos_settings_plugin_developer_mode", fallback: "Developer Mode"),
-                        subtitle: L10n.string(
-                            "tvos_settings_plugin_developer_mode_subtitle",
-                            fallback: "Download the providers' code again before every search, so changes show without updating the repository"
-                        ),
-                        isOn: Binding(
-                            get: { repository.alwaysReload == true },
-                            set: { store.setAlwaysReload(repository.manifestURL, enabled: $0) }
-                        ),
-                        accentColor: accentColor
-                    )
-
-                    ForEach(store.state.scrapers.filter { $0.repositoryURL == repository.manifestURL }) { scraper in
-                        PluginScraperSettingsRow(
-                            scraper: scraper,
-                            accentColor: accentColor,
-                            onToggle: { store.setScraperEnabled(scraper.id, enabled: !scraper.enabled) },
-                            onSettings: { settingsScraper = scraper },
-                            onTest: { testScraper = scraper },
-                            onLogs: { logScraper = scraper }
+                    if repository.cloudStream != true {
+                        SettingsToggleRow(
+                            title: L10n.string("tvos_settings_plugin_developer_mode", fallback: "Developer Mode"),
+                            subtitle: L10n.string(
+                                "tvos_settings_plugin_developer_mode_subtitle",
+                                fallback: "Download the providers' code again before every search, so changes show without updating the repository"
+                            ),
+                            isOn: Binding(
+                                get: { repository.alwaysReload == true },
+                                set: { store.setAlwaysReload(repository.manifestURL, enabled: $0) }
+                            ),
+                            accentColor: accentColor
                         )
+                    }
+
+                    let scrapers = byRepository[repository.manifestURL] ?? []
+                    let expanded = isExpanded(repository.manifestURL, providers: scrapers.count)
+                    if scrapers.count > Self.collapsibleAbove {
+                        SettingsActionRow(
+                            title: L10n.string("tvos_settings_plugin_providers", fallback: "Providers"),
+                            subtitle: L10n.format(
+                                "tvos_settings_plugin_providers_summary",
+                                fallback: "%ld providers · %ld active",
+                                scrapers.count,
+                                scrapers.filter { $0.enabled && $0.manifestEnabled }.count
+                            ),
+                            value: expanded
+                                ? L10n.string("tvos_settings_plugin_providers_hide", fallback: "Hide")
+                                : L10n.string("tvos_settings_plugin_providers_show", fallback: "Show"),
+                            accentColor: accentColor
+                        ) {
+                            toggledRepositories.formSymmetricDifference([repository.manifestURL])
+                        }
+                    }
+
+                    // Collapsed, the installed ones still show, so they needn't be looked for.
+                    let shown = expanded ? scrapers : scrapers.filter(\.enabled)
+                    if !shown.isEmpty {
+                        // Built as they scroll into view: a CloudStream repository has dozens.
+                        LazyVStack(spacing: 12) {
+                            ForEach(shown) { scraper in
+                                PluginScraperSettingsRow(
+                                    scraper: scraper,
+                                    accentColor: accentColor,
+                                    onToggle: { store.setScraperEnabled(scraper.id, enabled: !scraper.enabled) },
+                                    onSettings: {
+                                        if scraper.cs3 != nil {
+                                            cs3SettingsScraper = scraper
+                                        } else {
+                                            settingsScraper = scraper
+                                        }
+                                    },
+                                    onTest: { testScraper = scraper },
+                                    onLogs: { logScraper = scraper }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -20528,16 +20592,25 @@ private struct PluginsSettingsSection: View {
             PluginScraperSettingsSheet(scraper: scraper, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
+        .sheet(item: $cs3SettingsScraper) { scraper in
+            // Opening it can load (and convert) the extension first.
+            CS3ExtensionSettingsSheet(scraper: scraper, accentColor: accentColor)
+                .cs3BusyGate()
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
         .sheet(item: $logScraper) { scraper in
             PluginLogSheet(scraper: scraper, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .sheet(item: $testScraper) { scraper in
             PluginTestSheet(scraper: scraper, accentColor: accentColor)
+                .cs3BusyGate()
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .sheet(isPresented: $showingWebSetup) {
+            // Turning on a CloudStream extension in the browser converts it while this is up.
             PluginWebSetupSheet(accentColor: accentColor)
+                .cs3BusyGate()
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
     }
@@ -20546,6 +20619,7 @@ private struct PluginsSettingsSection: View {
         var parts: [String] = []
         if let version = repository.version, !version.isEmpty { parts.append("v\(version)") }
         if let author = repository.author, !author.isEmpty { parts.append(author) }
+        if repository.cloudStream == true { parts.append("CloudStream") }
         parts.append(settingsCountSummary(repository.scraperCount, singular: "provider", plural: "providers"))
         var text = parts.joined(separator: " · ")
         if let description = repository.description, !description.isEmpty { text += "\n" + description }
@@ -20588,8 +20662,16 @@ private struct PluginScraperSettingsRow: View {
     let onLogs: () -> Void
 
     @FocusState private var isFocused: Bool
+    @State private var logoImage: UIImage?
 
     private var isActive: Bool { scraper.enabled && scraper.manifestEnabled }
+
+    /// A CloudStream extension's own settings screen opens once the engine has said it has one (or, for one
+    /// that's on and hasn't loaded since, to find out).
+    private var settingsAvailable: Bool {
+        guard let info = scraper.cs3 else { return true }
+        return info.hasSettings ?? scraper.enabled
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -20629,7 +20711,7 @@ private struct PluginScraperSettingsRow: View {
             .entryLockable()
             .disabled(!scraper.manifestEnabled)
 
-            AddonReorderButton(systemImage: "gearshape", disabled: false, action: onSettings)
+            AddonReorderButton(systemImage: "gearshape", disabled: !settingsAvailable, action: onSettings)
             AddonReorderButton(systemImage: "play.circle", disabled: false, action: onTest)
             AddonReorderButton(systemImage: "doc.text.magnifyingglass", disabled: false, action: onLogs)
         }
@@ -20649,31 +20731,96 @@ private struct PluginScraperSettingsRow: View {
         if scraper.throughAIO == true {
             parts.insert("Through AIOStreams", at: 0)
         }
+        if let info = scraper.cs3 {
+            parts.insert(info.loadedVersion == info.fileVersion ? "CloudStream · ready" : "CloudStream", at: 0)
+            if info.status == 3 { parts.append("Beta") }
+            if info.status == 0 { parts.append("Down") }
+            if let error = info.lastError { parts.append("✕ " + error) }
+        }
         return parts.joined(separator: " · ")
     }
 
+    private var logoURL: URL? {
+        scraper.logo.flatMap { URL(string: $0) }
+    }
+
+    /// The logo at the size it shows, downloaded once and kept in memory: a CloudStream
+    /// repository's dozens of full-size icons were decoded again for every row built.
     private var artwork: some View {
         Group {
-            if let logo = scraper.logo, let url = URL(string: logo) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().aspectRatio(contentMode: .fit)
-                    } else {
-                        fallbackGlyph
-                    }
-                }
+            if let image = logoImage ?? logoURL.flatMap({ IPTVLogoImageCache.shared.cachedImage(for: $0) }) {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
             } else {
                 fallbackGlyph
             }
         }
         .frame(width: 48, height: 48)
         .opacity(isActive ? 1 : 0.42)
+        .task(id: scraper.logo) {
+            guard let url = logoURL else {
+                logoImage = nil
+                return
+            }
+            logoImage = await IPTVLogoImageCache.shared.loadImage(for: url, maxPixelSize: 96)
+        }
     }
 
     private var fallbackGlyph: some View {
         Image(systemName: "puzzlepiece.extension")
             .font(.system(size: 26))
             .foregroundColor(isActive ? accentColor : .white.opacity(0.38))
+    }
+}
+
+/// CS3Bridge: the runtime CloudStream extensions run in (downloaded once) and its log.
+private struct CS3SettingsGroup: View {
+    let accentColor: Color
+
+    @ObservedObject private var runtime = CS3Runtime.shared
+    @State private var showingLog = false
+    @State private var message: String?
+
+    var body: some View {
+        SettingsGroup(
+            title: L10n.string("cs3_settings_title", fallback: "CloudStream Plugins"),
+            subtitle: L10n.string(
+                "cs3_settings_subtitle",
+                fallback: "CloudStream extensions run on this Apple TV. Turning one on downloads it and converts it for Apple TV once (up to a few minutes for big ones); they need CloudStream support, a one-time download of about 40 MB. They give streams for any title, and their own catalogs, search and details."
+            )
+        ) {
+            SettingsActionRow(
+                title: L10n.string("cs3_settings_runtime", fallback: "CloudStream Support"),
+                subtitle: message ?? runtime.statusText,
+                value: runtime.isReady
+                    ? L10n.string("cs3_settings_runtime_remove", fallback: "Remove")
+                    : L10n.string("cs3_settings_runtime_download", fallback: "Download"),
+                accentColor: accentColor
+            ) {
+                if runtime.isReady {
+                    message = runtime.remove()
+                        ? nil
+                        : L10n.string("cs3_settings_runtime_removed_later", fallback: "Removed when Nuvio starts the next time")
+                } else {
+                    message = nil
+                    Task { @MainActor in try? await runtime.install() }
+                }
+            }
+            SettingsActionRow(
+                title: L10n.string("cs3_settings_log", fallback: "CloudStream Log"),
+                subtitle: L10n.string(
+                    "cs3_settings_log_subtitle",
+                    fallback: "What the extensions, the engine and its browser did; also at /cs3 of the setup page on a computer"
+                ),
+                value: L10n.string("cs3_settings_log_action", fallback: "Show"),
+                accentColor: accentColor
+            ) {
+                showingLog = true
+            }
+        }
+        .sheet(isPresented: $showingLog) {
+            CS3LogSheet()
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
     }
 }
 
@@ -20887,6 +21034,694 @@ private struct PluginScraperSettingsSheet: View {
                 status = L10n.string("tvos_settings_plugin_settings_no_verify", fallback: "This provider cannot check its settings")
             }
         }
+    }
+}
+
+// MARK: - CloudStream extension settings
+
+/// A CloudStream extension's own settings, as its gear opens them in CloudStream: the engine runs the
+/// extension's screen and this draws its windows with Nuvio's rows (`CS3Screens`). Back closes the top
+/// window, as on Android; once the last one goes, what was changed applies (the extension reloads).
+private struct CS3ExtensionSettingsSheet: View {
+    let scraper: PluginScraperRecord
+    let accentColor: Color
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @StateObject private var flow: CS3SettingsFlow
+
+    init(scraper: PluginScraperRecord, accentColor: Color) {
+        self.scraper = scraper
+        self.accentColor = accentColor
+        _flow = StateObject(wrappedValue: CS3SettingsFlow(scraper: scraper))
+    }
+
+    var body: some View {
+        ZStack {
+            Color.nuvioBackground(amoled: amoled, body: bodyColor)
+                .ignoresSafeArea()
+
+            if flow.phase == .open, let screen = flow.screen {
+                CS3ScreenView(screen: screen, name: scraper.name, accentColor: accentColor)
+            } else {
+                status
+            }
+        }
+        .environment(\.settingsEntryLocked, false)
+        .task { await flow.start() }
+        .onDisappear { flow.leave() }
+        .onExitCommand {
+            if flow.phase == .open, let screen = flow.screen {
+                screen.back()
+            } else {
+                dismiss()
+            }
+        }
+        .onChange(of: flow.phase) { _, phase in
+            switch phase {
+            case .finished(applied: false, problem: nil):
+                dismiss()
+            case .finished(applied: true, problem: nil):
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { dismiss() }
+            default:
+                break
+            }
+        }
+    }
+
+    private var status: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            Text(scraper.name)
+                .font(.system(size: 36, weight: .bold))
+                .foregroundColor(.white)
+
+            switch flow.phase {
+            case .opening, .open:
+                HStack(spacing: 18) {
+                    ProgressView()
+                    Text(L10n.string("cs3_settings_opening", fallback: "Opening the plugin's settings…"))
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(.white.opacity(0.7))
+                }
+            case .applying:
+                HStack(spacing: 18) {
+                    ProgressView()
+                    Text(L10n.string("cs3_settings_applying", fallback: "Applying the settings: the plugin is loading again…"))
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(.white.opacity(0.7))
+                }
+            case .finished(let applied, let problem):
+                if applied {
+                    Text(L10n.string("cs3_settings_applied", fallback: "Settings applied. The plugin uses them from its next search."))
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundColor(.white.opacity(0.8))
+                }
+                if let problem {
+                    SettingsInfoRow(
+                        title: L10n.string("cs3_settings_stopped", fallback: "The plugin's screen stopped"),
+                        value: problem.isEmpty ? "—" : problem,
+                        isDiagnostic: true
+                    )
+                }
+            case .failed(let message):
+                SettingsInfoRow(
+                    title: L10n.string("tvos_settings_plugin_settings_error", fallback: "Settings unavailable"),
+                    value: message,
+                    isDiagnostic: true
+                )
+            }
+
+            CS3PillButton(
+                title: flow.phase == .opening
+                    ? L10n.string("cs3_settings_cancel", fallback: "Cancel")
+                    : L10n.string("cs3_log_close", fallback: "Close"),
+                symbol: nil,
+                accentColor: accentColor
+            ) { dismiss() }
+        }
+        .frame(width: 1_000, alignment: .leading)
+        .padding(.horizontal, 52)
+        .padding(.vertical, 38)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .focusSection()
+    }
+}
+
+/// An open extension screen: its bottom window as the page, and the top one (a dialog) over it.
+private struct CS3ScreenView: View {
+    @ObservedObject var screen: CS3Screen
+    let name: String
+    let accentColor: Color
+
+    var body: some View {
+        let windows = screen.windows
+        let bottom = windows.first
+        let top = windows.count > 1 ? windows.last : nil
+        ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    HStack(alignment: .top, spacing: 24) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Text(bottom?.title ?? name)
+                                .font(.system(size: 36, weight: .bold))
+                                .foregroundColor(.white)
+                            Text(L10n.string(
+                                "cs3_settings_subtitle",
+                                fallback: "The plugin's own settings, as in CloudStream. They apply when you close this screen."
+                            ))
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundColor(.white.opacity(0.62))
+                        }
+                        Spacer(minLength: 24)
+                        CS3PillButton(
+                            title: L10n.string("cs3_settings_done", fallback: "Done"),
+                            symbol: "checkmark",
+                            accentColor: accentColor
+                        ) { screen.back() }
+                    }
+
+                    if top == nil, let notice = screen.notice {
+                        CS3NoticeView(text: notice)
+                    }
+
+                    if let bottom {
+                        CS3NodeView(node: bottom.root, label: nil, inRow: false, screen: screen, accentColor: accentColor)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(width: 1_000, alignment: .leading)
+                .padding(.horizontal, 52)
+                .padding(.vertical, 38)
+            }
+            .focusSection()
+            // Behind a dialog nothing takes the focus: the remote acts on the dialog.
+            .disabled(top != nil)
+
+            if let top {
+                Color.black.opacity(0.55)
+                    .ignoresSafeArea()
+                CS3WindowCard(window: top, screen: screen, accentColor: accentColor)
+                    .id(top.id)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: top?.id)
+    }
+}
+
+/// A window over the screen's page (a dialog, a pop-up): a card with its content, and Close when Back may close it.
+private struct CS3WindowCard: View {
+    let window: CS3UiWindow
+    @ObservedObject var screen: CS3Screen
+    let accentColor: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if let title = window.title {
+                Text(title)
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundColor(.white)
+            }
+            if let notice = screen.notice {
+                CS3NoticeView(text: notice)
+            }
+            ViewThatFits(in: .vertical) {
+                content
+                ScrollView { content }
+            }
+            .frame(maxHeight: 640)
+            if window.cancelable {
+                HStack {
+                    Spacer()
+                    CS3PillButton(
+                        title: L10n.string("cs3_log_close", fallback: "Close"),
+                        symbol: "xmark",
+                        accentColor: accentColor
+                    ) { screen.back() }
+                }
+            }
+        }
+        .padding(36)
+        .frame(width: 980)
+        .background(
+            RoundedRectangle(cornerRadius: 36, style: .continuous)
+                .fill(Color(white: 0.11))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 36, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        .focusSection()
+    }
+
+    private var content: some View {
+        CS3NodeView(node: window.root, label: nil, inRow: false, screen: screen, accentColor: accentColor)
+            // Room for a focused row's outline.
+            .padding(8)
+    }
+}
+
+/// One node of an extension's window, drawn with Nuvio's rows; what the person does goes to the extension.
+private struct CS3NodeView: View {
+    let node: CS3UiNode
+    /// Words that label it (the text before a field).
+    let label: String?
+    /// In a row: buttons as pills, side by side.
+    let inRow: Bool
+    let screen: CS3Screen
+    let accentColor: Color
+
+    var body: some View {
+        content
+            .disabled(!node.enabled)
+            .opacity(node.enabled ? 1 : 0.46)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if node.isContainer {
+            container
+        } else {
+            leaf
+        }
+    }
+
+    private func click() {
+        screen.act(node.id, "click")
+    }
+
+    @ViewBuilder
+    private var container: some View {
+        if let row = node.toggleRow {
+            if row.extras.isEmpty {
+                CS3ToggleRowView(toggle: row.toggle, title: row.title, subtitle: row.subtitle, screen: screen, accentColor: accentColor)
+            } else {
+                // The toggle with its words, its buttons beside it.
+                HStack(spacing: 14) {
+                    CS3ToggleRowView(toggle: row.toggle, title: row.title, subtitle: row.subtitle, screen: screen, accentColor: accentColor)
+                        .frame(maxWidth: .infinity)
+                    ForEach(row.extras) { extra in
+                        CS3NodeView(node: extra, label: nil, inRow: true, screen: screen, accentColor: accentColor)
+                    }
+                }
+            }
+        } else if let tile = node.tappableTile {
+            if inRow && tile.subtitle == nil {
+                // A row's "Save" beside its title: a pill, as a button there.
+                CS3PillButton(title: tile.title, symbol: nil, accentColor: accentColor, action: click)
+            } else {
+                CS3TapRow(title: tile.title, subtitle: tile.subtitle, accentColor: accentColor, action: click)
+            }
+        } else if let label = node.tappableImage {
+            CS3PillButton(title: label, symbol: CS3UiNode.symbol(for: label) ?? "hand.tap", accentColor: accentColor, action: click)
+        } else if node.kind == .row {
+            HStack(alignment: .center, spacing: 14) {
+                ForEach(node.children) { child in
+                    CS3NodeView(node: child, label: nil, inRow: true, screen: screen, accentColor: accentColor)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(CS3UiNode.column(node.children)) { item in
+                    CS3NodeView(node: item.node, label: item.label, inRow: false, screen: screen, accentColor: accentColor)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var leaf: some View {
+        switch node.kind {
+        case .text:
+            if let words = node.words, node.text?.isEmpty == false {
+                if node.tappable {
+                    if let arrow = CS3UiNode.arrowSymbol(words) {
+                        // A page's "‹" back and the like: an icon button.
+                        CS3PillButton(title: "", symbol: arrow, accentColor: accentColor, action: click)
+                    } else if inRow {
+                        CS3PillButton(title: words, symbol: nil, accentColor: accentColor, action: click)
+                    } else {
+                        CS3TapRow(title: words, subtitle: nil, accentColor: accentColor, action: click)
+                    }
+                } else {
+                    CS3TextBlock(text: words, heading: node.heading)
+                }
+            }
+        case .button:
+            if inRow {
+                CS3PillButton(title: node.words ?? "…", symbol: nil, accentColor: accentColor, action: click)
+            } else {
+                CS3TapRow(title: node.words ?? "…", subtitle: nil, accentColor: accentColor, action: click)
+            }
+        case .iconButton:
+            CS3PillButton(title: node.words ?? "", symbol: CS3UiNode.symbol(for: node.words) ?? "hand.tap", accentColor: accentColor, action: click)
+        case .image:
+            if node.tappable {
+                CS3PillButton(title: node.words ?? "", symbol: CS3UiNode.symbol(for: node.words) ?? "hand.tap", accentColor: accentColor, action: click)
+            }
+        case .checkbox, .toggle, .radio:
+            CS3ToggleRowView(toggle: node, title: node.words ?? label ?? "", subtitle: nil, screen: screen, accentColor: accentColor)
+        case .field:
+            CS3FieldRow(node: node, label: label, screen: screen)
+        case .dropdown:
+            CS3DropdownRow(node: node, title: label ?? node.words, screen: screen, accentColor: accentColor)
+        case .slider:
+            CS3SliderRow(node: node, title: label ?? node.words, screen: screen, accentColor: accentColor)
+        case .progress:
+            if let max = node.max, max > 0 {
+                ProgressView(value: Double(min(node.value ?? 0, max)), total: Double(max))
+                    .progressViewStyle(.linear)
+            } else {
+                ProgressView()
+            }
+        case .page:
+            SettingsInfoRow(
+                title: L10n.string("cs3_settings_page", fallback: "Web page"),
+                value: L10n.string("cs3_settings_page_detail", fallback: "The plugin shows a web page here, which Apple TV can't display.")
+            )
+        case .column, .row, .list, .other:
+            EmptyView()
+        }
+    }
+}
+
+/// Words in an extension's window. A long passage takes the focus, so the remote can scroll to it.
+private struct CS3TextBlock: View {
+    let text: String
+    let heading: Bool
+
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        if text.count > 120 {
+            words
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(focused ? 0.1 : 0))
+                )
+                .focusable()
+                .focused($focused)
+        } else {
+            words
+        }
+    }
+
+    private var words: some View {
+        Text(text)
+            .font(.appFont(size: heading ? 26 : 20, weight: heading ? .bold : .medium))
+            .foregroundColor(.white.opacity(heading ? 1 : 0.78))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, heading ? 8 : 0)
+    }
+}
+
+/// A button, a tappable text or a card: a full-width row.
+private struct CS3TapRow: View {
+    let title: String
+    let subtitle: String?
+    let accentColor: Color
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button(action: action) {
+            SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                CS3RowText(title: title, subtitle: subtitle)
+                Spacer(minLength: 24)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundColor(accentColor)
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+    }
+}
+
+/// A row's title and, when it has one, its subtitle.
+private struct CS3RowText: View {
+    let title: String
+    let subtitle: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.appFont(size: 22, weight: .semibold))
+                .foregroundColor(.white)
+                .lineLimit(2)
+                .minimumScaleFactor(0.82)
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.appFont(size: 17, weight: .medium))
+                    .foregroundColor(.white.opacity(0.56))
+                    .lineLimit(3)
+                    .minimumScaleFactor(0.82)
+            }
+        }
+    }
+}
+
+/// A button among others in a row, or an icon button: a pill.
+private struct CS3PillButton: View {
+    let title: String
+    let symbol: String?
+    let accentColor: Color
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 19, weight: .bold))
+                }
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 20, weight: .semibold))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundColor(isFocused ? .black : .white)
+            .padding(.horizontal, 24)
+            .frame(minWidth: 56, minHeight: 56)
+            .background(Capsule().fill(isFocused ? Color.white : Color.white.opacity(0.12)))
+            .scaleEffect(isFocused ? 1.05 : 1)
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+        .animation(.easeOut(duration: 0.12), value: isFocused)
+    }
+}
+
+/// A checkbox, switch or radio with its words: one row, its state at the end.
+private struct CS3ToggleRowView: View {
+    let toggle: CS3UiNode
+    let title: String
+    let subtitle: String?
+    let screen: CS3Screen
+    let accentColor: Color
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button {
+            screen.act(toggle.id, "click")
+        } label: {
+            SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                CS3RowText(title: title, subtitle: subtitle)
+                Spacer(minLength: 24)
+                indicator
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+        .disabled(!toggle.enabled)
+        .opacity(toggle.enabled ? 1 : 0.46)
+        .accessibilityValue(toggle.checked ? L10n.string("subtitle_on", fallback: "On") : L10n.string("playback_afr_off", fallback: "Off"))
+    }
+
+    @ViewBuilder
+    private var indicator: some View {
+        switch toggle.kind {
+        case .toggle:
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(toggle.checked ? accentColor : Color.white.opacity(0.24))
+                .frame(width: 54, height: 30)
+                .overlay(alignment: toggle.checked ? .trailing : .leading) {
+                    Circle()
+                        .fill(toggle.checked && accentColor == .white ? Color.black : Color.white)
+                        .frame(width: 22, height: 22)
+                        .padding(4)
+                }
+        case .radio:
+            Image(systemName: toggle.checked ? "largecircle.fill.circle" : "circle")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundColor(toggle.checked ? accentColor : .white.opacity(0.5))
+        default:
+            Image(systemName: toggle.checked ? "checkmark.square.fill" : "square")
+                .font(.system(size: 28, weight: .semibold))
+                .foregroundColor(toggle.checked ? accentColor : .white.opacity(0.5))
+        }
+    }
+}
+
+/// A text field the extension's field mirrors: what's typed reaches the extension as it's typed, and
+/// leaving the keyboard after a change submits it (Android's Done key).
+private struct CS3FieldRow: View {
+    let node: CS3UiNode
+    let label: String?
+    let screen: CS3Screen
+
+    @FocusState private var isFocused: Bool
+    @State private var text: String
+    @State private var isEditing = false
+    @State private var textBefore = ""
+
+    init(node: CS3UiNode, label: String?, screen: CS3Screen) {
+        self.node = node
+        self.label = label
+        self.screen = screen
+        _text = State(initialValue: node.text ?? "")
+    }
+
+    var body: some View {
+        Button {
+            isEditing = true
+        } label: {
+            SettingsRowShell(isFocused: isFocused, accentColor: .white) {
+                CS3RowText(title: label ?? node.label ?? node.hint ?? "", subtitle: label != nil ? node.hint : nil)
+                Spacer(minLength: 24)
+                SettingsGlassTextField(
+                    text: $text,
+                    placeholder: node.hint ?? "",
+                    isSecure: node.input == "password",
+                    focused: isFocused,
+                    isEditing: $isEditing,
+                    fieldWidth: 420,
+                    keyboardType: keyboard
+                )
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+        .onChange(of: text) { _, typed in
+            if isEditing { screen.type(node.id, typed) }
+        }
+        .onChange(of: isEditing) { _, editing in
+            if editing {
+                textBefore = text
+            } else if text != textBefore {
+                screen.type(node.id, text)
+                screen.act(node.id, "submit")
+            }
+        }
+        // The extension's own changes (a Reset), when the person isn't typing.
+        .onChange(of: node.text) { _, own in
+            if !isEditing { text = own ?? "" }
+        }
+    }
+
+    private var keyboard: UIKeyboardType {
+        switch node.input {
+        case "number": return .numberPad
+        case "email": return .emailAddress
+        case "url": return .URL
+        default: return .default
+        }
+    }
+}
+
+/// A dropdown: its choice at the end of the row, and every option in a list.
+private struct CS3DropdownRow: View {
+    let node: CS3UiNode
+    let title: String?
+    let screen: CS3Screen
+    let accentColor: Color
+
+    @FocusState private var isFocused: Bool
+    @State private var showOptions = false
+
+    private var current: String {
+        guard let selected = node.selected, node.options.indices.contains(selected) else { return "—" }
+        return node.options[selected]
+    }
+
+    var body: some View {
+        Button { showOptions = true } label: {
+            SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                CS3RowText(title: title ?? L10n.string("cs3_settings_choose", fallback: "Choose"), subtitle: nil)
+                Spacer(minLength: 24)
+                HStack(spacing: 10) {
+                    Text(current)
+                        .font(.appFont(size: 19, weight: .bold))
+                        .foregroundColor(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.76)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(accentColor)
+                }
+                .frame(maxWidth: 380, alignment: .trailing)
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+        .confirmationDialog(title ?? "", isPresented: $showOptions, titleVisibility: title == nil ? .hidden : .visible) {
+            ForEach(Array(node.options.enumerated()), id: \.offset) { index, option in
+                Button(option) {
+                    if index != node.selected { screen.act(node.id, "select", index) }
+                }
+            }
+        }
+    }
+}
+
+/// A slider, as − and + (a remote has no drag): each step reaches the extension.
+private struct CS3SliderRow: View {
+    let node: CS3UiNode
+    let title: String?
+    let screen: CS3Screen
+    let accentColor: Color
+
+    private var maximum: Int { max(node.max ?? 100, 1) }
+    private var value: Int { min(max(node.value ?? 0, 0), maximum) }
+    private var step: Int { max(1, maximum / 20) }
+
+    var body: some View {
+        SettingsRowShell(isFocused: false, accentColor: accentColor) {
+            CS3RowText(title: title ?? "", subtitle: nil)
+            Spacer(minLength: 24)
+            HStack(spacing: 12) {
+                SettingsMiniButton(systemName: "minus", accentColor: accentColor, isAtBound: value <= 0) {
+                    screen.act(node.id, "slide", max(0, value - step))
+                }
+                Text("\(value)")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(minWidth: 78)
+                SettingsMiniButton(systemName: "plus", accentColor: accentColor, isAtBound: value >= maximum) {
+                    screen.act(node.id, "slide", min(maximum, value + step))
+                }
+            }
+        }
+    }
+}
+
+/// A toast of the extension's, a link it wanted to open, or why an action failed.
+private struct CS3NoticeView: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 20, weight: .semibold))
+            Text(text)
+                .font(.system(size: 19, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundColor(.white.opacity(0.85))
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+        )
     }
 }
 

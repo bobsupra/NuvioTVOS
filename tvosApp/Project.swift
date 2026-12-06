@@ -141,6 +141,8 @@ let appTarget: Target = .target(
         "NuvioTV/Sources/**/*.swift",
         // node-yencode's yEnc decoder (NEON), for UsenetYEnc: NuvioTV/YEnc/README.md.
         .glob("NuvioTV/YEnc/*.cc", compilerFlags: "-Wno-unused-function"),
+        // CS3Bridge: CloudStream plugins in a Java VM (Core/CS3), its engine and browser host.
+        .glob("NuvioTV/CS3/*.m"),
     ],
     resources: [
         "NuvioTV/Images.xcassets",
@@ -183,6 +185,8 @@ let appTarget: Target = .target(
         .package(product: "SwiftSoup"),
         // Node.js 24 for tvOS (nodejs-mobile), for AIOStreams: Vendor/NodeMobile.
         .package(product: "NodeMobile"),
+        // The OpenJDK Zero VM for CloudStream plugins (Core/CS3): Vendor/OpenJDKRuntime.
+        .package(product: "OpenJDKRuntime"),
     ],
     settings: .settings(
         base: [
@@ -314,6 +318,7 @@ let project = Project(
         .local(path: "../Vendor/LibTorrent"),
         .local(path: "../MPVKit"),
         .local(path: "../Vendor/NodeMobile"),
+        .local(path: "../Vendor/OpenJDKRuntime"),
         .package(url: "https://github.com/mihai8804858/swift-ass-renderer.git", from: "1.3.1"),
         .package(url: "https://github.com/supabase/supabase-swift.git", .exact("2.55.4")),
         // HTML parsing for plugins' cheerio (jsoup on Android; SwiftSoup is its port).

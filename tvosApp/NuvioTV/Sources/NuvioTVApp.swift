@@ -70,10 +70,13 @@ struct NuvioTVApp: App {
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
                 Color.black
             } else {
-                ContentView()
-                    .environmentObject(atvloadlyService)
-                    .overlay { CardDisintegrationOverlay() }
-                    .overlay { LaunchSplashOverlay() }
+                // CS3Bridge: while a CloudStream extension is prepared, its progress and nothing else.
+                CS3BusyGate {
+                    ContentView()
+                        .environmentObject(atvloadlyService)
+                        .overlay { CardDisintegrationOverlay() }
+                }
+                .overlay { LaunchSplashOverlay() }
             }
         }
     }
@@ -969,8 +972,10 @@ struct ContentView: View {
                 liftProfileGate()
             }
         }
-        .onChange(of: selectedTab) { _, tab in
+        .onChange(of: selectedTab) { oldTab, tab in
             partySourceNavigationRevision &+= 1
+            // CloudStream searches stop once the search screen is left: nobody waits for them (CS3Bridge).
+            if oldTab == .search, tab != .search { CS3Runtime.shared.stop([.search]) }
             if isPreparingProfile, tab != .home, tab != .profile {
                 liftProfileGate(generation: profileGateGeneration)
             }
@@ -984,6 +989,8 @@ struct ContentView: View {
         }
         .onChange(of: activeScreen) { oldScreen, newScreen in
             TVHomeDebugTrace.log("app.activeScreen changed from \(oldScreen) to \(newScreen)")
+            // A title opened from the search screen covers it: its CloudStream searches stop too.
+            if oldScreen == .main, newScreen != .main, selectedTab == .search { CS3Runtime.shared.stop([.search]) }
             if oldScreen.isPlayer, !newScreen.isPlayer,
                let transitionID = watchPartyOwner.incomingMediaTransition?.id {
                 watchPartyOwner.cancelIncomingMediaTransition(transitionID)
@@ -9230,6 +9237,7 @@ struct TVHomeView: View {
             .background(UserActivityMonitorInstaller().frame(width: 0, height: 0))
             .fullScreenCover(item: $browsingSection) { section in
                 browseSectionView(section: section)
+                    .cs3BusyGate()
             }
             .onExitCommand(perform: canHandleExitCommand ? handleBackCommand : nil)
             .background(

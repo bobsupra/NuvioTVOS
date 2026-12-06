@@ -302,6 +302,13 @@ final class StreamsRepository: ObservableObject {
 
     // MARK: - Public API
 
+    /// CloudStream stream searches of the current request were stopped as Details was left
+    /// (CS3Bridge): the next load of it looks for its streams again, rather than skipping a
+    /// request that hasn't really finished. Its groups still arriving aren't shown.
+    func forgetUnfinishedRequest() {
+        activeRequestKey = nil
+    }
+
     func load(
         type: String,
         videoId: String,
