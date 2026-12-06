@@ -216,11 +216,14 @@ actor UsenetStreamSession {
         var bases: [Int] = []
         var running = 0
         for (volume, head) in zip(source.volumes, source.firstArticles) {
-            let size = Int64(head.header.size ?? head.data.count)
+            // A volume worked out rather than read (`UsenetStreamSource.predicted`) has its
+            // first part's size, not its bytes.
+            let partLength = head.data.isEmpty ? Int64(head.declaredPartSize ?? 0) : Int64(head.data.count)
+            let size = Int64(head.header.size ?? Int(partLength))
             let begin = Int64(head.fileOffset)
             layouts.append(UsenetFileLayout(
                 totalSize: size,
-                firstPart: begin..<(begin + Int64(head.data.count)),
+                firstPart: begin..<(begin + partLength),
                 segments: volume.segments
             ))
             bases.append(running)
@@ -244,7 +247,7 @@ actor UsenetStreamSession {
         if let start = globalIndex(at: 0) { ends.formUnion([start, start + 1]) }
         if let end = globalIndex(at: totalSize - 1) { ends.formUnion([end - 1, end]) }
         pinned = ends.filter { $0 >= 0 && $0 < articleCount }
-        for volume in Set([first.volume, last.volume]) {
+        for volume in Set([first.volume, last.volume]) where !source.firstArticles[volume].data.isEmpty {
             store(bases[volume], source.firstArticles[volume].data)
             counters.downloadedBytes += Int64(source.firstArticles[volume].data.count)
         }
@@ -692,6 +695,9 @@ actor UsenetStreamSession {
                     decoded = try await Self.decode(body)
                 }
                 self.accept(index, place, decoded)
+                if place.index == 0, !self.confirmsPrediction(place.volume, decoded.data) {
+                    throw UsenetError.releaseIncomplete
+                }
                 return decoded.data
             case .missing:
                 // Keep playing past a hole rather than failing the whole stream:
@@ -719,6 +725,30 @@ actor UsenetStreamSession {
         // No server had it intact: played as it is (a damaged frame beats a blank one), but
         // a run of them is a broken release too.
         recordOutcome(missing: !intact)
+    }
+
+    // MARK: - Predicted volumes
+
+    /// Volumes worked out rather than read whose headers arrived and agreed.
+    private var confirmedVolumes = Set<Int>()
+
+    /// A RAR volume worked out from the set's others (`UsenetStreamSource.predicted`) is checked
+    /// when its first article arrives. Headers that disagree mean the set can't be played as
+    /// worked out: the read fails and the player is asked to switch to another source.
+    private func confirmsPrediction(_ volume: Int, _ data: Data) -> Bool {
+        guard !confirmedVolumes.contains(volume),
+              let key = source.volumes[volume].segments.first?.messageID,
+              let expected = source.predicted[key] else { return true }
+        if UsenetReleaseResolver.sameLayout(UsenetRar.parseVolume(data, password: source.password), expected) {
+            confirmedVolumes.insert(volume)
+            return true
+        }
+        usenetLog.error("usenet: RAR volume \(volume) isn't laid out as its set's others said, asking for another source")
+        if !reportedDamage {
+            reportedDamage = true
+            onDamaged()
+        }
+        return false
     }
 
     // MARK: - Damage
