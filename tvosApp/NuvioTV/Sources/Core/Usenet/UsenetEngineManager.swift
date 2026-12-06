@@ -198,6 +198,11 @@ final class UsenetEngineManager: ObservableObject {
                 Task { @MainActor in self?.reportDamage(generation: current) }
             }
             try await session.prepare()
+            let startupReads = UsenetNZBCache.startupReads(spec.nzbURL, file: source.name)
+            if !startupReads.isEmpty {
+                await session.warm(offsets: startupReads)
+                usenetLog.notice("usenet: fetching \(startupReads.count) place(s) the player read at the last start")
+            }
             guard current == generation, !Task.isCancelled else {
                 await session.stop()
                 throw CancellationError()
@@ -505,6 +510,9 @@ final class UsenetEngineManager: ObservableObject {
         statsTask = nil
         let session = self.session
         let server = self.server
+        let startedSpec = activeSpec
+        let startedFile = activeStats.fileName
+        // Everything is cleared before the first wait, so a stream started meanwhile keeps its own.
         self.session = nil
         self.server = nil
         self.pool = nil
@@ -518,6 +526,10 @@ final class UsenetEngineManager: ObservableObject {
         activeStats = UsenetStreamStats()
         damagedStreamURL = nil
         damagedGeneration = nil
+        if let server, let startedSpec, !startedFile.isEmpty {
+            let reads = await server.recordedStartupReads()
+            UsenetNZBCache.noteStartupReads(reads, url: startedSpec.nzbURL, file: startedFile)
+        }
         await server?.stop()
         await session?.stop()
     }
