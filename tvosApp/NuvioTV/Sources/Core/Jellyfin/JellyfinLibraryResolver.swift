@@ -82,7 +82,7 @@ enum JellyfinLibraryResolver {
                 cast: item.cast,
                 directors: item.directors,
                 items: [
-                    JellyfinIndexedItem(itemId: item.id, container: item.container, size: item.sizeBytes)
+                    JellyfinIndexedItem(itemId: item.id, container: item.container, size: item.sizeBytes, mediaSourceId: item.mediaSourceId)
                 ]
             )
             title.primaryImageAspectRatio = item.primaryImageAspectRatio
@@ -128,6 +128,7 @@ enum JellyfinLibraryResolver {
                 itemId: item.id,
                 container: item.container,
                 size: item.sizeBytes,
+                mediaSourceId: item.mediaSourceId,
                 season: item.parentIndexNumber,
                 episode: item.indexNumber,
                 episodeName: item.name,

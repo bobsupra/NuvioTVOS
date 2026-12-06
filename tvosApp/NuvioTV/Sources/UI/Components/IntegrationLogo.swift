@@ -6,6 +6,7 @@ import SwiftUI
 enum IntegrationLogo: String, CaseIterable {
     case plex
     case jellyfin
+    case emby
     case smb
     case simkl
     case mdblist
@@ -17,6 +18,7 @@ enum IntegrationLogo: String, CaseIterable {
         switch self {
         case .plex: return "integration_plex"
         case .jellyfin: return "integration_jellyfin"
+        case .emby: return "integration_emby"
         case .simkl: return "integration_simkl"
         case .mdblist: return "integration_mdblist"
         case .wetrakr: return "integration_wetrakr"

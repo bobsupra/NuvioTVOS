@@ -2414,32 +2414,35 @@ struct TVCollectionFolderCard: View {
                         )
                     )
             }
-            if isCoverGifURL(url) {
-                AnimatedRemoteGIFView(urlString: url.absoluteString, isActive: showFocus)
-                    .frame(width: cardWidth, height: cardHeight)
-                    .clipped()
-            } else {
-                CachedRemoteImage(url: url, displayLength: max(cardWidth, cardHeight)) { image in
-                    if usesLogoCoverPresentation {
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .padding(.horizontal, cardWidth * 0.10)
-                            .padding(.vertical, cardHeight * 0.10)
-                    } else {
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
+            ZStack {
+                if isCoverGifURL(url) {
+                    AnimatedRemoteGIFView(urlString: url.absoluteString, isActive: showFocus)
+                        .frame(width: cardWidth, height: cardHeight)
+                        .clipped()
+                } else {
+                    CachedRemoteImage(url: url, displayLength: max(cardWidth, cardHeight)) { image in
+                        if usesLogoCoverPresentation {
+                            image
+                                .resizable()
+                                .scaledToFit()
+                                .padding(.horizontal, cardWidth * 0.10)
+                                .padding(.vertical, cardHeight * 0.10)
+                        } else {
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        }
+                    } placeholder: {
+                        emptyCoverFill
                     }
-                } placeholder: {
-                    emptyCoverFill
                 }
+                focusGifOverlay
             }
-            focusGifOverlay
+            .frame(width: cardWidth, height: cardHeight)
+            .clipped()
+            .clipShape(cardShape)
         }
         .frame(width: cardWidth, height: cardHeight)
-        .clipped()
-        .clipShape(cardShape)
         .overlay(cardShape.stroke(focusedBorderColor, lineWidth: focusedBorderWidth))
         .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius)
     }

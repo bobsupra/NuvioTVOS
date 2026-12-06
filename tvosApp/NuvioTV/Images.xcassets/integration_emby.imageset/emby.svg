@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+	<g fill="none" fill-rule="evenodd">
+		<path d="M236.5 34L44 226.5l39 39L34 314.5 226.5 507l49-49 39 39L507 304.5l-39-39 49-49L324.5 24l-49 49-39-39z" fill="#52B54B"/>
+		<polygon points="208,166 364,256 208,346" fill="#FFFFFF"/>
+	</g>
+</svg>

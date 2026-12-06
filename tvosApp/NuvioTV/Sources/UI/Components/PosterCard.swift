@@ -96,6 +96,18 @@ enum CardSizeOption: String, CaseIterable, Identifiable {
     }
 }
 
+/// Shared Apple G2 (continuous curvature) panel corner radii across modals, sheets, and compact overlays.
+enum AppPanelStyle {
+    /// Primary floating panels, modal sheets, side panels, and settings/IPTV groups (`style: .continuous`).
+    static let outerCornerRadius: CGFloat = 32
+    /// Compact floating HUD banners, secondary cards, and nested group items (`style: .continuous`).
+    static let compactCornerRadius: CGFloat = 24
+
+    static func shape(_ cornerRadius: CGFloat = outerCornerRadius) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    }
+}
+
 /// Global card styling resolver
 enum AppCardStyle {
     static let defaultCornerRadiusRaw = CardCornerRadiusOption.classic.rawValue
@@ -2069,10 +2081,6 @@ struct LiquidGlassSurface: ViewModifier {
             #if os(tvOS)
             if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
                 content
-                    .background(
-                        Color.white.opacity(prominent ? 0.16 : 0.08),
-                        in: shape
-                    )
                     .glassEffect(.regular, in: shape)
             } else {
                 content
@@ -2136,8 +2144,7 @@ struct LiquidGlassCardModifier: ViewModifier {
         if isFocused {
             if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
                 if glassSettled {
-                    shape
-                        .fill(Color.white.opacity(0.16))
+                    Color.clear
                         .glassEffect(.regular, in: shape)
                 } else {
                     shape.fill(Color.white.opacity(0.16))

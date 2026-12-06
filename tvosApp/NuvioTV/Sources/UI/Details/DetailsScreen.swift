@@ -1690,6 +1690,66 @@ struct DetailsScreen: View {
             }
             return
         }
+        // Stalker portal VOD / Series streams defer `create_link` until playback so listing
+        // sources in the picker does not consume single-use portal tokens.
+        if let raw = stream.directURL,
+           let deferredURL = URL(string: raw),
+           IPTVVODLibraryIndex.parseStalkerDeferredURL(deferredURL) != nil {
+            isResolvingDebrid = true
+            isPreparingPlayback = true
+            isSmartPlaybackPending = false
+            Task { @MainActor in
+                do {
+                    let playback = try await IPTVVODLibraryIndex.shared.resolveStalkerPlayback(from: deferredURL)
+                    guard PlaybackStartupTiming.isActive(token: startupToken) else {
+                        isResolvingDebrid = false
+                        isPreparingPlayback = false
+                        return
+                    }
+                    isResolvingDebrid = false
+                    isStreamPickerPresented = false
+                    if !stream.isNotPlayable { armExternalPlayerTimeoutIfNeeded(player: player) }
+                    if self.startupBenchmarkToken == startupToken {
+                        self.startupBenchmarkToken = nil
+                    }
+                    let resumePos = pendingStreamPickerResumePosition
+                    pendingStreamPickerResumePosition = nil
+                    var headers = stream.httpHeaders ?? [:]
+                    for (k, v) in playback.headers { headers[k] = v }
+                    dispatchPlayback(
+                        playback.url.absoluteString,
+                        headers,
+                        meta,
+                        pendingEpisodeSubtitle,
+                        stream.subtitles,
+                        pendingEpisode,
+                        orderedEpisodes(for: meta),
+                        player,
+                        nil,
+                        stream.filename,
+                        stream.videoSize,
+                        stream.videoHash,
+                        resumePos,
+                        startupToken,
+                        stream.id,
+                        stream.isNotPlayable
+                    )
+                } catch {
+                    isResolvingDebrid = false
+                    cancelStartupRequest(token: startupToken)
+                    isPreparingPlayback = false
+                    isSmartPlaybackPending = false
+                    if !(error is CancellationError) {
+                        streamPickerAvailabilityMessage = L10n.string(
+                            "iptv_play_error",
+                            fallback: "Could not open this stream from the IPTV portal."
+                        )
+                        isStreamPickerPresented = true
+                    }
+                }
+            }
+            return
+        }
         if let url = stream.directURL, !url.isEmpty {
             isStreamPickerPresented = false
             isPreparingPlayback = true
@@ -4403,8 +4463,8 @@ enum StreamPickerListBuilder {
         return result
     }
 
-    /// The viewer's own libraries: network shares, Jellyfin and Plex.
-    static let ownedLibraryAddonIds: Set<String> = ["local.smb", "local.jellyfin", "local.plex"]
+    /// The viewer's own libraries: network shares, Jellyfin, Emby, and Plex.
+    static let ownedLibraryAddonIds: Set<String> = ["local.smb", "local.jellyfin", "local.emby", "local.plex"]
 
     /// Add-on names of the library groups in `groups`.
     static func ownedLibraryNames(in groups: [AddonStreamGroup]) -> Set<String> {
@@ -7061,37 +7121,7 @@ struct TvDetailsContent: View {
     }
 
     private var displayedCastPeople: [TmdbPersonMetadata] {
-        let allPeople: [TmdbPersonMetadata]
-        if !uiState.people.isEmpty {
-            allPeople = uiState.people
-        } else {
-            guard let meta = uiState.meta else { return [] }
-            let names = !(meta.cast ?? []).isEmpty
-                ? (meta.cast ?? [])
-                : ((meta.director ?? []) + (meta.writer ?? []))
-            allPeople = names.map {
-                TmdbPersonMetadata(name: $0, role: nil, profileURL: nil, tmdbId: nil)
-            }
-        }
-
-        var visiblePeople = Array(allPeople.prefix(8))
-        let target = focusRestoreTarget?.kind == .cast ? focusRestoreTarget : restoredCastFocusTarget
-        let targetPerson = target.flatMap { target -> TmdbPersonMetadata? in
-            guard target.kind == .cast else { return nil }
-            return allPeople.first(where: { $0.id == target.itemID })
-                ?? allPeople.first(where: {
-                    guard let initialFocusPersonName else { return false }
-                    return normalizedPersonName($0.name) == normalizedPersonName(initialFocusPersonName)
-                })
-        }
-        let focusedPerson = castCardFocus.flatMap { focusedID in
-            allPeople.first(where: { $0.id == focusedID })
-        }
-        if let selectedPerson = targetPerson ?? focusedPerson,
-           !visiblePeople.contains(where: { $0.id == selectedPerson.id }) {
-            visiblePeople.append(selectedPerson)
-        }
-        return visiblePeople
+        DetailsCastPeopleBuilder.resolve(people: uiState.people, meta: uiState.meta)
     }
 
     private var displayedNetworks: [MetaCompany] {
@@ -8311,7 +8341,7 @@ private struct TvDetailsActionButton: View {
             .clipShape(Capsule())
             // Only the focused button is white, so the white button is always where focus is.
             .modifier(TvDetailsActionBackground(filled: isFilled))
-            .shadow(color: .black.opacity(isFocused ? 0.35 : 0.18), radius: isFocused ? 18 : 7, y: 8)
+            .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: isFocused ? 18 : 0, y: isFocused ? 8 : 0)
         }
         .buttonStyle(TvPlayActionButtonStyle(onHold: longPressAction, didTriggerHold: $didTriggerHold))
         .focused(focus, equals: tag)
@@ -8377,10 +8407,9 @@ private struct TvDetailsActionBackground: ViewModifier {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             // Filled, the white covers the glass, so the glass is turned off. `.identity` draws
             // no glass and keeps this the same view.
-            // At rest the darkening is the glass's tint, not a fill painted over it.
             content
                 .background(Color.white.opacity(filled ? 1 : 0), in: Capsule())
-                .glassEffect(filled ? Glass.identity : Glass.regular.tint(Color.black.opacity(0.20)), in: Capsule())
+                .glassEffect(filled ? Glass.identity : Glass.regular.interactive(), in: Capsule())
         } else {
             content
                 .background(Color.white.opacity(filled ? 1 : 0), in: Capsule())
@@ -8773,6 +8802,40 @@ private struct TvDetailsParentalGuideLayout: Layout {
     }
 }
 
+enum DetailsCastWindow {
+    static let beforeCount = 8
+    static let afterCount = 12
+    static let initialAfterCount = 3
+    static let stepCount = 3
+
+    static func materializedRange(
+        totalCount: Int,
+        scrollIndex: Int,
+        builtAfter: Int
+    ) -> Range<Int> {
+        guard totalCount > 0 else { return 0..<0 }
+        let clampedScroll = min(max(scrollIndex, 0), totalCount - 1)
+        let lower = max(0, clampedScroll - beforeCount)
+        let upper = min(totalCount, clampedScroll + max(0, builtAfter) + 1)
+        return lower..<upper
+    }
+}
+
+enum DetailsCastPeopleBuilder {
+    static func resolve(people: [TmdbPersonMetadata], meta: NuvioMeta?) -> [TmdbPersonMetadata] {
+        if !people.isEmpty {
+            return people
+        }
+        guard let meta else { return [] }
+        let names = !(meta.cast ?? []).isEmpty
+            ? (meta.cast ?? [])
+            : ((meta.director ?? []) + (meta.writer ?? []))
+        return names.map {
+            TmdbPersonMetadata(name: $0, role: nil, profileURL: nil, tmdbId: nil)
+        }
+    }
+}
+
 enum DetailsCastHeaderLabel {
     static func localizationKey(for type: String) -> String {
         let normalized = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -8809,20 +8872,22 @@ private struct TvDetailsCastAndTrailer: View {
     /// Details. tvOS scrolled this row by itself before: the first person could be cut off at
     /// the screen's edge or out of it, and the row moved in steps of its own.
     @State private var scrollIndex = 0
-    /// The row's people come a few at a time, empty space of their width until then: built all
-    /// at once as focus moved down into the episodes (Details builds the section below the one
-    /// focus goes into), the whole row came in the frame of the move, a 120-145 ms frame. All
-    /// of them once focus comes into the row.
-    @State private var builtCount = Self.firstCards
+    /// Keep a sliding window around `scrollIndex` materialized in `HStack` (rather than
+    /// `LazyHStack`, which drops off-screen leading cards and breaks Left focus navigation)
+    /// while building the initial cards a few at a time so entering Details stays smooth.
+    @State private var builtAfter = DetailsCastWindow.initialAfterCount
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
 
-    private static let firstCards = 3
-    private static let cardsPerStep = 3
     private static let spacing: CGFloat = 58
 
     var body: some View {
         let items = displayPeople
         if !items.isEmpty {
+            let window = DetailsCastWindow.materializedRange(
+                totalCount: items.count,
+                scrollIndex: scrollIndex,
+                builtAfter: builtAfter
+            )
             VStack(alignment: .leading, spacing: 28) {
                 HStack(spacing: 18) {
                     TvDetailsSectionButton(
@@ -8852,16 +8917,20 @@ private struct TvDetailsCastAndTrailer: View {
                 }
 
                 TVCAStrip(index: scrollIndex, step: TvDetailsPersonCard.width + Self.spacing, animated: smoothFocus) {
-                    HStack(spacing: Self.spacing) {
+                    HStack(alignment: .top, spacing: Self.spacing) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, person in
-                            if index < builtCount {
+                            if window.contains(index)
+                                || person.id == focusRequestID
+                                || person.id == externalFocus?.wrappedValue {
                                 TvDetailsPersonCard(
                                     person: person,
                                     externalFocus: externalFocus,
                                     onSelect: { onPersonClick(person) },
                                     onFocus: {
                                         if scrollIndex != index { scrollIndex = index }
-                                        if builtCount < items.count { builtCount = items.count }
+                                        if builtAfter < DetailsCastWindow.afterCount {
+                                            builtAfter = DetailsCastWindow.afterCount
+                                        }
                                         onFocus()
                                         onPersonFocus?(person)
                                     },
@@ -8895,13 +8964,14 @@ private struct TvDetailsCastAndTrailer: View {
                 onBack?()
             }
             .task(id: items.count) {
-                while builtCount < items.count {
+                let targetAfter = min(max(0, items.count - 1), DetailsCastWindow.afterCount)
+                while builtAfter < targetAfter {
                     try? await Task.sleep(nanoseconds: 40_000_000)
                     guard !Task.isCancelled else { return }
                     var transaction = Transaction(animation: nil)
                     transaction.disablesAnimations = true
                     withTransaction(transaction) {
-                        builtCount = min(items.count, builtCount + Self.cardsPerStep)
+                        builtAfter = min(targetAfter, builtAfter + DetailsCastWindow.stepCount)
                     }
                 }
             }
@@ -8914,13 +8984,22 @@ private struct TvDetailsCastAndTrailer: View {
 
     /// Back from a person's page: that person under the title, built, for focus to go back to.
     private func positionAtRequestedItem() {
-        guard let focusRequestID,
-              let index = displayPeople.firstIndex(where: { $0.id == focusRequestID }) else { return }
-        var transaction = Transaction(animation: nil)
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            if scrollIndex != index { scrollIndex = index }
-            if builtCount <= index { builtCount = displayPeople.count }
+        if let focusRequestID,
+           let index = displayPeople.firstIndex(where: { $0.id == focusRequestID }) {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if scrollIndex != index { scrollIndex = index }
+                if builtAfter < DetailsCastWindow.afterCount {
+                    builtAfter = DetailsCastWindow.afterCount
+                }
+            }
+        } else if !displayPeople.isEmpty, scrollIndex >= displayPeople.count {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                scrollIndex = displayPeople.count - 1
+            }
         }
     }
 }
@@ -9560,12 +9639,12 @@ private struct CommentDetailOverlay: View {
             .frame(maxWidth: 1100, maxHeight: 620)
             .modifier(
                 TvStreamGlass(
-                    shape: RoundedRectangle(cornerRadius: 28, style: .continuous),
-                    tint: Color.black.opacity(0.34)
+                    shape: AppPanelStyle.shape(),
+                    tint: nil
                 )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                AppPanelStyle.shape()
                     .stroke(Color.white.opacity(0.14), lineWidth: 1)
             )
         }
@@ -9867,7 +9946,7 @@ struct AVPlayerFullscreenOverlay: View {
                         .foregroundColor(.white.opacity(0.85))
                 }
                 .padding(32)
-                .modifier(TvDetailsGlassBackground(filled: false, shape: RoundedRectangle(cornerRadius: 24, style: .continuous)))
+                .modifier(TvDetailsGlassBackground(filled: false, shape: AppPanelStyle.shape(AppPanelStyle.compactCornerRadius)))
                 .transition(.opacity)
                 .zIndex(4)
             }
@@ -12932,7 +13011,7 @@ struct TvDetailsGlassBackground<S: InsettableShape>: ViewModifier {
             content.background(Color.white, in: shape)
         } else if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
             content
-                .glassEffect(.regular.tint(Color.black.opacity(0.20)), in: shape)
+                .glassEffect(.regular, in: shape)
         } else {
             content
                 .background(.ultraThinMaterial, in: shape)
@@ -12951,7 +13030,7 @@ struct TvDetailsGlassBackground<S: InsettableShape>: ViewModifier {
 /// while lifted, rendering a duplicate overlapping copy behind the menu.
 private struct TvStreamGlass<S: InsettableShape>: ViewModifier {
     let shape: S
-    let tint: Color
+    var tint: Color? = nil
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -12961,12 +13040,12 @@ private struct TvStreamGlass<S: InsettableShape>: ViewModifier {
                 .environment(\.onGlassPanel, true)
                 .background {
                     Color.clear
-                        .glassEffect(.regular.tint(tint), in: shape)
+                        .glassEffect(tint.map { Glass.regular.tint($0) } ?? .regular, in: shape)
                 }
         } else {
             content
                 .background(.ultraThinMaterial, in: shape)
-                .background(tint, in: shape)
+                .background(tint ?? .clear, in: shape)
         }
     }
 }
@@ -14235,13 +14314,12 @@ private struct TvStreamPickerOverlay: View {
 
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Clip the scrolling content before applying the outer glass background so the glass rim stays unclipped.
+        .clipShape(AppPanelStyle.shape())
         // Keep outer panel Liquid Glass; cards use a cheap solid/material fill.
-        .modifier(TvStreamGlass(shape: RoundedRectangle(cornerRadius: 32, style: .continuous), tint: Color.black.opacity(0.22)))
-        // Clip the scrolling content to the panel so partial cards stay inside
-        // the box (no overflow below it) until the user scrolls.
-        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+        .modifier(TvStreamGlass(shape: AppPanelStyle.shape(), tint: nil))
         .overlay(
-            RoundedRectangle(cornerRadius: 32, style: .continuous)
+            AppPanelStyle.shape()
                 .stroke(Color.white.opacity(0.10), lineWidth: 1)
         )
         .task(id: speedCandidates.map(\.id).joined(separator: "|")) {
@@ -14671,7 +14749,7 @@ struct StreamListPreview: View {
             useNuvioBadges: settings.useNuvioBadges)
         let panelTop = (Self.canvas.height - layout.stackHeight) / 2
         let panelLeft = Self.canvas.width - 64 - layout.panelWidth
-        let panelShape = RoundedRectangle(cornerRadius: 32, style: .continuous)
+        let panelShape = AppPanelStyle.shape()
 
         ZStack(alignment: .topLeading) {
             backdrop
@@ -14722,9 +14800,9 @@ struct StreamListPreview: View {
         .disabled(true)
         .scaleEffect(scale, anchor: .topLeading)
         .frame(width: Self.canvas.width * scale, height: Self.canvas.height * scale, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .clipShape(AppPanelStyle.shape(AppPanelStyle.compactCornerRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            AppPanelStyle.shape(AppPanelStyle.compactCornerRadius)
                 .stroke(Color.white.opacity(0.18), lineWidth: 2)
         )
         .onReceive(NotificationCenter.default.publisher(for: StreamBadgeSettingsStore.changedNotification).receive(on: RunLoop.main)) { _ in
