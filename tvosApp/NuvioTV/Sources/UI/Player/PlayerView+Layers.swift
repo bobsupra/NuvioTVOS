@@ -119,6 +119,14 @@ extension PlayerView {
                 .zIndex(11)
             playerToastLayer
                 .zIndex(22)
+            if let zapChannel = viewModel.liveZapBannerChannel {
+                PlayerLiveZapBanner(
+                    channel: zapChannel,
+                    badgeText: viewModel.liveZapBannerSubtitle,
+                    programmes: viewModel.liveProgrammes
+                )
+                .zIndex(23)
+            }
             focusSinkLayer
             gestureCaptureLayer
             gestureObserverLayer
@@ -230,12 +238,12 @@ extension PlayerView {
             width: viewModel.postPlayState.isVisible ? 580 : nil,
             height: viewModel.postPlayState.isVisible ? 326 : nil
         )
-        .clipShape(RoundedRectangle(cornerRadius: viewModel.postPlayState.isVisible ? 16 : 0))
+        .clipShape(RoundedRectangle(cornerRadius: viewModel.postPlayState.isVisible ? 16 : 0, style: .continuous))
         .scaleEffect(viewModel.postPlayState.isVisible && postPlayFocus == .miniPlayer ? 1.05 : 1.0)
         .animation(.easeOut(duration: 0.16), value: postPlayFocus)
         .overlay {
             if viewModel.postPlayState.isVisible {
-                RoundedRectangle(cornerRadius: 16)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(
                         postPlayFocus == .miniPlayer ? Color.white : Color.white.opacity(0.35),
                         lineWidth: postPlayFocus == .miniPlayer ? 4 : 2
@@ -372,7 +380,7 @@ extension PlayerView {
             // Tap or hold left/right seek is active during video playback,
             // when controls are hidden or when the timeline is focused.
             isActive: PlayerWindowInputCapturePolicy.allowsCapture(
-                existingConditions: didReportPlaybackStarted
+                existingConditions: (didReportPlaybackStarted || viewModel.canSurfLiveChannelsFromRemote)
                 && !isWakingFromBackground
                 && viewModel.currentErrorDiagnostic == nil
                 && !viewModel.showSettingsPanel
@@ -1013,7 +1021,12 @@ extension PlayerView {
                 requestedFocus: $requestedControlFocus,
                 onFocusSkipSegment: { focusSkipSegment() },
                 onFocusNextEpisode: { focusNextEpisode(allowWhenControlsVisible: true) },
-                onRemoteBackAction: { handleRemoteBack() }
+                onRemoteBackAction: { handleRemoteBack() },
+                onOpenLiveMultiview: {
+                    if let context = viewModel.prepareLiveMultiviewLaunch() {
+                        onOpenLiveMultiview?(context)
+                    }
+                }
             )
             .offset(y: viewModel.showScenePanel ? -160 : 0)
             .opacity(shouldShowControls ? 1 : 0)
@@ -1045,6 +1058,9 @@ extension PlayerView {
                 .zIndex(25)
         } else if viewModel.sidePanel == .sources {
             PlayerSourcesPanel(viewModel: viewModel)
+                .zIndex(25)
+        } else if viewModel.sidePanel == .liveChannels {
+            PlayerLiveChannelsPanel(viewModel: viewModel)
                 .zIndex(25)
         }
     }

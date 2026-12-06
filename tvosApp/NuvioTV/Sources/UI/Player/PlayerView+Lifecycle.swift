@@ -1,9 +1,71 @@
 import SwiftUI
 
+enum PlayerStartupPresentationPolicy {
+    /// Decides when the fullscreen player's startup loading overlay can dismiss and hand
+    /// transport/remote input over to the player. Watch Party mounts intentionally load paused
+    /// (`autoplay: false`) so rooms start paused and wait for Play or room sync; once the first
+    /// frame has rendered and startup is no longer awaiting a stream, `.paused` is a ready state.
+    static func shouldReportPlaybackStarted(
+        status: PlayerStatus,
+        hasRenderedFirstFrame: Bool,
+        isLiveStream: Bool,
+        isAwaitingStreamStart: Bool,
+        isSwitchingSource: Bool,
+        isReloadingStream: Bool,
+        didDetectReplacementStream: Bool,
+        isAdvancingEpisode: Bool,
+        didReportPlaybackStarted: Bool,
+        isWatchPartyControlled: Bool
+    ) -> Bool {
+        guard !didReportPlaybackStarted,
+              !isSwitchingSource,
+              !isReloadingStream,
+              !didDetectReplacementStream,
+              !isAdvancingEpisode else {
+            return false
+        }
+        if isLiveStream {
+            return status == .playing || hasRenderedFirstFrame
+        }
+        guard hasRenderedFirstFrame, !isAwaitingStreamStart else { return false }
+        if status == .playing { return true }
+        return isWatchPartyControlled && status == .paused
+    }
+}
+
 // The modifier chain from PlayerView.body, in the original order, broken into
 // stages. Each stage is a separate expression for the type-checker; chaining
 // them reproduces the same modifier sequence.
 extension PlayerView {
+    private var isWatchPartyControlledSession: Bool {
+        partyPlayback != nil || viewModel.watchPartyPlayerBridge != nil
+    }
+
+    private func reportPlaybackStartedIfReady(focusOrRevealControls: Bool = true) {
+        let isWatchParty = isWatchPartyControlledSession
+        guard PlayerStartupPresentationPolicy.shouldReportPlaybackStarted(
+            status: viewModel.status,
+            hasRenderedFirstFrame: viewModel.hasRenderedFirstFrame,
+            isLiveStream: viewModel.isLiveStream,
+            isAwaitingStreamStart: viewModel.isAwaitingStreamStart,
+            isSwitchingSource: viewModel.isSwitchingSource,
+            isReloadingStream: viewModel.isReloadingStream,
+            didDetectReplacementStream: viewModel.didDetectReplacementStream,
+            isAdvancingEpisode: viewModel.isAdvancingEpisode,
+            didReportPlaybackStarted: didReportPlaybackStarted,
+            isWatchPartyControlled: isWatchParty
+        ) else { return }
+        didReportPlaybackStarted = true
+        _ = viewModel.completeStartupBenchmark()
+        if focusOrRevealControls {
+            if isWatchParty, viewModel.status == .paused {
+                viewModel.revealControls()
+            } else if !viewModel.showControls {
+                focusRemoteInput()
+            }
+        }
+        onPlaybackStarted?()
+    }
     var animatedLayers: some View {
         playerLayers
             .animation(.playerControls, value: viewModel.showSettingsPanel)
@@ -43,6 +105,7 @@ extension PlayerView {
                             )
                             syncPlaybackWakeLock()
                             focusRemoteInput()
+                            reportPlaybackStartedIfReady()
                             // Preserve active episode/source, subtitle task, resolver, benchmark and poller.
                             return
                         }
@@ -79,6 +142,7 @@ extension PlayerView {
                     isActionPlaybackSession: isActionPlaybackSession,
                     liveProgrammes: liveProgrammes
                 )
+                reportPlaybackStartedIfReady(focusOrRevealControls: isWatchPartyControlledSession)
                 // load() may adopt the retained PiP coordinator. Acquire for
                 // that session so restoring fullscreen cannot add another hold.
                 PlaybackWakeLock.acquire(
@@ -187,22 +251,9 @@ extension PlayerView {
                     onBack()
                 }
             }
-            .onChange(of: viewModel.status) { _, status in
+            .onChange(of: viewModel.status) { _, _ in
                 syncPlaybackWakeLock()
-                if status == .playing,
-                   (viewModel.hasRenderedFirstFrame || viewModel.isLiveStream),
-                   !viewModel.isSwitchingSource,
-                   !viewModel.isReloadingStream,
-                   !viewModel.didDetectReplacementStream,
-                   !viewModel.isAdvancingEpisode,
-                   !didReportPlaybackStarted {
-                    didReportPlaybackStarted = true
-                    _ = viewModel.completeStartupBenchmark()
-                    if !viewModel.showControls {
-                        focusRemoteInput()
-                    }
-                    onPlaybackStarted?()
-                }
+                reportPlaybackStartedIfReady()
                 finishIfPlaybackEnded()
             }
             // Post-play can hold the player at the end while its
@@ -212,36 +263,33 @@ extension PlayerView {
             .onChange(of: viewModel.postPlayState.blocksNaturalCompletion) { _, blocks in
                 if !blocks { finishIfPlaybackEnded() }
             }
-            .onChange(of: viewModel.hasRenderedFirstFrame) { _, ready in
-                if ready,
-                   (viewModel.status == .playing || viewModel.isLiveStream),
-                   !viewModel.isSwitchingSource,
-                   !viewModel.isReloadingStream,
-                   !viewModel.didDetectReplacementStream,
-                   !viewModel.isAdvancingEpisode,
-                   !didReportPlaybackStarted {
-                    didReportPlaybackStarted = true
-                    _ = viewModel.completeStartupBenchmark()
-                    if !viewModel.showControls {
-                        focusRemoteInput()
-                    }
-                    onPlaybackStarted?()
-                }
+            .onChange(of: viewModel.hasRenderedFirstFrame) { _, _ in
+                reportPlaybackStartedIfReady()
+            }
+            .onChange(of: viewModel.isAwaitingStreamStart) { _, _ in
+                reportPlaybackStartedIfReady()
             }
             .onChange(of: viewModel.isSwitchingSource) { _, isSwitching in
                 syncPlaybackWakeLock()
                 if isSwitching {
                     didReportPlaybackStarted = false
+                } else {
+                    reportPlaybackStartedIfReady()
                 }
             }
             .onChange(of: viewModel.isAdvancingEpisode) { _, isAdvancing in
                 syncPlaybackWakeLock()
                 if isAdvancing {
                     didReportPlaybackStarted = false
+                } else {
+                    reportPlaybackStartedIfReady()
                 }
             }
-            .onChange(of: viewModel.isReloadingStream) { _, _ in
+            .onChange(of: viewModel.isReloadingStream) { _, isReloading in
                 syncPlaybackWakeLock()
+                if !isReloading {
+                    reportPlaybackStartedIfReady()
+                }
             }
             .onChange(of: viewModel.didDetectReplacementStream) { _, isReplacement in
                 if isReplacement {

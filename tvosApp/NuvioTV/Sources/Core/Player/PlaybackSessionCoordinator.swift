@@ -116,6 +116,9 @@ final class PlaybackSessionCoordinator: ObservableObject {
     /// Generation whose request has reached its selected backend dispatcher.
     /// Old frames cannot start a new load while cache preparation is pending.
     private(set) var dispatchedLoadGeneration: UInt64?
+    /// True when the latest load adopted an already-playing live preview AetherEngine.
+    private(set) var didAdoptRunningLiveSession = false
+    private(set) var adoptedLiveSessionStartedAt: Date?
     private var allowAutomaticFallback = true
     private var didFallbackForCurrentURL = false
     private var currentURLString: String?
@@ -295,6 +298,8 @@ final class PlaybackSessionCoordinator: ObservableObject {
         statusToast = nil
         loadGeneration &+= 1
         dispatchedLoadGeneration = nil
+        didAdoptRunningLiveSession = false
+        adoptedLiveSessionStartedAt = nil
         bindAetherCallbacks()
 
         let storedEngine = engineSettingProvider()
@@ -321,6 +326,39 @@ final class PlaybackSessionCoordinator: ObservableObject {
         print("[PlaybackCoordinator] \(policy.reason)")
 
         var selectedBackend = policy.backend
+        if selectedBackend == .aether,
+           request.isLiveStream,
+           loadDispatcher == nil,
+           let handoff = IPTVLivePreviewHandoffStore.shared.consume(matching: request.videoURL) {
+            if let existing = aetherController {
+                existing.onTerminalError = nil
+                existing.destroyPlayer()
+                aetherController = nil
+            }
+            if let adoptedController = AetherPlaybackController(engine: handoff.engine) {
+                aetherController = adoptedController
+                bindAetherCallbacks()
+                _ = adoptedController.view
+                let generation = loadGeneration
+                PlaybackDiagnosticLogStore.shared.append(
+                    source: "Player",
+                    message: "backend=aether aetherVersion=\(AetherEngine.version) handoff=live-preview-adopted"
+                )
+                selectBackend(.aether, toast: policy.statusMessage ?? statusToast, pauseOutgoing: true)
+                onAetherControllerChanged?(adoptedController)
+                dispatchedLoadGeneration = generation
+                adoptedController.adoptRunningLiveSession(
+                    request,
+                    probe: handoff.probe,
+                    generation: generation
+                )
+                didAdoptRunningLiveSession = true
+                adoptedLiveSessionStartedAt = handoff.startedAt
+                return
+            } else {
+                handoff.engine.stop(resetDisplayCriteria: false)
+            }
+        }
         if selectedBackend == .aether {
             if aetherController == nil {
                 aetherController = aetherControllerFactory()
@@ -573,6 +611,59 @@ final class PlaybackSessionCoordinator: ObservableObject {
 
     func updateAudioGain(_ decibels: Double) {
         lastRequest?.audioGainDB = decibels
+    }
+
+    /// Hands a healthy running live `AetherEngine` back to `IPTVLivePreviewHandoffStore`
+    /// without stopping its transport so `IPTVLiveView` continues playing seamlessly.
+    @discardableResult
+    func detachLiveSessionForPreviewReturn(channelID: String) -> Bool {
+        guard activeBackend == .aether,
+              let controller = aetherController,
+              let detached = controller.detachForLivePreviewReturn() else {
+            return false
+        }
+        aetherController = nil
+        onAetherControllerChanged?(nil)
+        let startedAt = adoptedLiveSessionStartedAt ?? Date()
+        IPTVLivePreviewHandoffStore.shared.stageReturn(
+            IPTVLivePreviewHandoffStore.ReturnSession(
+                channelID: channelID,
+                engine: detached.engine,
+                url: detached.url,
+                headers: detached.headers,
+                probe: detached.probe,
+                startedAt: startedAt
+            )
+        )
+        PlaybackDiagnosticLogStore.shared.append(
+            source: "Player",
+            message: "backend=aether aetherVersion=\(AetherEngine.version) handoff=live-preview-returned"
+        )
+        return true
+    }
+
+    /// Hands a healthy running live `AetherEngine` to Multiview without stopping its
+    /// transport or staging a preview return.
+    func detachLiveSessionForMultiview() -> (
+        engine: AetherEngine,
+        url: URL,
+        headers: [String: String],
+        probe: SourceProbe?,
+        startedAt: Date
+    )? {
+        guard activeBackend == .aether,
+              let controller = aetherController,
+              let detached = controller.detachForLivePreviewReturn() else {
+            return nil
+        }
+        aetherController = nil
+        onAetherControllerChanged?(nil)
+        let startedAt = adoptedLiveSessionStartedAt ?? Date()
+        PlaybackDiagnosticLogStore.shared.append(
+            source: "Player",
+            message: "backend=aether aetherVersion=\(AetherEngine.version) handoff=live-multiview"
+        )
+        return (detached.engine, detached.url, detached.headers, detached.probe, startedAt)
     }
 
     func stopAll() {

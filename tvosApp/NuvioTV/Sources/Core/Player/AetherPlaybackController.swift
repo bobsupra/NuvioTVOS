@@ -2825,6 +2825,118 @@ enum AetherDiscStartupWatchdogGracePolicy {
     }
 }
 
+/// Bidirectional single-shot handoff allowing a live IPTV `AetherEngine`
+/// to transfer seamlessly from `IPTVLiveView` inline preview into fullscreen
+/// `PlayerView` and back into the inline preview on exit with zero reconnect
+/// and no second loading screen.
+@MainActor
+final class IPTVLivePreviewHandoffStore: ObservableObject {
+    struct Session {
+        let engine: AetherEngine
+        let url: URL
+        let headers: [String: String]
+        let probe: SourceProbe?
+        let startedAt: Date
+    }
+
+    struct ReturnSession {
+        let channelID: String
+        let engine: AetherEngine
+        let url: URL
+        let headers: [String: String]
+        let probe: SourceProbe?
+        let startedAt: Date
+    }
+
+    static let shared = IPTVLivePreviewHandoffStore()
+    private var pending: Session?
+    private var pendingReturn: ReturnSession?
+    private var returnExpirationTask: Task<Void, Never>?
+
+    /// Channel ID currently handed off to fullscreen `PlayerView`, so `IPTVLiveView`
+    /// waits for fullscreen teardown instead of opening a duplicate live stream.
+    private(set) var activeFullscreenChannelID: String?
+
+    /// Incremented whenever fullscreen hands back a live engine or exits without one.
+    @Published private(set) var returnGeneration: UInt64 = 0
+
+    func stage(_ session: Session) {
+        if let old = pending, old.engine !== session.engine {
+            old.engine.stop(resetDisplayCriteria: false)
+        }
+        pending = session
+    }
+
+    func hasPending(matching url: URL) -> Bool {
+        pending?.url == url
+    }
+
+    func consume(matching url: URL) -> Session? {
+        guard let session = pending, session.url == url else { return nil }
+        pending = nil
+        return session
+    }
+
+    func discard() {
+        if let old = pending {
+            old.engine.stop(resetDisplayCriteria: false)
+            pending = nil
+        }
+    }
+
+    func beginFullscreenSession(channelID: String) {
+        discardReturn(notify: false)
+        activeFullscreenChannelID = channelID
+    }
+
+    func stageReturn(_ session: ReturnSession, expirationSeconds: TimeInterval = 2.0) {
+        discardReturn(notify: false)
+        activeFullscreenChannelID = nil
+        pendingReturn = session
+        returnGeneration &+= 1
+        let expectedGeneration = returnGeneration
+        let clampedSeconds = max(0.2, expirationSeconds)
+        returnExpirationTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(clampedSeconds * 1_000_000_000))
+            guard let self, self.returnGeneration == expectedGeneration else { return }
+            self.discardReturn(notify: false)
+        }
+    }
+
+    func endFullscreenSessionWithoutReturn(channelID: String? = nil) {
+        if let channelID, activeFullscreenChannelID != channelID {
+            return
+        }
+        guard activeFullscreenChannelID != nil else { return }
+        activeFullscreenChannelID = nil
+        returnGeneration &+= 1
+    }
+
+    func hasPendingReturn(for channelID: String) -> Bool {
+        pendingReturn?.channelID == channelID
+    }
+
+    func consumeReturn(for channelID: String) -> ReturnSession? {
+        guard let session = pendingReturn, session.channelID == channelID else { return nil }
+        returnExpirationTask?.cancel()
+        returnExpirationTask = nil
+        pendingReturn = nil
+        return session
+    }
+
+    func discardReturn(notify: Bool = false) {
+        returnExpirationTask?.cancel()
+        returnExpirationTask = nil
+        if let old = pendingReturn {
+            old.engine.stop(resetDisplayCriteria: true)
+            pendingReturn = nil
+        }
+        if notify {
+            returnGeneration &+= 1
+        }
+    }
+}
+
 @MainActor
 final class AetherPlaybackController: UIViewController, PlaybackEngineControlling, ScrubThumbnailProviding {
     /// Forces AVKit to stay linked so `UIWindow.avDisplayManager` is always available at runtime.
@@ -2995,8 +3107,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     public var onAwaitingDisplaySwitchChanged: ((Bool) -> Void)?
     private let startupProgressGenerationObserver = StartupProgressGenerationObserver()
     private var startupBenchmarkLoadOwner: StartupBenchmarkLoadOwner?
+    private var adoptedLiveGeneration: UInt64?
 
     func hasPresentedCurrentLoad(generation: UInt64) -> Bool {
+        if adoptedLiveGeneration == generation, engine.hasFirstFrameReadyForDisplay {
+            return true
+        }
         let progress = engine.startupProgress
         let owner = startupBenchmarkLoadOwner
         return AetherStartupLoadPresentationPolicy.isPresented(
@@ -3115,10 +3231,15 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return await fallback()
     }
 
+    private static var isSeekPreviewSettingEnabled: Bool {
+        ProfileSettings.current.object(forKey: SettingsKey.seekPreviewEnabled) as? Bool ?? true
+    }
+
     private func usesBoundedProgressiveScrubPreview(_ context: PlaybackThumbnailSourceContext?) -> Bool {
         guard let context, context.generation == loadGeneration, !isAwaitingEngineLoad else { return false }
-        // Usenet: previews only from what playback already buffered.
-        guard !UsenetStreamServer.isStreamURL(context.playbackURL) else { return false }
+        // Usenet and torrent: previews only from what playback already buffered.
+        guard !UsenetStreamServer.isStreamURL(context.playbackURL),
+              !TorrentStreamServer.isStreamURL(context.playbackURL) else { return false }
         return Self.shouldUseBoundedProgressiveScrubPreview(
             requestIsLive: context.isLive,
             engineIsLive: engine.isLive,
@@ -3146,6 +3267,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     /// Lazily opens the retained extractor so the first visible scrub
     /// request does not pay the demuxer-open cost.
     func prepareScrubThumbnailExtractor() {
+        guard Self.isSeekPreviewSettingEnabled else { return }
         guard !isAwaitingEngineLoad else { return }
         if usesBoundedProgressiveScrubPreview(thumbnailSourceContext) { return }
         guard isLocalPlaybackCache || (!isRemoteStream && engine.playbackBackend == .software) else { return }
@@ -3189,6 +3311,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         maxWidth: Int = 360,
         precise: Bool = true
     ) async -> CGImage? {
+        guard Self.isSeekPreviewSettingEnabled else { return nil }
         let generation = loadGeneration
         let sourceContext = thumbnailSourceContext
         let previousTask = activeThumbnailTask
@@ -3251,7 +3374,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     /// Scene adapter preserves primary capture results and permits only the DV5 resident failure
     /// allowlist to use the bounded, mandatory-RPU original-source path.
-    func captureSceneFrameForAnalysis(maxWidth: Int = 960) async -> AetherEngine.VideoFrameAnalysisCapture {
+    func captureSceneFrameForAnalysis(maxWidth: Int = 1920) async -> AetherEngine.VideoFrameAnalysisCapture {
         let generation = loadGeneration
         let engineSnapshot = engine
         let captureIdentity = sceneFrameAnalysisIdentity(for: engineSnapshot, hostGeneration: generation)
@@ -3266,7 +3389,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let cancellation = PlaybackThumbnailRequestCancellation()
         activeThumbnailCancellation = cancellation
         let captureBox = SceneFrameAnalysisResultBox()
-        let width = min(960, max(1, maxWidth))
+        let width = min(1920, max(1, maxWidth))
 
         let work: Task<CGImage?, Never> = Task { @MainActor
             [weak self, previousTask, softwareCleanupTask, engineCleanupTask] in
@@ -3367,7 +3490,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 return await PlaybackThumbnailSourceFallback.boundedSnapshot(
                     sourceContext: sourceContext,
                     atSeconds: targetSeconds,
-                    maxWidth: maxWidth,
+                    maxWidth: min(960, maxWidth),
                     cancellation: cancellation,
                     isCurrent: {
                         self.isCurrentSceneFrameRequest(
@@ -3692,6 +3815,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     /// trickplay, the trickplay server or Seekr), else one held near it, else the preview
     /// lane's keyframe; sources the lane does not serve keep the ordinary preview path.
     func chapterThumbnail(atSeconds seconds: Double, duration: Double) async -> CGImage? {
+        guard Self.isSeekPreviewSettingEnabled else { return nil }
         let generation = loadGeneration
         guard !isAwaitingEngineLoad, let context = thumbnailSourceContext else { return nil }
         if let external = externalTrickplayProvider, let image = await external.thumbnail(at: seconds) {
@@ -3727,6 +3851,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         providerGeneration: UInt64,
         cancellation: PlaybackThumbnailRequestCancellation
     ) async -> CGImage? {
+        guard Self.isSeekPreviewSettingEnabled else { return nil }
         if engine.supportsCacheBackedStills {
             let image = await engine.scrubThumbnail(atSeconds: seconds, maxWidth: maxWidth, precise: precise)
             SeekPreviewOriginTags.shared.tag(
@@ -3964,6 +4089,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     func advanceCoarseThumbnailIfNeeded(duration: Double) {
+        guard Self.isSeekPreviewSettingEnabled else { return }
         guard !isAwaitingEngineLoad else { return }
         if usesBoundedProgressiveScrubPreview(thumbnailSourceContext) { return }
         guard !isRemoteStream || isLocalPlaybackCache else { return }
@@ -4791,7 +4917,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
-        NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+        Publishers.Merge(
+            NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification),
+            NotificationCenter.default.publisher(for: AVAudioSession.spatialPlaybackCapabilitiesChangedNotification)
+        )
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 guard let self,
@@ -5359,7 +5488,113 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     // MARK: Load
 
+    func adoptRunningLiveSession(
+        _ request: PlaybackLoadRequest,
+        probe: SourceProbe?,
+        generation: UInt64
+    ) {
+        activePlaybackRequest = request
+        didRecoverWithSequentialOrigin = false
+        cancelScrubThumbnailWork()
+        thumbnailSourceContext = nil
+        seekPreviewLaneHost.reset()
+        previewPausedSince = nil
+        externalProviderGeneration &+= 1
+        externalTrickplayProvider = nil
+        teardownRemoteCommands()
+        remoteCommandsAllowed = true
+        #if os(tvOS) || os(iOS)
+        configureRemoteCommandsIfNeeded()
+        #endif
+        diagnosticPlayIntent = request.autoplay ? "play" : "pause"
+        lastDiagnosticSnapshotUptime = 0
+
+        let currentEngineGeneration = max(
+            engine.startupProgress?.generation ?? 0,
+            startupProgressGenerationObserver.generation ?? 0
+        )
+        startupBenchmarkLoadOwner = StartupBenchmarkLoadOwner(
+            loadGeneration: generation,
+            engineGenerationFloor: currentEngineGeneration,
+            token: request.startupBenchmarkToken,
+            engineGeneration: currentEngineGeneration
+        )
+        adoptedLiveGeneration = generation
+
+        lifecycleReloadToken &+= 1
+        needsForegroundReload = false
+        foregroundReloadActiveCancellationRetryCount = 0
+        playbackWasPlayingBeforeBackground = false
+        foregroundReloadTask?.cancel()
+        foregroundReloadTask = nil
+        pendingSeekTask?.cancel()
+        pendingSeekTask = nil
+        shouldResumeAfterSeek = false
+        resetLifecycleWakeState()
+        resetAISubtitleStartupHold()
+        loadGeneration = generation
+
+        let isRemote = PlaybackBackendPolicy.isRemoteHTTP(request.videoURL.absoluteString)
+        let isLocalPlaybackCache = request.videoURL.host == "127.0.0.1"
+            && request.videoURL.path.hasPrefix("/stream/")
+        let isUsenetStream = UsenetStreamServer.isStreamURL(request.videoURL)
+        let isTorrentStream = TorrentStreamServer.isStreamURL(request.videoURL)
+        self.isLocalPlaybackCache = isLocalPlaybackCache
+        self.isRemoteStream = isRemote || isLocalPlaybackCache || isUsenetStream || isTorrentStream
+
+        let streamKey = request.canonicalMediaKey
+            ?? TrickplayDiskCache.streamKey(for: request.videoURL.absoluteString)
+        self.currentStreamKey = streamKey
+        self.contentCanonicalKey = request.canonicalMediaKey ?? streamKey
+        currentHTTPHeaders = request.httpHeaders
+        currentHTTPHeaderSourceURL = request.httpHeaderSourceURL ?? request.videoURL
+
+        subtitleDelaySeconds = request.subtitleDelaySeconds
+        assCoordinator.setSubtitleDelay(subtitleDelaySeconds)
+        subtitleOverlayState.updateSubtitleDelay(subtitleDelaySeconds)
+        setAspectMode(request.aspectMode)
+        didReportTerminalError = false
+        isAwaitingEngineLoad = false
+        engineLoadInitialPhase = nil
+        isPlayerLoading = false
+        isPlayerPlaying = true
+        isPlayerEnded = false
+        isAtEndOfFile = false
+        currentErrorMessage = ""
+        sourceProbe = probe
+
+        #if os(tvOS) || os(iOS)
+        engine.ownsVideoNowPlayingSession = true
+        var nowPlaying: [String: Any] = [:]
+        if let title = request.nowPlayingTitle ?? request.streamName, !title.isEmpty {
+            nowPlaying[MPMediaItemPropertyTitle] = title
+        }
+        if let subtitle = request.nowPlayingTitle != nil ? request.nowPlayingSubtitle : request.streamDescription, !subtitle.isEmpty {
+            nowPlaying[MPMediaItemPropertyArtist] = subtitle
+        }
+        nowPlaying[MPNowPlayingInfoPropertyMediaType] = MPNowPlayingInfoMediaType.video.rawValue
+        nowPlayingInfo = nowPlaying
+        if !nowPlaying.isEmpty {
+            engine.setVideoNowPlayingInfo(nowPlaying)
+        }
+        #endif
+
+        rebindSurface()
+        mapAudioTracks(engine.audioTracks)
+        mapSubtitleTracks(engine.subtitleTracks)
+        if engine.sourceVideoWidth > 0, engine.sourceVideoHeight > 0 {
+            videoFrameSize = CGSize(width: Int(engine.sourceVideoWidth), height: Int(engine.sourceVideoHeight))
+        }
+        if request.autoplay, engine.state != .playing {
+            engine.play()
+        }
+        setSpeed(request.playbackRate)
+        refreshClock()
+        publishDiagnosticsSnapshot()
+    }
+
     func load(_ request: PlaybackLoadRequest, generation: UInt64, forceSequentialOrigin: Bool = false) {
+        adoptedLiveGeneration = nil
         activePlaybackRequest = request
         if !forceSequentialOrigin {
             didRecoverWithSequentialOrigin = false
@@ -5406,18 +5641,20 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             || request.videoURL.pathExtension.lowercased() == "m3u8"
             || request.videoURL.absoluteString.contains(".m3u8")
             || isTrailer
-        // The hybrid cache is a local HTTP range server on 127.0.0.1.
-        // Holding the source connection open (AE#377) avoids AVIOReader repeatedly
-        // terminating and renegotiating range requests every 8–16 MB, preventing
-        // CDN rate-limiting/throttling on both loopback and direct remote streams.
+        // The hybrid cache is a local HTTP range server on 127.0.0.1 whose
+        // PlaybackStreamCacheServer already coalesces and batches upstream CDN ranges
+        // independently. Loopback 127.0.0.1 intentionally uses bounded range requests
+        // rather than holding a backpressured NWConnection with a closed TCP receive
+        // window (avoiding tvOS Network.framework stalls and NWConnection.send buffer retention).
         let isLocalPlaybackCache = request.videoURL.host == "127.0.0.1"
             && request.videoURL.path.hasPrefix("/stream/")
-        // The local Usenet stream is loopback too, but every read downloads
-        // articles: it is played like a remote source (one held connection).
-        // Seek previews read its preview path (SeekPreviewLane), never this URL.
+        // The local Usenet and torrent streams are loopback too, but reads fetch
+        // pieces/articles from the swarm/servers: play them like a remote source
+        // (one held connection, serial origin budget).
         let isUsenetStream = UsenetStreamServer.isStreamURL(request.videoURL)
+        let isTorrentStream = TorrentStreamServer.isStreamURL(request.videoURL)
         self.isLocalPlaybackCache = isLocalPlaybackCache
-        self.isRemoteStream = isRemote || isLocalPlaybackCache || isUsenetStream
+        self.isRemoteStream = isRemote || isLocalPlaybackCache || isUsenetStream || isTorrentStream
         let streamKey = request.canonicalMediaKey
             ?? TrickplayDiskCache.streamKey(for: request.videoURL.absoluteString)
         self.currentStreamKey = streamKey
@@ -5557,7 +5794,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let upscaleConfig = Self.resolvedUpscaleConfiguration(
             choice: upscaleScalerChoice,
             lowResEnabled: lowResUpscalingSetting,
-            isAnime: request.isAnime
+            isAnime: request.isAnime,
+            isLive: isLive
         )
         let upscalesLowResolutionVideo = upscaleConfig.upscalesLowResolutionVideo
         let upscaleScaler = upscaleConfig.scaler
@@ -5571,7 +5809,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // adding ~6-8s of startup latency. Bounding to 8 MiB / 5s safely resolves all video/audio tracks
         // while avoiding multi-chunk remote stall on slower CDNs / Apple TV 4K 1st Gen.
         // Local SMB and Live IPTV retain the full engine defaults.
-        let isRemoteVOD = (isRemote || isLocalPlaybackCache || isUsenetStream) && !isLive
+        let isRemoteVOD = (isRemote || isLocalPlaybackCache || isUsenetStream || isTorrentStream) && !isLive
         let probeBudgetBytes: Int64? = isRemoteVOD ? 8 * 1024 * 1024 : nil
         let maxAnalyzeDurationMicroseconds: Int64? = isRemoteVOD ? 5 * 1_000_000 : nil
         // Skip embedded container font attachments on non-anime streams (and on anime when ASS styling is stripped),
@@ -5622,8 +5860,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             generatesBackgroundScrubPreviews: generatesBackgroundScrubPreviews,
             confirmAtmos: !isLive,
             sequentialOrigin: forceSequentialOrigin || request.forceSequentialOrigin,
-            maxConcurrentSourceRequests: isRemote || isUsenetStream ? 1 : nil,
-            heldSourceConnection: isLocalPlaybackCache || isRemote || isUsenetStream,
+            maxConcurrentSourceRequests: isRemote || isUsenetStream || isTorrentStream ? 1 : nil,
+            heldSourceConnection: Self.usesHeldSourceConnection(
+                isLocalPlaybackCache: isLocalPlaybackCache,
+                isRemote: isRemote,
+                isUsenetStream: isUsenetStream,
+                isTorrentStream: isTorrentStream
+            ),
             declaredDurationSeconds: (forceSequentialOrigin || request.forceSequentialOrigin)
                 ? (durationMs > 0 ? Double(durationMs) / 1000.0 : (lastKnownDurationMs > 0 ? Double(lastKnownDurationMs) / 1000.0 : nil))
                 : nil,
@@ -5970,7 +6213,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         )
     }
 
-    nonisolated static let defaultBinauralMode = "headphones"
+    nonisolated static let defaultBinauralMode = "off"
 
     nonisolated static func resolvedBinauralMode(_ mode: String?) -> String {
         switch mode {
@@ -6094,6 +6337,70 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // Host overlay owns styling.
     }
 
+    /// Detaches a healthy, running live `AetherEngine` without stopping its transport
+    /// so `IPTVLiveView`'s inline preview can adopt it seamlessly when exiting fullscreen.
+    func detachForLivePreviewReturn() -> (engine: AetherEngine, url: URL, headers: [String: String], probe: SourceProbe?)? {
+        guard let request = activePlaybackRequest,
+              request.isLiveStream,
+              engine.hasFirstFrameReadyForDisplay,
+              engine.errorInfo == nil,
+              engine.playbackPhase != .ended else {
+            return nil
+        }
+        let url = request.videoURL
+        let headers = currentHTTPHeaders
+        let probe = sourceProbe
+
+        onTerminalError = nil
+        onFirstFrameReady = nil
+        onPlaybackSuspended = nil
+        onWillSuspendPlayback = nil
+        onDidRestorePlayback = nil
+        remoteCommandsAllowed = false
+        teardownRemoteCommands()
+        NotificationCenter.default.removeObserver(self)
+        cancellables.removeAll()
+        cancelScrubThumbnailWork()
+        thumbnailSourceContext = nil
+        seekPreviewLaneHost.reset()
+        externalProviderGeneration &+= 1
+        externalTrickplayProvider = nil
+        contentCanonicalKey = nil
+        resetSoftwareFrameExtractor()
+        lifecycleReloadToken &+= 1
+        needsForegroundReload = false
+        playbackWasPlayingBeforeBackground = false
+        foregroundReloadTask?.cancel()
+        foregroundReloadTask = nil
+        pendingSeekTask?.cancel()
+        pendingSeekTask = nil
+        resetLifecycleWakeState()
+        activePlaybackRequest = nil
+        artworkLoadTask?.cancel()
+        artworkLoadTask = nil
+        nowPlayingInfo = [:]
+        resetAISubtitleStartupHold()
+        isAwaitingEngineLoad = false
+        engineLoadInitialPhase = nil
+        adoptedLiveGeneration = nil
+        loadGeneration += 1
+        resetHybridThumbnailState(generation: loadGeneration)
+        engine.pictureInPictureActive = false
+        assCoordinator.deactivate()
+        subtitleOverlayState.reset()
+        subtitleTranslationState.reset()
+        engine.ownsVideoNowPlayingSession = false
+        engine.videoGravity = .resizeAspectFill
+        engine.unbind(view: playerView)
+        if engine.state != .playing {
+            engine.play()
+        }
+        sourceProbe = nil
+        currentHTTPHeaders = [:]
+        currentHTTPHeaderSourceURL = nil
+        return (engine, url, headers, probe)
+    }
+
     func destroyPlayer() {
         remoteCommandsAllowed = false
         teardownRemoteCommands()
@@ -6123,6 +6430,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         resetAISubtitleStartupHold()
         isAwaitingEngineLoad = false
         engineLoadInitialPhase = nil
+        adoptedLiveGeneration = nil
         loadGeneration += 1
         resetHybridThumbnailState(generation: loadGeneration)
         engine.pictureInPictureActive = false
@@ -6478,16 +6786,26 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return min(forwardBufferSegments * bytesPerSegment, ceiling)
     }
 
+    nonisolated static func usesHeldSourceConnection(
+        isLocalPlaybackCache: Bool,
+        isRemote: Bool,
+        isUsenetStream: Bool,
+        isTorrentStream: Bool = false
+    ) -> Bool {
+        (!isLocalPlaybackCache && isRemote) || isUsenetStream || isTorrentStream
+    }
+
     /// Upscaling stays enabled by default; users can opt out in Settings.
     nonisolated static let defaultUpscalingEnabled = true
 
     nonisolated static func resolvedUpscaleConfiguration(
         choice: String?,
         lowResEnabled: Bool,
-        isAnime: Bool
+        isAnime: Bool,
+        isLive: Bool = false
     ) -> (upscalesLowResolutionVideo: Bool, scaler: UpscaleScaler, upscalesFullHDVideo: Bool) {
         let normalized = choice ?? "smart"
-        let upscalesLowRes = lowResEnabled && normalized != "off"
+        let upscalesLowRes = !isLive && lowResEnabled && normalized != "off"
         let scaler: UpscaleScaler
         switch normalized {
         case "lineArt":
