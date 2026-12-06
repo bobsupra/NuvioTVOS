@@ -4,6 +4,10 @@ import AVKit
 import CoreGraphics
 
 enum PlayerControlFocus: Hashable {
+    case liveMultiview
+    case livePrevChannel
+    case liveNextChannel
+    case liveChannels
     case pip
     case episodes
     case sources
@@ -69,6 +73,7 @@ struct PlayerControls: View {
     var onFocusSkipSegment: () -> Void = {}
     var onFocusNextEpisode: () -> Void = {}
     var onRemoteBackAction: () -> Void = {}
+    var onOpenLiveMultiview: () -> Void = {}
 
     @FocusState private var focusedControl: PlayerControlFocus?
     @State private var isAuxiliaryCardFocusActive = false
@@ -1124,7 +1129,10 @@ struct PlayerControls: View {
 
     /// Left-to-right order of currently visible transport buttons.
     private var transportFocusOrder: [PlayerControlFocus] {
-        availableTransportButtons.map(\.focusKey) + [.settings]
+        let liveButtons: [PlayerControlFocus] = viewModel.canShowLiveChannelsPanel
+            ? [.liveMultiview, .livePrevChannel, .liveNextChannel, .liveChannels]
+            : []
+        return liveButtons + availableTransportButtons.map(\.focusKey) + [.settings]
     }
 
     private var availableTransportButtons: [TVPlayerButton] {
@@ -1339,6 +1347,60 @@ struct PlayerControls: View {
 
     private var transportRow: some View {
         HStack(spacing: 18) {
+            if viewModel.canShowLiveChannelsPanel {
+                glassIconButton(
+                    size: 70,
+                    iconSize: 26,
+                    focusKey: .liveMultiview,
+                    isFocused: focusedControl == .liveMultiview
+                ) {
+                    onOpenLiveMultiview()
+                } icon: {
+                    Image(systemName: "rectangle.split.2x1")
+                }
+                .accessibilityLabel(L10n.string("iptv_multiview_title", fallback: "Multiview"))
+                .id("live_multiview_button")
+
+                glassIconButton(
+                    size: 70,
+                    iconSize: 26,
+                    focusKey: .livePrevChannel,
+                    isFocused: focusedControl == .livePrevChannel
+                ) {
+                    viewModel.zapLiveChannel(delta: -1)
+                } icon: {
+                    Image(systemName: "chevron.up")
+                }
+                .accessibilityLabel(L10n.string("iptv_player_prev_channel", fallback: "Previous Channel"))
+                .id("live_prev_channel_button")
+
+                glassIconButton(
+                    size: 70,
+                    iconSize: 26,
+                    focusKey: .liveNextChannel,
+                    isFocused: focusedControl == .liveNextChannel
+                ) {
+                    viewModel.zapLiveChannel(delta: 1)
+                } icon: {
+                    Image(systemName: "chevron.down")
+                }
+                .accessibilityLabel(L10n.string("iptv_player_next_channel", fallback: "Next Channel"))
+                .id("live_next_channel_button")
+
+                glassIconButton(
+                    size: 70,
+                    iconSize: 26,
+                    focusKey: .liveChannels,
+                    isFocused: focusedControl == .liveChannels
+                ) {
+                    viewModel.openSidePanel(.liveChannels)
+                } icon: {
+                    Image(systemName: "list.bullet.rectangle")
+                }
+                .accessibilityLabel(L10n.string("iptv_player_channels_title", fallback: "Live Channels"))
+                .id("live_channels_button")
+            }
+
             ForEach(availableTransportButtons) { button in
                 transportButton(button)
             }
@@ -1608,7 +1670,8 @@ struct PlayerControls: View {
                 isStale: viewModel.scrubThumbnailIsStale,
                 naturalSize: viewModel.videoNaturalSize,
                 speedMultiplier: viewModel.seekSpeedMultiplier,
-                wheelEngaged: viewModel.wheelEngaged
+                wheelEngaged: viewModel.wheelEngaged,
+                showsCard: viewModel.shouldShowSeekPreviewCard
             )
             .offset(y: -(270 + 16))
             .allowsHitTesting(false)
@@ -1704,13 +1767,10 @@ struct PlayerQuickMenuSnapshot {
 }
 
 private enum PlayerQuickMenuGlassEffect {
-    /// Liquid Glass surface on tvOS 26+ capable Apple TVs with a subtle dark neutral tint
-    /// for crisp text contrast across bright and dark scenes; falls back to dark blur on older systems.
+    /// Pure Liquid Glass surface on tvOS 26+ capable Apple TVs; falls back to dark blur on older systems.
     static func make() -> UIVisualEffect {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            let effect = UIGlassEffect(style: .regular)
-            effect.tintColor = UIColor(white: 0.08, alpha: 0.24)
-            return effect
+            return UIGlassEffect(style: .regular)
         }
         return UIBlurEffect(style: .dark)
     }
@@ -2555,6 +2615,7 @@ private struct SeekPreviewTimelineCard: View {
     var naturalSize: CGSize = CGSize(width: 16, height: 9)
     var speedMultiplier: Int? = nil
     var wheelEngaged: Bool = false
+    var showsCard: Bool = true
 
     private var target: Double {
         if isScrubbing {
@@ -2577,7 +2638,7 @@ private struct SeekPreviewTimelineCard: View {
             let targetX = geo.size.width * fraction
             let cardX = min(max(targetX, cardHalfW + 16), geo.size.width - cardHalfW - 16)
 
-            if isScrubbing || isHoldingSeek {
+            if showsCard && (isScrubbing || isHoldingSeek) {
                 SeekPreviewCard(image: image, width: width, naturalSize: naturalSize, isStale: isStale)
                     .position(x: cardX, y: 270 - cardSize.height / 2)
             }
@@ -3132,14 +3193,15 @@ extension View {
 
     @ViewBuilder
     func glassRoundedRect(cornerRadius: CGFloat, tint: Color? = nil) -> some View {
+        let shape = AppPanelStyle.shape(cornerRadius)
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             if let tint {
-                glassEffect(.regular.tint(tint), in: .rect(cornerRadius: cornerRadius))
+                glassEffect(.regular.tint(tint), in: shape)
             } else {
-                glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+                glassEffect(.regular, in: shape)
             }
         } else {
-            background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+            background(.ultraThinMaterial, in: shape)
         }
     }
 }
@@ -3161,7 +3223,7 @@ struct TvCardGlassBackground<S: InsettableShape>: ViewModifier {
                 content
                     // Controls on this card skip their own glass.
                     .environment(\.onGlassPanel, true)
-                    .glassEffect(.regular.tint(Color.black.opacity(0.25)), in: shape)
+                    .glassEffect(.regular, in: shape)
                     .overlay(shape.stroke(Color.white.opacity(0.18), lineWidth: 1))
             } else {
                 content
@@ -3347,9 +3409,9 @@ struct SkipSegmentOverlay: View {
         .padding(.trailing, 20)
         .padding(.vertical, 14)
         .frame(width: 330)
-        .glassRoundedRect(cornerRadius: 24)
+        .glassRoundedRect(cornerRadius: AppPanelStyle.compactCornerRadius)
         .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
+            AppPanelStyle.shape(AppPanelStyle.compactCornerRadius)
                 .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.14), lineWidth: isFocused ? AppFocusOutline.width : 1)
         )
         .shadow(color: .black.opacity(0.55), radius: 22, x: 0, y: 10)
