@@ -28,6 +28,9 @@ struct UsenetStreamSource: Sendable {
     /// A file stored encrypted in a password-protected RAR set: its stored bytes are
     /// decrypted as they are read.
     var cipher: UsenetRarCipher? = nil
+    /// Subtitle files posted beside the video (not inside its archive): offered to the player
+    /// as the stream's own subtitles.
+    var subtitles: [UsenetSubtitleFile] = []
 
     /// The bytes the extents hold: the file's own, or for an encrypted file the encrypted
     /// ones, padded to whole blocks.
@@ -121,6 +124,26 @@ enum UsenetFileRole: Equatable, Sendable {
     case sidecar
     /// No telling from the name: obfuscated, or an extension nobody uses.
     case unknown
+}
+
+/// A subtitle file of a release, posted as a file of its own in the NZB (`Movie.en.srt`).
+struct UsenetSubtitleFile: Sendable {
+    var name: String
+    var file: UsenetFile
+
+    static let extensions: Set<String> = ["srt", "ass", "ssa", "vtt", "sub"]
+    /// More than this in one release is a subtitle pack, not the video's subtitles.
+    static let limit = 64
+
+    /// The language its name ends with (`Movie.en.srt`, `Movie_cze.srt`, `Movie-pt.ass`), or
+    /// "und", as Nuvio's Usenet engine on Android names it.
+    var language: String {
+        let stem = ((name as NSString).lastPathComponent as NSString).deletingPathExtension
+        guard let separator = stem.lastIndex(where: { $0 == "." || $0 == "_" || $0 == "-" }) else { return "und" }
+        let candidate = stem[stem.index(after: separator)...].lowercased()
+        guard (2...3).contains(candidate.count), candidate.allSatisfy(\.isLetter) else { return "und" }
+        return candidate
+    }
 }
 
 /// A file the user could mean to play.
@@ -238,12 +261,15 @@ struct UsenetReleaseResolver {
             throw UsenetError.noPlayableFile
         }
         usenetLog.notice("usenet: playing \(chosen.name, privacy: .public)")
+        let subtitles = Self.subtitleFiles(files: files, names: names, mustInclude: mustInclude)
+        if !subtitles.isEmpty { usenetLog.notice("usenet: \(subtitles.count) subtitle file(s) beside it") }
 
         // 3. Map its bytes.
+        var source: UsenetStreamSource
         switch chosen.source {
         case .plain(let index):
             let head = try await requireHeads([index], heads: &heads)[0]
-            return UsenetStreamSource(
+            source = UsenetStreamSource(
                 name: chosen.name, kind: .plain, volumes: [files[index]],
                 extents: [UsenetExtent(volume: 0, offset: 0, length: Self.fileSize(head))],
                 firstArticles: [head]
@@ -253,7 +279,7 @@ struct UsenetReleaseResolver {
             let extents = volumeHeads.enumerated().map {
                 UsenetExtent(volume: $0.offset, offset: 0, length: Self.fileSize($0.element))
             }
-            return UsenetStreamSource(
+            source = UsenetStreamSource(
                 name: chosen.name, kind: .split, volumes: indices.map { files[$0] },
                 extents: extents, firstArticles: volumeHeads
             )
@@ -273,7 +299,7 @@ struct UsenetReleaseResolver {
                 }
             }
             let mapping = try Self.rarMapping(parsed.map { $0.volume }, innerName: chosen.name, password: nzb.password)
-            return try rarSource(chosen.name, mapping: mapping, parsed: parsed)
+            source = try rarSource(chosen.name, mapping: mapping, parsed: parsed)
         case .nestedRar(let indices, let innerNames):
             guard let parsed = rarDetails[indices]?.parsed, !parsed.isEmpty else { throw UsenetError.noPlayableFile }
             let outer = parsed.map(\.volume)
@@ -281,11 +307,35 @@ struct UsenetReleaseResolver {
             let mapping = try Self.nestedMapping(outer: outer, innerNames: innerNames, inner: inner,
                                                  innerName: chosen.name, password: nzb.password)
             usenetLog.notice("usenet: RAR set inside a RAR set, \(innerNames.count) inner volumes")
-            return try rarSource(chosen.name, mapping: mapping, parsed: parsed)
+            source = try rarSource(chosen.name, mapping: mapping, parsed: parsed)
         case .sevenZip(let indices, let fileName):
             guard let detail = sevenZipDetails[indices] else { throw UsenetError.noPlayableFile }
-            return try sevenZipSource(fileName, indices: indices, detail: detail)
+            source = try sevenZipSource(fileName, indices: indices, detail: detail)
         }
+        source.subtitles = subtitles
+        return source
+    }
+
+    /// The release's subtitle files posted as files of their own (not the ones inside its
+    /// archive). With an episode asked for (`mustInclude`), only the ones named for it.
+    static func subtitleFiles(files: [UsenetFile], names: [String], mustInclude: String?) -> [UsenetSubtitleFile] {
+        var matches: ((String) -> Bool)?
+        if let mustInclude, !mustInclude.isEmpty {
+            let regex = try? NSRegularExpression(pattern: mustInclude, options: [.caseInsensitive])
+            matches = { name in
+                if let regex { return regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil }
+                return name.localizedCaseInsensitiveContains(mustInclude)
+            }
+        }
+        var found: [UsenetSubtitleFile] = []
+        for index in files.indices where !files[index].segments.isEmpty {
+            let name = names[index]
+            guard UsenetSubtitleFile.extensions.contains((name as NSString).pathExtension.lowercased()) else { continue }
+            if let matches, !matches(name) { continue }
+            found.append(UsenetSubtitleFile(name: name, file: files[index]))
+            if found.count == UsenetSubtitleFile.limit { break }
+        }
+        return found
     }
 
     // MARK: - 7z

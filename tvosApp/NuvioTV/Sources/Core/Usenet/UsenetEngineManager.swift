@@ -116,6 +116,8 @@ final class UsenetEngineManager: ObservableObject {
     private var pool: UsenetConnectionPool?
     private var statsTask: Task<Void, Never>?
     private(set) var activeStreamURL: URL?
+    /// The playing release's subtitle files, as the player offers them.
+    private var activeSubtitles: [NuvioSubtitle] = []
     /// The playing stream, for remembering it damaged.
     private var activeSpec: UsenetStreamSpec?
     /// The uploads (`uploadIDs(of:)`) that failed to start or played damaged in this run of the
@@ -202,10 +204,12 @@ final class UsenetEngineManager: ObservableObject {
             }
             let server = UsenetStreamServer(session: session, fileName: source.name, fileLength: source.totalSize)
             let url = try await server.start()
+            let subtitles = await Self.serveSubtitles(source.subtitles, on: server, at: url, pool: pool)
             self.session = session
             self.server = server
             self.pool = pool
             self.activeStreamURL = url
+            self.activeSubtitles = subtitles
             self.activeSpec = spec
             self.activeUploadIDs = uploadIDs
             self.activeServers = servers
@@ -239,6 +243,35 @@ final class UsenetEngineManager: ObservableObject {
             usenetLog.error("usenet: start failed: \(error.localizedDescription, privacy: .public)")
             throw error
         }
+    }
+
+    /// The playing release's subtitle files (posted beside the video), for the player to offer
+    /// with the stream's own subtitles; none for any other URL.
+    func subtitles(for url: URL) -> [NuvioSubtitle] {
+        url == activeStreamURL ? activeSubtitles : []
+    }
+
+    /// Puts `files` on `server` beside the stream at `url`, each read whole when the player
+    /// first asks for it, and returns them as the player lists subtitles.
+    private static func serveSubtitles(_ files: [UsenetSubtitleFile], on server: UsenetStreamServer,
+                                       at url: URL, pool: UsenetConnectionPool) async -> [NuvioSubtitle] {
+        guard !files.isEmpty, let port = url.port.flatMap(UInt16.init(exactly:)) else { return [] }
+        var served: [String: UsenetServedFile] = [:]
+        var subtitles: [NuvioSubtitle] = []
+        for (index, file) in files.enumerated() {
+            let ext = (file.name as NSString).pathExtension.lowercased()
+            let path = "subtitle/\(index).\(ext)"
+            guard let fileURL = server.url(ofServed: path, port: port) else { continue }
+            served[path] = .whole(UsenetWholeFile(name: file.name, file: file.file, pool: pool))
+            subtitles.append(NuvioSubtitle(
+                url: fileURL.absoluteString,
+                language: file.language,
+                label: (file.name as NSString).lastPathComponent,
+                source: "Usenet"
+            ))
+        }
+        await server.serve(served)
+        return subtitles
     }
 
     /// What a start that failed for missing articles showed, for the stream list to remember:
@@ -476,6 +509,7 @@ final class UsenetEngineManager: ObservableObject {
         self.server = nil
         self.pool = nil
         activeStreamURL = nil
+        activeSubtitles = []
         activeSpec = nil
         activeUploadIDs = []
         activeServers = []
