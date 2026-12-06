@@ -961,8 +961,76 @@ struct PlayerControls: View {
             }
         }
 
-        if !orderedAudioTracks.isEmpty {
+        if viewModel.supportsExternalAudioSource {
             if viewModel.supportsAudioProcessing {
+                builder.addSeparator(id: "audio.secondary.sep")
+            }
+            let secondarySubtitle: String? = {
+                switch viewModel.externalAudioState {
+                case .idle:
+                    return nil
+                case .resolving(let name):
+                    return "Resolving \(name)…"
+                case .syncing(let name):
+                    return "Syncing \(name)…"
+                case .active(let info):
+                    let offsetText = ExternalAudioFormatting.offsetLabel(seconds: info.offsetSeconds)
+                    return info.isResyncing ? "Re-syncing…" : "\(info.sourceName) (\(offsetText))"
+                }
+            }()
+            builder.addRow(
+                id: "audio.secondary.pick",
+                title: viewModel.externalAudioState.isActive
+                    ? "Change Secondary Audio Source…"
+                    : "Audio from Another Source…",
+                subtitle: secondarySubtitle,
+                systemImage: "waveform.badge.plus",
+                isDisabled: viewModel.externalAudioState.isBusy,
+                closesMenu: true
+            ) {
+                viewModel.openSidePanel(.secondaryAudioSources)
+            }
+            if let activeInfo = viewModel.externalAudioState.activeInfo {
+                builder.addRow(
+                    id: "audio.secondary.resync",
+                    title: "Re-sync Secondary Audio Here",
+                    subtitle: "Offset: \(ExternalAudioFormatting.offsetLabel(seconds: activeInfo.offsetSeconds))",
+                    systemImage: "arrow.triangle.2.circlepath",
+                    isDisabled: activeInfo.isResyncing,
+                    closesMenu: true
+                ) {
+                    viewModel.resyncExternalAudioAtCurrentPosition()
+                }
+                builder.addRow(
+                    id: "audio.secondary.remove",
+                    title: "Remove Secondary Audio",
+                    systemImage: "xmark.circle",
+                    closesMenu: true
+                ) {
+                    viewModel.detachExternalAudio()
+                }
+                if !viewModel.externalAudioTracks.isEmpty {
+                    builder.addSectionHeader(
+                        id: "audio.secondary.tracks.header",
+                        title: "Secondary Source Tracks",
+                        isCompactTop: false
+                    )
+                    for track in viewModel.externalAudioTracks {
+                        builder.addRow(
+                            id: "audio.secondary.track.\(track.id)",
+                            title: audioMenuTrackTitle(for: track),
+                            isSelected: track.isSelected,
+                            closesMenu: true
+                        ) {
+                            viewModel.selectExternalAudioTrack(track)
+                        }
+                    }
+                }
+            }
+        }
+
+        if !orderedAudioTracks.isEmpty {
+            if viewModel.supportsAudioProcessing || viewModel.supportsExternalAudioSource {
                 builder.addSeparator(id: "audio.tracks.sep")
                 builder.addSectionHeader(
                     id: "audio.tracks.header",
@@ -982,7 +1050,7 @@ struct PlayerControls: View {
             }
         }
 
-        if !viewModel.supportsAudioProcessing && orderedAudioTracks.isEmpty {
+        if !viewModel.supportsAudioProcessing && orderedAudioTracks.isEmpty && !viewModel.supportsExternalAudioSource {
             builder.addRow(
                 id: "quick-menu.close",
                 title: L10n.string("action_close", fallback: "Close"),
@@ -3719,8 +3787,13 @@ struct PlayerSettingsPanel: View {
 
     private enum AudioControl: Hashable {
         case delayMinus, delayPlus
+        case extOffsetMinus, extOffsetPlus
         case ampMinus, ampPlus
         case persist
+        case secondaryPick
+        case secondaryResync
+        case secondaryRemove
+        case secondaryTrack(String)
     }
 
     private enum Focus: Hashable {
@@ -4807,7 +4880,7 @@ struct PlayerSettingsPanel: View {
     private var audioTracksColumn: some View {
         VStack(alignment: .leading, spacing: 18) {
             columnHeader(L10n.string("player_audio_tracks", fallback: "Audio Tracks"))
-            if viewModel.audioTracks.isEmpty {
+            if viewModel.audioTracks.isEmpty && !viewModel.supportsExternalAudioSource {
                 Text(L10n.string("player_no_audio_tracks_available", fallback: "No audio tracks available"))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.45))
@@ -4816,6 +4889,9 @@ struct PlayerSettingsPanel: View {
             } else {
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 14) {
+                        if viewModel.supportsExternalAudioSource {
+                            secondaryAudioSettingsSection
+                        }
                         ForEach(orderedAudioTracks) { track in
                             audioTrackCard(track)
                         }
@@ -4826,6 +4902,154 @@ struct PlayerSettingsPanel: View {
             }
         }
         .frame(width: 840, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var secondaryAudioSettingsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let pickFocused = focus == .audioControl(.secondaryPick)
+            let subtitle: String = {
+                switch viewModel.externalAudioState {
+                case .idle:
+                    return "Play a dubbed or alternate language track from another source"
+                case .resolving(let name):
+                    return "Resolving \(name)…"
+                case .syncing(let name):
+                    return "Synchronizing \(name)…"
+                case .active(let info):
+                    let offsetText = ExternalAudioFormatting.offsetLabel(seconds: info.offsetSeconds)
+                    return info.isResyncing ? "Re-syncing \(info.sourceName)…" : "\(info.sourceName) • \(offsetText)"
+                }
+            }()
+            Button {
+                onClose()
+                viewModel.openSidePanel(.secondaryAudioSources)
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "waveform.badge.plus")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundColor(pickFocused ? .black : .white)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(viewModel.externalAudioState.isActive
+                             ? "Change Secondary Audio Source…"
+                             : "Audio from Another Source…")
+                            .font(.system(size: 25, weight: .semibold))
+                            .foregroundColor(pickFocused ? .black : .white)
+                            .lineLimit(1)
+                        Text(subtitle)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundColor(pickFocused ? .black.opacity(0.6) : .white.opacity(0.6))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(pickFocused ? .black.opacity(0.6) : .white.opacity(0.5))
+                }
+                .padding(.horizontal, 26)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(pickFocused ? Color.white : Color.white.opacity(0.09))
+                )
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focused($focus, equals: .audioControl(.secondaryPick))
+            .focusEffectDisabledIfAvailable()
+            .disabled(viewModel.externalAudioState.isBusy)
+
+            if let activeInfo = viewModel.externalAudioState.activeInfo {
+                HStack(spacing: 12) {
+                    let resyncFocused = focus == .audioControl(.secondaryResync)
+                    Button {
+                        viewModel.resyncExternalAudioAtCurrentPosition()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text(activeInfo.isResyncing ? "Syncing…" : "Re-sync Here")
+                        }
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundColor(resyncFocused ? .black : .white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(resyncFocused ? Color.white : Color.white.opacity(0.08))
+                        )
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focused($focus, equals: .audioControl(.secondaryResync))
+                    .focusEffectDisabledIfAvailable()
+                    .disabled(activeInfo.isResyncing)
+
+                    let removeFocused = focus == .audioControl(.secondaryRemove)
+                    Button {
+                        viewModel.detachExternalAudio()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "xmark.circle")
+                            Text("Remove")
+                        }
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundColor(removeFocused ? .black : .white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(removeFocused ? Color.white : Color.white.opacity(0.08))
+                        )
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focused($focus, equals: .audioControl(.secondaryRemove))
+                    .focusEffectDisabledIfAvailable()
+                }
+
+                ForEach(viewModel.externalAudioTracks) { extTrack in
+                    let isFocused = focus == .audioControl(.secondaryTrack(extTrack.id))
+                    Button {
+                        viewModel.selectExternalAudioTrack(extTrack)
+                    } label: {
+                        HStack(spacing: 14) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(extTrack.name)
+                                    .font(.system(size: 24, weight: .semibold))
+                                    .foregroundColor(isFocused ? .black : .white)
+                                    .lineLimit(1)
+                                let secondaryDetail = [extTrack.languageName, extTrack.detail]
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: " • ")
+                                if !secondaryDetail.isEmpty {
+                                    Text(secondaryDetail)
+                                        .font(.system(size: 18, weight: .medium))
+                                        .foregroundColor(isFocused ? .black.opacity(0.55) : .white.opacity(0.55))
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if extTrack.isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 23, weight: .bold))
+                                    .foregroundColor(isFocused ? .black : .white)
+                            }
+                        }
+                        .padding(.horizontal, 26)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(isFocused ? Color.white : Color.white.opacity(0.06))
+                        )
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focused($focus, equals: .audioControl(.secondaryTrack(extTrack.id)))
+                    .focusEffectDisabledIfAvailable()
+                }
+            }
+        }
+        .padding(.bottom, 8)
     }
 
     /// Preferred audio first, followed by the remaining languages
@@ -4903,6 +5127,29 @@ struct PlayerSettingsPanel: View {
             columnHeader(L10n.string("player_audio_adjustments", fallback: "Audio Adjustments"))
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
+                    if let activeExt = viewModel.externalAudioState.activeInfo {
+                        let extMs = Int((activeExt.offsetSeconds * 1000.0).rounded())
+                        let extCaption: String = {
+                            if let est = activeExt.lastEstimate {
+                                return est.isReliable
+                                    ? String(format: "Auto-synced (confidence %.1f) • Range: ±120.00s", est.standout)
+                                    : "Low-confidence sync • Fine-tune manually (±120.00s)"
+                            }
+                            return "Range: -120.00s to +120.00s"
+                        }()
+                        audioStepper(
+                            title: "Secondary Audio Offset",
+                            value: ExternalAudioFormatting.offsetLabel(seconds: activeExt.offsetSeconds),
+                            caption: extCaption,
+                            minusKey: .extOffsetMinus,
+                            plusKey: .extOffsetPlus,
+                            minusDisabled: extMs <= -ExternalAudioFormatting.maxOffsetMs,
+                            plusDisabled: extMs >= ExternalAudioFormatting.maxOffsetMs,
+                            onMinus: { viewModel.adjustExternalAudioOffsetMs(-50) },
+                            onPlus: { viewModel.adjustExternalAudioOffsetMs(50) }
+                        )
+                    }
+
                     audioStepper(
                         title: L10n.string("player_audio_delay", fallback: "Audio Delay"),
                         value: String(format: "%.3fs", Double(viewModel.audioDelayMs) / 1000.0),

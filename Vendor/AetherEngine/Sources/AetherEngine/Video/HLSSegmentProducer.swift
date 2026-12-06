@@ -1113,6 +1113,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// AE#464: the host's audio offset this producer's muxers write. Fixed for the producer's life;
     /// a new value arrives as a new producer (see `MP4SegmentMuxer.audioDelaySeconds`).
     private let audioDelaySeconds: Double
+    /// Timeline offset applied to packets read from `sideAudioDemuxer` in VOD dual-source sessions.
+    private let sideAudioShiftTicks: Int64
     /// `LoadOptions.progressiveSegmentDelivery`: register each VOD segment with the cache as it is
     /// opened, and flush fragments every `progressiveFragmentSeconds` so the loopback server has
     /// something to send while the segment is still being cut.
@@ -1818,6 +1820,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         video: StreamConfig,
         audio: AudioConfig? = nil,
         sideAudioDemuxer: Demuxer? = nil,
+        sideAudioTimelineShiftSeconds: Double = 0,
         cache: SegmentCache,
         baseIndex: Int = 0,
         targetSegmentDurationSeconds: Double = 6.0,
@@ -1859,6 +1862,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
         self.prefetchDiskBudgetBytes = prefetchDiskBudgetBytes
         self.demuxer = demuxer
         self.sideAudioDemuxer = sideAudioDemuxer
+        if !isLive, sideAudioDemuxer != nil,
+           let tb = audio?.sourceTimeBase, tb.num > 0, tb.den > 0,
+           sideAudioTimelineShiftSeconds.isFinite, sideAudioTimelineShiftSeconds != 0 {
+            let ticks = sideAudioTimelineShiftSeconds * Double(tb.den) / Double(tb.num)
+            self.sideAudioShiftTicks = ticks.isFinite && abs(ticks) < Double(Int64.max / 2)
+                ? Int64(ticks.rounded()) : 0
+        } else {
+            self.sideAudioShiftTicks = 0
+        }
         // Packed side audio: synthesize timestamps from ID3 PRIV anchor; TS-side sessions use real timestamps.
         if let startPts = packedSideAudioStartPts {
             self.packedSideAudioClock = PackedAudioSynthClock(
@@ -3642,7 +3654,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
         if mergeSideLookahead == nil, !mergeSideEOF {
             mergeSideLookahead = try side.readPacket()
-            if let pkt = mergeSideLookahead { boundSourceTimestamps(pkt) }
+            if let pkt = mergeSideLookahead {
+                boundSourceTimestamps(pkt)
+                if !isLive, sideAudioShiftTicks != 0 {
+                    if pkt.pointee.pts != Int64.min {
+                        pkt.pointee.pts = SourceTimestampBounds.sum(pkt.pointee.pts, sideAudioShiftTicks)
+                    }
+                    if pkt.pointee.dts != Int64.min {
+                        pkt.pointee.dts = SourceTimestampBounds.sum(pkt.pointee.dts, sideAudioShiftTicks)
+                    }
+                }
+            }
             if mergeSideLookahead == nil {
                 mergeSideEOF = true
             } else if packedSideAudioClock != nil, let pkt = mergeSideLookahead {
@@ -3656,8 +3678,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     pkt, audioConfig?.sourceTimeBase ?? sourceVideoTimeBase))
             }
         }
-        guard !mergeMainEOF, !mergeSideEOF,
-              let main = mergeMainLookahead, let sidePkt = mergeSideLookahead else {
+        if mergeMainEOF {
+            return nil
+        }
+        if mergeSideEOF {
+            guard !isLive, let main = mergeMainLookahead else {
+                return nil
+            }
+            mergeMainLookahead = nil
+            return (main, .main)
+        }
+        guard let main = mergeMainLookahead, let sidePkt = mergeSideLookahead else {
             return nil
         }
         let sideTb = audioConfig?.sourceTimeBase ?? sourceVideoTimeBase

@@ -58,6 +58,163 @@ enum IPTVSportsLeague: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+struct IPTVSportsPreferences: Codable, Equatable, Sendable {
+    var rankedLeagues: [IPTVSportsLeague]
+    var disabledLeagues: Set<IPTVSportsLeague>
+
+    static let defaults = IPTVSportsPreferences()
+
+    init(
+        rankedLeagues: [IPTVSportsLeague] = IPTVSportsLeague.fetchableLeagues,
+        disabledLeagues: Set<IPTVSportsLeague> = []
+    ) {
+        self.rankedLeagues = Self.normalizeOrder(rankedLeagues)
+        self.disabledLeagues = disabledLeagues.subtracting([.all])
+    }
+
+    var normalizedOrder: [IPTVSportsLeague] {
+        Self.normalizeOrder(rankedLeagues)
+    }
+
+    var enabledRankedLeagues: [IPTVSportsLeague] {
+        normalizedOrder.filter { !disabledLeagues.contains($0) }
+    }
+
+    var filterBarLeagues: [IPTVSportsLeague] {
+        let enabled = enabledRankedLeagues
+        if enabled.isEmpty { return [] }
+        if enabled.count == 1 { return enabled }
+        return [.all] + enabled
+    }
+
+    var settingsDisplayOrder: [IPTVSportsLeague] {
+        let normalized = normalizedOrder
+        let enabled = normalized.filter { !disabledLeagues.contains($0) }
+        let disabled = normalized.filter { disabledLeagues.contains($0) }
+        return enabled + disabled
+    }
+
+    func priorityRank(for league: IPTVSportsLeague) -> Int {
+        normalizedOrder.firstIndex(of: league) ?? Int.max
+    }
+
+    func isEnabled(_ league: IPTVSportsLeague) -> Bool {
+        league == .all || !disabledLeagues.contains(league)
+    }
+
+    fileprivate static func normalizeOrder(_ input: [IPTVSportsLeague]) -> [IPTVSportsLeague] {
+        var result: [IPTVSportsLeague] = []
+        var seen = Set<IPTVSportsLeague>()
+        for league in input where league != .all {
+            if seen.insert(league).inserted {
+                result.append(league)
+            }
+        }
+        for league in IPTVSportsLeague.fetchableLeagues {
+            if seen.insert(league).inserted {
+                result.append(league)
+            }
+        }
+        return result
+    }
+}
+
+/// Per-profile Sports Hub preferences: disables unwanted leagues and ranks
+/// watched leagues from most to least watched.
+enum IPTVSportsPreferencesStore {
+    private static let keyPrefix = "iptv.sportsPreferences.v1."
+
+    static func load(defaults: UserDefaults, profileID: String) -> IPTVSportsPreferences {
+        guard !profileID.isEmpty,
+              let data = defaults.data(forKey: key(for: profileID)),
+              let decoded = try? JSONDecoder().decode(IPTVSportsPreferences.self, from: data) else {
+            return .defaults
+        }
+        return IPTVSportsPreferences(
+            rankedLeagues: decoded.rankedLeagues,
+            disabledLeagues: decoded.disabledLeagues
+        )
+    }
+
+    static func save(
+        _ preferences: IPTVSportsPreferences,
+        defaults: UserDefaults,
+        profileID: String
+    ) {
+        guard !profileID.isEmpty else { return }
+        let normalized = IPTVSportsPreferences(
+            rankedLeagues: preferences.rankedLeagues,
+            disabledLeagues: preferences.disabledLeagues
+        )
+        if normalized == .defaults {
+            defaults.removeObject(forKey: key(for: profileID))
+            return
+        }
+        guard let data = try? JSONEncoder().encode(normalized) else { return }
+        defaults.set(data, forKey: key(for: profileID))
+    }
+
+    static func removeAll(defaults: UserDefaults, profileID: String) {
+        guard !profileID.isEmpty else { return }
+        defaults.removeObject(forKey: key(for: profileID))
+    }
+
+    static func toggling(
+        _ league: IPTVSportsLeague,
+        in preferences: IPTVSportsPreferences
+    ) -> IPTVSportsPreferences {
+        guard league != .all else { return preferences }
+        let normalized = preferences.normalizedOrder
+        var disabled = preferences.disabledLeagues.subtracting([.all])
+        if disabled.contains(league) {
+            disabled.remove(league)
+            let existingEnabled = normalized.filter { !disabled.contains($0) && $0 != league }
+            let remainingDisabled = normalized.filter { disabled.contains($0) }
+            return IPTVSportsPreferences(
+                rankedLeagues: existingEnabled + [league] + remainingDisabled,
+                disabledLeagues: disabled
+            )
+        } else {
+            disabled.insert(league)
+            let enabledWithout = normalized.filter { !disabled.contains($0) }
+            let disabledWith = normalized.filter { disabled.contains($0) }
+            return IPTVSportsPreferences(
+                rankedLeagues: enabledWithout + disabledWith,
+                disabledLeagues: disabled
+            )
+        }
+    }
+
+    static func moving(
+        _ league: IPTVSportsLeague,
+        delta: Int,
+        in preferences: IPTVSportsPreferences
+    ) -> IPTVSportsPreferences {
+        let normalized = preferences.normalizedOrder
+        let disabled = preferences.disabledLeagues.subtracting([.all])
+        var enabled = normalized.filter { !disabled.contains($0) }
+        guard delta != 0,
+              let currentIndex = enabled.firstIndex(of: league) else {
+            return IPTVSportsPreferences(rankedLeagues: normalized, disabledLeagues: disabled)
+        }
+        let targetIndex = currentIndex + delta
+        guard enabled.indices.contains(targetIndex) else {
+            return IPTVSportsPreferences(rankedLeagues: normalized, disabledLeagues: disabled)
+        }
+        let item = enabled.remove(at: currentIndex)
+        enabled.insert(item, at: targetIndex)
+        let remainingDisabled = normalized.filter { disabled.contains($0) }
+        return IPTVSportsPreferences(
+            rankedLeagues: enabled + remainingDisabled,
+            disabledLeagues: disabled
+        )
+    }
+
+    private static func key(for profileID: String) -> String {
+        "\(keyPrefix)\(profileID)"
+    }
+}
+
 struct IPTVSportsEvent: Identifiable, Equatable, Sendable {
     enum State: String, Equatable, Sendable {
         case live
@@ -298,6 +455,40 @@ enum IPTVSportsChannelMatcher {
         }
     }
 
+    static func sortMatchedEvents(
+        _ events: [IPTVSportsMatchedEvent],
+        preferences: IPTVSportsPreferences
+    ) -> [IPTVSportsMatchedEvent] {
+        events
+            .filter { preferences.isEnabled($0.event.league) }
+            .sorted { lhs, rhs in
+                let lhsStateRank = stateOrderRank(lhs.event.state)
+                let rhsStateRank = stateOrderRank(rhs.event.state)
+                if lhsStateRank != rhsStateRank { return lhsStateRank < rhsStateRank }
+
+                let lhsLeagueRank = preferences.priorityRank(for: lhs.event.league)
+                let rhsLeagueRank = preferences.priorityRank(for: rhs.event.league)
+                if lhsLeagueRank != rhsLeagueRank { return lhsLeagueRank < rhsLeagueRank }
+
+                let lhsHasChannel = !lhs.matchedChannels.isEmpty
+                let rhsHasChannel = !rhs.matchedChannels.isEmpty
+                if lhsHasChannel != rhsHasChannel { return lhsHasChannel }
+
+                if lhs.event.startDate != rhs.event.startDate {
+                    return lhs.event.startDate < rhs.event.startDate
+                }
+                return lhs.event.id < rhs.event.id
+            }
+    }
+
+    private static func stateOrderRank(_ state: IPTVSportsEvent.State) -> Int {
+        switch state {
+        case .live: return 0
+        case .upcoming: return 1
+        case .final: return 2
+        }
+    }
+
     private static func teamSearchTokens(_ teamName: String) -> [String] {
         let lower = teamName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !lower.isEmpty else { return [] }
@@ -313,76 +504,95 @@ enum IPTVSportsChannelMatcher {
 actor IPTVSportsHubService {
     static let shared = IPTVSportsHubService()
 
+    private struct CachedLeagueEvents {
+        let fetchedAt: Date
+        let events: [IPTVSportsEvent]
+    }
+
     private let session: URLSession
-    private var cachedEvents: [IPTVSportsEvent] = []
-    private var lastFetchedAt: Date?
+    private var cachedEventsByLeague: [IPTVSportsLeague: CachedLeagueEvents] = [:]
     private static let cacheLifetime: TimeInterval = 2 * 60
 
     init(session: URLSession = .shared) {
         self.session = session
     }
 
-    func fetchEvents(forceRefresh: Bool = false) async -> [IPTVSportsEvent] {
+    func fetchEvents(
+        for requestedLeagues: [IPTVSportsLeague] = IPTVSportsLeague.fetchableLeagues,
+        forceRefresh: Bool = false
+    ) async -> [IPTVSportsEvent] {
+        var requestedOrder: [IPTVSportsLeague] = []
+        var seen = Set<IPTVSportsLeague>()
+        for league in requestedLeagues where league != .all {
+            if seen.insert(league).inserted {
+                requestedOrder.append(league)
+            }
+        }
+        guard !requestedOrder.isEmpty else { return [] }
+
         let now = Date()
-        if !forceRefresh,
-           let lastFetchedAt,
-           now.timeIntervalSince(lastFetchedAt) < Self.cacheLifetime,
-           !cachedEvents.isEmpty {
-            return cachedEvents
+        let leaguesToFetch = requestedOrder.filter { league in
+            guard !forceRefresh, let cached = cachedEventsByLeague[league] else {
+                return true
+            }
+            return now.timeIntervalSince(cached.fetchedAt) >= Self.cacheLifetime
         }
 
-        let leagues = IPTVSportsLeague.fetchableLeagues
-        var collected: [IPTVSportsEvent] = []
+        if !leaguesToFetch.isEmpty {
+            await withTaskGroup(of: (IPTVSportsLeague, [IPTVSportsEvent]?).self) { group in
+                let maxConcurrent = 4
+                var nextIdx = 0
 
-        await withTaskGroup(of: [IPTVSportsEvent].self) { group in
-            let maxConcurrent = 4
-            var nextIdx = 0
-
-            func enqueue(_ league: IPTVSportsLeague) {
-                group.addTask { [session] in
-                    guard let path = league.espnPath,
-                          let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/\(path)/scoreboard") else {
-                        return []
+                func enqueue(_ league: IPTVSportsLeague) {
+                    group.addTask { [session] in
+                        guard let path = league.espnPath,
+                              let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/\(path)/scoreboard") else {
+                            return (league, nil)
+                        }
+                        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                        request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+                        guard let (data, response) = try? await session.data(for: request),
+                              let http = response as? HTTPURLResponse,
+                              (200..<300).contains(http.statusCode) else {
+                            return (league, nil)
+                        }
+                        return (league, IPTVSportsChannelMatcher.parseESPNScoreboard(data: data, league: league))
                     }
-                    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-                    request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
-                    guard let (data, response) = try? await session.data(for: request),
-                          let http = response as? HTTPURLResponse,
-                          (200..<300).contains(http.statusCode) else {
-                        return []
-                    }
-                    return IPTVSportsChannelMatcher.parseESPNScoreboard(data: data, league: league)
                 }
-            }
 
-            while nextIdx < min(leagues.count, maxConcurrent) {
-                enqueue(leagues[nextIdx])
-                nextIdx += 1
-            }
-
-            while let leagueEvents = await group.next() {
-                collected.append(contentsOf: leagueEvents)
-                if nextIdx < leagues.count {
-                    enqueue(leagues[nextIdx])
+                while nextIdx < min(leaguesToFetch.count, maxConcurrent) {
+                    enqueue(leaguesToFetch[nextIdx])
                     nextIdx += 1
                 }
+
+                while let (league, maybeEvents) = await group.next() {
+                    if let events = maybeEvents {
+                        if !events.isEmpty || cachedEventsByLeague[league] == nil {
+                            cachedEventsByLeague[league] = CachedLeagueEvents(fetchedAt: Date(), events: events)
+                        }
+                    }
+                    if nextIdx < leaguesToFetch.count {
+                        enqueue(leaguesToFetch[nextIdx])
+                        nextIdx += 1
+                    }
+                }
             }
         }
 
-        let sorted = collected.sorted { lhs, rhs in
+        let rankByLeague = Dictionary(uniqueKeysWithValues: requestedOrder.enumerated().map { ($1, $0) })
+        let collected = requestedOrder.flatMap { cachedEventsByLeague[$0]?.events ?? [] }
+
+        return collected.sorted { lhs, rhs in
             if lhs.state != rhs.state {
                 if lhs.state == .live { return true }
                 if rhs.state == .live { return false }
                 if lhs.state == .upcoming { return true }
                 return false
             }
+            let lhsRank = rankByLeague[lhs.league] ?? Int.max
+            let rhsRank = rankByLeague[rhs.league] ?? Int.max
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
             return lhs.startDate < rhs.startDate
         }
-
-        if !sorted.isEmpty {
-            cachedEvents = sorted
-            lastFetchedAt = Date()
-        }
-        return sorted.isEmpty ? cachedEvents : sorted
     }
 }

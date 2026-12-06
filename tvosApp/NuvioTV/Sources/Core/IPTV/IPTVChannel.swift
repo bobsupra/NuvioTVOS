@@ -173,6 +173,27 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
         }
     }
 
+    func availability(for sourceIDs: [UUID], profileID: String) -> (hasMovies: Bool, hasSeries: Bool) {
+        lock.withLock {
+            guard self.profileID == profileID else { return (false, false) }
+            let hasMovies = sourceIDs.contains { !(moviesBySource[$0] ?? []).isEmpty }
+            let hasSeries = sourceIDs.contains { !(seriesBySource[$0] ?? []).isEmpty }
+            return (hasMovies, hasSeries)
+        }
+    }
+
+    func firstSourceID(with kind: IPTVVODKind, among sourceIDs: [UUID], profileID: String) -> UUID? {
+        lock.withLock {
+            guard self.profileID == profileID else { return nil }
+            switch kind {
+            case .movie:
+                return sourceIDs.first { !(moviesBySource[$0] ?? []).isEmpty }
+            case .series:
+                return sourceIDs.first { !(seriesBySource[$0] ?? []).isEmpty }
+            }
+        }
+    }
+
     func store(
         items: [IPTVVODItem],
         kind: IPTVVODKind,
@@ -228,7 +249,7 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
     func syncConfiguredSources(profileID: String, force: Bool = false) async {
         guard !profileID.isEmpty else { return }
         let sources = ((try? IPTVSourceStore().load(profileID: profileID)) ?? [])
-            .filter { $0.kind == .xtream || $0.kind == .stalker }
+            .filter { $0.isEnabled && ($0.kind == .xtream || $0.kind == .stalker) }
 
         lock.withLock {
             ensureProfileLocked(profileID)

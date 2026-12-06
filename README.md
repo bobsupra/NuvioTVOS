@@ -43,27 +43,28 @@
 
 Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/NuvioTVOS/releases), then sideload it with Xcode, Apple Configurator, or your preferred tool. See the release notes for known issues.
 
-> **AltStore / SideStore / Feather Source:** Add `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` · [Add to AltStore](altstore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Add to SideStore](sidestore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Install with BeamIPA (macOS)](https://beamipa.app/install?repo=bobsupra/NuvioTVOS)
+> **AltStore / SideStore / Feather Source:** Add `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` · [Add to AltStore](altstore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Add to SideStore](sidestore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Install with BeamIPA (macOS & Windows)](https://beamipa.app/install?repo=bobsupra/NuvioTVOS)
 
 > **New beta alerts:** [Manage notifications](https://github.com/bobsupra/NuvioTVOS/subscription) → choose **Custom → Releases**.
 
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.5.5** is the latest tvOS release.
+**Beta 3.5.6** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.5/NuvioTV-3.5.5-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.5) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.6/NuvioTV-3.5.6-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.6) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.5.5
+### New in Beta 3.5.6
 
-- **Usenet Powerhouse & Archives:** Added ARM64 NEON yEnc decoding with hardware zlib CRC32, password-protected/nested RAR & stored 7z playback, Blu-ray/DVD `.iso` streaming, server connection/port tuning, optional NNTP pipelining, archive-aware availability checks, and smarter failover.
-- **Playback, HDR10 & Audio:** Kept heavy optional stages off the active playback path for smoother high-bitrate remuxes, added HDR10 tone-mapping & DV-on-HDR10 controls, binaural/spatial audio options, VideoToolbox-gated **Prefer AV1 Sources**, **Skip Ending** next-episode fix, and a compact two-column Debug HUD.
-- **Stream List, Badges & AIOStreams:** Added multi-pack **Manage Badges** with live preview and **Badge Spacing**, customizable stream card title size/weight, reorderable built-in AIOStreams add-on, optional persistent setup URL, and faster badge/subtitle matching.
-- **Home, Details & IPTV:** Added app-wide **Card Size** presets, Jellyfin BoxSet & focused-hero collections, uniform hero logos, **Focused Button Title** enabled by default, scrollable long reviews with focus restoration, and AetherEngine inline IPTV previews.
-- **Sync, Profiles & Housekeeping:** Improved aired Up Next tracking (Trakt, Simkl, MDBList), missed Trakt pause recovery on next launch, zero-touch Plex/Jellyfin/SMB auto-sync, external-player profile skip, instant cached Calendar loading, and stale Core ML cache cleanup.
+- **CloudStream Extensions on Apple TV (CS3Bridge):** Add CloudStream repositories in **Settings → Plugins**; extensions convert on-device and run via OpenJDK Zero VM + `cs3_engine` with catalogs, search, streams, `WKWebView` resolver support, and per-extension settings.
+- **Synchronized External Audio Tracks:** Play separate VOD dub/audio streams alongside your primary Dolby Vision/HDR10+ video in AetherEngine with automatic acoustic sync, manual offset tuning, and **Preferred Secondary Audio** settings.
+- **IPTV Multiview, Sports Hub, Catch-Up & VOD:** Added multi-channel **Multiview**, **Sports Hub** with per-profile league preferences, Stalker/MAC portal support, TV archive catch-up, Movies/Series VOD indexing, and Phone Setup onboarding.
+- **Usenet Disc Folders, Subtitles & Priorities:** Stream Blu-ray `BDMV` folders as full discs, auto-load `.srt`/`.ass`/`.sub` subtitle files from NZBs, start big stored RAR sets in 3 volumes, and configure priority tiers (1–5) for shared/backup servers.
+- **Playback, Subtitles & Sources Panel:** Keeps movies full screen until playback ends with a corner post-play preview, adds Debug HUD speed & cache readouts, renders rich stream cards in the in-player Sources panel, and restores reading-order punctuation on pre-flipped Hebrew/Arabic subtitles.
+- **Sidebar Collections, Progressive Search & Accessibility:** Added Collections to the sidebar, progressive non-blocking search with persistent history, **Show Poster** & **Show current time** toggles, conditional HTTP add-on caching, and **Reduce Transparency** / **Increase Contrast** support.
 
 ### Built-in Player
 

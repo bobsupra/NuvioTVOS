@@ -259,6 +259,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Audio tracks from the side demuxer, snapshotted at `start()`. Empty for muxed-audio sessions.
     public private(set) var companionAudioTracks: [TrackInfo] = []
 
+    /// Optional separate VOD audio source played alongside the main video via `sideAudioDemuxer`.
+    private let externalAudioSource: ExternalAudioSource?
+
+    /// Audio tracks discovered in `externalAudioSource`, snapshotted at `start()`.
+    public private(set) var externalAudioTracks: [TrackInfo] = []
+    public private(set) var activeExternalAudioTrackIndex: Int?
+
+    /// Start-time normalization + explicit offset applied to VOD `sideAudioDemuxer` packet timestamps.
+    private var sideAudioTimelineShiftSeconds: Double = 0
+    private var mainVideoStartSeconds: Double = 0
+    private var sideAudioStartSeconds: Double = 0
+
     var videoStreamIndex: Int32 = -1
     var savedVideoConfig: HLSSegmentProducer.StreamConfig?
     var savedAudioConfig: HLSSegmentProducer.AudioConfig?
@@ -1082,7 +1094,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// custom IO, a sequential origin or carries a companion audio rendition.
     var parkingKey: ParkedSegmentSession.Key? {
         guard let options = parkingOptions, !isLiveSession, sourceReopenableByURL, !sequentialOrigin,
-              companionAudioReader == nil else { return nil }
+              companionAudioReader == nil, externalAudioSource == nil else { return nil }
         return ParkedSegmentSession.Key(
             url: sourceURL,
             options: options,
@@ -1395,6 +1407,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         liveReopenURL: (@Sendable (URL) -> URL?)? = nil,
         refusalBooksURL: URL? = nil,
         companionAudioReader: IOReader? = nil,
+        externalAudioSource: ExternalAudioSource? = nil,
         liveSourceAnnouncesDiscontinuities: Bool = false,
         probesize: Int64? = nil,
         maxAnalyzeDuration: Int64? = nil,
@@ -1482,6 +1495,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.customSourceReopenFactory = customSourceReopenFactory
         self.liveReopenURL = liveReopenURL
         self.companionAudioReader = companionAudioReader
+        self.externalAudioSource = externalAudioSource
         self.liveSourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         self.forwardWindowSegments = Self.clampedForwardWindow(forwardBufferSegments)
         self.requestedSessionCacheBudgetBytes = sessionCacheByteBudget.map { max(0, $0) }
@@ -1621,6 +1635,66 @@ public final class HLSVideoEngine: @unchecked Sendable {
             category: .session
         )
         return side
+    }
+
+    /// Open a separate VOD audio source via FFmpeg `Demuxer` and install it as `sideAudioDemuxer`.
+    private func openExternalAudio(_ source: ExternalAudioSource) throws -> Demuxer {
+        let side = Demuxer()
+        do {
+            try side.open(
+                url: source.url,
+                extraHeaders: source.httpHeaders,
+                profile: .playback,
+                isLive: false
+            )
+        } catch {
+            side.close()
+            throw HLSVideoEngineError.openFailed(reason: "external audio open failed (\(error))")
+        }
+        guard side.audioStreamIndex >= 0 || side.firstAudioStreamIndexByType >= 0 else {
+            side.close()
+            throw HLSVideoEngineError.openFailed(reason: "external audio source has no audio stream")
+        }
+        restartLock.lock()
+        sideAudioDemuxer = side
+        restartLock.unlock()
+        externalAudioTracks = side.audioTrackInfos()
+        EngineLog.emit(
+            "[HLSVideoEngine] external audio opened: tracks=\(externalAudioTracks.count) "
+            + "defaultStream=\(side.audioStreamIndex) offset=\(String(format: "%+.3fs", source.offsetSeconds))",
+            category: .session
+        )
+        return side
+    }
+
+    private func seekSideAudioDemuxer(_ side: Demuxer, forMainTargetSeconds targetMainSeconds: Double) {
+        let offset = ExternalAudioSource.clampOffset(externalAudioSource?.offsetSeconds ?? 0)
+        // Subtract 0.5 s so a coarse audio-container frame landing is caught and trimmed cleanly
+        // by `restartTargetAudioDts` instead of starting late.
+        let sideTarget = max(0, (targetMainSeconds - mainVideoStartSeconds) - offset + sideAudioStartSeconds - 0.5)
+        _ = side.seek(to: sideTarget)
+    }
+
+    private func primeExternalAudioMoovFrameIfNeeded(
+        side: Demuxer,
+        audioStreamIndex: Int32,
+        codecID: AVCodecID
+    ) -> [UInt8]? {
+        guard MP4SegmentMuxer.audioNeedsParsedPacketForMoov(codecID) else { return nil }
+        var attempts = 0
+        while attempts < 128 {
+            attempts += 1
+            guard let pkt = try? side.readPacket() else { break }
+            defer {
+                var p: UnsafeMutablePointer<AVPacket>? = pkt
+                av_packet_free(&p)
+            }
+            if pkt.pointee.stream_index == audioStreamIndex,
+               let data = pkt.pointee.data, pkt.pointee.size > 0 {
+                return Array(UnsafeBufferPointer(start: data, count: Int(pkt.pointee.size)))
+            }
+        }
+        return nil
     }
 
     /// Host override for LL-HLS blocking-reload (`LoadOptions.liveBlockingReload`); nil = auto (#167).
@@ -2506,6 +2580,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         //     Without muxed audio a companion failure fails the load so the host falls back to
         //     server-muxed. With it the session keeps the muxed track, which is what it played before.
         let audioDem: Demuxer
+        var usingExternalAudioDemuxer = false
         if isLiveSession, let companion = companionAudioReader {
             let muxedFallback = dem.audioStreamIndex >= 0 ? dem : nil
             do {
@@ -2518,6 +2593,21 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     category: .session)
                 audioDem = muxedFallback
             }
+        } else if !isLiveSession, let ext = externalAudioSource {
+            let muxedFallback = dem.audioStreamIndex >= 0 ? dem : nil
+            do {
+                audioDem = try openExternalAudio(ext)
+                usingExternalAudioDemuxer = true
+            } catch let error as HLSVideoEngineError {
+                guard let muxedFallback else { throw error }
+                EngineLog.emit(
+                    "[HLSVideoEngine] external audio unusable (\(error)); keeping primary audio "
+                    + "(stream \(muxedFallback.audioStreamIndex))",
+                    category: .session)
+                audioDem = muxedFallback
+                externalAudioTracks = []
+                activeExternalAudioTrackIndex = nil
+            }
         } else {
             audioDem = dem
         }
@@ -2527,7 +2617,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var autoAudioStreamIndex = audioDem.audioStreamIndex
         // av_find_best_stream skips streams with empty codecpar (live TS probe bails early, -1381258232).
         // Fall back to first audio-type stream so the AAC repair below is reachable.
-        if autoAudioStreamIndex < 0, isLiveSession {
+        if autoAudioStreamIndex < 0, isLiveSession || usingExternalAudioDemuxer {
             let byType = audioDem.firstAudioStreamIndexByType
             if byType >= 0 {
                 EngineLog.emit(
@@ -2540,7 +2630,15 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         }
         let audioStreamIndex: Int32
-        if let override = audioSourceStreamIndexOverride {
+        if usingExternalAudioDemuxer {
+            if let extTrack = externalAudioSource?.trackIndex.map(Int32.init),
+               Self.isAudioStream(demuxer: audioDem, index: extTrack) {
+                audioStreamIndex = extTrack
+            } else {
+                audioStreamIndex = autoAudioStreamIndex
+            }
+            activeExternalAudioTrackIndex = audioStreamIndex >= 0 ? Int(audioStreamIndex) : nil
+        } else if let override = audioSourceStreamIndexOverride {
             if Self.isAudioStream(demuxer: audioDem, index: override) {
                 audioStreamIndex = override
                 EngineLog.emit(
@@ -2556,6 +2654,32 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         } else {
             audioStreamIndex = autoAudioStreamIndex
+        }
+
+        if usingExternalAudioDemuxer,
+           let ext = externalAudioSource,
+           audioStreamIndex >= 0,
+           let sideAudioStream = audioDem.stream(at: audioStreamIndex) {
+            let vTb = videoTimeBase
+            mainVideoStartSeconds = (vTb.num > 0 && vTb.den > 0)
+                ? Double(firstKeyframePts) * Double(vTb.num) / Double(vTb.den) : 0
+            let sTb = sideAudioStream.pointee.time_base
+            let rawSideStart = sideAudioStream.pointee.start_time
+            sideAudioStartSeconds = (rawSideStart != Int64.min && sTb.num > 0 && sTb.den > 0)
+                ? Double(rawSideStart) * Double(sTb.num) / Double(sTb.den) : 0
+            sideAudioTimelineShiftSeconds =
+                (mainVideoStartSeconds - sideAudioStartSeconds) + ExternalAudioSource.clampOffset(ext.offsetSeconds)
+            if ext.offsetSeconds > 0, sessionAudioMoovPrimeFrame == nil {
+                sessionAudioMoovPrimeFrame = primeExternalAudioMoovFrameIfNeeded(
+                    side: audioDem,
+                    audioStreamIndex: audioStreamIndex,
+                    codecID: sideAudioStream.pointee.codecpar.pointee.codec_id
+                )
+            }
+        } else {
+            sideAudioTimelineShiftSeconds = 0
+            mainVideoStartSeconds = 0
+            sideAudioStartSeconds = 0
         }
         var streamCopyAudio: HLSSegmentProducer.AudioConfig?
         var bridgePreferred = false
@@ -3023,6 +3147,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 prod.positionBeforeFirstRead = { seek(dem) }
             } else {
                 seek(dem)
+            }
+        }
+        if !isLiveSession, let side = sideAudioDemuxer, let ext = externalAudioSource {
+            let vTb = savedVideoConfig?.timeBase ?? AVRational(num: 1, den: 1000)
+            let mainTargetSeconds: Double = {
+                if initialProducerBaseIndex > 0, initialProducerBaseIndex < plan.count,
+                   vTb.num > 0, vTb.den > 0 {
+                    return Double(plan[initialProducerBaseIndex].startPts) * Double(vTb.num) / Double(vTb.den)
+                }
+                return mainVideoStartSeconds
+            }()
+            if initialProducerBaseIndex > 0 || ext.offsetSeconds < -0.25 || sessionAudioMoovPrimeFrame != nil {
+                seekSideAudioDemuxer(side, forMainTargetSeconds: mainTargetSeconds)
             }
         }
         // #416: the pump harvests every subtitle packet it demuxes, so where it OPENS is where its
@@ -4597,6 +4734,7 @@ hasIFrameRendition: Bool = false,
             video: cfg,
             audio: savedAudioConfig,
             sideAudioDemuxer: sideAudioDemuxer,
+            sideAudioTimelineShiftSeconds: sideAudioTimelineShiftSeconds,
             cache: cache,
             baseIndex: baseIndex,
             targetSegmentDurationSeconds: liveCutTargetSeconds,
@@ -6265,6 +6403,10 @@ hasIFrameRendition: Bool = false,
         }
         // AE#782: after the seek, so a container whose seek reads (a TS bisection) spends none of it.
         activeDem.notePlaybackRepositioned()
+        if !isLiveSession, let side = sideAudioDemuxer {
+            let mainTargetSeconds = Double(targetStartPts) * Double(videoTb.num) / Double(videoTb.den)
+            seekSideAudioDemuxer(side, forMainTargetSeconds: mainTargetSeconds)
+        }
         // Re-arm bridge PTS rebase so the encoder timeline starts from the new demuxer cursor.
         ab?.startSegment()
         seekMs = msSince(seekStart)

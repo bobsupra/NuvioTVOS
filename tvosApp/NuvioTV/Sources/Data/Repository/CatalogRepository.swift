@@ -89,6 +89,31 @@ struct CatalogSearchOutcome {
     }
 }
 
+struct CatalogSearchProgress: @unchecked Sendable {
+    let results: [NuvioMeta]
+    let isFinal: Bool
+    let isComplete: Bool
+    let reason: CatalogSearchReason?
+
+    init(
+        results: [NuvioMeta],
+        isFinal: Bool,
+        isComplete: Bool,
+        reason: CatalogSearchReason? = nil
+    ) {
+        self.results = results
+        self.isFinal = isFinal
+        self.isComplete = isComplete
+        if let reason {
+            self.reason = reason
+        } else if isFinal && results.isEmpty {
+            self.reason = isComplete ? .noResults : .requestFailed
+        } else {
+            self.reason = nil
+        }
+    }
+}
+
 private let catalogSearchLogger = Logger(subsystem: "com.pyksel.nuviotvos", category: "search")
 
 private func logCatalogSearchOutcome(
@@ -169,6 +194,10 @@ protocol CatalogRepository {
     /// Search while preserving whether every configured source completed.
     func searchWithOutcome(query: String) async throws -> CatalogSearchOutcome
 
+    /// Progressive search: yields merged results as individual sources respond,
+    /// followed by a final progress event once all sources settle.
+    func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error>
+
     /// Browse catalog with pagination and filters
     func browseCatalog(
         contentType: String,
@@ -246,6 +275,34 @@ extension CatalogRepository {
 
     func searchWithOutcome(query: String) async throws -> CatalogSearchOutcome {
         CatalogSearchOutcome(results: try await search(query: query), isComplete: true)
+    }
+
+    func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let outcome = try await self.searchWithOutcome(query: query)
+                    guard !Task.isCancelled else {
+                        continuation.finish()
+                        return
+                    }
+                    continuation.yield(CatalogSearchProgress(
+                        results: outcome.results,
+                        isFinal: true,
+                        isComplete: outcome.isComplete,
+                        reason: outcome.reason
+                    ))
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
     }
 
     func getDiscoverSources() async -> [DiscoverCatalogOption] { [] }
@@ -2675,191 +2732,292 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     func searchWithOutcome(query: String) async throws -> CatalogSearchOutcome {
+        var finalOutcome: CatalogSearchOutcome?
+        for try await progress in searchProgressively(query: query) where progress.isFinal {
+            finalOutcome = CatalogSearchOutcome(
+                results: progress.results,
+                isComplete: progress.isComplete,
+                reason: progress.reason
+            )
+        }
+        return finalOutcome ?? CatalogSearchOutcome(results: [], isComplete: false)
+    }
+
+    private func fetchSearchTargetWithTimeout(
+        baseURL: URL,
+        type: String,
+        catalogId: String,
+        query: String,
+        isAddon: Bool
+    ) async -> (items: [NuvioMeta], succeeded: Bool) {
+        guard !Task.isCancelled else { return ([], false) }
+        do {
+            let items: [NuvioMeta] = try await withThrowingTaskGroup(of: [NuvioMeta].self) { fetchGroup in
+                fetchGroup.addTask {
+                    try await self.fetchCatalog(
+                        sourceBaseURL: baseURL,
+                        type: type,
+                        catalogId: catalogId,
+                        skip: nil,
+                        search: query,
+                        genre: nil
+                    )
+                }
+                fetchGroup.addTask {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                    try Task.checkCancellation()
+                    throw URLError(.timedOut)
+                }
+                guard let first = try await fetchGroup.next() else { return [] }
+                fetchGroup.cancelAll()
+                return first
+            }
+            let tagged = isAddon ? items.map { $0.withIsFromAddon(true) } : items
+            return (tagged, true)
+        } catch {
+            return ([], false)
+        }
+    }
+
+    func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error> {
+        enum SearchProgressEvent: @unchecked Sendable {
+            case aniList(AniListService.SearchResult)
+            case manifestResolved(advertisedCatalogs: Int, searchCapableCatalogs: Int)
+            case manifestFailed
+            case target(addonRank: Int, catalogIndex: Int, items: [NuvioMeta], succeeded: Bool)
+        }
+
+        struct SearchSlotKey: Hashable, Comparable {
+            let addonRank: Int
+            let catalogIndex: Int
+
+            static func < (lhs: SearchSlotKey, rhs: SearchSlotKey) -> Bool {
+                if lhs.addonRank != rhs.addonRank {
+                    return lhs.addonRank < rhs.addonRank
+                }
+                return lhs.catalogIndex < rhs.catalogIndex
+            }
+        }
+
         let metadataContext = Self.metadataCacheContext
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return CatalogSearchOutcome(results: [], isComplete: true)
-        }
-        // Settings → Integrations → AniList: anime straight from AniList, beside the add-ons.
-        async let aniListSearch = AniListService.search(trimmed)
-
-        struct SearchTarget {
-            let addonName: String
-            let baseURL: URL
-            let type: String
-            let catalogId: String
-            let isAddon: Bool
+            return AsyncThrowingStream { continuation in
+                continuation.yield(CatalogSearchProgress(results: [], isFinal: true, isComplete: true))
+                continuation.finish()
+            }
         }
 
-        var targets: [SearchTarget] = []
         let builtInCinemetaManifestURL = baseURL.appendingPathComponent("manifest.json")
         let candidateURLs = Self.configuredStreamAddonManifestURLs.filter {
             $0.absoluteString.caseInsensitiveCompare(builtInCinemetaManifestURL.absoluteString) != .orderedSame
         }
-        let configuredManifestCount = candidateURLs.count
-        var decodedManifestCount = 0
-        var decodedAddonSourceCount = 0
-        var missingManifestCount = 0
-        var advertisedCatalogCount = 0
-        var searchCapableCatalogCount = 0
-
-        // Cinemeta searches through /top, but that endpoint serves general
-        // search independently of Home catalog visibility.
         let cinemetaVisible = Self.isCinemetaEnabled
-        if cinemetaVisible {
-            for type in ["movie", "series"] {
-                targets.append(SearchTarget(
-                    addonName: Self.cinemetaDisplayName,
-                    baseURL: baseURL,
-                    type: type,
-                    catalogId: "top",
-                    isAddon: false
-                ))
-            }
-        }
+        let cinemetaBaseURL = baseURL
+        let configuredManifestCount = candidateURLs.count
 
-        // 2. Discover search-capable targets from configured add-ons in parallel
-        // with a short deadline (2.5s) so slow/offline add-on hosts never stall search.
-        if !candidateURLs.isEmpty {
-            let manifests = await loadSearchManifestsWithinDeadline(urls: candidateURLs, seconds: 2.5)
-            decodedManifestCount = manifests.count
-            missingManifestCount = candidateURLs.filter { manifests[$0] == nil }.count
+        return AsyncThrowingStream { continuation in
+            let (events, eventContinuation) = AsyncStream<SearchProgressEvent>.makeStream()
 
-            for manifestURL in candidateURLs {
-                guard let manifest = manifests[manifestURL] else { continue }
-                decodedAddonSourceCount += 1
+            let producer = Task {
+                await withTaskGroup(of: Void.self) { group in
+                    // Settings → Integrations → AniList: anime straight from AniList, beside the add-ons.
+                    group.addTask {
+                        let aniList = await AniListService.search(trimmed)
+                        guard !Task.isCancelled else { return }
+                        eventContinuation.yield(.aniList(aniList))
+                    }
 
-                let sourceBaseURL = manifestURL.lastPathComponent.lowercased() == "manifest.json"
-                    ? manifestURL.deletingLastPathComponent()
-                    : manifestURL
+                    // Built-in Cinemeta searches immediately without waiting for add-on manifests.
+                    if cinemetaVisible {
+                        for (idx, type) in ["movie", "series"].enumerated() {
+                            group.addTask {
+                                let result = await self.fetchSearchTargetWithTimeout(
+                                    baseURL: cinemetaBaseURL,
+                                    type: type,
+                                    catalogId: "top",
+                                    query: trimmed,
+                                    isAddon: false
+                                )
+                                guard !Task.isCancelled else { return }
+                                eventContinuation.yield(
+                                    .target(addonRank: 0, catalogIndex: idx, items: result.items, succeeded: result.succeeded)
+                                )
+                            }
+                        }
+                    }
 
-                let addonName = Self.streamAddonDisplayName(for: manifestURL, manifestName: manifest.displayName)
-                let catalogs = manifest.catalogs ?? []
-                advertisedCatalogCount += catalogs.count
-                for catalog in catalogs where catalog.supportsSearch {
-                    searchCapableCatalogCount += 1
-                    targets.append(
-                        SearchTarget(
-                            addonName: addonName,
-                            baseURL: sourceBaseURL,
-                            type: catalog.type,
-                            catalogId: catalog.id,
-                            isAddon: true
-                        )
-                    )
+                    // Discover each add-on's search-capable catalogs independently with a 2.5s manifest deadline
+                    // so fast add-ons start and return results without waiting for slow/offline add-ons.
+                    for (addonIdx, manifestURL) in candidateURLs.enumerated() {
+                        group.addTask {
+                            guard !Task.isCancelled else { return }
+                            let manifests = await self.loadSearchManifestsWithinDeadline(urls: [manifestURL], seconds: 2.5)
+                            guard !Task.isCancelled else { return }
+                            guard let manifest = manifests[manifestURL] else {
+                                eventContinuation.yield(.manifestFailed)
+                                return
+                            }
+
+                            let sourceBaseURL = manifestURL.lastPathComponent.lowercased() == "manifest.json"
+                                ? manifestURL.deletingLastPathComponent()
+                                : manifestURL
+                            let catalogs = manifest.catalogs ?? []
+                            let searchCatalogs = catalogs.filter(\.supportsSearch)
+                            eventContinuation.yield(
+                                .manifestResolved(
+                                    advertisedCatalogs: catalogs.count,
+                                    searchCapableCatalogs: searchCatalogs.count
+                                )
+                            )
+
+                            guard !searchCatalogs.isEmpty else { return }
+                            await withTaskGroup(of: Void.self) { catalogGroup in
+                                for (catIdx, catalog) in searchCatalogs.enumerated() {
+                                    catalogGroup.addTask {
+                                        let result = await self.fetchSearchTargetWithTimeout(
+                                            baseURL: sourceBaseURL,
+                                            type: catalog.type,
+                                            catalogId: catalog.id,
+                                            query: trimmed,
+                                            isAddon: true
+                                        )
+                                        guard !Task.isCancelled else { return }
+                                        eventContinuation.yield(
+                                            .target(
+                                                addonRank: addonIdx + 1,
+                                                catalogIndex: catIdx,
+                                                items: result.items,
+                                                succeeded: result.succeeded
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+                eventContinuation.finish()
             }
-        }
 
-        // Do not silently re-enable Cinemeta when the user explicitly disabled it.
-        guard !targets.isEmpty else {
-            let aniListOnly = await aniListSearch
-            if !aniListOnly.items.isEmpty {
-                cacheMetadata(aniListOnly.items, context: metadataContext)
-                return CatalogSearchOutcome(results: aniListOnly.items, isComplete: missingManifestCount == 0)
-            }
-            let isComplete = missingManifestCount == 0 && !aniListOnly.failed
-            let reason: CatalogSearchReason
-            if missingManifestCount > 0 || aniListOnly.failed {
-                reason = .requestFailed
-            } else if decodedAddonSourceCount == 0 && !cinemetaVisible {
-                reason = .noActiveAddons
-            } else {
-                reason = .noSearchCatalogs
-            }
-            if !Task.isCancelled {
+            let consumer = Task {
+                var itemsBySlot: [SearchSlotKey: [NuvioMeta]] = [:]
+                var aniListResults = AniListService.SearchResult.empty
+                var decodedManifestCount = 0
+                var decodedAddonSourceCount = 0
+                var missingManifestCount = 0
+                var advertisedCatalogCount = 0
+                var searchCapableCatalogCount = 0
+                var selectedTargets = cinemetaVisible ? 2 : 0
+                var failedTargetCount = 0
+
+                func mergedResults() -> [NuvioMeta] {
+                    var addonResults = itemsBySlot.keys.sorted().flatMap { itemsBySlot[$0] ?? [] }
+                    if AniListSettings.hidesCinemetaDuplicates, !aniListResults.items.isEmpty {
+                        // Cinemeta's copy of an anime AniList found too.
+                        addonResults.removeAll { $0.isFromAddon != true && aniListResults.matches($0) }
+                    }
+                    // AniList's cards keep their own id and nothing else: merging them with an add-on's
+                    // copy would hand them its IMDb id.
+                    return aniListResults.items + Self.deduplicatedSearchResults(addonResults)
+                }
+
+                for await event in events {
+                    guard !Task.isCancelled else { break }
+                    var hasNewItems = false
+                    switch event {
+                    case .aniList(let result):
+                        aniListResults = result
+                        hasNewItems = !result.items.isEmpty
+                    case .manifestResolved(let advertised, let searchCapable):
+                        decodedManifestCount += 1
+                        decodedAddonSourceCount += 1
+                        advertisedCatalogCount += advertised
+                        searchCapableCatalogCount += searchCapable
+                        selectedTargets += searchCapable
+                    case .manifestFailed:
+                        missingManifestCount += 1
+                    case .target(let addonRank, let catalogIndex, let items, let succeeded):
+                        if !succeeded {
+                            failedTargetCount += 1
+                        } else if !items.isEmpty {
+                            itemsBySlot[SearchSlotKey(addonRank: addonRank, catalogIndex: catalogIndex)] = items
+                            hasNewItems = true
+                        }
+                    }
+
+                    if hasNewItems, !Task.isCancelled {
+                        let current = mergedResults()
+                        if !current.isEmpty {
+                            self.cacheMetadata(current, context: metadataContext)
+                            continuation.yield(CatalogSearchProgress(
+                                results: current,
+                                isFinal: false,
+                                isComplete: false,
+                                reason: nil
+                            ))
+                        }
+                    }
+                }
+
+                guard !Task.isCancelled else {
+                    continuation.finish()
+                    return
+                }
+
+                let deduplicated = mergedResults()
+                if !deduplicated.isEmpty {
+                    self.cacheMetadata(deduplicated, context: metadataContext)
+                }
+
+                let isComplete: Bool
+                let reason: CatalogSearchReason?
+                if selectedTargets == 0 {
+                    if !aniListResults.items.isEmpty {
+                        isComplete = missingManifestCount == 0
+                        reason = nil
+                    } else {
+                        isComplete = missingManifestCount == 0 && !aniListResults.failed
+                        if missingManifestCount > 0 || aniListResults.failed {
+                            reason = .requestFailed
+                        } else if decodedAddonSourceCount == 0 && !cinemetaVisible {
+                            reason = .noActiveAddons
+                        } else {
+                            reason = .noSearchCatalogs
+                        }
+                    }
+                } else {
+                    isComplete = missingManifestCount == 0 && failedTargetCount == 0 && !aniListResults.failed
+                    reason = deduplicated.isEmpty ? (isComplete ? .noResults : .requestFailed) : nil
+                }
+
                 logCatalogSearchOutcome(
                     configuredManifests: configuredManifestCount,
                     decodedManifests: decodedManifestCount,
                     missingManifests: missingManifestCount,
                     advertisedCatalogs: advertisedCatalogCount,
                     searchCapableCatalogs: searchCapableCatalogCount,
-                    selectedTargets: 0,
-                    failedTargets: 0,
-                    totalResults: 0,
+                    selectedTargets: selectedTargets,
+                    failedTargets: failedTargetCount,
+                    totalResults: deduplicated.count,
                     isComplete: isComplete
                 )
+
+                continuation.yield(CatalogSearchProgress(
+                    results: deduplicated,
+                    isFinal: true,
+                    isComplete: isComplete,
+                    reason: reason
+                ))
+                continuation.finish()
             }
-            return CatalogSearchOutcome(results: [], isComplete: isComplete, reason: reason)
-        }
 
-        guard !Task.isCancelled else {
-            return CatalogSearchOutcome(results: [], isComplete: false)
-        }
-
-        // 3. Query all targets concurrently with bounded timeout per target (5s)
-        typealias TargetResult = (index: Int, items: [NuvioMeta], succeeded: Bool)
-        let targetResults = await withTaskGroup(of: TargetResult.self, returning: [TargetResult].self) { group in
-            for (index, target) in targets.enumerated() {
-                group.addTask {
-                    guard !Task.isCancelled else { return (index, [], false) }
-                    do {
-                        let items: [NuvioMeta] = try await withThrowingTaskGroup(of: [NuvioMeta].self) { fetchGroup in
-                            fetchGroup.addTask {
-                                try await self.fetchCatalog(
-                                    sourceBaseURL: target.baseURL,
-                                    type: target.type,
-                                    catalogId: target.catalogId,
-                                    skip: nil,
-                                    search: trimmed,
-                                    genre: nil
-                                )
-                            }
-                            fetchGroup.addTask {
-                                try await Task.sleep(nanoseconds: 5_000_000_000)
-                                try Task.checkCancellation()
-                                throw URLError(.timedOut)
-                            }
-                            guard let first = try await fetchGroup.next() else { return [] }
-                            fetchGroup.cancelAll()
-                            return first
-                        }
-                        let tagged = target.isAddon ? items.map { $0.withIsFromAddon(true) } : items
-                        return (index, tagged, true)
-                    } catch {
-                        return (index, [], false)
-                    }
-                }
+            continuation.onTermination = { _ in
+                producer.cancel()
+                consumer.cancel()
+                eventContinuation.finish()
             }
-            var completed: [TargetResult] = []
-            for await result in group {
-                completed.append(result)
-            }
-            return completed.sorted { $0.index < $1.index }
         }
-
-        guard !Task.isCancelled else {
-            return CatalogSearchOutcome(results: [], isComplete: false)
-        }
-
-        // Return fast, deduplicated search results immediately.
-        // Background enrichment (SearchResultEnrichment) handles artwork & TMDB localization
-        // asynchronously for visible cards without blocking the search spinner.
-        let failedTargetCount = targetResults.filter { !$0.succeeded }.count
-        let aniListResults = await aniListSearch
-        var addonResults = targetResults.flatMap { $0.items }
-        if AniListSettings.hidesCinemetaDuplicates, !aniListResults.items.isEmpty {
-            // Cinemeta's copy of an anime AniList found too.
-            addonResults.removeAll { $0.isFromAddon != true && aniListResults.matches($0) }
-        }
-        // AniList's cards keep their own id and nothing else: merging them with an add-on's
-        // copy would hand them its IMDb id.
-        let deduplicated = aniListResults.items + Self.deduplicatedSearchResults(addonResults)
-        cacheMetadata(deduplicated, context: metadataContext)
-        // A search AniList didn't answer is not kept, so asking again reaches AniList.
-        let isComplete = missingManifestCount == 0 && failedTargetCount == 0 && !aniListResults.failed
-        logCatalogSearchOutcome(
-            configuredManifests: configuredManifestCount,
-            decodedManifests: decodedManifestCount,
-            missingManifests: missingManifestCount,
-            advertisedCatalogs: advertisedCatalogCount,
-            searchCapableCatalogs: searchCapableCatalogCount,
-            selectedTargets: targets.count,
-            failedTargets: failedTargetCount,
-            totalResults: deduplicated.count,
-            isComplete: isComplete
-        )
-        return CatalogSearchOutcome(results: deduplicated, isComplete: isComplete)
     }
 
     /// Search sources can identify the same title differently (for example,
@@ -4536,6 +4694,34 @@ class MockCatalogRepository: CatalogRepository {
 
     func searchWithOutcome(query: String) async throws -> CatalogSearchOutcome {
         CatalogSearchOutcome(results: try await search(query: query), isComplete: true)
+    }
+
+    func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let outcome = try await self.searchWithOutcome(query: query)
+                    guard !Task.isCancelled else {
+                        continuation.finish()
+                        return
+                    }
+                    continuation.yield(CatalogSearchProgress(
+                        results: outcome.results,
+                        isFinal: true,
+                        isComplete: outcome.isComplete,
+                        reason: outcome.reason
+                    ))
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
     }
 
     func browseCatalog(

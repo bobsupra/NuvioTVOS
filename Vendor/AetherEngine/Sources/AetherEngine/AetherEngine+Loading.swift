@@ -1043,6 +1043,7 @@ extension AetherEngine {
             liveReopenURL: loadedOptions.isLive && !isCustomSource ? liveReopenURL : nil,
             refusalBooksURL: (customReader as? HLSVODIngestReader)?.budgetOriginURL,
             companionAudioReader: companionAudioReader,
+            externalAudioSource: loadedOptions.externalAudio,
             liveSourceAnnouncesDiscontinuities: liveIngest != nil,
             // Caller-bounded probe budget (#68) for the fallback open / live reopen; the happy path reuses preopenedDemuxer.
             probesize: loadedOptions.probesize,
@@ -1082,8 +1083,9 @@ extension AetherEngine {
         // AE#464: every producer this session builds reads it off the session. Set before start().
         session.audioDelaySeconds = loadedOptions.audioDelaySeconds
         session.audioShaping = loadedOptions.audioShaping
-        // AE#1049: no companion-demuxed audio here; its tracks are not the source's streams.
-        session.audioTrackChoicesForSession = companionAudioReader == nil ? audioMenuChoicesForSession() : []
+        // AE#1049: no companion-demuxed or external VOD audio here; its tracks are not the source's streams.
+        session.audioTrackChoicesForSession = (companionAudioReader == nil && loadedOptions.externalAudio == nil)
+            ? audioMenuChoicesForSession() : []
         session.servesSegmentsProgressively = loadedOptions.progressiveSegmentDelivery
         // AE#1095: the session decides itself whether its source can park (VOD over a URL only).
         session.parkingOptions = loadedOptions.retainsSessionCacheAfterStop
@@ -2159,7 +2161,9 @@ extension AetherEngine {
         // Sodalite#175: from the session's own pick, since a track-switch reload has no active index yet.
         let sessionAudioPick = nativeVideoSession.map(\.activeAudioSourceStreamIndex).flatMap { $0 >= 0 ? Int($0) : nil }
         let audioPick = sessionAudioPick ?? audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
-        let pickTracks = nativeVideoSession.map(\.companionAudioTracks).flatMap { $0.isEmpty ? nil : $0 } ?? audioTracks
+        let pickTracks = nativeVideoSession.map(\.externalAudioTracks).flatMap { $0.isEmpty ? nil : $0 }
+            ?? nativeVideoSession.map(\.companionAudioTracks).flatMap { $0.isEmpty ? nil : $0 }
+            ?? audioTracks
         SharedOutputCoordinator.shared.noteSourceChannels(
             audioPick.flatMap { index in pickTracks.first { $0.id == index }?.channels }
                 .flatMap { $0 > 0 ? $0 : nil },
@@ -2753,6 +2757,16 @@ extension AetherEngine {
     /// Reconcile published audio state with what the session ACTUALLY plays. Probe diverges in two live shapes: (1) demuxed-audio side demuxer (probe sees no audio), (2) live TS with empty codecpar (av_find_best_stream skips it, engine's codecpar repair picks it). Without this a host calling selectAudioTrack for the already-live track triggers a pointless stall-prone reload.
     func syncPublishedAudioStateFromNativeSession() {
         guard let session = nativeVideoSession else { return }
+        if !session.externalAudioTracks.isEmpty {
+            externalAudioTracks = session.externalAudioTracks
+            activeExternalAudioTrackIndex = session.activeExternalAudioTrackIndex
+            if activeAudioTrackIndex != nil {
+                activeAudioTrackIndex = nil
+            }
+            return
+        }
+        externalAudioTracks = []
+        activeExternalAudioTrackIndex = nil
         // Demuxed-audio: publish the side demuxer's list so picker and active index share one stream numbering.
         let sideTracks = session.companionAudioTracks
         if !sideTracks.isEmpty {

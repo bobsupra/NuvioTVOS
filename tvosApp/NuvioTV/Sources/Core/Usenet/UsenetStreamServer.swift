@@ -11,6 +11,9 @@ actor UsenetStreamServer {
     private var listener: NWListener?
     private var task: Task<Void, Never>?
 
+    /// Files served beside the played one (its subtitles), by their path under `/usenet/<token>/`.
+    private var served: [String: UsenetServedFile] = [:]
+
     /// The newest playback read: only it moves the read-ahead.
     private var playbackConnection: NWConnection?
     private var lastOffset: Int64 = -1
@@ -18,6 +21,11 @@ actor UsenetStreamServer {
     private static let chunkBytes = 256 * 1024
 
     private(set) var port: UInt16 = 0
+    /// Where the player started reading in its first `startupWindow` away from the head and the
+    /// tail the session warms anyway (an MKV's Cues elsewhere, a resume point).
+    private var startupReads: [Int64] = []
+    private var startedAt: ContinuousClock.Instant?
+    static let startupWindow: Duration = .seconds(30)
     nonisolated let token = UUID().uuidString
     nonisolated var path: String { "/usenet/\(token)/\(Self.safeName(fileName))" }
     /// Seek previews read here: the same bytes over the session's preview connection, without
@@ -48,9 +56,20 @@ actor UsenetStreamServer {
         }
         self.listener = listener
         self.port = actual
+        startedAt = ContinuousClock.now
         usenetLog.notice("stream: listening on 127.0.0.1:\(actual)")
         task = Task { await self.acceptLoop(incoming) }
         return url
+    }
+
+    /// Serves `files` beside the played one, each at `/usenet/<token>/<its key>`.
+    func serve(_ files: [String: UsenetServedFile]) {
+        served = files
+    }
+
+    /// The URL of a served file's path (`subtitle/0.srt`).
+    nonisolated func url(ofServed relativePath: String, port: UInt16) -> URL? {
+        URL(string: "http://127.0.0.1:\(port)/usenet/\(token)/\(relativePath)")
     }
 
     func stop() {
@@ -142,6 +161,12 @@ actor UsenetStreamServer {
         let method = parts.first ?? "GET"
         let requested = parts.count > 1 ? String(parts[1].prefix { $0 != "?" && $0 != "#" }) : ""
         let isPreview = requested == previewPath
+        let servedPrefix = "/usenet/\(token)/"
+        if requested.hasPrefix(servedPrefix), let file = served[String(requested.dropFirst(servedPrefix.count))] {
+            let rangeHeader = lines.first { $0.lowercased().hasPrefix("range:") }
+                .map { String($0.dropFirst("range:".count)) }
+            return try await respond(serving: file, method: method, rangeHeader: rangeHeader, on: connection)
+        }
         guard requested == path || isPreview else {
             try await sendHead(connection, "404 Not Found", ["Content-Length": "0", "Connection": "close"])
             return false
@@ -190,6 +215,7 @@ actor UsenetStreamServer {
         // Reads of the last 16 MB are index lookups (MKV Cues) next to playback,
         // so they never take over.
         let isTailRead = range.lowerBound >= max(0, fileLength - 16 * 1024 * 1024) && lastOffset >= 0
+        noteStartupRead(range.lowerBound)
         if !isTailRead {
             playbackConnection = connection
             lastOffset = range.lowerBound
@@ -207,6 +233,105 @@ actor UsenetStreamServer {
             if connection === playbackConnection { lastOffset = position }
         }
         return true
+    }
+
+    /// The player's reads at the start worth fetching right away next time: away from the
+    /// head and the tail, a MB apart, at most `UsenetNZBCache.maxStartupReads`.
+    func recordedStartupReads() -> [Int64] { startupReads }
+
+    private func noteStartupRead(_ offset: Int64) {
+        guard let startedAt, ContinuousClock.now - startedAt < Self.startupWindow,
+              startupReads.count < UsenetNZBCache.maxStartupReads,
+              offset >= 4 << 20, offset < fileLength - (16 << 20),
+              !startupReads.contains(where: { abs($0 - offset) < 1 << 20 }) else { return }
+        startupReads.append(offset)
+    }
+
+    /// A served file (a subtitle): read whole, then the asked range of it.
+    private func respond(serving file: UsenetServedFile, method: String, rangeHeader: String?,
+                         on connection: NWConnection) async throws -> Bool {
+        let data: Data
+        let name: String
+        switch file {
+        case .stream(let stream):
+            return try await respond(streaming: stream, method: method, rangeHeader: rangeHeader, on: connection)
+        case .whole(let whole):
+            name = whole.name
+            do {
+                data = try await whole.contents()
+            } catch {
+                usenetLog.error("stream: \(name, privacy: .public) couldn't be read: \(error.localizedDescription, privacy: .public)")
+                try await sendHead(connection, "404 Not Found", ["Content-Length": "0", "Connection": "close"])
+                return false
+            }
+        }
+        let length = Int64(data.count)
+        guard length > 0, let parsed = Self.parseRange(rangeHeader, fileLength: length) else {
+            try await sendHead(connection, "416 Range Not Satisfiable",
+                               ["Content-Range": "bytes */\(length)", "Connection": "close"])
+            return false
+        }
+        let range = parsed ?? 0...(length - 1)
+        var headers = [
+            "Content-Type": UsenetSubtitleFile.extensions.contains((name as NSString).pathExtension.lowercased())
+                ? Self.subtitleMimeType(for: name) : "application/octet-stream",
+            "Accept-Ranges": "bytes",
+            "Content-Length": "\(range.upperBound - range.lowerBound + 1)",
+            "Connection": "keep-alive",
+        ]
+        var status = "200 OK"
+        if parsed != nil {
+            status = "206 Partial Content"
+            headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(length)"
+        }
+        try await sendHead(connection, status, headers)
+        guard method != "HEAD" else { return true }
+        try await NetworkIO.send(connection, data.subdata(in: Int(range.lowerBound)..<Int(range.upperBound + 1)))
+        return true
+    }
+
+    /// A file streamed through a session of its own (a disc's clip): the asked range, chunk by
+    /// chunk as the session reads it.
+    private func respond(streaming stream: UsenetServedStream, method: String, rangeHeader: String?,
+                         on connection: NWConnection) async throws -> Bool {
+        let length = stream.length
+        guard length > 0, let parsed = Self.parseRange(rangeHeader, fileLength: length) else {
+            try await sendHead(connection, "416 Range Not Satisfiable",
+                               ["Content-Range": "bytes */\(length)", "Connection": "close"])
+            return false
+        }
+        let range = parsed ?? 0...(length - 1)
+        var headers = [
+            "Content-Type": Self.mimeType(for: stream.name),
+            "Accept-Ranges": "bytes",
+            "Content-Length": "\(range.upperBound - range.lowerBound + 1)",
+            "Connection": "keep-alive",
+        ]
+        var status = "200 OK"
+        if parsed != nil {
+            status = "206 Partial Content"
+            headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(length)"
+        }
+        try await sendHead(connection, status, headers)
+        guard method != "HEAD" else { return true }
+        var position = range.lowerBound
+        while position <= range.upperBound {
+            try Task.checkCancellation()
+            let wanted = Int(min(Int64(Self.chunkBytes), range.upperBound - position + 1))
+            let chunk = try await stream.read(offset: position, maxLength: wanted)
+            guard !chunk.isEmpty else { throw NetworkIO.Failure.closed }
+            try await NetworkIO.send(connection, chunk)
+            position += Int64(chunk.count)
+        }
+        return true
+    }
+
+    nonisolated static func subtitleMimeType(for name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "vtt": return "text/vtt"
+        case "ass", "ssa": return "text/x-ssa"
+        default: return "application/x-subrip"
+        }
     }
 
     private func sendHead(_ connection: NWConnection, _ status: String, _ headers: [String: String]) async throws {
@@ -230,10 +355,12 @@ actor UsenetStreamServer {
     }
 
     /// The preview path of a stream URL (`/usenet/<token>/preview/<name>`), nil for anything else.
+    /// A Blu-ray folder's address has none: it plays as a disc, which keeps a disc's previews.
     nonisolated static func previewURL(for url: URL) -> URL? {
         guard isStreamURL(url) else { return nil }
         let parts = url.path.split(separator: "/").map(String.init)
-        guard parts.count == 3, parts[0] == "usenet", parts[2] != "preview" else { return nil }
+        guard parts.count == 3, parts[0] == "usenet", parts[2] != "preview",
+              parts[2].lowercased() != "disc.bdmv" else { return nil }
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         components?.path = "/usenet/\(parts[1])/preview/\(parts[2])"
         components?.query = nil

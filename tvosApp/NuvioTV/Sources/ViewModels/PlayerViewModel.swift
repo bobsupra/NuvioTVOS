@@ -299,6 +299,10 @@ class PlayerViewModel: ObservableObject {
     let clock = PlaybackClock()
     @Published var subtitles: [SubtitleTrack] = []
     @Published var audioTracks: [AudioTrack] = []
+    @Published var externalAudioTracks: [AudioTrack] = []
+    @Published var externalAudioState: ExternalAudioSessionState = .idle
+    var externalAudioTask: Task<Void, Never>?
+    var externalAudioOffsetDebounceTask: Task<Void, Never>?
     /// Container chapters of the playing file (empty when it has none).
     @Published var chapters: [PlaybackChapter] = [] {
         didSet {
@@ -610,7 +614,7 @@ class PlayerViewModel: ObservableObject {
     @Published private(set) var playbackStartupError: String? = nil
 
     /// Backend used for transport / poll — switches with `activeEngineKind`.
-    private var engine: PlaybackEngineControlling {
+    var engine: PlaybackEngineControlling {
         sessionCoordinator.activeEngine
     }
 
@@ -638,7 +642,7 @@ class PlayerViewModel: ObservableObject {
     private var watchPartyLifecycle = PlayerLifecycleAdmission()
     private var watchPartyControls: WatchPartyControlRouter?
     private let adoptsPictureInPictureSession: Bool
-    private var isTrailerPlaybackSession = false
+    var isTrailerPlaybackSession = false
     private var isActionPlaybackSession = false
 
     private var isStandalonePlaybackSession: Bool {
@@ -647,12 +651,12 @@ class PlayerViewModel: ObservableObject {
     private var trailerEndConfirmation = TrailerEndConfirmation()
     private var hasClearedDismissalsForCurrentPlaybackSession = false
     var activeMeta: NuvioMeta?
-    private var activeStreamURL: String?
+    var activeStreamURL: String?
     private var activeSourceID: String?
     private var manualSourceProfileID: String?
     private var didRememberManualSource = false
     private var didRefreshManualSourceTimestamp = false
-    private var activeHTTPHeaders: [String: String] = [:]
+    var activeHTTPHeaders: [String: String] = [:]
     private var activePlaybackOrigin: PlaybackOrigin = .main
     private(set) var activeBingeGroup: String?
     private var activeAddonName: String?
@@ -1370,6 +1374,9 @@ class PlayerViewModel: ObservableObject {
         // A Plex link is pointed at the server's current address, with its
         // token as a header; any other stream is unchanged.
         let (url, httpHeaders) = PlexPlaybackSync.shared.resolve(url: url, headers: httpHeaders)
+        // A Usenet release's subtitle files, posted beside its video, join the stream's own.
+        let externalSubtitles = externalSubtitles + UsenetEngineManager.shared.subtitles(for: url)
+            .filter { usenet in !externalSubtitles.contains { $0.url == usenet.url } }
         PlaybackTimelineRecorder.record(.playbackLoadRequested)
         let isTrailerPlayback = subtitle == PlaybackMarkers.trailerSubtitle
         self.isActionPlaybackSession = isActionPlaybackSession
@@ -1853,6 +1860,7 @@ class PlayerViewModel: ObservableObject {
         self.title = meta.name
         self.subtitle = subtitle
         self.isLiveStream = Self.isLiveStream(meta: meta, url: url)
+        cancelAndClearExternalAudioState()
         self.liveStreamStartedAt = self.isLiveStream ? Date() : nil
         self.livePlaybackHasStarted = false
         self.liveBufferingBeganAt = nil
@@ -4844,6 +4852,19 @@ class PlayerViewModel: ObservableObject {
         }
         if audioTracks != latestAudioTracks { audioTracks = latestAudioTracks }
 
+        if activeEngineKind == .aether, let aetherController {
+            let latestExternalTracks = aetherController.externalAudioTracks.map {
+                AudioTrack(id: "\($0.id)", name: $0.title,
+                           language: $0.lang, isSelected: $0.selected,
+                           languageName: $0.languageName, detail: $0.detail)
+            }
+            if externalAudioTracks != latestExternalTracks {
+                externalAudioTracks = latestExternalTracks
+            }
+        } else if !externalAudioTracks.isEmpty {
+            externalAudioTracks = []
+        }
+
         let latestChapters = c.chapters
         if !PlaybackChapters.isSameList(chapters, latestChapters) {
             chapters = latestChapters
@@ -5472,6 +5493,7 @@ class PlayerViewModel: ObservableObject {
         sidePanel = nil
         availableSources = []
         cancelSourcesFetch()
+        cancelAndClearExternalAudioState()
         pendingSeekDelta = 0
         playerToast = nil
         isSwitchingSource = false
@@ -8390,6 +8412,14 @@ class PlayerViewModel: ObservableObject {
     }
 
     func selectAudio(_ track: AudioTrack, persist: Bool = true) {
+        if externalAudioState.isActive || externalAudioState.isBusy {
+            cancelExternalAudioTasks()
+            externalAudioState = .idle
+            externalAudioTracks = []
+            if activeEngineKind == .mpv {
+                engine.setAudioDelay(Double(audioDelayMs) / 1000.0)
+            }
+        }
         PlaybackTimelineRecorder.record(.audioSelectionRequested, engine: activeEngineKind)
         if let id = Int(track.id) {
             engine.selectAudio(id)
@@ -9110,6 +9140,8 @@ class PlayerViewModel: ObservableObject {
         showControls = false
         if panel == .sources {
             loadSourcesIfNeeded(force: true)
+        } else if panel == .secondaryAudioSources {
+            loadSourcesIfNeeded(force: availableSources.isEmpty)
         }
     }
 
@@ -9127,19 +9159,19 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    private var panelSourceContentId: String? {
+    var panelSourceContentId: String? {
         if let episode = currentEpisodeVideo {
             return activeMeta?.canonicalEpisodeStreamId(for: episode) ?? episode.id
         }
         return activeMeta?.id
     }
 
-    private var panelSourceContentType: String {
+    var panelSourceContentType: String {
         if currentEpisodeVideo != nil { return "series" }
         return activeMeta?.type ?? "movie"
     }
 
-    private var panelSourceSubtitleLine: String {
+    var panelSourceSubtitleLine: String {
         if let episode = currentEpisodeVideo {
             return "S\(episode.season) · E\(episode.episode) · \(episode.title)"
         }

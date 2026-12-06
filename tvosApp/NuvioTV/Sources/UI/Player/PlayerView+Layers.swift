@@ -1059,6 +1059,9 @@ extension PlayerView {
         } else if viewModel.sidePanel == .sources {
             PlayerSourcesPanel(viewModel: viewModel)
                 .zIndex(25)
+        } else if viewModel.sidePanel == .secondaryAudioSources {
+            PlayerSourcesPanel(viewModel: viewModel, mode: .secondaryAudio)
+                .zIndex(25)
         } else if viewModel.sidePanel == .liveChannels {
             PlayerLiveChannelsPanel(viewModel: viewModel)
                 .zIndex(25)

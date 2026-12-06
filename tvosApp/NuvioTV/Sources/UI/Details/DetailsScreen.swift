@@ -4631,9 +4631,11 @@ enum StreamPickerListBuilder {
         applyingResultRules: Bool = true
     ) -> [NuvioStream] {
         let source = sourceStreams(streams: streams, groups: groups, selectedAddonId: selectedAddonId)
+        let preservesEpisodeOrder = preserveAddonStreams && sortOption == .default
         let ordered = displayedStreams(
             tiers: episodeTiers(from: source, target: episodeTarget, selectionMode: selectionMode,
-                                ownedLibraries: ownedLibraryNames(in: groups)),
+                                ownedLibraries: ownedLibraryNames(in: groups),
+                                preserveAddonOrder: preservesEpisodeOrder),
             sortOption: sortOption,
             includeDebrid: includeDebrid,
             cachedOnly: cachedOnly,
@@ -4703,9 +4705,11 @@ enum StreamPickerListBuilder {
         capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         let source = sourceStreams(streams: streams, groups: groups, selectedAddonId: nil)
+        let preservesEpisodeOrder = preserveAddonStreams && sortOption == .default
         let displayed = displayedStreams(
             tiers: episodeTiers(from: source, target: episodeTarget, selectionMode: .automatic,
-                                ownedLibraries: ownedLibraryNames(in: groups)),
+                                ownedLibraries: ownedLibraryNames(in: groups),
+                                preserveAddonOrder: preservesEpisodeOrder),
             sortOption: sortOption,
             includeDebrid: includeDebrid,
             cachedOnly: cachedOnly,
@@ -4722,7 +4726,7 @@ enum StreamPickerListBuilder {
            preferredTags.bingeGroup != nil || preferredTags.releaseFingerprint != nil {
             let firstTier = result.first.flatMap { episodeTarget?.match(for: $0) }
             if let matchingIndex = result.indices.first(where: { index in
-                episodeTarget?.match(for: result[index]) == firstTier
+                (preservesEpisodeOrder || episodeTarget?.match(for: result[index]) == firstTier)
                     && tags(result[index], match: preferredTags)
             }), matchingIndex > 0 {
                 let matching = result.remove(at: matchingIndex)
@@ -4744,9 +4748,26 @@ enum StreamPickerListBuilder {
         from source: [NuvioStream],
         target: StreamEpisodeTarget?,
         selectionMode: SelectionMode,
-        ownedLibraries: Set<String> = []
+        ownedLibraries: Set<String> = [],
+        preserveAddonOrder: Bool = false
     ) -> [[NuvioStream]] {
         guard let target else { return [source] }
+        if preserveAddonOrder {
+            // Preserve the add-on's relative order across confirmed and episode-untagged
+            // (e.g. Priority Mode / dynamic) streams while keeping explicit wrong-episode
+            // mismatches out of automatic selection and at the bottom of the picker.
+            var primary: [NuvioStream] = []
+            var mismatch: [NuvioStream] = []
+            for stream in source {
+                if !ownedLibraries.contains(stream.addonName ?? ""),
+                   target.match(for: stream) == .mismatch {
+                    if selectionMode == .manual { mismatch.append(stream) }
+                } else {
+                    primary.append(stream)
+                }
+            }
+            return mismatch.isEmpty ? [primary] : [primary, mismatch]
+        }
         var confirmed: [NuvioStream] = []
         var unknown: [NuvioStream] = []
         var mismatch: [NuvioStream] = []

@@ -2258,13 +2258,19 @@ final class NativeAVPlayerHost {
     /// long the old item was kept. An output belongs to one item and is only attached for the read.
     /// nil when no frame arrives inside `timeout`, which the caller treats as "nothing to hold".
     func captureDisplayedFrame(
-        timeout: Duration = AetherEngine.heldPictureFrameWait(seconds: AetherEngine.defaultHeldPictureFrameWaitSeconds)
+        timeout: Duration = AetherEngine.heldPictureFrameWait(seconds: AetherEngine.defaultHeldPictureFrameWaitSeconds),
+        pixelFormat: OSType? = nil
     ) async -> CVPixelBuffer? {
         guard !Task.isCancelled, sessionContract.allowsNativeVideoOutput,
               let item = playerItem else { return nil }
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+        var pixelBufferAttributes: [String: any Sendable] = [
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: String]()
-        ])
+        ]
+        if let pixelFormat {
+            pixelBufferAttributes[kCVPixelBufferPixelFormatTypeKey as String] = Int(pixelFormat)
+            pixelBufferAttributes[kCVPixelBufferMetalCompatibilityKey as String] = true
+        }
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttributes)
         item.add(output)
         defer { item.remove(output) }
         let clock = ContinuousClock()

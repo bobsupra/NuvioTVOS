@@ -295,8 +295,13 @@ extension AetherEngine {
             return result(reason: "dv-native-output-unsupported")
         }
 
-        let pixelBuffer = await native.captureDisplayedFrame()
+        let requestedPixelFormat = native.sessionContract.videoFrameCapturePixelFormat
+        var pixelBuffer = await native.captureDisplayedFrame(pixelFormat: requestedPixelFormat)
         guard requestIsCurrent() else { return result(reason: "cancelled-or-superseded") }
+        if pixelBuffer == nil {
+            pixelBuffer = await native.captureDisplayedFrame()
+            guard requestIsCurrent() else { return result(reason: "cancelled-or-superseded") }
+        }
         guard let pixelBuffer else {
             if native.sessionContract.allowsVideoFrameCapture,
                let fallbackImage = native.captureCurrentFrame(maxWidth: width) {
