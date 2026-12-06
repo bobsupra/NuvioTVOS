@@ -457,6 +457,8 @@ enum SettingsKey {
     static let focusedPosterBackdropEnabled = "nuvio.tv.settings.playback.focusedPosterBackdropEnabled"
     static let focusedPosterBackdropDelay = "nuvio.tv.settings.playback.focusedPosterBackdropDelay"
     static let audioLanguage = "nuvio.tv.settings.playback.audioLanguage"
+    static let secondaryAudioLanguage = "nuvio.tv.settings.playback.secondaryAudioLanguage"
+    static let prioritizeSecondaryAudioLanguage = "nuvio.tv.settings.playback.prioritizeSecondaryAudioLanguage"
     static let subtitleLanguages = "nuvio.tv.settings.playback.subtitleLanguages"
     static let subtitleLanguage = "nuvio.tv.settings.playback.subtitleLanguage"
     static let subtitleLanguageSecondary = "nuvio.tv.settings.playback.subtitleLanguage.secondary"
@@ -601,7 +603,7 @@ enum SettingsKey {
         streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons,
         streamListTitleSize, streamListTitleWeight, streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
         autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
-        focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage,
+        focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage, secondaryAudioLanguage, prioritizeSecondaryAudioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
         externalPlayerForwardSubtitles, assOverrideMode,
@@ -1207,6 +1209,8 @@ enum SubtitleLanguagePreferences {
     ]
     static let settingsOptions = ["System"] + supportedLanguages
     static let audioSettingsOptions = ["System", "Original"] + supportedLanguages
+    static let secondaryAudioDefaultOption = "Preferred Audio"
+    static let secondaryAudioSettingsOptions = [secondaryAudioDefaultOption] + supportedLanguages
 
     private static let languageCodes: [String: [String]] = [
         "Albanian": ["alb", "sqi", "sq"],
@@ -1434,6 +1438,24 @@ enum SubtitleLanguagePreferences {
             let code = pieces.first ?? normalizedIdentifier
             return supportedLanguages.first { exactCodes(for: $0).contains(code) }
         }.first
+    }
+
+    static func preferredSecondaryAudioLanguage(
+        meta: NuvioMeta? = nil,
+        defaults: UserDefaults = ProfileSettings.current
+    ) -> String? {
+        let configured = defaults.string(forKey: SettingsKey.secondaryAudioLanguage)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? secondaryAudioDefaultOption
+        if let explicit = supportedLanguages.first(where: { $0.caseInsensitiveCompare(configured) == .orderedSame }) {
+            return explicit
+        }
+        return preferredAudioLanguage(meta: meta, defaults: defaults)
+    }
+
+    static func prioritizeSecondaryAudioLanguageEnabled(
+        defaults: UserDefaults = ProfileSettings.current
+    ) -> Bool {
+        (defaults.object(forKey: SettingsKey.prioritizeSecondaryAudioLanguage) as? Bool) ?? true
     }
 
     private static func isDisabled(_ value: String) -> Bool {
@@ -1892,6 +1914,7 @@ extension EnvironmentValues {
 private enum LanguagePickerKind: Hashable {
     case appLanguage
     case audio
+    case secondaryAudio
     case subtitles
 }
 
@@ -1988,6 +2011,7 @@ struct SettingsView: View {
     /// BCP-47 app UI language tag; empty string means System default.
     @AppStorage(SettingsKey.language) private var appLanguageTag = ""
     @AppStorage(SettingsKey.audioLanguage) private var audioLanguage = "System"
+    @AppStorage(SettingsKey.secondaryAudioLanguage) private var secondaryAudioLanguage = SubtitleLanguagePreferences.secondaryAudioDefaultOption
     @AppStorage(SettingsKey.subtitleLanguages) private var subtitleLanguages = ""
     @AppStorage(SettingsKey.subtitleLanguage) private var subtitleLanguage = "System"
     @AppStorage(SettingsKey.subtitleLanguageSecondary) private var subtitleLanguageSecondary = "None"
@@ -2120,7 +2144,7 @@ struct SettingsView: View {
                     subtitle: languagePickerSubtitle(picker),
                     systemImage: languagePickerSystemImage(picker),
                     selection: languagePickerSelection(picker),
-                    languages: picker == .appLanguage ? appLanguagePickerOptions : (picker == .audio ? SubtitleLanguagePreferences.audioSettingsOptions : pickerLanguages),
+                    languages: picker == .appLanguage ? appLanguagePickerOptions : (picker == .audio ? SubtitleLanguagePreferences.audioSettingsOptions : (picker == .secondaryAudio ? SubtitleLanguagePreferences.secondaryAudioSettingsOptions : pickerLanguages)),
                     allowsMultiple: picker == .subtitles,
                     accentColor: accentColor
                 ) {
@@ -2180,6 +2204,19 @@ struct SettingsView: View {
         )
     }
 
+    private var secondaryAudioLanguageSelection: Binding<[String]> {
+        Binding(
+            get: {
+                [SubtitleLanguagePreferences.secondaryAudioSettingsOptions.contains(secondaryAudioLanguage)
+                    ? secondaryAudioLanguage
+                    : SubtitleLanguagePreferences.secondaryAudioDefaultOption]
+            },
+            set: { selection in
+                secondaryAudioLanguage = selection.first ?? SubtitleLanguagePreferences.secondaryAudioDefaultOption
+            }
+        )
+    }
+
     private var subtitleLanguageSelection: Binding<[String]> {
         Binding(
             get: {
@@ -2234,6 +2271,8 @@ struct SettingsView: View {
             return L10n.string("appearance_language", fallback: "App Language")
         case .audio:
             return L10n.string("tvos_playback_preferred_audio", fallback: "Preferred Audio")
+        case .secondaryAudio:
+            return L10n.string("tvos_playback_preferred_secondary_audio", fallback: "Preferred Secondary Audio")
         case .subtitles:
             return L10n.string("tvos_playback_preferred_subtitle", fallback: "Preferred Subtitle")
         }
@@ -2251,6 +2290,11 @@ struct SettingsView: View {
                 "tvos_playback_choose_audio",
                 fallback: "Choose the default audio language."
             )
+        case .secondaryAudio:
+            return L10n.string(
+                "tvos_playback_choose_secondary_audio",
+                fallback: "Language prioritized when choosing a secondary audio source. Preferred Audio follows your main audio setting."
+            )
         case .subtitles:
             return L10n.string(
                 "tvos_playback_choose_subtitle",
@@ -2262,7 +2306,7 @@ struct SettingsView: View {
     private func languagePickerSystemImage(_ picker: LanguagePickerKind) -> String {
         switch picker {
         case .appLanguage: return "globe"
-        case .audio: return "speaker.wave.2.fill"
+        case .audio, .secondaryAudio: return "speaker.wave.2.fill"
         case .subtitles: return "captions.bubble.fill"
         }
     }
@@ -2271,6 +2315,7 @@ struct SettingsView: View {
         switch picker {
         case .appLanguage: return appLanguageSelection
         case .audio: return audioLanguageSelection
+        case .secondaryAudio: return secondaryAudioLanguageSelection
         case .subtitles: return subtitleLanguageSelection
         }
     }
@@ -2465,6 +2510,10 @@ struct SettingsView: View {
                 onAudioLanguage: {
                     focusedLanguagePreference = .audio
                     presentedLanguagePicker = .audio
+                },
+                onSecondaryAudioLanguage: {
+                    focusedLanguagePreference = .secondaryAudio
+                    presentedLanguagePicker = .secondaryAudio
                 },
                 onSubtitleLanguages: {
                     focusedLanguagePreference = .subtitles
@@ -13932,6 +13981,7 @@ private struct PlaybackSettingsView: View {
     let accentColor: Color
     let languageFocus: FocusState<LanguagePickerKind?>.Binding
     let onAudioLanguage: () -> Void
+    let onSecondaryAudioLanguage: () -> Void
     let onSubtitleLanguages: () -> Void
 
     @AppStorage(SettingsKey.playerEngine) private var playerEngine = "Auto"
@@ -13978,6 +14028,8 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.trailerSource) private var trailerSource = TrailerSourceMode.auto.rawValue
     @AppStorage(SettingsKey.trailerLanguage) private var trailerLanguage = TrailerLanguagePreference.autoValue
     @AppStorage(SettingsKey.audioLanguage) private var audioLanguage = "System"
+    @AppStorage(SettingsKey.secondaryAudioLanguage) private var secondaryAudioLanguage = SubtitleLanguagePreferences.secondaryAudioDefaultOption
+    @AppStorage(SettingsKey.prioritizeSecondaryAudioLanguage) private var prioritizeSecondaryAudioLanguage = true
     @AppStorage(SettingsKey.subtitleLanguages) private var subtitleLanguages = ""
     @AppStorage(SettingsKey.subtitleLanguage) private var subtitleLanguage = "System"
     @AppStorage(SettingsKey.subtitleLanguageSecondary) private var subtitleLanguageSecondary = "None"
@@ -14749,6 +14801,32 @@ private struct PlaybackSettingsView: View {
                 .focused(languageFocus, equals: .audio)
 
                 SettingsActionRow(
+                    title: L10n.string("tvos_playback_preferred_secondary_audio", fallback: "Preferred Secondary Audio"),
+                    subtitle: L10n.string(
+                        "tvos_playback_preferred_secondary_audio_subtitle",
+                        fallback: "Language prioritized when picking a secondary audio source"
+                    ),
+                    value: secondaryAudioLanguageSummary,
+                    accentColor: accentColor
+                ) {
+                    onSecondaryAudioLanguage()
+                }
+                .focused(languageFocus, equals: .secondaryAudio)
+
+                SettingsToggleRow(
+                    title: L10n.string(
+                        "tvos_playback_prioritize_secondary_audio_language",
+                        fallback: "Prioritize Audio Language in Secondary Sources"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_playback_prioritize_secondary_audio_language_subtitle",
+                        fallback: "Place sources matching your preferred secondary audio language at the top instead of sorting by video quality first"
+                    ),
+                    isOn: $prioritizeSecondaryAudioLanguage,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
                     title: L10n.string(
                         "tvos_playback_preferred_subtitle",
                         fallback: "Preferred Subtitle"
@@ -14889,6 +14967,12 @@ private struct PlaybackSettingsView: View {
         SubtitleLanguagePreferences.audioSettingsOptions.contains(audioLanguage)
             ? audioLanguage
             : "System"
+    }
+
+    private var secondaryAudioLanguageSummary: String {
+        SubtitleLanguagePreferences.secondaryAudioSettingsOptions.contains(secondaryAudioLanguage)
+            ? secondaryAudioLanguage
+            : SubtitleLanguagePreferences.secondaryAudioDefaultOption
     }
 
     private var trailerSourceOptions: [String] {

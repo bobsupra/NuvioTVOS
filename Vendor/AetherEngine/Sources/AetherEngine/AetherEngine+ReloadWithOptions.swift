@@ -108,7 +108,8 @@ extension AetherEngine {
                 : (proposed.dolbyVisionHandling == .hdr10BaseLayerOnly
                     && sourceDolbyVisionHDR10BaseLayerPresentable),
             isLive: loadedOptions.isLive,
-            hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil
+            hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil,
+            hasExternalAudio: proposed.externalAudio != nil
         ) {
             EngineLog.emit(
                 "[AetherEngine] #461: decode-path correction refused, the software path cannot serve "
@@ -336,6 +337,8 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
     /// panel would not follow. Call `load()` again with the new option. URL sources are not affected:
     /// their correction re-runs `load()`.
     case untaggedVideoColorNeedsFreshLoad
+    /// An external VOD audio source is attached, which is merged on the native loopback path only.
+    case externalAudioIsNativeOnly
 
     public var description: String {
         switch self {
@@ -353,6 +356,8 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
             return "the picture processing route of a custom source is decided by load(), not by a rebuild"
         case .untaggedVideoColorNeedsFreshLoad:
             return "the colour route of a custom source's untagged stream is decided by load(), not by a rebuild"
+        case .externalAudioIsNativeOnly:
+            return "the external audio source is merged on the native path only"
         }
     }
 }
@@ -457,7 +462,8 @@ enum SessionOptionCorrection {
         dvBLCompatID: Int?,
         presentsDolbyVisionBaseLayer: Bool = false,
         isLive: Bool,
-        hasCompanionAudioReader: Bool
+        hasCompanionAudioReader: Bool,
+        hasExternalAudio: Bool = false
     ) -> SessionReloadRefusal? {
         let flipsToSoftware = !routedSoftware
             && VideoRoutingPolicy.usesSoftwarePath(routedSoftware: routedSoftware, preferred: preferred)
@@ -474,6 +480,9 @@ enum SessionOptionCorrection {
         // the refusal here is the safe direction, because the session it leaves alone is playing.
         if isDemuxedAudioLive(isLive: isLive, hasCompanionAudioReader: hasCompanionAudioReader) {
             return .demuxedAudioLiveIsNativeOnly
+        }
+        if hasExternalAudio {
+            return .externalAudioIsNativeOnly
         }
         return nil
     }
@@ -590,7 +599,7 @@ enum SessionOptionCorrection {
         "declaredDurationSeconds", "probesize", "maxAnalyzeDuration", "skipsContainerAttachments", "readsContainerAttachmentsAtOpen", "preferredAudioLanguages",
         "preferredSubtitleLanguages", "externalSubtitles", "initialSubtitleTrackID", "forwardBufferSegments", "sessionCacheByteBudget", "sessionCacheHardLimitBytes", "sessionCacheFreeReserveBytes", "softwarePacketCacheStorage", "retainsSessionCacheAfterStop", "progressiveSegmentDelivery", "autoplay",
         "audioDelaySeconds", "audioShaping", "normalizationGainDB", "teletextPage", "deinterlaceMode", "deinterlaceFieldRate", "inverseTelecine", "preferredDecodePath",
-        "escalatesToSoftwarePath", "sharedOutputRole", "isLiveRejoin", "subtitleSessionCarryover", "hlsPlaylistProvenByBody",
+        "escalatesToSoftwarePath", "sharedOutputRole", "externalAudio", "isLiveRejoin", "subtitleSessionCarryover", "hlsPlaylistProvenByBody",
         "inverseTelecineCarryover",
     ]
 }

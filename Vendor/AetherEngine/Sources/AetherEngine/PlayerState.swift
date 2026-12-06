@@ -1369,6 +1369,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// Sodalite#175: `.secondary` for an engine running beside the one that owns the panel. Default `.primary`.
     public var sharedOutputRole: SharedOutputRole
 
+    /// Optional separate VOD audio source muxed alongside the primary video on the native loopback route.
+    /// nil (default) uses audio embedded in the primary source.
+    public var externalAudio: ExternalAudioSource? = nil
+
     /// ENGINE-INTERNAL: marks this load as a live REJOIN (`reloadAtCurrentPosition`). Not settable from the public initializer. When true, the native load path skips its explicit initial seek so AVPlayer picks edge-minus-holdback (see `LiveReloadPolicy`); without it the reloaded item can wedge in `waitingToPlay` against Jellyfin's re-served backlog. Meaningful only when `isLive` is true.
     var isLiveRejoin: Bool = false
 
@@ -1472,6 +1476,7 @@ public struct LoadOptions: Sendable, Equatable {
         preferredDecodePath: DecodePath = .automatic,
         escalatesToSoftwarePath: Bool = true,
         sharedOutputRole: SharedOutputRole = .primary,
+        externalAudio: ExternalAudioSource? = nil,
         nativeVideoFrameDiagnostics: Bool = false,
         nativeVideoFrameRecovery: Bool = false,
         hostRetriesExhaustedLiveReplay: Bool = false
@@ -1556,6 +1561,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.preferredDecodePath = preferredDecodePath
         self.escalatesToSoftwarePath = escalatesToSoftwarePath
         self.sharedOutputRole = sharedOutputRole
+        self.externalAudio = externalAudio
         self.nativeVideoFrameRecovery = nativeVideoFrameRecovery
         self.nativeVideoFrameDiagnostics = nativeVideoFrameDiagnostics
         self.hostRetriesExhaustedLiveReplay = hostRetriesExhaustedLiveReplay

@@ -646,9 +646,14 @@ public final class AetherEngine: ObservableObject {
     @Published public internal(set) var subtitleTracks: [TrackInfo] = []
     /// Container metadata (tags + cover). Populated from the probe demuxer before backend dispatch; nil while idle.
     @Published public private(set) var metadata: MediaMetadata?
-    /// Active audio stream index (matches TrackInfo.id), or nil when no audio is wired. Updated synchronously
-    /// on `selectAudioTrack` reload so the picker reflects the actual muxed track.
+    /// Active audio stream index (matches TrackInfo.id), or nil when no audio is wired or an
+    /// external VOD audio source is currently active. Updated synchronously on `selectAudioTrack`
+    /// reload so the picker reflects the actual muxed track.
     @Published public internal(set) var activeAudioTrackIndex: Int?
+    /// Audio tracks discovered in `LoadOptions.externalAudio`, when attached.
+    @Published public internal(set) var externalAudioTracks: [TrackInfo] = []
+    /// Active stream index within `externalAudioTracks`, or nil when primary audio is in use.
+    @Published public internal(set) var activeExternalAudioTrackIndex: Int?
     @Published public internal(set) var videoFormat: VideoFormat = .sdr
 
     /// Format selected after source probing and display-capability clamping, before the panel handshake
@@ -5971,7 +5976,11 @@ public final class AetherEngine: ObservableObject {
             defaultIndex: probedDefaultAudioIndex
         ) ?? (probeOpened ? nil : audioSourceStreamIndex)
         let resolvedInitialAudio = selectedAudio ?? probedDefaultAudioIndex
-        activeAudioTrackIndex = resolvedInitialAudio >= 0 ? Int(resolvedInitialAudio) : nil
+        if options.externalAudio != nil {
+            activeAudioTrackIndex = nil
+        } else {
+            activeAudioTrackIndex = resolvedInitialAudio >= 0 ? Int(resolvedInitialAudio) : nil
+        }
         effectiveVideoFormat = effectiveFormat
         // #853: decided here, before the criteria, because inverse telecine changes the rate they ask for.
         let inverseTelecine = try await decideInverseTelecine(
@@ -6827,6 +6836,17 @@ public final class AetherEngine: ObservableObject {
             )
             publishError(.demuxedAudioLiveUnsupported, "Demuxed-audio live source not supported on this codec path")
             throw HLSIngestError.demuxedAudioNotSupported
+        }
+
+        if useSoftwarePath, options.externalAudio != nil {
+            probe.markClosed()
+            BlockingWork.detached { [probe] in probe.close() }
+            EngineLog.emit(
+                "[AetherEngine] external audio source routed to the software path "
+                + "(codec=\(detectedCodecID.rawValue)); external audio merge is native-only",
+                category: .engine
+            )
+            throw AetherEngineError.sessionNotReloadable(.externalAudioIsNativeOnly)
         }
 
         do {
@@ -9201,7 +9221,7 @@ resumeOverride: selection.resumePosition,
             )
             return
         }
-        if activeAudioTrackIndex == index && audioSelectionTask == nil { return }
+        if activeAudioTrackIndex == index && loadedOptions.externalAudio == nil && audioSelectionTask == nil { return }
 
         EngineLog.emit(
             "[AetherEngine] selectAudioTrack: scheduling switch to stream \(index)",
@@ -9228,7 +9248,12 @@ resumeOverride: selection.resumePosition,
                 // A pick that came in during the wait replaces this one.
                 let selected = self.pendingAudioSelection ?? selected
                 self.pendingAudioSelection = nil
-                if self.activeAudioTrackIndex == selected { continue }
+                if self.activeAudioTrackIndex == selected && self.loadedOptions.externalAudio == nil { continue }
+                if self.loadedOptions.externalAudio != nil {
+                    var updated = self.loadedOptions
+                    updated.externalAudio = nil
+                    self.applySessionOptionCorrection(updated)
+                }
                 if let host = self.softwareHost, host.canSwitchLiveAudioInPlace(to: Int32(selected)) {
                     let outcome = await host.switchLiveAudioInPlace(to: Int32(selected))
                     guard !Task.isCancelled, self.audioSelectionEpoch == epoch, self.softwareHost === host else { return }
@@ -9257,6 +9282,46 @@ resumeOverride: selection.resumePosition,
                       self.loadGeneration == beforeReload &+ 1 else { return }
             }
         }
+    }
+
+    /// The external VOD audio source currently attached to `loadedOptions`, if any.
+    public var currentExternalAudio: ExternalAudioSource? {
+        loadedOptions.externalAudio
+    }
+
+    /// Attach, replace, or detach (`nil`) a separate VOD external audio source at the current position.
+    public func setExternalAudio(_ source: ExternalAudioSource?) async throws {
+        var next = source
+        if var s = next {
+            s.offsetSeconds = ExternalAudioSource.clampOffset(s.offsetSeconds)
+            next = s
+        }
+        guard loadedOptions.externalAudio != next else { return }
+        if isLive {
+            throw AetherEngineError.sessionNotReloadable(.externalAudioIsNativeOnly)
+        }
+        if playbackBackend == .software, next != nil {
+            throw AetherEngineError.sessionNotReloadable(.externalAudioIsNativeOnly)
+        }
+        try await reloadAtCurrentPosition { $0.externalAudio = next }
+    }
+
+    /// Select a different audio stream within the currently attached `ExternalAudioSource`.
+    public func selectExternalAudioTrack(index: Int) async throws {
+        guard var ext = loadedOptions.externalAudio else { return }
+        guard externalAudioTracks.contains(where: { $0.id == index }) else { return }
+        guard ext.trackIndex != index else { return }
+        ext.trackIndex = index
+        try await reloadAtCurrentPosition { $0.externalAudio = ext }
+    }
+
+    /// Update the presentation offset (`±120 s`) of the currently attached `ExternalAudioSource`.
+    public func setExternalAudioOffset(_ seconds: Double) async throws {
+        guard var ext = loadedOptions.externalAudio else { return }
+        let clamped = ExternalAudioSource.clampOffset(seconds)
+        guard abs(ext.offsetSeconds - clamped) >= 0.0005 else { return }
+        ext.offsetSeconds = clamped
+        try await reloadAtCurrentPosition { $0.externalAudio = ext }
     }
 
     /// Switch the active disc title (a Blu-ray playlist or DVD-Video title) mid-playback. Rebuilds the
@@ -9833,6 +9898,8 @@ resumeOverride: selection.resumePosition,
         isLoadingSecondarySubtitles = false
         // Clear so a stale index from the previous session can't be re-applied before the next load() repopulates audioTracks.
         activeAudioTrackIndex = nil
+        externalAudioTracks = []
+        activeExternalAudioTrackIndex = nil
         // Disc title state. activeDiscTitleID is plain state the reload paths snapshot BEFORE this runs, so
         // clearing it here can't strip a title carried across an audio switch / background-resume reopen (#67).
         discTitles = []

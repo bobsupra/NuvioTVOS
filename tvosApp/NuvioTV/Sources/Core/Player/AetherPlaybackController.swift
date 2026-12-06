@@ -3046,6 +3046,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return engine.hasFirstFrameReadyForDisplay
     }
     private(set) var audioTracks: [PlaybackTrackInfo] = []
+    private(set) var externalAudioTracks: [PlaybackTrackInfo] = []
     private(set) var subtitleTracks: [PlaybackTrackInfo] = []
     /// Matroska / MP4 chapters, already on the playback axis (`seek(to:)`).
     var chapters: [PlaybackChapter] {
@@ -4974,6 +4975,21 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$externalAudioTracks
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] tracks in
+                self?.mapExternalAudioTracks(tracks)
+            }
+            .store(in: &cancellables)
+
+        engine.$activeExternalAudioTrackIndex
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.mapExternalAudioTracks(self.engine.externalAudioTracks)
+            }
+            .store(in: &cancellables)
+
         engine.$subtitleTracks
             .receive(on: DispatchQueue.main)
             .sink { [weak self] tracks in
@@ -5255,6 +5271,23 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // AetherEngine.TrackInfo imported as TrackInfo — Nuvio uses PlaybackTrackInfo.
         let active = engine.activeAudioTrackIndex
         audioTracks = tracks.enumerated().map { offset, t in
+            PlaybackTrackInfo(
+                index: offset,
+                id: t.id,
+                type: "audio",
+                title: t.name,
+                lang: t.language ?? "",
+                selected: active == t.id,
+                externalFilename: "",
+                languageName: t.language ?? "",
+                detail: audioDetail(t)
+            )
+        }
+    }
+
+    private func mapExternalAudioTracks(_ tracks: [TrackInfo]) {
+        let active = engine.activeExternalAudioTrackIndex
+        externalAudioTracks = tracks.enumerated().map { offset, t in
             PlaybackTrackInfo(
                 index: offset,
                 id: t.id,
@@ -5581,6 +5614,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
         rebindSurface()
         mapAudioTracks(engine.audioTracks)
+        mapExternalAudioTracks(engine.externalAudioTracks)
         mapSubtitleTracks(engine.subtitleTracks)
         if engine.sourceVideoWidth > 0, engine.sourceVideoHeight > 0 {
             videoFrameSize = CGSize(width: Int(engine.sourceVideoWidth), height: Int(engine.sourceVideoHeight))
@@ -5744,6 +5778,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         sourceTimeSeconds = 0
         currentSpeed = 1
         audioTracks = []
+        externalAudioTracks = []
         subtitleTracks = []
         subtitleCues = []
         activeASSTrackID = nil
@@ -6299,6 +6334,36 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     func selectAudio(_ trackId: Int) {
         engine.selectAudioTrack(index: trackId)
         mapAudioTracks(engine.audioTracks)
+        mapExternalAudioTracks(engine.externalAudioTracks)
+    }
+
+    var isSoftwareBackend: Bool {
+        engine.playbackBackend == .software
+    }
+
+    var currentExternalAudio: ExternalAudioSource? {
+        engine.currentExternalAudio
+    }
+
+    func attachExternalAudio(_ source: ExternalAudioSource) async throws {
+        try await engine.setExternalAudio(source)
+        mapAudioTracks(engine.audioTracks)
+        mapExternalAudioTracks(engine.externalAudioTracks)
+    }
+
+    func detachExternalAudio() async throws {
+        try await engine.setExternalAudio(nil)
+        mapAudioTracks(engine.audioTracks)
+        mapExternalAudioTracks(engine.externalAudioTracks)
+    }
+
+    func selectExternalAudioTrack(_ trackId: Int) async throws {
+        try await engine.selectExternalAudioTrack(index: trackId)
+        mapExternalAudioTracks(engine.externalAudioTracks)
+    }
+
+    func setExternalAudioOffset(_ seconds: Double) async throws {
+        try await engine.setExternalAudioOffset(seconds)
     }
 
     func selectSubtitle(_ trackId: Int) {
@@ -6457,6 +6522,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         subtitleOverlayState.reset()
         subtitleTranslationState.reset()
         audioTracks = []
+        externalAudioTracks = []
         subtitleTracks = []
         isPlayerLoading = false
         isPlayerPlaying = false
@@ -6528,6 +6594,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         refreshClock()
         mapAudioTracks(engine.audioTracks)
+        mapExternalAudioTracks(engine.externalAudioTracks)
         mapSubtitleTracks(engine.subtitleTracks)
         applyPhase(engine.playbackPhase, engineIsBuffering: engine.isBuffering)
         appendDiagnosticStateSampleIfDue()
