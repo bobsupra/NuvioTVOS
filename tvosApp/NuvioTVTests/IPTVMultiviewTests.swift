@@ -315,4 +315,94 @@ final class IPTVPanelFocusPolicyTests: XCTestCase {
     func testSidebarOmitsMultiviewSectionSincePlayerHostsMultiviewButton() {
         XCTAssertFalse(IPTVLiveView.IPTVNavTab.allCases.map(\.rawValue).contains("multiview"))
     }
+
+    func testSidebarHidesMoviesAndSeriesUntilVODContentIsAvailable() {
+        let none = IPTVLiveFocusPolicy.visibleSidebarTabs(hasVODMovies: false, hasVODSeries: false)
+        XCTAssertFalse(none.contains(.movies))
+        XCTAssertFalse(none.contains(.series))
+        XCTAssertTrue(none.contains(.liveTV))
+        XCTAssertTrue(none.contains(.sportsNow))
+
+        let moviesOnly = IPTVLiveFocusPolicy.visibleSidebarTabs(hasVODMovies: true, hasVODSeries: false)
+        XCTAssertTrue(moviesOnly.contains(.movies))
+        XCTAssertFalse(moviesOnly.contains(.series))
+
+        let seriesOnly = IPTVLiveFocusPolicy.visibleSidebarTabs(hasVODMovies: false, hasVODSeries: true)
+        XCTAssertFalse(seriesOnly.contains(.movies))
+        XCTAssertTrue(seriesOnly.contains(.series))
+
+        let both = IPTVLiveFocusPolicy.visibleSidebarTabs(hasVODMovies: true, hasVODSeries: true)
+        XCTAssertTrue(both.contains(.movies))
+        XCTAssertTrue(both.contains(.series))
+    }
+
+    func testVODLibraryIndexAvailabilityAndFirstSourceSelection() {
+        let index = IPTVVODLibraryIndex()
+        let profile = "vod-test-profile"
+        let emptySource = IPTVSource(id: UUID(), name: "LiveOnly", playlistURL: "https://example.test/live", kind: .xtream)
+        let moviesSource = IPTVSource(id: UUID(), name: "MoviesPortal", playlistURL: "https://example.test/movies", kind: .xtream)
+        let seriesSource = IPTVSource(id: UUID(), name: "SeriesPortal", playlistURL: "https://example.test/series", kind: .xtream)
+
+        let movieItem = IPTVVODItem(
+            id: IPTVVODItem.makeContentID(sourceID: moviesSource.id, kind: .movie, providerID: "1"),
+            sourceID: moviesSource.id,
+            sourceName: moviesSource.name,
+            sourceKind: .xtream,
+            kind: .movie,
+            providerID: "1",
+            name: "Example Movie",
+            normalizedTitle: "example movie",
+            year: 2026,
+            tmdbID: nil,
+            posterURL: nil,
+            backdropURL: nil,
+            category: "Action",
+            rating: nil,
+            plot: nil,
+            containerExtension: "mp4",
+            streamURL: URL(string: "https://example.test/movie.mp4"),
+            stalkerCommand: nil
+        )
+        let seriesItem = IPTVVODItem(
+            id: IPTVVODItem.makeContentID(sourceID: seriesSource.id, kind: .series, providerID: "2"),
+            sourceID: seriesSource.id,
+            sourceName: seriesSource.name,
+            sourceKind: .xtream,
+            kind: .series,
+            providerID: "2",
+            name: "Example Show",
+            normalizedTitle: "example show",
+            year: 2026,
+            tmdbID: nil,
+            posterURL: nil,
+            backdropURL: nil,
+            category: "Drama",
+            rating: nil,
+            plot: nil,
+            containerExtension: nil,
+            streamURL: nil,
+            stalkerCommand: nil
+        )
+
+        index.store(items: [], kind: .movie, for: emptySource, profileID: profile)
+        index.store(items: [], kind: .series, for: emptySource, profileID: profile)
+
+        let emptyAvailability = index.availability(for: [emptySource.id], profileID: profile)
+        XCTAssertFalse(emptyAvailability.hasMovies)
+        XCTAssertFalse(emptyAvailability.hasSeries)
+
+        index.store(items: [movieItem], kind: .movie, for: moviesSource, profileID: profile)
+        index.store(items: [seriesItem], kind: .series, for: seriesSource, profileID: profile)
+
+        let onlyMovies = index.availability(for: [emptySource.id, moviesSource.id], profileID: profile)
+        XCTAssertTrue(onlyMovies.hasMovies)
+        XCTAssertFalse(onlyMovies.hasSeries)
+
+        let mixed = index.availability(for: [emptySource.id, moviesSource.id, seriesSource.id], profileID: profile)
+        XCTAssertTrue(mixed.hasMovies)
+        XCTAssertTrue(mixed.hasSeries)
+        XCTAssertEqual(index.firstSourceID(with: .movie, among: [emptySource.id, moviesSource.id, seriesSource.id], profileID: profile), moviesSource.id)
+        XCTAssertEqual(index.firstSourceID(with: .series, among: [emptySource.id, moviesSource.id, seriesSource.id], profileID: profile), seriesSource.id)
+        XCTAssertFalse(index.availability(for: [moviesSource.id], profileID: "other-profile").hasMovies)
+    }
 }

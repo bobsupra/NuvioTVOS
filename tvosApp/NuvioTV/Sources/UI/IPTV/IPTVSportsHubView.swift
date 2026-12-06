@@ -11,6 +11,8 @@ struct IPTVSportsHubView: View {
     let cardSurfaceFill: Color
     let isActive: Bool
     let focusRequestID: UUID
+    let sportsPreferences: IPTVSportsPreferences
+    let onOpenSettings: () -> Void
     let onTuneChannel: (IPTVBaseChannel) -> Void
     let onExitToSidebar: () -> Void
 
@@ -41,6 +43,7 @@ struct IPTVSportsHubView: View {
 
     private var filteredMatchedEvents: [IPTVSportsMatchedEvent] {
         matchedEvents.filter { item in
+            guard sportsPreferences.isEnabled(item.event.league) else { return false }
             if selectedLeague != .all && item.event.league != selectedLeague { return false }
             if liveOnlyFilter && item.event.state != .live { return false }
             return item.event.state != .final
@@ -61,8 +64,10 @@ struct IPTVSportsHubView: View {
                 headerRow
                     .focusSection()
 
-                leagueFilterBar
-                    .focusSection()
+                if !sportsPreferences.filterBarLeagues.isEmpty {
+                    leagueFilterBar
+                        .focusSection()
+                }
 
                 if let statusBannerMessage {
                     Text(statusBannerMessage)
@@ -113,7 +118,31 @@ struct IPTVSportsHubView: View {
                             }
                         }
 
-                        if !isLoading && liveMatchedEvents.isEmpty && upcomingMatchedEvents.isEmpty && epgSportsChannels.isEmpty {
+                        if sportsPreferences.enabledRankedLeagues.isEmpty {
+                            VStack(alignment: .leading, spacing: 14) {
+                                Text(L10n.string(
+                                    "iptv_sports_all_disabled",
+                                    fallback: "All sports leagues are disabled in Live TV Settings."
+                                ))
+                                .font(.system(size: 21, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.72))
+
+                                Button(action: onOpenSettings) {
+                                    Label(
+                                        L10n.string("iptv_sports_customize", fallback: "Customize"),
+                                        systemImage: "slider.horizontal.3"
+                                    )
+                                    .font(.system(size: 19, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 22)
+                                    .padding(.vertical, 12)
+                                    .background(Capsule().fill(Color.white.opacity(0.14)))
+                                    .overlay(IPTVFocusOutline(shape: Capsule()))
+                                }
+                                .buttonStyle(PosterCardButtonStyle())
+                            }
+                            .padding(.vertical, 24)
+                        } else if !isLoading && liveMatchedEvents.isEmpty && upcomingMatchedEvents.isEmpty && epgSportsChannels.isEmpty {
                             Text(L10n.string("iptv_empty_sports_now", fallback: "No live sports matchups found right now."))
                                 .font(.system(size: 21, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.62))
@@ -132,6 +161,11 @@ struct IPTVSportsHubView: View {
                     onExitToSidebar()
                 }
             }
+            .onChange(of: sportsPreferences, initial: true) { _, prefs in
+                if !prefs.filterBarLeagues.contains(selectedLeague) {
+                    selectedLeague = prefs.filterBarLeagues.first ?? .all
+                }
+            }
             .onChange(of: focusRequestID, initial: true) { _, requestID in
                 pendingInitialFocus = true
                 focusEntryItem(requestID: requestID)
@@ -140,7 +174,7 @@ struct IPTVSportsHubView: View {
                 guard !loading, pendingInitialFocus else { return }
                 focusEntryItem(requestID: focusRequestID)
             }
-            .task(id: "\(isActive)|\(channels.count)|\(guideByChannel.count)") {
+            .task(id: "\(isActive)|\(channels.count)|\(guideByChannel.count)|\(sportsPreferences.enabledRankedLeagues.map(\.rawValue).joined(separator: ","))") {
                 guard isActive else { return }
                 await loadAndMatch(forceRefresh: false)
             }
@@ -189,6 +223,22 @@ struct IPTVSportsHubView: View {
             .focused($liveOnlyFocused)
 
             Button {
+                onOpenSettings()
+            } label: {
+                Label(
+                    L10n.string("iptv_sports_customize", fallback: "Customize"),
+                    systemImage: "slider.horizontal.3"
+                )
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(.white)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(Color.white.opacity(0.11)))
+                .overlay(IPTVFocusOutline(shape: Capsule()))
+            }
+            .buttonStyle(PosterCardButtonStyle())
+
+            Button {
                 Task { await loadAndMatch(forceRefresh: true) }
             } label: {
                 Label(L10n.string("action_refresh", fallback: "Refresh"), systemImage: "arrow.clockwise")
@@ -207,7 +257,7 @@ struct IPTVSportsHubView: View {
     private var leagueFilterBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 10) {
-                ForEach(IPTVSportsLeague.allCases) { league in
+                ForEach(sportsPreferences.filterBarLeagues) { league in
                     let isSelected = selectedLeague == league
                     Button {
                         selectedLeague = league
@@ -522,20 +572,27 @@ struct IPTVSportsHubView: View {
     }
 
     private func loadAndMatch(forceRefresh: Bool) async {
+        let currentPreferences = sportsPreferences
+        let enabledLeagues = currentPreferences.enabledRankedLeagues
+        guard !enabledLeagues.isEmpty else {
+            matchedEvents = []
+            return
+        }
         isLoading = true
         defer { isLoading = false }
-        let events = await IPTVSportsHubService.shared.fetchEvents(forceRefresh: forceRefresh)
+        let events = await IPTVSportsHubService.shared.fetchEvents(for: enabledLeagues, forceRefresh: forceRefresh)
         let currentChannels = channels
         let currentGuide = guideByChannel
         let currentNow = guideNow
-        let matched = await Task.detached(priority: .userInitiated) {
-            IPTVSportsChannelMatcher.match(
+        let sorted = await Task.detached(priority: .userInitiated) {
+            let matched = IPTVSportsChannelMatcher.match(
                 events: events,
                 channels: currentChannels,
                 guideByChannel: currentGuide,
                 now: currentNow
             )
+            return IPTVSportsChannelMatcher.sortMatchedEvents(matched, preferences: currentPreferences)
         }.value
-        matchedEvents = matched
+        matchedEvents = sorted
     }
 }

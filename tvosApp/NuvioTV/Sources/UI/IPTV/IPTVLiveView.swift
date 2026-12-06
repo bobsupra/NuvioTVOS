@@ -156,9 +156,13 @@ struct IPTVLiveView: View {
     @State private var activeSeriesLoading = false
     @State private var activeSeriesSelectedSeason: Int = 1
     @State private var vodLoadTask: Task<Void, Never>?
+    @State private var vodAvailabilityProbeTask: Task<Void, Never>?
     @State private var vodSeriesDetailTask: Task<Void, Never>?
     @State private var vodPlayTask: Task<Void, Never>?
     @State private var vodIsResolvingPlayback = false
+    @State private var hasAvailableVODMovies = false
+    @State private var hasAvailableVODSeries = false
+    @State private var sportsPreferences: IPTVSportsPreferences = .defaults
 
     fileprivate static let allCategoriesID = "Alle"
     fileprivate static let combinedCategoryPreferencesID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
@@ -451,6 +455,7 @@ struct IPTVLiveView: View {
             HStack(alignment: .top, spacing: 28) {
                 // MARK: 1. Left Sidebar Navigation
                 IPTVSidebarView(
+                    visibleTabs: visibleSidebarTabs,
                     activeSidebarItem: activeSidebarItem,
                     loading: loading,
                     isActive: isActive,
@@ -466,7 +471,7 @@ struct IPTVLiveView: View {
                         let vodKind: IPTVVODKind = activeSidebarItem == .series ? .series : .movie
                         IPTVVODBrowserView(
                             kind: vodKind,
-                            activeSource: activeSourceRecord,
+                            activeSource: activeVODSource(for: vodKind),
                             allItems: vodKind == .movie ? vodMovies : vodSeries,
                             isLoading: vodLoadingKind == vodKind,
                             errorMessage: vodErrorMessage,
@@ -501,6 +506,11 @@ struct IPTVLiveView: View {
                             cardSurfaceFill: cardSurfaceFill,
                             isActive: isActive,
                             focusRequestID: sportsFocusRequestID,
+                            sportsPreferences: sportsPreferences,
+                            onOpenSettings: {
+                                resetSourceEditor()
+                                showingCredentialsModal = true
+                            },
                             onTuneChannel: { channel in
                                 playChannel(channel)
                             },
@@ -769,6 +779,12 @@ struct IPTVLiveView: View {
         .onReceive(IPTVLivePreviewHandoffStore.shared.$returnGeneration) { _ in
             resumeInlinePreviewAfterFullscreenReturnIfNeeded()
         }
+        .onChange(of: enabledSources) { _, _ in
+            refreshVODAvailability(probeIfMissing: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: IPTVVODLibraryIndex.changedNotification).receive(on: RunLoop.main)) { _ in
+            refreshVODAvailability(probeIfMissing: false)
+        }
         .onDisappear {
             if isFullscreenPreviewTransitionActive && isActive && scenePhase == .active { return }
             if IPTVLivePreviewHandoffStore.shared.activeFullscreenChannelID == nil {
@@ -864,6 +880,13 @@ struct IPTVLiveView: View {
             case .settings: return "gearshape"
             }
         }
+    }
+
+    private var visibleSidebarTabs: [IPTVNavTab] {
+        IPTVLiveFocusPolicy.visibleSidebarTabs(
+            hasVODMovies: hasAvailableVODMovies,
+            hasVODSeries: hasAvailableVODSeries
+        )
     }
 
     private func handleSidebarSelection(_ tab: IPTVNavTab, moveFocusToContent: Bool = true) {
@@ -1405,6 +1428,8 @@ struct IPTVLiveView: View {
                             }
                         }
                     }
+
+                    sportsPreferencesSettingsGroup
                 }
                 .padding(40)
             }
@@ -1992,6 +2017,137 @@ struct IPTVLiveView: View {
 
     private var channelSearchQuery: String {
         searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func activeVODSource(for kind: IPTVVODKind) -> IPTVSource? {
+        let portalSources = enabledSources.filter { $0.kind == .xtream || $0.kind == .stalker }
+        let portalIDs = portalSources.map(\.id)
+        if let matchedID = IPTVVODLibraryIndex.shared.firstSourceID(with: kind, among: portalIDs, profileID: profileID),
+           let source = portalSources.first(where: { $0.id == matchedID }) {
+            return source
+        }
+        return portalSources.first
+    }
+
+    private func refreshVODAvailability(probeIfMissing: Bool = true) {
+        let portalSources = enabledSources.filter { $0.kind == .xtream || $0.kind == .stalker }
+        guard !portalSources.isEmpty else {
+            vodAvailabilityProbeTask?.cancel()
+            vodAvailabilityProbeTask = nil
+            hasAvailableVODMovies = false
+            hasAvailableVODSeries = false
+            if activeSidebarItem == .movies || activeSidebarItem == .series {
+                returnToLiveTVSidebar()
+            }
+            return
+        }
+
+        let portalIDs = portalSources.map(\.id)
+        let indexed = IPTVVODLibraryIndex.shared.availability(for: portalIDs, profileID: profileID)
+        let hasMovies = indexed.hasMovies || (vodLoadedSourceID.map { portalIDs.contains($0) } == true && !vodMovies.isEmpty)
+        let hasSeries = indexed.hasSeries || (vodLoadedSourceID.map { portalIDs.contains($0) } == true && !vodSeries.isEmpty)
+        hasAvailableVODMovies = hasMovies
+        hasAvailableVODSeries = hasSeries
+
+        if (activeSidebarItem == .movies && !hasMovies) || (activeSidebarItem == .series && !hasSeries) {
+            returnToLiveTVSidebar()
+        }
+
+        guard probeIfMissing, isActive, scenePhase == .active else { return }
+        let needsProbe = portalSources.contains { source in
+            IPTVVODLibraryIndex.shared.cachedItems(for: source.id, kind: .movie, profileID: profileID) == nil
+                || IPTVVODLibraryIndex.shared.cachedItems(for: source.id, kind: .series, profileID: profileID) == nil
+        }
+        guard needsProbe else { return }
+
+        vodAvailabilityProbeTask?.cancel()
+        let currentProfileID = profileID
+        let clientsBySource = portalSources.reduce(into: [UUID: IPTVStalkerClient]()) { result, src in
+            if let client = loadedSourcesByID[src.id]?.stalkerClient {
+                result[src.id] = client
+            }
+        }
+        vodAvailabilityProbeTask = Task { @MainActor in
+            for source in portalSources {
+                if Task.isCancelled { return }
+                let stalker = clientsBySource[source.id]
+                if IPTVVODLibraryIndex.shared.cachedItems(for: source.id, kind: .movie, profileID: currentProfileID) == nil {
+                    _ = try? await IPTVVODLibraryIndex.shared.loadCatalog(
+                        for: source,
+                        profileID: currentProfileID,
+                        kind: .movie,
+                        stalkerClient: stalker,
+                        force: false
+                    )
+                }
+                if Task.isCancelled { return }
+                if IPTVVODLibraryIndex.shared.cachedItems(for: source.id, kind: .series, profileID: currentProfileID) == nil {
+                    _ = try? await IPTVVODLibraryIndex.shared.loadCatalog(
+                        for: source,
+                        profileID: currentProfileID,
+                        kind: .series,
+                        stalkerClient: stalker,
+                        force: false
+                    )
+                }
+            }
+            guard !Task.isCancelled else { return }
+            refreshVODAvailability(probeIfMissing: false)
+        }
+    }
+
+    private func toggleSportsLeague(_ league: IPTVSportsLeague) {
+        let updated = IPTVSportsPreferencesStore.toggling(league, in: sportsPreferences)
+        sportsPreferences = updated
+        IPTVSportsPreferencesStore.save(updated, defaults: ProfileSettings.store(for: profileID), profileID: profileID)
+    }
+
+    private func moveSportsLeague(_ league: IPTVSportsLeague, delta: Int) {
+        let updated = IPTVSportsPreferencesStore.moving(league, delta: delta, in: sportsPreferences)
+        sportsPreferences = updated
+        IPTVSportsPreferencesStore.save(updated, defaults: ProfileSettings.store(for: profileID), profileID: profileID)
+    }
+
+    private func resetSportsPreferences() {
+        sportsPreferences = .defaults
+        IPTVSportsPreferencesStore.save(.defaults, defaults: ProfileSettings.store(for: profileID), profileID: profileID)
+    }
+
+    private var sportsPreferencesSettingsGroup: some View {
+        let enabledLeagues = sportsPreferences.enabledRankedLeagues
+        return IPTVSettingsGroup(
+            title: L10n.string("iptv_sports_settings_title", fallback: "Sports Hub"),
+            subtitle: L10n.string(
+                "iptv_sports_settings_subtitle",
+                fallback: "Disable sports you don't watch and rank your favorites from most to least watched."
+            )
+        ) {
+            ForEach(sportsPreferences.settingsDisplayOrder, id: \.self) { league in
+                let rankIndex = enabledLeagues.firstIndex(of: league)
+                IPTVSportsLeaguePreferenceRow(
+                    league: league,
+                    rankNumber: rankIndex.map { $0 + 1 },
+                    canMoveUp: rankIndex.map { $0 > 0 } ?? false,
+                    canMoveDown: rankIndex.map { $0 < enabledLeagues.count - 1 } ?? false,
+                    onToggle: { toggleSportsLeague(league) },
+                    onMoveUp: { moveSportsLeague(league, delta: -1) },
+                    onMoveDown: { moveSportsLeague(league, delta: 1) }
+                )
+            }
+
+            if sportsPreferences != .defaults {
+                HStack {
+                    IPTVDialogButton(
+                        title: L10n.string("iptv_sports_reset", fallback: "Reset sports order"),
+                        isPrimary: false
+                    ) {
+                        resetSportsPreferences()
+                    }
+                    Spacer()
+                }
+                .padding(.top, 6)
+            }
+        }
     }
 
     // MARK: - Playback Execution
@@ -2809,6 +2965,8 @@ struct IPTVLiveView: View {
     private func resetVODState() {
         vodLoadTask?.cancel()
         vodLoadTask = nil
+        vodAvailabilityProbeTask?.cancel()
+        vodAvailabilityProbeTask = nil
         vodSeriesDetailTask?.cancel()
         vodSeriesDetailTask = nil
         vodPlayTask?.cancel()
@@ -2829,9 +2987,10 @@ struct IPTVLiveView: View {
     }
 
     private func loadActiveVOD(kind: IPTVVODKind, force: Bool) {
-        guard let source = activeSourceRecord else {
+        guard let source = activeVODSource(for: kind) else {
             vodErrorMessage = nil
             vodLoadingKind = nil
+            refreshVODAvailability(probeIfMissing: false)
             return
         }
         guard source.kind == .xtream || source.kind == .stalker else {
@@ -2858,6 +3017,7 @@ struct IPTVLiveView: View {
             }
             vodErrorMessage = nil
             vodLoadingKind = nil
+            refreshVODAvailability(probeIfMissing: false)
             return
         }
 
@@ -2888,6 +3048,7 @@ struct IPTVLiveView: View {
                 case .series: vodSeries = items
                 }
                 vodErrorMessage = nil
+                refreshVODAvailability(probeIfMissing: false)
             } catch is CancellationError {
                 return
             } catch {
@@ -3163,10 +3324,12 @@ struct IPTVLiveView: View {
             favorites = IPTVFavoritesStore(defaults: settings).load()
             favoriteOrder = IPTVFavoritesStore(defaults: settings).loadOrder()
             channelPreferences = IPTVChannelPreferencesStore.load(defaults: settings, profileID: profileID)
+            sportsPreferences = IPTVSportsPreferencesStore.load(defaults: settings, profileID: profileID)
             let recent = IPTVRecentChannelStore(defaults: settings)
             recentChannelKeys = recent.loadAll()
 
             let enabled = enabledSources
+            refreshVODAvailability(probeIfMissing: true)
             guard !enabled.isEmpty else {
                 resetLoadedStateForEmptySources()
                 return
@@ -3417,6 +3580,11 @@ struct IPTVLiveView: View {
         cancelSourceAndGuideWork()
         loadedCache.clear()
         clearLoadedContent()
+        hasAvailableVODMovies = false
+        hasAvailableVODSeries = false
+        if activeSidebarItem == .movies || activeSidebarItem == .series {
+            activeSidebarItem = .liveTV
+        }
         inlinePreviewChannelID = nil
         stopInlinePreview(releaseAetherEngine: true)
         selectedChannelID = nil
@@ -3493,6 +3661,8 @@ struct IPTVLiveView: View {
         addonPlayTask = nil
         vodLoadTask?.cancel()
         vodLoadTask = nil
+        vodAvailabilityProbeTask?.cancel()
+        vodAvailabilityProbeTask = nil
         vodSeriesDetailTask?.cancel()
         vodSeriesDetailTask = nil
         vodPlayTask?.cancel()
@@ -4323,6 +4493,16 @@ enum IPTVLiveFocusPolicy {
         case preview
     }
 
+    static func visibleSidebarTabs(hasVODMovies: Bool, hasVODSeries: Bool) -> [IPTVLiveView.IPTVNavTab] {
+        IPTVLiveView.IPTVNavTab.allCases.filter { tab in
+            switch tab {
+            case .movies: return hasVODMovies
+            case .series: return hasVODSeries
+            default: return true
+            }
+        }
+    }
+
     static func channelListTarget(
         for tab: IPTVLiveView.IPTVNavTab,
         visibleChannelIDs: [String],
@@ -4393,6 +4573,7 @@ private struct IPTVCategoryFocusRequest: Equatable {
 // MARK: - Isolated Subviews
 
 private struct IPTVSidebarView: View {
+    let visibleTabs: [IPTVLiveView.IPTVNavTab]
     let activeSidebarItem: IPTVLiveView.IPTVNavTab
     let loading: Bool
     let isActive: Bool
@@ -4411,7 +4592,7 @@ private struct IPTVSidebarView: View {
                 .padding(.bottom, 14)
                 .padding(.leading, 10)
 
-            ForEach(IPTVLiveView.IPTVNavTab.allCases, id: \.self) { tab in
+            ForEach(visibleTabs, id: \.self) { tab in
                 Button {
                     onSelect(tab)
                 } label: {
@@ -6847,6 +7028,84 @@ private struct IPTVConfiguredSourceRow: View {
             .focused($isDeleteFocused)
             .focusEffectDisabledIfAvailable()
             .accessibilityLabel(L10n.string("action_delete", fallback: "Delete"))
+        }
+    }
+}
+
+private struct IPTVSportsLeaguePreferenceRow: View {
+    let league: IPTVSportsLeague
+    let rankNumber: Int?
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let onToggle: () -> Void
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
+
+    @FocusState private var isRowFocused: Bool
+    @FocusState private var isUpFocused: Bool
+    @FocusState private var isDownFocused: Bool
+
+    var body: some View {
+        let isEnabled = rankNumber != nil
+        HStack(spacing: 14) {
+            Button(action: onToggle) {
+                IPTVRowShell(isFocused: isRowFocused) {
+                    HStack(spacing: 14) {
+                        Text(rankNumber.map { "#\($0)" } ?? L10n.string("option_off", fallback: "Off"))
+                            .font(.system(size: 16, weight: .bold, design: .monospaced))
+                            .foregroundColor(isEnabled ? .white : .white.opacity(0.45))
+                            .frame(minWidth: 46)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(isEnabled ? Color.white.opacity(0.16) : Color.white.opacity(0.06)))
+
+                        Text(league.displayName)
+                            .font(.appFont(size: 22, weight: .semibold))
+                            .foregroundColor(isEnabled ? .white : .white.opacity(0.55))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 24)
+
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(isEnabled ? Color.green : Color.white.opacity(0.32))
+                            .frame(width: 10, height: 10)
+                        Text(isEnabled
+                            ? L10n.string("iptv_source_enabled", fallback: "Enabled")
+                            : L10n.string("iptv_source_disabled", fallback: "Disabled"))
+                            .font(.appFont(size: 19, weight: isEnabled ? .bold : .semibold))
+                            .foregroundColor(isEnabled ? .white : .white.opacity(0.65))
+                    }
+                }
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focused($isRowFocused)
+            .focusEffectDisabledIfAvailable()
+
+            Button(action: onMoveUp) {
+                Image(systemName: isUpFocused ? "arrow.up.circle.fill" : "arrow.up.circle")
+                    .font(.system(size: 32))
+                    .foregroundColor(canMoveUp ? (isUpFocused ? .white : .white.opacity(0.68)) : .white.opacity(0.22))
+                    .frame(width: 56, height: 56)
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focused($isUpFocused)
+            .focusEffectDisabledIfAvailable()
+            .disabled(!canMoveUp)
+            .accessibilityLabel(L10n.string("iptv_move_up", fallback: "Move up"))
+
+            Button(action: onMoveDown) {
+                Image(systemName: isDownFocused ? "arrow.down.circle.fill" : "arrow.down.circle")
+                    .font(.system(size: 32))
+                    .foregroundColor(canMoveDown ? (isDownFocused ? .white : .white.opacity(0.68)) : .white.opacity(0.22))
+                    .frame(width: 56, height: 56)
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focused($isDownFocused)
+            .focusEffectDisabledIfAvailable()
+            .disabled(!canMoveDown)
+            .accessibilityLabel(L10n.string("iptv_move_down", fallback: "Move down"))
         }
     }
 }
