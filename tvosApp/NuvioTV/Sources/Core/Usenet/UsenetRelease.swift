@@ -28,6 +28,14 @@ struct UsenetStreamSource: Sendable {
     /// A file stored encrypted in a password-protected RAR set: its stored bytes are
     /// decrypted as they are read.
     var cipher: UsenetRarCipher? = nil
+    /// Subtitle files posted beside the video (not inside its archive): offered to the player
+    /// as the stream's own subtitles.
+    var subtitles: [UsenetSubtitleFile] = []
+    /// RAR volumes whose headers were worked out from the set's others instead of read (by
+    /// their first article's message ID): each is checked when its first article arrives.
+    var predicted: [String: UsenetRarVolume] = [:]
+    /// The NZB's password, for reading a predicted volume's headers when they arrive.
+    var password: String? = nil
 
     /// The bytes the extents hold: the file's own, or for an encrypted file the encrypted
     /// ones, padded to whole blocks.
@@ -121,6 +129,26 @@ enum UsenetFileRole: Equatable, Sendable {
     case sidecar
     /// No telling from the name: obfuscated, or an extension nobody uses.
     case unknown
+}
+
+/// A subtitle file of a release, posted as a file of its own in the NZB (`Movie.en.srt`).
+struct UsenetSubtitleFile: Sendable {
+    var name: String
+    var file: UsenetFile
+
+    static let extensions: Set<String> = ["srt", "ass", "ssa", "vtt", "sub"]
+    /// More than this in one release is a subtitle pack, not the video's subtitles.
+    static let limit = 64
+
+    /// The language its name ends with (`Movie.en.srt`, `Movie_cze.srt`, `Movie-pt.ass`), or
+    /// "und", as Nuvio's Usenet engine on Android names it.
+    var language: String {
+        let stem = ((name as NSString).lastPathComponent as NSString).deletingPathExtension
+        guard let separator = stem.lastIndex(where: { $0 == "." || $0 == "_" || $0 == "-" }) else { return "und" }
+        let candidate = stem[stem.index(after: separator)...].lowercased()
+        guard (2...3).contains(candidate.count), candidate.allSatisfy(\.isLetter) else { return "und" }
+        return candidate
+    }
 }
 
 /// A file the user could mean to play.
@@ -238,12 +266,16 @@ struct UsenetReleaseResolver {
             throw UsenetError.noPlayableFile
         }
         usenetLog.notice("usenet: playing \(chosen.name, privacy: .public)")
+        let subtitles = Self.subtitleFiles(files: files, names: names, mustInclude: mustInclude)
+        if !subtitles.isEmpty { usenetLog.notice("usenet: \(subtitles.count) subtitle file(s) beside it") }
 
         // 3. Map its bytes.
+        var source: UsenetStreamSource
+        var predictedFiles: [Int: UsenetRarVolume] = [:]
         switch chosen.source {
         case .plain(let index):
             let head = try await requireHeads([index], heads: &heads)[0]
-            return UsenetStreamSource(
+            source = UsenetStreamSource(
                 name: chosen.name, kind: .plain, volumes: [files[index]],
                 extents: [UsenetExtent(volume: 0, offset: 0, length: Self.fileSize(head))],
                 firstArticles: [head]
@@ -253,7 +285,7 @@ struct UsenetReleaseResolver {
             let extents = volumeHeads.enumerated().map {
                 UsenetExtent(volume: $0.offset, offset: 0, length: Self.fileSize($0.element))
             }
-            return UsenetStreamSource(
+            source = UsenetStreamSource(
                 name: chosen.name, kind: .split, volumes: indices.map { files[$0] },
                 extents: extents, firstArticles: volumeHeads
             )
@@ -262,6 +294,11 @@ struct UsenetReleaseResolver {
             if let detail = rarDetails[indices] {
                 // Multi-file set: every volume's headers were read already.
                 parsed = detail.parsed
+            } else if !indices.allSatisfy(obfuscatedRar.contains),
+                      let predicted = try await predictedRar(indices, innerName: chosen.name, heads: &heads) {
+                // A big ordered set: three volumes read, the rest worked out from them.
+                parsed = predicted.parsed
+                predictedFiles = predicted.files
             } else {
                 let volumeHeads = try await requireHeads(indices, heads: &heads)
                 for (index, head) in zip(indices, volumeHeads) {
@@ -273,7 +310,12 @@ struct UsenetReleaseResolver {
                 }
             }
             let mapping = try Self.rarMapping(parsed.map { $0.volume }, innerName: chosen.name, password: nzb.password)
-            return try rarSource(chosen.name, mapping: mapping, parsed: parsed)
+            source = try rarSource(chosen.name, mapping: mapping, parsed: parsed)
+            for (index, volume) in predictedFiles {
+                guard let key = files[index].segments.first?.messageID else { continue }
+                source.predicted[key] = volume
+            }
+            source.password = nzb.password
         case .nestedRar(let indices, let innerNames):
             guard let parsed = rarDetails[indices]?.parsed, !parsed.isEmpty else { throw UsenetError.noPlayableFile }
             let outer = parsed.map(\.volume)
@@ -281,11 +323,35 @@ struct UsenetReleaseResolver {
             let mapping = try Self.nestedMapping(outer: outer, innerNames: innerNames, inner: inner,
                                                  innerName: chosen.name, password: nzb.password)
             usenetLog.notice("usenet: RAR set inside a RAR set, \(innerNames.count) inner volumes")
-            return try rarSource(chosen.name, mapping: mapping, parsed: parsed)
+            source = try rarSource(chosen.name, mapping: mapping, parsed: parsed)
         case .sevenZip(let indices, let fileName):
             guard let detail = sevenZipDetails[indices] else { throw UsenetError.noPlayableFile }
-            return try sevenZipSource(fileName, indices: indices, detail: detail)
+            source = try sevenZipSource(fileName, indices: indices, detail: detail)
         }
+        source.subtitles = subtitles
+        return source
+    }
+
+    /// The release's subtitle files posted as files of their own (not the ones inside its
+    /// archive). With an episode asked for (`mustInclude`), only the ones named for it.
+    static func subtitleFiles(files: [UsenetFile], names: [String], mustInclude: String?) -> [UsenetSubtitleFile] {
+        var matches: ((String) -> Bool)?
+        if let mustInclude, !mustInclude.isEmpty {
+            let regex = try? NSRegularExpression(pattern: mustInclude, options: [.caseInsensitive])
+            matches = { name in
+                if let regex { return regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil }
+                return name.localizedCaseInsensitiveContains(mustInclude)
+            }
+        }
+        var found: [UsenetSubtitleFile] = []
+        for index in files.indices where !files[index].segments.isEmpty {
+            let name = names[index]
+            guard UsenetSubtitleFile.extensions.contains((name as NSString).pathExtension.lowercased()) else { continue }
+            if let matches, !matches(name) { continue }
+            found.append(UsenetSubtitleFile(name: name, file: files[index]))
+            if found.count == UsenetSubtitleFile.limit { break }
+        }
+        return found
     }
 
     // MARK: - 7z
@@ -435,6 +501,106 @@ struct UsenetReleaseResolver {
             firstArticles: kept.map { parsed[$0].head },
             cipher: mapping.cipher
         )
+    }
+
+    // MARK: - Predicted RAR volumes
+
+    /// Sets smaller than this have every volume's headers read: it costs little.
+    static let minPredictedVolumes = 6
+
+    /// A big single-file set read from three volumes (the first, the second and the last), as
+    /// Nuvio's Usenet engine on Android does: the middle volumes' headers are worked out from
+    /// the second one's and checked when playback reaches them. Nil when the set isn't one
+    /// that can be worked out; every volume is read then.
+    private func predictedRar(
+        _ indices: [Int], innerName: String, heads: inout [Int: UsenetYEncSegment]
+    ) async throws -> (parsed: [(index: Int, head: UsenetYEncSegment, volume: UsenetRarVolume)], files: [Int: UsenetRarVolume])? {
+        guard indices.count >= Self.minPredictedVolumes, let lastIndex = indices.last else { return nil }
+        let known = try await requireHeads([indices[0], indices[1], lastIndex], heads: &heads)
+        let volumes = known.compactMap { UsenetRar.parseVolume($0.data, password: nzb.password) }
+        guard volumes.count == 3,
+              let predicted = Self.predictRarVolumes(
+                first: volumes[0], second: volumes[1], last: volumes[2], count: indices.count, name: innerName
+              ) else { return nil }
+        let middle = Self.placeholderHead(like: known[1])
+        var parsed: [(index: Int, head: UsenetYEncSegment, volume: UsenetRarVolume)] = []
+        var files: [Int: UsenetRarVolume] = [:]
+        for (position, index) in indices.enumerated() {
+            switch position {
+            case 0: parsed.append((index, known[0], volumes[0]))
+            case 1: parsed.append((index, known[1], volumes[1]))
+            case indices.count - 1: parsed.append((index, known[2], volumes[2]))
+            default:
+                parsed.append((index, middle, predicted[position]))
+                files[index] = predicted[position]
+            }
+        }
+        usenetLog.notice("usenet: RAR set of \(indices.count) volumes: read 3, worked out the rest")
+        return (parsed, files)
+    }
+
+    /// The volumes of an ordered, uniform single-file stored set: the first and last as read,
+    /// each middle one as the second (the continuation template), its data starting later by
+    /// as much as RAR 5's volume number grows (one byte more from volume 129). Nil unless the
+    /// set is one file stored plainly across equal volumes, numbered in order, and the worked
+    /// out parts add up to the file's size.
+    static func predictRarVolumes(first: UsenetRarVolume, second: UsenetRarVolume, last: UsenetRarVolume,
+                                  count: Int, name: String) -> [UsenetRarVolume]? {
+        let all = [first, second, last]
+        guard count >= 3,
+              all.allSatisfy({ $0.format == first.format && !$0.headersEncrypted && $0.headerCipher == nil }),
+              let head = first.entries.last(where: { !$0.isDirectory }), head.name == name,
+              head.isStored, !head.isEncrypted, head.continuesInNext, head.unpackedSize > 0,
+              second.entries.count == 1, let template = second.entries.first,
+              template.name == name, template.isStored, !template.isEncrypted,
+              template.continuesFromPrevious, template.continuesInNext,
+              let tail = last.entries.first(where: { $0.name == name }),
+              tail.continuesFromPrevious, !tail.continuesInNext else { return nil }
+        if first.format == .rar5 {
+            guard second.volumeNumber == 1, last.volumeNumber == count - 1 else { return nil }
+        }
+        var volumes = [first]
+        var total = head.packedSize + tail.packedSize
+        for position in 1..<(count - 1) {
+            let grown = first.format == .rar5 ? Int64(vintWidth(position) - vintWidth(1)) : 0
+            var entry = template
+            entry.dataOffset += grown
+            entry.packedSize -= grown
+            var volume = second
+            volume.entries = [entry]
+            if first.format == .rar5 { volume.volumeNumber = position }
+            volumes.append(volume)
+            total += entry.packedSize
+        }
+        guard total == head.unpackedSize else { return nil }
+        volumes.append(last)
+        return volumes
+    }
+
+    /// Bytes RAR 5 takes for `value` as a variable-length integer.
+    static func vintWidth(_ value: Int) -> Int {
+        var width = 1
+        var rest = value >> 7
+        while rest > 0 {
+            width += 1
+            rest >>= 7
+        }
+        return width
+    }
+
+    /// Whether a volume read from Usenet holds the file where it was worked out to be.
+    static func sameLayout(_ actual: UsenetRarVolume?, _ expected: UsenetRarVolume) -> Bool {
+        guard let actual, let wanted = expected.entries.first,
+              let entry = actual.entries.first(where: { $0.name == wanted.name }) else { return false }
+        return entry.dataOffset == wanted.dataOffset && entry.packedSize == wanted.packedSize
+            && entry.continuesInNext == wanted.continuesInNext
+    }
+
+    /// A middle volume's first article before it's read: the second volume's sizes (its whole
+    /// size and its first part's), no bytes.
+    static func placeholderHead(like template: UsenetYEncSegment) -> UsenetYEncSegment {
+        UsenetYEncSegment(data: Data(), header: template.header, declaredPartSize: template.data.count,
+                          declaredCRC: nil, computedCRC: 0, crcMatches: nil, fileOffset: template.fileOffset)
     }
 
     // MARK: - RAR inside RAR
@@ -1160,6 +1326,32 @@ enum UsenetNZBCache {
         return refusalDefault
     }
 
+    // MARK: Startup reads
+
+    /// Where the player read in a release's file when it started (an MKV's Cues away from its
+    /// end, a resume point), kept beside its NZB like Nuvio on Android keeps an MKV's Cues
+    /// locations: the next start of the same file fetches them with its head and tail.
+    private static let readsSuffix = ".reads"
+    static let maxStartupReads = 8
+
+    static func startupReads(_ url: URL, file: String) -> [Int64] {
+        let path = directory.appendingPathComponent(key(for: url) + readsSuffix)
+        guard let data = try? Data(contentsOf: path),
+              let saved = try? JSONDecoder().decode([String: [Int64]].self, from: data) else { return [] }
+        return Array((saved[file] ?? []).prefix(maxStartupReads))
+    }
+
+    static func noteStartupReads(_ offsets: [Int64], url: URL, file: String) {
+        guard !offsets.isEmpty else { return }
+        let path = directory.appendingPathComponent(key(for: url) + readsSuffix)
+        var saved = (try? Data(contentsOf: path)).flatMap { try? JSONDecoder().decode([String: [Int64]].self, from: $0) } ?? [:]
+        saved[file] = Array(offsets.prefix(maxStartupReads))
+        // A season pack's episodes share one NZB: the latest few files are kept.
+        if saved.count > 16, let oldest = saved.keys.first(where: { $0 != file }) { saved[oldest] = nil }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(saved).write(to: path, options: .atomic)
+    }
+
     static func store(_ data: Data, for url: URL) {
         let fileManager = FileManager.default
         try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1169,6 +1361,7 @@ enum UsenetNZBCache {
 
     static func remove(_ url: URL) {
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(key(for: url)))
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(key(for: url) + readsSuffix))
     }
 
     static func prune() {
