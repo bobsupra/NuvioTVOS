@@ -21,6 +21,11 @@ actor UsenetStreamServer {
     private static let chunkBytes = 256 * 1024
 
     private(set) var port: UInt16 = 0
+    /// Where the player started reading in its first `startupWindow` away from the head and the
+    /// tail the session warms anyway (an MKV's Cues elsewhere, a resume point).
+    private var startupReads: [Int64] = []
+    private var startedAt: ContinuousClock.Instant?
+    static let startupWindow: Duration = .seconds(30)
     nonisolated let token = UUID().uuidString
     nonisolated var path: String { "/usenet/\(token)/\(Self.safeName(fileName))" }
     /// Seek previews read here: the same bytes over the session's preview connection, without
@@ -51,6 +56,7 @@ actor UsenetStreamServer {
         }
         self.listener = listener
         self.port = actual
+        startedAt = ContinuousClock.now
         usenetLog.notice("stream: listening on 127.0.0.1:\(actual)")
         task = Task { await self.acceptLoop(incoming) }
         return url
@@ -209,6 +215,7 @@ actor UsenetStreamServer {
         // Reads of the last 16 MB are index lookups (MKV Cues) next to playback,
         // so they never take over.
         let isTailRead = range.lowerBound >= max(0, fileLength - 16 * 1024 * 1024) && lastOffset >= 0
+        noteStartupRead(range.lowerBound)
         if !isTailRead {
             playbackConnection = connection
             lastOffset = range.lowerBound
@@ -226,6 +233,18 @@ actor UsenetStreamServer {
             if connection === playbackConnection { lastOffset = position }
         }
         return true
+    }
+
+    /// The player's reads at the start worth fetching right away next time: away from the
+    /// head and the tail, a MB apart, at most `UsenetNZBCache.maxStartupReads`.
+    func recordedStartupReads() -> [Int64] { startupReads }
+
+    private func noteStartupRead(_ offset: Int64) {
+        guard let startedAt, ContinuousClock.now - startedAt < Self.startupWindow,
+              startupReads.count < UsenetNZBCache.maxStartupReads,
+              offset >= 4 << 20, offset < fileLength - (16 << 20),
+              !startupReads.contains(where: { abs($0 - offset) < 1 << 20 }) else { return }
+        startupReads.append(offset)
     }
 
     /// A served file (a subtitle): read whole, then the asked range of it.

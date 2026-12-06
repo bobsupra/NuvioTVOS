@@ -262,6 +262,15 @@ actor UsenetStreamSession {
         checkDiskSpace()
     }
 
+    /// Fetches the articles at `offsets` ahead of the player: where it read the last time this
+    /// file started (`UsenetNZBCache.startupReads`).
+    func warm(offsets: [Int64]) {
+        for offset in offsets where offset >= 0 && offset < storedSize {
+            guard let index = globalIndex(at: offset) else { continue }
+            for article in [index, index + 1] where article < articleCount { startPrefetch(article) }
+        }
+    }
+
     /// Up to `maxLength` bytes starting at `offset`, never crossing an article
     /// or extent boundary. Side reads (the player's index lookups at the end of
     /// the file) pass `updatesPlayhead: false` so they don't move the read-ahead.
