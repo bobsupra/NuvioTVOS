@@ -94,7 +94,8 @@ struct PlayerControls: View {
 
     var body: some View {
         ZStack {
-            GlassControlsContainer {
+            // Below the transport row's 18 pt gap, so its resting buttons don't blend.
+            GlassControlsContainer(spacing: 12) {
                 VStack {
                     Spacer(minLength: 0)
                     bottomControls
