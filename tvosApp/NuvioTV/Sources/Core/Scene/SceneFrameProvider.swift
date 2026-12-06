@@ -2,11 +2,74 @@ import Foundation
 import CoreGraphics
 import AetherEngine
 
+struct SceneFrameCaptureResult: Sendable {
+    let frame: SceneFrame?
+    let unavailabilityReason: String?
+    let isTransientFailure: Bool
+}
+
 @MainActor
 protocol SceneFrameProviding: AnyObject {
     var isSupported: Bool { get }
     var capabilityMessage: String? { get }
     func captureCurrentFrame(maxWidth: Int, context: SceneContext) async -> SceneFrame?
+    func captureCurrentFrameWithDiagnostics(maxWidth: Int, context: SceneContext) async -> SceneFrameCaptureResult
+}
+
+extension SceneFrameProviding {
+    func captureCurrentFrameWithDiagnostics(maxWidth: Int, context: SceneContext) async -> SceneFrameCaptureResult {
+        let frame = await captureCurrentFrame(maxWidth: maxWidth, context: context)
+        if let frame {
+            return SceneFrameCaptureResult(frame: frame, unavailabilityReason: nil, isTransientFailure: false)
+        }
+        return SceneFrameCaptureResult(
+            frame: nil,
+            unavailabilityReason: isSupported ? nil : (capabilityMessage ?? "Frame capture unsupported"),
+            isTransientFailure: false
+        )
+    }
+}
+
+enum SceneFrameCaptureDiagnostics {
+    static func classify(_ diagnostics: String) -> (reason: String, isTransient: Bool) {
+        let reasonField = diagnostics
+            .split(whereSeparator: \.isWhitespace)
+            .first(where: { $0.hasPrefix("reason=") })
+            .map { String($0.dropFirst("reason=".count)) }
+        switch reasonField {
+        case "software-4k-dv-unsupported":
+            return ("InSight face recognition is unavailable for 4K Dolby Vision streams.", false)
+        case "dv-native-output-unsupported", "dv-reshaping-unavailable":
+            return ("InSight face recognition is unavailable for this Dolby Vision stream.", false)
+        case "live-resident-segment-unsupported":
+            return ("InSight face recognition is unavailable for live streams.", false)
+        default:
+            return ("Unable to capture the current video frame.", true)
+        }
+    }
+
+    static func result(
+        from capture: AetherEngine.VideoFrameAnalysisCapture,
+        context: SceneContext
+    ) -> SceneFrameCaptureResult {
+        guard let image = capture.image else {
+            print("[Scene] Capture unavailable: \(capture.diagnostics)")
+            let classified = classify(capture.diagnostics)
+            return SceneFrameCaptureResult(
+                frame: nil,
+                unavailabilityReason: classified.reason,
+                isTransientFailure: classified.isTransient
+            )
+        }
+        let frame = SceneFrame(
+            image: image,
+            sourceTime: capture.sourceTime,
+            sessionID: context.sessionID,
+            generation: context.timelineGeneration,
+            captureDiagnostics: capture.diagnostics
+        )
+        return SceneFrameCaptureResult(frame: frame, unavailabilityReason: nil, isTransientFailure: false)
+    }
 }
 
 @MainActor
@@ -28,24 +91,22 @@ final class AetherSceneFrameProvider: SceneFrameProviding {
         return nil
     }
     
-    func captureCurrentFrame(maxWidth: Int = 960, context: SceneContext) async -> SceneFrame? {
-        guard let controller = aetherController else { return nil }
+    func captureCurrentFrame(maxWidth: Int = 1920, context: SceneContext) async -> SceneFrame? {
+        await captureCurrentFrameWithDiagnostics(maxWidth: maxWidth, context: context).frame
+    }
+
+    func captureCurrentFrameWithDiagnostics(maxWidth: Int = 1920, context: SceneContext) async -> SceneFrameCaptureResult {
+        guard let controller = aetherController else {
+            return SceneFrameCaptureResult(frame: nil, unavailabilityReason: capabilityMessage, isTransientFailure: false)
+        }
         let engine = controller.engine
         let capture = await controller.captureSceneFrameForAnalysis(maxWidth: maxWidth)
         guard !Task.isCancelled,
               aetherController === controller,
-              controller.engine === engine else { return nil }
-        guard let image = capture.image else {
-            print("[Scene] Capture unavailable: \(capture.diagnostics)")
-            return nil
+              controller.engine === engine else {
+            return SceneFrameCaptureResult(frame: nil, unavailabilityReason: nil, isTransientFailure: true)
         }
-        return SceneFrame(
-            image: image,
-            sourceTime: capture.sourceTime,
-            sessionID: context.sessionID,
-            generation: context.timelineGeneration,
-            captureDiagnostics: capture.diagnostics
-        )
+        return SceneFrameCaptureDiagnostics.result(from: capture, context: context)
     }
 }
 
@@ -92,27 +153,23 @@ final class DynamicPlayerSceneFrameProvider: SceneFrameProviding {
         return nil
     }
     
-    func captureCurrentFrame(maxWidth: Int = 960, context: SceneContext) async -> SceneFrame? {
+    func captureCurrentFrame(maxWidth: Int = 1920, context: SceneContext) async -> SceneFrame? {
+        await captureCurrentFrameWithDiagnostics(maxWidth: maxWidth, context: context).frame
+    }
+
+    func captureCurrentFrameWithDiagnostics(maxWidth: Int = 1920, context: SceneContext) async -> SceneFrameCaptureResult {
         guard activeEngineKindProvider() == .aether,
               let controller = aetherControllerProvider() else {
-            return nil
+            return SceneFrameCaptureResult(frame: nil, unavailabilityReason: capabilityMessage, isTransientFailure: false)
         }
         let engine = controller.engine
         let capture = await controller.captureSceneFrameForAnalysis(maxWidth: maxWidth)
         guard !Task.isCancelled,
               activeEngineKindProvider() == .aether,
               aetherControllerProvider() === controller,
-              controller.engine === engine else { return nil }
-        guard let image = capture.image else {
-            print("[Scene] Capture unavailable: \(capture.diagnostics)")
-            return nil
+              controller.engine === engine else {
+            return SceneFrameCaptureResult(frame: nil, unavailabilityReason: nil, isTransientFailure: true)
         }
-        return SceneFrame(
-            image: image,
-            sourceTime: capture.sourceTime,
-            sessionID: context.sessionID,
-            generation: context.timelineGeneration,
-            captureDiagnostics: capture.diagnostics
-        )
+        return SceneFrameCaptureDiagnostics.result(from: capture, context: context)
     }
 }

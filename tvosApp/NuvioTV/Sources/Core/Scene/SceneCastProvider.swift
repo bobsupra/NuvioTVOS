@@ -176,23 +176,30 @@ final class TmdbSceneCastProvider: SceneCastProviding {
     }
     
     private func enrichWithAdditionalImages(_ candidates: [SceneCastCandidate], apiKey: String) async -> [SceneCastCandidate] {
-        var enriched: [SceneCastCandidate] = []
-        for candidate in candidates {
-            guard let tmdbId = candidate.tmdbId, enriched.count < 10 else {
-                enriched.append(candidate)
-                continue
+        var enriched = candidates
+        let targetIndices = candidates.indices.prefix(10).filter { candidates[$0].tmdbId != nil }
+        guard !targetIndices.isEmpty else { return enriched }
+
+        await withTaskGroup(of: (Int, [URL]).self) { group in
+            for index in targetIndices {
+                guard let tmdbId = candidates[index].tmdbId else { continue }
+                group.addTask {
+                    let extras = await self.fetchAdditionalProfileImages(for: tmdbId, apiKey: apiKey)
+                    return (index, extras)
+                }
             }
-            let extras = await fetchAdditionalProfileImages(for: tmdbId, apiKey: apiKey)
-            let updated = SceneCastCandidate(
-                id: candidate.id,
-                name: candidate.name,
-                character: candidate.character,
-                profileURL: candidate.profileURL,
-                additionalImageURLs: extras,
-                tmdbId: candidate.tmdbId,
-                order: candidate.order
-            )
-            enriched.append(updated)
+            for await (index, extras) in group {
+                let candidate = enriched[index]
+                enriched[index] = SceneCastCandidate(
+                    id: candidate.id,
+                    name: candidate.name,
+                    character: candidate.character,
+                    profileURL: candidate.profileURL,
+                    additionalImageURLs: extras,
+                    tmdbId: candidate.tmdbId,
+                    order: candidate.order
+                )
+            }
         }
         return enriched
     }
