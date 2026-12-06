@@ -2121,7 +2121,7 @@ struct LiquidGlassCardModifier: ViewModifier {
     private var cardFill: some View {
         #if os(tvOS)
         if isFocused {
-            if #available(tvOS 26.0, *) {
+            if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
                 if glassSettled {
                     shape
                         .fill(Color.white.opacity(0.16))
