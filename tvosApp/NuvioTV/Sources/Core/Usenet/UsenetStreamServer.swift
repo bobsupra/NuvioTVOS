@@ -11,6 +11,9 @@ actor UsenetStreamServer {
     private var listener: NWListener?
     private var task: Task<Void, Never>?
 
+    /// Files served beside the played one (its subtitles), by their path under `/usenet/<token>/`.
+    private var served: [String: UsenetServedFile] = [:]
+
     /// The newest playback read: only it moves the read-ahead.
     private var playbackConnection: NWConnection?
     private var lastOffset: Int64 = -1
@@ -51,6 +54,16 @@ actor UsenetStreamServer {
         usenetLog.notice("stream: listening on 127.0.0.1:\(actual)")
         task = Task { await self.acceptLoop(incoming) }
         return url
+    }
+
+    /// Serves `files` beside the played one, each at `/usenet/<token>/<its key>`.
+    func serve(_ files: [String: UsenetServedFile]) {
+        served = files
+    }
+
+    /// The URL of a served file's path (`subtitle/0.srt`).
+    nonisolated func url(ofServed relativePath: String, port: UInt16) -> URL? {
+        URL(string: "http://127.0.0.1:\(port)/usenet/\(token)/\(relativePath)")
     }
 
     func stop() {
@@ -142,6 +155,12 @@ actor UsenetStreamServer {
         let method = parts.first ?? "GET"
         let requested = parts.count > 1 ? String(parts[1].prefix { $0 != "?" && $0 != "#" }) : ""
         let isPreview = requested == previewPath
+        let servedPrefix = "/usenet/\(token)/"
+        if requested.hasPrefix(servedPrefix), let file = served[String(requested.dropFirst(servedPrefix.count))] {
+            let rangeHeader = lines.first { $0.lowercased().hasPrefix("range:") }
+                .map { String($0.dropFirst("range:".count)) }
+            return try await respond(serving: file, method: method, rangeHeader: rangeHeader, on: connection)
+        }
         guard requested == path || isPreview else {
             try await sendHead(connection, "404 Not Found", ["Content-Length": "0", "Connection": "close"])
             return false
@@ -207,6 +226,54 @@ actor UsenetStreamServer {
             if connection === playbackConnection { lastOffset = position }
         }
         return true
+    }
+
+    /// A served file (a subtitle): read whole, then the asked range of it.
+    private func respond(serving file: UsenetServedFile, method: String, rangeHeader: String?,
+                         on connection: NWConnection) async throws -> Bool {
+        let data: Data
+        let name: String
+        switch file {
+        case .whole(let whole):
+            name = whole.name
+            do {
+                data = try await whole.contents()
+            } catch {
+                usenetLog.error("stream: \(name, privacy: .public) couldn't be read: \(error.localizedDescription, privacy: .public)")
+                try await sendHead(connection, "404 Not Found", ["Content-Length": "0", "Connection": "close"])
+                return false
+            }
+        }
+        let length = Int64(data.count)
+        guard length > 0, let parsed = Self.parseRange(rangeHeader, fileLength: length) else {
+            try await sendHead(connection, "416 Range Not Satisfiable",
+                               ["Content-Range": "bytes */\(length)", "Connection": "close"])
+            return false
+        }
+        let range = parsed ?? 0...(length - 1)
+        var headers = [
+            "Content-Type": Self.subtitleMimeType(for: name),
+            "Accept-Ranges": "bytes",
+            "Content-Length": "\(range.upperBound - range.lowerBound + 1)",
+            "Connection": "keep-alive",
+        ]
+        var status = "200 OK"
+        if parsed != nil {
+            status = "206 Partial Content"
+            headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound)/\(length)"
+        }
+        try await sendHead(connection, status, headers)
+        guard method != "HEAD" else { return true }
+        try await NetworkIO.send(connection, data.subdata(in: Int(range.lowerBound)..<Int(range.upperBound + 1)))
+        return true
+    }
+
+    nonisolated static func subtitleMimeType(for name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "vtt": return "text/vtt"
+        case "ass", "ssa": return "text/x-ssa"
+        default: return "application/x-subrip"
+        }
     }
 
     private func sendHead(_ connection: NWConnection, _ status: String, _ headers: [String: String]) async throws {
