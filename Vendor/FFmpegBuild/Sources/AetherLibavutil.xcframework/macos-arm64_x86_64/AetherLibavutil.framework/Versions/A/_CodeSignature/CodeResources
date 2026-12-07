@@ -47,7 +47,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			DTyZbEc8yVdu2BgzLuPuZesFevtGVNkWeIQc/eeLNLo=
+			BBMA5Qp+TJfVqz6oyS09tjfnBHyMsCH2Tq0odDke6VQ=
 			</data>
 		</dict>
 		<key>Headers/audio_fifo.h</key>
@@ -82,7 +82,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			jzeC76I4/FeUY0lxNugxtMCYZkvAIrhJKLkbusqAReE=
+			AaUR2SfqqyDPVwdmEf9WSbxgidLXZsSyDJ0Rw9oJXv0=
 			</data>
 		</dict>
 		<key>Headers/base64.h</key>
@@ -138,14 +138,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			+9MkYpfNcr5FJo6s2SKdIyR9/jlPsVtqQM6Hc0ImYcY=
+			7uvWe1I6f9m8Is8h2U4D7793WhuENQ3d/fRfxhf8UPw=
 			</data>
 		</dict>
 		<key>Headers/common.h</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			yILio+U3IUdOE3BSPFVa9TFb1tI8GZmL7Z8LW1XD+Zw=
+			CPFM8Oo/7eFB03kLMN8u1u38Xdges8gYHDozwxTEa7s=
 			</data>
 		</dict>
 		<key>Headers/container_fifo.h</key>
@@ -159,7 +159,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			/atpp+iCCuRMyU6R3WoD/nltvLfnnxspGlpF4EUFQh4=
+			ztwcf9UzFgsDnSuH+F4xZNu1KCtQUEZRsbIykI+3sUc=
 			</data>
 		</dict>
 		<key>Headers/crc.h</key>
@@ -215,14 +215,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			L8I62PB1DYL81qo7ZTmY4uqXIfnRZk33tsuA6T1/o6o=
+			TMwENILPHPLCCSQucJqrX+PfVPdQOT9KMffGp8mEmIM=
 			</data>
 		</dict>
 		<key>Headers/encryption_info.h</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			zMOkqIm4o8Wq83ufskB7zfI6BlSHx8unGFGKUXxGOxg=
+			eC/Nke7mzOUOtjNtYxHEwROjjx2PIebMHrYWyxysZTs=
 			</data>
 		</dict>
 		<key>Headers/error.h</key>
@@ -250,7 +250,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			B9RITC/V/nHUljmYiGvuZ9aEXC/KuCteeZGsP8h+CMU=
+			VE4poIaMKj12x1y77iAuDB8BfN5f6DKC585hjFrUbiE=
 			</data>
 		</dict>
 		<key>Headers/fifo.h</key>
@@ -264,7 +264,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			ENqg0PHyo77fK32LXE/qII3Zz4yqu4Haw0H8atJPaF8=
+			qj3sr89UlZK2AgpY0VFlzcv+9H/2xRPz7zC++MuDK80=
 			</data>
 		</dict>
 		<key>Headers/film_grain_params.h</key>
@@ -278,7 +278,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			kSdSONCr/E/vQfL2pPGC4nmIaveOL1JYZDKSeSBqO+k=
+			TSmZaGKT9FLwTxk3MuZUNsCQ1Xo7z2cSUI27xWu7U0E=
+			</data>
+		</dict>
+		<key>Headers/gain_map.h</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			Ga0/IzZ8PTqNxEL54nHiECJ1nZs9FqYEMHbOS1zgi3E=
 			</data>
 		</dict>
 		<key>Headers/hash.h</key>
@@ -292,7 +299,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			DWS6E4jWdFPuZ3zVAifUs77fPNpuRXLzUXsjMeeo0Bc=
+			HbJRGrLjc+7qHTOW2s37mSHsrHyELlPEulnQXhoBuQ4=
 			</data>
 		</dict>
 		<key>Headers/hdr_dynamic_vivid_metadata.h</key>
@@ -313,14 +320,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			IpyRjQgJ27qgquvRiEi+zgOa1FhTjw/K/BEBX9IRH8I=
+			QFnjPVBYbw1o+L/7doUmiBwpByzRMZSDBjnUie7iq3Y=
 			</data>
 		</dict>
 		<key>Headers/hwcontext_videotoolbox.h</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			cbu2uvLc7/lshnPvWvxUZ1SO+3uZxNmNZ99JxiT3QME=
+			oU0QRZ01Zqh9t65fkJUmBb2W7r5GtlNAtecSZ9/wLu4=
 			</data>
 		</dict>
 		<key>Headers/iamf.h</key>
@@ -404,7 +411,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			v5odjCGMOLMz77Fr4HbFd40x1moGkb3WF18XHAgoPXw=
+			Q+gtKdVioEBJnJk7ktnaYozaFBK7VfFDA6QjXqiZmdU=
 			</data>
 		</dict>
 		<key>Headers/motion_vector.h</key>
@@ -425,14 +432,14 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			KizZnw6Nu3mc/w/eRGjijlngEkmmOu6/XR3EPikgASA=
+			aU/GQ6xaT6Nmqa5PcpzuDvUX6rKxKAYRSQwqs2aLE/k=
 			</data>
 		</dict>
 		<key>Headers/parseutils.h</key>
 		<dict>
 			<key>hash2</key>
 			<data>
-			6O/taTloUfQpqCWNUOnE8EMfkhaHp8Mb9tsT0U90gsM=
+			GE+sDZE+sK2iDXQie2C3oQiKdgyS2x7bSDENoWif7kk=
 			</data>
 		</dict>
 		<key>Headers/pixdesc.h</key>
@@ -453,7 +460,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			OO0PRgYXBTsBeZSm85usbk6bBA8huGZuLHDlN40wAHQ=
+			aoObeHbvJVB6IAhxHTsp9NOwcfEF74crtzJ44D7NaEs=
 			</data>
 		</dict>
 		<key>Headers/random_seed.h</key>
@@ -468,6 +475,13 @@
 			<key>hash2</key>
 			<data>
 			9PuFCSS0FPnKNVed9OUNb0BnNOuXNbv784iuIuxaCpw=
+			</data>
+		</dict>
+		<key>Headers/raw_color_params.h</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			jrFCfGHVsN5e7Jk5oVA8A9lboZZ29x0xNhcQIS+p0wY=
 			</data>
 		</dict>
 		<key>Headers/rc4.h</key>
@@ -502,7 +516,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			vsTicItCoCZFDBIn4TdmH3GFBpjxm4n26fch/pk/Vqk=
+			ArlvCK6UsWW3QPA0dk/7tuJdBlvXPlnD/ePVQASQ+9U=
 			</data>
 		</dict>
 		<key>Headers/sha.h</key>
@@ -607,7 +621,7 @@
 		<dict>
 			<key>hash2</key>
 			<data>
-			v0pNHWPxWQvXCngEkkBeQfJRgHiCHo2Gay1KkniBjmw=
+			3RRovppR/yw+oNyzUXocW2F0MJ4S8fGiByT48OmBg+k=
 			</data>
 		</dict>
 		<key>Headers/video_enc_params.h</key>
