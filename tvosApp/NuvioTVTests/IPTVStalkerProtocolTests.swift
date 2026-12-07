@@ -209,4 +209,75 @@ final class IPTVStalkerProtocolTests: XCTestCase {
         XCTAssertEqual(episodes.first?.episode, 1)
         XCTAssertEqual(episodes.first?.stalkerCommand, "/media/ep1.mpg")
     }
+
+    func testSanitizedJSONAndFlexibleChannelDecoding() throws {
+        var bomAndWarning = Data([0xEF, 0xBB, 0xBF])
+        bomAndWarning.append(Data("<br/><b>Warning</b>: undefined index<br/>{\"js\":{\"token\":987654}}".utf8))
+        XCTAssertEqual(try IPTVStalkerProtocol.handshakeToken(from: bomAndWarning), "987654")
+
+        // Object-keyed PHP map with logo:false and cmds[0].url fallback
+        let objectDataPayload = Data(#"""
+        {"js":{"total_items":"0","data":{"0":{"id":10,"name":"One","cmd":"","cmds":[{"url":"ffmpeg http://stream.test/1"}],"logo":false,"tv_genre_id":"3"},"1":{"id":"11","name":404,"cmd":"ffmpeg http://stream.test/2","logo":0,"category_id":8}}}}
+        """#.utf8)
+        let parsed = try IPTVStalkerProtocol.page(from: objectDataPayload)
+        XCTAssertEqual(parsed.channels.count, 2)
+        XCTAssertEqual(parsed.channels[0].command, "ffmpeg http://stream.test/1")
+        XCTAssertNil(parsed.channels[0].logo)
+        XCTAssertEqual(parsed.channels[0].categoryID, "3")
+        XCTAssertEqual(parsed.channels[1].name, "404")
+        XCTAssertNil(parsed.channels[1].logo)
+        XCTAssertEqual(parsed.channels[1].categoryID, "8")
+
+        // Direct js array of channels
+        let directArrayPayload = Data(#"{"js":[{"id":"7","name":"Seven","cmd":"ffmpeg http://stream.test/7"}]}"#.utf8)
+        let directPage = try IPTVStalkerProtocol.page(from: directArrayPayload)
+        XCTAssertEqual(directPage.channels.map(\.id), ["7"])
+    }
+
+    func testRootURLFallbackAndBroadenedHandshakeRetry() throws {
+        let rootPortal = try XCTUnwrap(URL(string: "http://vpn.mlgtext.xyz:80/"))
+        XCTAssertEqual(IPTVStalkerProtocol.portalEndpoints(for: rootPortal).map(\.path), [
+            "/server/load.php", "/c/portal.php", "/portal.php"
+        ])
+        XCTAssertTrue(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: IPTVStalkerError.httpStatus(302)))
+        XCTAssertTrue(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: IPTVStalkerError.httpStatus(405)))
+        XCTAssertTrue(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: IPTVStalkerError.httpStatus(500)))
+        XCTAssertTrue(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: URLError(.timedOut)))
+        XCTAssertFalse(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: URLError(.cancelled)))
+    }
+
+    func testVODPageZeroTotalItemsMovieWithoutCmdAndOrderedCategories() throws {
+        let sourceID = UUID()
+        let categoriesPayload = Data(#"{"js":[{"id":"*","title":"All"},{"id":"12","title":"FR | Action"},{"id":"15","title":"EN | Comedy"}]}"#.utf8)
+        let ordered = try IPTVStalkerProtocol.orderedCategories(from: categoriesPayload)
+        XCTAssertEqual(ordered.map(\.id), ["12", "15"])
+        XCTAssertEqual(ordered.map(\.title), ["FR | Action", "EN | Comedy"])
+
+        let vodPayload = Data(#"""
+        {
+          "js": {
+            "total_items": "0",
+            "data": [
+              { "id": "501", "name": "No Command Movie (2025)", "cat_genre_id_1": "12", "is_series": 0 }
+            ]
+          }
+        }
+        """#.utf8)
+        let page = try IPTVStalkerProtocol.vodPage(
+            from: vodPayload,
+            sourceID: sourceID,
+            sourceName: "Portal",
+            kind: .movie,
+            categoryNames: ["12": "FR | Action"]
+        )
+        XCTAssertNil(page.totalItems)
+        let movie = try XCTUnwrap(page.items.first)
+        XCTAssertEqual(movie.category, "FR | Action")
+        XCTAssertNil(movie.stalkerCommand)
+        let stream = try XCTUnwrap(IPTVVODLibraryIndex.makeMovieStream(for: movie))
+        let streamURLString = try XCTUnwrap(stream.url)
+        let deferredURL = try XCTUnwrap(URL(string: streamURLString))
+        let parsed = try XCTUnwrap(IPTVVODLibraryIndex.parseStalkerDeferredURL(deferredURL))
+        XCTAssertEqual(parsed.command, "movie_id:501")
+    }
 }

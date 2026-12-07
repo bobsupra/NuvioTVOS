@@ -12,18 +12,36 @@ enum NuvioDateDisplay {
     /// redraw, and each formatting goes through ICU (seen in main-thread samples on an Apple
     /// TV); the same few dates come back again and again.
     private static let formatted = NSCache<NSString, NSString>()
+    private static let monthNames = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December"
+    ]
 
-    static func formattedDate(_ value: String?) -> String? {
+    static func formattedDate(
+        _ value: String?,
+        timeZone: TimeZone = .current
+    ) -> String? {
+        formattedDate(value, fullDates: showsFullDates, timeZone: timeZone)
+    }
+
+    static func formattedDate(
+        _ value: String?,
+        fullDates: Bool,
+        timeZone: TimeZone = .current
+    ) -> String? {
         guard let value, !value.isEmpty else { return nil }
-        let fullDates = showsFullDates
-        let cacheKey = ((fullDates ? "f\u{1}" : "y\u{1}") + value) as NSString
+        let cacheKey = "\(fullDates ? "f" : "y")\u{1}\(timeZone.identifier)\u{1}\(value)" as NSString
         if let cached = formatted.object(forKey: cacheKey) { return cached as String }
-        guard let result = format(value, fullDates: fullDates) else { return nil }
+        guard let result = format(value, fullDates: fullDates, timeZone: timeZone) else { return nil }
         formatted.setObject(result as NSString, forKey: cacheKey)
         return result
     }
 
-    private static func format(_ value: String, fullDates: Bool) -> String? {
+    private static func format(
+        _ value: String,
+        fullDates: Bool,
+        timeZone: TimeZone
+    ) -> String? {
         let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else {
             return nil
@@ -32,17 +50,64 @@ enum NuvioDateDisplay {
             return "TBD"
         }
 
+        if let timestamp = EpisodeReleasePolicy.timestampDate(for: raw) {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let components = calendar.dateComponents([.year, .month, .day], from: timestamp)
+            if let year = components.year,
+               let month = components.month,
+               let day = components.day,
+               (1...12).contains(month) {
+                if !fullDates {
+                    return String(format: "%04d", year)
+                }
+                return "\(monthNames[month - 1]) \(day), \(String(format: "%04d", year))"
+            }
+        }
+
         let datePart = String(raw.prefix(10))
         if !fullDates {
             let year = String(datePart.prefix(4))
             return Int(year) == nil ? raw : year
         }
-        guard datePart.count == 10,
-              let date = isoDay.date(from: datePart) else {
+        guard let components = parseCalendarDay(datePart) else {
             return raw
         }
 
-        return display.string(from: date)
+        return "\(monthNames[components.month - 1]) \(components.day), \(String(format: "%04d", components.year))"
+    }
+
+    private static func parseCalendarDay(_ datePart: String) -> (year: Int, month: Int, day: Int)? {
+        let bytes = Array(datePart.utf8)
+        guard bytes.count == 10, bytes[4] == 45, bytes[7] == 45 else { return nil }
+        func number(_ start: Int, _ count: Int) -> Int? {
+            var value = 0
+            for index in start..<(start + count) {
+                let byte = bytes[index]
+                guard byte >= 48, byte <= 57 else { return nil }
+                value = value * 10 + Int(byte - 48)
+            }
+            return value
+        }
+        guard let year = number(0, 4),
+              let month = number(5, 2),
+              let day = number(8, 2),
+              year > 0,
+              (1...12).contains(month) else {
+            return nil
+        }
+        let maxDay: Int
+        switch month {
+        case 2:
+            let isLeap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+            maxDay = isLeap ? 29 : 28
+        case 4, 6, 9, 11:
+            maxDay = 30
+        default:
+            maxDay = 31
+        }
+        guard (1...maxDay).contains(day) else { return nil }
+        return (year, month, day)
     }
 
     private static var showsFullDates: Bool {
@@ -50,20 +115,6 @@ enum NuvioDateDisplay {
         let defaults = UserDefaults.standard
         return defaults.object(forKey: key) == nil || defaults.bool(forKey: key)
     }
-
-    private static let isoDay: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "yyyy-MM-dd"
-        return f
-    }()
-
-    private static let display: DateFormatter = {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "MMMM d, yyyy"
-        return f
-    }()
 }
 
 /// Formats Stremio/Cinemeta runtime strings ("142 min", "120", "1h 55min")

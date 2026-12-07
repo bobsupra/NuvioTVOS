@@ -100,11 +100,15 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
     private var sourceOrder: [UUID] = []
     private var moviesBySource: [UUID: [IPTVVODItem]] = [:]
     private var seriesBySource: [UUID: [IPTVVODItem]] = [:]
+    private var movieCategoriesBySource: [UUID: [IPTVStalkerCategory]] = [:]
+    private var seriesCategoriesBySource: [UUID: [IPTVStalkerCategory]] = [:]
+    private var loadedStalkerCategories: Set<String> = []
     private var itemsByContentID: [String: IPTVVODItem] = [:]
     private var seriesDetailsCache: [String: IPTVVODSeriesDetails] = [:]
     private var stalkerClientsBySource: [UUID: IPTVStalkerClient] = [:]
     private var moviesSyncedAt: [UUID: Date] = [:]
     private var seriesSyncedAt: [UUID: Date] = [:]
+    private var catalogRevision: Int = 0
     private var activeSyncProfileID: String?
     private var activeSyncTask: Task<Void, Never>?
 
@@ -126,11 +130,15 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
             sourceOrder.removeAll()
             moviesBySource.removeAll()
             seriesBySource.removeAll()
+            movieCategoriesBySource.removeAll()
+            seriesCategoriesBySource.removeAll()
+            loadedStalkerCategories.removeAll()
             itemsByContentID.removeAll()
             seriesDetailsCache.removeAll()
             stalkerClientsBySource.removeAll()
             moviesSyncedAt.removeAll()
             seriesSyncedAt.removeAll()
+            catalogRevision &+= 1
         }
         notifyChanged()
     }
@@ -146,11 +154,15 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
             sourceOrder.removeAll()
             moviesBySource.removeAll()
             seriesBySource.removeAll()
+            movieCategoriesBySource.removeAll()
+            seriesCategoriesBySource.removeAll()
+            loadedStalkerCategories.removeAll()
             itemsByContentID.removeAll()
             seriesDetailsCache.removeAll()
             stalkerClientsBySource.removeAll()
             moviesSyncedAt.removeAll()
             seriesSyncedAt.removeAll()
+            catalogRevision &+= 1
             return true
         }
         if didClear { notifyChanged() }
@@ -163,6 +175,23 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
         }
     }
 
+    func revision(for profileID: String) -> Int {
+        lock.withLock {
+            guard self.profileID == profileID else { return 0 }
+            return catalogRevision
+        }
+    }
+
+    func hasCachedCatalog(for sourceID: UUID, kind: IPTVVODKind, profileID: String) -> Bool {
+        lock.withLock {
+            guard self.profileID == profileID else { return false }
+            switch kind {
+            case .movie: return moviesBySource[sourceID] != nil
+            case .series: return seriesBySource[sourceID] != nil
+            }
+        }
+    }
+
     func cachedItems(for sourceID: UUID, kind: IPTVVODKind, profileID: String) -> [IPTVVODItem]? {
         lock.withLock {
             guard self.profileID == profileID else { return nil }
@@ -171,6 +200,61 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
             case .series: return seriesBySource[sourceID]
             }
         }
+    }
+
+    func cachedItems(for sourceIDs: [UUID], kind: IPTVVODKind, profileID: String) -> [IPTVVODItem] {
+        lock.withLock {
+            guard self.profileID == profileID else { return [] }
+            var merged: [IPTVVODItem] = []
+            var seen = Set<String>()
+            for sourceID in sourceIDs {
+                let items = (kind == .movie ? moviesBySource[sourceID] : seriesBySource[sourceID]) ?? []
+                for item in items where seen.insert(item.id).inserted {
+                    merged.append(item)
+                }
+            }
+            return merged
+        }
+    }
+
+    func categories(for sourceID: UUID, kind: IPTVVODKind, profileID: String) -> [IPTVStalkerCategory] {
+        lock.withLock {
+            guard self.profileID == profileID else { return [] }
+            switch kind {
+            case .movie: return movieCategoriesBySource[sourceID] ?? []
+            case .series: return seriesCategoriesBySource[sourceID] ?? []
+            }
+        }
+    }
+
+    func categories(for sourceIDs: [UUID], kind: IPTVVODKind, profileID: String) -> [IPTVStalkerCategory] {
+        lock.withLock {
+            guard self.profileID == profileID else { return [] }
+            var merged: [IPTVStalkerCategory] = []
+            var seenTitles = Set<String>()
+            for sourceID in sourceIDs {
+                let list = (kind == .movie ? movieCategoriesBySource[sourceID] : seriesCategoriesBySource[sourceID]) ?? []
+                for cat in list {
+                    let key = cat.title.lowercased()
+                    if seenTitles.insert(key).inserted {
+                        merged.append(cat)
+                    }
+                }
+            }
+            return merged
+        }
+    }
+
+    func storeCategories(_ categories: [IPTVStalkerCategory], kind: IPTVVODKind, for sourceID: UUID, profileID: String) {
+        lock.withLock {
+            ensureProfileLocked(profileID)
+            switch kind {
+            case .movie: movieCategoriesBySource[sourceID] = categories
+            case .series: seriesCategoriesBySource[sourceID] = categories
+            }
+            catalogRevision &+= 1
+        }
+        notifyChanged()
     }
 
     func availability(for sourceIDs: [UUID], profileID: String) -> (hasMovies: Bool, hasSeries: Bool) {
@@ -224,6 +308,40 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
             for item in items {
                 itemsByContentID[item.id] = item
             }
+            catalogRevision &+= 1
+        }
+        notifyChanged()
+    }
+
+    func mergeCategoryItems(
+        _ newItems: [IPTVVODItem],
+        kind: IPTVVODKind,
+        for source: IPTVSource,
+        categoryID: String,
+        profileID: String
+    ) {
+        let categoryKey = "\(source.id.uuidString)|\(kind.rawValue)|\(categoryID)"
+        lock.withLock {
+            ensureProfileLocked(profileID)
+            sourcesByID[source.id] = source
+            loadedStalkerCategories.insert(categoryKey)
+            var current = (kind == .movie ? moviesBySource[source.id] : seriesBySource[source.id]) ?? []
+            var seen = Set(current.map(\.id))
+            for item in newItems {
+                if seen.insert(item.id).inserted {
+                    current.append(item)
+                }
+                itemsByContentID[item.id] = item
+            }
+            switch kind {
+            case .movie:
+                moviesBySource[source.id] = current
+                if moviesSyncedAt[source.id] == nil { moviesSyncedAt[source.id] = Date() }
+            case .series:
+                seriesBySource[source.id] = current
+                if seriesSyncedAt[source.id] == nil { seriesSyncedAt[source.id] = Date() }
+            }
+            catalogRevision &+= 1
         }
         notifyChanged()
     }
@@ -284,13 +402,17 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
                 if Task.isCancelled { return }
                 let needsMovies = force || self.isStale(sourceID: source.id, kind: .movie, profileID: profileID)
                 let needsSeries = force || self.isStale(sourceID: source.id, kind: .series, profileID: profileID)
-                if needsMovies {
-                    _ = try? await self.loadCatalog(for: source, profileID: profileID, kind: .movie, force: force)
-                }
-                if Task.isCancelled { return }
-                if needsSeries {
-                    _ = try? await self.loadCatalog(for: source, profileID: profileID, kind: .series, force: force)
-                }
+                async let moviesTask: Void = {
+                    if needsMovies {
+                        _ = try? await self.loadCatalog(for: source, profileID: profileID, kind: .movie, force: force)
+                    }
+                }()
+                async let seriesTask: Void = {
+                    if needsSeries {
+                        _ = try? await self.loadCatalog(for: source, profileID: profileID, kind: .series, force: force)
+                    }
+                }()
+                _ = await (moviesTask, seriesTask)
             }
         }
 
@@ -354,6 +476,10 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
             }
         case .stalker:
             let client = try resolveOrCreateStalkerClient(for: source, profileID: profileID, provided: stalkerClient)
+            let categoryList = (try? await client.loadVODCategories(kind: kind)) ?? []
+            if !categoryList.isEmpty {
+                storeCategories(categoryList, kind: kind, for: source.id, profileID: profileID)
+            }
             switch kind {
             case .movie:
                 items = try await client.loadVODMovies(sourceID: source.id, sourceName: source.name)
@@ -366,6 +492,159 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
 
         store(items: items, kind: kind, for: source, profileID: profileID)
         return items
+    }
+
+    /// Loads items on-demand for a specific Stalker category when the user selects it.
+    func loadCategory(
+        categoryTitle: String,
+        for sources: [IPTVSource],
+        profileID: String,
+        kind: IPTVVODKind,
+        stalkerClientsBySource: [UUID: IPTVStalkerClient] = [:]
+    ) async -> [IPTVVODItem] {
+        let trimmed = categoryTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return cachedItems(for: sources.map(\.id), kind: kind, profileID: profileID)
+        }
+        let targetLower = trimmed.lowercased()
+        for source in sources where source.kind == .stalker {
+            let categories = self.categories(for: source.id, kind: kind, profileID: profileID)
+            guard let match = categories.first(where: { $0.title.lowercased() == targetLower }) else { continue }
+            let categoryKey = "\(source.id.uuidString)|\(kind.rawValue)|\(match.id)"
+            let alreadyLoaded = lock.withLock { self.profileID == profileID && loadedStalkerCategories.contains(categoryKey) }
+            if alreadyLoaded { continue }
+
+            guard let client = try? resolveOrCreateStalkerClient(
+                for: source,
+                profileID: profileID,
+                provided: stalkerClientsBySource[source.id]
+            ) else { continue }
+            if let fetched = try? await client.loadVODCategory(
+                categoryID: match.id,
+                categoryTitle: match.title,
+                kind: kind,
+                sourceID: source.id,
+                sourceName: source.name
+            ) {
+                mergeCategoryItems(fetched, kind: kind, for: source, categoryID: match.id, profileID: profileID)
+            }
+        }
+        return cachedItems(for: sources.map(\.id), kind: kind, profileID: profileID)
+    }
+
+    // MARK: - Home Search Integration
+
+    /// Searches enabled IPTV portal movies and series (both cached items and live Stalker search).
+    func searchCatalog(
+        query: String,
+        profileID: String,
+        maxResults: Int = 40
+    ) async -> [NuvioMeta] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !profileID.isEmpty,
+              profileID != "none" else { return [] }
+
+        let portalSources = ((try? IPTVSourceStore().load(profileID: profileID)) ?? [])
+            .filter { $0.isEnabled && ($0.kind == .xtream || $0.kind == .stalker) }
+        guard !portalSources.isEmpty else { return [] }
+
+        let needsInitialSync = portalSources.contains { source in
+            !hasCachedCatalog(for: source.id, kind: .movie, profileID: profileID)
+                && !hasCachedCatalog(for: source.id, kind: .series, profileID: profileID)
+        }
+        if needsInitialSync {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    await self.syncConfiguredSources(profileID: profileID, force: false)
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                }
+                _ = await group.next()
+                group.cancelAll()
+            }
+        }
+
+        let sourceIDs = portalSources.map(\.id)
+        var candidateItems = cachedItems(for: sourceIDs, kind: .movie, profileID: profileID)
+            + cachedItems(for: sourceIDs, kind: .series, profileID: profileID)
+
+        let stalkerSources = portalSources.filter { $0.kind == .stalker }
+        if !stalkerSources.isEmpty {
+            let liveStalkerItems: [IPTVVODItem] = await withTaskGroup(of: [IPTVVODItem].self) { group in
+                for source in stalkerSources {
+                    group.addTask {
+                        guard let client = try? self.resolveOrCreateStalkerClient(
+                            for: source,
+                            profileID: profileID,
+                            provided: nil
+                        ) else { return [] }
+                        async let movies = (try? client.searchVOD(
+                            query: trimmed,
+                            kind: .movie,
+                            sourceID: source.id,
+                            sourceName: source.name
+                        )) ?? []
+                        async let series = (try? client.searchVOD(
+                            query: trimmed,
+                            kind: .series,
+                            sourceID: source.id,
+                            sourceName: source.name
+                        )) ?? []
+                        return await (movies + series)
+                    }
+                }
+                var collected: [IPTVVODItem] = []
+                for await batch in group {
+                    collected.append(contentsOf: batch)
+                }
+                return collected
+            }
+            if !liveStalkerItems.isEmpty {
+                lock.withLock {
+                    ensureProfileLocked(profileID)
+                    for item in liveStalkerItems {
+                        itemsByContentID[item.id] = item
+                    }
+                }
+                candidateItems.append(contentsOf: liveStalkerItems)
+            }
+        }
+
+        let normalizedQuery = IPTVVODTitleMatcher.parseTitleAndYear(trimmed, explicitYear: nil).normalizedTitle
+        let lowerQuery = trimmed.lowercased()
+        let queryWords = normalizedQuery.split(separator: " ").map(String.init)
+
+        var seenIDs = Set<String>()
+        var scored: [(score: Int, item: IPTVVODItem)] = []
+        for item in candidateItems where seenIDs.insert(item.id).inserted {
+            let lowerName = item.name.lowercased()
+            let normName = item.normalizedTitle
+            let score: Int
+            if !normalizedQuery.isEmpty && normName == normalizedQuery {
+                score = 100
+            } else if (!normalizedQuery.isEmpty && normName.hasPrefix(normalizedQuery)) || lowerName.hasPrefix(lowerQuery) {
+                score = 80
+            } else if (!normalizedQuery.isEmpty && normName.contains(normalizedQuery)) || lowerName.contains(lowerQuery) {
+                score = 60
+            } else if queryWords.count > 1 && queryWords.allSatisfy({ normName.contains($0) || lowerName.contains($0) }) {
+                score = 45
+            } else if let cat = item.category?.lowercased(), cat.contains(lowerQuery) {
+                score = 25
+            } else {
+                continue
+            }
+            scored.append((score, item))
+        }
+
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.score != rhs.score { return lhs.score > rhs.score }
+                return lhs.item.name.localizedCaseInsensitiveCompare(rhs.item.name) == .orderedAscending
+            }
+            .prefix(maxResults)
+            .map { Self.meta(for: $0.item, details: nil) }
     }
 
     func loadSeriesDetails(
@@ -593,6 +872,13 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
                 command: cmd,
                 episodeNumber: nil
             )?.absoluteString
+        } else if item.sourceKind == .stalker {
+            streamURLString = stalkerDeferredURL(
+                sourceID: item.sourceID,
+                kind: .movie,
+                command: "movie_id:\(item.providerID)",
+                episodeNumber: nil
+            )?.absoluteString
         } else {
             streamURLString = nil
         }
@@ -738,7 +1024,11 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
               let mac = source.mac else {
             throw IPTVSourceStoreError.invalidSource
         }
-        let client = try IPTVStalkerClient(portal: portal, mac: mac)
+        let client = try IPTVStalkerClient(
+            portal: portal,
+            mac: mac,
+            customUserAgent: source.customUserAgent
+        )
         registerStalkerClient(client, for: source.id, profileID: profileID)
         return client
     }
@@ -753,15 +1043,23 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
         sourceOrder.removeAll()
         moviesBySource.removeAll()
         seriesBySource.removeAll()
+        movieCategoriesBySource.removeAll()
+        seriesCategoriesBySource.removeAll()
+        loadedStalkerCategories.removeAll()
         itemsByContentID.removeAll()
         seriesDetailsCache.removeAll()
         stalkerClientsBySource.removeAll()
         moviesSyncedAt.removeAll()
         seriesSyncedAt.removeAll()
+        catalogRevision &+= 1
     }
 
     private func removeSourceLocked(_ sourceID: UUID) {
         sourcesByID.removeValue(forKey: sourceID)
+        movieCategoriesBySource.removeValue(forKey: sourceID)
+        seriesCategoriesBySource.removeValue(forKey: sourceID)
+        let prefix = "\(sourceID.uuidString)|"
+        loadedStalkerCategories = loadedStalkerCategories.filter { !$0.hasPrefix(prefix) }
         if let movies = moviesBySource.removeValue(forKey: sourceID) {
             for item in movies { itemsByContentID.removeValue(forKey: item.id) }
         }
@@ -774,6 +1072,7 @@ final class IPTVVODLibraryIndex: @unchecked Sendable {
         stalkerClientsBySource.removeValue(forKey: sourceID)
         moviesSyncedAt.removeValue(forKey: sourceID)
         seriesSyncedAt.removeValue(forKey: sourceID)
+        catalogRevision &+= 1
     }
 
     private func notifyChanged() {

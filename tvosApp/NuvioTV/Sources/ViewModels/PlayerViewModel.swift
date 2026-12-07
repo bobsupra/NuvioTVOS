@@ -480,6 +480,8 @@ class PlayerViewModel: ObservableObject {
     }
     @Published var isPictureInPictureActive: Bool = false
     @Published var isPictureInPicturePossible: Bool = false
+    @Published private(set) var isSubtitleLoading: Bool = false
+    @Published private(set) var rebufferProgress: PlaybackRebufferProgress? = nil
     private var cancellables = Set<AnyCancellable>()
     private var coordinatorErrorCancellable: AnyCancellable?
 
@@ -1063,6 +1065,16 @@ class PlayerViewModel: ObservableObject {
         aetherController?.onFirstFrameReady = firstFrame
         aetherController?.onExternalSubtitleLoadFailed = { [weak self] url in
             self?.handleExternalSubtitleLoadFailed(url)
+        }
+        aetherController?.onSubtitleSelectionRefused = { [weak self] trackTitle in
+            self?.showPlayerToast("Subtitle unavailable: \(trackTitle)")
+        }
+        aetherController?.onRebufferProgressChanged = { [weak self] progress in
+            guard let self else { return }
+            let resolved = self.activeEngineKind == .aether ? progress : nil
+            if self.rebufferProgress != resolved {
+                self.rebufferProgress = resolved
+            }
         }
         aetherController?.onStartupProgressChanged = { [weak self] _ in
             self?.updateLoadingStepMessage()
@@ -4758,6 +4770,9 @@ class PlayerViewModel: ObservableObject {
         let latestDiscTitles = c.discTitles
         if discTitles != latestDiscTitles { discTitles = latestDiscTitles }
         if selectedDiscTitleId != c.selectedDiscTitleId { selectedDiscTitleId = c.selectedDiscTitleId }
+        if isSubtitleLoading != c.isSubtitleLoading { isSubtitleLoading = c.isSubtitleLoading }
+        let nextRebuffer = activeEngineKind == .aether && c === engine ? c.rebufferProgress : nil
+        if rebufferProgress != nextRebuffer { rebufferProgress = nextRebuffer }
 
         applySavedTrackSelectionsIfNeeded()
         guard c === engine else { return }
@@ -9537,6 +9552,7 @@ class PlayerViewModel: ObservableObject {
             resolution: resolution,
             frameRate: frameRate,
             upscaling: upscaling,
+            videoStereo: reportedValue([debug?.videoStereo]),
             dynamicRange: dynamicRange,
             dolbyVisionProfile: dvProfile,
             videoBitrate: videoBitrate,

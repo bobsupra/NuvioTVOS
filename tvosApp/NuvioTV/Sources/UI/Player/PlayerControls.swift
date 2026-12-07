@@ -912,10 +912,17 @@ struct PlayerControls: View {
 
         for group in subtitleLanguageGroups {
             let selectedTitle = group.selectedOption.map { SubtitleMenuFormatter.optionDisplayTitle(for: $0) } ?? ""
-            let subtitle = !selectedTitle.isEmpty
+            let baseSubtitle = !selectedTitle.isEmpty
                 && selectedTitle.caseInsensitiveCompare(group.language) != .orderedSame
                 ? selectedTitle
                 : nil
+            let subtitle: String?
+            if group.hasSelected && viewModel.isSubtitleLoading {
+                let loadingText = L10n.string("player_subtitles_loading", fallback: "Loading…")
+                subtitle = baseSubtitle.map { "\($0) · \(loadingText)" } ?? loadingText
+            } else {
+                subtitle = baseSubtitle
+            }
             let rowID = subtitleLanguageRowID(group.language)
             builder.addRow(
                 id: rowID,

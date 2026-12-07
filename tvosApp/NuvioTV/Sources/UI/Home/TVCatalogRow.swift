@@ -322,6 +322,19 @@ enum TVHomeOverlayFocusRestore {
             && acknowledgedNativeCardID == cardKey
             && isTarget(cardKey, restoringCardID: restoringCardID, lockedCardID: lockedCardID)
     }
+
+    /// A visible (non-fullscreen) `isEnabled: false -> true` edge should only start
+    /// an overlay focus lock if a visible overlay was actually presented while Home
+    /// was active (or a restore target was explicitly captured), never on a tab switch.
+    static func shouldRestoreVisibleOverlayDismissal(
+        visiblePresentationID: Int,
+        restoredPresentationID: Int?,
+        hasCapturedRestoreCard: Bool
+    ) -> Bool {
+        if hasCapturedRestoreCard { return true }
+        guard visiblePresentationID > 0 else { return false }
+        return restoredPresentationID != visiblePresentationID
+    }
 }
 
 enum TVHomeBackAction: Equatable {
@@ -849,15 +862,18 @@ struct TVCatalogRow: View {
 
     private func applyFocusRequest(_ request: TVHomeRowFocusRequest?) {
         guard ownsCardFocus, let key = request?.cardKey else { return }
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
         if ownCardFocus == key {
-            ownCardFocus = nil
+            withTransaction(transaction) { ownCardFocus = nil }
             DispatchQueue.main.async {
                 if ownCardFocus == nil {
-                    ownCardFocus = key
+                    withTransaction(transaction) { ownCardFocus = key }
                 }
             }
         } else {
-            ownCardFocus = key
+            withTransaction(transaction) { ownCardFocus = key }
         }
     }
 
@@ -1933,15 +1949,18 @@ struct TVCollectionFolderRow: View {
 
     private func applyFocusRequest(_ request: TVHomeRowFocusRequest?) {
         guard ownsCardFocus, let key = request?.cardKey else { return }
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
         if ownCardFocus == key {
-            ownCardFocus = nil
+            withTransaction(transaction) { ownCardFocus = nil }
             DispatchQueue.main.async {
                 if ownCardFocus == nil {
-                    ownCardFocus = key
+                    withTransaction(transaction) { ownCardFocus = key }
                 }
             }
         } else {
-            ownCardFocus = key
+            withTransaction(transaction) { ownCardFocus = key }
         }
     }
 

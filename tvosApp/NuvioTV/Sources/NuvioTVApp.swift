@@ -1577,13 +1577,16 @@ struct ContentView: View {
     /// The selection change is non-animated so returning to the restored Home
     /// (or parent) is instantaneous rather than sliding/cross-fading.
     private func popTransientFolder() {
-        if !transientFolderStack.isEmpty {
-            transientFolderStack.removeLast()
-        }
-        let next: TVTab = transientFolderStack.last.map { .collection($0.id) } ?? .home
         var transaction = Transaction()
         transaction.animation = nil
-        withTransaction(transaction) { selectedTab = next }
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if !transientFolderStack.isEmpty {
+                transientFolderStack.removeLast()
+            }
+            let next: TVTab = transientFolderStack.last.map { .collection($0.id) } ?? .home
+            selectedTab = next
+        }
     }
 
     private var selectedCollectionFolder: TVCollectionFolderItem? {
@@ -8594,6 +8597,9 @@ struct TVHomeView: View {
                                 navigateToDetailsFromHome(id: heroMeta.id, type: heroMeta.type)
                             }
                             .equatable()
+                        } else if let collectionFolder = collectionHome?.destination.folder {
+                            TVCollectionFolderHeroView(folder: collectionFolder)
+                                .equatable()
                         }
                     }
                     
@@ -8924,7 +8930,7 @@ struct TVHomeView: View {
             guard isActive && !isFullScreenOverlayPresented else { return }
             Task { await loadPlexSections() }
         }
-        .task(id: "\(contentIdentity.profileId):iptvVOD") {
+        .task(id: "\(contentIdentity.profileId):\(nativeIPTVEnabled):\(showLiveTVHomeRow):iptvVOD") {
             await loadIPTVVODSections(triggerSync: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: IPTVVODLibraryIndex.changedNotification).receive(on: RunLoop.main)) { _ in
@@ -9062,9 +9068,15 @@ struct TVHomeView: View {
                     + "suppressAnimations=\(suppressReturnFocusAnimations))"
             )
             if active {
-                // A tab switch can also toggle the environment's `isEnabled`.
-                // That is not an overlay dismissal, so discard any focus lock
-                // accidentally captured while Home was becoming inactive.
+                // A tab switch can toggle the environment's `isEnabled`.
+                // That is not a visible overlay dismissal, so neutralize any
+                // pending visible-overlay restore and discard any focus lock
+                // or deferred overlay prep captured across the tab switch.
+                visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
+                if !isFullScreenOverlayPresented {
+                    focusWork.defersOverlayPreparation = false
+                    focusWork.pendingOverlayRestoreCardID = nil
+                }
                 if overlayRestoreCardID != nil {
                     overlayRestoreGeneration &+= 1
                     overlayRestoreCardID = nil
@@ -9120,7 +9132,11 @@ struct TVHomeView: View {
             } else {
                 collectionHome?.cancel()
                 // Details and Player leave Home selected; a real tab change
-                // must never carry their one-card restoration lock back Home.
+                // must never carry their one-card restoration lock or pending
+                // visible-overlay state back Home.
+                visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
+                focusWork.defersOverlayPreparation = false
+                focusWork.pendingOverlayRestoreCardID = nil
                 overlayRestoreGeneration &+= 1
                 overlayRestoreCardID = nil
                 focusWork.acknowledgedNativeOverlayFocusCardID = nil
@@ -10303,6 +10319,30 @@ struct TVHomeView: View {
     /// environment, so this transition hook replaces the old Details-specific
     /// `isEnabled` callback without rebuilding every resident shelf.
     private func handleHomeOverlayStateChange(isPresented: Bool, isFullScreen: Bool) {
+        // TabView may disable an unselected Home tab. Only overlay transitions
+        // while Home remains selected should arm or run visible-overlay focus
+        // restoration; leaving Home for another tab must never prime a restore.
+        guard isActive else {
+            if isPresented && isFullScreen {
+                fullScreenOverlayPresentationID &+= 1
+                fullScreenRestoreStartedForPresentationID = nil
+                clearDetailsPlayerReturnRestore()
+                fullScreenRestoreIsDetailsOrPlayer = isDetailsOrPlayerOverlayPresented
+            } else if !isFullScreen {
+                visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
+            }
+            overlayRestoreGeneration &+= 1
+            overlayRestoreCardID = nil
+            focusWork.acknowledgedNativeOverlayFocusCardID = nil
+            focusWork.defersOverlayPreparation = false
+            focusWork.pendingOverlayRestoreCardID = nil
+            if !isFullScreen {
+                clearDetailsPlayerReturnRestore()
+                fullScreenRestoreIsDetailsOrPlayer = false
+            }
+            return
+        }
+
         if isPresented {
             if isFullScreen {
                 fullScreenOverlayPresentationID &+= 1
@@ -10313,17 +10353,6 @@ struct TVHomeView: View {
                 visibleOverlayPresentationID &+= 1
                 visibleRestoreStartedForPresentationID = nil
             }
-        }
-
-        // TabView may disable an unselected Home tab. Only overlay restoration
-        // while Home remains selected should touch the saved focus target.
-        guard isActive else {
-            overlayRestoreGeneration &+= 1
-            overlayRestoreCardID = nil
-            focusWork.acknowledgedNativeOverlayFocusCardID = nil
-            clearDetailsPlayerReturnRestore()
-            fullScreenRestoreIsDetailsOrPlayer = false
-            return
         }
 
         if isPresented {
@@ -10372,20 +10401,30 @@ struct TVHomeView: View {
                 suppressAnimations: true,
                 source: "overlay.dismissal"
             )
-        } else if let saved = overlayRestoreCardID ?? store.lastFocusedCardID {
-            guard let target = validRestoreTarget(saved) else {
-                overlayRestoreCardID = nil
-                focusWork.restoringOverlayCardID = nil
-                focusWork.acknowledgedNativeOverlayFocusCardID = nil
-                clearDetailsPlayerReturnRestore()
+        } else {
+            if !isFullScreen,
+               !TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+                   visiblePresentationID: visibleOverlayPresentationID,
+                   restoredPresentationID: visibleRestoreStartedForPresentationID,
+                   hasCapturedRestoreCard: overlayRestoreCardID != nil
+               ) {
                 return
             }
-            beginOverlayFocusRestore(
-                to: target,
-                isFullScreen: isFullScreen,
-                suppressAnimations: false,
-                source: "overlay.dismissal.fallback"
-            )
+            if let saved = overlayRestoreCardID ?? store.lastFocusedCardID {
+                guard let target = validRestoreTarget(saved) else {
+                    overlayRestoreCardID = nil
+                    focusWork.restoringOverlayCardID = nil
+                    focusWork.acknowledgedNativeOverlayFocusCardID = nil
+                    clearDetailsPlayerReturnRestore()
+                    return
+                }
+                beginOverlayFocusRestore(
+                    to: target,
+                    isFullScreen: isFullScreen,
+                    suppressAnimations: false,
+                    source: "overlay.dismissal.fallback"
+                )
+            }
         }
     }
 
@@ -10643,8 +10682,12 @@ struct TVHomeView: View {
         // Account progress is available before the add-on catalog requests
         // finish. Do not cover a ready Continue Watching row with the global
         // spinner while BetterPosters (or another large add-on) is loading.
+        // Grid View filters out loading placeholders, so keep the spinner up
+        // until at least one real row arrives there.
+        let hasOnlyLoadingPlaceholders = homeLayout == "Grid View"
+            && store.sections.allSatisfy(\.isLoadingPlaceholder)
         return isLoading
-            && store.sections.isEmpty
+            && (store.sections.isEmpty || hasOnlyLoadingPlaceholders)
             && continueWatching.isEmpty
             && profileGateStartupFocusTarget == nil
     }
@@ -11226,6 +11269,11 @@ struct TVHomeView: View {
         if visibleSections.contains(where: {
             $0.id == TVHomeSection.continueWatchingId && $0.isLoadingPlaceholder
         }) {
+            return nil
+        }
+        // In a collection, wait for the first row if it is still a loading
+        // placeholder so faster lower rows don't yank initial focus downward.
+        if collectionHome != nil, visibleSections.first?.isLoadingPlaceholder == true {
             return nil
         }
         guard let section = visibleSections.first(where: {
@@ -11976,7 +12024,11 @@ struct TVHomeView: View {
         sectionTitle: String,
         restoreCardID: String? = nil
     ) {
-        prepareForOverlayPresentation(restoreCardID: restoreCardID)
+        if let target = restoreCardID ?? currentFocusedCardID ?? store.lastFocusedCardID {
+            store.lastFocusedCardID = target
+        }
+        focusWork.landscapeScheduler.cancel()
+        focusWork.focusSettleTask?.cancel()
         onOpenCollectionFolder(folder, sectionTitle)
     }
 
@@ -12029,7 +12081,7 @@ struct TVHomeView: View {
             localCount: localTitlesSection?.items.count ?? 0,
             jellyfinCount: jellyfinSections.reduce(0) { $0 + $1.items.count },
             plexCount: plexSections.reduce(0) { $0 + $1.items.count },
-            iptvVODCount: iptvVODSections.reduce(0) { $0 + $1.items.count },
+            iptvVODCount: (nativeIPTVEnabled && showLiveTVHomeRow) ? iptvVODSections.reduce(0) { $0 + $1.items.count } : 0,
             iptvLiveHomeCount: (nativeIPTVEnabled && showLiveTVHomeRow) ? (iptvLiveHomeSection?.items.count ?? 0) : 0,
             storeRevision: store.sectionsRevision,
             hideUnreleased: hideUnreleased,
@@ -12068,7 +12120,7 @@ struct TVHomeView: View {
             + [localTitlesSection].compactMap { $0 }
             + jellyfinSections
             + plexSections
-            + iptvVODSections
+            + ((nativeIPTVEnabled && showLiveTVHomeRow) ? iptvVODSections : [])
             + ((nativeIPTVEnabled && showLiveTVHomeRow) ? [iptvLiveHomeSection].compactMap { $0 } : [])
         let allSections = collectionHome == nil ? pinnedSections + store.sections : store.sections
 
@@ -12224,7 +12276,7 @@ struct TVHomeView: View {
             focusedMeta: visibleFocusedMeta,
             fallbackHero: visibleHero,
             deferringPosterFallbackForMetaID: heroBackdropEnrichmentPendingMetaID
-        )
+        ) ?? collectionLoadingBackdropURL
     }
 
     nonisolated static func hasDedicatedBackdrop(for meta: NuvioMeta) -> Bool {
@@ -14715,6 +14767,20 @@ extension TVHomeView {
               profileId != "none", !profileId.isEmpty else {
             focusWork.cachedVisibleSections = nil
             iptvVODSections = []
+            return
+        }
+        let showsHomeRows = nativeIPTVEnabled && showLiveTVHomeRow
+        if !showsHomeRows {
+            if !iptvVODSections.isEmpty {
+                focusWork.cachedVisibleSections = nil
+                iptvVODSections = []
+            }
+            guard nativeIPTVEnabled && triggerSync else { return }
+            let warmTask = Task.detached(priority: .utility) { () -> [TVHomeSection] in
+                await IPTVVODLibraryIndex.shared.syncConfiguredSources(profileID: profileId, force: false)
+                return []
+            }
+            focusWork.iptvVODSectionsTask = warmTask
             return
         }
         let identity = contentIdentity

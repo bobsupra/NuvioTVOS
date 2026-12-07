@@ -251,6 +251,7 @@ enum PlayerSeekSettings {
 /// How the video fills the screen across AetherEngine and MPV.
 enum PlayerAspectMode: String, CaseIterable, Identifiable {
     case fit
+    case autoCrop
     case fill
     case zoom
     case stretch
@@ -260,6 +261,7 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .fit: return L10n.string("player_aspect_fit", fallback: "Fit")
+        case .autoCrop: return L10n.string("player_aspect_auto_crop", fallback: "Auto Crop")
         case .fill: return L10n.string("player_aspect_crop", fallback: "Fill")
         case .zoom: return L10n.string("player_aspect_mode_slight_zoom", fallback: "Zoom")
         case .stretch: return L10n.string("player_aspect_stretch", fallback: "Stretch")
@@ -269,6 +271,7 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .fit: return "Letterbox — show entire frame"
+        case .autoCrop: return "Automatically zoom past painted black bars"
         case .fill: return "Crop edges to fill the screen"
         case .zoom: return "Zoom to reduce black bars"
         case .stretch: return "Stretch to fill (may distort)"
@@ -296,7 +299,7 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable {
         let videoAspect = video.width / video.height
         let containerAspect = container.width / container.height
         switch self {
-        case .fit:
+        case .fit, .autoCrop:
             return CGSize(width: 1, height: 1)
         case .fill:
             let factor = max(containerAspect / videoAspect, videoAspect / containerAspect)

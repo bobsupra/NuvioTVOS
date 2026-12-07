@@ -237,6 +237,14 @@ protocol CatalogRepository {
         genre: String?
     ) async throws -> CatalogPage
 
+    /// Best-effort in-memory lookup of the host used to rate-limit/serialize
+    /// requests for an add-on catalog without triggering network fetches.
+    func cachedRateLimitHost(
+        forAddonId addonId: String?,
+        contentType: String?,
+        catalogId: String?
+    ) async -> String?
+
     /// Get available genres for content type
     func getGenres(contentType: String) async throws -> [String]
 
@@ -264,6 +272,13 @@ protocol CatalogRepository {
 
 extension CatalogRepository {
     func cacheCatalogMetadata(_ meta: NuvioMeta) {}
+    func cachedRateLimitHost(
+        forAddonId addonId: String?,
+        contentType: String?,
+        catalogId: String?
+    ) async -> String? {
+        nil
+    }
     func cachedMetadata(for id: String) -> NuvioMeta? {
         (self as? CinemetaCatalogRepository)?.cachedMetadata(for: id)
     }
@@ -479,6 +494,10 @@ actor StremioManifestDataCache {
         await dataEntry(for: url)?.data
     }
 
+    func cachedDataEntry(for url: URL) -> StremioManifestDataEntry? {
+        cachedData[url]
+    }
+
     func dataEntry(for url: URL) async -> StremioManifestDataEntry? {
         if let entry = cachedData[url] { return entry }
 
@@ -656,11 +675,13 @@ final class CinemetaCatalogRepository: CatalogRepository {
     /// Identifies the profile-scoped sources available to Search. Both search
     /// layouts use this to discard cached results after a catalog toggle or sync.
     static var searchSourceSignature: String {
-        [
-            ProfileSettings.activeProfileID ?? "default",
+        let profileID = ProfileSettings.activeProfileID ?? "default"
+        return [
+            profileID,
             isCinemetaEnabled ? "1" : "0",
             configuredStreamAddonManifestURLs.map(\.absoluteString).joined(separator: ","),
-            AniListSettings.sourceSignature
+            AniListSettings.sourceSignature,
+            "iptv-vod:\(IPTVVODLibraryIndex.shared.revision(for: profileID))"
         ].joined(separator: "|")
     }
 
@@ -2782,6 +2803,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
     func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error> {
         enum SearchProgressEvent: @unchecked Sendable {
             case aniList(AniListService.SearchResult)
+            case iptvVOD([NuvioMeta])
             case manifestResolved(advertisedCatalogs: Int, searchCapableCatalogs: Int)
             case manifestFailed
             case target(addonRank: Int, catalogIndex: Int, items: [NuvioMeta], succeeded: Bool)
@@ -2815,6 +2837,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
         let cinemetaVisible = Self.isCinemetaEnabled
         let cinemetaBaseURL = baseURL
         let configuredManifestCount = candidateURLs.count
+        let activeProfileID = ProfileSettings.activeProfileID ?? "default"
 
         return AsyncThrowingStream { continuation in
             let (events, eventContinuation) = AsyncStream<SearchProgressEvent>.makeStream()
@@ -2826,6 +2849,16 @@ final class CinemetaCatalogRepository: CatalogRepository {
                         let aniList = await AniListService.search(trimmed)
                         guard !Task.isCancelled else { return }
                         eventContinuation.yield(.aniList(aniList))
+                    }
+
+                    // IPTV Portal VOD (Movies & Series) from configured Xtream / Stalker sources.
+                    group.addTask {
+                        let vodItems = await IPTVVODLibraryIndex.shared.searchCatalog(
+                            query: trimmed,
+                            profileID: activeProfileID
+                        )
+                        guard !Task.isCancelled else { return }
+                        eventContinuation.yield(.iptvVOD(vodItems))
                     }
 
                     // Built-in Cinemeta searches immediately without waiting for add-on manifests.
@@ -2903,6 +2936,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
             let consumer = Task {
                 var itemsBySlot: [SearchSlotKey: [NuvioMeta]] = [:]
                 var aniListResults = AniListService.SearchResult.empty
+                var iptvVODResults: [NuvioMeta] = []
                 var decodedManifestCount = 0
                 var decodedAddonSourceCount = 0
                 var missingManifestCount = 0
@@ -2919,7 +2953,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
                     }
                     // AniList's cards keep their own id and nothing else: merging them with an add-on's
                     // copy would hand them its IMDb id.
-                    return aniListResults.items + Self.deduplicatedSearchResults(addonResults)
+                    return aniListResults.items + Self.deduplicatedSearchResults(addonResults + iptvVODResults)
                 }
 
                 for await event in events {
@@ -2929,6 +2963,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
                     case .aniList(let result):
                         aniListResults = result
                         hasNewItems = !result.items.isEmpty
+                    case .iptvVOD(let items):
+                        iptvVODResults = items
+                        hasNewItems = !items.isEmpty
                     case .manifestResolved(let advertised, let searchCapable):
                         decodedManifestCount += 1
                         decodedAddonSourceCount += 1
@@ -2973,7 +3010,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
                 let isComplete: Bool
                 let reason: CatalogSearchReason?
                 if selectedTargets == 0 {
-                    if !aniListResults.items.isEmpty {
+                    if !aniListResults.items.isEmpty || !iptvVODResults.isEmpty {
                         isComplete = missingManifestCount == 0
                         reason = nil
                     } else {
@@ -3864,6 +3901,91 @@ final class CinemetaCatalogRepository: CatalogRepository {
             return firstCandidate.deletingLastPathComponent()
         }
         return baseURL
+    }
+
+    func cachedRateLimitHost(
+        forAddonId addonId: String?,
+        contentType: String?,
+        catalogId: String?
+    ) async -> String? {
+        let raw = addonId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if raw.hasPrefix("http://") || raw.hasPrefix("https://"),
+           let directURL = URL(string: raw) {
+            return directURL.host?.lowercased()
+        }
+
+        var extractedManifestId: String?
+        if raw.hasPrefix("addon:") {
+            let components = raw.components(separatedBy: ":")
+            if components.count >= 3,
+               let schemeIndex = components.firstIndex(where: { $0 == "http" || $0 == "https" }) {
+                let urlString = components[schemeIndex...].joined(separator: ":")
+                if let url = URL(string: urlString) {
+                    return url.host?.lowercased()
+                }
+            }
+            if components.count >= 2 {
+                extractedManifestId = components[1]
+            }
+        }
+
+        var candidateManifestURLs: [URL] = []
+        candidateManifestURLs.append(contentsOf: Self.configuredStreamAddonManifestURLs)
+        let allPrefURLs = Self.configuredStreamAddonPreferences.compactMap {
+            Self.normalizedManifestURL(from: $0.url)
+        }
+        for url in allPrefURLs where !candidateManifestURLs.contains(url) {
+            candidateManifestURLs.append(url)
+        }
+
+        var firstIdMatchHost: String?
+        for manifestURL in candidateManifestURLs {
+            if manifestURL.absoluteString == raw ||
+               manifestURL.deletingLastPathComponent().absoluteString == raw {
+                return manifestURL.host?.lowercased()
+            }
+            guard let entry = await StremioManifestDataCache.shared.cachedDataEntry(for: manifestURL),
+                  let manifest = try? JSONDecoder().decode(AddonManifest.self, from: entry.data) else {
+                continue
+            }
+            if !raw.isEmpty,
+               (manifest.id == raw ||
+                manifest.id.caseInsensitiveCompare(raw) == .orderedSame ||
+                (extractedManifestId != nil && manifest.id.caseInsensitiveCompare(extractedManifestId!) == .orderedSame)) {
+                guard let catalogId, !catalogId.isEmpty else {
+                    return manifestURL.host?.lowercased()
+                }
+                if Self.manifest(manifest, hasCatalog: catalogId, contentType: contentType) {
+                    return manifestURL.host?.lowercased()
+                }
+                if firstIdMatchHost == nil {
+                    firstIdMatchHost = manifestURL.host?.lowercased()
+                }
+            }
+        }
+        if let firstIdMatchHost { return firstIdMatchHost }
+
+        if Self.isCinemetaEnabled,
+           (raw == Self.cinemetaAddonId ||
+            raw.caseInsensitiveCompare("cinemeta") == .orderedSame ||
+            raw.caseInsensitiveCompare("com.linvo.cinemeta") == .orderedSame) {
+            return baseURL.host?.lowercased()
+        }
+
+        if let catalogId, !catalogId.isEmpty {
+            for manifestURL in candidateManifestURLs {
+                guard let entry = await StremioManifestDataCache.shared.cachedDataEntry(for: manifestURL),
+                      let manifest = try? JSONDecoder().decode(AddonManifest.self, from: entry.data) else {
+                    continue
+                }
+                if Self.manifest(manifest, hasCatalog: catalogId, contentType: contentType) {
+                    return manifestURL.host?.lowercased()
+                }
+            }
+        }
+
+        return nil
     }
 
     private func fetchCatalog(

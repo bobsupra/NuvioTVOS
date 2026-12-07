@@ -3080,15 +3080,16 @@ extension PlayerControlsSettingsTests {
     }
 
     func testPlayerAspectModePropertiesAndScaling() {
-        XCTAssertEqual(PlayerAspectMode.allCases, [.fit, .fill, .zoom, .stretch])
+        XCTAssertEqual(PlayerAspectMode.allCases, [.fit, .autoCrop, .fill, .zoom, .stretch])
 
         let container = CGSize(width: 1920, height: 1080)
         let wideVideo = CGSize(width: 2350, height: 1000) // 2.35:1
         let tallVideo = CGSize(width: 1440, height: 1080) // 4:3
 
-        // Fit
+        // Fit / Auto Crop (engine sublayer transform handles Auto Crop)
         XCTAssertEqual(PlayerAspectMode.fit.scale(video: wideVideo, container: container), CGSize(width: 1, height: 1))
         XCTAssertEqual(PlayerAspectMode.fit.scale(video: tallVideo, container: container), CGSize(width: 1, height: 1))
+        XCTAssertEqual(PlayerAspectMode.autoCrop.scale(video: wideVideo, container: container), CGSize(width: 1, height: 1))
 
         // Fill
         let fillScaleWide = PlayerAspectMode.fill.scale(video: wideVideo, container: container)
@@ -3323,6 +3324,10 @@ extension PlayerControlsSettingsTests {
             scrubThumbnailProvider: nil
         )
 
+        model.setAspectMode(.autoCrop)
+        XCTAssertEqual(model.aspectMode, .autoCrop)
+        XCTAssertEqual(PlayerAspectMode.current, .autoCrop)
+
         model.setAspectMode(.fill)
         XCTAssertEqual(model.aspectMode, .fill)
         XCTAssertEqual(PlayerAspectMode.current, .fill)
@@ -3338,6 +3343,153 @@ extension PlayerControlsSettingsTests {
         model.setAspectMode(.fit)
         XCTAssertEqual(model.aspectMode, .fit)
         XCTAssertEqual(PlayerAspectMode.current, .fit)
+    }
+
+    func testAetherPlaybackControllerHighValueDiagnosticsAndSubtitleStateHelpers() {
+        XCTAssertNil(AetherPlaybackController.formattedReaderRunway(nil))
+        XCTAssertNil(AetherPlaybackController.formattedReaderRunway(-1))
+        XCTAssertEqual(AetherPlaybackController.formattedReaderRunway(0), "0 KB ahead")
+        let nonZeroRunway = AetherPlaybackController.formattedReaderRunway(4 * 1024 * 1024)
+        XCTAssertNotNil(nonZeroRunway)
+        XCTAssertTrue(nonZeroRunway?.hasSuffix(" ahead") == true)
+
+        XCTAssertEqual(
+            AetherPlaybackController.formattedPictureAreaCrop(nil, isScanning: true, isSupported: true),
+            "Scanning…"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.formattedPictureAreaCrop(nil, isScanning: false, isSupported: false),
+            "Unavailable"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.formattedPictureAreaCrop(.fullFrame, isScanning: false, isSupported: true),
+            "Full frame"
+        )
+        let cropped = PictureArea(rect: CGRect(x: 0, y: 0.125, width: 1, height: 0.75), snappedRatio: 2.39)
+        XCTAssertEqual(
+            AetherPlaybackController.formattedPictureAreaCrop(cropped, isScanning: false, isSupported: true),
+            "2.39:1"
+        )
+
+        XCTAssertFalse(
+            AetherPlaybackController.subtitleLoadingState(isLoadingSubtitles: false, nativeSelectionState: .idle)
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.subtitleLoadingState(isLoadingSubtitles: true, nativeSelectionState: .idle)
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.subtitleLoadingState(
+                isLoadingSubtitles: false,
+                nativeSelectionState: .preparing(ordinal: 0)
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.subtitleLoadingState(
+                isLoadingSubtitles: false,
+                nativeSelectionState: .selected(ordinal: 0)
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.subtitleLoadingState(
+                isLoadingSubtitles: false,
+                nativeSelectionState: .refused(ordinal: 0)
+            )
+        )
+
+        let tracks = [
+            PlaybackTrackInfo(
+                index: 0,
+                id: 1,
+                type: "sub",
+                title: "English (SDH)",
+                lang: "en",
+                selected: false,
+                externalFilename: "",
+                isNativelyRenderedSubtitle: true,
+                detail: "WebVTT"
+            )
+        ]
+        XCTAssertEqual(
+            AetherPlaybackController.nativeRefusedTrackTitle(ordinal: 0, nativeTracks: [], subtitleTracks: tracks),
+            "English (SDH)"
+        )
+
+        XCTAssertTrue(
+            AetherPlaybackController.readsContainerAttachmentsAtFirstFrame(skipsContainerAttachments: false)
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.readsContainerAttachmentsAtFirstFrame(skipsContainerAttachments: true)
+        )
+
+        XCTAssertNil(AetherPlaybackController.mapRebufferProgress(nil))
+        let mappedRebuffer = AetherPlaybackController.mapRebufferProgress(
+            RebufferProgress(bufferedSeconds: 1.5, targetSeconds: 2.0)
+        )
+        XCTAssertEqual(mappedRebuffer, PlaybackRebufferProgress(bufferedSeconds: 1.5, targetSeconds: 2.0))
+        XCTAssertEqual(mappedRebuffer?.fraction ?? -1, 0.75, accuracy: 0.001)
+
+        XCTAssertGreaterThan(AetherPlaybackController.defaultLiveRebufferResumeSeconds, 0)
+
+        XCTAssertNil(AetherPlaybackController.formattedStereoLayout(nil))
+        XCTAssertNil(AetherPlaybackController.formattedStereoLayout(.mono))
+        XCTAssertEqual(AetherPlaybackController.formattedStereoLayout(.multiview), "3D (MV-HEVC)")
+        XCTAssertEqual(
+            AetherPlaybackController.formattedStereoLayout(.sideBySide(rightViewFirst: false)),
+            "3D (Side-by-Side)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.formattedStereoLayout(.overUnder(rightViewFirst: true)),
+            "3D (Over-Under · B/T)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.formattedStereoLayout(.frameSequence(rightViewFirst: false)),
+            "3D (MVC Frame-Seq)"
+        )
+
+        let captionTracks = [
+            PlaybackTrackInfo(
+                index: 0,
+                id: 10,
+                type: "sub",
+                title: "English (Forced)",
+                lang: "en",
+                selected: false,
+                externalFilename: "",
+                isForced: true,
+                detail: "SRT"
+            ),
+            PlaybackTrackInfo(
+                index: 1,
+                id: 11,
+                type: "sub",
+                title: "English",
+                lang: "en-US",
+                selected: false,
+                externalFilename: "",
+                isForced: false,
+                detail: "SRT"
+            )
+        ]
+        XCTAssertEqual(
+            AetherPlaybackController.matchingSubtitleTrackID(
+                for: SystemCaptionRequest(language: "en", trackID: 11),
+                tracks: captionTracks
+            ),
+            11
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.matchingSubtitleTrackID(
+                for: SystemCaptionRequest(language: "en", trackID: nil),
+                tracks: captionTracks
+            ),
+            10
+        )
+        XCTAssertNil(
+            AetherPlaybackController.matchingSubtitleTrackID(
+                for: SystemCaptionRequest(language: "ja", trackID: 99),
+                tracks: captionTracks
+            )
+        )
     }
 
     func testPreferredAudioLanguageOriginal() {

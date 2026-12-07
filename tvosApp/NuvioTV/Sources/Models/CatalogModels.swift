@@ -1540,6 +1540,7 @@ enum EpisodeReleasePolicy {
     }()
     private struct CachedReleaseDate {
         let value: Date?
+        let hasTimeComponent: Bool
     }
     private static var releaseDateCache: [String: CachedReleaseDate] = [:]
     private static var releaseDateCacheOrder: [String] = []
@@ -1551,25 +1552,33 @@ enum EpisodeReleasePolicy {
         return ProfileSettings.current.bool(forKey: showUnairedNextUpKey)
     }
 
-    static func hasAired(_ released: String?) -> Bool {
+    static func hasAired(
+        _ released: String?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Bool {
         // A date-only release (e.g. "2026-08-13") is a calendar-day statement.
         // Comparing it as absolute UTC time makes "today" flip to "already
         // aired" once local time passes UTC midnight — 02:00 in UTC+2. Keep it
         // day-based so an episode airing today stays "today" all day, exactly
         // as `isAiringToday` compares calendar days.
         let trimmed = released?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let day = isoDay(released), day == trimmed {
-            return day < todayIsoDay()
+        if let day = rawIsoDayPrefix(trimmed), day == trimmed {
+            return day < todayIsoDay(now: now, timeZone: timeZone)
         }
         guard let releaseDate = releaseDate(for: released) else { return true }
-        return Date() >= releaseDate
+        return now >= releaseDate
     }
 
     /// Episodes scheduled for the current calendar day remain visible even
     /// before their exact release time, including when future Up Next
     /// suggestions are off.
-    static func isAiringToday(_ released: String?) -> Bool {
-        isoDay(released) == todayIsoDay()
+    static func isAiringToday(
+        _ released: String?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Bool {
+        isoDay(released, timeZone: timeZone) == todayIsoDay(now: now, timeZone: timeZone)
     }
 
     static func hasDatedEpisodes(in videos: [NuvioVideo]?) -> Bool {
@@ -1577,18 +1586,25 @@ enum EpisodeReleasePolicy {
         return videos.contains { releaseDate(for: $0.released) != nil }
     }
 
-    static func hasAired(_ released: String?, in videos: [NuvioVideo]?) -> Bool {
+    static func hasAired(
+        _ released: String?,
+        in videos: [NuvioVideo]?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Bool {
         if releaseDate(for: released) == nil, hasDatedEpisodes(in: videos) {
             return false
         }
-        return hasAired(released)
+        return hasAired(released, now: now, timeZone: timeZone)
     }
 
     static func shouldSurfaceNextEpisode(
         watchedSeason: Int?,
         candidateSeason: Int?,
         released: String?,
-        seriesHasDatedEpisodes: Bool = false
+        seriesHasDatedEpisodes: Bool = false,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
     ) -> Bool {
         let isSeasonRollover = seasonSortKey(candidateSeason ?? 0) != seasonSortKey(watchedSeason ?? 0)
         if seriesHasDatedEpisodes && releaseDate(for: released) == nil {
@@ -1599,30 +1615,39 @@ enum EpisodeReleasePolicy {
             return !isSeasonRollover && showUnairedNextUp
         }
         if !isSeasonRollover {
-            return showUnairedNextUp || isAiringToday(released) || hasAired(released)
+            return showUnairedNextUp
+                || isAiringToday(released, now: now, timeZone: timeZone)
+                || hasAired(released, now: now, timeZone: timeZone)
         }
-        if hasAired(released) {
+        if hasAired(released, now: now, timeZone: timeZone) {
             return true
         }
-        if isAiringToday(released) {
+        if isAiringToday(released, now: now, timeZone: timeZone) {
             return true
         }
         guard showUnairedNextUp else {
             return false
         }
-        guard let releaseDate = calendarDayDate(for: released) else {
+        guard let releaseDate = calendarDayDate(for: released, timeZone: timeZone) else {
             return true
         }
-        let days = Calendar.current.dateComponents([.day], from: today(), to: releaseDate).day
+        let days = gregorianCalendar(in: timeZone)
+            .dateComponents([.day], from: today(now: now, timeZone: timeZone), to: releaseDate).day
         return days.map { (0...upcomingNextSeasonWindowDays).contains($0) } ?? false
     }
 
-    static func airDateText(for released: String?) -> String? {
-        guard let released, !hasAired(released) else { return nil }
-        if isAiringToday(released) {
+    static func airDateText(
+        for released: String?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String? {
+        guard let released, !hasAired(released, now: now, timeZone: timeZone) else { return nil }
+        if isAiringToday(released, now: now, timeZone: timeZone) {
             return L10n.string("date_today", fallback: "Today")
         }
-        return NuvioDateDisplay.formattedDate(released) ?? released.prefix(10).description
+        return NuvioDateDisplay.formattedDate(released, timeZone: timeZone)
+            ?? isoDay(released, timeZone: timeZone)
+            ?? released.prefix(10).description
     }
 
     /// True when `released` is a real timestamp within the last `days` days.
@@ -1653,55 +1678,66 @@ enum EpisodeReleasePolicy {
     /// values fall back to midnight UTC, matching Android's
     /// `parseReleaseDateToEpochMs` behavior.
     static func releaseDate(for released: String?) -> Date? {
+        releaseDateEntry(for: released)?.value
+    }
+
+    /// Parses `released` only when it contains an explicit time component
+    /// (e.g. `"2026-12-07T04:00:00.000Z"` or `"2026-12-07T04:00:00+02:00"`).
+    /// Date-only values (`"2026-12-07"`) and unparseable strings return `nil`.
+    static func timestampDate(for released: String?) -> Date? {
+        guard let entry = releaseDateEntry(for: released), entry.hasTimeComponent else {
+            return nil
+        }
+        return entry.value
+    }
+
+    private static func releaseDateEntry(for released: String?) -> CachedReleaseDate? {
         guard let raw = released?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else { return nil }
 
         releaseDateCacheLock.lock()
         defer { releaseDateCacheLock.unlock() }
         if let cached = releaseDateCache[raw] {
-            return cached.value
+            return cached
         }
 
         let parsed: Date?
+        let hasTimeComponent: Bool
         if let date = fastUTCDate(raw) {
             parsed = date
-        } else if !raw.contains("T"), let day = isoDay(raw) {
-            let parts = day.split(separator: "-").compactMap { Int($0) }
-            if parts.count == 3 {
-                var calendar = Calendar(identifier: .gregorian)
-                calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-                var components = DateComponents()
-                components.year = parts[0]
-                components.month = parts[1]
-                components.day = parts[2]
-                parsed = calendar.date(from: components)
-            } else {
-                parsed = nil
-            }
+            hasTimeComponent = raw.utf8.count > 10
+        } else if !raw.contains("T"), !raw.contains("t"), let day = rawIsoDayPrefix(raw) {
+            parsed = midnightUTC(forIsoDay: day)
+            hasTimeComponent = false
         } else if let date = fractionalISO8601Formatter.date(from: raw) {
             parsed = date
+            hasTimeComponent = true
         } else if let date = standardISO8601Formatter.date(from: raw) {
             parsed = date
-        } else if let day = isoDay(raw) {
-            let parts = day.split(separator: "-").compactMap { Int($0) }
-            guard parts.count == 3 else {
-                cacheReleaseDate(nil, for: raw)
-                return nil
-            }
-
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-            var components = DateComponents()
-            components.year = parts[0]
-            components.month = parts[1]
-            components.day = parts[2]
-            parsed = calendar.date(from: components)
+            hasTimeComponent = true
+        } else if let day = rawIsoDayPrefix(raw) {
+            parsed = midnightUTC(forIsoDay: day)
+            hasTimeComponent = false
         } else {
             parsed = nil
+            hasTimeComponent = false
         }
 
-        cacheReleaseDate(parsed, for: raw)
-        return parsed
+        let entry = CachedReleaseDate(value: parsed, hasTimeComponent: hasTimeComponent)
+        cacheReleaseDate(entry, for: raw)
+        return entry
+    }
+
+    private static func midnightUTC(forIsoDay day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        var components = DateComponents()
+        components.year = parts[0]
+        components.month = parts[1]
+        components.day = parts[2]
+        return calendar.date(from: components)
     }
 
     /// "2008-01-20", "2008-01-20T19:00:00Z" and "2008-01-20T19:00:00.000Z", the shapes addons
@@ -1756,8 +1792,8 @@ enum EpisodeReleasePolicy {
         return Date(timeIntervalSince1970: Double(days * 86_400 + seconds) + fraction)
     }
 
-    private static func cacheReleaseDate(_ value: Date?, for raw: String) {
-        releaseDateCache[raw] = CachedReleaseDate(value: value)
+    private static func cacheReleaseDate(_ entry: CachedReleaseDate, for raw: String) {
+        releaseDateCache[raw] = entry
         releaseDateCacheOrder.append(raw)
         if releaseDateCacheOrder.count > releaseDateCacheLimit {
             let evicted = releaseDateCacheOrder.removeFirst()
@@ -1765,40 +1801,74 @@ enum EpisodeReleasePolicy {
         }
     }
 
-    /// Parses the calendar day portion at local midnight. This is used only for
+    /// Parses the calendar day portion at midnight in `timeZone`. This is used only for
     /// the upcoming-season visibility window, which is date-based on Android.
-    private static func calendarDayDate(for value: String?) -> Date? {
-        guard let day = isoDay(value) else { return nil }
+    private static func calendarDayDate(
+        for value: String?,
+        timeZone: TimeZone = .current
+    ) -> Date? {
+        guard let day = isoDay(value, timeZone: timeZone) else { return nil }
         let parts = day.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         var components = DateComponents()
-        components.calendar = Calendar(identifier: .gregorian)
-        components.timeZone = TimeZone.current
+        components.calendar = gregorianCalendar(in: timeZone)
+        components.timeZone = timeZone
         components.year = parts[0]
         components.month = parts[1]
         components.day = parts[2]
         return components.date
     }
 
-    private static func isoDay(_ value: String?) -> String? {
+    static func isoDay(_ value: String?, timeZone: TimeZone = .current) -> String? {
+        if let timestamp = timestampDate(for: value) {
+            let day = formatIsoDay(timestamp, in: timeZone)
+            return day.isEmpty ? nil : day
+        }
+        return rawIsoDayPrefix(value)
+    }
+
+    private static func rawIsoDayPrefix(_ value: String?) -> String? {
         guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               raw.count >= 10 else { return nil }
         let day = String(raw.prefix(10))
-        guard day.split(separator: "-").count == 3 else { return nil }
+        let parts = day.split(separator: "-")
+        guard parts.count == 3,
+              parts[0].count == 4,
+              parts[1].count == 2,
+              parts[2].count == 2,
+              parts.allSatisfy({ Int($0) != nil }) else {
+            return nil
+        }
         return day
     }
 
-    private static func todayIsoDay() -> String {
-        let components = Calendar(identifier: .gregorian)
-            .dateComponents(in: TimeZone.current, from: Date())
+    private static func gregorianCalendar(in timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    private static func formatIsoDay(_ date: Date, in timeZone: TimeZone) -> String {
+        let components = gregorianCalendar(in: timeZone)
+            .dateComponents([.year, .month, .day], from: date)
         guard let year = components.year,
               let month = components.month,
               let day = components.day else { return "" }
         return String(format: "%04d-%02d-%02d", year, month, day)
     }
 
-    private static func today() -> Date {
-        Calendar.current.startOfDay(for: Date())
+    private static func todayIsoDay(
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String {
+        formatIsoDay(now, in: timeZone)
+    }
+
+    private static func today(
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Date {
+        gregorianCalendar(in: timeZone).startOfDay(for: now)
     }
 
     private static func seasonSortKey(_ season: Int) -> Int {

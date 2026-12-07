@@ -67,6 +67,7 @@ final class AetherSubtitleOverlayState: ObservableObject {
     /// `updateSourceTime` announces a change itself, and only when the cues on screen change.
     private(set) var sourceTime: Double = 0
     @Published private(set) var nativeVideoRect: CGRect?
+    @Published private(set) var fillPictureArea: CGRect?
     @Published private(set) var assRenderer: AssSubtitlesRenderer?
     @Published private(set) var isASSActive = false
     let assReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
@@ -115,6 +116,11 @@ final class AetherSubtitleOverlayState: ObservableObject {
         nativeVideoRect = validRect
     }
 
+    func updateFillPictureArea(_ area: CGRect?) {
+        guard fillPictureArea != area else { return }
+        fillPictureArea = area
+    }
+
     func updateASS(renderer: AssSubtitlesRenderer?, isActive: Bool) {
         assRenderer = renderer
         isASSActive = isActive
@@ -125,6 +131,7 @@ final class AetherSubtitleOverlayState: ObservableObject {
         sourceTime = 0
         visibleCueIDs = []
         nativeVideoRect = nil
+        fillPictureArea = nil
         assRenderer = nil
         isASSActive = false
     }
@@ -2927,11 +2934,12 @@ final class IPTVLivePreviewHandoffStore: ObservableObject {
     func discardReturn(notify: Bool = false) {
         returnExpirationTask?.cancel()
         returnExpirationTask = nil
+        let hadPendingReturn = pendingReturn != nil
         if let old = pendingReturn {
             old.engine.stop(resetDisplayCriteria: true)
             pendingReturn = nil
         }
-        if notify {
+        if notify && hadPendingReturn {
             returnGeneration &+= 1
         }
     }
@@ -3030,6 +3038,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var isLocalPlaybackCache = false
     private var activePlaybackRequest: PlaybackLoadRequest?
     private var didRecoverWithSequentialOrigin = false
+    private var pictureAreaTask: Task<Void, Never>?
+    private var pictureAreaExtractor: FrameExtractor?
+    private var pictureAreaScanner: PictureAreaScanner?
+    private var pictureAreaAdvanceInFlight = false
+    private var activePictureArea: PictureArea?
+    private var pictureAreaScanAttempted = false
+    private var lastPictureAreaAdvanceSourceTime: Double = -.infinity
+    private var pictureAreaCache: [String: PictureArea] = [:]
 
     // MARK: PlaybackEngineControlling surface
 
@@ -3041,6 +3057,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     var onFirstFrameReady: (() -> Void)?
     var onExternalSubtitleLoadFailed: ((String) -> Void)?
+    var onSubtitleSelectionRefused: ((String) -> Void)?
+    var onRebufferProgressChanged: ((PlaybackRebufferProgress?) -> Void)?
+    private(set) var isSubtitleLoading: Bool = false
+    private(set) var rebufferProgress: PlaybackRebufferProgress?
+    private var lastRefusedNativeSubtitleOrdinal: Int?
     var hasFirstFrameReadyForDisplay: Bool {
         guard !isAwaitingEngineLoad else { return false }
         return engine.hasFirstFrameReadyForDisplay
@@ -3878,10 +3899,18 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                                              cancellation: cancellation),
               let extractor = getOrCreateFrameExtractor() else { return nil }
         let image: CGImage?
+        let outcomeUnavailable: Bool
         if precise {
             image = await extractor.preciseThumbnail(at: seconds, maxWidth: maxWidth)
+            outcomeUnavailable = image == nil
         } else {
-            image = await extractor.thumbnail(at: seconds, maxWidth: maxWidth)
+            let outcome = await extractor.thumbnailOutcome(at: seconds, maxWidth: maxWidth)
+            image = outcome.image
+            if case .unavailable = outcome {
+                outcomeUnavailable = true
+            } else {
+                outcomeUnavailable = false
+            }
         }
         SeekPreviewOriginTags.shared.tag(
             image, precise ? "extractor-exact" : "extractor-keyframe", seconds: precise ? seconds : nil)
@@ -3889,7 +3918,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                                              providerGeneration: providerGeneration,
                                              cancellation: cancellation),
               softwareFrameExtractor != nil else { return nil }
-        if image == nil, !didLogSoftwareThumbnailResult {
+        if outcomeUnavailable, !didLogSoftwareThumbnailResult {
             print("[Aether] Scrub thumbnail fallback extraction produced nil at \(seconds)s")
             didLogSoftwareThumbnailResult = true
         }
@@ -4236,7 +4265,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         if engine.sourceVideoBitrate > 0 {
             vBitrateParts.append(String(format: "avg mux %.1f Mbit/s", Double(engine.sourceVideoBitrate) / 1_000_000.0))
         } else if let avgBitrate = telemetry?.averageBitrateMbps, avgBitrate > 0 {
-            vBitrateParts.append(String(format: "avg mux %.1f Mbit/s", avgBitrate))
+            vBitrateParts.append(String(format: "avg %.1f Mbit/s", avgBitrate))
         }
         if let instBitrate = telemetry?.instantBitrateMbps, instBitrate > 0 {
             vBitrateParts.append(String(format: "now %.1f Mbit/s", instBitrate))
@@ -4248,13 +4277,19 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // Dolby Vision line
         let dvProfile = engine.sourceDVProfile ?? sourceProbe?.dvProfile
         let dvCompatID = engine.sourceDVBLCompatID
+        let effectiveFELState = Self.resolvedDolbyVisionFELStateLabel(
+            isDualLayerActive: engine.isDualLayerOutputRouteActive,
+            felComposedFrameCount: engine.dolbyVisionFELComposedFrameCount,
+            foldState: engine.dolbyVisionFoldState,
+            fallbackLabel: engine.activeDolbyVisionFELStateLabel
+        )
         let dvStr = Self.dolbyVisionRouteDescription(
             sourceProfile: dvProfile,
             compatID: dvCompatID,
             conversion: engine.dolbyVisionConversion,
             felComposedFrameCount: engine.dolbyVisionFELComposedFrameCount,
             elType: engine.sourceElType,
-            felStateLabel: engine.activeDolbyVisionFELStateLabel,
+            felStateLabel: effectiveFELState,
             deliveryLabel: engine.activeDolbyVisionDeliveryLabel
         ) ?? (isDV ? "Dolby Vision" : "None")
 
@@ -4305,7 +4340,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // Frame lead / Cushion
         let frameLeadStr: String
         if let cushion = telemetry?.displayCushionSeconds {
-            frameLeadStr = String(format: "+%.1f ms", cushion * 1000.0)
+            let base = String(format: "+%.1f ms", cushion * 1000.0)
+            if let delay = telemetry?.accumulatedFrameDelaySeconds, delay > 0.0005 {
+                frameLeadStr = "\(base) · late \(String(format: "%.0f ms", delay * 1000.0))"
+            } else {
+                frameLeadStr = base
+            }
         } else if let avSyncGapMs {
             frameLeadStr = formattedAVSyncGap(avSyncGapMs)
         } else {
@@ -4427,6 +4467,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 )?.targetPeakNits,
                 isPlainHDR10Source: engine.sourceVideoFormat == .hdr10 && !isDV
             ),
+            videoCrop: currentAspectMode == .autoCrop
+                ? Self.formattedPictureAreaCrop(
+                    activePictureArea,
+                    isScanning: pictureAreaTask != nil,
+                    isSupported: !isLivePlayback && (!pictureAreaScanAttempted || pictureAreaScanner != nil)
+                )
+                : nil,
+            videoStereo: Self.formattedStereoLayout(engine.sourceVideoStereoLayout),
             audio: audioFormatted,
             audioSourceCodec: audioSource.codec,
             audioSourceChannels: audioSource.channels,
@@ -4450,6 +4498,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             aJitter: aJitterStr,
             buffer: bufferStr,
             bufferSeconds: bufferSec,
+            readerRunway: Self.formattedReaderRunway(telemetry?.readerWindowAheadBytes),
             speed: speedStr,
             speedMbps: max(0, telemetry?.networkThroughputMbps ?? 0),
             ping: "--",
@@ -4474,7 +4523,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             if engine.isDualLayerOutputRouteActive {
                 lines.append("DV ROUTE  Profile 7 FEL · Composed (Metal)")
             } else if engine.sourceElType == "FEL" {
-                let felState = engine.activeDolbyVisionFELStateLabel ?? "FEL Curve Fold"
+                let felState = Self.resolvedDolbyVisionFELStateLabel(
+                    isDualLayerActive: engine.isDualLayerOutputRouteActive,
+                    felComposedFrameCount: engine.dolbyVisionFELComposedFrameCount,
+                    foldState: engine.dolbyVisionFoldState,
+                    fallbackLabel: engine.activeDolbyVisionFELStateLabel
+                ) ?? "FEL Curve Fold"
                 let deliverySuffix = engine.activeDolbyVisionDeliveryLabel.map { " · \($0)" } ?? ""
                 lines.append("DV ROUTE  Profile 7 FEL · \(felState)\(deliverySuffix)")
             }
@@ -4896,6 +4950,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$rebufferProgress
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] progress in
+                guard let self, !self.isAwaitingEngineLoad else { return }
+                self.updateRebufferProgress(Self.mapRebufferProgress(progress))
+            }
+            .store(in: &cancellables)
+
         engine.$hasFirstFrameReadyForDisplay
             .receive(on: DispatchQueue.main)
             .sink { [weak self] isReady in
@@ -4905,6 +4967,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                         self.isPlayerLoading = false
                         self.isPlayerPlaying = true
                     }
+                    self.startPictureAreaScanIfNeeded()
                     self.onFirstFrameReady?()
                 }
             }
@@ -5005,6 +5068,30 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        Publishers.CombineLatest(engine.$isLoadingSubtitles, engine.$nativeSubtitleSelectionState)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] isLoading, selectionState in
+                guard let self else { return }
+                self.isSubtitleLoading = Self.subtitleLoadingState(
+                    isLoadingSubtitles: isLoading,
+                    nativeSelectionState: selectionState
+                )
+                if case .refused(let ordinal) = selectionState {
+                    if self.lastRefusedNativeSubtitleOrdinal != ordinal {
+                        self.lastRefusedNativeSubtitleOrdinal = ordinal
+                        let title = Self.nativeRefusedTrackTitle(
+                            ordinal: ordinal,
+                            nativeTracks: self.engine.nativeSubtitleTracks,
+                            subtitleTracks: self.subtitleTracks
+                        )
+                        self.onSubtitleSelectionRefused?(title)
+                    }
+                } else {
+                    self.lastRefusedNativeSubtitleOrdinal = nil
+                }
+            }
+            .store(in: &cancellables)
+
         engine.$sidecarASSHeader
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -5038,6 +5125,19 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 guard let self else { return }
                 self.durationMs = Int64((max(0, duration) * 1000).rounded())
                 self.lastKnownDurationMs = self.durationMs
+                if duration > 0 {
+                    self.startPictureAreaScanIfNeeded()
+                }
+            }
+            .store(in: &cancellables)
+
+        engine.systemCaptionRequest
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] request in
+                guard let self, !self.isAwaitingEngineLoad else { return }
+                if let trackID = Self.matchingSubtitleTrackID(for: request, tracks: self.subtitleTracks) {
+                    self.selectSubtitle(trackID)
+                }
             }
             .store(in: &cancellables)
     }
@@ -5206,6 +5306,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 pixelAspectRatio: engine.sourceVideoPixelAspectRatio
             )
         }
+        advancePictureAreaIfNeeded(sourceTime: source)
     }
 
     private func beginAISubtitleStartupHoldIfNeeded(
@@ -5585,10 +5686,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         subtitleDelaySeconds = request.subtitleDelaySeconds
         assCoordinator.setSubtitleDelay(subtitleDelaySeconds)
         subtitleOverlayState.updateSubtitleDelay(subtitleDelaySeconds)
-        setAspectMode(request.aspectMode)
         didReportTerminalError = false
         isAwaitingEngineLoad = false
         engineLoadInitialPhase = nil
+        resetPictureAreaScanner(clearFill: true, animated: false)
+        isSubtitleLoading = false
+        lastRefusedNativeSubtitleOrdinal = nil
+        updateRebufferProgress(nil)
+        setAspectMode(request.aspectMode)
         isPlayerLoading = false
         isPlayerPlaying = true
         isPlayerEnded = false
@@ -5716,6 +5821,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         subtitleDelaySeconds = request.subtitleDelaySeconds
         assCoordinator.setSubtitleDelay(subtitleDelaySeconds)
         subtitleOverlayState.updateSubtitleDelay(subtitleDelaySeconds)
+        resetPictureAreaScanner(clearFill: true, animated: false)
+        isSubtitleLoading = false
+        lastRefusedNativeSubtitleOrdinal = nil
+        updateRebufferProgress(nil)
         setAspectMode(request.aspectMode)
         didReportTerminalError = false
         isAwaitingEngineLoad = true
@@ -5816,13 +5925,16 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let sourceSupportsHDR10PlusPreflight = ["file", "http", "https"].contains(
             request.videoURL.scheme?.lowercased() ?? "")
         let dvOnHDR10Mode = ProfileSettings.current.string(forKey: SettingsKey.dolbyVisionOnHDR10Mode)
+        let profile7HDR10BaseLayer = ProfileSettings.current.bool(forKey: SettingsKey.profile7HDR10BaseLayer)
         let dvOnHDR10Config = Self.resolvedDolbyVisionOnHDR10Configuration(
             mode: dvOnHDR10Mode,
             panelPresentsDolbyVision: panelPresentsDV,
             isLive: isLive,
             isRemoteHLS: isRemoteHLS,
-            sourceSupportsHDR10PlusPreflight: sourceSupportsHDR10PlusPreflight
+            sourceSupportsHDR10PlusPreflight: sourceSupportsHDR10PlusPreflight,
+            profile7HDR10BaseLayer: profile7HDR10BaseLayer
         )
+        let softwarePathHardwareDecode = ProfileSettings.current.bool(forKey: SettingsKey.softwarePathHardwareDecode)
         let upscaleScalerChoice = ProfileSettings.current.string(forKey: SettingsKey.upscaleScaler)
         let lowResUpscalingSetting = ProfileSettings.current.object(forKey: SettingsKey.lowResUpscaling) as? Bool
             ?? Self.defaultUpscalingEnabled
@@ -5850,6 +5962,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // Skip embedded container font attachments on non-anime streams (and on anime when ASS styling is stripped),
         // preventing multi-megabyte font downloads during container open over remote connections.
         let skipsContainerAttachments = !request.isAnime || request.assMode == .strip
+        let readsContainerAttachmentsAtFirstFrame = Self.readsContainerAttachmentsAtFirstFrame(
+            skipsContainerAttachments: skipsContainerAttachments
+        )
         let seekPreviewEnabled = ProfileSettings.current.object(forKey: SettingsKey.seekPreviewEnabled) as? Bool ?? true
         let generatesBackgroundScrubPreviews = seekPreviewEnabled && request.trickplayURL == nil
 
@@ -5860,7 +5975,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         )
         let forwardBufferSegments = request.cacheProfile.aetherForwardBufferSegments(
             isBackedByHybridDiskCache: isLocalPlaybackCache)
-        let options = LoadOptions(
+        var builtOptions = LoadOptions(
             httpHeaders: request.httpHeaders,
             discImageHint: PlaybackBackendPolicy.isDiscImage(
                 request.videoURL.absoluteString, filename: request.filename),
@@ -5886,11 +6001,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             liveStartupSingleSegmentMinimumSeconds: isLive ? 1.5 : nil,
             liveEdgeCushionSeconds: isLive ? 3.0 : nil,
             liveJoinStartsImmediately: true,
+            liveRebufferResumeSeconds: isLive ? Self.defaultLiveRebufferResumeSeconds : nil,
             nativeRemoteHLS: useNativeRemoteHLS,
             // AetherEngine honors this for ASS/SSA codec tracks only; other text
             // subtitle decoders keep their normal styled/plain cue path.
             preserveASSMarkup: true,
-            prepareNativeSubtitles: false,
+            prepareNativeSubtitles: !isLive,
             nativeAudioTrackMenu: true,
             generatesBackgroundScrubPreviews: generatesBackgroundScrubPreviews,
             confirmAtmos: !isLive,
@@ -5908,6 +6024,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             probesize: probeBudgetBytes,
             maxAnalyzeDuration: maxAnalyzeDurationMicroseconds,
             skipsContainerAttachments: skipsContainerAttachments,
+            readsContainerAttachmentsAtFirstFrame: readsContainerAttachmentsAtFirstFrame,
             preferredAudioLanguages: SubtitleLanguagePreferences.aetherLanguageTags(for: request.preferredAudioLanguages),
             preferredSubtitleLanguages: SubtitleLanguagePreferences.aetherLanguageTags(for: request.preferredSubtitleLanguages),
             externalSubtitles: externalRegistration.tracks,
@@ -5933,6 +6050,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             // nudge/reload hitch whenever the sampler misreads a healthy picture.
             nativeVideoFrameRecovery: isLive
         )
+        builtOptions.softwarePathHardwareDecode = softwarePathHardwareDecode
+        let options = builtOptions
 
         let start = request.resumePositionSeconds
         let gen = generation
@@ -6200,10 +6319,23 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     func setAspectMode(_ mode: PlayerAspectMode) {
         currentAspectMode = mode
+        if mode != .autoCrop {
+            resetPictureAreaScanner(clearFill: true, animated: true)
+        }
         switch mode {
         case .fit:
             playerView.transform = .identity
             engine.videoGravity = .resizeAspect
+        case .autoCrop:
+            playerView.transform = .identity
+            engine.videoGravity = .resizeAspect
+            if let area = activePictureArea {
+                let rect = area.isFullFrame ? nil : area.rect
+                engine.setFillPictureArea(rect, animated: true)
+                subtitleOverlayState.updateFillPictureArea(rect)
+            } else {
+                startPictureAreaScanIfNeeded()
+            }
         case .fill:
             playerView.transform = .identity
             engine.videoGravity = .resizeAspectFill
@@ -6442,6 +6574,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         externalTrickplayProvider = nil
         contentCanonicalKey = nil
         resetSoftwareFrameExtractor()
+        resetPictureAreaScanner(clearFill: true, animated: false)
+        isSubtitleLoading = false
+        lastRefusedNativeSubtitleOrdinal = nil
+        updateRebufferProgress(nil)
         lifecycleReloadToken &+= 1
         needsForegroundReload = false
         playbackWasPlayingBeforeBackground = false
@@ -6460,6 +6596,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         adoptedLiveGeneration = nil
         loadGeneration += 1
         resetHybridThumbnailState(generation: loadGeneration)
+        engine.setNativeSubtitleRendering(false)
         engine.pictureInPictureActive = false
         assCoordinator.deactivate()
         subtitleOverlayState.reset()
@@ -6492,6 +6629,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         contentCanonicalKey = nil
         resetSoftwareFrameExtractor()
+        resetPictureAreaScanner(clearFill: true, animated: false)
+        isSubtitleLoading = false
+        lastRefusedNativeSubtitleOrdinal = nil
+        updateRebufferProgress(nil)
         lifecycleReloadToken &+= 1
         needsForegroundReload = false
         playbackWasPlayingBeforeBackground = false
@@ -6508,6 +6649,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         adoptedLiveGeneration = nil
         loadGeneration += 1
         resetHybridThumbnailState(generation: loadGeneration)
+        engine.setNativeSubtitleRendering(false)
         engine.pictureInPictureActive = false
         // Stop audio/video transport immediately without blocking view dismissal for synchronous display criteria handshake
         engine.stop(resetDisplayCriteria: false)
@@ -7046,11 +7188,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         panelPresentsDolbyVision: Bool,
         isLive: Bool,
         isRemoteHLS: Bool,
-        sourceSupportsHDR10PlusPreflight: Bool
+        sourceSupportsHDR10PlusPreflight: Bool,
+        profile7HDR10BaseLayer: Bool = false
     ) -> DolbyVisionOnHDR10Configuration {
+        let profile7Handling: DolbyVisionHandling = profile7HDR10BaseLayer ? .baseLayerOnlyForProfile7 : .automatic
         guard !panelPresentsDolbyVision else {
             return DolbyVisionOnHDR10Configuration(
-                dolbyVisionHandling: .automatic,
+                dolbyVisionHandling: profile7Handling,
                 forceDolbyVisionOnNonDVDisplay: false,
                 preferHDR10PlusOverForcedDolbyVision: false
             )
@@ -7059,20 +7203,20 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         switch normalized {
         case "on":
             return DolbyVisionOnHDR10Configuration(
-                dolbyVisionHandling: .automatic,
+                dolbyVisionHandling: profile7Handling,
                 forceDolbyVisionOnNonDVDisplay: true,
                 preferHDR10PlusOverForcedDolbyVision: false
             )
         case "off":
             let prefersHDR10PlusBaseLayer = !isLive && !isRemoteHLS && sourceSupportsHDR10PlusPreflight
             return DolbyVisionOnHDR10Configuration(
-                dolbyVisionHandling: prefersHDR10PlusBaseLayer ? .hdr10BaseLayerOnly : .automatic,
+                dolbyVisionHandling: prefersHDR10PlusBaseLayer ? .hdr10BaseLayerOnly : profile7Handling,
                 forceDolbyVisionOnNonDVDisplay: false,
                 preferHDR10PlusOverForcedDolbyVision: false
             )
         default:
             return DolbyVisionOnHDR10Configuration(
-                dolbyVisionHandling: .automatic,
+                dolbyVisionHandling: profile7Handling,
                 forceDolbyVisionOnNonDVDisplay: true,
                 preferHDR10PlusOverForcedDolbyVision: true
             )
@@ -7091,5 +7235,259 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         guard isRemoteHLS else { return false }
         if isTrailer { return true }
         return !isLive
+    }
+
+    // MARK: - Auto Crop (PictureAreaScanner)
+
+    private func resetPictureAreaScanner(clearFill: Bool, animated: Bool) {
+        pictureAreaTask?.cancel()
+        pictureAreaTask = nil
+        let extractor = pictureAreaExtractor
+        pictureAreaExtractor = nil
+        pictureAreaScanner = nil
+        pictureAreaAdvanceInFlight = false
+        activePictureArea = nil
+        pictureAreaScanAttempted = false
+        lastPictureAreaAdvanceSourceTime = -.infinity
+        if let extractor {
+            Task.detached(priority: .utility) {
+                await extractor.shutdown()
+            }
+        }
+        if clearFill {
+            engine.setFillPictureArea(nil, animated: animated)
+            subtitleOverlayState.updateFillPictureArea(nil)
+        }
+    }
+
+    private var isLivePlayback: Bool {
+        engine.isLive || activePlaybackRequest?.isLiveStream == true
+    }
+
+    private func startPictureAreaScanIfNeeded() {
+        guard currentAspectMode == .autoCrop,
+              !isAwaitingEngineLoad,
+              !isLivePlayback,
+              engine.hasFirstFrameReadyForDisplay,
+              engine.duration > 0,
+              pictureAreaScanner == nil,
+              pictureAreaTask == nil,
+              !pictureAreaScanAttempted else { return }
+
+        pictureAreaScanAttempted = true
+        guard let extractor = engine.makeFrameExtractor() else { return }
+        pictureAreaExtractor = extractor
+
+        let duration = engine.duration
+        let bounds = playerView.bounds.size
+        let displayAspect = (bounds.width > 1 && bounds.height > 1)
+            ? Double(bounds.width / bounds.height)
+            : (16.0 / 9.0)
+        let cacheKey = contentCanonicalKey ?? activePlaybackRequest?.videoURL.absoluteString
+        let seed = cacheKey.flatMap { pictureAreaCache[$0] }
+        let scanner = PictureAreaScanner(
+            source: extractor,
+            duration: duration,
+            displayAspect: displayAspect,
+            seed: seed
+        )
+        pictureAreaScanner = scanner
+        let generation = loadGeneration
+
+        pictureAreaTask = Task { @MainActor [weak self] in
+            let area = await scanner.firstPass()
+            guard let self,
+                  !Task.isCancelled,
+                  self.loadGeneration == generation,
+                  self.currentAspectMode == .autoCrop else { return }
+            self.pictureAreaTask = nil
+            guard let area else { return }
+            self.applyScannedPictureArea(area, cacheKey: cacheKey)
+        }
+    }
+
+    private func advancePictureAreaIfNeeded(sourceTime: Double) {
+        guard currentAspectMode == .autoCrop,
+              !isAwaitingEngineLoad,
+              !isLivePlayback,
+              isTransportPlaying,
+              sourceTime.isFinite,
+              sourceTime >= 0,
+              activePictureArea?.isFullFrame != true,
+              !pictureAreaAdvanceInFlight,
+              abs(sourceTime - lastPictureAreaAdvanceSourceTime) >= 10.0,
+              let scanner = pictureAreaScanner else { return }
+
+        pictureAreaAdvanceInFlight = true
+        lastPictureAreaAdvanceSourceTime = sourceTime
+        let generation = loadGeneration
+        let cacheKey = contentCanonicalKey ?? activePlaybackRequest?.videoURL.absoluteString
+
+        Task { @MainActor [weak self] in
+            let wider = await scanner.advance(playhead: sourceTime)
+            guard let self else { return }
+            self.pictureAreaAdvanceInFlight = false
+            guard self.loadGeneration == generation,
+                  self.currentAspectMode == .autoCrop,
+                  let wider else { return }
+            self.applyScannedPictureArea(wider, cacheKey: cacheKey)
+        }
+    }
+
+    private func applyScannedPictureArea(_ area: PictureArea, cacheKey: String?) {
+        activePictureArea = area
+        if let cacheKey {
+            pictureAreaCache[cacheKey] = area
+        }
+        let rect = area.isFullFrame ? nil : area.rect
+        engine.setFillPictureArea(rect, animated: true)
+        subtitleOverlayState.updateFillPictureArea(rect)
+    }
+
+    nonisolated static func formattedReaderRunway(_ aheadBytes: Int?) -> String? {
+        guard let aheadBytes, aheadBytes >= 0 else { return nil }
+        if aheadBytes == 0 { return "0 KB ahead" }
+        let formatted = ByteCountFormatter.string(fromByteCount: Int64(aheadBytes), countStyle: .file)
+        return "\(formatted) ahead"
+    }
+
+    nonisolated static func formattedPictureAreaCrop(
+        _ area: PictureArea?,
+        isScanning: Bool,
+        isSupported: Bool
+    ) -> String {
+        if let area {
+            if area.isFullFrame { return "Full frame" }
+            if let ratio = area.snappedRatio {
+                return String(format: "%.2f:1", ratio)
+            }
+            return "Cropped"
+        }
+        if isScanning { return "Scanning…" }
+        return isSupported ? "Pending" : "Unavailable"
+    }
+
+    nonisolated static func subtitleLoadingState(
+        isLoadingSubtitles: Bool,
+        nativeSelectionState: NativeSubtitleSelectionState
+    ) -> Bool {
+        if isLoadingSubtitles {
+            return true
+        }
+        if case .preparing = nativeSelectionState {
+            return true
+        }
+        return false
+    }
+
+    nonisolated static func nativeRefusedTrackTitle(
+        ordinal: Int,
+        nativeTracks: [NativeSubtitleTrack],
+        subtitleTracks: [PlaybackTrackInfo]
+    ) -> String {
+        if let match = nativeTracks.first(where: { $0.ordinal == ordinal }) {
+            let trimmed = match.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        let nativeOverlayTracks = subtitleTracks.filter(\.isNativelyRenderedSubtitle)
+        if ordinal >= 0, ordinal < nativeOverlayTracks.count {
+            return nativeOverlayTracks[ordinal].title
+        }
+        return L10n.string("player_subtitles_title", fallback: "Subtitles")
+    }
+
+    private func updateRebufferProgress(_ next: PlaybackRebufferProgress?) {
+        if rebufferProgress != next {
+            rebufferProgress = next
+            onRebufferProgressChanged?(next)
+        }
+    }
+
+    nonisolated static func readsContainerAttachmentsAtFirstFrame(skipsContainerAttachments: Bool) -> Bool {
+        !skipsContainerAttachments
+    }
+
+    nonisolated static func mapRebufferProgress(_ progress: RebufferProgress?) -> PlaybackRebufferProgress? {
+        guard let progress else { return nil }
+        return PlaybackRebufferProgress(
+            bufferedSeconds: progress.bufferedSeconds,
+            targetSeconds: progress.targetSeconds
+        )
+    }
+
+    nonisolated static func resolvedDolbyVisionFELStateLabel(
+        isDualLayerActive: Bool,
+        felComposedFrameCount: Int?,
+        foldState: DolbyVisionFoldState?,
+        fallbackLabel: String?
+    ) -> String? {
+        if isDualLayerActive || felComposedFrameCount != nil {
+            return fallbackLabel
+        }
+        if let foldState {
+            switch foldState {
+            case .active:
+                return "FEL Curve Fold"
+            case .paused(.displayWithoutDolbyVision):
+                return "Fold Paused · No DV Display"
+            case .off(.loadOption):
+                return "Fold Off · Mode 2"
+            case .off(.liveSource):
+                return "Fold Off · Live Stream"
+            case .off(.enhancementRouteTap):
+                return "Fold Off · EL Tap"
+            case .off(.separateAudioSource):
+                return "Fold Off · External Audio"
+            case .failed:
+                return "Fold Failed · Stream Mapping"
+            case .notApplicable:
+                return "No FEL Layer"
+            case .notBuilt:
+                return "Fold Not Built"
+            }
+        }
+        return fallbackLabel
+    }
+
+    nonisolated static let defaultLiveRebufferResumeSeconds: Double = 2.5
+
+    nonisolated static func formattedStereoLayout(_ layout: VideoStereoLayout?) -> String? {
+        switch layout {
+        case .none, .mono:
+            return nil
+        case .multiview:
+            return "3D (MV-HEVC)"
+        case .sideBySide(let rightViewFirst):
+            return rightViewFirst ? "3D (Side-by-Side · R/L)" : "3D (Side-by-Side)"
+        case .overUnder(let rightViewFirst):
+            return rightViewFirst ? "3D (Over-Under · B/T)" : "3D (Over-Under)"
+        case .frameSequence(let rightViewFirst):
+            return rightViewFirst ? "3D (MVC · R/L)" : "3D (MVC Frame-Seq)"
+        case .other:
+            return "3D"
+        }
+    }
+
+    nonisolated static func matchingSubtitleTrackID(
+        for request: SystemCaptionRequest,
+        tracks: [PlaybackTrackInfo]
+    ) -> Int? {
+        if let trackID = request.trackID,
+           tracks.contains(where: { $0.id == trackID }) {
+            return trackID
+        }
+        guard let rawLanguage = request.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !rawLanguage.isEmpty else {
+            return nil
+        }
+        let requestedPrimary = rawLanguage.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? rawLanguage
+        if let exact = tracks.first(where: { $0.lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == rawLanguage }) {
+            return exact.id
+        }
+        return tracks.first(where: { track in
+            let candidate = track.lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let candidatePrimary = candidate.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? candidate
+            return !candidatePrimary.isEmpty && candidatePrimary == requestedPrimary
+        })?.id
     }
 }

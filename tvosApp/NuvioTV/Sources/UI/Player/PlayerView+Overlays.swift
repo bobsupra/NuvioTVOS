@@ -135,6 +135,9 @@ extension PlayerView {
                         .scaleEffect(2)
                         .padding(48)
                         .glassCircle()
+                } else if let rebuffer = viewModel.rebufferProgress {
+                    PlayerRebufferProgressPill(progress: rebuffer)
+                        .transition(.opacity)
                 }
             case .playing, .paused:
                 if isLoadingOverlayVisible {
@@ -448,5 +451,46 @@ private struct PlaybackDebugHUDContainer: View {
             )
             .transition(.opacity)
         }
+    }
+}
+
+private struct PlayerRebufferProgressPill: View {
+    let progress: PlaybackRebufferProgress
+
+    private var labelText: String {
+        if let fraction = progress.fraction,
+           let buffered = progress.bufferedSeconds,
+           let target = progress.targetSeconds {
+            let percent = Int((fraction * 100).rounded())
+            return String(format: "Buffering · %d%% (%.1f / %.1f s)", percent, buffered, target)
+        }
+        if let buffered = progress.bufferedSeconds {
+            return String(format: "Buffering · %.1f s", buffered)
+        }
+        return L10n.string("player_buffering", fallback: "Buffering…")
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 14) {
+                ProgressView()
+                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                Text(labelText)
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(.white)
+            }
+            if let fraction = progress.fraction {
+                ProgressView(value: fraction, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .tint(.white)
+                    .frame(width: 260)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 20)
+        .glassRoundedRect(cornerRadius: AppPanelStyle.outerCornerRadius)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(labelText)
     }
 }
