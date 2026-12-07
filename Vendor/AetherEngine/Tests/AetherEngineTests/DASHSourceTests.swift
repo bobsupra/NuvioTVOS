@@ -249,6 +249,183 @@ struct DASHVirtualMP4Tests {
         return out
     }
 
+    /// A source that fetches ranges itself and answers the first request for each range short, the way
+    /// a dropped connection does.
+    final class ShortOnceFetcher: IOReader, ByteRangeFetching, @unchecked Sendable {
+        let data: Data
+        private let inner: DataIOReader
+        private let lock = NSLock()
+        private var answered: Set<Int64> = []
+        private(set) var shortAnswers = 0
+        init(_ data: Data) { self.data = data; inner = DataIOReader(data: data) }
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { inner.read(buffer, size: size) }
+        func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
+        func close() {}
+        func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]? {
+            let first = lock.withLock { answered.insert(offset).inserted }
+            let end = min(Int(offset) + length, data.count)
+            guard Int(offset) < end else { return nil }
+            let count = first && end - Int(offset) > 1 ? (end - Int(offset)) / 2 : end - Int(offset)
+            if count < end - Int(offset) { lock.withLock { shortAnswers += 1 } }
+            return [UInt8](data[Int(offset)..<(Int(offset) + count)])
+        }
+    }
+
+    /// AE#1212: a short answer is a failed fetch. Kept as the block, it served the end of the short body
+    /// as the end of the subsegment.
+    @Test("a short answer is never kept as a whole subsegment")
+    func shortAnswerIsAskedAgain() throws {
+        let sources = [ShortOnceFetcher(DASHFixture.video), ShortOnceFetcher(DASHFixture.audio1),
+                       ShortOnceFetcher(DASHFixture.audio2)]
+        let reader = try DASHVirtualMP4Reader(layout: Self.layout(), sources: sources)
+        defer { reader.close() }
+        reader.prefetchOpeningSubsegments()
+        let served = Self.readAll(reader, chunk: 32 * 1024)
+        #expect(sources.allSatisfy { $0.shortAnswers > 0 })
+        #expect(served == Self.readAll(try Self.reader(), chunk: 32 * 1024))
+    }
+
+    /// A source that fetches ranges itself, slowly enough for fetches to overlap, and records how many
+    /// ran at once and where each one started.
+    final class CountingFetcher: IOReader, ByteRangeFetching, @unchecked Sendable {
+        let data: Data
+        let budgetURL: URL?
+        private let inner: DataIOReader
+        private let lock = NSLock()
+        private var running = 0
+        private(set) var peak = 0
+        private(set) var offsets: [Int64] = []
+        init(_ data: Data, budgetURL: URL?) { self.data = data; self.budgetURL = budgetURL; inner = DataIOReader(data: data) }
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { inner.read(buffer, size: size) }
+        func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
+        func close() {}
+        func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]? {
+            lock.withLock { running += 1; peak = max(peak, running); offsets.append(offset) }
+            defer { lock.withLock { running -= 1 } }
+            usleep(5_000)
+            let end = min(Int(offset) + length, data.count)
+            guard Int(offset) < end else { return nil }
+            return [UInt8](data[Int(offset)..<end])
+        }
+    }
+
+    /// Quint's review of PR #1214: the fetches ahead are speculative and must not push an origin the
+    /// host limited to one request past it. With a ceiling set, each file is read one request at a time.
+    /// The host registers its ceiling under the manifest's URL, while a `BaseURL` may put the media
+    /// on a CDN; the ceiling binds either way.
+    @Test("an origin limited to one request gets no fetches ahead", arguments: [false, true])
+    func hostLimitKeepsReadsSerial(limitOnManifest: Bool) throws {
+        let media = URL(string: "http://dash-media-\(UUID().uuidString.lowercased()).invalid/")!
+        let manifest = URL(string: "http://dash-manifest-\(UUID().uuidString.lowercased()).invalid/play.mpd")!
+        let limited = limitOnManifest ? manifest : media
+        OriginRequestBudget.shared.setHostLimit(1, for: limited)
+        defer { OriginRequestBudget.shared.setHostLimit(nil, for: limited) }
+        let sources = [DASHFixture.video, DASHFixture.audio1, DASHFixture.audio2].map { CountingFetcher($0, budgetURL: media) }
+        let reader = try DASHVirtualMP4Reader(layout: Self.layout(), sources: sources, budgetParents: [manifest])
+        defer { reader.close() }
+        reader.prefetchOpeningSubsegments()
+        let served = Self.readAll(reader, chunk: 32 * 1024)
+        #expect(served == Self.readAll(try Self.reader(), chunk: 32 * 1024))
+        #expect(sources.allSatisfy { $0.peak == 1 })
+    }
+
+    /// Quint's review of PR #1214: past the last subsegment the next block lies outside everything the
+    /// layout serves, so nothing is fetched there.
+    /// Review of PR #1214: a scrub still seeks at random, so its reader fetches nothing ahead.
+    @Test("a reader without fetches ahead asks only for what is read")
+    func noFetchesAheadWhenOff() throws {
+        let sources = [DASHFixture.video, DASHFixture.audio1, DASHFixture.audio2].map { CountingFetcher($0, budgetURL: nil) }
+        let reader = try DASHVirtualMP4Reader(layout: Self.layout(), sources: sources, fetchesAhead: false)
+        defer { reader.close() }
+        reader.prefetchOpeningSubsegments()
+        #expect(sources.allSatisfy { $0.offsets.isEmpty })
+        #expect(Self.readAll(reader, chunk: 32 * 1024) == Self.readAll(try Self.reader(), chunk: 32 * 1024))
+        #expect(sources.allSatisfy { $0.peak == 1 })
+    }
+
+    @Test("nothing is fetched outside the subsegments")
+    func noFetchOutsideSubsegments() throws {
+        let layout = try Self.layout()
+        let sources = [DASHFixture.video, DASHFixture.audio1, DASHFixture.audio2].map { CountingFetcher($0, budgetURL: nil) }
+        let reader = DASHVirtualMP4Reader(layout: layout, sources: sources)
+        reader.prefetchOpeningSubsegments()
+        let served = Self.readAll(reader, chunk: 32 * 1024)
+        reader.close()
+        #expect(served == Self.readAll(try Self.reader(), chunk: 32 * 1024))
+        for (s, source) in sources.enumerated() {
+            let starts = Set(layout.pieces.filter { $0.source == s }.map(\.sourceOffset))
+            #expect(source.offsets.allSatisfy { starts.contains($0) }, "source \(s): \(source.offsets.sorted())")
+        }
+    }
+
+    /// A source whose fetches of `held` offsets do not answer until they are stopped, and that records
+    /// which ones started and which were stopped.
+    final class HeldFetcher: IOReader, ByteRangeFetching, @unchecked Sendable {
+        let data: Data
+        let held: Set<Int64>
+        private let inner: DataIOReader
+        private let lock = NSLock()
+        private var gates: [DispatchSemaphore] = []
+        private var startedOffsets: [Int64] = []
+        private var stoppedOffsets: [Int64] = []
+        var started: [Int64] { lock.withLock { startedOffsets } }
+        var stopped: [Int64] { lock.withLock { stoppedOffsets } }
+        init(_ data: Data, held: Set<Int64>) { self.data = data; self.held = held; inner = DataIOReader(data: data) }
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { inner.read(buffer, size: size) }
+        func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
+        func close() {}
+        func cancel() { lock.withLock { gates.forEach { $0.signal() } } }
+        func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]? {
+            lock.withLock { startedOffsets.append(offset) }
+            if held.contains(offset) {
+                let gate = DispatchSemaphore(value: 0)
+                lock.withLock { gates.append(gate) }
+                // A stop that lands before the attach is a stop too, or the test would wait for it forever.
+                guard stop?.attach({ gate.signal() }) ?? false else {
+                    if stop?.isStopped == true { lock.withLock { stoppedOffsets.append(offset) } }
+                    return nil
+                }
+                gate.wait()
+                stop?.detach()
+                if stop?.isStopped == true { lock.withLock { stoppedOffsets.append(offset) } }
+                return nil
+            }
+            let end = min(Int(offset) + length, data.count)
+            guard Int(offset) < end else { return nil }
+            return [UInt8](data[Int(offset)..<end])
+        }
+    }
+
+    /// AE#1219: a fetch ahead in flight when the read jumps elsewhere is stopped, so it does not hold a
+    /// connection and a budget slot beside the request the jump waits for. A return into a cached block
+    /// stops nothing.
+    @Test("a jump stops the fetches ahead of where the read was", .timeLimit(.minutes(3)))
+    func jumpStopsStaleFetchAhead() async throws {
+        let layout = try Self.layout()
+        let video = layout.pieces.filter { $0.source == 0 }
+        #expect(video.count >= 5)
+        let fetcher = HeldFetcher(DASHFixture.video, held: [video[1].sourceOffset])
+        let reader = DASHVirtualMP4Reader(layout: layout, sources: [
+            fetcher, ForkableData(DASHFixture.audio1), ForkableData(DASHFixture.audio2),
+        ])
+        defer { reader.close() }
+        let reference = try Self.reader()
+        func read(at offset: Int64, from reader: IOReader) -> [UInt8] {
+            _ = reader.seek(offset: offset, whence: SEEK_SET)
+            var buffer = [UInt8](repeating: 0, count: 256)
+            let n = buffer.withUnsafeMutableBufferPointer { reader.read($0.baseAddress, size: 256) }
+            return n > 0 ? Array(buffer[0..<Int(n)]) : []
+        }
+
+        #expect(read(at: video[0].virtualOffset, from: reader) == read(at: video[0].virtualOffset, from: reference))
+        try await waitFor { fetcher.started.contains(video[1].sourceOffset) }
+        #expect(read(at: video[0].virtualOffset + 8, from: reader) == read(at: video[0].virtualOffset + 8, from: reference))
+        #expect(fetcher.stopped.isEmpty)
+
+        #expect(read(at: video[4].virtualOffset, from: reader) == read(at: video[4].virtualOffset, from: reference))
+        try await waitFor { fetcher.stopped == [video[1].sourceOffset] }
+    }
+
     @Test("every subsegment of every file is placed once, interleaved by start time")
     func layoutShape() throws {
         let layout = try Self.layout()
@@ -472,6 +649,55 @@ struct DASHOverHTTPTests {
         #expect(HLSVideoEngine.cuePrewarmMayRun(hasSegmentedReader: false,
                                                 isSourceSeekable: plain.isSourceSeekable,
                                                 isDASHSource: plain.isDASHSource))
+    }
+
+    /// AE#1212: the open read each file in 1 MiB blocks counted from byte 0, through the ranged
+    /// reader's 256 KiB, 512 KiB, 1 MiB ramp: the head again, and megabytes past the first frame.
+    @Test("an open asks for whole subsegments only, each once, and never for a file's head again (AE#1212)")
+    func openFetchesSubsegments() throws {
+        let origin = try Self.origin()
+        defer { origin.stop() }
+        let demuxer = Demuxer()
+        try demuxer.open(url: URL(string: "\(origin.baseURL)/play")!)
+        defer { demuxer.close() }
+        let layout = try DASHVirtualMP4Tests.layout()
+        let paths = ["/media/v.mp4", "/a1.mp4", "/a2.mp4"]
+        for (source, path) in paths.enumerated() {
+            let subsegments = layout.pieces.filter { $0.source == source }
+                .map { "bytes=\($0.sourceOffset)-\($0.sourceOffset + $0.size - 1)" }
+            let ranges = origin.requests(to: path).compactMap(\.range)
+            // The first is the opener's head (initialization and index); every other one is a subsegment.
+            #expect(ranges.first?.hasPrefix("bytes=0-") == true)
+            #expect(ranges.dropFirst().allSatisfy { subsegments.contains($0) }, "\(path): \(ranges)")
+            #expect(Set(ranges).count == ranges.count, "\(path) asked twice: \(ranges)")
+        }
+    }
+
+    /// AE#1212: a connection that drops part-way still ends in a 206 that starts where asked, and the cache
+    /// kept the short body as the whole subsegment. Every read past where it stopped came back short, the
+    /// demuxer read `partial file`, and the session's pump died. Whether URLSession hands over the half
+    /// before the early end varies by run; when it does, the rest is asked for from where it stopped, and
+    /// when it does not, the range is retried whole. Either way the stream matches the files.
+    @Test("a subsegment body cut off part-way is completed, never kept short")
+    func cutOffBodyIsCompleted() throws {
+        let origin = try Self.origin()
+        defer { origin.stop() }
+        origin.cutOff("/media/v.mp4", count: 2)
+        origin.cutOff("/a1.mp4")
+        let layout = try DASHVirtualMP4Tests.layout()
+        let files = [("/media/v.mp4", DASHFixture.video), ("/a1.mp4", DASHFixture.audio1), ("/a2.mp4", DASHFixture.audio2)]
+        let sources: [IOReader] = try files.map { path, data in
+            try #require(HTTPDiscIOReader(url: URL(string: "\(origin.baseURL)\(path)")!, extraHeaders: [:],
+                                          requestTimeout: 10, knownSize: Int64(data.count)))
+        }
+        let reader = DASHVirtualMP4Reader(layout: layout, sources: sources)
+        defer { reader.close() }
+        reader.prefetchOpeningSubsegments()
+        let served = DASHVirtualMP4Tests.readAll(reader, chunk: 32 * 1024)
+        let expected = DASHVirtualMP4Tests.readAll(try DASHVirtualMP4Tests.reader(), chunk: 32 * 1024)
+        #expect(origin.cutsLeft == 0)
+        #expect(served.count == expected.count)
+        #expect(served == expected)
     }
 
     @Test("an origin that ignores Range is refused with that reason")

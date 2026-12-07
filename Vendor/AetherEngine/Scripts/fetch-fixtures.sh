@@ -23,6 +23,7 @@
 #   long-first-gop-{aac,pcm}.mkv  - 11 s first GOP, then 2 s GOPs; passthrough and bridged audio
 #   bridge-eac3-51.mkv            - 5.1 PCM in MKV, drives the EAC3 audio bridge (AE#561 follow-up)
 #   audio-tail.mkv                - 6 s of video, 70 s of audio, interleaved by time (AE#962)
+#   letterbox239.mp4              - a 2.39 picture with black bars painted into 640x360 (Sodalite#118)
 #
 # Real-world DV / Atmos / multichannel sources have to come from your
 # own library. Drop those into ./Fixtures/user/ (also gitignored)
@@ -100,6 +101,40 @@ if [ ${#AV1_ENC[@]} -gt 0 ]; then
         "$FIXTURES_DIR/av1.mp4"
 else
     echo "→ av1.mp4 SKIPPED (no libaom-av1 and no libsvtav1 in this ffmpeg)"
+fi
+
+# The transcode route's witnesses: sources no AirPlay receiver is handed as they are, long enough
+# for three segments of the 4 s grid, each with a quiet audio track the transcoded video has to
+# stay interleaved with. testsrc2 prints its own frame counter, so a wrong frame is visible.
+TRANSCODE_AUDIO=(-f lavfi -i "sine=frequency=110:sample_rate=48000" -af "volume=-36dB")
+echo "→ transcode-vp9.webm (VP9 720p @ 24fps + Opus, 14 s)"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=1280x720:rate=24" "${TRANSCODE_AUDIO[@]}" \
+    -t 14 -c:v libvpx-vp9 -crf 32 -b:v 0 -cpu-used 8 -g 240 -c:a libopus -b:a 64k \
+    "$FIXTURES_DIR/transcode-vp9.webm"
+echo "→ transcode-mpeg2i.ts (MPEG-2 576i25 top field first + MP2, 14 s)"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=720x576:rate=50" "${TRANSCODE_AUDIO[@]}" \
+    -t 14 -vf "interlace=scan=tff,setsar=16/15" -c:v mpeg2video -b:v 4M -g 12 -bf 2 \
+    -flags +ilme+ildct -c:a mp2 -b:a 128k \
+    "$FIXTURES_DIR/transcode-mpeg2i.ts"
+if [ ${#AV1_ENC[@]} -gt 0 ]; then
+    echo "→ transcode-av1-hdr.mkv (AV1 10-bit BT.2020 / PQ 720p @ 24fps + Opus, 14 s)"
+    ffmpeg -hide_banner -loglevel error -y \
+        -f lavfi -i "testsrc2=size=1280x720:rate=24" "${TRANSCODE_AUDIO[@]}" \
+        -t 14 -vf "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc" \
+        "${AV1_ENC[@]}" -g 240 \
+        -c:a libopus -b:a 64k \
+        "$FIXTURES_DIR/transcode-av1-hdr.mkv"
+    echo "→ transcode-av1-hlg.mkv (AV1 10-bit BT.2020 / HLG 720p @ 24fps + Opus, 14 s)"
+    ffmpeg -hide_banner -loglevel error -y \
+        -f lavfi -i "testsrc2=size=1280x720:rate=24" "${TRANSCODE_AUDIO[@]}" \
+        -t 14 -vf "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc" \
+        "${AV1_ENC[@]}" -g 240 \
+        -c:a libopus -b:a 64k \
+        "$FIXTURES_DIR/transcode-av1-hlg.mkv"
+else
+    echo "→ transcode-av1-hdr.mkv, transcode-av1-hlg.mkv SKIPPED (no AV1 encoder in this ffmpeg)"
 fi
 
 # VP9 SDR 1080p
@@ -430,6 +465,13 @@ ffmpeg -hide_banner -loglevel error -y \
 ffmpeg -hide_banner -loglevel error -y -i "$FIXTURES_DIR/audio-tail-raw.mkv" -c copy \
     -max_interleave_delta 0 "$FIXTURES_DIR/audio-tail.mkv"
 rm -f "$FIXTURES_DIR/audio-tail-raw.mkv"
+
+# A 2.39 picture painted into a 16:9 raster, the shape PictureAreaScanner exists for.
+echo "→ letterbox239.mp4 (2.39 picture letterboxed into 640x360, keyframe every second)"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=640x268:rate=24" \
+    -t 10 -vf "pad=640:360:0:46:black" -c:v libx264 -preset veryfast -pix_fmt yuv420p \
+    -g 24 -sc_threshold 0 "$FIXTURES_DIR/letterbox239.mp4"
 
 echo ""
 echo "Done. Try:"

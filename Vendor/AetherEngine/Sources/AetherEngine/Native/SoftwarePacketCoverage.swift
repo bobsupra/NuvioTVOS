@@ -81,6 +81,28 @@ struct SoftwarePacketCoverage: Sendable {
         return true
     }
 
+    /// `insert`, but a range that ends at most `maxGapTicks` before `pts` is extended up to it, so the
+    /// two join. Only for a published buffer position (AE#1202); seek and park coverage stay strict.
+    @discardableResult
+    mutating func insert(pts: Int64, duration: Int64, bridgingGapsUpTo maxGapTicks: Int64) -> Bool {
+        guard maxGapTicks > 0, pts != Int64.min, duration > 0 else {
+            return insert(pts: pts, duration: duration)
+        }
+        let (floor, floorOverflow) = pts.subtractingReportingOverflow(maxGapTicks)
+        let (end, endOverflow) = pts.addingReportingOverflow(duration)
+        guard !floorOverflow, !endOverflow else { return insert(pts: pts, duration: duration) }
+        var lower = 0
+        var upper = ranges.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if ranges[middle].upperBound < floor { lower = middle + 1 } else { upper = middle }
+        }
+        guard lower < ranges.count, ranges[lower].upperBound < pts,
+              ranges[lower].lowerBound < pts else { return insert(pts: pts, duration: duration) }
+        let start = ranges[lower].upperBound
+        return insert(pts: start, duration: end - start)
+    }
+
     /// Returns the exclusive end of the contiguous interval containing this presentation tick.
     /// A future island is not a frontier for a clock in a gap. Endpoints are half-open: once the
     /// clock reaches an interval's end, another adjacent packet must exist to extend it.

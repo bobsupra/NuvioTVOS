@@ -299,7 +299,8 @@ func runCustomLiveSpool(path: String, seconds: Double, rateKbps: Int, dvrWindow:
                         reloadAt: Double? = nil, cancelLatches: Bool = false,
                         reloadDecodePath: DecodePath? = nil,
                         axis: ReaderAxis = .absolute, joinOffsetMB: Int = 4,
-                        vodDeclaredSeconds: Double? = nil) -> Int32 {
+                        vodDeclaredSeconds: Double? = nil, seekDuringLoad: Double? = nil,
+                        playDuringLoad: Bool = false) -> Int32 {
     EngineLog.handler = { print($0) }
     if mallocCensus {
         // Uncapped captures: a steady mux-rate climb spends one capture per threshold climbed, so the
@@ -323,7 +324,9 @@ func runCustomLiveSpool(path: String, seconds: Double, rateKbps: Int, dvrWindow:
                                              reloadDecodePath: reloadDecodePath,
                                              cancelLatches: cancelLatches,
                                              axis: axis, joinOffsetMB: joinOffsetMB,
-                                             vodDeclaredSeconds: vodDeclaredSeconds)
+                                             vodDeclaredSeconds: vodDeclaredSeconds,
+                                             seekDuringLoad: seekDuringLoad,
+                                             playDuringLoad: playDuringLoad)
         CFRunLoopStop(CFRunLoopGetMain())
     }
     CFRunLoopRun()
@@ -337,7 +340,9 @@ private func customLiveSpoolRun(path: String, seconds: Double, rateKbps: Int, dv
                                 reloadDecodePath: DecodePath? = nil,
                                 cancelLatches: Bool = false,
                                 axis: ReaderAxis = .absolute, joinOffsetMB: Int = 4,
-                                vodDeclaredSeconds: Double? = nil) async -> Int32 {
+                                vodDeclaredSeconds: Double? = nil,
+                                seekDuringLoad: Double? = nil,
+                                playDuringLoad: Bool = false) async -> Int32 {
     let reader: PacedLiveSpoolIOReader
     do {
         reader = try PacedLiveSpoolIOReader(path: path, rateKbps: rateKbps,
@@ -370,6 +375,53 @@ private func customLiveSpoolRun(path: String, seconds: Double, rateKbps: Int, dv
         options.dvrWindowSeconds = dvrWindow
     }
 
+    if let seekDuringLoad {
+        // Fired once the engine reads .loading, so it lands while load() is suspended and the engine
+        // has to stash it (#178). A load that already returned or failed gets no seek.
+        Task { @MainActor in
+            for _ in 0..<200 where engine.state != .loading {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            guard engine.state == .loading else {
+                print("  SEEK during load skipped: the engine never read .loading (state=\(engine.state))")
+                return
+            }
+            print(String(format: "  SEEK during load to %.2fs", seekDuringLoad))
+            await engine.seek(to: seekDuringLoad)
+        }
+    }
+    if playDuringLoad {
+        // AE#1117 round 3: Theamo's player controller can call play() again while the load is in
+        // flight. Pressed every 20 ms for as long as the engine reads .loading, with the clock and
+        // duration it saw, so a window where the playhead reads past the end shows up in the log.
+        Task { @MainActor in
+            for _ in 0..<200 where engine.state != .loading {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            // Every sample for 8 s, so a clock that reads at or past the end (the #164 rewind
+            // condition) shows up even after the load hands over.
+            var presses = 0
+            var last = ""
+            let start = Date()
+            while Date().timeIntervalSince(start) < 8 {
+                let line = String(format: "currentTime=%.3fs duration=%.3fs state=%@",
+                                  engine.currentTime, engine.duration, "\(engine.state)")
+                let atEnd = engine.duration > 0 && engine.currentTime >= engine.duration - 0.5
+                if line != last && (atEnd || engine.state == .loading || last.isEmpty
+                                    || !last.hasSuffix("state=\(engine.state)")) {
+                    print(String(format: "  CLOCK t=%.2fs ", Date().timeIntervalSince(start))
+                          + line + (atEnd ? " AT-END" : ""))
+                }
+                last = line
+                if engine.state == .loading {
+                    presses += 1
+                    engine.play()
+                }
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            print("  PLAY during load: \(presses) presses, state now \(engine.state)")
+        }
+    }
     do {
         try await engine.load(source: .custom(reader, formatHint: "mpegts"), options: options)
     } catch {

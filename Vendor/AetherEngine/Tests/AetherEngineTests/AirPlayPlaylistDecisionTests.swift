@@ -95,24 +95,159 @@ struct AirPlayPlaylistDecisionTests {
     func forwardOnlyLiveSessionSwapsItsItem() {
         #expect(AirPlayPlaylistDecision.routeChangeHop(
             sequentialOrigin: false, isLive: true,
-            isCustomSource: true, customSourceIsSeekable: false) == .swapItem)
+            isCustomSource: true, customSourceIsSeekable: false, toWirelessReceiver: false) == .swapItem)
     }
 
     @Test("A sequential origin swaps its item; every session that can be reopened where it is is rebuilt")
     func otherSessionsKeepTheirHop() {
         #expect(AirPlayPlaylistDecision.routeChangeHop(
             sequentialOrigin: true, isLive: false,
-            isCustomSource: false, customSourceIsSeekable: false) == .swapItem)
+            isCustomSource: false, customSourceIsSeekable: false, toWirelessReceiver: false) == .swapItem)
         #expect(AirPlayPlaylistDecision.routeChangeHop(
             sequentialOrigin: false, isLive: false,
-            isCustomSource: false, customSourceIsSeekable: false) == .rebuild)
+            isCustomSource: false, customSourceIsSeekable: false, toWirelessReceiver: false) == .rebuild)
         // A seekable custom source rebuilds on its retained reader.
         #expect(AirPlayPlaylistDecision.routeChangeHop(
             sequentialOrigin: false, isLive: true,
-            isCustomSource: true, customSourceIsSeekable: true) == .rebuild)
+            isCustomSource: true, customSourceIsSeekable: true, toWirelessReceiver: false) == .rebuild)
         // A live URL source rebuilds and rejoins at the edge.
         #expect(AirPlayPlaylistDecision.routeChangeHop(
             sequentialOrigin: false, isLive: true,
-            isCustomSource: false, customSourceIsSeekable: false) == .rebuild)
+            isCustomSource: false, customSourceIsSeekable: false, toWirelessReceiver: false) == .rebuild)
+    }
+
+    @Test("AE#1150: an on-demand session going onto a receiver swaps its item instead of reopening the source")
+    func onDemandSessionSwapsOntoReceiver() {
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: false,
+            isCustomSource: false, customSourceIsSeekable: false, toWirelessReceiver: true) == .swapItem)
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: false,
+            isCustomSource: true, customSourceIsSeekable: true, toWirelessReceiver: true) == .swapItem)
+    }
+
+    @Test("AE#1213: the way back swaps to the device's own item when the session went onto the receiver by a swap")
+    func wayBackSwapsToTheLocalItem() {
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: false,
+            isCustomSource: false, customSourceIsSeekable: false,
+            toWirelessReceiver: false, hasLocalItem: true) == .swapItem)
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: false,
+            isCustomSource: true, customSourceIsSeekable: true,
+            toWirelessReceiver: false, hasLocalItem: true) == .swapItem)
+        // A live session rejoins at the edge whatever it played before.
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: true,
+            isCustomSource: false, customSourceIsSeekable: false,
+            toWirelessReceiver: false, hasLocalItem: true) == .rebuild)
+    }
+
+    @Test("AE#1213 review: the remembered item is the way back only while the session serves the same playlist")
+    func localItemOnlyWhileTheSamePlaylistIsServed() {
+        #expect(AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: true, servingMasterNow: true))
+        #expect(AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: false, servingMasterNow: false))
+        // The receiver refused the master and the session fell back to media: rebuild.
+        #expect(!AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: true, servingMasterNow: false))
+        #expect(!AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: nil, servingMasterNow: true))
+        #expect(!AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: true, servingMasterNow: nil))
+    }
+
+    @Test("AE#1150: the way back of a session built for the receiver and a live URL session onto a receiver still rebuild")
+    func backToDeviceAndLiveStillRebuild() {
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: false,
+            isCustomSource: false, customSourceIsSeekable: false, toWirelessReceiver: false) == .rebuild)
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: true,
+            isCustomSource: false, customSourceIsSeekable: false, toWirelessReceiver: true) == .rebuild)
+    }
+
+    @Test("AE#1150: a segment fetched by the receiver or a moving clock means it started")
+    func receiverStarted() {
+        #expect(AirPlayPlaylistDecision.receiverStart(
+            elapsed: 0.25, clockAdvanced: 0, receiverFetchedSegment: true,
+            pausedAgainstIntentFor: 0, deadline: 5) == .started)
+        #expect(AirPlayPlaylistDecision.receiverStart(
+            elapsed: 0.75, clockAdvanced: 0.5, receiverFetchedSegment: false,
+            pausedAgainstIntentFor: 0, deadline: 5) == .started)
+        // Started wins over a pause that had already run past the grace.
+        #expect(AirPlayPlaylistDecision.receiverStart(
+            elapsed: 6, clockAdvanced: 0, receiverFetchedSegment: true,
+            pausedAgainstIntentFor: 3, deadline: 5) == .started)
+    }
+
+    @Test("AE#1150: a pause against the play intent past the grace, with nothing fetched, is a refusal")
+    func pauseAgainstIntentIsRefusal() {
+        #expect(AirPlayPlaylistDecision.receiverStart(
+            elapsed: 2.75, clockAdvanced: 0.04, receiverFetchedSegment: false,
+            pausedAgainstIntentFor: 2.5, deadline: 5) == .refused)
+        #expect(AirPlayPlaylistDecision.receiverStart(
+            elapsed: 2.5, clockAdvanced: 0.04, receiverFetchedSegment: false,
+            pausedAgainstIntentFor: 2.25, deadline: 5) == .keepWatching)
+    }
+
+    @Test("AE#1150: without a pause the watchdog still calls it at the deadline")
+    func deadlineStillApplies() {
+        #expect(AirPlayPlaylistDecision.receiverStart(
+            elapsed: 4.75, clockAdvanced: 0, receiverFetchedSegment: false,
+            pausedAgainstIntentFor: 0, deadline: 5) == .keepWatching)
+        #expect(AirPlayPlaylistDecision.receiverStart(
+            elapsed: 5, clockAdvanced: 0, receiverFetchedSegment: false,
+            pausedAgainstIntentFor: 0, deadline: 5) == .refused)
+    }
+
+    @Test("AE#1150: only another device counts as the receiver, never loopback or this device's own address")
+    func receiverPeerExcludesThisDevice() {
+        let own: Set<String> = ["127.0.0.1", "192.168.1.20", "fe80::1c2b:3a4d:5e6f:7081", "::1"]
+        #expect(!HLSLocalServer.isReceiverPeer("127.0.0.1", ownAddresses: own))
+        #expect(!HLSLocalServer.isReceiverPeer("127.0.0.5", ownAddresses: []))
+        #expect(!HLSLocalServer.isReceiverPeer("::1", ownAddresses: []))
+        #expect(!HLSLocalServer.isReceiverPeer("192.168.1.20", ownAddresses: own))
+        #expect(!HLSLocalServer.isReceiverPeer("::ffff:192.168.1.20", ownAddresses: own))
+        #expect(!HLSLocalServer.isReceiverPeer("fe80::1c2b:3a4d:5e6f:7081%en0", ownAddresses: own))
+        #expect(HLSLocalServer.isReceiverPeer("192.168.1.31", ownAddresses: own))
+    }
+
+    @Test("AE#1150: this device's own addresses include loopback")
+    func ownAddressesIncludeLoopback() {
+        #expect(HLSLocalServer.ownIPAddresses().contains("127.0.0.1"))
+    }
+
+    @Test("AE#1217: a start lost on this side gives no verdict on the receiver")
+    func failedItemIsNotARefusal() {
+        // A reclaimed loopback server answers -1004: nothing fetched, the clock stands still, and that
+        // read as a refusal of the playlist and of the transcode codec.
+        #expect(!AirPlayPlaylistDecision.receiverStartIsJudgeable(itemFailed: true, sessionErrored: false))
+        #expect(!AirPlayPlaylistDecision.receiverStartIsJudgeable(itemFailed: false, sessionErrored: true))
+        #expect(AirPlayPlaylistDecision.receiverStartIsJudgeable(itemFailed: false, sessionErrored: false))
+    }
+
+    @Test("AE#1217: a torn-down player's false edge does not end AirPlay while the route holds")
+    func teardownEdgeKeepsAirPlay() {
+        #expect(AetherEngine.externalPlaybackEdgeIsTeardown(active: false, sessionMounted: false, wirelessRouteHolds: true))
+        // A mounted session still takes the edge, so a receiver that really left reloads onto loopback.
+        #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: false, sessionMounted: true, wirelessRouteHolds: true))
+        // The route left the receiver: the edge is the end of AirPlay.
+        #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: false, sessionMounted: false, wirelessRouteHolds: false))
+        #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: true, sessionMounted: false, wirelessRouteHolds: true))
+    }
+
+    @Test("AE#1217: in the background an HDR source goes to the receiver as the media playlist")
+    func backgroundHDRGoesStraightToMedia() {
+        // A refused master parks the player, and iOS refuses a start from the background.
+        #expect(AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: true, appInBackground: true) == .media)
+        // SDR keeps its master and its subtitle renditions there.
+        #expect(AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: false, appInBackground: true) == .master)
+        // A receiver that already started on an HDR master keeps it, renditions included.
+        #expect(AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: true, appInBackground: true,
+            receiverAcceptedHDRMaster: true) == .master)
+        // A refusal outranks an earlier start.
+        #expect(AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: true, receiverRefusedHDRMaster: true,
+            appInBackground: true, receiverAcceptedHDRMaster: true) == .media)
     }
 }

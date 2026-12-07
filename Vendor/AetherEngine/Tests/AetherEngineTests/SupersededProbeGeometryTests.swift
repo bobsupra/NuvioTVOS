@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Testing
 import AetherLibavcodec
@@ -18,6 +17,12 @@ struct SupersededProbeGeometryTests {
     /// The 64x64 HDR10 fixture with a Dolby Vision Profile 5 record added: the one pairing the
     /// AE#532 audit reads the bitstream for.
     static func dolbyVisionProfile5OverHDR10() throws -> Data {
+        try dolbyVisionRecordOverHDR10(profile: 5, blCompatID: 0)
+    }
+
+    /// The 64x64 HDR10 fixture under a Dolby Vision record of any profile and compatibility ID. The
+    /// samples carry no RPU, so only the record and the VUI speak for the source.
+    static func dolbyVisionRecordOverHDR10(profile: UInt8, blCompatID: UInt8) throws -> Data {
         let video = Demuxer()
         defer { video.close() }
         try video.open(reader: DataIOReader(data: ProbeTestFixtures.hdr10Plus()), formatHint: "mp4")
@@ -48,11 +53,11 @@ struct SupersededProbeGeometryTests {
         var recordSize = 0
         let record = try #require(av_dovi_alloc(&recordSize))
         record.pointee.dv_version_major = 1
-        record.pointee.dv_profile = 5
+        record.pointee.dv_profile = profile
         record.pointee.dv_level = 1
         record.pointee.rpu_present_flag = 1
         record.pointee.bl_present_flag = 1
-        record.pointee.dv_bl_signal_compatibility_id = 0
+        record.pointee.dv_bl_signal_compatibility_id = blCompatID
         guard av_packet_side_data_add(&codecpar.pointee.coded_side_data, &codecpar.pointee.nb_coded_side_data,
                                       AV_PKT_DATA_DOVI_CONF, UnsafeMutableRawPointer(record), recordSize, 0) != nil else {
             av_free(record)
@@ -96,12 +101,12 @@ struct SupersededProbeGeometryTests {
         defer { origin.stop() }
         let engine = try AetherEngine()
         defer { engine.stop() }
-        // The open's last stage hops to the main actor ahead of the open's own continuation, so
-        // every request from here on is the audit's.
-        let sub = engine.$startupProgress.sink { progress in
-            if progress?.checkpoint == .streamsProbed { origin.holdLaterRequests() }
-        }
-        defer { sub.cancel() }
+        // The probe task ends on its own thread before the load reads its result, so every request
+        // from here on is the audit's. A `.streamsProbed` sink used to set the hold. Once the probe
+        // started ahead of the audio-session wait (PR #1147), that sink's main-actor hop could come
+        // after the audit's request under CPU load: the audit went out unheld and the wait below
+        // spun until the time limit (sampled: parked in `waitFor { origin.held.entered }`).
+        engine.probeTaskCompletedForTesting = { origin.holdLaterRequests() }
 
         let superseded = Task { @MainActor in
             try await engine.load(url: try #require(URL(string: "http://127.0.0.1:\(origin.port)/p5.mp4")))

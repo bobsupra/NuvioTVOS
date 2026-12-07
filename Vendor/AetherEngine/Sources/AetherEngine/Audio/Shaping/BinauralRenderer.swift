@@ -147,9 +147,9 @@ final class BinauralRenderer {
     }
 
     private func configure(labels: [AudioChannelLabel]) -> Bool {
-        func set<T: BitwiseCopyable>(_ id: AudioUnitPropertyID, _ scope: AudioUnitScope, _ value: T) -> Bool {
-            withUnsafeBytes(of: value) { ptr in
-                AudioUnitSetProperty(unit, id, scope, 0, ptr.baseAddress, UInt32(ptr.count)) == noErr
+        func set<T>(_ id: AudioUnitPropertyID, _ scope: AudioUnitScope, _ value: T) -> Bool {
+            withUnsafePointer(to: value) {
+                AudioUnitSetProperty(unit, id, scope, 0, $0, UInt32(MemoryLayout<T>.size)) == noErr
             }
         }
         func format(_ channels: Int) -> AudioStreamBasicDescription {
