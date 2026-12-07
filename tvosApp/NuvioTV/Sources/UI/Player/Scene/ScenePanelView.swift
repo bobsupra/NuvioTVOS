@@ -531,6 +531,9 @@ struct ScenePanelView: View {
                         if let upscaling = info.upscaling, !upscaling.isEmpty {
                             infoRow(label: "Upscaling", value: upscaling)
                         }
+                        if let stereo = info.videoStereo, !stereo.isEmpty {
+                            infoRow(label: "3D", value: stereo)
+                        }
                         infoRow(label: "Frame Rate", value: info.frameRate)
                         infoRow(label: "Dynamic Range", value: info.dynamicRange)
                         if let profile = info.dolbyVisionProfile, !profile.isEmpty {

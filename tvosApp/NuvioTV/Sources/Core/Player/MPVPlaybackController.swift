@@ -2490,7 +2490,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         setStringProperty("video-unscaled", "no")
         metalLayer.contentsGravity = .resize
         switch mode {
-        case .fit:
+        case .fit, .autoCrop:
             setFlag("keepaspect", true)
             setDoubleProperty("panscan", 0.0)
         case .fill:

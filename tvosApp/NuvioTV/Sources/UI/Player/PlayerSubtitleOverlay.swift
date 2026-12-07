@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(AetherEngine)
+import AetherEngine
+#endif
 import AetherEngine
 
 enum PlayerSubtitleLayoutMetrics {
@@ -248,6 +251,23 @@ struct PlayerSubtitleOverlay: View {
                 let w = container.height * videoAspect
                 return CGRect(x: (container.width - w) / 2, y: 0, width: w, height: container.height)
             }
+        case .autoCrop:
+            #if canImport(AetherEngine)
+            if let fillArea = playback.fillPictureArea {
+                return PictureFillGeometry.planeRect(
+                    presentationSize: video,
+                    area: fillArea,
+                    bounds: container
+                )
+            }
+            #endif
+            if videoAspect > containerAspect {
+                let h = container.width / videoAspect
+                return CGRect(x: 0, y: (container.height - h) / 2, width: container.width, height: h)
+            } else {
+                let w = container.height * videoAspect
+                return CGRect(x: (container.width - w) / 2, y: 0, width: w, height: container.height)
+            }
         case .fill:
             if videoAspect > containerAspect {
                 let w = container.height * videoAspect
@@ -356,7 +376,7 @@ struct MPVSubtitleOverlay: View {
         switch mode {
         case .stretch:
             return CGRect(origin: .zero, size: container)
-        case .fit:
+        case .fit, .autoCrop:
             if videoAspect > containerAspect {
                 let h = container.width / videoAspect
                 return CGRect(x: 0, y: (container.height - h) / 2, width: container.width, height: h)
