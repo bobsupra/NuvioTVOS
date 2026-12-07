@@ -173,14 +173,19 @@ let appTarget: Target = .target(
             name: "Thin Aether Simulator Frameworks",
             basedOnDependencyAnalysis: false
         ),
+        .post(
+            script: "/bin/sh \"${SRCROOT}/Scripts/embed_mpvkit_framework.sh\"",
+            name: "Embed MPVKit Framework",
+            basedOnDependencyAnalysis: false
+        ),
     ],
     dependencies: [
         .target(name: "TopShelf"),
         .package(product: "AetherEngine"),
         .package(product: "AetherEngineSMB"),
         .package(product: "LibTorrent"),
-        .package(product: "MPVKit"),
         .package(product: "SwiftAssRenderer"),
+        .package(product: "MPVKitDynamic"),
         .package(product: "Realtime"),
         .package(product: "SwiftSoup"),
         // Node.js 24 for tvOS (nodejs-mobile), for AIOStreams: Vendor/NodeMobile.
@@ -277,6 +282,7 @@ let unitTestsTarget: Target = .target(
                 "@executable_path/Frameworks",
                 "@loader_path/Frameworks",
             ],
+            "OTHER_LDFLAGS": ["$(inherited)", "-framework", "MPVKitDynamic"],
             // PRODUCT_NAME is intentionally left to Tuist. The original set it
             // to $(TARGET_NAME), which resolves to the same "NuvioTVTests" but
             // trips Tuist's build-time-variable lint.
