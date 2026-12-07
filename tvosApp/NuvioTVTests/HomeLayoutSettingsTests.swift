@@ -345,6 +345,34 @@ final class HomeLayoutSettingsTests: XCTestCase {
         ))
     }
 
+    func testVisibleOverlayDismissalRestoreSkipsTabSwitchesWithNoVisibleOverlay() {
+        // Initial state: no visible overlay was presented while Home was active.
+        XCTAssertFalse(TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+            visiblePresentationID: 0,
+            restoredPresentationID: nil,
+            hasCapturedRestoreCard: false
+        ))
+
+        // Tab switch neutralized the prior visible presentation ID.
+        XCTAssertFalse(TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+            visiblePresentationID: 2,
+            restoredPresentationID: 2,
+            hasCapturedRestoreCard: false
+        ))
+
+        // Real visible overlay presented while Home was active.
+        XCTAssertTrue(TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+            visiblePresentationID: 2,
+            restoredPresentationID: 1,
+            hasCapturedRestoreCard: false
+        ))
+        XCTAssertTrue(TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+            visiblePresentationID: 0,
+            restoredPresentationID: nil,
+            hasCapturedRestoreCard: true
+        ))
+    }
+
     func testTwoStepBackToggleReturnsToRowBeginningThenMovesToContinueWatchingWithoutAffectingHorizontalScroll() {
         let cwSectionID = TVHomeSection.continueWatchingId
         let cwFirstCardKey = "\(cwSectionID)\u{1}title:movie:cw0"

@@ -226,8 +226,11 @@ final class CollectionHomeModel: ObservableObject {
         ].joined(separator: "|")
     }
 
-    /// Requests are sequential: no inactive platform fan-out and at most one
-    /// initial catalog request at a time. Publish in configured source order.
+    /// Distinct hosts/providers load concurrently (up to 3 lanes), while
+    /// catalogs sharing a host/provider stay serial to avoid rate-limit bursts.
+    /// Transient failures get one automatic retry pass before surfacing in
+    /// `failures`. Seeds placeholder rows immediately so Home-style skeleton
+    /// strips render while catalogs stream in, then finalizes in source order.
     func load(identity: TVHomeContentIdentity, force: Bool) async -> String? {
         let signature = inputSignature
         if !force, store.isLoaded(for: identity), sourceErrors.isEmpty,
@@ -245,48 +248,123 @@ final class CollectionHomeModel: ObservableObject {
             repository: repository,
             settings: ProfileSettings.store(for: destination.id.profileID)
         )
-        var rows: [TVHomeSection] = []
-        var rowSources: [String: NuvioCollectionSource] = [:]
-        var errors: [String: String] = [:]
-        var order: [String: Int] = [:]
-        // Resolve add-on catalog display names before titling the rows.
-        if destination.folder.sources.contains(where: {
-            $0.normalizedProvider == "addon"
-                && ($0.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }) {
-            let catalogs = await CinemetaCatalogRepository().availableAddonCatalogs()
-            guard isCurrent(expected) else {
-                store.cancelLoad(token, for: identity)
-                return nil
-            }
-            installedAddonCatalogs = catalogs
-        } else {
-            installedAddonCatalogs = []
-        }
-        // Browse every source concurrently: entering a collection now takes as
-        // long as the slowest catalog, not the sum of all of them. Results are
-        // reassembled in the folder's source order below, so row order and the
-        // failure list are identical to the sequential version. A nil page means
-        // that source threw (failed); staleness/cancellation is caught by the
-        // guard after the group, which discards the whole assembly.
         let indexedSources = Array(destination.folder.sources.enumerated())
+        guard !indexedSources.isEmpty else {
+            sourcesByRow = [:]
+            rowOrder = [:]
+            sourceErrors = [:]
+            lastInputSignature = signature
+            store.sections = []
+            store.hero = nil
+            store.finishLoad(token, for: identity)
+            return L10n.string("collection_folder_empty", fallback: "No titles found in this folder")
+        }
+
+        var rowSources: [String: NuvioCollectionSource] = [:]
+        var order: [String: Int] = [:]
         for (index, source) in indexedSources {
             let rowID = "platform:\(destination.id.key):\(index)"
             rowSources[rowID] = source
             order[rowID] = index
         }
-        var pages: [Int: CatalogPage] = [:]
-        await withTaskGroup(of: (Int, CatalogPage?).self) { group in
+        sourcesByRow = rowSources
+        rowOrder = order
+
+        // Seed Home-style skeleton rows immediately so the user sees the folder's
+        // layout right away instead of a full-screen loading spinner.
+        store.hero = nil
+        store.sections = indexedSources.map { index, source in
+            TVHomeSection(
+                id: "platform:\(destination.id.key):\(index)",
+                title: CollectionSourceResolver.label(for: source, installedCatalogs: installedAddonCatalogs),
+                items: [],
+                isLoadingPlaceholder: true
+            )
+        }
+
+        // Resolve add-on catalog display names before titling any newly arriving rows.
+        if destination.folder.sources.contains(where: {
+            $0.normalizedProvider == "addon"
+                && ($0.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) {
+            let catalogs = await CinemetaCatalogRepository().availableAddonCatalogs()
+            guard isCurrent(expected), store.isCurrentLoad(token, for: identity) else {
+                store.cancelLoad(token, for: identity)
+                return nil
+            }
+            installedAddonCatalogs = catalogs
+            var updatedPlaceholders = store.sections
+            var didUpdateTitle = false
             for (index, source) in indexedSources {
-                group.addTask {
-                    do { return (index, try await resolver.browse(source)) }
-                    catch { return (index, nil) }
+                let rowID = "platform:\(destination.id.key):\(index)"
+                let resolvedTitle = CollectionSourceResolver.label(for: source, installedCatalogs: catalogs)
+                if let sectionIndex = updatedPlaceholders.firstIndex(where: { $0.id == rowID }),
+                   updatedPlaceholders[sectionIndex].title != resolvedTitle {
+                    updatedPlaceholders[sectionIndex] = TVHomeSection(
+                        id: rowID,
+                        title: resolvedTitle,
+                        items: [],
+                        isLoadingPlaceholder: true
+                    )
+                    didUpdateTitle = true
                 }
             }
-            for await (index, page) in group {
-                pages[index] = page
+            if didUpdateTitle {
+                store.sections = updatedPlaceholders
             }
+        } else {
+            installedAddonCatalogs = []
         }
+
+        var rows: [TVHomeSection] = []
+        var errors: [String: String] = [:]
+        // Browse sources grouped by host/provider lane so distinct providers run
+        // concurrently while sources sharing a host/provider stay serial, plus an
+        // automatic retry pass for transient failures. Each resolved row swaps
+        // its placeholder in-place as soon as it arrives.
+        let batch = await CollectionSourceResolver.loadBatch(
+            sources: destination.folder.sources,
+            laneForSource: { index, source in
+                await resolver.resolvedConcurrencyLane(for: source, index: index)
+            },
+            fetch: { _, source in
+                try await resolver.browse(source)
+            },
+            onPage: { [weak self] index, page in
+                guard let self,
+                      self.isCurrent(expected),
+                      self.store.isCurrentLoad(token, for: identity),
+                      indexedSources.indices.contains(index) else { return }
+                let source = indexedSources[index].element
+                let rowID = "platform:\(self.destination.id.key):\(index)"
+                let pagination = Self.calculatePagination(
+                    page: page, source: source, requestedCursor: 0
+                )
+                var row = TVHomeSection(
+                    id: rowID,
+                    title: CollectionSourceResolver.label(for: source, installedCatalogs: self.installedAddonCatalogs),
+                    items: pagination.displayItems,
+                    nextSkip: pagination.nextCursor,
+                    hasMore: pagination.hasMore
+                )
+                row.isLoadingPlaceholder = false
+                if let sectionIndex = self.store.sections.firstIndex(where: { $0.id == rowID }) {
+                    self.store.sections[sectionIndex] = row
+                }
+                if let earliestHero = self.store.sections.lazy
+                    .filter({ !$0.isLoadingPlaceholder })
+                    .flatMap(\.items)
+                    .first,
+                   self.store.hero?.homeTitleIdentity != earliestHero.homeTitleIdentity {
+                    self.store.hero = earliestHero
+                }
+                if !pagination.displayItems.isEmpty {
+                    self.heroMetadataContext = CinemetaCatalogRepository.metadataCacheContext
+                    self.prefetchHeroLogos(rowID: rowID, near: pagination.displayItems.first)
+                }
+            }
+        )
+        let pages = batch.pages
         guard isCurrent(expected), store.isCurrentLoad(token, for: identity) else {
             store.cancelLoad(token, for: identity)
             return nil

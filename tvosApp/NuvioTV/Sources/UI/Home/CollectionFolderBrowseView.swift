@@ -18,13 +18,6 @@ struct CollectionFolderCatalogRow: Identifiable {
     var isLoadingMore: Bool = false
 }
 
-private struct CollectionFolderSourceLoad {
-    let index: Int
-    let source: NuvioCollectionSource
-    let page: CatalogPage?
-    let errorMessage: String?
-}
-
 private enum CollectionFolderLayout {
     /// Gutter inside the horizontal safe area, matching Library's grid
     /// (pageInset 49 + the grid's own 12 = 61pt). The view respects the safe area
@@ -325,43 +318,23 @@ struct CollectionFolderBrowseView: View {
             return
         }
 
-        // Load all sources concurrently without blocking the main actor.
+        // Load sources grouped by host/provider lane so distinct providers run
+        // concurrently while sources sharing a host/provider stay serial, with
+        // an automatic retry pass for transient failures.
+        let resolver = CollectionSourceResolver(repository: repository)
         var sourceRows = Array<CollectionFolderCatalogRow?>(repeating: nil, count: sources.count)
-        var firstFailureMessage: String?
         var didPublishFirstContent = false
 
-        await withTaskGroup(of: CollectionFolderSourceLoad.self) { group in
-            for (index, source) in sources.enumerated() {
-                group.addTask { [repository] in
-                    do {
-                        let page = try await CollectionSourceResolver(repository: repository)
-                            .browse(source)
-                        return CollectionFolderSourceLoad(
-                            index: index,
-                            source: source,
-                            page: page,
-                            errorMessage: nil
-                        )
-                    } catch {
-                        return CollectionFolderSourceLoad(
-                            index: index,
-                            source: source,
-                            page: nil,
-                            errorMessage: error.localizedDescription
-                        )
-                    }
-                }
-            }
-
-            for await result in group {
-                let index = result.index
-                let source = result.source
-                guard let page = result.page else {
-                    if firstFailureMessage == nil {
-                        firstFailureMessage = result.errorMessage
-                    }
-                    continue
-                }
+        let batch = await CollectionSourceResolver.loadBatch(
+            sources: sources,
+            laneForSource: { index, source in
+                await resolver.resolvedConcurrencyLane(for: source, index: index)
+            },
+            fetch: { _, source in
+                try await resolver.browse(source)
+            },
+            onPage: { index, page in
+                let source = sources[index]
                 let pagination = CollectionHomeModel.calculatePagination(
                     page: page,
                     source: source,
@@ -407,7 +380,7 @@ struct CollectionFolderBrowseView: View {
                     enrichInitialSliceInBackground(rowId: row.id, items: Array(resolved.prefix(12)))
                 }
             }
-        }
+        )
 
         // Finalize rows once all tasks complete
         let finalRows = sourceRows.compactMap { $0 }
@@ -421,7 +394,8 @@ struct CollectionFolderBrowseView: View {
         }
         items = combinedItems
 
-        if items.isEmpty, let firstFailureMessage {
+        if items.isEmpty,
+           let firstFailureMessage = sources.indices.compactMap({ batch.errorMessages[$0] }).first {
             errorMessage = firstFailureMessage
         }
         isLoading = false
