@@ -224,7 +224,46 @@ actor IPTVStalkerClient {
 
     func resolve(_ channel: IPTVStalkerChannel) async throws -> IPTVStalkerPlayback {
         try await ensureAuthenticated()
-        return try await resolveCommand(channel.command, type: "itv", episodeNumber: nil)
+        let trimmedID = channel.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let directURL = IPTVStalkerProtocol.directCommandURL(from: channel.command)
+        let ffrtCommand = trimmedID.isEmpty ? nil : "ffrt http://localhost/ch/\(trimmedID)"
+
+        // XUI / Ministra portals often return expanded `/play/live.php?...&stream=<id>&play_token=...`
+        // URLs in `get_all_channels`. Passing that URL back to `create_link` wipes `stream=`,
+        // whereas `ffrt http://localhost/ch/<id>` mints a fresh playable token cleanly.
+        let prefersIDCommandFirst: Bool = {
+            guard let directURL, ffrtCommand != nil else { return false }
+            let lower = directURL.absoluteString.lowercased()
+            return lower.contains("/play/live.php") || lower.contains("play_token=")
+        }()
+
+        let rawCandidates: [String] = prefersIDCommandFirst
+            ? [ffrtCommand, channel.command].compactMap { $0 }
+            : [channel.command, ffrtCommand].compactMap { $0 }
+
+        var candidates: [String] = []
+        for candidate in rawCandidates where !candidate.isEmpty && !candidates.contains(candidate) {
+            candidates.append(candidate)
+        }
+
+        var lastError: Error = IPTVStalkerError.invalidResponse
+        for candidate in candidates {
+            do {
+                return try await resolveCommand(candidate, type: "itv", episodeNumber: nil)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+
+        if let directURL {
+            return IPTVStalkerPlayback(
+                url: directURL,
+                headers: Self.playbackHeaders(customUserAgent: customUserAgent)
+            )
+        }
+        throw lastError
     }
 
     func resolveVOD(command: String, kind: IPTVVODKind, episodeNumber: Int? = nil) async throws -> IPTVStalkerPlayback {
@@ -589,7 +628,7 @@ actor IPTVStalkerClient {
             extra.append(URLQueryItem(name: "series", value: String(episodeNumber)))
         }
         let data = try await authorizedRequest(type: type, action: "create_link", extra: extra)
-        let url = try IPTVStalkerProtocol.playbackURL(from: data)
+        let url = try IPTVStalkerProtocol.playbackURL(from: data, relativeTo: portal)
         // Playback backends may follow redirects independently of URLSession.
         // Do not pass portal credentials to them: a redirect could expose them.
         return IPTVStalkerPlayback(url: url, headers: Self.playbackHeaders(customUserAgent: customUserAgent))

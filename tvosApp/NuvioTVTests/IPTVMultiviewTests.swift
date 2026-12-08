@@ -377,6 +377,27 @@ final class IPTVPanelFocusPolicyTests: XCTestCase {
         )
     }
 
+    func testSidebarReturnPolicyLocksFocusToEnteredTabWhenLeavingContent() {
+        // When focus is outside the sidebar (focusedTab == nil), only the active tab stays focusable
+        // so pressing Left or Back from content lands directly on that section's tab.
+        for active in [IPTVLiveView.IPTVNavTab.sportsNow, .guide, .movies, .series, .channels, .favorites] {
+            for candidate in IPTVLiveView.IPTVNavTab.allCases {
+                let expected = (candidate == active)
+                XCTAssertEqual(
+                    IPTVLiveFocusPolicy.isSidebarTabFocusable(candidate, activeTab: active, focusedTab: nil),
+                    expected
+                )
+            }
+        }
+
+        // Once focus is inside the sidebar (focusedTab != nil), all sidebar tabs are focusable for up/down travel.
+        for candidate in IPTVLiveView.IPTVNavTab.allCases {
+            XCTAssertTrue(
+                IPTVLiveFocusPolicy.isSidebarTabFocusable(candidate, activeTab: .sportsNow, focusedTab: .sportsNow)
+            )
+        }
+    }
+
     @MainActor
     func testVODLibraryIndexAvailabilityAndFirstSourceSelection() {
         let index = IPTVVODLibraryIndex()

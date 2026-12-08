@@ -1,13 +1,59 @@
 import Foundation
 
+enum IPTVChannelSortOrder: String, Codable, CaseIterable, Sendable {
+    case `default`
+    case nameAscending
+    case nameDescending
+
+    var shortLabel: String {
+        switch self {
+        case .default: return L10n.string("iptv_sort_default", fallback: "Default")
+        case .nameAscending: return L10n.string("iptv_sort_az", fallback: "A–Z")
+        case .nameDescending: return L10n.string("iptv_sort_za", fallback: "Z–A")
+        }
+    }
+
+    var next: IPTVChannelSortOrder {
+        switch self {
+        case .default: return .nameAscending
+        case .nameAscending: return .nameDescending
+        case .nameDescending: return .default
+        }
+    }
+}
+
 struct IPTVChannelPreferences: Codable, Equatable, Sendable {
     var hiddenChannelKeys: Set<String> = []
     var customNames: [String: String] = [:]
+    var sortOrder: IPTVChannelSortOrder = .default
 
     static let empty = IPTVChannelPreferences()
+
+    enum CodingKeys: String, CodingKey {
+        case hiddenChannelKeys
+        case customNames
+        case sortOrder
+    }
+
+    init(
+        hiddenChannelKeys: Set<String> = [],
+        customNames: [String: String] = [:],
+        sortOrder: IPTVChannelSortOrder = .default
+    ) {
+        self.hiddenChannelKeys = hiddenChannelKeys
+        self.customNames = customNames
+        self.sortOrder = sortOrder
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.hiddenChannelKeys = try container.decodeIfPresent(Set<String>.self, forKey: .hiddenChannelKeys) ?? []
+        self.customNames = try container.decodeIfPresent([String: String].self, forKey: .customNames) ?? [:]
+        self.sortOrder = try container.decodeIfPresent(IPTVChannelSortOrder.self, forKey: .sortOrder) ?? .default
+    }
 }
 
-/// Per-profile channel visibility (hide/unhide) and custom display names.
+/// Per-profile channel visibility (hide/unhide), sort order, and custom display names.
 /// Stored in the profile's `UserDefaults` and keyed by the stable composite
 /// channel key (`channel.id`).
 enum IPTVChannelPreferencesStore {
@@ -20,6 +66,38 @@ enum IPTVChannelPreferencesStore {
             return .empty
         }
         return decoded
+    }
+
+    @discardableResult
+    static func setSortOrder(
+        _ sortOrder: IPTVChannelSortOrder,
+        defaults: UserDefaults,
+        profileID: String
+    ) -> IPTVChannelPreferences {
+        var prefs = load(defaults: defaults, profileID: profileID)
+        prefs.sortOrder = sortOrder
+        save(prefs, defaults: defaults, profileID: profileID)
+        return prefs
+    }
+
+    static func sortedChannels(
+        _ channels: [IPTVBaseChannel],
+        order: IPTVChannelSortOrder
+    ) -> [IPTVBaseChannel] {
+        switch order {
+        case .default:
+            return channels
+        case .nameAscending, .nameDescending:
+            return channels.sorted { lhs, rhs in
+                let comparison = lhs.name.localizedStandardCompare(rhs.name)
+                if comparison != .orderedSame {
+                    return order == .nameAscending
+                        ? (comparison == .orderedAscending)
+                        : (comparison == .orderedDescending)
+                }
+                return lhs.id < rhs.id
+            }
+        }
     }
 
     @discardableResult

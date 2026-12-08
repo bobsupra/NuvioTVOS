@@ -158,15 +158,46 @@ enum IPTVStalkerProtocol {
         throw IPTVStalkerError.invalidResponse
     }
 
-    static func playbackURL(from data: Data) throws -> URL {
+    static func playbackURL(from data: Data, relativeTo portalBaseURL: URL? = nil) throws -> URL {
         let cleaned = sanitizedJSONData(data)
-        struct Response: Decodable { struct Payload: Decodable { let cmd: String }; let js: Payload }
-        guard let response = try? JSONDecoder().decode(Response.self, from: cleaned),
-              let token = response.js.cmd.split(whereSeparator: { $0.isWhitespace }).last,
-              let url = URL(string: String(token)),
-              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
-              let host = url.host, !host.isEmpty else { throw IPTVStalkerError.invalidResponse }
+        guard let root = try? JSONSerialization.jsonObject(with: cleaned) as? [String: Any],
+              let js = root["js"] as? [String: Any],
+              let rawCommand = (flexibleString(js["cmd"]) ?? flexibleString(js["url"])),
+              let token = rawCommand.split(whereSeparator: { $0.isWhitespace }).last,
+              let url = URL(string: String(token), relativeTo: portalBaseURL)?.absoluteURL,
+              isValidResolvedPlaybackURL(url) else {
+            throw IPTVStalkerError.invalidResponse
+        }
         return url
+    }
+
+    static func directCommandURL(from command: String) -> URL? {
+        guard let token = command.split(whereSeparator: { $0.isWhitespace }).last else { return nil }
+        let raw = String(token)
+        guard !raw.contains("{"), !raw.contains("}"), !raw.contains("["), !raw.contains("]"),
+              let url = URL(string: raw),
+              isValidResolvedPlaybackURL(url) else {
+            return nil
+        }
+        return url
+    }
+
+    static func isValidResolvedPlaybackURL(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        if host == "localhost" || host == "127.0.0.1" || host == "0.0.0.0" {
+            return false
+        }
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let streamItem = components.queryItems?.first(where: { $0.name.lowercased() == "stream" }) {
+            let value = streamItem.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if value.isEmpty {
+                return false
+            }
+        }
+        return true
     }
 
     static func orderedCategories(from data: Data) throws -> [IPTVStalkerCategory] {

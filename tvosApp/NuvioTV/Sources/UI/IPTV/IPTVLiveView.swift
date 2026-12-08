@@ -469,7 +469,7 @@ struct IPTVLiveView: View {
                     activeSidebarItem: activeSidebarItem,
                     loading: loading,
                     isActive: isActive,
-                    focusLiveTVRequestID: sidebarFocusRequestID,
+                    focusSidebarRequestID: sidebarFocusRequestID,
                     onSelect: { handleSidebarSelection($0, moveFocusToContent: true) }
                 )
                 .frame(width: 280)
@@ -527,7 +527,7 @@ struct IPTVLiveView: View {
                                 resetSourceEditor()
                                 showingCredentialsModal = true
                             },
-                            onExitToSidebar: returnToLiveTVSidebar
+                            onExitToSidebar: returnToSidebarCurrentTab
                         )
                     } else if activeSidebarItem == .sportsNow {
                         IPTVSportsHubView(
@@ -546,7 +546,7 @@ struct IPTVLiveView: View {
                             onTuneChannel: { channel in
                                 playChannel(channel)
                             },
-                            onExitToSidebar: returnToLiveTVSidebar
+                            onExitToSidebar: returnToSidebarCurrentTab
                         )
                     } else {
                     // Top Source & Category Filter Pills (lazy & equatable)
@@ -617,7 +617,7 @@ struct IPTVLiveView: View {
                             onPlayCatchup: { channel, programme in
                                 playCatchup(channel: channel, programme: programme)
                             },
-                            onExitToSidebar: returnToLiveTVSidebar
+                            onExitToSidebar: returnToSidebarCurrentTab
                         )
                     } else {
                         // Two-column content: Channel List + Detail & Schedule Stack
@@ -642,6 +642,7 @@ struct IPTVLiveView: View {
                                 favorites: favorites,
                                 favoriteKeys: favoriteKeys,
                                 hiddenChannelKeys: channelPreferences.hiddenChannelKeys,
+                                sortOrder: channelPreferences.sortOrder,
                                 guideByChannel: guideByChannel,
                                 guideRevision: guideRevision,
                                 guideNow: guideNow,
@@ -654,6 +655,9 @@ struct IPTVLiveView: View {
                                 onToggleShowingHiddenCategories: {
                                     showingHiddenCategories.toggle()
                                     recomputeCategories()
+                                },
+                                onCycleSortOrder: {
+                                    setChannelSortOrder(channelPreferences.sortOrder.next)
                                 },
                                 onCommitCategoryRename: commitCategoryRename,
                                 onSelectCategory: selectCategory,
@@ -724,7 +728,7 @@ struct IPTVLiveView: View {
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .focusSection()
-                .onExitCommand(perform: (activeSidebarItem == .guide || activeSidebarItem == .movies || activeSidebarItem == .series || activeSidebarItem == .sportsNow) ? nil : returnToLiveTVSidebar)
+                .onExitCommand(perform: (activeSidebarItem == .guide || activeSidebarItem == .movies || activeSidebarItem == .series || activeSidebarItem == .sportsNow) ? nil : returnToSidebarCurrentTab)
             }
             .frame(maxHeight: .infinity, alignment: .top)
             .padding(.leading, 48)
@@ -1149,7 +1153,11 @@ struct IPTVLiveView: View {
         guidePageStartOverride = min(max(guidePageStart.addingTimeInterval(interval), lower), upper)
     }
 
-    private func returnToLiveTVSidebar() {
+    private func returnToSidebarCurrentTab() {
+        sidebarFocusRequestID = UUID()
+    }
+
+    private func resetToLiveTVSidebar() {
         handleSidebarSelection(.liveTV, moveFocusToContent: false)
         sidebarFocusRequestID = UUID()
     }
@@ -1386,6 +1394,12 @@ struct IPTVLiveView: View {
                                 L10n.string("option_enabled", fallback: "Enabled"),
                                 L10n.string("option_disabled", fallback: "Disabled")
                             ]
+                        )
+
+                        IPTVChoiceRow(
+                            title: L10n.string("iptv_channel_sort_order", fallback: "Channel sort order"),
+                            selection: channelSortOrderSelection,
+                            options: IPTVChannelSortOrder.allCases.map(\.shortLabel)
                         )
 
                         IPTVChoiceRow(
@@ -1691,6 +1705,26 @@ struct IPTVLiveView: View {
         )
     }
 
+    private var channelSortOrderSelection: Binding<String> {
+        Binding(
+            get: { channelPreferences.sortOrder.shortLabel },
+            set: { label in
+                if let matched = IPTVChannelSortOrder.allCases.first(where: { $0.shortLabel == label }) {
+                    setChannelSortOrder(matched)
+                }
+            }
+        )
+    }
+
+    private func setChannelSortOrder(_ sortOrder: IPTVChannelSortOrder) {
+        channelPreferences = IPTVChannelPreferencesStore.setSortOrder(
+            sortOrder,
+            defaults: ProfileSettings.store(for: profileID),
+            profileID: profileID
+        )
+        recomputeVisibleChannels()
+    }
+
     private func setChannelHidden(_ hidden: Bool, channel: IPTVBaseChannel) {
         channelPreferences = IPTVChannelPreferencesStore.setHidden(
             hidden,
@@ -1962,6 +1996,8 @@ struct IPTVLiveView: View {
                 let rhsPosition = positions[favoriteKeys[rhs.element.id] ?? rhs.element.id] ?? Int.max
                 return lhsPosition == rhsPosition ? lhs.offset < rhs.offset : lhsPosition < rhsPosition
             }.map(\.element)
+        } else if activeSidebarItem != .recent {
+            result = IPTVChannelPreferencesStore.sortedChannels(result, order: channelPreferences.sortOrder)
         }
 
         var indexed: [IPTVIndexedChannel] = []
@@ -2350,7 +2386,7 @@ struct IPTVLiveView: View {
             hasAvailableVODMovies = false
             hasAvailableVODSeries = false
             if activeSidebarItem == .movies || activeSidebarItem == .series {
-                returnToLiveTVSidebar()
+                resetToLiveTVSidebar()
             }
             return
         }
@@ -2363,7 +2399,7 @@ struct IPTVLiveView: View {
         hasAvailableVODSeries = hasSeries
 
         if (activeSidebarItem == .movies && !hasMovies) || (activeSidebarItem == .series && !hasSeries) {
-            returnToLiveTVSidebar()
+            resetToLiveTVSidebar()
         }
 
         guard probeIfMissing, isActive, scenePhase == .active else { return }
@@ -4916,6 +4952,14 @@ enum IPTVLiveFocusPolicy {
         selected == .settings ? current : selected
     }
 
+    static func isSidebarTabFocusable(
+        _ tab: IPTVLiveView.IPTVNavTab,
+        activeTab: IPTVLiveView.IPTVNavTab,
+        focusedTab: IPTVLiveView.IPTVNavTab?
+    ) -> Bool {
+        tab == activeTab || focusedTab != nil
+    }
+
     static func showsInlinePreview(for tab: IPTVLiveView.IPTVNavTab) -> Bool {
         switch tab {
         case .movies, .series, .sportsNow, .guide, .settings:
@@ -5009,7 +5053,7 @@ private struct IPTVSidebarView: View {
     let activeSidebarItem: IPTVLiveView.IPTVNavTab
     let loading: Bool
     let isActive: Bool
-    let focusLiveTVRequestID: UUID
+    let focusSidebarRequestID: UUID
     let onSelect: (IPTVLiveView.IPTVNavTab) -> Void
 
     @FocusState private var focusedTab: IPTVLiveView.IPTVNavTab?
@@ -5025,30 +5069,57 @@ private struct IPTVSidebarView: View {
                 .padding(.leading, 10)
 
             ForEach(visibleTabs, id: \.self) { tab in
+                let isSelected = activeSidebarItem == tab
+                let isFocused = focusedTab == tab
+                let isFocusable = IPTVLiveFocusPolicy.isSidebarTabFocusable(
+                    tab,
+                    activeTab: activeSidebarItem,
+                    focusedTab: focusedTab
+                )
+
                 Button {
                     onSelect(tab)
                 } label: {
                     HStack(spacing: 14) {
                         Image(systemName: tab.icon)
                             .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(isFocused ? .black : (isSelected ? .white.opacity(0.92) : .white.opacity(0.78)))
                             .frame(width: 24)
                         Text(tab.title)
-                            .font(.system(size: 21, weight: activeSidebarItem == tab ? .semibold : .medium))
+                            .font(.system(size: 21, weight: (isFocused || isSelected) ? .bold : .medium))
+                            .foregroundColor(isFocused ? .black : (isSelected ? .white.opacity(0.96) : .white.opacity(0.82)))
                             .lineLimit(1)
                             .minimumScaleFactor(0.72)
                         Spacer(minLength: 0)
                     }
-                    .foregroundColor(activeSidebarItem == tab ? .white : Color.white.opacity(0.65))
                     .padding(.horizontal, 16)
                     .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
                     .background(
                         Capsule()
-                            .fill(activeSidebarItem == tab ? Color.white.opacity(0.18) : Color.white.opacity(0.055))
+                            .fill(
+                                isFocused
+                                    ? Color.white
+                                    : (isSelected ? Color.white.opacity(0.14) : Color.white.opacity(0.06))
+                            )
                     )
-                    .overlay(IPTVFocusOutline(shape: Capsule()))
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                isFocused
+                                    ? Color.clear
+                                    : Color.white.opacity(isSelected ? 0.14 : 0.07),
+                                lineWidth: 1
+                            )
+                    )
+                    .animation(.easeOut(duration: 0.14), value: isSelected)
                 }
                 .buttonStyle(PosterCardButtonStyle())
+                .focusEffectDisabledIfAvailable()
+                .scaleEffect(isFocused ? 1.04 : 1.0)
+                .zIndex(isFocused ? 1 : 0)
+                .animation(.easeOut(duration: 0.14), value: isFocused)
                 .focused($focusedTab, equals: tab)
+                .disabled(!isFocusable)
             }
 
             Spacer()
@@ -5065,11 +5136,11 @@ private struct IPTVSidebarView: View {
         }
         .focusSection()
         .defaultFocusIfAvailable($focusedTab, activeSidebarItem)
-        .onChange(of: focusLiveTVRequestID) { _, _ in
+        .onChange(of: focusSidebarRequestID) { _, _ in
             Task { @MainActor in
                 await Task.yield()
-                guard isActive, activeSidebarItem == .liveTV else { return }
-                focusedTab = .liveTV
+                guard isActive else { return }
+                focusedTab = activeSidebarItem
             }
         }
     }
@@ -5197,6 +5268,7 @@ private struct IPTVChannelListCard: View {
     let favorites: Set<String>
     let favoriteKeys: [String: String]
     let hiddenChannelKeys: Set<String>
+    let sortOrder: IPTVChannelSortOrder
     let guideByChannel: [String: [IPTVProgramme]]
     let guideRevision: Int
     let guideNow: Date
@@ -5208,6 +5280,7 @@ private struct IPTVChannelListCard: View {
     let categoryFocusRequest: IPTVCategoryFocusRequest?
 
     let onToggleShowingHiddenCategories: () -> Void
+    let onCycleSortOrder: () -> Void
     let onCommitCategoryRename: () -> Void
     let onSelectCategory: (String) -> Void
     let onMoveCategory: (String, Int) -> Void
@@ -5268,6 +5341,25 @@ private struct IPTVChannelListCard: View {
                     .overlay(IPTVFocusOutline(shape: Capsule()))
                     .buttonStyle(PosterCardButtonStyle())
                     .focused($isShowHiddenCategoriesFocused)
+                } else if !isChoosingCategory && activeSidebarItem != .favorites && activeSidebarItem != .recent {
+                    Button {
+                        onCycleSortOrder()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(sortOrder == .default ? L10n.string("iptv_sort_action", fallback: "Sort") : sortOrder.shortLabel)
+                                .font(.system(size: 16, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(sortOrder == .default ? .white.opacity(0.88) : .black)
+                        .padding(.horizontal, 14)
+                        .frame(height: 40)
+                        .background(Capsule().fill(sortOrder == .default ? Color.white.opacity(0.12) : Color.white))
+                        .overlay(IPTVFocusOutline(shape: Capsule(), color: sortOrder == .default ? nil : Color.black.opacity(0.8)))
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .buttonStyle(PosterCardButtonStyle())
                 }
             }
             .padding(.horizontal, 20)
@@ -6127,7 +6219,7 @@ private struct IPTVTimeGuideView: View {
     private let guideProgrammeMinimumFocusWidth: CGFloat = 24
 
     private var rowsDependencyKey: String {
-        "\(visibleChannels.count)|\(selectedCategory)|\(guideRevision)|\(guidePageStart.timeIntervalSince1970)|\(guidePageEnd.timeIntervalSince1970)"
+        "\(visibleChannels.count)|\(visibleChannels.first?.id ?? "")|\(visibleChannels.last?.id ?? "")|\(selectedCategory)|\(guideRevision)|\(guidePageStart.timeIntervalSince1970)|\(guidePageEnd.timeIntervalSince1970)"
     }
 
     var body: some View {
