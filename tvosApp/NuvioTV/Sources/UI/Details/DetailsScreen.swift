@@ -4809,6 +4809,23 @@ enum StreamPickerListBuilder {
         return 0
     }
 
+    /// Whether an add-on ranked above the one that supplies `firstRow` is still loading.
+    /// The Default sort keeps add-on order, so that add-on's sources would go above
+    /// `firstRow`. Other sorts, and a single add-on's filter, never wait.
+    static func higherRankedAddonStillLoading(
+        sortOption: StreamSortOption,
+        selectedAddonId: String?,
+        groups: [AddonStreamGroup],
+        firstRow: NuvioStream?
+    ) -> Bool {
+        guard sortOption == .default, selectedAddonId == nil, let firstRow,
+              let rowGroup = groups.firstIndex(where: { group in
+                  group.streams.contains { $0.id == firstRow.id }
+              })
+        else { return false }
+        return groups[..<rowGroup].contains(where: \.isLoading)
+    }
+
     /// One candidate per known resolution, in descending resolution order.
     /// Input is already ranked and filtered for the current source scope.
     static func recommendedByResolution(from streams: [NuvioStream]) -> [(resolution: Int, stream: NuvioStream)] {
@@ -14502,7 +14519,7 @@ private struct TvStreamPickerOverlay: View {
 
     private func initialStreamFocusID() -> String? {
         guard ProfileSettings.current.bool(forKey: SettingsKey.rememberLastSourceFocus),
-              let scope = rememberedSourceScope else { return firstRenderedStreamFocusID() }
+              let scope = rememberedSourceScope else { return settledFirstStreamFocusID() }
         if lastPlayedSourceMatch != nil,
            let lastPlayedSourceRowFocusID,
            let index = activePickerRowFocusIDs.firstIndex(of: lastPlayedSourceRowFocusID) {
@@ -14515,6 +14532,19 @@ private struct TvStreamPickerOverlay: View {
             profileID: scope.profileID, metaID: meta.id,
             type: LastManualSourceStore.contentType(for: meta),
             season: scope.season, episode: scope.episode
+        ) { return nil }
+        return settledFirstStreamFocusID()
+    }
+
+    /// The first row, once no add-on that can still put sources above it is loading.
+    /// Focus is placed only once, so placing it on an early first row would leave it
+    /// below the sources of add-ons ranked higher that answer later.
+    private func settledFirstStreamFocusID() -> String? {
+        if isLoading, StreamPickerListBuilder.higherRankedAddonStillLoading(
+            sortOption: pickerSortOption,
+            selectedAddonId: selectedAddonId,
+            groups: groups,
+            firstRow: activeSourceRows.first
         ) { return nil }
         return firstRenderedStreamFocusID()
     }
