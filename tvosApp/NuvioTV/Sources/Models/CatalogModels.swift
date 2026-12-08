@@ -1513,6 +1513,28 @@ extension NuvioMeta {
         }
         return rawId
     }
+
+    /// Canonical lookup id for external subtitle add-ons and plugins.
+    /// Uses `canonicalEpisodeStreamId(for:)` / `streamId` so library and server
+    /// titles (`plex-`, `jellyfin-`, `tmdb:`) query by their IMDb id + S/E
+    /// instead of a synthetic local id.
+    func subtitleContentId(
+        currentEpisode: NuvioVideo?,
+        subtitle: String = "",
+        streamURL: String? = nil
+    ) -> String {
+        if let currentEpisode {
+            return canonicalEpisodeStreamId(for: currentEpisode)
+        }
+        if isSeries {
+            let numbers = EpisodeTagResolver.episodeNumbers(in: subtitle)
+                ?? streamURL.flatMap { EpisodeTagResolver.episodeNumbers(in: $0) }
+            if let numbers {
+                return "\(streamId):\(numbers.season):\(numbers.episode)"
+            }
+        }
+        return streamId
+    }
 }
 
 enum EpisodeReleasePolicy {
@@ -2473,9 +2495,9 @@ enum PlaybackMarkers {
 enum EpisodeTagResolver {
     static func episodeNumbers(in text: String) -> (season: Int, episode: Int)? {
         let patterns = [
-            #"(?i)(?:^|[^A-Za-z0-9])S(\d{1,2})[\s._-]*E(\d{1,3})(?:[^A-Za-z0-9]|$)"#,
+            #"(?i)(?:^|[^A-Za-z0-9])S(\d{1,2})[\s._·•-]*E(\d{1,3})(?:[^A-Za-z0-9]|$)"#,
             #"(?i)(?:^|[^A-Za-z0-9])(\d{1,2})x(\d{1,3})(?:[^A-Za-z0-9]|$)"#,
-            #"(?i)(?:season|s)[\s._-]*(\d{1,2})[\s._-]*(?:episode|ep|e)[\s._-]*(\d{1,3})"#,
+            #"(?i)(?:season|s)[\s._·•-]*(\d{1,2})[\s._·•-]*(?:episode|ep|e)[\s._·•-]*(\d{1,3})"#,
             #"(?i)(?:^|[^A-Za-z0-9])tt\d+:(\d{1,2}):(\d{1,3})(?:[^A-Za-z0-9]|$)"#
         ]
 

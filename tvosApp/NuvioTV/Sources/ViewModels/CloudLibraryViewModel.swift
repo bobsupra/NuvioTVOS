@@ -78,6 +78,12 @@ final class CloudLibraryViewModel: ObservableObject {
     /// Resolves a file to a URL and hands it back via `onResolved`. Sets an error
     /// message on failure. `key` scopes the in-flight spinner to one row.
     func play(item: CloudItem, file: CloudFile, onResolved: @escaping (URL, NuvioMeta) -> Void) {
+        playSelection(item: item, file: file) { selection in
+            onResolved(selection.url, selection.meta)
+        }
+    }
+
+    func playSelection(item: CloudItem, file: CloudFile, onResolved: @escaping (CloudPlaybackSelection) -> Void) {
         let key = "\(item.stableKey):\(file.id)"
         guard resolvingKey == nil else { return }
         resolvingKey = key
@@ -90,8 +96,14 @@ final class CloudLibraryViewModel: ObservableObject {
             guard !Task.isCancelled, self.resolutionGeneration == generation else { return }
             self.resolvingKey = nil
             switch result {
-            case let .success(url, filename, _):
-                onResolved(url, .cloudPlaceholder(id: "cloud:\(file.id)", name: filename ?? file.name))
+            case let .success(url, filename, videoSize):
+                onResolved(NuvioMeta.cloudSelection(
+                    url: url,
+                    itemName: item.name,
+                    file: file,
+                    resolvedFilename: filename,
+                    resolvedVideoSize: videoSize
+                ))
             case .missingCredentials:
                 let msg = L10n.format("cloud_library_play_not_connected", fallback: "Add your %@ API key in Settings.", self.providerName)
                 self.errorMessage = msg

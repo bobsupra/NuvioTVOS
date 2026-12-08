@@ -2016,6 +2016,16 @@ class PlayerViewModel: ObservableObject {
             }
         }
 
+        let episodeNumbers = currentEpisodeVideo.map { ($0.season, $0.episode) } ?? activeEpisodeNumbers
+        let lookupContext = SubtitleLookupContext(
+            tmdbId: activeMeta?.tmdbId,
+            title: activeMeta?.name,
+            year: activeMeta?.year,
+            season: episodeNumbers?.season,
+            episode: episodeNumbers?.episode,
+            filename: effFilename
+        )
+
         isLoadingExternalSubtitles = true
         subtitleFetchTask = Task { @MainActor [weak self] in
             let repository = CinemetaCatalogRepository()
@@ -2024,7 +2034,8 @@ class PlayerViewModel: ObservableObject {
                 type: type,
                 videoHash: effectiveHash,
                 videoSize: effectiveSize,
-                filename: effFilename
+                filename: effFilename,
+                context: lookupContext
             ) {
                 guard let self, !Task.isCancelled else { return }
                 self.mergeExternalSubtitles(subtitles)
@@ -3281,14 +3292,18 @@ class PlayerViewModel: ObservableObject {
             nextEpisode = resolvedNextEpisode(after: episode, in: seriesEpisodes)
             isAutoPlayCancelled = false
             fetchExternalSubtitles(
-                contentId: episode.id,
+                contentId: meta.canonicalEpisodeStreamId(for: episode),
                 type: "series",
                 videoHash: prepared.videoHash,
                 videoSize: prepared.videoSize,
                 filename: prepared.filename
             )
         } else if let activeMeta, !isStandalonePlaybackSession {
-            let contentId = currentEpisodeVideo?.id ?? activeMeta.id
+            let contentId = activeMeta.subtitleContentId(
+                currentEpisode: currentEpisodeVideo,
+                subtitle: prepared.subtitleLine,
+                streamURL: prepared.url.absoluteString
+            )
             fetchExternalSubtitles(
                 contentId: contentId,
                 type: activeMeta.isSeries ? "series" : activeMeta.type,
@@ -8909,10 +8924,11 @@ class PlayerViewModel: ObservableObject {
     }
 
     var panelSourceContentId: String? {
-        if let episode = currentEpisodeVideo {
-            return activeMeta?.canonicalEpisodeStreamId(for: episode) ?? episode.id
-        }
-        return activeMeta?.id
+        activeMeta?.subtitleContentId(
+            currentEpisode: currentEpisodeVideo,
+            subtitle: subtitle,
+            streamURL: activeStreamURL
+        )
     }
 
     var panelSourceContentType: String {

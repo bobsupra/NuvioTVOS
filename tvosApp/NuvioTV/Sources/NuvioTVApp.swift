@@ -3595,17 +3595,18 @@ struct ContentView: View {
                     activeScreen = .cloudLibrary
                 }
             },
-            onPlayCloudFile: { url, meta in
+            onPlayCloudFile: { selection in
                 playbackEpisodes = []
                 playbackCurrentEpisode = nil
                 presentPlayback(
-                    url: url,
-                    meta: meta,
-                    subtitle: "",
+                    url: selection.url,
+                    meta: selection.meta,
+                    subtitle: selection.subtitle,
                     externalSubtitles: [],
                     resumeFrom: nil,
                     origin: .cloudLibrary,
-                    filename: meta.name
+                    filename: selection.filename ?? selection.meta.name,
+                    videoSize: selection.videoSize
                 )
             },
             onPlayLiveChannel: { url, meta, headers, liveProgrammes in
@@ -3828,7 +3829,7 @@ struct ContentView: View {
         let activeProfileId = profileViewModel.activeProfile?.id
         return CloudLibraryView(
             store: ProfileSettings.store(for: activeProfileId),
-            onPlay: { [weak profileViewModel] url, meta in
+            onPlay: { [weak profileViewModel] selection in
                 guard activeScreen == .cloudLibrary,
                       profileViewModel?.activeProfile?.id == activeProfileId else {
                     return
@@ -3836,13 +3837,14 @@ struct ContentView: View {
                 playbackEpisodes = []
                 playbackCurrentEpisode = nil
                 presentPlayback(
-                    url: url,
-                    meta: meta,
-                    subtitle: "",
+                    url: selection.url,
+                    meta: selection.meta,
+                    subtitle: selection.subtitle,
                     externalSubtitles: [],
                     resumeFrom: nil,
                     origin: .cloudLibrary,
-                    filename: meta.name
+                    filename: selection.filename ?? selection.meta.name,
+                    videoSize: selection.videoSize
                 )
             },
             onBack: {
@@ -4441,7 +4443,7 @@ struct ContentView: View {
                     )
                 }
                 return await Self.resolveStream(
-                    contentId: meta.id,
+                    contentId: meta.subtitleContentId(currentEpisode: nil, subtitle: subtitle),
                     type: meta.type,
                     subtitleLine: subtitle,
                     profileId: profileId,
@@ -4553,7 +4555,7 @@ struct ContentView: View {
         let profileId = profileViewModel.activeProfile?.id
         Task {
             let prepared = await Self.resolveStream(
-                contentId: meta.id,
+                contentId: meta.streamId,
                 type: meta.type,
                 subtitleLine: "",
                 profileId: profileId
@@ -5885,7 +5887,7 @@ private struct TVMainTabView: View {
     /// menu instead of the generic title actions.
     let onLongPressContinueWatching: (ContinueWatchingItem) -> Void
     let onOpenCloudLibrary: () -> Void
-    let onPlayCloudFile: (URL, NuvioMeta) -> Void
+    let onPlayCloudFile: (CloudPlaybackSelection) -> Void
     let onPlayLiveChannel: (URL, NuvioMeta, [String: String], [IPTVProgramme]) -> Void
     var onPlayVODItem: ((URL, NuvioMeta, [String: String], String, NuvioVideo?, [NuvioVideo]) -> Void)? = nil
     var onOpenLiveMultiview: ((IPTVMultiviewLaunchContext) -> Void)? = nil

@@ -2146,6 +2146,8 @@ final class CinemetaCatalogRepository: CatalogRepository {
 
     private static var tmdbToImdbCache: [String: String] = [:]
     private static let tmdbToImdbLock = NSLock()
+    private static var titleToImdbCache: [String: String] = [:]
+    private static let titleToImdbLock = NSLock()
 
     static func cachedImdb(forTmdbId tmdbId: Int, type: String) -> String? {
         tmdbToImdbLock.lock()
@@ -2159,9 +2161,24 @@ final class CinemetaCatalogRepository: CatalogRepository {
         tmdbToImdbCache["\(tmdbId):\(type)"] = imdbId
     }
 
+    private static func cachedImdb(forTitleKey key: String) -> String? {
+        titleToImdbLock.lock()
+        defer { titleToImdbLock.unlock() }
+        return titleToImdbCache[key]
+    }
+
+    private static func cacheImdb(_ imdbId: String, forTitleKey key: String) {
+        titleToImdbLock.lock()
+        defer { titleToImdbLock.unlock() }
+        if titleToImdbCache.count > 256 {
+            titleToImdbCache.removeAll()
+        }
+        titleToImdbCache[key] = imdbId
+    }
+
     /// Best-effort TMDB external_ids lookup so More Like This / production
     /// browse cards that only have `tmdb:` ids can still open in Cinemeta.
-    private static func resolveImdbFromTmdb(tmdbId: Int, type: String) async -> String? {
+    static func resolveImdbFromTmdb(tmdbId: Int, type: String) async -> String? {
         let primaryMedia = isSeriesType(type) ? "tv" : "movie"
         if let cached = cachedImdb(forTmdbId: tmdbId, type: primaryMedia) {
             return cached
@@ -2239,6 +2256,64 @@ final class CinemetaCatalogRepository: CatalogRepository {
             }
         }
         return metas.compactMap { $0.imdbId.flatMap(NuvioMeta.canonicalImdbID(from:)) ?? NuvioMeta.canonicalImdbID(from: $0.id) }.first
+    }
+
+    /// Strict title/year/type Cinemeta lookup used for fallback subtitle
+    /// resolution on library, server, and cloud files that lack an IMDb id.
+    static func resolveBestImdbFromCinemetaSearch(
+        title: String,
+        year: Int?,
+        isSeries: Bool
+    ) async -> String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !Task.isCancelled else { return nil }
+        let mediaType = isSeries ? "series" : "movie"
+        let cacheKey = "\(mediaType)|\(SMBLibraryResolver.normalizeTitle(trimmed))|\(year ?? -1)"
+        if let cached = cachedImdb(forTitleKey: cacheKey) {
+            return cached
+        }
+        guard let url = try? StremioCatalogURLBuilder.url(
+            baseURL: URL(string: "https://v3-cinemeta.strem.io")!,
+            type: mediaType,
+            catalogId: "top",
+            skip: nil,
+            search: trimmed,
+            genre: nil
+        ) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await networkSession.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let catalog = try? JSONDecoder().decode(CinemetaCatalogResponse.self, from: data) else {
+            return nil
+        }
+        let candidates = catalog.metas.map { $0.toMeta(fallbackType: mediaType) }
+        guard let matched = bestScoredImdbMatch(in: candidates, title: trimmed, year: year, isSeries: isSeries) else {
+            return nil
+        }
+        cacheImdb(matched, forTitleKey: cacheKey)
+        return matched
+    }
+
+    static func bestScoredImdbMatch(
+        in candidates: [NuvioMeta],
+        title: String,
+        year: Int?,
+        isSeries: Bool
+    ) -> String? {
+        let query = SMBLibraryResolver.QueryKey(title: title, year: year, isSeries: isSeries)
+        let scored = candidates
+            .compactMap { meta -> (imdb: String, score: Int)? in
+                let rawImdb = meta.imdbId ?? meta.id
+                guard let imdb = NuvioMeta.canonicalImdbID(from: rawImdb) else { return nil }
+                return (imdb, SMBLibraryResolver.score(meta: meta, query: query))
+            }
+            .max { $0.score < $1.score }
+        guard let matched = scored, matched.score >= SMBLibraryResolver.minimumScore else {
+            return nil
+        }
+        return matched.imdb
     }
 
     private static func isSeriesType(_ type: String) -> Bool {
@@ -2556,46 +2631,98 @@ final class CinemetaCatalogRepository: CatalogRepository {
         videoSize: Int64? = nil,
         filename: String? = nil
     ) -> AsyncStream<[NuvioSubtitle]> {
-        let subtitleType = Self.isSeriesType(type) ? "series" : "movie"
+        subtitlesProgressively(
+            id: id,
+            type: type,
+            videoHash: videoHash,
+            videoSize: videoSize,
+            filename: filename,
+            context: nil
+        )
+    }
+
+    func subtitlesProgressively(
+        id: String,
+        type: String,
+        videoHash: String? = nil,
+        videoSize: Int64? = nil,
+        filename: String? = nil,
+        context: SubtitleLookupContext? = nil
+    ) -> AsyncStream<[NuvioSubtitle]> {
+        let hasExtras = (videoHash != nil && !videoHash!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            || (videoSize != nil && videoSize! > 0)
+            || (filename != nil && !filename!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
-                let addons = await self.configuredSubtitleAddons(id: id, type: type)
-                let pluginQuery = PluginSubtitleDiscovery.Query(
-                    type: subtitleType,
-                    videoID: id,
-                    videoHash: videoHash,
-                    videoSize: videoSize,
-                    filename: filename
+                let candidateURLs = Self.deduplicatedURLs(Self.configuredStreamAddonManifestURLs)
+                let manifests = await self.loadManifestsConcurrently(urls: candidateURLs)
+                guard !Task.isCancelled else {
+                    continuation.finish()
+                    return
+                }
+
+                let plan = await SubtitleLookupResolver.resolvePlan(
+                    id: id,
+                    type: type,
+                    filename: filename,
+                    context: context,
+                    manifests: candidateURLs.compactMap { manifests[$0] }
                 )
-                let pluginProviders = await PluginSubtitleDiscovery.providers(for: pluginQuery)
+                guard !Task.isCancelled else {
+                    continuation.finish()
+                    return
+                }
+
+                let subtitleType = plan.subtitleType
+                let addons = Self.subtitleAddons(
+                    for: plan,
+                    manifestURLs: candidateURLs,
+                    manifests: manifests,
+                    allowSyntheticExtrasFallback: hasExtras
+                )
+                let pluginProviders: [PluginScraperRecord]
+                let pluginQuery: PluginSubtitleDiscovery.Query?
+                if let pluginVideoID = plan.pluginVideoID {
+                    let query = PluginSubtitleDiscovery.Query(
+                        type: subtitleType,
+                        videoID: pluginVideoID,
+                        videoHash: videoHash,
+                        videoSize: videoSize,
+                        filename: filename
+                    )
+                    pluginQuery = query
+                    pluginProviders = await PluginSubtitleDiscovery.providers(for: query)
+                } else {
+                    pluginQuery = nil
+                    pluginProviders = []
+                }
                 var accumulated: [NuvioSubtitle] = []
 
                 await withTaskGroup(of: [NuvioSubtitle].self) { group in
                     // Subtitle plugins (Settings → Plugins) beside the add-ons.
-                    for provider in pluginProviders {
-                        group.addTask { await PluginSubtitleDiscovery.subtitles(from: provider, query: pluginQuery) }
+                    if let pluginQuery {
+                        for provider in pluginProviders {
+                            group.addTask { await PluginSubtitleDiscovery.subtitles(from: provider, query: pluginQuery) }
+                        }
                     }
 
-                    for addon in addons {
+                    for entry in addons {
                         // 1. Fast base ID-query endpoint (instant cache response < 300ms)
-                        if let baseURL = addon.subtitleURL(type: subtitleType, id: id) {
-                            let name = addon.name
+                        if let baseURL = entry.addon.subtitleURL(type: subtitleType, id: entry.requestID) {
+                            let name = entry.addon.name
                             group.addTask { await Self.fetchSubtitles(from: baseURL, source: name) }
                         }
 
                         // 2. If videoHash / videoSize / filename extras are present, query the extra endpoint in parallel
-                        let hasExtras = (videoHash != nil && !videoHash!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            || (videoSize != nil && videoSize! > 0)
-                            || (filename != nil && !filename!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if hasExtras, let extraURL = addon.subtitleURL(
+                        if hasExtras, let extraURL = entry.addon.subtitleURL(
                             type: subtitleType,
-                            id: id,
+                            id: entry.requestID,
                             videoHash: videoHash,
                             videoSize: videoSize,
                             filename: filename
-                        ), extraURL != addon.subtitleURL(type: subtitleType, id: id) {
-                            let name = addon.name
+                        ), extraURL != entry.addon.subtitleURL(type: subtitleType, id: entry.requestID) {
+                            let name = entry.addon.name
                             group.addTask { await Self.fetchSubtitles(from: extraURL, source: name) }
                         }
                     }
@@ -2613,6 +2740,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     private static func fetchSubtitles(from url: URL, source: String) async -> [NuvioSubtitle] {
+        await AIOStreamsHost.waitWhileWaking(for: url)
         do {
             var request = URLRequest(url: url)
             request.timeoutInterval = 8
@@ -2669,6 +2797,35 @@ final class CinemetaCatalogRepository: CatalogRepository {
         timeout.cancel()
         loads.forEach { $0.cancel() }
         return manifests
+    }
+
+    private static func deduplicatedURLs(_ urls: [URL]) -> [URL] {
+        var seen: Set<URL> = []
+        return urls.filter { seen.insert($0).inserted }
+    }
+
+    private static func subtitleAddons(
+        for plan: SubtitleQueryPlan,
+        manifestURLs: [URL],
+        manifests: [URL: AddonManifest],
+        allowSyntheticExtrasFallback: Bool
+    ) -> [(addon: StremioSubtitleAddon, requestID: String)] {
+        var addons: [(StremioSubtitleAddon, String)] = []
+        for manifestURL in manifestURLs {
+            guard let manifest = manifests[manifestURL],
+                  let requestID = plan.requestID(
+                    for: manifest,
+                    allowSyntheticExtrasFallback: allowSyntheticExtrasFallback
+                  ) else { continue }
+            addons.append((
+                StremioSubtitleAddon(
+                    name: streamAddonDisplayName(for: manifestURL, manifestName: manifest.displayName),
+                    manifestURL: manifestURL
+                ),
+                requestID
+            ))
+        }
+        return addons
     }
 
     /// Enabled installed add-ons whose manifest advertises the Stremio `subtitles` resource.
@@ -4036,7 +4193,7 @@ struct CinemetaCatalogResponse: Decodable {
 /// The slice of a Stremio manifest the home screen needs: identity plus the
 /// catalog list (user-configured add-ons like MDBList expose their custom
 /// catalogs — Marvel, actors, lists — here).
-private struct AddonManifest: Decodable, @unchecked Sendable {
+private struct AddonManifest: Decodable, SubtitleManifestCapable, @unchecked Sendable {
     let id: String
     let name: String?
     let types: [String]?
@@ -4049,6 +4206,10 @@ private struct AddonManifest: Decodable, @unchecked Sendable {
         name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 
+    var hasSubtitlesResource: Bool {
+        (resources ?? []).contains { $0.name.caseInsensitiveCompare("subtitles") == .orderedSame }
+    }
+
     // Work around an Xcode 27 beta LICM optimizer crash in this small manifest loop.
     @_optimize(none)
     func supportsResource(_ name: String, type: String, id: String) -> Bool {
@@ -4059,6 +4220,20 @@ private struct AddonManifest: Decodable, @unchecked Sendable {
             if resource.name.caseInsensitiveCompare(name) == .orderedSame,
                resource.supportsType(type, fallbackTypes: fallbackTypes),
                resource.supportsId(id, fallbackPrefixes: fallbackPrefixes) {
+                return true
+            }
+        }
+        return false
+    }
+
+    @_optimize(none)
+    func hasExplicitSubtitlePrefix(for id: String, type: String) -> Bool {
+        guard let resources, !resources.isEmpty else { return false }
+        let fallbackTypes = types ?? []
+        let fallbackPrefixes = idPrefixes ?? []
+        for resource in resources where resource.name.caseInsensitiveCompare("subtitles") == .orderedSame {
+            guard resource.supportsType(type, fallbackTypes: fallbackTypes) else { continue }
+            if resource.matchesExplicitPrefix(id, fallbackPrefixes: fallbackPrefixes) {
                 return true
             }
         }
@@ -4164,6 +4339,12 @@ private struct AddonManifestResource: Decodable {
     func supportsId(_ id: String, fallbackPrefixes: [String]) -> Bool {
         let prefixes = (idPrefixes?.isEmpty == false) ? (idPrefixes ?? []) : fallbackPrefixes
         guard !prefixes.isEmpty else { return true }
+        return prefixes.contains { id.lowercased().hasPrefix($0.lowercased()) }
+    }
+
+    func matchesExplicitPrefix(_ id: String, fallbackPrefixes: [String]) -> Bool {
+        let prefixes = (idPrefixes?.isEmpty == false) ? (idPrefixes ?? []) : fallbackPrefixes
+        guard !prefixes.isEmpty else { return false }
         return prefixes.contains { id.lowercased().hasPrefix($0.lowercased()) }
     }
 }
@@ -5026,5 +5207,345 @@ private final class FirstValue<T>: @unchecked Sendable {
         self.continuation = nil
         lock.unlock()
         continuation.resume(returning: value)
+    }
+}
+
+struct SubtitleLookupContext: Equatable, Sendable {
+    let tmdbId: Int?
+    let title: String?
+    let year: Int?
+    let season: Int?
+    let episode: Int?
+    let filename: String?
+
+    init(
+        tmdbId: Int? = nil,
+        title: String? = nil,
+        year: Int? = nil,
+        season: Int? = nil,
+        episode: Int? = nil,
+        filename: String? = nil
+    ) {
+        self.tmdbId = tmdbId
+        self.title = title
+        self.year = year
+        self.season = season
+        self.episode = episode
+        self.filename = filename
+    }
+}
+
+protocol SubtitleManifestCapable {
+    var hasSubtitlesResource: Bool { get }
+    func supportsResource(_ name: String, type: String, id: String) -> Bool
+    func hasExplicitSubtitlePrefix(for id: String, type: String) -> Bool
+}
+
+extension SubtitleManifestCapable {
+    var hasSubtitlesResource: Bool { true }
+}
+
+struct SubtitleQueryPlan: Equatable, Sendable {
+    enum Strategy: Equatable, Sendable {
+        case standard
+        case anime
+        case addonPrefixed
+    }
+
+    let rawID: String
+    let subtitleType: String
+    let strategy: Strategy
+    let isSynthetic: Bool
+    let candidates: [String]
+    let animeAlternatives: [String]
+    let pluginVideoID: String?
+
+    func requestID(
+        for manifest: any SubtitleManifestCapable,
+        allowSyntheticExtrasFallback: Bool = false
+    ) -> String? {
+        guard manifest.hasSubtitlesResource else { return nil }
+        switch strategy {
+        case .anime:
+            if manifest.supportsResource("subtitles", type: subtitleType, id: rawID) {
+                return rawID
+            }
+            return animeAlternatives.first {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }
+        case .addonPrefixed:
+            if manifest.hasExplicitSubtitlePrefix(for: rawID, type: subtitleType) {
+                return rawID
+            }
+            if let match = candidates.first(where: {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }) {
+                return match
+            }
+            return animeAlternatives.first {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }
+        case .standard:
+            if let match = candidates.first(where: {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }) {
+                return match
+            }
+            if isSynthetic && candidates.isEmpty && allowSyntheticExtrasFallback
+                && manifest.supportsResource("subtitles", type: subtitleType, id: rawID) {
+                return rawID
+            }
+            return animeAlternatives.first {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }
+        }
+    }
+}
+
+enum SubtitleLookupResolver {
+    private static let syntheticPrefixes = [
+        "plex-", "plex:", "jellyfin-", "jellyfin:", "emby-", "emby:", "cloud:", "iptv-vod:", "iptv:", "smb:"
+    ]
+    private static let videoExtensions: Set<String> = [
+        "mkv", "mp4", "avi", "mov", "webm", "ts", "m4v", "wmv", "iso", "img", "mpg", "mpeg", "flv", "m2ts"
+    ]
+
+    static func isSyntheticPlaybackID(_ id: String) -> Bool {
+        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return syntheticPrefixes.contains { lower.hasPrefix($0) }
+    }
+
+    private static func isCloudID(_ id: String) -> Bool {
+        id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("cloud:")
+    }
+
+    static func parseMediaFilename(_ filename: String, parentPath: String = "") -> ParsedMediaName? {
+        let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let ext = (trimmed as NSString).pathExtension.lowercased()
+        let parseInput = videoExtensions.contains(ext) ? trimmed : "\(trimmed).mkv"
+        return MediaFilenameParser.parse(filename: parseInput, parentPath: parentPath)
+    }
+
+    static func cleanTitleSearchTarget(
+        title: String?,
+        year: Int?,
+        filename: String?,
+        isSeries: Bool
+    ) -> [(title: String, year: Int?, isSeries: Bool)] {
+        var targets: [(title: String, year: Int?, isSeries: Bool)] = []
+        var seen = Set<String>()
+
+        func appendTarget(_ rawTitle: String, _ targetYear: Int?, _ targetSeries: Bool) {
+            let clean = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return }
+            let key = "\(targetSeries)|\(clean.lowercased())|\(targetYear ?? -1)"
+            if seen.insert(key).inserted {
+                targets.append((clean, targetYear, targetSeries))
+            }
+        }
+
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            let ext = (title as NSString).pathExtension.lowercased()
+            let looksLikeReleaseFilename = videoExtensions.contains(ext)
+                || (!title.contains(" ") && title.contains("."))
+            if looksLikeReleaseFilename, let parsed = parseMediaFilename(title) {
+                appendTarget(parsed.title, year ?? parsed.year, isSeries || parsed.isSeries)
+            } else {
+                let (strippedTitle, parenYear) = strippingTrailingYear(from: title)
+                appendTarget(strippedTitle, year ?? parenYear, isSeries)
+            }
+        }
+
+        if let filename = filename?.trimmingCharacters(in: .whitespacesAndNewlines), !filename.isEmpty,
+           let parsed = parseMediaFilename(filename) {
+            appendTarget(parsed.title, year ?? parsed.year, isSeries || parsed.isSeries)
+        }
+
+        return targets
+    }
+
+    private static func strippingTrailingYear(from title: String) -> (String, Int?) {
+        let pattern = #"^(.*?)\s*[\(\[]?(19\d{2}|20\d{2})[\)\]]?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+              let nameRange = Range(match.range(at: 1), in: title),
+              let yearRange = Range(match.range(at: 2), in: title),
+              let parsedYear = Int(title[yearRange]) else {
+            return (title, nil)
+        }
+        let cleaned = String(title[nameRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count >= 2 else { return (title, nil) }
+        return (cleaned, parsedYear)
+    }
+
+    static func resolvePlan(
+        id: String,
+        type: String,
+        filename: String? = nil,
+        context: SubtitleLookupContext? = nil,
+        manifests: [any SubtitleManifestCapable] = [],
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String? = { tmdbId, type in
+            await CinemetaCatalogRepository.resolveImdbFromTmdb(tmdbId: tmdbId, type: type)
+        },
+        resolveSimklToImdb: @escaping @Sendable (String, String) async -> String? = { simklID, type in
+            await SimklDetailsService.resolveImdbID(simklID: simklID, type: type)
+        },
+        resolveTraktToImdb: @escaping @Sendable (String, Bool) async -> String? = { slug, isSeries in
+            await TraktDetailsService.resolveImdbFromSlug(slug, isSeries: isSeries)
+        },
+        resolveWetrakrToImdb: @escaping @Sendable (String, Bool) async -> String? = { wetrakrID, isSeries in
+            guard let token = WeTrakrRuntimeSession.authenticatedState()?.accessToken,
+                  !token.isEmpty else { return nil }
+            let clientID = WeTrakrConfig.clientID(in: ProfileSettings.current)
+            return await WeTrakrProgressService.resolveExternalID(
+                wetrakrID: wetrakrID,
+                isSeries: isSeries,
+                token: token,
+                clientID: clientID
+            )
+        },
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String? = { title, year, isSeries in
+            await CinemetaCatalogRepository.resolveBestImdbFromCinemetaSearch(
+                title: title,
+                year: year,
+                isSeries: isSeries
+            )
+        },
+        resolveAnimeAlternatives: @escaping @Sendable (String) async -> [String] = { videoId in
+            await AniListStreamIds.alternatives(for: videoId)
+        },
+        resolveCinemetaAnimeAlternatives: @escaping @Sendable (String) async -> [String] = { videoId in
+            await AniListStreamIds.cinemetaAlternatives(for: videoId)
+        }
+    ) async -> SubtitleQueryPlan {
+        let baseId = StreamsRepository.baseContentId(from: id)
+        let idSE = StreamsRepository.seasonEpisode(fromVideoId: id)
+        let effectiveFilename = filename ?? context?.filename
+        let parsedFilename = effectiveFilename.flatMap { parseMediaFilename($0) }
+        let cloudFile = isCloudID(baseId)
+        let season = idSE.season ?? context?.season ?? (cloudFile ? parsedFilename?.season : nil)
+        let episode = idSE.episode ?? context?.episode ?? (cloudFile ? parsedFilename?.episode : nil)
+        let inferredSeries = NuvioMeta.isSeriesType(type)
+            || (cloudFile && season != nil && episode != nil)
+        let subtitleType = inferredSeries ? "series" : "movie"
+
+        func appendingEpisode(_ rootId: String) -> String {
+            guard subtitleType == "series",
+                  let season, let episode,
+                  season >= 0, episode > 0,
+                  StreamsRepository.seasonEpisode(fromVideoId: rootId).season == nil else {
+                return rootId
+            }
+            return "\(rootId):\(season):\(episode)"
+        }
+
+        if AniListMetaBuilder.isAniListID(id) || AnimeSource.isOtherSourceTitle(id) {
+            let someoneNeeds = manifests.contains {
+                $0.hasSubtitlesResource && !$0.supportsResource("subtitles", type: subtitleType, id: id)
+            }
+            let alternatives = someoneNeeds ? await resolveAnimeAlternatives(id) : []
+            let pluginID = alternatives.first { $0.hasPrefix("tt") } ?? id
+            return SubtitleQueryPlan(
+                rawID: id,
+                subtitleType: subtitleType,
+                strategy: .anime,
+                isSynthetic: false,
+                candidates: [id],
+                animeAlternatives: alternatives,
+                pluginVideoID: pluginID
+            )
+        }
+
+        if let addonImdb = StreamsRepository.imdbRequestID(forAddonPrefixed: id) {
+            let canonicalAddonImdb = appendingEpisode(addonImdb)
+            let someoneNeeds = manifests.contains {
+                $0.hasSubtitlesResource && !$0.supportsResource("subtitles", type: subtitleType, id: canonicalAddonImdb)
+            }
+            let animeAlts = someoneNeeds ? await resolveCinemetaAnimeAlternatives(canonicalAddonImdb) : []
+            return SubtitleQueryPlan(
+                rawID: id,
+                subtitleType: subtitleType,
+                strategy: .addonPrefixed,
+                isSynthetic: false,
+                candidates: [canonicalAddonImdb],
+                animeAlternatives: animeAlts,
+                pluginVideoID: canonicalAddonImdb
+            )
+        }
+
+        if let directImdb = NuvioMeta.canonicalImdbID(from: baseId) {
+            let canonical = appendingEpisode(directImdb)
+            let someoneNeeds = manifests.contains {
+                $0.hasSubtitlesResource && !$0.supportsResource("subtitles", type: subtitleType, id: canonical)
+            }
+            let animeAlts = someoneNeeds ? await resolveCinemetaAnimeAlternatives(canonical) : []
+            return SubtitleQueryPlan(
+                rawID: id,
+                subtitleType: subtitleType,
+                strategy: .standard,
+                isSynthetic: false,
+                candidates: [canonical],
+                animeAlternatives: animeAlts,
+                pluginVideoID: canonical
+            )
+        }
+
+        let isSynthetic = isSyntheticPlaybackID(baseId)
+        let lowerBase = baseId.lowercased()
+        let tmdbNum: Int? = lowerBase.hasPrefix("tmdb:")
+            ? Int(baseId.dropFirst(5))
+            : context?.tmdbId
+
+        var imdb: String? = nil
+        if let tmdbNum, tmdbNum > 0 {
+            imdb = await resolveTmdbToImdb(tmdbNum, subtitleType)
+        } else if lowerBase.hasPrefix("simkl:") {
+            imdb = await resolveSimklToImdb(String(baseId.dropFirst(6)), subtitleType)
+        } else if lowerBase.hasPrefix("trakt:") {
+            imdb = await resolveTraktToImdb(String(baseId.dropFirst(6)), subtitleType == "series")
+        } else if lowerBase.hasPrefix("wetrakr:") {
+            imdb = await resolveWetrakrToImdb(String(baseId.dropFirst(8)), subtitleType == "series")
+        }
+
+        if imdb == nil {
+            let targets = cleanTitleSearchTarget(
+                title: context?.title,
+                year: context?.year,
+                filename: effectiveFilename,
+                isSeries: subtitleType == "series"
+            )
+            for target in targets {
+                guard !Task.isCancelled else { break }
+                if let found = await resolveTitleToImdb(target.title, target.year, target.isSeries) {
+                    imdb = found
+                    break
+                }
+            }
+        }
+
+        let resolvedImdb = imdb
+            .flatMap(NuvioMeta.canonicalImdbID(from:))
+            .map(appendingEpisode)
+        let resolvedTmdb = tmdbNum
+            .flatMap { $0 > 0 ? appendingEpisode("tmdb:\($0)") : nil }
+
+        var candidates: [String] = []
+        for candidate in [resolvedImdb, resolvedTmdb, isSynthetic ? nil : id].compactMap({ $0 }) {
+            if !candidates.contains(candidate) {
+                candidates.append(candidate)
+            }
+        }
+        let pluginID = resolvedImdb ?? resolvedTmdb ?? (isSynthetic ? nil : id)
+
+        return SubtitleQueryPlan(
+            rawID: id,
+            subtitleType: subtitleType,
+            strategy: .standard,
+            isSynthetic: isSynthetic,
+            candidates: candidates,
+            animeAlternatives: [],
+            pluginVideoID: pluginID
+        )
     }
 }

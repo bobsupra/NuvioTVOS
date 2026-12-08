@@ -130,3 +130,142 @@ private final class CloudLoadGate {
         continuation = nil
     }
 }
+
+
+@MainActor
+final class CloudPlaybackMetadataTests: XCTestCase {
+    func testCloudSelectionParsesMovieAndPreservesFilenameAndSize() {
+        let url = URL(string: "https://cdn.example/movie.mkv")!
+        let file = CloudFile(
+            id: "f-movie",
+            name: "Inception.2010.1080p.BluRay.x264.mkv",
+            sizeBytes: 4_200_000_000,
+            mimeType: "video/x-matroska",
+            playable: true,
+            playbackUrl: nil
+        )
+        let selection = NuvioMeta.cloudSelection(
+            url: url,
+            itemName: "Inception",
+            file: file,
+            resolvedFilename: nil,
+            resolvedVideoSize: 4_300_000_000
+        )
+        XCTAssertEqual(selection.meta.id, "cloud:f-movie")
+        XCTAssertEqual(selection.meta.type, "movie")
+        XCTAssertEqual(selection.meta.name, "Inception")
+        XCTAssertEqual(selection.meta.year, 2010)
+        XCTAssertEqual(selection.subtitle, "")
+        XCTAssertEqual(selection.filename, "Inception.2010.1080p.BluRay.x264.mkv")
+        XCTAssertEqual(selection.videoSize, 4_300_000_000)
+
+        let noExtFile = CloudFile(
+            id: "f-noext",
+            name: "The.Matrix.1999",
+            sizeBytes: 2_000_000_000,
+            mimeType: nil,
+            playable: true,
+            playbackUrl: nil
+        )
+        let overridden = NuvioMeta.cloudSelection(
+            url: url,
+            itemName: "The.Matrix.1999",
+            file: noExtFile,
+            resolvedFilename: "The.Matrix.1999.UHD.mkv",
+            resolvedVideoSize: nil
+        )
+        XCTAssertEqual(overridden.meta.type, "movie")
+        XCTAssertEqual(overridden.meta.name, "The Matrix")
+        XCTAssertEqual(overridden.meta.year, 1999)
+        XCTAssertEqual(overridden.filename, "The.Matrix.1999.UHD.mkv")
+        XCTAssertEqual(overridden.videoSize, 2_000_000_000)
+    }
+
+    func testCloudSelectionParsesSeriesEpisodeFromFileOrParentFolder() {
+        let url = URL(string: "https://cdn.example/episode.mkv")!
+        let directEpisode = CloudFile(
+            id: "f-ep1",
+            name: "Breaking.Bad.S01E02.1080p.WEB-DL.mkv",
+            sizeBytes: 1_500_000_000,
+            mimeType: "video/x-matroska",
+            playable: true,
+            playbackUrl: nil
+        )
+        let parsedDirect = NuvioMeta.cloudSelection(
+            url: url,
+            itemName: "Breaking Bad",
+            file: directEpisode,
+            resolvedFilename: nil,
+            resolvedVideoSize: nil
+        )
+        XCTAssertEqual(parsedDirect.meta.type, "series")
+        XCTAssertEqual(parsedDirect.meta.name, "Breaking Bad")
+        XCTAssertEqual(parsedDirect.subtitle, "S1 · E2")
+
+        let folderEpisode = CloudFile(
+            id: "f-ep2",
+            name: "02 - Cat's in the Bag.mkv",
+            sizeBytes: 1_200_000_000,
+            mimeType: "video/x-matroska",
+            playable: true,
+            playbackUrl: nil
+        )
+        let parsedFolder = NuvioMeta.cloudSelection(
+            url: url,
+            itemName: "Breaking Bad/Season 01",
+            file: folderEpisode,
+            resolvedFilename: nil,
+            resolvedVideoSize: nil
+        )
+        XCTAssertEqual(parsedFolder.meta.type, "series")
+        XCTAssertEqual(parsedFolder.subtitle, "S1 · E2")
+    }
+
+    func testCloudLibraryViewModelPlaySelectionResolvesMetadataForSubtitles() {
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let profileID = "cloud-selection-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(profileID, isPrimary: false)
+        defer {
+            ProfileSettings.current.removeObject(forKey: SettingsKey.premiumizeAccessToken)
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousPrimary)
+            }
+        }
+
+        ProfileSettings.current.set("prem-test-key", forKey: SettingsKey.premiumizeAccessToken)
+        let viewModel = CloudLibraryViewModel(store: ProfileSettings.current)
+        let file = CloudFile(
+            id: "prem-ep-2",
+            name: "Breaking.Bad.S01E02.1080p.mkv",
+            sizeBytes: 1_800_000_000,
+            mimeType: "video/x-matroska",
+            playable: true,
+            playbackUrl: "https://prem.example/bb-s01e02.mkv"
+        )
+        let item = CloudItem(
+            providerId: "premiumize",
+            id: "folder-bb",
+            type: .torrent,
+            name: "Breaking Bad",
+            status: nil,
+            sizeBytes: 1_800_000_000,
+            files: [file]
+        )
+
+        let resolvedExpectation = expectation(description: "playSelection resolves")
+        var resolvedSelection: CloudPlaybackSelection?
+        viewModel.playSelection(item: item, file: file) { selection in
+            resolvedSelection = selection
+            resolvedExpectation.fulfill()
+        }
+
+        wait(for: [resolvedExpectation], timeout: 2)
+        XCTAssertEqual(resolvedSelection?.url.absoluteString, "https://prem.example/bb-s01e02.mkv")
+        XCTAssertEqual(resolvedSelection?.meta.type, "series")
+        XCTAssertEqual(resolvedSelection?.meta.name, "Breaking Bad")
+        XCTAssertEqual(resolvedSelection?.subtitle, "S1 · E2")
+        XCTAssertEqual(resolvedSelection?.filename, "Breaking.Bad.S01E02.1080p.mkv")
+        XCTAssertEqual(resolvedSelection?.videoSize, 1_800_000_000)
+    }
+}

@@ -2297,6 +2297,256 @@ final class StreamsDiscoveryTests: XCTestCase {
         )
         XCTAssertEqual(plain, [])
     }
+
+    // MARK: - Library & Cloud Subtitle ID Resolution
+
+    func testMetaSubtitleContentIdResolvesCanonicalLibraryAndEpisodeIDs() {
+        let plexMovie = makeMeta(id: "plex-srv-1", imdbId: "tt0133093", type: "movie")
+        XCTAssertEqual(plexMovie.subtitleContentId(currentEpisode: nil), "tt0133093")
+
+        let ep2 = NuvioVideo(id: "plex-srv-2:1:2", title: "Cat's in the Bag...", season: 1, episode: 2)
+        let plexSeries = makeMeta(id: "plex-srv-2", imdbId: "tt0903747", type: "series", videos: [ep2])
+        XCTAssertEqual(plexSeries.subtitleContentId(currentEpisode: ep2), "tt0903747:1:2")
+        XCTAssertEqual(
+            plexSeries.subtitleContentId(currentEpisode: nil, subtitle: "S1 · E2"),
+            "tt0903747:1:2"
+        )
+
+        let jellyfinNoImdb = makeMeta(id: "jellyfin-srv-3", imdbId: nil, type: "series")
+        XCTAssertEqual(
+            jellyfinNoImdb.subtitleContentId(currentEpisode: nil, subtitle: "S2 · E5"),
+            "jellyfin-srv-3:2:5"
+        )
+        XCTAssertEqual(
+            jellyfinNoImdb.subtitleContentId(
+                currentEpisode: nil,
+                subtitle: "",
+                streamURL: "https://nas.example/Shows/Show.S03E07.1080p.mkv"
+            ),
+            "jellyfin-srv-3:3:7"
+        )
+
+        let anilistEp = NuvioVideo(id: "anilist:21:1:3", title: "Ep 3", season: 1, episode: 3)
+        let anilistSeries = makeMeta(id: "anilist:21", imdbId: nil, type: "series", videos: [anilistEp])
+        XCTAssertEqual(anilistSeries.subtitleContentId(currentEpisode: anilistEp), "anilist:21:1:3")
+    }
+
+    func testSubtitleLookupResolverPlansAndRequestIDsForLibraryAndCloudTitles() async throws {
+        func manifest(_ json: String) throws -> StreamAddonManifest {
+            try JSONDecoder().decode(StreamAddonManifest.self, from: Data(json.utf8))
+        }
+        let imdbOnly = try manifest(#"{"id":"imdb","resources":["subtitles"],"types":["movie","series"],"idPrefixes":["tt"]}"#)
+        let tmdbAndImdb = try manifest(#"{"id":"multi","resources":["subtitles"],"types":["movie","series"],"idPrefixes":["tt","tmdb:"]}"#)
+        let unrestricted = try manifest(#"{"id":"any","resources":["subtitles"],"types":["movie","series"]}"#)
+        let addonPrefixedOnly = try manifest(#"{"id":"ownsub","resources":["subtitles"],"types":["movie","series"],"idPrefixes":["addon:"]}"#)
+
+        // Plex/Jellyfin series without IMDb ID resolves via TMDB ID -> IMDb + episode suffix.
+        let plexPlan = await SubtitleLookupResolver.resolvePlan(
+            id: "plex-srv-1:1:2",
+            type: "series",
+            context: SubtitleLookupContext(tmdbId: 1396, title: "Breaking Bad", year: 2008, season: 1, episode: 2),
+            manifests: [imdbOnly, tmdbAndImdb],
+            resolveTmdbToImdb: { tmdbId, type in
+                XCTAssertEqual(tmdbId, 1396)
+                XCTAssertEqual(type, "series")
+                return "tt0903747"
+            },
+            resolveTitleToImdb: { _, _, _ in XCTFail("Should not search title when TMDB resolved"); return nil }
+        )
+        XCTAssertEqual(plexPlan.requestID(for: imdbOnly), "tt0903747:1:2")
+        XCTAssertEqual(plexPlan.requestID(for: tmdbAndImdb), "tt0903747:1:2")
+        XCTAssertEqual(plexPlan.pluginVideoID, "tt0903747:1:2")
+
+        // When TMDB -> IMDb returns nil, tmdb-capable addon still receives tmdb:1396:1:2,
+        // while IMDb-only skips it.
+        let tmdbFallbackPlan = await SubtitleLookupResolver.resolvePlan(
+            id: "tmdb:1396:1:2",
+            type: "series",
+            manifests: [imdbOnly, tmdbAndImdb],
+            resolveTmdbToImdb: { _, _ in nil },
+            resolveTitleToImdb: { _, _, _ in nil }
+        )
+        XCTAssertNil(tmdbFallbackPlan.requestID(for: imdbOnly))
+        XCTAssertEqual(tmdbFallbackPlan.requestID(for: tmdbAndImdb), "tmdb:1396:1:2")
+        XCTAssertEqual(tmdbFallbackPlan.pluginVideoID, "tmdb:1396:1:2")
+
+        // Cloud movie resolves title/year parsed from release filename.
+        let cloudMoviePlan = await SubtitleLookupResolver.resolvePlan(
+            id: "cloud:file-1",
+            type: "movie",
+            filename: "Inception.2010.1080p.BluRay.mkv",
+            context: SubtitleLookupContext(title: "Inception", year: 2010, filename: "Inception.2010.1080p.BluRay.mkv"),
+            manifests: [imdbOnly],
+            resolveTitleToImdb: { title, year, isSeries in
+                XCTAssertEqual(title, "Inception")
+                XCTAssertEqual(year, 2010)
+                XCTAssertFalse(isSeries)
+                return "tt1375666"
+            }
+        )
+        XCTAssertEqual(cloudMoviePlan.subtitleType, "movie")
+        XCTAssertEqual(cloudMoviePlan.requestID(for: imdbOnly), "tt1375666")
+        XCTAssertEqual(cloudMoviePlan.pluginVideoID, "tt1375666")
+
+        // Cloud episode starting with type "movie" promotes to series and keeps S/E.
+        let cloudSeriesPlan = await SubtitleLookupResolver.resolvePlan(
+            id: "cloud:file-2",
+            type: "movie",
+            filename: "Breaking.Bad.S01E02.1080p.mkv",
+            context: SubtitleLookupContext(title: "Breaking Bad", filename: "Breaking.Bad.S01E02.1080p.mkv"),
+            manifests: [imdbOnly],
+            resolveTitleToImdb: { title, _, isSeries in
+                XCTAssertEqual(title, "Breaking Bad")
+                XCTAssertTrue(isSeries)
+                return "tt0903747"
+            }
+        )
+        XCTAssertEqual(cloudSeriesPlan.subtitleType, "series")
+        XCTAssertEqual(cloudSeriesPlan.requestID(for: imdbOnly), "tt0903747:1:2")
+
+        // Unresolved synthetic library ID is withheld from Stremio subtitle addons unless
+        // file extras (hash/size/filename) opt in.
+        let unresolvedSynthetic = await SubtitleLookupResolver.resolvePlan(
+            id: "plex-srv-9",
+            type: "movie",
+            manifests: [unrestricted],
+            resolveTitleToImdb: { _, _, _ in nil }
+        )
+        XCTAssertNil(unresolvedSynthetic.requestID(for: unrestricted, allowSyntheticExtrasFallback: false))
+        XCTAssertEqual(unresolvedSynthetic.requestID(for: unrestricted, allowSyntheticExtrasFallback: true), "plex-srv-9")
+        XCTAssertNil(unresolvedSynthetic.pluginVideoID)
+
+        // Simkl / Trakt / addon:tt IDs resolve cleanly.
+        let simklPlan = await SubtitleLookupResolver.resolvePlan(
+            id: "simkl:12345",
+            type: "movie",
+            manifests: [imdbOnly],
+            resolveSimklToImdb: { simklID, _ in
+                XCTAssertEqual(simklID, "12345")
+                return "tt0133093"
+            }
+        )
+        XCTAssertEqual(simklPlan.requestID(for: imdbOnly), "tt0133093")
+
+        let traktPlan = await SubtitleLookupResolver.resolvePlan(
+            id: "trakt:breaking-bad:1:2",
+            type: "series",
+            manifests: [imdbOnly],
+            resolveTraktToImdb: { slug, isSeries in
+                XCTAssertEqual(slug, "breaking-bad")
+                XCTAssertTrue(isSeries)
+                return "tt0903747"
+            }
+        )
+        XCTAssertEqual(traktPlan.requestID(for: imdbOnly), "tt0903747:1:2")
+
+        let addonPrefixedPlan = await SubtitleLookupResolver.resolvePlan(
+            id: "addon:tt0944947:1:2",
+            type: "series",
+            manifests: [imdbOnly, addonPrefixedOnly]
+        )
+        XCTAssertEqual(addonPrefixedPlan.requestID(for: imdbOnly), "tt0944947:1:2")
+        XCTAssertEqual(addonPrefixedPlan.requestID(for: addonPrefixedOnly), "addon:tt0944947:1:2")
+    }
+
+    func testBestScoredImdbMatchPrefersExactYearAndMediaType() {
+        let wrongYear = makeMeta(id: "tt1111111", imdbId: "tt1111111", type: "movie")
+        let exact = NuvioMeta(
+            id: "tt2222222", name: "Dune", description: nil, posterUrl: nil, backgroundUrl: nil,
+            logoUrl: nil, imdbId: "tt2222222", tmdbId: nil, type: "movie", year: 2021,
+            genres: nil, rating: nil, releaseInfo: nil, runtime: nil, cast: nil, director: nil,
+            writer: nil, certification: nil, country: nil, released: nil
+        )
+        let mismatchTitle = NuvioMeta(
+            id: "tt3333333", name: "Dune Messiah", description: nil, posterUrl: nil, backgroundUrl: nil,
+            logoUrl: nil, imdbId: "tt3333333", tmdbId: nil, type: "movie", year: 2021,
+            genres: nil, rating: nil, releaseInfo: nil, runtime: nil, cast: nil, director: nil,
+            writer: nil, certification: nil, country: nil, released: nil
+        )
+        let other = NuvioMeta(
+            id: wrongYear.id, name: "Dune", description: nil, posterUrl: nil, backgroundUrl: nil,
+            logoUrl: nil, imdbId: "tt1111111", tmdbId: nil, type: "movie", year: 1984,
+            genres: nil, rating: nil, releaseInfo: nil, runtime: nil, cast: nil, director: nil,
+            writer: nil, certification: nil, country: nil, released: nil
+        )
+        XCTAssertEqual(
+            CinemetaCatalogRepository.bestScoredImdbMatch(
+                in: [other, mismatchTitle, exact],
+                title: "Dune",
+                year: 2021,
+                isSeries: false
+            ),
+            "tt2222222"
+        )
+    }
+
+    func testOwnedLibraryWithSubtitleOnlyAddonFetchesExternalSubtitles() async throws {
+        let subAddonURL = URL(string: "https://subs.example/manifest.json")!
+        let subtitleOnlyManifest = try JSONDecoder().decode(
+            StreamAddonManifest.self,
+            from: Data(#"{"id":"subs.example","name":"OpenSubtitles","resources":["subtitles"],"types":["movie","series"],"idPrefixes":["tt"]}"#.utf8)
+        )
+        let streamOnlyManifest = try JSONDecoder().decode(
+            StreamAddonManifest.self,
+            from: Data(#"{"id":"streams.example","name":"Streams","resources":["stream"],"types":["movie","series"],"idPrefixes":["tt"]}"#.utf8)
+        )
+        let plexGroup = AddonStreamGroup(
+            addonId: "local.plex",
+            displayName: "Plex",
+            streams: [NuvioStream(url: "http://nas.local/ep.mkv", name: "Plex Direct", description: nil, addonName: "Plex")],
+            isLoading: false
+        )
+
+        XCTAssertTrue(
+            StreamsRepository.hasExternalSubtitleCandidates(
+                ownedGroups: [plexGroup],
+                manifests: [subtitleOnlyManifest]
+            )
+        )
+        XCTAssertFalse(
+            StreamsRepository.hasExternalSubtitleCandidates(
+                ownedGroups: [],
+                manifests: [subtitleOnlyManifest]
+            )
+        )
+        XCTAssertFalse(
+            StreamsRepository.hasExternalSubtitleCandidates(
+                ownedGroups: [plexGroup],
+                manifests: [streamOnlyManifest]
+            )
+        )
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockStreamHTTPURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { MockStreamHTTPURLProtocol.handler = nil }
+
+        var requestedPaths: [String] = []
+        MockStreamHTTPURLProtocol.handler = { request in
+            requestedPaths.append(request.url?.path ?? "")
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            let payload = """
+            {"subtitles":[{"id":"sub-1","url":"https://subs.example/en.srt","lang":"eng","title":"English External"}]}
+            """
+            return (response, Data(payload.utf8))
+        }
+
+        let subtitles = await StreamsRepository.fetchExternalSubtitles(
+            type: "series",
+            videoId: "tt0903747:1:2",
+            manifestURLs: [subAddonURL],
+            preloadedManifests: [subAddonURL: subtitleOnlyManifest],
+            session: session
+        )
+        XCTAssertEqual(requestedPaths, ["/subtitles/series/tt0903747:1:2.json"])
+        XCTAssertEqual(subtitles.map(\.url), ["https://subs.example/en.srt"])
+        XCTAssertEqual(subtitles.first?.source, "OpenSubtitles")
+    }
 }
 
 private final class MemoryJellyfinCredentialStorage: JellyfinCredentialStorage {
