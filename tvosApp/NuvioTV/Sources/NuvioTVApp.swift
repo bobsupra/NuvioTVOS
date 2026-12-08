@@ -2103,10 +2103,31 @@ struct ContentView: View {
                 episodeId: episode.id
             )
         }
-        guard !WatchedStore.contains(meta: meta) else { return nil }
-        return ContinueWatchingStore.item(for: meta)?.resumePosition
-            ?? ContinueWatchingStore.item(for: meta.id)?.resumePosition
-            ?? ContinueWatchingStore.resumePosition(for: meta, season: nil, episode: nil)
+        let item = ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id)
+        return detailsMovieResumePosition(
+            isWatched: WatchedStore.contains(meta: meta),
+            continueWatching: item.map { ($0.position, $0.duration, $0.resumePosition) },
+            fallback: { ContinueWatchingStore.resumePosition(for: meta, season: nil, episode: nil) }
+        )
+    }
+
+    /// Resume point for a movie started from its details page. Uses the same rule as the
+    /// Continue Watching row: a movie already marked watched resumes a rewatch in progress
+    /// and starts over only when that progress is complete or unknown. Without a Continue
+    /// Watching entry, a watched movie starts over.
+    static func detailsMovieResumePosition(
+        isWatched: Bool,
+        continueWatching: (position: Double, duration: Double, resumePosition: Double)?,
+        fallback: () -> Double?
+    ) -> Double? {
+        if let progress = continueWatching {
+            return continueWatchingMovieStartsOver(
+                isWatched: isWatched,
+                position: progress.position,
+                duration: progress.duration
+            ) ? nil : progress.resumePosition
+        }
+        return isWatched ? nil : fallback()
     }
 
     private static func seasonSortKey(_ season: Int) -> Int {
