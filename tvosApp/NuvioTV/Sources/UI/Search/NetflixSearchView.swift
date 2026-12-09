@@ -74,6 +74,8 @@ struct NetflixSearchView: View {
     let isActive: Bool
     let onContentClick: (String, String) -> Void
     var onLongPress: ((NuvioMeta) -> Void)? = nil
+    /// A person picked in the People filter.
+    var onPersonClick: (TmdbPersonMetadata) -> Void = { _ in }
     @Environment(\.cardAppearance) private var cardAppearance
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
@@ -144,7 +146,8 @@ struct NetflixSearchView: View {
         detailsDidDisappearGeneration: UInt = 0,
         isActive: Bool = true,
         onContentClick: @escaping (String, String) -> Void,
-        onLongPress: ((NuvioMeta) -> Void)? = nil
+        onLongPress: ((NuvioMeta) -> Void)? = nil,
+        onPersonClick: @escaping (TmdbPersonMetadata) -> Void = { _ in }
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showDiscover = showDiscover
@@ -153,6 +156,7 @@ struct NetflixSearchView: View {
         self.isActive = isActive
         self.onContentClick = onContentClick
         self.onLongPress = onLongPress
+        self.onPersonClick = onPersonClick
     }
 
     var body: some View {
@@ -671,6 +675,14 @@ struct NetflixSearchView: View {
             suppressOverlayDismissalExit = false
             return
         }
+        if isShowingPeople {
+            searchPresented = false
+            focusedItemID = nil
+            focusedRecentSearchID = nil
+            clearRecentFocused = false
+            focusedTypeFilterID = "type:\(SearchContentType.people.rawValue)"
+            return
+        }
         returnToResultsTop()
         focusedTypeFilterID = nil
         focusedRecentSearchID = nil
@@ -760,7 +772,8 @@ struct NetflixSearchView: View {
     }
 
     private func transferFilterFocusToGridResults() {
-        guard detectedKeyboardMode == .grid,
+        guard !isShowingPeople,
+              detectedKeyboardMode == .grid,
               viewModel.hasQuery,
               isEnabled,
               !isFullScreenOverlayPresented,
@@ -828,13 +841,13 @@ struct NetflixSearchView: View {
 
             Spacer()
 
-            if viewModel.isLoading && !visibleResults.isEmpty {
+            if !isShowingPeople && viewModel.isLoading && !visibleResults.isEmpty {
                 ProgressView()
                     .scaleEffect(0.85)
                     .tint(.white.opacity(0.6))
             }
 
-            if !visibleResults.isEmpty {
+            if !isShowingPeople && !visibleResults.isEmpty {
                 Text(resultsCountLabel)
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(.white.opacity(0.5))
@@ -855,6 +868,28 @@ struct NetflixSearchView: View {
                 transferTypeFilterFocusToKeyboard()
             }
         }
+    }
+
+    // MARK: - Results: people
+
+    private var isShowingPeople: Bool { viewModel.selectedType == .people }
+
+    private var peopleResults: some View {
+        SearchPeopleResults(
+            query: viewModel.searchText,
+            onCardFocus: {
+                focusedTypeFilterID = nil
+                guard detectedKeyboardMode == .linear, searchPresented else { return }
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    searchPresented = false
+                }
+            },
+            onSelect: { person in
+                viewModel.commitCurrentSearch()
+                onPersonClick(person)
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     // MARK: - Results: text list + poster grid
@@ -880,7 +915,9 @@ struct NetflixSearchView: View {
 
     @ViewBuilder
     private var gridResultsBody: some View {
-        if isShowingBlockingLoading {
+        if isShowingPeople {
+            peopleResults
+        } else if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
@@ -906,7 +943,9 @@ struct NetflixSearchView: View {
 
     @ViewBuilder
     private var resultsBody: some View {
-        if isShowingBlockingLoading {
+        if isShowingPeople {
+            peopleResults
+        } else if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)

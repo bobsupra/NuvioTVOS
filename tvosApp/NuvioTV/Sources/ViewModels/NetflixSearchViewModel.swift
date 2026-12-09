@@ -421,6 +421,8 @@ class NetflixSearchViewModel: ObservableObject {
         case .all: results = allResults
         case .movie: results = allResults.filter { $0.type == "movie" }
         case .series: results = allResults.filter { $0.type == "series" }
+        // The title results stay as they are, for when another filter is picked.
+        case .people: results = allResults
         }
     }
 

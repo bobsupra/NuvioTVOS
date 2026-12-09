@@ -4,9 +4,10 @@ import OSLog
 
 private let searchViewLogger = Logger(subsystem: "com.pyksel.nuviotvos", category: "search")
 
-/// Content-type filter for the search screen.
+/// Content-type filter for the search screen. `people` isn't a filter of the title
+/// results: it shows `SearchPeopleResults` (TMDB people) in their place.
 enum SearchContentType: String, CaseIterable, Identifiable {
-    case all, movie, series
+    case all, movie, series, people
     var id: String { rawValue }
 
     var title: String {
@@ -17,6 +18,8 @@ enum SearchContentType: String, CaseIterable, Identifiable {
             return L10n.string("type_movies", fallback: L10n.string("type_movie", fallback: "Movies"))
         case .series:
             return L10n.string("type_series_plural", fallback: L10n.string("type_series", fallback: "Series"))
+        case .people:
+            return L10n.string("search_type_people", fallback: "People")
         }
     }
 }
@@ -443,6 +446,8 @@ class SearchViewModel: ObservableObject {
         case .all: results = allResults
         case .movie: results = allResults.filter { $0.type == "movie" }
         case .series: results = allResults.filter { $0.type == "series" }
+        // The title results stay as they are, for when another filter is picked.
+        case .people: results = allResults
         }
     }
 

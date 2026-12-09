@@ -249,6 +249,8 @@ struct NativeSearchView: View {
     let isActive: Bool
     let onContentClick: (String, String) -> Void
     var onLongPress: ((NuvioMeta) -> Void)? = nil
+    /// A person picked in the People filter.
+    var onPersonClick: (TmdbPersonMetadata) -> Void = { _ in }
 
     @AppStorage("nuvio.keyboard.detectedLayout") private var detectedKeyboardMode: TVOSKeyboardLayoutMode = .linear
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
@@ -303,7 +305,8 @@ struct NativeSearchView: View {
         detailsDidDisappearGeneration: UInt = 0,
         isActive: Bool = true,
         onContentClick: @escaping (String, String) -> Void,
-        onLongPress: ((NuvioMeta) -> Void)? = nil
+        onLongPress: ((NuvioMeta) -> Void)? = nil,
+        onPersonClick: @escaping (TmdbPersonMetadata) -> Void = { _ in }
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         self.showDiscover = showDiscover
@@ -313,6 +316,7 @@ struct NativeSearchView: View {
         self.isActive = isActive
         self.onContentClick = onContentClick
         self.onLongPress = onLongPress
+        self.onPersonClick = onPersonClick
     }
 
     var body: some View {
@@ -613,7 +617,8 @@ struct NativeSearchView: View {
     }
 
     private func transferFilterFocusToGridResults() {
-        guard effectiveLayoutMode == .grid,
+        guard !isShowingPeople,
+              effectiveLayoutMode == .grid,
               isEnabled,
               !isFullScreenOverlayPresented,
               overlayRestoreResultID == nil,
@@ -676,8 +681,14 @@ struct NativeSearchView: View {
             suppressOverlayDismissalExit = false
             return
         }
-        returnToResultsTop()
         clearRecentFocused = false
+        if isShowingPeople {
+            searchPresented = false
+            focusedResultID = nil
+            focusedFilterID = "type:\(SearchContentType.people.rawValue)"
+            return
+        }
+        returnToResultsTop()
     }
 
     private func restoreOverlayFocus(to target: String, generation: Int) {
@@ -875,13 +886,13 @@ struct NativeSearchView: View {
 
             Spacer()
 
-            if viewModel.isLoading && !visibleResults.isEmpty {
+            if !isShowingPeople && viewModel.isLoading && !visibleResults.isEmpty {
                 ProgressView()
                     .scaleEffect(0.85)
                     .tint(.white.opacity(0.6))
             }
 
-            if !visibleResults.isEmpty {
+            if !isShowingPeople && !visibleResults.isEmpty {
                 Text(resultsCountLabel)
                     .font(.system(size: 22, weight: .medium))
                     .foregroundColor(.white.opacity(0.5))
@@ -907,6 +918,8 @@ struct NativeSearchView: View {
     }
 
     // MARK: - Results
+
+    private var isShowingPeople: Bool { viewModel.selectedType == .people }
 
     private var visibleResults: [NuvioMeta] {
         resultsMemo.update(viewModel.results, revision: viewModel.resultsRevision, hideUnreleased: hideUnreleased)
@@ -940,7 +953,24 @@ struct NativeSearchView: View {
 
     @ViewBuilder
     private func resultsContainer(isGridMode: Bool) -> some View {
-        if isShowingBlockingLoading {
+        if isShowingPeople {
+            SearchPeopleResults(
+                query: viewModel.searchText,
+                onCardFocus: {
+                    focusedFilterID = nil
+                    guard !isGridMode, searchPresented else { return }
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        searchPresented = false
+                    }
+                },
+                onSelect: { person in
+                    viewModel.commitCurrentSearch()
+                    onPersonClick(person)
+                }
+            )
+            .padding(.horizontal, NativeSearchGridMetrics.gridContentInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)

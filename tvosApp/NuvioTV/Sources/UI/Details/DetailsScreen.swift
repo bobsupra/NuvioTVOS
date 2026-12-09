@@ -10993,7 +10993,8 @@ actor PersonProfileImageCache {
     }
 }
 
-private struct TvDetailsPersonCard: View {
+/// Also the People results of the search screen (`SearchPeopleResults`).
+struct TvDetailsPersonCard: View {
     let person: TmdbPersonMetadata
     var externalFocus: FocusState<String?>.Binding? = nil
     let onSelect: () -> Void
