@@ -1448,8 +1448,11 @@ struct ContentView: View {
             isLeavingDetailsForHome = true
             DispatchQueue.main.async {
                 defer { isLeavingDetailsForHome = false }
-                guard case .details = activeScreen else { return }
-                fadeOutDetails()
+                // A person's page opened from Search leaves the same way.
+                switch activeScreen {
+                case .details, .personBrowse: fadeOutDetails()
+                default: return
+                }
             }
             return
         }
