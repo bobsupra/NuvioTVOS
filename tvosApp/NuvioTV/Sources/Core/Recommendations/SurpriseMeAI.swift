@@ -13,6 +13,7 @@ enum SurpriseMeAIProvider: String, CaseIterable, Identifiable {
     case gemini = "Gemini"
     case deepSeek = "DeepSeek"
     case openRouter = "OpenRouter"
+    case aimlApi = "AI/ML API"
 
     var id: String { rawValue }
 
@@ -25,6 +26,7 @@ enum SurpriseMeAIProvider: String, CaseIterable, Identifiable {
         // OpenRouter is for models Nuvio doesn't call directly (Gemini and
         // DeepSeek have their own options), so its default is a different family.
         case .openRouter: return "qwen/qwen3.7-flash"
+        case .aimlApi: return "alibaba/qwen3.8-flash"
         }
     }
 
@@ -44,6 +46,12 @@ enum SurpriseMeAIProvider: String, CaseIterable, Identifiable {
             ("qwen/qwen3.7-flash", "Qwen 3.7 Flash"),
             ("anthropic/claude-haiku-4.5", "Claude Haiku 4.5"),
         ]
+        // OpenAI-compatible chat models from the AI/ML API catalog.
+        case .aimlApi: return [
+            ("alibaba/qwen3.8-flash", "Qwen 3.8 Flash"),
+            ("openai/gpt-mini-latest", "GPT Mini"),
+            ("anthropic/claude-haiku-5.5", "Claude Haiku 5.5"),
+        ]
         case .off: return []
         }
     }
@@ -54,6 +62,7 @@ enum SurpriseMeAIProvider: String, CaseIterable, Identifiable {
         case .gemini: return L10n.string("surprise_me_ai_gemini_key_hint", fallback: "Create a free key in Google AI Studio")
         case .deepSeek: return L10n.string("surprise_me_ai_deepseek_key_hint", fallback: "Create a key at platform.deepseek.com")
         case .openRouter: return L10n.string("surprise_me_ai_openrouter_key_hint", fallback: "Use an OpenRouter API key")
+        case .aimlApi: return L10n.string("surprise_me_ai_aimlapi_key_hint", fallback: "Create a key at aimlapi.com/app/keys")
         }
     }
 }
@@ -69,7 +78,7 @@ enum SurpriseMeAIKeyStore {
         switch provider {
         case .gemini: return AISubtitleKeyStore.apiKey(for: .gemini)
         case .openRouter: return AISubtitleKeyStore.apiKey(for: .openRouter)
-        case .deepSeek, .off: return ""
+        case .deepSeek, .aimlApi, .off: return ""
         }
     }
 
@@ -373,10 +382,12 @@ enum SurpriseMeAI {
                 "contents": [["parts": [["text": prompt]]]],
                 "generationConfig": ["responseMimeType": "application/json", "temperature": 0.9],
             ]
-        case .deepSeek, .openRouter:
-            url = URL(string: configuration.provider == .deepSeek
-                      ? "https://api.deepseek.com/chat/completions"
-                      : "https://openrouter.ai/api/v1/chat/completions")
+        case .deepSeek, .openRouter, .aimlApi:
+            switch configuration.provider {
+            case .deepSeek: url = URL(string: "https://api.deepseek.com/chat/completions")
+            case .aimlApi: url = URL(string: "https://api.aimlapi.com/v1/chat/completions")
+            default: url = URL(string: "https://openrouter.ai/api/v1/chat/completions")
+            }
             body = [
                 "model": configuration.model,
                 "messages": [["role": "user", "content": prompt]],
@@ -407,7 +418,7 @@ enum SurpriseMeAI {
             let candidate = (json["candidates"] as? [[String: Any]])?.first
             let parts = (candidate?["content"] as? [String: Any])?["parts"] as? [[String: Any]]
             return parts?.compactMap { $0["text"] as? String }.joined()
-        case .deepSeek, .openRouter:
+        case .deepSeek, .openRouter, .aimlApi:
             let choice = (json["choices"] as? [[String: Any]])?.first
             return (choice?["message"] as? [String: Any])?["content"] as? String
         }

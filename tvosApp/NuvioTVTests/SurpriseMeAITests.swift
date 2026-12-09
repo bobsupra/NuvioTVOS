@@ -161,6 +161,33 @@ final class SurpriseMeAITests: XCTestCase {
         ))
     }
 
+    func testAIMLAPIRequestGoesOnlyToItsOwnHost() throws {
+        let aimlApi = try XCTUnwrap(SurpriseMeAI.request(
+            for: "hi", configuration: SurpriseMeAIConfiguration(provider: .aimlApi, apiKey: "k", model: "alibaba/qwen3.8-flash")
+        ))
+        XCTAssertEqual(aimlApi.url?.absoluteString, "https://api.aimlapi.com/v1/chat/completions")
+        XCTAssertEqual(aimlApi.url?.host, "api.aimlapi.com")
+        XCTAssertEqual(aimlApi.value(forHTTPHeaderField: "Authorization"), "Bearer k")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(aimlApi.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["model"] as? String, "alibaba/qwen3.8-flash")
+
+        for provider in SurpriseMeAIProvider.allCases where provider != .aimlApi && provider != .off {
+            let other = try XCTUnwrap(SurpriseMeAI.request(
+                for: "hi", configuration: SurpriseMeAIConfiguration(provider: provider, apiKey: "k", model: provider.defaultModel)
+            ))
+            XCTAssertNotEqual(other.url?.host, "api.aimlapi.com")
+        }
+    }
+
+    func testAIMLAPIUsesItsOwnModelsAndChatAnswers() {
+        XCTAssertEqual(SurpriseMeAIProvider(rawValue: "AI/ML API"), .aimlApi)
+        XCTAssertEqual(SurpriseMeAIConfiguration.normalizedModel(nil, for: .aimlApi), "alibaba/qwen3.8-flash")
+        XCTAssertEqual(SurpriseMeAIConfiguration.normalizedModel("openai/gpt-mini-latest", for: .aimlApi), "openai/gpt-mini-latest")
+        XCTAssertEqual(SurpriseMeAIConfiguration.normalizedModel("qwen/qwen3.7-flash", for: .aimlApi), "alibaba/qwen3.8-flash")
+        let chat = #"{"choices":[{"message":{"content":"{\"picks\":[]}"}}]}"#
+        XCTAssertEqual(SurpriseMeAI.responseText(from: Data(chat.utf8), provider: .aimlApi), #"{"picks":[]}"#)
+    }
+
     func testReadsTheAnswerTextFromEachProvider() {
         let gemini = #"{"candidates":[{"content":{"parts":[{"text":"{\"picks\":[]}"}]}}]}"#
         XCTAssertEqual(SurpriseMeAI.responseText(from: Data(gemini.utf8), provider: .gemini), #"{"picks":[]}"#)
