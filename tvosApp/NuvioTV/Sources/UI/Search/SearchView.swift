@@ -283,10 +283,7 @@ struct SearchView: View {
     @ViewBuilder
     private var resultsContainer: some View {
         if viewModel.selectedType == .people {
-            SearchPeopleResults(query: viewModel.searchText) { person in
-                viewModel.commitCurrentSearch()
-                onPersonClick(person)
-            }
+            SearchPeopleResults(query: viewModel.searchText, onSelect: openPerson)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else if isShowingBlockingLoading {
             centeredState {
@@ -320,8 +317,20 @@ struct SearchView: View {
         return L10n.format("tvos_search_result_count_other", fallback: "%d results", count)
     }
 
+    private func openPerson(_ person: TmdbPersonMetadata) {
+        // The person's row puts focus back itself; a title restore would pull it to a poster.
+        lastFocusedResultID = nil
+        viewModel.commitCurrentSearch()
+        onPersonClick(person)
+    }
+
     private var resultsGrid: some View {
         ScrollView {
+            if viewModel.selectedType == .all {
+                SearchPeopleRow(query: viewModel.searchText, onSelect: openPerson)
+                    .padding(.top, 16)
+                    .padding(.horizontal, SearchGridMetrics.gridContentInset)
+            }
             LazyVGrid(columns: gridColumns, alignment: .leading, spacing: SearchGridMetrics.posterGap) {
                 ForEach(visibleResults) { item in
                     PosterGridCard(

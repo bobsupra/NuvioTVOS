@@ -108,6 +108,8 @@ struct NetflixSearchView: View {
     /// re-place focus geometrically instead of snapping to the first result.
     @State private var lastFocusedItemID: String?
     @State private var shouldRestoreFocus = false
+    /// The All filter's people row shows people, so Up from the first poster row goes to it.
+    @State private var hasPeopleRow = false
     @State private var restoreArmTask: Task<Void, Never>?
     @State private var overlayRestoreItemID: String?
     @State private var overlayRestoreGeneration = 0
@@ -433,7 +435,7 @@ struct NetflixSearchView: View {
                 transferFocusToGridKeyboard()
             }
         } else if index < colCount {
-            if direction == .up {
+            if direction == .up, !(showsPeopleRow && hasPeopleRow) {
                 transferFirstRowFocusToAllFilter()
             }
         }
@@ -877,19 +879,42 @@ struct NetflixSearchView: View {
     private var peopleResults: some View {
         SearchPeopleResults(
             query: viewModel.searchText,
-            onCardFocus: {
-                focusedTypeFilterID = nil
-                guard detectedKeyboardMode == .linear, searchPresented else { return }
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    searchPresented = false
-                }
-            },
-            onSelect: { person in
-                viewModel.commitCurrentSearch()
-                onPersonClick(person)
-            }
+            onCardFocus: collapseKeyboardForPeople,
+            onSelect: openPerson
         )
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var showsPeopleRow: Bool { viewModel.selectedType == .all }
+
+    private var peopleRow: some View {
+        SearchPeopleRow(
+            query: viewModel.searchText,
+            onAvailabilityChange: { hasPeopleRow = $0 },
+            onCardFocus: collapseKeyboardForPeople,
+            onMoveUp: {
+                showKeyboard()
+                DispatchQueue.main.async {
+                    focusedTypeFilterID = "type:\(SearchContentType.all.rawValue)"
+                }
+            },
+            onSelect: openPerson
+        )
+    }
+
+    private func collapseKeyboardForPeople() {
+        focusedTypeFilterID = nil
+        guard detectedKeyboardMode == .linear, searchPresented else { return }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            searchPresented = false
+        }
+    }
+
+    private func openPerson(_ person: TmdbPersonMetadata) {
+        // The person's row puts focus back itself; a title restore would pull it to a poster.
+        lastFocusedItemID = nil
+        viewModel.commitCurrentSearch()
+        onPersonClick(person)
     }
 
     // MARK: - Results: text list + poster grid
@@ -1052,6 +1077,11 @@ struct NetflixSearchView: View {
                 Color.clear
                     .frame(height: 1)
                     .id("netflix-search-grid-top")
+
+                if showsPeopleRow {
+                    peopleRow
+                        .padding(.horizontal, 12)
+                }
 
                 LazyVGrid(columns: gridColumns, alignment: .leading, spacing: NetflixSearchMetrics.posterGap) {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in

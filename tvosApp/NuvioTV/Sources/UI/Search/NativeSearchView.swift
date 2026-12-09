@@ -261,6 +261,8 @@ struct NativeSearchView: View {
     @FocusState private var clearRecentFocused: Bool
     @State private var lastFocusedResultID: String?
     @State private var shouldRestoreResultFocus = false
+    /// The All filter's people row shows people, so Up from the first poster row goes to it.
+    @State private var hasPeopleRow = false
     @State private var restoreArmTask: Task<Void, Never>?
     @State private var overlayRestoreResultID: String?
     @State private var overlayRestoreGeneration = 0
@@ -921,6 +923,23 @@ struct NativeSearchView: View {
 
     private var isShowingPeople: Bool { viewModel.selectedType == .people }
 
+    private var showsPeopleRow: Bool { viewModel.selectedType == .all }
+
+    private func collapseKeyboardForPeople(isGridMode: Bool) {
+        focusedFilterID = nil
+        guard !isGridMode, searchPresented else { return }
+        withAnimation(.easeInOut(duration: 0.25)) {
+            searchPresented = false
+        }
+    }
+
+    private func openPerson(_ person: TmdbPersonMetadata) {
+        // The person's row puts focus back itself; a title restore would pull it to a poster.
+        lastFocusedResultID = nil
+        viewModel.commitCurrentSearch()
+        onPersonClick(person)
+    }
+
     private var visibleResults: [NuvioMeta] {
         resultsMemo.update(viewModel.results, revision: viewModel.resultsRevision, hideUnreleased: hideUnreleased)
         return resultsMemo.titles
@@ -956,17 +975,8 @@ struct NativeSearchView: View {
         if isShowingPeople {
             SearchPeopleResults(
                 query: viewModel.searchText,
-                onCardFocus: {
-                    focusedFilterID = nil
-                    guard !isGridMode, searchPresented else { return }
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        searchPresented = false
-                    }
-                },
-                onSelect: { person in
-                    viewModel.commitCurrentSearch()
-                    onPersonClick(person)
-                }
+                onCardFocus: { collapseKeyboardForPeople(isGridMode: isGridMode) },
+                onSelect: openPerson
             )
             .padding(.horizontal, NativeSearchGridMetrics.gridContentInset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -1018,6 +1028,18 @@ struct NativeSearchView: View {
                     .frame(height: 1)
                     .id("native-search-results-top")
 
+                if showsPeopleRow {
+                    SearchPeopleRow(
+                        query: viewModel.searchText,
+                        onAvailabilityChange: { hasPeopleRow = $0 },
+                        onCardFocus: { collapseKeyboardForPeople(isGridMode: isGridMode) },
+                        onMoveUp: { if !isGridMode { transferFirstRowFocusToKeyboard() } },
+                        onSelect: openPerson
+                    )
+                    .padding(.top, 16)
+                    .padding(.horizontal, NativeSearchGridMetrics.gridContentInset)
+                }
+
                 LazyVGrid(columns: cols, alignment: .leading, spacing: NativeSearchGridMetrics.linearPosterGap) {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         PosterGridCard(
@@ -1036,7 +1058,8 @@ struct NativeSearchView: View {
                                         transferFocusToGridKeyboard()
                                     }
                                 } else {
-                                    if index < colCount, direction == .up {
+                                    if index < colCount, direction == .up,
+                                       !(showsPeopleRow && hasPeopleRow) {
                                         transferFirstRowFocusToKeyboard()
                                     }
                                 }
