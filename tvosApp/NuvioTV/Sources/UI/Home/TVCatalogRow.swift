@@ -337,6 +337,41 @@ enum TVHomeOverlayFocusRestore {
     }
 }
 
+/// Where focus goes on Home when Details or the player closes.
+enum TVHomeOverlayReturn: Equatable {
+    /// The hero's Play button, on the slide that was showing.
+    case gridHero
+    case card(String)
+    /// Nothing saved: focus goes where tvOS puts it.
+    case none
+
+    /// The card to give focus back to when Details or the player closes: the card passed in,
+    /// else the focused card, else the last card used. Nil when the grid hero opened it, since
+    /// the hero has no card.
+    static func savedCardID(
+        openedFromGridHero: Bool,
+        restoreCardID: String?,
+        focusedCardID: String?,
+        lastFocusedCardID: String?
+    ) -> String? {
+        guard !openedFromGridHero else { return nil }
+        return restoreCardID ?? focusedCardID ?? lastFocusedCardID
+    }
+
+    static func target(
+        openedFromGridHero: Bool,
+        overlayRestoreCardID: String?,
+        pendingCardID: String?,
+        lastFocusedCardID: String?
+    ) -> TVHomeOverlayReturn {
+        if openedFromGridHero { return .gridHero }
+        if let cardID = overlayRestoreCardID ?? pendingCardID ?? lastFocusedCardID {
+            return .card(cardID)
+        }
+        return .none
+    }
+}
+
 enum TVHomeBackAction: Equatable {
     case returnToRowBeginning(sectionID: String, cardKey: String)
     case moveToContinueWatchingOrTop(sectionID: String, cardKey: String)
