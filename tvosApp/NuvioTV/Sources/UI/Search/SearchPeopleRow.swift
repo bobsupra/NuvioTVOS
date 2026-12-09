@@ -5,6 +5,9 @@ import SwiftUI
 /// failed request or with no match, so a title search looks as it did.
 struct SearchPeopleRow: View {
     let query: String
+    /// The search screen's own result focus, so a person is put back like a title after
+    /// their page closes. Cards take `SearchPeopleRow.focusID(for:)` in it.
+    var focus: FocusState<String?>.Binding? = nil
     /// Whether the row shows people, so the search styles let Up from their first
     /// result row land here instead of sending it to the filters.
     var onAvailabilityChange: (Bool) -> Void = { _ in }
@@ -16,9 +19,12 @@ struct SearchPeopleRow: View {
 
     static let maxPeople = 12
 
+    /// A person's value in the search screen's result focus, apart from titles' ids.
+    static func focusID(for person: TmdbPersonMetadata) -> String { "person:\(person.id)" }
+
     @State private var people: [TmdbPersonMetadata] = []
     @State private var lastFocusedPersonID: String?
-    @FocusState private var focusedPersonID: String?
+    @FocusState private var ownFocus: String?
     @Environment(\.isEnabled) private var isEnabled
 
     private var trimmedQuery: String {
@@ -26,7 +32,9 @@ struct SearchPeopleRow: View {
     }
 
     var body: some View {
-        Group {
+        // A stack, not a Group: modifiers on an empty Group go nowhere, and the people
+        // never loaded.
+        VStack(alignment: .leading, spacing: 0) {
             if !people.isEmpty {
                 row
             }
@@ -35,12 +43,12 @@ struct SearchPeopleRow: View {
         .onChange(of: people.isEmpty) { _, isEmpty in onAvailabilityChange(!isEmpty) }
         .onAppear { onAvailabilityChange(!people.isEmpty) }
         .onDisappear { onAvailabilityChange(false) }
-        // Back from a person's page: the search screen was disabled under it.
+        // Back from a person's page, when the screen doesn't put focus back itself.
         .onChange(of: isEnabled) { _, enabled in
-            guard enabled, let lastFocusedPersonID,
+            guard focus == nil, enabled, let lastFocusedPersonID,
                   people.contains(where: { $0.id == lastFocusedPersonID }) else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                focusedPersonID = lastFocusedPersonID
+                ownFocus = lastFocusedPersonID
             }
         }
     }
@@ -57,7 +65,8 @@ struct SearchPeopleRow: View {
                     ForEach(people) { person in
                         TvDetailsPersonCard(
                             person: person,
-                            externalFocus: $focusedPersonID,
+                            externalFocus: focus ?? $ownFocus,
+                            focusID: focus == nil ? nil : Self.focusID(for: person),
                             onSelect: { onSelect(person) },
                             onFocus: {
                                 lastFocusedPersonID = person.id

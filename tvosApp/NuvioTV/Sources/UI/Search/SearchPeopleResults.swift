@@ -4,6 +4,9 @@ import SwiftUI
 /// cards of Details. Shared by every search style; a card opens `PersonBrowseView`.
 struct SearchPeopleResults: View {
     let query: String
+    /// The search screen's own result focus, so a person is put back like a title after
+    /// their page closes. Cards take `SearchPeopleRow.focusID(for:)` in it.
+    var focus: FocusState<String?>.Binding? = nil
     /// A card took focus (the search styles collapse their keyboard then).
     var onCardFocus: () -> Void = {}
     let onSelect: (TmdbPersonMetadata) -> Void
@@ -34,7 +37,7 @@ struct SearchPeopleResults: View {
             // Back from a person's page: the search screen was disabled under it, and focus
             // would otherwise fall back to the keyboard.
             .onChange(of: isEnabled) { _, enabled in
-                guard enabled, let lastFocusedPersonID else { return }
+                guard focus == nil, enabled, let lastFocusedPersonID else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                     focusedPersonID = lastFocusedPersonID
                 }
@@ -97,7 +100,8 @@ struct SearchPeopleResults: View {
                 ForEach(people) { person in
                     TvDetailsPersonCard(
                         person: person,
-                        externalFocus: $focusedPersonID,
+                        externalFocus: focus ?? $focusedPersonID,
+                        focusID: focus == nil ? nil : SearchPeopleRow.focusID(for: person),
                         onSelect: { onSelect(person) },
                         onFocus: {
                             lastFocusedPersonID = person.id

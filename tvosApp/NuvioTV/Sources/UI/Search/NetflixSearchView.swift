@@ -879,6 +879,7 @@ struct NetflixSearchView: View {
     private var peopleResults: some View {
         SearchPeopleResults(
             query: viewModel.searchText,
+            focus: $focusedItemID,
             onCardFocus: collapseKeyboardForPeople,
             onSelect: openPerson
         )
@@ -890,14 +891,10 @@ struct NetflixSearchView: View {
     private var peopleRow: some View {
         SearchPeopleRow(
             query: viewModel.searchText,
+            focus: $focusedItemID,
             onAvailabilityChange: { hasPeopleRow = $0 },
             onCardFocus: collapseKeyboardForPeople,
-            onMoveUp: {
-                showKeyboard()
-                DispatchQueue.main.async {
-                    focusedTypeFilterID = "type:\(SearchContentType.all.rawValue)"
-                }
-            },
+            onMoveUp: transferFirstRowFocusToAllFilter,
             onSelect: openPerson
         )
     }
@@ -911,8 +908,15 @@ struct NetflixSearchView: View {
     }
 
     private func openPerson(_ person: TmdbPersonMetadata) {
-        // The person's row puts focus back itself; a title restore would pull it to a poster.
-        lastFocusedItemID = nil
+        // Put back on this person after their page closes, as a title is.
+        let focusID = SearchPeopleRow.focusID(for: person)
+        clearOverlayRestoreLeftPressState()
+        overlayRestoreGeneration &+= 1
+        overlayFocusRestoreStartedGeneration = nil
+        overlayFocusRestorationActive = true
+        suppressOverlayDismissalExit = true
+        overlayRestoreItemID = focusID
+        lastFocusedItemID = focusID
         viewModel.commitCurrentSearch()
         onPersonClick(person)
     }

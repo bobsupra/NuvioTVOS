@@ -934,8 +934,15 @@ struct NativeSearchView: View {
     }
 
     private func openPerson(_ person: TmdbPersonMetadata) {
-        // The person's row puts focus back itself; a title restore would pull it to a poster.
-        lastFocusedResultID = nil
+        // Put back on this person after their page closes, as a title is.
+        let focusID = SearchPeopleRow.focusID(for: person)
+        clearOverlayRestoreLeftPressState()
+        overlayRestoreGeneration &+= 1
+        overlayFocusRestoreStartedGeneration = nil
+        overlayFocusRestorationActive = true
+        suppressOverlayDismissalExit = true
+        overlayRestoreResultID = focusID
+        lastFocusedResultID = focusID
         viewModel.commitCurrentSearch()
         onPersonClick(person)
     }
@@ -975,6 +982,7 @@ struct NativeSearchView: View {
         if isShowingPeople {
             SearchPeopleResults(
                 query: viewModel.searchText,
+                focus: $focusedResultID,
                 onCardFocus: { collapseKeyboardForPeople(isGridMode: isGridMode) },
                 onSelect: openPerson
             )
@@ -1031,6 +1039,7 @@ struct NativeSearchView: View {
                 if showsPeopleRow {
                     SearchPeopleRow(
                         query: viewModel.searchText,
+                        focus: $focusedResultID,
                         onAvailabilityChange: { hasPeopleRow = $0 },
                         onCardFocus: { collapseKeyboardForPeople(isGridMode: isGridMode) },
                         onMoveUp: { if !isGridMode { transferFirstRowFocusToKeyboard() } },

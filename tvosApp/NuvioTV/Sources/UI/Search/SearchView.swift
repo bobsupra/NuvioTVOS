@@ -283,7 +283,7 @@ struct SearchView: View {
     @ViewBuilder
     private var resultsContainer: some View {
         if viewModel.selectedType == .people {
-            SearchPeopleResults(query: viewModel.searchText, onSelect: openPerson)
+            SearchPeopleResults(query: viewModel.searchText, focus: $focusedResultID, onSelect: openPerson)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else if isShowingBlockingLoading {
             centeredState {
@@ -318,8 +318,10 @@ struct SearchView: View {
     }
 
     private func openPerson(_ person: TmdbPersonMetadata) {
-        // The person's row puts focus back itself; a title restore would pull it to a poster.
-        lastFocusedResultID = nil
+        // Put back on this person after their page closes, as a title is.
+        let focusID = SearchPeopleRow.focusID(for: person)
+        overlayRestoreResultID = focusID
+        lastFocusedResultID = focusID
         viewModel.commitCurrentSearch()
         onPersonClick(person)
     }
@@ -327,7 +329,7 @@ struct SearchView: View {
     private var resultsGrid: some View {
         ScrollView {
             if viewModel.selectedType == .all {
-                SearchPeopleRow(query: viewModel.searchText, onSelect: openPerson)
+                SearchPeopleRow(query: viewModel.searchText, focus: $focusedResultID, onSelect: openPerson)
                     .padding(.top, 16)
                     .padding(.horizontal, SearchGridMetrics.gridContentInset)
             }

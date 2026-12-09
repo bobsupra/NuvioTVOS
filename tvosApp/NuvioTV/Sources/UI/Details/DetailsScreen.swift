@@ -10997,9 +10997,14 @@ actor PersonProfileImageCache {
 struct TvDetailsPersonCard: View {
     let person: TmdbPersonMetadata
     var externalFocus: FocusState<String?>.Binding? = nil
+    /// The card's value in `externalFocus`; the person's id unless the screen gives
+    /// people their own ids next to other results (Search).
+    var focusID: String? = nil
     let onSelect: () -> Void
     let onFocus: () -> Void
     var onBack: (() -> Void)? = nil
+
+    private var focusValue: String { focusID ?? person.id }
 
     /// The card's width, also kept by the cast row for a card not built yet.
     static let width: CGFloat = 220
@@ -11012,7 +11017,7 @@ struct TvDetailsPersonCard: View {
     @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
 
     private var showsFocusedAppearance: Bool {
-        isFocused || externalFocus?.wrappedValue == person.id
+        isFocused || externalFocus?.wrappedValue == focusValue
     }
 
     var body: some View {
@@ -11071,7 +11076,7 @@ struct TvDetailsPersonCard: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focused($isFocused)
-        .modifier(ExternalFocusBinding(binding: externalFocus, id: person.id))
+        .modifier(ExternalFocusBinding(binding: externalFocus, id: focusValue))
         .focusEffectDisabledIfAvailable()
         .scaleEffect(showsFocusedAppearance ? 1.08 : 1)
         .animation(.easeOut(duration: 0.14), value: showsFocusedAppearance)
@@ -11080,9 +11085,8 @@ struct TvDetailsPersonCard: View {
                 onFocus()
             }
         }
-        .onExitCommand {
-            onBack?()
-        }
+        // Without a handler Back goes on to the screen's own (Search's).
+        .onExitCommand(perform: onBack)
         .task(id: person.profileURL) {
             await loadProfileImage()
         }
