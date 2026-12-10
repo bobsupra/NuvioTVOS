@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import CoreImage
+import ImageIO
 import Vision
 import CoreML
 
@@ -307,16 +308,17 @@ actor ActorRecognitionService {
             let isValidAspect = pixelAspect >= 0.55 && pixelAspect <= 2.2
             
             let isValid = isLargeEnough && isWithinBounds && isValidAspect
-            #if DEBUG
             if !isValid {
                 print("[ActorRecognition] Filtered candidate face: \(Int(pixelW))x\(Int(pixelH))px (pxAspect=\(String(format: "%.2f", pixelAspect)), relW=\(String(format: "%.3f", box.width)), relH=\(String(format: "%.3f", box.height))) -> size=\(isLargeEnough), bounds=\(isWithinBounds), aspect=\(isValidAspect)")
             }
-            #endif
             return isValid
         }
-        #if DEBUG
-        print("[ActorRecognition] Detected \(detections.count) face(s), \(validDetections.count) valid for recognition")
-        #endif
+        if detections.isEmpty {
+            let luma = Self.sampledLumaSummary(of: frame.image)
+            print("[ActorRecognition] Detected 0 faces at \(String(format: "%.1f", sourceTime))s (\(Int(imgW))x\(Int(imgH)), \(luma))")
+        } else {
+            print("[ActorRecognition] Detected \(detections.count) face(s), \(validDetections.count) valid at \(String(format: "%.1f", sourceTime))s")
+        }
 
         if bundledPipeline != nil && detections.isEmpty {
             let activeTracked = currentTrackedActors(at: sourceTime)
@@ -415,9 +417,7 @@ actor ActorRecognitionService {
                 )
                 matchedCandidateIDs.insert(candidateId)
                 
-                #if DEBUG
                 print("[ActorRecognition] Face matched to \"\(match.name)\" (dist=\(String(format: "%.3f", match.distance)), conf=\(String(format: "%.2f", match.confidence)), obs=\(tracked.observationCount))")
-                #endif
                 
                 // 2+ frame agreement rule (or instant confirmation on paused still with high confidence)
                 let strictBundledMatch = Self.shouldConfirmBundledMatchOnSingleFrame(
@@ -459,9 +459,7 @@ actor ActorRecognitionService {
             }
         }
         
-        #if DEBUG
         print("[ActorRecognition] Confirmed actors in scene: \(confirmedActors.map(\.name))")
-        #endif
         
         // Clean up ancient tracked entries (> sceneRetentionSeconds + 10 seconds)
         trackedActors = trackedActors.filter { (sourceTime - $0.value.lastSeenTimestamp) <= (Self.sceneRetentionSeconds + 10.0) }
@@ -529,6 +527,37 @@ actor ActorRecognitionService {
                 height: bounds.height / extent.height
             )
         }
+    }
+
+    private nonisolated static func sampledLumaSummary(of image: CGImage) -> String {
+        let sampleSize = 16
+        var pixels = [UInt8](repeating: 0, count: sampleSize * sampleSize * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let rendered = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(
+                data: raw.baseAddress,
+                width: sampleSize,
+                height: sampleSize,
+                bitsPerComponent: 8,
+                bytesPerRow: sampleSize * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo
+            ) else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: sampleSize, height: sampleSize))
+            return true
+        }
+        guard rendered else { return "luma=unavailable" }
+        var sum = 0
+        var maxVal = 0
+        let count = sampleSize * sampleSize
+        for i in 0..<count {
+            let p = i * 4
+            let y = (77 * Int(pixels[p]) + 150 * Int(pixels[p + 1]) + 29 * Int(pixels[p + 2])) >> 8
+            sum += y
+            if y > maxVal { maxVal = y }
+        }
+        return "luma=avg:\(sum / count)/max:\(maxVal)"
     }
 
     private func cgImageMetadata(_ image: CGImage) -> String {
@@ -881,9 +910,7 @@ actor ActorRecognitionService {
         }
 
         guard !Task.isCancelled else { return nil }
-        guard let dataProvider = CGDataProvider(data: data as CFData),
-              let image = CGImage(jpegDataProviderSource: dataProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) ??
-                          CGImage(pngDataProviderSource: dataProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
+        guard let image = Self.decodeUprightImage(from: data) else {
             logReferenceImageFailure(stage: "decode", candidateID: candidate.id, imageIndex: imageIndex)
             return nil
         }
@@ -952,6 +979,25 @@ actor ActorRecognitionService {
             imageHash: imageURL.absoluteString,
             matcherIdentifier: matcher.matcherIdentifier
         )
+    }
+
+    private nonisolated static func decodeUprightImage(from data: Data) -> CGImage? {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1000
+            ]
+            if let transformed = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return transformed
+            }
+            if let raw = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                return raw
+            }
+        }
+        guard let dataProvider = CGDataProvider(data: data as CFData) else { return nil }
+        return CGImage(jpegDataProviderSource: dataProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+            ?? CGImage(pngDataProviderSource: dataProvider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
     private func logReferenceImageFailure(stage: String, candidateID: String, imageIndex: Int, error: Error? = nil) {

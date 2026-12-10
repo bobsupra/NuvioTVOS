@@ -36,6 +36,10 @@ class NetflixSearchViewModel: ObservableObject {
     private var cacheOrder: [String] = []
     private var cachedSourceSignature = CinemetaCatalogRepository.searchSourceSignature
     private var sessionCommittedQuery: String?
+    private var desiredQueryKey: String?
+    private var inFlightQueryKey: String?
+    private var displayedResultsQueryKey: String?
+    private var hasReceivedResultsForGeneration = false
     /// The profile `recentSearches` was read from. The view model outlives
     /// profile switches, so history is only ever saved back to this profile.
     private var historyProfileScope = ProfileSettings.activeProfileScope
@@ -58,8 +62,9 @@ class NetflixSearchViewModel: ObservableObject {
             .store(in: &cancellables)
 
         $searchText
+            .dropFirst()
             .removeDuplicates()
-            .debounce(for: .milliseconds(350), scheduler: DispatchQueue.main)
+            .debounce(for: .milliseconds(200), scheduler: DispatchQueue.main)
             .sink { [weak self] text in
                 self?.performSearch(query: text)
             }
@@ -70,7 +75,8 @@ class NetflixSearchViewModel: ObservableObject {
         for name in [
             TVHomeCatalogOrder.changedNotification,
             TVHomeCatalogOrder.snapshotChangedNotification,
-            NuvioSyncManager.addonOrderChangedNotification
+            NuvioSyncManager.addonOrderChangedNotification,
+            IPTVVODLibraryIndex.changedNotification
         ] {
             NotificationCenter.default.publisher(for: name)
                 .receive(on: DispatchQueue.main)
@@ -105,6 +111,10 @@ class NetflixSearchViewModel: ObservableObject {
         cacheOrder = []
         cachedSourceSignature = CinemetaCatalogRepository.searchSourceSignature
         sessionCommittedQuery = nil
+        desiredQueryKey = nil
+        inFlightQueryKey = nil
+        displayedResultsQueryKey = nil
+        hasReceivedResultsForGeneration = false
         allResults = []
         results = []
         error = nil
@@ -124,6 +134,10 @@ class NetflixSearchViewModel: ObservableObject {
         guard !trimmed.isEmpty else {
             searchGeneration &+= 1
             sessionCommittedQuery = nil
+            desiredQueryKey = nil
+            inFlightQueryKey = nil
+            displayedResultsQueryKey = nil
+            hasReceivedResultsForGeneration = false
             searchTimeoutTask?.cancel()
             searchTask?.cancel()
             enrichmentTask?.cancel()
@@ -135,12 +149,16 @@ class NetflixSearchViewModel: ObservableObject {
             return
         }
 
-        let cacheKey = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let cacheKey = Self.normalizedQueryKey(trimmed)
+        desiredQueryKey = cacheKey
         if let cached = cachedResults[cacheKey] {
             searchGeneration &+= 1
             searchTimeoutTask?.cancel()
             searchTask?.cancel()
             enrichmentTask?.cancel()
+            inFlightQueryKey = nil
+            displayedResultsQueryKey = cacheKey
+            hasReceivedResultsForGeneration = !cached.results.isEmpty
             allResults = cached.results
             applyFilter()
             error = nil
@@ -149,11 +167,24 @@ class NetflixSearchViewModel: ObservableObject {
             return
         }
 
-        // Cancel pending tasks and immediately enter loading state while debouncing
-        // so the UI does not flash "No Results" before the search runs.
-        searchGeneration &+= 1
-        searchTimeoutTask?.cancel()
-        searchTask?.cancel()
+        // Keep existing results on screen while the user types forward or backspaces
+        // within the same query prefix, and clear immediately on an unrelated query.
+        if let displayedKey = displayedResultsQueryKey, !Self.sharesQueryPrefix(cacheKey, displayedKey) {
+            displayedResultsQueryKey = nil
+            allResults = []
+            results = []
+        }
+
+        // Let an already-running prefix search finish streaming results while the
+        // next debounced query waits, instead of cancelling on every keystroke.
+        let keepInFlightPrefix = inFlightQueryKey.map { cacheKey.hasPrefix($0) } ?? false
+        if !keepInFlightPrefix {
+            searchGeneration &+= 1
+            searchTimeoutTask?.cancel()
+            searchTask?.cancel()
+            inFlightQueryKey = nil
+            hasReceivedResultsForGeneration = false
+        }
         enrichmentTask?.cancel()
         isLoading = true
         error = nil
@@ -163,7 +194,10 @@ class NetflixSearchViewModel: ObservableObject {
     func performSearch(query: String) {
         invalidateSourceCacheIfNeeded()
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cacheKey = trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        // CloudStream searches for other words stop: nobody waits for them (CS3Bridge).
+        CS3Runtime.shared.stop([.search], except: { $0 == .search(CS3Work.Purpose.words(trimmed)) })
+        let cacheKey = Self.normalizedQueryKey(trimmed)
+        desiredQueryKey = trimmed.isEmpty ? nil : cacheKey
         searchGeneration &+= 1
         let generation = searchGeneration
         // The profile this search belongs to, whatever the history shows when it ends.
@@ -171,8 +205,11 @@ class NetflixSearchViewModel: ObservableObject {
         searchTimeoutTask?.cancel()
         searchTask?.cancel()
         enrichmentTask?.cancel()
+        hasReceivedResultsForGeneration = false
 
         guard !trimmed.isEmpty else {
+            inFlightQueryKey = nil
+            displayedResultsQueryKey = nil
             allResults = []
             results = []
             error = nil
@@ -185,6 +222,9 @@ class NetflixSearchViewModel: ObservableObject {
             netflixSearchLogger.notice(
                 "search cache_hit=\(true, privacy: .public) results=\(cached.results.count, privacy: .public) complete=\(true, privacy: .public)"
             )
+            inFlightQueryKey = nil
+            displayedResultsQueryKey = cacheKey
+            hasReceivedResultsForGeneration = !cached.results.isEmpty
             allResults = cached.results
             applyFilter()
             error = nil
@@ -197,6 +237,13 @@ class NetflixSearchViewModel: ObservableObject {
             return
         }
 
+        if let displayedKey = displayedResultsQueryKey, !Self.sharesQueryPrefix(cacheKey, displayedKey) {
+            displayedResultsQueryKey = nil
+            allResults = []
+            results = []
+        }
+
+        inFlightQueryKey = cacheKey
         isLoading = true
         error = nil
         emptyStateReason = nil
@@ -205,63 +252,130 @@ class NetflixSearchViewModel: ObservableObject {
         searchTimeoutTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            self?.handleSearchTimeout(generation: generation)
+            self?.handleSearchTimeout(generation: generation, queryKey: cacheKey)
         }
 
         searchTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let outcome = try await self.repository.searchWithOutcome(query: trimmed)
-                guard !Task.isCancelled, self.searchGeneration == generation else { return }
-                self.searchTimeoutTask?.cancel()
-                let found = outcome.results
-                self.allResults = found
-                if outcome.isComplete {
-                    self.cache(outcome, for: cacheKey)
-                }
-                self.applyFilter()
-                if !found.isEmpty { self.commitRecentSearch(trimmed, from: originProfileScope) }
-                self.emptyStateReason = outcome.isComplete
-                    ? (found.isEmpty ? outcome.reason : nil)
-                    : .requestFailed
-                if self.emptyStateReason == .requestFailed && found.isEmpty {
-                    self.error = L10n.string(
-                        "search_error_network",
-                        fallback: "Couldn’t complete search. Check your connection and try again."
-                    )
-                } else {
-                    self.error = nil
-                }
-                self.isLoading = false
-                if SearchResultEnrichment.hasIncompleteLeadingResults(found) {
-                    self.enrich(
-                        found,
-                        cacheKey: cacheKey,
-                        generation: generation,
-                        cacheable: outcome.isComplete
-                    )
+                for try await progress in self.repository.searchProgressively(query: trimmed) {
+                    guard !Task.isCancelled, self.searchGeneration == generation else { return }
+                    let isCurrentQuery = self.desiredQueryKey == cacheKey
+                    let isRelevantPrefix = self.desiredQueryKey?.hasPrefix(cacheKey) == true
+
+                    if !progress.isFinal {
+                        if !progress.results.isEmpty && (isCurrentQuery || isRelevantPrefix) {
+                            if isCurrentQuery {
+                                self.hasReceivedResultsForGeneration = true
+                            }
+                            self.displayedResultsQueryKey = cacheKey
+                            self.allResults = progress.results
+                            self.applyFilter()
+                            self.error = nil
+                        }
+                    } else {
+                        self.searchTimeoutTask?.cancel()
+                        self.inFlightQueryKey = nil
+
+                        if isCurrentQuery {
+                            let found = progress.results
+                            self.hasReceivedResultsForGeneration = !found.isEmpty
+                            self.allResults = found
+                            self.displayedResultsQueryKey = found.isEmpty ? nil : cacheKey
+                            if progress.isComplete {
+                                self.cache(
+                                    CatalogSearchOutcome(results: found, isComplete: true, reason: progress.reason),
+                                    for: cacheKey
+                                )
+                            }
+                            self.applyFilter()
+                            if !found.isEmpty { self.commitRecentSearch(trimmed, from: originProfileScope) }
+                            self.emptyStateReason = progress.isComplete
+                                ? (found.isEmpty ? progress.reason : nil)
+                                : .requestFailed
+                            if self.emptyStateReason == .requestFailed && found.isEmpty {
+                                self.error = L10n.string(
+                                    "search_error_network",
+                                    fallback: "Couldn’t complete search. Check your connection and try again."
+                                )
+                            } else {
+                                self.error = nil
+                            }
+                            self.isLoading = false
+                            if SearchResultEnrichment.hasIncompleteLeadingResults(found) {
+                                self.enrich(
+                                    found,
+                                    cacheKey: cacheKey,
+                                    generation: generation,
+                                    cacheable: progress.isComplete
+                                )
+                            }
+                        } else if isRelevantPrefix {
+                            if !progress.results.isEmpty {
+                                self.displayedResultsQueryKey = cacheKey
+                                self.allResults = progress.results
+                                self.applyFilter()
+                            }
+                            if progress.isComplete {
+                                self.cache(
+                                    CatalogSearchOutcome(
+                                        results: progress.results,
+                                        isComplete: true,
+                                        reason: progress.reason
+                                    ),
+                                    for: cacheKey
+                                )
+                            }
+                        }
+                    }
                 }
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled, self.searchGeneration == generation else { return }
                 self.searchTimeoutTask?.cancel()
-                self.emptyStateReason = .requestFailed
-                self.error = CatalogSearchReason.requestFailed.title
-                self.isLoading = false
+                self.inFlightQueryKey = nil
+                if self.desiredQueryKey == cacheKey {
+                    self.displayedResultsQueryKey = nil
+                    self.allResults = []
+                    self.results = []
+                    self.emptyStateReason = .requestFailed
+                    self.error = CatalogSearchReason.requestFailed.title
+                    self.isLoading = false
+                }
             }
         }
     }
 
-    private func handleSearchTimeout(generation: UInt64) {
+    private func handleSearchTimeout(generation: UInt64, queryKey: String) {
         guard self.searchGeneration == generation, self.isLoading else { return }
         self.searchTask?.cancel()
-        self.emptyStateReason = .requestFailed
-        self.error = L10n.string(
-            "search_error_timeout",
-            fallback: "Search timed out. Check your connection and try again."
-        )
-        self.isLoading = false
+        self.inFlightQueryKey = nil
+        guard self.desiredQueryKey == queryKey else { return }
+
+        if self.hasReceivedResultsForGeneration && !self.allResults.isEmpty {
+            self.error = nil
+            self.emptyStateReason = nil
+            self.isLoading = false
+            if SearchResultEnrichment.hasIncompleteLeadingResults(self.allResults) {
+                self.enrich(
+                    self.allResults,
+                    cacheKey: queryKey,
+                    generation: generation,
+                    cacheable: false
+                )
+            }
+        } else {
+            self.displayedResultsQueryKey = nil
+            self.allResults = []
+            self.results = []
+            self.emptyStateReason = .requestFailed
+            self.error = L10n.string(
+                "search_error_timeout",
+                fallback: "Search timed out. Check your connection and try again."
+            )
+            self.isLoading = false
+        }
     }
 
     /// Refreshes the top raw results with their full `/meta` records without
@@ -280,7 +394,7 @@ class NetflixSearchViewModel: ObservableObject {
             )
             guard !Task.isCancelled,
                   self.searchGeneration == generation,
-                  self.normalizedQuery() == cacheKey else { return }
+                  self.desiredQueryKey == cacheKey else { return }
             self.allResults = enriched
             if cacheable {
                 self.cache(CatalogSearchOutcome(results: enriched, isComplete: true), for: cacheKey)
@@ -289,9 +403,12 @@ class NetflixSearchViewModel: ObservableObject {
         }
     }
 
-    private func normalizedQuery() -> String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    private static func normalizedQueryKey(_ trimmed: String) -> String {
+        trimmed.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+    }
+
+    private static func sharesQueryPrefix(_ lhs: String, _ rhs: String) -> Bool {
+        !lhs.isEmpty && !rhs.isEmpty && (lhs.hasPrefix(rhs) || rhs.hasPrefix(lhs))
     }
 
     func setType(_ type: SearchContentType) {
@@ -383,6 +500,10 @@ class NetflixSearchViewModel: ObservableObject {
         enrichmentTask?.cancel()
         cachedResults.removeAll()
         cacheOrder.removeAll()
+        desiredQueryKey = nil
+        inFlightQueryKey = nil
+        displayedResultsQueryKey = nil
+        hasReceivedResultsForGeneration = false
         allResults = []
         results = []
         error = nil

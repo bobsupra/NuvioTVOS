@@ -51,7 +51,7 @@ protocol LiveIngestSourceInfo: AnyObject, Sendable {
     /// TARGETDURATION but push segments in irregular batches (AetherEngine#167).
     var observedLiveCadenceSeconds: Double? { get }
 
-    /// Companion reader for a demuxed audio rendition (ARD-style: video-only variant + separate EXT-X-MEDIA:TYPE=AUDIO,URI=... playlist). nil means muxed audio. Installed before the first main-stream FIFO byte so any consumer that has received main bytes can trust nil to mean muxed. The companion is lazy (starts on its first read()) and closed by the main reader's close().
+    /// Companion reader for a demuxed audio rendition (ARD-style: video-only variant + separate EXT-X-MEDIA:TYPE=AUDIO,URI=... playlist). nil means muxed audio. Installed before the first main-stream FIFO byte so any consumer that has received main bytes can trust nil to mean muxed. Prefetches eagerly when `OriginRequestBudget` allows overlap (otherwise starts on its first `read()`), and is closed by the main reader's `close()`.
     var companionAudioReader: IOReader? { get }
 
     /// SUBTITLES renditions the picked variant declares, empty when the master offers none or the
@@ -68,8 +68,15 @@ protocol LiveIngestSourceInfo: AnyObject, Sendable {
     /// sibling rendition needs (AE#359).
     var joinWallClock: Date? { get }
 
-    /// FFmpeg demuxer name for THIS reader ("mpegts" or "aac"). Blocks, bounded, until the first segment is classified. Classification happens before any FIFO byte; resolving consumes no stream data. Returns nil when the ingest went terminal or timed out.
+    /// FFmpeg demuxer name for THIS reader ("mpegts", "aac" or "mp4"). `Demuxer.open(reader:)` asks it and prefers it to the caller's hint. Blocks, bounded, until the first segment is classified. Classification happens before any FIFO byte; resolving consumes no stream data. Returns nil when the ingest went terminal or timed out.
     func resolveSegmentFormatHint() -> String?
+
+    /// The reader ended its stream in front of a segment whose fMP4 init section (or carriage)
+    /// changed. The source goes on; a fresh reader continues there.
+    var endedAtCarriageSeam: Bool { get }
+
+    /// `resolveSegmentFormatHint()` that gives up, returning nil, once `shouldAbort` returns true.
+    func resolveSegmentFormatHint(abortingWhen shouldAbort: () -> Bool) -> String?
 
     /// Apple ID3v2 PRIV "com.apple.streaming.transportStreamTimestamp" of the first segment: 33-bit 90 kHz program-clock anchor for synthesized side-audio timestamps. nil for TS streams. Guaranteed non-nil when `resolveSegmentFormatHint()` returned "aac" (packed audio without a parsable PRIV goes terminal with `demuxedAudioNotSupported`).
     var packedAudioTimestampOffset90k: Int64? { get }

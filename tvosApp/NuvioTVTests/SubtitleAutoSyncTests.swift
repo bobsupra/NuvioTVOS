@@ -65,6 +65,21 @@ final class SubtitleAutoSyncTests: XCTestCase {
         XCTAssertEqual(SubtitleTiming.decodeText(gzipped), text)
     }
 
+    func testArabicTextInWindows1256AndRetiming() throws {
+        let text = "1\n00:00:05,000 --> 00:00:07,500\nمرحبا بكم في هذا الفيلم الرائع\n\n2\n00:00:10,000 --> 00:00:12,000\nالموجة تقترب بسرعة\n"
+        let windows1256 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.windowsArabic.rawValue)))
+        let legacy = try XCTUnwrap(text.data(using: windows1256))
+        XCTAssertNil(String(data: legacy, encoding: .utf8), "not valid UTF-8, so legacy decoding is exercised")
+        XCTAssertEqual(SubtitleTiming.decodeText(legacy, language: "ara"), text)
+        XCTAssertEqual(SubtitleTiming.decodeText(legacy), text, "auto-detects Arabic bytes even without a language hint")
+
+        let retimed = try XCTUnwrap(SubtitleRetimer.retime(
+            text, format: .srt, mapping: SubtitleSyncMapping(scale: 1, offset: -2.0)))
+        XCTAssertTrue(retimed.contains("00:00:03,000 --> 00:00:05,500"))
+        XCTAssertTrue(retimed.contains("مرحبا بكم في هذا الفيلم الرائع"))
+    }
+
     // MARK: Rewriting times
 
     func testRetimedSRTKeepsItsText() throws {
@@ -603,5 +618,69 @@ final class SubtitleAutoSyncTests: XCTestCase {
         let review = SubtitleSyncReference.review(in: index, targetLineCount: 100)
         XCTAssertEqual(review.candidates.map(\.track.number).sorted(), [2, 3])
         XCTAssertEqual(review.skipped[4], "timing differs from other embedded tracks (outlier or commentary)")
+    }
+
+    func testSparseTextTrackFallsBackToFullPGSTrack() {
+        let sparseText = MatroskaSubtitleTrack(
+            number: 2, codecID: "S_TEXT/UTF8", language: "eng", name: "English", isDefault: false,
+            isForced: false, isHearingImpaired: false, isCommentary: false,
+            events: (0..<25).map { (start: 20 + Double($0) * 60, duration: Optional(2.0)) })
+        let fullPGS = MatroskaSubtitleTrack(
+            number: 3, codecID: "S_HDMV/PGS", language: "eng", name: nil, isDefault: false,
+            isForced: false, isHearingImpaired: false, isCommentary: false,
+            events: (0..<600).flatMap { index -> [(start: Double, duration: Double?)] in
+                let start = 10 + Double(index) * 3
+                return [(start, nil), (start + 2, nil)]
+            })
+
+        let review = SubtitleSyncReference.review(
+            in: MatroskaSubtitleIndex(tracks: [sparseText, fullPGS]),
+            targetLineCount: 300)
+        XCTAssertEqual(review.candidates.map(\.track.number), [2, 3], "sparse text is tried first, then full PGS")
+        XCTAssertNil(review.skipped[3])
+    }
+
+    func testTranslatedSubtitleWithSplitLinesAndLongerFilmGapStillMatches() throws {
+        // 900-line feature film reference; the translation splits long cues into 2-3 shorter cues
+        // (dropping startMatches below 40% while overlap remains strong) and has a 16-line
+        // unmatched stretch in the middle.
+        let reference = Self.dialogue(seed: 99, count: 900)
+        var target: [SubtitleTimingCue] = []
+        for (index, cue) in reference.enumerated() {
+            if (400..<416).contains(index) {
+                target.append(SubtitleTimingCue(start: cue.start + 12.0, end: cue.end + 12.0))
+                continue
+            }
+            let shiftedStart = cue.start - 4.2
+            let shiftedEnd = cue.end - 4.2
+            let duration = shiftedEnd - shiftedStart
+            if duration >= 2.1 {
+                let t1 = shiftedStart + duration / 3
+                let t2 = shiftedStart + 2 * duration / 3
+                target.append(SubtitleTimingCue(start: shiftedStart, end: t1 - 0.05))
+                target.append(SubtitleTimingCue(start: t1, end: t2 - 0.05))
+                target.append(SubtitleTimingCue(start: t2, end: shiftedEnd))
+            } else if duration >= 1.3 {
+                let mid = shiftedStart + duration * 0.5
+                target.append(SubtitleTimingCue(start: shiftedStart, end: mid - 0.05))
+                target.append(SubtitleTimingCue(start: mid, end: shiftedEnd))
+            } else {
+                target.append(SubtitleTimingCue(start: shiftedStart, end: shiftedEnd))
+            }
+        }
+        let alignment = SubtitleSyncAligner.align(target: target, reference: reference)
+        XCTAssertEqual(alignment.verdict, .confident)
+        let fit = try XCTUnwrap(alignment.fit)
+        XCTAssertLessThan(Double(fit.startMatches) / Double(max(fit.checkable, 1)), 0.45)
+        XCTAssertEqual(fit.mapping.offset, 4.2, accuracy: 0.2)
+    }
+
+    func testLargeFourMinuteShiftIsFound() throws {
+        let reference = Self.dialogue(seed: 77, count: 400)
+        let target = reference.map { SubtitleTimingCue(start: $0.start + 240.0, end: $0.end + 240.0) }
+        let alignment = SubtitleSyncAligner.align(target: target, reference: reference)
+        XCTAssertEqual(alignment.verdict, .confident)
+        let fit = try XCTUnwrap(alignment.fit)
+        XCTAssertEqual(fit.mapping.offset, -240.0, accuracy: 0.1)
     }
 }

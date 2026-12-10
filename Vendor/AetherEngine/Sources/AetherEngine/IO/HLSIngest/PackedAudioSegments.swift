@@ -13,7 +13,65 @@ enum LiveSegmentFormat: Equatable {
         if head[0] == 0x47 { return .mpegts }
         if head.count >= 2, head[0] == 0xFF, head[1] & 0xF6 == 0xF0 { return .adtsAAC }
         if head.count >= 3, head[0] == 0x49, head[1] == 0x44, head[2] == 0x33 { return .id3PackedAudio }
+        if mpegtsSyncOffset(in: bytes) != nil { return .mpegts }
         return nil
+    }
+
+    /// Finds the byte offset of a verified 188-byte MPEG-TS packet cadence when a live origin
+    /// prepends a small disguise header (such as a fake PNG/GIF/JPEG header) ahead of real TS
+    /// packets. Rejects ISO BMFF / fMP4 boxes so genuine fMP4 segments fall back to native HLS.
+    static func mpegtsSyncOffset(in bytes: Data, maxScanBytes: Int = 4096) -> Int? {
+        guard !bytes.isEmpty else { return nil }
+        if bytes[bytes.startIndex] == 0x47 { return 0 }
+        if bytes.count >= 8 {
+            let boxType = bytes.subdata(in: (bytes.startIndex + 4)..<(bytes.startIndex + 8))
+            if boxType == Data("ftyp".utf8)
+                || boxType == Data("styp".utf8)
+                || boxType == Data("moof".utf8)
+                || boxType == Data("mdat".utf8)
+                || boxType == Data("sidx".utf8) {
+                return nil
+            }
+        }
+        let packetSize = 188
+        let requiredPackets = bytes.count >= packetSize * 4 ? 4 : 3
+        let neededAfterStart = packetSize * (requiredPackets - 1)
+        let scanLimit = min(maxScanBytes, bytes.count - neededAfterStart - 1)
+        guard scanLimit > 0 else { return nil }
+        return bytes.withUnsafeBytes { raw in
+            guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+            for offset in 1...scanLimit {
+                guard ptr[offset] == 0x47 else { continue }
+                var matched = true
+                for p in 1..<requiredPackets {
+                    if ptr[offset + p * packetSize] != 0x47 {
+                        matched = false
+                        break
+                    }
+                }
+                if matched { return offset }
+            }
+            return nil
+        }
+    }
+
+    /// Box types an fMP4 init section or media segment starts with (ISO/IEC 14496-12, ISO/IEC
+    /// 23000-19 CMAF, DASH `emsg`). The check is for an HLS `EXT-X-MAP` playlist, which declares the
+    /// carriage, so it only has to tell those bytes from an MPEG-TS, HTML or error body.
+    static let fragmentedMP4LeadingBoxTypes: Set<String> = [
+        "ftyp", "styp", "moov", "moof", "sidx", "prft", "emsg", "free", "skip",
+    ]
+
+    /// Whether `bytes` open with an ISO BMFF box of a type an fMP4 init section or segment starts with.
+    static func isFragmentedMP4(_ bytes: Data) -> Bool {
+        let head = [UInt8](bytes.prefix(8))
+        guard head.count == 8 else { return false }
+        let size = UInt32(head[0]) << 24 | UInt32(head[1]) << 16 | UInt32(head[2]) << 8 | UInt32(head[3])
+        // 0 runs to the end of the resource and 1 has a 64-bit size after the type; otherwise a box
+        // is at least its own 8-byte header.
+        guard size == 0 || size == 1 || size >= 8 else { return false }
+        let type = String(decoding: head[4..<8], as: UTF8.self)
+        return fragmentedMP4LeadingBoxTypes.contains(type)
     }
 }
 

@@ -196,6 +196,121 @@ final class WatchPartyLaunchTests: XCTestCase {
             origin, detailsContext(request: request, membership: membership, memberID: "other-member")))
     }
 
+    func testWatchPartyPausedFirstFrameReportsPlaybackStarted() {
+        XCTAssertTrue(
+            PlayerStartupPresentationPolicy.shouldReportPlaybackStarted(
+                status: .paused,
+                hasRenderedFirstFrame: true,
+                isLiveStream: false,
+                isAwaitingStreamStart: false,
+                isSwitchingSource: false,
+                isReloadingStream: false,
+                didDetectReplacementStream: false,
+                isAdvancingEpisode: false,
+                didReportPlaybackStarted: false,
+                isWatchPartyControlled: true
+            ),
+            "Watch Party rooms start paused with autoplay=false and must dismiss the loading overlay once the first frame renders"
+        )
+    }
+
+    func testWatchPartyPausedStartStillWaitsForFirstFrameAndStreamStart() {
+        XCTAssertFalse(
+            PlayerStartupPresentationPolicy.shouldReportPlaybackStarted(
+                status: .paused,
+                hasRenderedFirstFrame: false,
+                isLiveStream: false,
+                isAwaitingStreamStart: false,
+                isSwitchingSource: false,
+                isReloadingStream: false,
+                didDetectReplacementStream: false,
+                isAdvancingEpisode: false,
+                didReportPlaybackStarted: false,
+                isWatchPartyControlled: true
+            )
+        )
+        XCTAssertFalse(
+            PlayerStartupPresentationPolicy.shouldReportPlaybackStarted(
+                status: .paused,
+                hasRenderedFirstFrame: true,
+                isLiveStream: false,
+                isAwaitingStreamStart: true,
+                isSwitchingSource: false,
+                isReloadingStream: false,
+                didDetectReplacementStream: false,
+                isAdvancingEpisode: false,
+                didReportPlaybackStarted: false,
+                isWatchPartyControlled: true
+            )
+        )
+    }
+
+    func testNonWatchPartyPausedDoesNotReportPlaybackStarted() {
+        XCTAssertFalse(
+            PlayerStartupPresentationPolicy.shouldReportPlaybackStarted(
+                status: .paused,
+                hasRenderedFirstFrame: true,
+                isLiveStream: false,
+                isAwaitingStreamStart: false,
+                isSwitchingSource: false,
+                isReloadingStream: false,
+                didDetectReplacementStream: false,
+                isAdvancingEpisode: false,
+                didReportPlaybackStarted: false,
+                isWatchPartyControlled: false
+            )
+        )
+    }
+
+    @MainActor
+    func testInPlayerCanonicalMediaUsesSeriesTypeAndCanonicalStreamID() throws {
+        let meta = NuvioMeta(
+            id: "tmdb:326247",
+            name: "Fool Night",
+            imdbId: "tt43613803",
+            type: "series"
+        )
+        let media = try XCTUnwrap(
+            PlayerViewModel.watchPartyCanonicalMedia(
+                for: meta,
+                episodeNumbers: (season: 1, episode: 1)
+            )
+        )
+        XCTAssertEqual(media.type, "series", "Stremio addons expect type 'series', never 'episode'")
+        XCTAssertEqual(media.metaType, "series")
+        XCTAssertEqual(media.metaID, "tt43613803")
+        XCTAssertEqual(media.season, 1)
+        XCTAssertEqual(media.episode, 1)
+        XCTAssertEqual(media.key, "series|tt43613803|1|1")
+    }
+
+    @MainActor
+    func testInPlayerCanonicalMediaPreservesAdmittedRoomAlias() throws {
+        let meta = NuvioMeta(
+            id: "tmdb:326247",
+            name: "Fool Night",
+            imdbId: "tt43613803",
+            type: "series"
+        )
+        let admitted = WatchPartyMedia(
+            type: "series",
+            metaID: "tmdb:326247",
+            metaType: "series",
+            season: 1,
+            episode: 1
+        )
+        let media = try XCTUnwrap(
+            PlayerViewModel.watchPartyCanonicalMedia(
+                for: meta,
+                episodeNumbers: (season: 1, episode: 1),
+                admittedMedia: admitted
+            )
+        )
+        XCTAssertEqual(media.type, "series")
+        XCTAssertEqual(media.metaID, "tmdb:326247")
+        XCTAssertEqual(media.key, admitted.key)
+    }
+
     private func detailsContext(request: WatchPartyRequestContext, membership: UUID,
                                 roomID: String = "room", memberID: String = "member",
                                 mediaKey: String = "movie|tt42||") -> WatchPartyPlaybackContext {

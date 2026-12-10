@@ -18,9 +18,12 @@ FFmpegBuild 3.0.0 is already namespaced upstream; do not run the refresh script 
 
 ## App integration
 
-- Xcode links **MPVKit** (local) + **AetherEngine** (local Vendor).
+- Xcode links **MPVKitDynamic** (local `MPVKit` dynamic product, `1.1.0-n9.0.2` / FFmpeg `n9.0.2`) + **AetherEngine** (local Vendor).
 - The AetherEngine product is **static**; its FFmpeg dependencies remain namespaced as `AetherLib*`,
-  keeping their headers and framework identities separate from MPVKit's static FFmpeg objects.
+  keeping their headers and framework identities separate from MPVKit.
+- `tvosApp` links `MPVKitDynamic` (rather than the static `MPVKit` product) and embeds `MPVKitDynamic.framework` via
+  `tvosApp/Scripts/embed_mpvkit_framework.sh`, keeping MPVKit's internal FFmpeg `n9.0.2` symbols isolated from
+  `AetherLib*` inside `MPVKitDynamic.framework`. Static `MPVKit` remains available for targets that do not link `AetherEngine`.
 - Default backend: **Aether** via `PlaybackSessionCoordinator`.
 - One-way fallback: Aether → MPV on terminal error / audio delay / amplification / dual A/V URL / ASS Scale.
 - The retired AVPlayer/Dolby Vision remux path has been deleted; app code does

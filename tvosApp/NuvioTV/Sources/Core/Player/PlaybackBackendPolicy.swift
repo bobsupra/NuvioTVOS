@@ -99,6 +99,10 @@ enum PlaybackBackendPolicy {
         if lowerPath.hasSuffix(".iso") || lowerPath.hasSuffix(".img") || lowerPath.hasSuffix(".udf") {
             return true
         }
+        // A Blu-ray folder the Usenet engine serves file by file plays as a disc.
+        if UsenetStreamServer.isStreamURL(URL(string: urlString)), lowerPath.hasSuffix("/disc.bdmv") {
+            return true
+        }
         if let query = URL(string: urlString)?.query?.lowercased(),
            query.contains(".iso") || query.contains(".img") || query.contains(".udf") {
             if let components = URLComponents(string: urlString) {

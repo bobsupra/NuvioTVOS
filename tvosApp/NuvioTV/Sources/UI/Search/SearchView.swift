@@ -245,6 +245,12 @@ struct SearchView: View {
 
                 Spacer()
 
+                if viewModel.isLoading && !visibleResults.isEmpty {
+                    ProgressView()
+                        .scaleEffect(0.85)
+                        .tint(.white.opacity(0.6))
+                }
+
                 if !visibleResults.isEmpty {
                     Text(resultsCountLabel)
                         .font(.system(size: 22, weight: .medium))
@@ -261,15 +267,19 @@ struct SearchView: View {
         return viewModel.results.filter { !ContentReleasePolicy.isUnreleased($0) }
     }
 
+    private var isShowingBlockingLoading: Bool {
+        viewModel.isLoading && visibleResults.isEmpty
+    }
+
     @ViewBuilder
     private var resultsContainer: some View {
-        if viewModel.isLoading {
+        if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
                     .tint(.white)
             }
-        } else if let error = viewModel.error {
+        } else if let error = viewModel.error, visibleResults.isEmpty {
             centeredState {
                 messageState(icon: "wifi.exclamationmark", title: error)
             }
@@ -556,7 +566,7 @@ struct GlassCapsule: ViewModifier {
     @ViewBuilder
     private func glassed(_ content: Content) -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
-            content.glassEffect(.regular, in: Capsule())
+            content.glassEffect(.regular.interactive(), in: Capsule())
         } else {
             content.background(.ultraThinMaterial, in: Capsule())
         }
@@ -599,7 +609,7 @@ struct GlassChipBackground: ViewModifier {
         if filled {
             content.background(Color.white, in: Capsule())
         } else if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
-            content.glassEffect(.regular, in: Capsule())
+            content.glassEffect(.regular.interactive(), in: Capsule())
         } else {
             content.background(.ultraThinMaterial, in: Capsule())
         }

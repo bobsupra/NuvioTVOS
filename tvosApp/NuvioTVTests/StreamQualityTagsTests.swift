@@ -1396,6 +1396,102 @@ final class StreamQualityTagsTests: XCTestCase {
         XCTAssertEqual(preservedDisplayed[2].id, stream4k.id)
     }
 
+    func testPreserveAddonStreamsWithDefaultSortPreservesOrderForTVEpisodes() {
+        let target = StreamEpisodeTarget(season: 1, episode: 2)
+        let usenetPriorityMode = NuvioStream(
+            url: "https://usenet.example/stream/priority",
+            name: "Usenet Ultimate 🎫 [Priority Mode]",
+            description: "Dynamic auto-select stream",
+            addonName: "AIOStreams"
+        )
+        let confirmed1080p = NuvioStream(
+            url: "https://usenet.example/stream/s01e02-1080p",
+            name: "Show S01E02 1080p WEB-DL",
+            description: "Show.S01E02.1080p.WEB-DL.mkv",
+            addonName: "AIOStreams",
+            bingeGroup: "group-webdl"
+        )
+        let confirmed4k = NuvioStream(
+            url: "https://usenet.example/stream/s01e02-4k",
+            name: "Show S01E02 2160p Remux",
+            description: "Show.S01E02.2160p.REMUX.mkv",
+            addonName: "AIOStreams",
+            bingeGroup: "group-remux"
+        )
+        let wrongEpisode = NuvioStream(
+            url: "https://usenet.example/stream/s01e01-1080p",
+            name: "Show S01E01 1080p WEB-DL",
+            description: "Show.S01E01.1080p.WEB-DL.mkv",
+            addonName: "AIOStreams"
+        )
+
+        let streams = [wrongEpisode, usenetPriorityMode, confirmed1080p, confirmed4k]
+
+        // Stream picker keeps Priority Mode ahead of confirmed episode streams in exact add-on order,
+        // while still sinking explicit wrong-episode mismatches to the bottom.
+        let pickerStreams = StreamPickerListBuilder.displayedStreams(
+            streams: streams,
+            groups: [],
+            selectedAddonId: nil,
+            sortOption: .default,
+            includeDebrid: false,
+            cachedOnly: false,
+            preserveAddonStreams: true,
+            episodeTarget: target
+        )
+        XCTAssertEqual(
+            pickerStreams.map(\.id),
+            [usenetPriorityMode.id, confirmed1080p.id, confirmed4k.id, wrongEpisode.id]
+        )
+
+        // Automatic selection picks Priority Mode first when there are no preferred tags,
+        // while still excluding explicit wrong-episode mismatches.
+        let automaticStreams = StreamPickerListBuilder.automaticStreams(
+            streams: streams,
+            sortOption: .default,
+            includeDebrid: false,
+            cachedOnly: false,
+            preserveAddonStreams: true,
+            episodeTarget: target
+        )
+        XCTAssertEqual(
+            automaticStreams.map(\.id),
+            [usenetPriorityMode.id, confirmed1080p.id, confirmed4k.id]
+        )
+
+        // Previously played binge-group promotion still promotes matching releases when present.
+        let preferredTags = StreamQualityTags(resolution: 2160, bingeGroup: "group-remux")
+        let promotedAutomatic = StreamPickerListBuilder.automaticStreams(
+            streams: streams,
+            sortOption: .default,
+            includeDebrid: false,
+            cachedOnly: false,
+            preserveAddonStreams: true,
+            episodeTarget: target,
+            preferredTags: preferredTags
+        )
+        XCTAssertEqual(
+            promotedAutomatic.map(\.id),
+            [confirmed4k.id, usenetPriorityMode.id, confirmed1080p.id]
+        )
+
+        // Non-Default sorting (e.g. Quality) still ranks confirmed episode matches before unknown streams.
+        let qualitySorted = StreamPickerListBuilder.displayedStreams(
+            streams: streams,
+            groups: [],
+            selectedAddonId: nil,
+            sortOption: .quality,
+            includeDebrid: false,
+            cachedOnly: false,
+            preserveAddonStreams: true,
+            episodeTarget: target
+        )
+        XCTAssertEqual(
+            qualitySorted.map(\.id),
+            [confirmed4k.id, confirmed1080p.id, usenetPriorityMode.id, wrongEpisode.id]
+        )
+    }
+
     func testStreamPickerListCacheKeyIncludesPreserveAddonStreams() {
         let keyA = StreamPickerListBuilder.cacheKey(
             revision: 1,

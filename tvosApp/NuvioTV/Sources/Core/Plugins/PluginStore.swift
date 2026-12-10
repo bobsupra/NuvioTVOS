@@ -91,6 +91,8 @@ final class PluginStore: ObservableObject {
     /// cached copy, or every time for a repository in developer mode. Code
     /// uploaded from the setup page (Developer Mode) wins over both.
     func code(for scraper: PluginScraperRecord) async -> String? {
+        // A CloudStream extension has no JavaScript (CS3Bridge runs it).
+        if scraper.cs3 != nil { return nil }
         let scope = ProfileSettings.activeProfileScope
         if scraper.uploadedCode == true || state.scrapers.first(where: { $0.id == scraper.id })?.uploadedCode == true,
            let uploaded = Self.readCodeFile(key: Self.uploadKey(scope: scope, scraperID: scraper.id)) {
@@ -141,6 +143,25 @@ final class PluginStore: ObservableObject {
         state.scrapers[index].enabled = enabled
         persist()
         if !enabled { PluginInstancePool.shared.retire(scraperId: id) }
+        // A CloudStream extension is downloaded and converted as it is turned on.
+        if state.scrapers[index].cs3 != nil {
+            if enabled { CS3Plugins.shared.prepare(id) } else { CS3Plugins.shared.unload(id) }
+        }
+    }
+
+    /// CS3Bridge: what the engine told of a CloudStream extension; its catalogs follow.
+    func updateCS3Info(_ scraperID: String, _ change: (inout CS3PluginInfo) -> Void) {
+        ensureLoaded()
+        guard let index = state.scrapers.firstIndex(where: { $0.id == scraperID }),
+              var info = state.scrapers[index].cs3 else { return }
+        let before = info
+        change(&info)
+        guard info != before else { return }
+        var scraper = state.scrapers[index]
+        scraper.cs3 = info
+        scraper.catalogsJSON = CS3Addon.catalogsJSON(for: scraper)
+        state.scrapers[index] = scraper
+        persist()
     }
 
     /// Adds a repository by its manifest URL (a GitHub page link to the file
@@ -197,6 +218,12 @@ final class PluginStore: ObservableObject {
             let kept = Set(scrapers.map(\.id))
             for old in previous where !kept.contains(old.id) {
                 Self.removeCode(scope: ProfileSettings.activeProfileScope, scraperID: old.id)
+                if old.cs3 != nil { CS3Plugins.shared.remove(old) }
+            }
+            // A new version of a CloudStream extension is loaded (and converted) anew.
+            let versions = Dictionary(scrapers.map { ($0.id, $0.cs3?.fileVersion) }, uniquingKeysWith: { first, _ in first })
+            for old in previous where old.cs3 != nil && kept.contains(old.id) && versions[old.id] != old.cs3?.fileVersion {
+                CS3Plugins.shared.unload(old.id)
             }
         } catch {
             guard ProfileSettings.activeProfileID == profileID,
@@ -216,6 +243,7 @@ final class PluginStore: ObservableObject {
         ensureLoaded()
         let scope = ProfileSettings.activeProfileScope
         for scraper in state.scrapers where scraper.repositoryURL == manifestURL {
+            if scraper.cs3 != nil { CS3Plugins.shared.remove(scraper) }
             Self.removeCode(scope: scope, scraperID: scraper.id)
             PluginSettingsVault.remove(scraperID: scraper.id)
             PluginStorageFile.remove(scraperID: scraper.id, scope: scope)
@@ -322,9 +350,10 @@ final class PluginStore: ObservableObject {
 
     // MARK: - Account sync
 
-    /// The repository URLs in order, for `sync_push_plugins`.
-    var repositoryURLsForSync: [(url: String, name: String)] {
-        repositories.map { ($0.manifestURL, $0.name) }
+    /// The repository URLs in order, for `sync_push_plugins`, with Android's repository
+    /// type (`NUVIO_JS`, or `EXTERNAL_DEX` for a CloudStream repository).
+    var repositoryURLsForSync: [(url: String, name: String, repoType: String)] {
+        repositories.map { ($0.manifestURL, $0.name, $0.cloudStream == true ? "EXTERNAL_DEX" : "NUVIO_JS") }
     }
 
     /// Makes the local list match the account's: installs repositories that
@@ -345,6 +374,7 @@ final class PluginStore: ObservableObject {
         let remoteSet = Set(remote)
         for scraper in state.scrapers where !remoteSet.contains(scraper.repositoryURL) {
             Self.removeCode(scope: scope, scraperID: scraper.id)
+            if scraper.cs3 != nil { CS3Plugins.shared.remove(scraper) }
         }
         state.scrapers.removeAll { !remoteSet.contains($0.repositoryURL) }
         let existing = Dictionary(state.repositories.map { ($0.manifestURL, $0) }, uniquingKeysWith: { first, _ in first })
@@ -398,6 +428,12 @@ final class PluginStore: ObservableObject {
             data = try await downloadData(url)
         } catch {
             throw PluginStoreError.download("The manifest could not be downloaded: \(error.localizedDescription)")
+        }
+        // A CloudStream repository (repo.json or plugins.json), as Nuvio on Android takes them.
+        if CS3Repository.looksLikeCloudStream(data) {
+            return try await CS3Repository.records(manifestURL: manifestURL, data: data, previous: previous) { url in
+                try await downloadData(url)
+            }
         }
         let manifest = try PluginManifest.parse(data, fallbackName: fallbackName(for: manifestURL))
         let rawScrapers = PluginManifest.rawScrapers(data)

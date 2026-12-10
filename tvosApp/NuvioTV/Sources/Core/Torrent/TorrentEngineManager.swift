@@ -99,9 +99,6 @@ final class TorrentEngineManager: ObservableObject {
         await stopCurrentSession()
         guard generation == startGeneration, !Task.isCancelled else { throw CancellationError() }
 
-        // Check and prune cache if exceeding configured limit
-        pruneCacheIfNeeded()
-
         currentInfoHash = requestedIdentity.infoHash
         isStreaming = true
         activeStats = SwarmStats()
@@ -186,37 +183,5 @@ final class TorrentEngineManager: ObservableObject {
                     }
                 }
             }
-    }
-
-    /// Ensures the torrent cache does not exceed the user-configured quota.
-    private func pruneCacheIfNeeded() {
-        let maxBytes = Int64(TorrentSettings.cacheLimitGB() * 1024 * 1024 * 1024)
-        let currentBytes = TorrentSettings.currentCacheSizeBytes()
-        guard currentBytes > maxBytes else { return }
-
-        torrentLog.notice("Cache (\(currentBytes / 1_048_576)MB) exceeds limit (\(maxBytes / 1_048_576)MB), pruning oldest files")
-        let dir = TorrentSettings.torrentCacheDirectory
-        let fm = FileManager.default
-        guard let items = try? fm.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
-
-        // Sort by oldest modification date
-        let sorted = items.sorted {
-            let date0 = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
-            let date1 = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date.distantPast
-            return date0 < date1
-        }
-
-        var prunedBytes: Int64 = 0
-        let targetReclaim = currentBytes - maxBytes + (500 * 1024 * 1024) // Reclaim extra 500MB headroom
-        for item in sorted {
-            guard prunedBytes < targetReclaim else { break }
-            let size = (try? item.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-            try? fm.removeItem(at: item)
-            prunedBytes += Int64(size)
-        }
     }
 }

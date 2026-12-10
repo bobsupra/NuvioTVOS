@@ -89,6 +89,31 @@ struct CatalogSearchOutcome {
     }
 }
 
+struct CatalogSearchProgress: @unchecked Sendable {
+    let results: [NuvioMeta]
+    let isFinal: Bool
+    let isComplete: Bool
+    let reason: CatalogSearchReason?
+
+    init(
+        results: [NuvioMeta],
+        isFinal: Bool,
+        isComplete: Bool,
+        reason: CatalogSearchReason? = nil
+    ) {
+        self.results = results
+        self.isFinal = isFinal
+        self.isComplete = isComplete
+        if let reason {
+            self.reason = reason
+        } else if isFinal && results.isEmpty {
+            self.reason = isComplete ? .noResults : .requestFailed
+        } else {
+            self.reason = nil
+        }
+    }
+}
+
 private let catalogSearchLogger = Logger(subsystem: "com.pyksel.nuviotvos", category: "search")
 
 private func logCatalogSearchOutcome(
@@ -169,6 +194,10 @@ protocol CatalogRepository {
     /// Search while preserving whether every configured source completed.
     func searchWithOutcome(query: String) async throws -> CatalogSearchOutcome
 
+    /// Progressive search: yields merged results as individual sources respond,
+    /// followed by a final progress event once all sources settle.
+    func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error>
+
     /// Browse catalog with pagination and filters
     func browseCatalog(
         contentType: String,
@@ -208,6 +237,14 @@ protocol CatalogRepository {
         genre: String?
     ) async throws -> CatalogPage
 
+    /// Best-effort in-memory lookup of the host used to rate-limit/serialize
+    /// requests for an add-on catalog without triggering network fetches.
+    func cachedRateLimitHost(
+        forAddonId addonId: String?,
+        contentType: String?,
+        catalogId: String?
+    ) async -> String?
+
     /// Get available genres for content type
     func getGenres(contentType: String) async throws -> [String]
 
@@ -235,6 +272,13 @@ protocol CatalogRepository {
 
 extension CatalogRepository {
     func cacheCatalogMetadata(_ meta: NuvioMeta) {}
+    func cachedRateLimitHost(
+        forAddonId addonId: String?,
+        contentType: String?,
+        catalogId: String?
+    ) async -> String? {
+        nil
+    }
     func cachedMetadata(for id: String) -> NuvioMeta? {
         (self as? CinemetaCatalogRepository)?.cachedMetadata(for: id)
     }
@@ -246,6 +290,34 @@ extension CatalogRepository {
 
     func searchWithOutcome(query: String) async throws -> CatalogSearchOutcome {
         CatalogSearchOutcome(results: try await search(query: query), isComplete: true)
+    }
+
+    func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let outcome = try await self.searchWithOutcome(query: query)
+                    guard !Task.isCancelled else {
+                        continuation.finish()
+                        return
+                    }
+                    continuation.yield(CatalogSearchProgress(
+                        results: outcome.results,
+                        isFinal: true,
+                        isComplete: outcome.isComplete,
+                        reason: outcome.reason
+                    ))
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
     }
 
     func getDiscoverSources() async -> [DiscoverCatalogOption] { [] }
@@ -420,6 +492,10 @@ actor StremioManifestDataCache {
 
     func data(for url: URL) async -> Data? {
         await dataEntry(for: url)?.data
+    }
+
+    func cachedDataEntry(for url: URL) -> StremioManifestDataEntry? {
+        cachedData[url]
     }
 
     func dataEntry(for url: URL) async -> StremioManifestDataEntry? {
@@ -599,11 +675,13 @@ final class CinemetaCatalogRepository: CatalogRepository {
     /// Identifies the profile-scoped sources available to Search. Both search
     /// layouts use this to discard cached results after a catalog toggle or sync.
     static var searchSourceSignature: String {
-        [
-            ProfileSettings.activeProfileID ?? "default",
+        let profileID = ProfileSettings.activeProfileID ?? "default"
+        return [
+            profileID,
             isCinemetaEnabled ? "1" : "0",
             configuredStreamAddonManifestURLs.map(\.absoluteString).joined(separator: ","),
-            AniListSettings.sourceSignature
+            AniListSettings.sourceSignature,
+            "iptv-vod:\(IPTVVODLibraryIndex.shared.revision(for: profileID))"
         ].joined(separator: "|")
     }
 
@@ -1769,6 +1847,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
         if let plexMeta = await PlexLibraryIndex.shared.meta(forContentId: id) {
             return plexMeta
         }
+        if let iptvVODMeta = await IPTVVODLibraryIndex.shared.metaForDetails(forContentId: id) {
+            return iptvVODMeta
+        }
         let cached = cachedMetadata(for: id)
         if let cached, isCachedFullMetadata(id: id) {
             return await TmdbDetailsService.localizedMetadata(for: cached)
@@ -1785,6 +1866,9 @@ final class CinemetaCatalogRepository: CatalogRepository {
         }
         if let plexMeta = await PlexLibraryIndex.shared.meta(forContentId: id) {
             return plexMeta
+        }
+        if let iptvVODMeta = await IPTVVODLibraryIndex.shared.metaForDetails(forContentId: id) {
+            return iptvVODMeta
         }
         // A catalog can report `type: movie` while its nonempty videos prove
         // that it is a series. Keep that inference while replacing the cache,
@@ -2062,6 +2146,8 @@ final class CinemetaCatalogRepository: CatalogRepository {
 
     private static var tmdbToImdbCache: [String: String] = [:]
     private static let tmdbToImdbLock = NSLock()
+    private static var titleToImdbCache: [String: String] = [:]
+    private static let titleToImdbLock = NSLock()
 
     static func cachedImdb(forTmdbId tmdbId: Int, type: String) -> String? {
         tmdbToImdbLock.lock()
@@ -2075,9 +2161,24 @@ final class CinemetaCatalogRepository: CatalogRepository {
         tmdbToImdbCache["\(tmdbId):\(type)"] = imdbId
     }
 
+    private static func cachedImdb(forTitleKey key: String) -> String? {
+        titleToImdbLock.lock()
+        defer { titleToImdbLock.unlock() }
+        return titleToImdbCache[key]
+    }
+
+    private static func cacheImdb(_ imdbId: String, forTitleKey key: String) {
+        titleToImdbLock.lock()
+        defer { titleToImdbLock.unlock() }
+        if titleToImdbCache.count > 256 {
+            titleToImdbCache.removeAll()
+        }
+        titleToImdbCache[key] = imdbId
+    }
+
     /// Best-effort TMDB external_ids lookup so More Like This / production
     /// browse cards that only have `tmdb:` ids can still open in Cinemeta.
-    private static func resolveImdbFromTmdb(tmdbId: Int, type: String) async -> String? {
+    static func resolveImdbFromTmdb(tmdbId: Int, type: String) async -> String? {
         let primaryMedia = isSeriesType(type) ? "tv" : "movie"
         if let cached = cachedImdb(forTmdbId: tmdbId, type: primaryMedia) {
             return cached
@@ -2155,6 +2256,64 @@ final class CinemetaCatalogRepository: CatalogRepository {
             }
         }
         return metas.compactMap { $0.imdbId.flatMap(NuvioMeta.canonicalImdbID(from:)) ?? NuvioMeta.canonicalImdbID(from: $0.id) }.first
+    }
+
+    /// Strict title/year/type Cinemeta lookup used for fallback subtitle
+    /// resolution on library, server, and cloud files that lack an IMDb id.
+    static func resolveBestImdbFromCinemetaSearch(
+        title: String,
+        year: Int?,
+        isSeries: Bool
+    ) async -> String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !Task.isCancelled else { return nil }
+        let mediaType = isSeries ? "series" : "movie"
+        let cacheKey = "\(mediaType)|\(SMBLibraryResolver.normalizeTitle(trimmed))|\(year ?? -1)"
+        if let cached = cachedImdb(forTitleKey: cacheKey) {
+            return cached
+        }
+        guard let url = try? StremioCatalogURLBuilder.url(
+            baseURL: URL(string: "https://v3-cinemeta.strem.io")!,
+            type: mediaType,
+            catalogId: "top",
+            skip: nil,
+            search: trimmed,
+            genre: nil
+        ) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await networkSession.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let catalog = try? JSONDecoder().decode(CinemetaCatalogResponse.self, from: data) else {
+            return nil
+        }
+        let candidates = catalog.metas.map { $0.toMeta(fallbackType: mediaType) }
+        guard let matched = bestScoredImdbMatch(in: candidates, title: trimmed, year: year, isSeries: isSeries) else {
+            return nil
+        }
+        cacheImdb(matched, forTitleKey: cacheKey)
+        return matched
+    }
+
+    static func bestScoredImdbMatch(
+        in candidates: [NuvioMeta],
+        title: String,
+        year: Int?,
+        isSeries: Bool
+    ) -> String? {
+        let query = SMBLibraryResolver.QueryKey(title: title, year: year, isSeries: isSeries)
+        let scored = candidates
+            .compactMap { meta -> (imdb: String, score: Int)? in
+                let rawImdb = meta.imdbId ?? meta.id
+                guard let imdb = NuvioMeta.canonicalImdbID(from: rawImdb) else { return nil }
+                return (imdb, SMBLibraryResolver.score(meta: meta, query: query))
+            }
+            .max { $0.score < $1.score }
+        guard let matched = scored, matched.score >= SMBLibraryResolver.minimumScore else {
+            return nil
+        }
+        return matched.imdb
     }
 
     private static func isSeriesType(_ type: String) -> Bool {
@@ -2472,46 +2631,98 @@ final class CinemetaCatalogRepository: CatalogRepository {
         videoSize: Int64? = nil,
         filename: String? = nil
     ) -> AsyncStream<[NuvioSubtitle]> {
-        let subtitleType = Self.isSeriesType(type) ? "series" : "movie"
+        subtitlesProgressively(
+            id: id,
+            type: type,
+            videoHash: videoHash,
+            videoSize: videoSize,
+            filename: filename,
+            context: nil
+        )
+    }
+
+    func subtitlesProgressively(
+        id: String,
+        type: String,
+        videoHash: String? = nil,
+        videoSize: Int64? = nil,
+        filename: String? = nil,
+        context: SubtitleLookupContext? = nil
+    ) -> AsyncStream<[NuvioSubtitle]> {
+        let hasExtras = (videoHash != nil && !videoHash!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            || (videoSize != nil && videoSize! > 0)
+            || (filename != nil && !filename!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
-                let addons = await self.configuredSubtitleAddons(id: id, type: type)
-                let pluginQuery = PluginSubtitleDiscovery.Query(
-                    type: subtitleType,
-                    videoID: id,
-                    videoHash: videoHash,
-                    videoSize: videoSize,
-                    filename: filename
+                let candidateURLs = Self.deduplicatedURLs(Self.configuredStreamAddonManifestURLs)
+                let manifests = await self.loadManifestsConcurrently(urls: candidateURLs)
+                guard !Task.isCancelled else {
+                    continuation.finish()
+                    return
+                }
+
+                let plan = await SubtitleLookupResolver.resolvePlan(
+                    id: id,
+                    type: type,
+                    filename: filename,
+                    context: context,
+                    manifests: candidateURLs.compactMap { manifests[$0] }
                 )
-                let pluginProviders = await PluginSubtitleDiscovery.providers(for: pluginQuery)
+                guard !Task.isCancelled else {
+                    continuation.finish()
+                    return
+                }
+
+                let subtitleType = plan.subtitleType
+                let addons = Self.subtitleAddons(
+                    for: plan,
+                    manifestURLs: candidateURLs,
+                    manifests: manifests,
+                    allowSyntheticExtrasFallback: hasExtras
+                )
+                let pluginProviders: [PluginScraperRecord]
+                let pluginQuery: PluginSubtitleDiscovery.Query?
+                if let pluginVideoID = plan.pluginVideoID {
+                    let query = PluginSubtitleDiscovery.Query(
+                        type: subtitleType,
+                        videoID: pluginVideoID,
+                        videoHash: videoHash,
+                        videoSize: videoSize,
+                        filename: filename
+                    )
+                    pluginQuery = query
+                    pluginProviders = await PluginSubtitleDiscovery.providers(for: query)
+                } else {
+                    pluginQuery = nil
+                    pluginProviders = []
+                }
                 var accumulated: [NuvioSubtitle] = []
 
                 await withTaskGroup(of: [NuvioSubtitle].self) { group in
                     // Subtitle plugins (Settings → Plugins) beside the add-ons.
-                    for provider in pluginProviders {
-                        group.addTask { await PluginSubtitleDiscovery.subtitles(from: provider, query: pluginQuery) }
+                    if let pluginQuery {
+                        for provider in pluginProviders {
+                            group.addTask { await PluginSubtitleDiscovery.subtitles(from: provider, query: pluginQuery) }
+                        }
                     }
 
-                    for addon in addons {
+                    for entry in addons {
                         // 1. Fast base ID-query endpoint (instant cache response < 300ms)
-                        if let baseURL = addon.subtitleURL(type: subtitleType, id: id) {
-                            let name = addon.name
+                        if let baseURL = entry.addon.subtitleURL(type: subtitleType, id: entry.requestID) {
+                            let name = entry.addon.name
                             group.addTask { await Self.fetchSubtitles(from: baseURL, source: name) }
                         }
 
                         // 2. If videoHash / videoSize / filename extras are present, query the extra endpoint in parallel
-                        let hasExtras = (videoHash != nil && !videoHash!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            || (videoSize != nil && videoSize! > 0)
-                            || (filename != nil && !filename!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if hasExtras, let extraURL = addon.subtitleURL(
+                        if hasExtras, let extraURL = entry.addon.subtitleURL(
                             type: subtitleType,
-                            id: id,
+                            id: entry.requestID,
                             videoHash: videoHash,
                             videoSize: videoSize,
                             filename: filename
-                        ), extraURL != addon.subtitleURL(type: subtitleType, id: id) {
-                            let name = addon.name
+                        ), extraURL != entry.addon.subtitleURL(type: subtitleType, id: entry.requestID) {
+                            let name = entry.addon.name
                             group.addTask { await Self.fetchSubtitles(from: extraURL, source: name) }
                         }
                     }
@@ -2529,6 +2740,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     private static func fetchSubtitles(from url: URL, source: String) async -> [NuvioSubtitle] {
+        await AIOStreamsHost.waitWhileWaking(for: url)
         do {
             var request = URLRequest(url: url)
             request.timeoutInterval = 8
@@ -2585,6 +2797,35 @@ final class CinemetaCatalogRepository: CatalogRepository {
         timeout.cancel()
         loads.forEach { $0.cancel() }
         return manifests
+    }
+
+    private static func deduplicatedURLs(_ urls: [URL]) -> [URL] {
+        var seen: Set<URL> = []
+        return urls.filter { seen.insert($0).inserted }
+    }
+
+    private static func subtitleAddons(
+        for plan: SubtitleQueryPlan,
+        manifestURLs: [URL],
+        manifests: [URL: AddonManifest],
+        allowSyntheticExtrasFallback: Bool
+    ) -> [(addon: StremioSubtitleAddon, requestID: String)] {
+        var addons: [(StremioSubtitleAddon, String)] = []
+        for manifestURL in manifestURLs {
+            guard let manifest = manifests[manifestURL],
+                  let requestID = plan.requestID(
+                    for: manifest,
+                    allowSyntheticExtrasFallback: allowSyntheticExtrasFallback
+                  ) else { continue }
+            addons.append((
+                StremioSubtitleAddon(
+                    name: streamAddonDisplayName(for: manifestURL, manifestName: manifest.displayName),
+                    manifestURL: manifestURL
+                ),
+                requestID
+            ))
+        }
+        return addons
     }
 
     /// Enabled installed add-ons whose manifest advertises the Stremio `subtitles` resource.
@@ -2669,191 +2910,308 @@ final class CinemetaCatalogRepository: CatalogRepository {
     }
 
     func searchWithOutcome(query: String) async throws -> CatalogSearchOutcome {
+        var finalOutcome: CatalogSearchOutcome?
+        for try await progress in searchProgressively(query: query) where progress.isFinal {
+            finalOutcome = CatalogSearchOutcome(
+                results: progress.results,
+                isComplete: progress.isComplete,
+                reason: progress.reason
+            )
+        }
+        return finalOutcome ?? CatalogSearchOutcome(results: [], isComplete: false)
+    }
+
+    private func fetchSearchTargetWithTimeout(
+        baseURL: URL,
+        type: String,
+        catalogId: String,
+        query: String,
+        isAddon: Bool
+    ) async -> (items: [NuvioMeta], succeeded: Bool) {
+        guard !Task.isCancelled else { return ([], false) }
+        do {
+            let items: [NuvioMeta] = try await withThrowingTaskGroup(of: [NuvioMeta].self) { fetchGroup in
+                fetchGroup.addTask {
+                    try await self.fetchCatalog(
+                        sourceBaseURL: baseURL,
+                        type: type,
+                        catalogId: catalogId,
+                        skip: nil,
+                        search: query,
+                        genre: nil
+                    )
+                }
+                fetchGroup.addTask {
+                    try await Task.sleep(nanoseconds: 5_000_000_000)
+                    try Task.checkCancellation()
+                    throw URLError(.timedOut)
+                }
+                guard let first = try await fetchGroup.next() else { return [] }
+                fetchGroup.cancelAll()
+                return first
+            }
+            let tagged = isAddon ? items.map { $0.withIsFromAddon(true) } : items
+            return (tagged, true)
+        } catch {
+            return ([], false)
+        }
+    }
+
+    func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error> {
+        enum SearchProgressEvent: @unchecked Sendable {
+            case aniList(AniListService.SearchResult)
+            case iptvVOD([NuvioMeta])
+            case manifestResolved(advertisedCatalogs: Int, searchCapableCatalogs: Int)
+            case manifestFailed
+            case target(addonRank: Int, catalogIndex: Int, items: [NuvioMeta], succeeded: Bool)
+        }
+
+        struct SearchSlotKey: Hashable, Comparable {
+            let addonRank: Int
+            let catalogIndex: Int
+
+            static func < (lhs: SearchSlotKey, rhs: SearchSlotKey) -> Bool {
+                if lhs.addonRank != rhs.addonRank {
+                    return lhs.addonRank < rhs.addonRank
+                }
+                return lhs.catalogIndex < rhs.catalogIndex
+            }
+        }
+
         let metadataContext = Self.metadataCacheContext
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            return CatalogSearchOutcome(results: [], isComplete: true)
-        }
-        // Settings → Integrations → AniList: anime straight from AniList, beside the add-ons.
-        async let aniListSearch = AniListService.search(trimmed)
-
-        struct SearchTarget {
-            let addonName: String
-            let baseURL: URL
-            let type: String
-            let catalogId: String
-            let isAddon: Bool
+            return AsyncThrowingStream { continuation in
+                continuation.yield(CatalogSearchProgress(results: [], isFinal: true, isComplete: true))
+                continuation.finish()
+            }
         }
 
-        var targets: [SearchTarget] = []
         let builtInCinemetaManifestURL = baseURL.appendingPathComponent("manifest.json")
         let candidateURLs = Self.configuredStreamAddonManifestURLs.filter {
             $0.absoluteString.caseInsensitiveCompare(builtInCinemetaManifestURL.absoluteString) != .orderedSame
         }
-        let configuredManifestCount = candidateURLs.count
-        var decodedManifestCount = 0
-        var decodedAddonSourceCount = 0
-        var missingManifestCount = 0
-        var advertisedCatalogCount = 0
-        var searchCapableCatalogCount = 0
-
-        // Cinemeta searches through /top, but that endpoint serves general
-        // search independently of Home catalog visibility.
         let cinemetaVisible = Self.isCinemetaEnabled
-        if cinemetaVisible {
-            for type in ["movie", "series"] {
-                targets.append(SearchTarget(
-                    addonName: Self.cinemetaDisplayName,
-                    baseURL: baseURL,
-                    type: type,
-                    catalogId: "top",
-                    isAddon: false
-                ))
-            }
-        }
+        let cinemetaBaseURL = baseURL
+        let configuredManifestCount = candidateURLs.count
+        let activeProfileID = ProfileSettings.activeProfileID ?? "default"
 
-        // 2. Discover search-capable targets from configured add-ons in parallel
-        // with a short deadline (2.5s) so slow/offline add-on hosts never stall search.
-        if !candidateURLs.isEmpty {
-            let manifests = await loadSearchManifestsWithinDeadline(urls: candidateURLs, seconds: 2.5)
-            decodedManifestCount = manifests.count
-            missingManifestCount = candidateURLs.filter { manifests[$0] == nil }.count
+        return AsyncThrowingStream { continuation in
+            let (events, eventContinuation) = AsyncStream<SearchProgressEvent>.makeStream()
 
-            for manifestURL in candidateURLs {
-                guard let manifest = manifests[manifestURL] else { continue }
-                decodedAddonSourceCount += 1
+            let producer = Task {
+                await withTaskGroup(of: Void.self) { group in
+                    // Settings → Integrations → AniList: anime straight from AniList, beside the add-ons.
+                    group.addTask {
+                        let aniList = await AniListService.search(trimmed)
+                        guard !Task.isCancelled else { return }
+                        eventContinuation.yield(.aniList(aniList))
+                    }
 
-                let sourceBaseURL = manifestURL.lastPathComponent.lowercased() == "manifest.json"
-                    ? manifestURL.deletingLastPathComponent()
-                    : manifestURL
-
-                let addonName = Self.streamAddonDisplayName(for: manifestURL, manifestName: manifest.displayName)
-                let catalogs = manifest.catalogs ?? []
-                advertisedCatalogCount += catalogs.count
-                for catalog in catalogs where catalog.supportsSearch {
-                    searchCapableCatalogCount += 1
-                    targets.append(
-                        SearchTarget(
-                            addonName: addonName,
-                            baseURL: sourceBaseURL,
-                            type: catalog.type,
-                            catalogId: catalog.id,
-                            isAddon: true
+                    // IPTV Portal VOD (Movies & Series) from configured Xtream / Stalker sources.
+                    group.addTask {
+                        let vodItems = await IPTVVODLibraryIndex.shared.searchCatalog(
+                            query: trimmed,
+                            profileID: activeProfileID
                         )
-                    )
-                }
-            }
-        }
+                        guard !Task.isCancelled else { return }
+                        eventContinuation.yield(.iptvVOD(vodItems))
+                    }
 
-        // Do not silently re-enable Cinemeta when the user explicitly disabled it.
-        guard !targets.isEmpty else {
-            let aniListOnly = await aniListSearch
-            if !aniListOnly.items.isEmpty {
-                cacheMetadata(aniListOnly.items, context: metadataContext)
-                return CatalogSearchOutcome(results: aniListOnly.items, isComplete: missingManifestCount == 0)
+                    // Built-in Cinemeta searches immediately without waiting for add-on manifests.
+                    if cinemetaVisible {
+                        for (idx, type) in ["movie", "series"].enumerated() {
+                            group.addTask {
+                                let result = await self.fetchSearchTargetWithTimeout(
+                                    baseURL: cinemetaBaseURL,
+                                    type: type,
+                                    catalogId: "top",
+                                    query: trimmed,
+                                    isAddon: false
+                                )
+                                guard !Task.isCancelled else { return }
+                                eventContinuation.yield(
+                                    .target(addonRank: 0, catalogIndex: idx, items: result.items, succeeded: result.succeeded)
+                                )
+                            }
+                        }
+                    }
+
+                    // Discover each add-on's search-capable catalogs independently with a 2.5s manifest deadline
+                    // so fast add-ons start and return results without waiting for slow/offline add-ons.
+                    for (addonIdx, manifestURL) in candidateURLs.enumerated() {
+                        group.addTask {
+                            guard !Task.isCancelled else { return }
+                            let manifests = await self.loadSearchManifestsWithinDeadline(urls: [manifestURL], seconds: 2.5)
+                            guard !Task.isCancelled else { return }
+                            guard let manifest = manifests[manifestURL] else {
+                                eventContinuation.yield(.manifestFailed)
+                                return
+                            }
+
+                            let sourceBaseURL = manifestURL.lastPathComponent.lowercased() == "manifest.json"
+                                ? manifestURL.deletingLastPathComponent()
+                                : manifestURL
+                            let catalogs = manifest.catalogs ?? []
+                            let searchCatalogs = catalogs.filter(\.supportsSearch)
+                            eventContinuation.yield(
+                                .manifestResolved(
+                                    advertisedCatalogs: catalogs.count,
+                                    searchCapableCatalogs: searchCatalogs.count
+                                )
+                            )
+
+                            guard !searchCatalogs.isEmpty else { return }
+                            await withTaskGroup(of: Void.self) { catalogGroup in
+                                for (catIdx, catalog) in searchCatalogs.enumerated() {
+                                    catalogGroup.addTask {
+                                        let result = await self.fetchSearchTargetWithTimeout(
+                                            baseURL: sourceBaseURL,
+                                            type: catalog.type,
+                                            catalogId: catalog.id,
+                                            query: trimmed,
+                                            isAddon: true
+                                        )
+                                        guard !Task.isCancelled else { return }
+                                        eventContinuation.yield(
+                                            .target(
+                                                addonRank: addonIdx + 1,
+                                                catalogIndex: catIdx,
+                                                items: result.items,
+                                                succeeded: result.succeeded
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                eventContinuation.finish()
             }
-            let isComplete = missingManifestCount == 0 && !aniListOnly.failed
-            let reason: CatalogSearchReason
-            if missingManifestCount > 0 || aniListOnly.failed {
-                reason = .requestFailed
-            } else if decodedAddonSourceCount == 0 && !cinemetaVisible {
-                reason = .noActiveAddons
-            } else {
-                reason = .noSearchCatalogs
-            }
-            if !Task.isCancelled {
+
+            let consumer = Task {
+                var itemsBySlot: [SearchSlotKey: [NuvioMeta]] = [:]
+                var aniListResults = AniListService.SearchResult.empty
+                var iptvVODResults: [NuvioMeta] = []
+                var decodedManifestCount = 0
+                var decodedAddonSourceCount = 0
+                var missingManifestCount = 0
+                var advertisedCatalogCount = 0
+                var searchCapableCatalogCount = 0
+                var selectedTargets = cinemetaVisible ? 2 : 0
+                var failedTargetCount = 0
+
+                func mergedResults() -> [NuvioMeta] {
+                    var addonResults = itemsBySlot.keys.sorted().flatMap { itemsBySlot[$0] ?? [] }
+                    if AniListSettings.hidesCinemetaDuplicates, !aniListResults.items.isEmpty {
+                        // Cinemeta's copy of an anime AniList found too.
+                        addonResults.removeAll { $0.isFromAddon != true && aniListResults.matches($0) }
+                    }
+                    // AniList's cards keep their own id and nothing else: merging them with an add-on's
+                    // copy would hand them its IMDb id.
+                    return aniListResults.items + Self.deduplicatedSearchResults(addonResults + iptvVODResults)
+                }
+
+                for await event in events {
+                    guard !Task.isCancelled else { break }
+                    var hasNewItems = false
+                    switch event {
+                    case .aniList(let result):
+                        aniListResults = result
+                        hasNewItems = !result.items.isEmpty
+                    case .iptvVOD(let items):
+                        iptvVODResults = items
+                        hasNewItems = !items.isEmpty
+                    case .manifestResolved(let advertised, let searchCapable):
+                        decodedManifestCount += 1
+                        decodedAddonSourceCount += 1
+                        advertisedCatalogCount += advertised
+                        searchCapableCatalogCount += searchCapable
+                        selectedTargets += searchCapable
+                    case .manifestFailed:
+                        missingManifestCount += 1
+                    case .target(let addonRank, let catalogIndex, let items, let succeeded):
+                        if !succeeded {
+                            failedTargetCount += 1
+                        } else if !items.isEmpty {
+                            itemsBySlot[SearchSlotKey(addonRank: addonRank, catalogIndex: catalogIndex)] = items
+                            hasNewItems = true
+                        }
+                    }
+
+                    if hasNewItems, !Task.isCancelled {
+                        let current = mergedResults()
+                        if !current.isEmpty {
+                            self.cacheMetadata(current, context: metadataContext)
+                            continuation.yield(CatalogSearchProgress(
+                                results: current,
+                                isFinal: false,
+                                isComplete: false,
+                                reason: nil
+                            ))
+                        }
+                    }
+                }
+
+                guard !Task.isCancelled else {
+                    continuation.finish()
+                    return
+                }
+
+                let deduplicated = mergedResults()
+                if !deduplicated.isEmpty {
+                    self.cacheMetadata(deduplicated, context: metadataContext)
+                }
+
+                let isComplete: Bool
+                let reason: CatalogSearchReason?
+                if selectedTargets == 0 {
+                    if !aniListResults.items.isEmpty || !iptvVODResults.isEmpty {
+                        isComplete = missingManifestCount == 0
+                        reason = nil
+                    } else {
+                        isComplete = missingManifestCount == 0 && !aniListResults.failed
+                        if missingManifestCount > 0 || aniListResults.failed {
+                            reason = .requestFailed
+                        } else if decodedAddonSourceCount == 0 && !cinemetaVisible {
+                            reason = .noActiveAddons
+                        } else {
+                            reason = .noSearchCatalogs
+                        }
+                    }
+                } else {
+                    isComplete = missingManifestCount == 0 && failedTargetCount == 0 && !aniListResults.failed
+                    reason = deduplicated.isEmpty ? (isComplete ? .noResults : .requestFailed) : nil
+                }
+
                 logCatalogSearchOutcome(
                     configuredManifests: configuredManifestCount,
                     decodedManifests: decodedManifestCount,
                     missingManifests: missingManifestCount,
                     advertisedCatalogs: advertisedCatalogCount,
                     searchCapableCatalogs: searchCapableCatalogCount,
-                    selectedTargets: 0,
-                    failedTargets: 0,
-                    totalResults: 0,
+                    selectedTargets: selectedTargets,
+                    failedTargets: failedTargetCount,
+                    totalResults: deduplicated.count,
                     isComplete: isComplete
                 )
+
+                continuation.yield(CatalogSearchProgress(
+                    results: deduplicated,
+                    isFinal: true,
+                    isComplete: isComplete,
+                    reason: reason
+                ))
+                continuation.finish()
             }
-            return CatalogSearchOutcome(results: [], isComplete: isComplete, reason: reason)
-        }
 
-        guard !Task.isCancelled else {
-            return CatalogSearchOutcome(results: [], isComplete: false)
-        }
-
-        // 3. Query all targets concurrently with bounded timeout per target (5s)
-        typealias TargetResult = (index: Int, items: [NuvioMeta], succeeded: Bool)
-        let targetResults = await withTaskGroup(of: TargetResult.self, returning: [TargetResult].self) { group in
-            for (index, target) in targets.enumerated() {
-                group.addTask {
-                    guard !Task.isCancelled else { return (index, [], false) }
-                    do {
-                        let items: [NuvioMeta] = try await withThrowingTaskGroup(of: [NuvioMeta].self) { fetchGroup in
-                            fetchGroup.addTask {
-                                try await self.fetchCatalog(
-                                    sourceBaseURL: target.baseURL,
-                                    type: target.type,
-                                    catalogId: target.catalogId,
-                                    skip: nil,
-                                    search: trimmed,
-                                    genre: nil
-                                )
-                            }
-                            fetchGroup.addTask {
-                                try await Task.sleep(nanoseconds: 5_000_000_000)
-                                try Task.checkCancellation()
-                                throw URLError(.timedOut)
-                            }
-                            guard let first = try await fetchGroup.next() else { return [] }
-                            fetchGroup.cancelAll()
-                            return first
-                        }
-                        let tagged = target.isAddon ? items.map { $0.withIsFromAddon(true) } : items
-                        return (index, tagged, true)
-                    } catch {
-                        return (index, [], false)
-                    }
-                }
+            continuation.onTermination = { _ in
+                producer.cancel()
+                consumer.cancel()
+                eventContinuation.finish()
             }
-            var completed: [TargetResult] = []
-            for await result in group {
-                completed.append(result)
-            }
-            return completed.sorted { $0.index < $1.index }
         }
-
-        guard !Task.isCancelled else {
-            return CatalogSearchOutcome(results: [], isComplete: false)
-        }
-
-        // Return fast, deduplicated search results immediately.
-        // Background enrichment (SearchResultEnrichment) handles artwork & TMDB localization
-        // asynchronously for visible cards without blocking the search spinner.
-        let failedTargetCount = targetResults.filter { !$0.succeeded }.count
-        let aniListResults = await aniListSearch
-        var addonResults = targetResults.flatMap { $0.items }
-        if AniListSettings.hidesCinemetaDuplicates, !aniListResults.items.isEmpty {
-            // Cinemeta's copy of an anime AniList found too.
-            addonResults.removeAll { $0.isFromAddon != true && aniListResults.matches($0) }
-        }
-        // AniList's cards keep their own id and nothing else: merging them with an add-on's
-        // copy would hand them its IMDb id.
-        let deduplicated = aniListResults.items + Self.deduplicatedSearchResults(addonResults)
-        cacheMetadata(deduplicated, context: metadataContext)
-        // A search AniList didn't answer is not kept, so asking again reaches AniList.
-        let isComplete = missingManifestCount == 0 && failedTargetCount == 0 && !aniListResults.failed
-        logCatalogSearchOutcome(
-            configuredManifests: configuredManifestCount,
-            decodedManifests: decodedManifestCount,
-            missingManifests: missingManifestCount,
-            advertisedCatalogs: advertisedCatalogCount,
-            searchCapableCatalogs: searchCapableCatalogCount,
-            selectedTargets: targets.count,
-            failedTargets: failedTargetCount,
-            totalResults: deduplicated.count,
-            isComplete: isComplete
-        )
-        return CatalogSearchOutcome(results: deduplicated, isComplete: isComplete)
     }
 
     /// Search sources can identify the same title differently (for example,
@@ -3702,6 +4060,91 @@ final class CinemetaCatalogRepository: CatalogRepository {
         return baseURL
     }
 
+    func cachedRateLimitHost(
+        forAddonId addonId: String?,
+        contentType: String?,
+        catalogId: String?
+    ) async -> String? {
+        let raw = addonId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        if raw.hasPrefix("http://") || raw.hasPrefix("https://"),
+           let directURL = URL(string: raw) {
+            return directURL.host?.lowercased()
+        }
+
+        var extractedManifestId: String?
+        if raw.hasPrefix("addon:") {
+            let components = raw.components(separatedBy: ":")
+            if components.count >= 3,
+               let schemeIndex = components.firstIndex(where: { $0 == "http" || $0 == "https" }) {
+                let urlString = components[schemeIndex...].joined(separator: ":")
+                if let url = URL(string: urlString) {
+                    return url.host?.lowercased()
+                }
+            }
+            if components.count >= 2 {
+                extractedManifestId = components[1]
+            }
+        }
+
+        var candidateManifestURLs: [URL] = []
+        candidateManifestURLs.append(contentsOf: Self.configuredStreamAddonManifestURLs)
+        let allPrefURLs = Self.configuredStreamAddonPreferences.compactMap {
+            Self.normalizedManifestURL(from: $0.url)
+        }
+        for url in allPrefURLs where !candidateManifestURLs.contains(url) {
+            candidateManifestURLs.append(url)
+        }
+
+        var firstIdMatchHost: String?
+        for manifestURL in candidateManifestURLs {
+            if manifestURL.absoluteString == raw ||
+               manifestURL.deletingLastPathComponent().absoluteString == raw {
+                return manifestURL.host?.lowercased()
+            }
+            guard let entry = await StremioManifestDataCache.shared.cachedDataEntry(for: manifestURL),
+                  let manifest = try? JSONDecoder().decode(AddonManifest.self, from: entry.data) else {
+                continue
+            }
+            if !raw.isEmpty,
+               (manifest.id == raw ||
+                manifest.id.caseInsensitiveCompare(raw) == .orderedSame ||
+                (extractedManifestId != nil && manifest.id.caseInsensitiveCompare(extractedManifestId!) == .orderedSame)) {
+                guard let catalogId, !catalogId.isEmpty else {
+                    return manifestURL.host?.lowercased()
+                }
+                if Self.manifest(manifest, hasCatalog: catalogId, contentType: contentType) {
+                    return manifestURL.host?.lowercased()
+                }
+                if firstIdMatchHost == nil {
+                    firstIdMatchHost = manifestURL.host?.lowercased()
+                }
+            }
+        }
+        if let firstIdMatchHost { return firstIdMatchHost }
+
+        if Self.isCinemetaEnabled,
+           (raw == Self.cinemetaAddonId ||
+            raw.caseInsensitiveCompare("cinemeta") == .orderedSame ||
+            raw.caseInsensitiveCompare("com.linvo.cinemeta") == .orderedSame) {
+            return baseURL.host?.lowercased()
+        }
+
+        if let catalogId, !catalogId.isEmpty {
+            for manifestURL in candidateManifestURLs {
+                guard let entry = await StremioManifestDataCache.shared.cachedDataEntry(for: manifestURL),
+                      let manifest = try? JSONDecoder().decode(AddonManifest.self, from: entry.data) else {
+                    continue
+                }
+                if Self.manifest(manifest, hasCatalog: catalogId, contentType: contentType) {
+                    return manifestURL.host?.lowercased()
+                }
+            }
+        }
+
+        return nil
+    }
+
     private func fetchCatalog(
         sourceBaseURL: URL? = nil,
         type: String,
@@ -3724,10 +4167,13 @@ final class CinemetaCatalogRepository: CatalogRepository {
 
     private func fetch<T: Decodable>(_ url: URL) async throws -> T {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8
+        // A plugin's virtual add-on (a CloudStream extension's site) may take longer.
+        let virtual = PluginAddonRegistry.isVirtualAddon(url)
+        request.timeoutInterval = virtual ? PluginAddonURLProtocol.requestTimeout : 8
         request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        let session = virtual && Self.networkSessionOverrideForTesting == nil ? PluginAddonURLProtocol.session : Self.sessionForRequests
         // Catalog and meta GETs to add-ons are conditional (AddonHTTPCache); others are unchanged.
-        let data = try await AddonHTTPCache.data(for: request, session: Self.sessionForRequests)
+        let data = try await AddonHTTPCache.data(for: request, session: session)
         // Each concurrent add-on request gets its own decoder.
         do {
             return try JSONDecoder().decode(T.self, from: data)
@@ -3747,7 +4193,7 @@ struct CinemetaCatalogResponse: Decodable {
 /// The slice of a Stremio manifest the home screen needs: identity plus the
 /// catalog list (user-configured add-ons like MDBList expose their custom
 /// catalogs — Marvel, actors, lists — here).
-private struct AddonManifest: Decodable, @unchecked Sendable {
+private struct AddonManifest: Decodable, SubtitleManifestCapable, @unchecked Sendable {
     let id: String
     let name: String?
     let types: [String]?
@@ -3760,6 +4206,10 @@ private struct AddonManifest: Decodable, @unchecked Sendable {
         name?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 
+    var hasSubtitlesResource: Bool {
+        (resources ?? []).contains { $0.name.caseInsensitiveCompare("subtitles") == .orderedSame }
+    }
+
     // Work around an Xcode 27 beta LICM optimizer crash in this small manifest loop.
     @_optimize(none)
     func supportsResource(_ name: String, type: String, id: String) -> Bool {
@@ -3770,6 +4220,20 @@ private struct AddonManifest: Decodable, @unchecked Sendable {
             if resource.name.caseInsensitiveCompare(name) == .orderedSame,
                resource.supportsType(type, fallbackTypes: fallbackTypes),
                resource.supportsId(id, fallbackPrefixes: fallbackPrefixes) {
+                return true
+            }
+        }
+        return false
+    }
+
+    @_optimize(none)
+    func hasExplicitSubtitlePrefix(for id: String, type: String) -> Bool {
+        guard let resources, !resources.isEmpty else { return false }
+        let fallbackTypes = types ?? []
+        let fallbackPrefixes = idPrefixes ?? []
+        for resource in resources where resource.name.caseInsensitiveCompare("subtitles") == .orderedSame {
+            guard resource.supportsType(type, fallbackTypes: fallbackTypes) else { continue }
+            if resource.matchesExplicitPrefix(id, fallbackPrefixes: fallbackPrefixes) {
                 return true
             }
         }
@@ -3875,6 +4339,12 @@ private struct AddonManifestResource: Decodable {
     func supportsId(_ id: String, fallbackPrefixes: [String]) -> Bool {
         let prefixes = (idPrefixes?.isEmpty == false) ? (idPrefixes ?? []) : fallbackPrefixes
         guard !prefixes.isEmpty else { return true }
+        return prefixes.contains { id.lowercased().hasPrefix($0.lowercased()) }
+    }
+
+    func matchesExplicitPrefix(_ id: String, fallbackPrefixes: [String]) -> Bool {
+        let prefixes = (idPrefixes?.isEmpty == false) ? (idPrefixes ?? []) : fallbackPrefixes
+        guard !prefixes.isEmpty else { return false }
         return prefixes.contains { id.lowercased().hasPrefix($0.lowercased()) }
     }
 }
@@ -4529,6 +4999,34 @@ class MockCatalogRepository: CatalogRepository {
         CatalogSearchOutcome(results: try await search(query: query), isComplete: true)
     }
 
+    func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let outcome = try await self.searchWithOutcome(query: query)
+                    guard !Task.isCancelled else {
+                        continuation.finish()
+                        return
+                    }
+                    continuation.yield(CatalogSearchProgress(
+                        results: outcome.results,
+                        isFinal: true,
+                        isComplete: outcome.isComplete,
+                        reason: outcome.reason
+                    ))
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
+
     func browseCatalog(
         contentType: String,
         catalogId: String,
@@ -4709,5 +5207,552 @@ private final class FirstValue<T>: @unchecked Sendable {
         self.continuation = nil
         lock.unlock()
         continuation.resume(returning: value)
+    }
+}
+
+struct SubtitleLookupContext: Equatable, Sendable {
+    let tmdbId: Int?
+    let title: String?
+    let year: Int?
+    let season: Int?
+    let episode: Int?
+    let filename: String?
+
+    init(
+        tmdbId: Int? = nil,
+        title: String? = nil,
+        year: Int? = nil,
+        season: Int? = nil,
+        episode: Int? = nil,
+        filename: String? = nil
+    ) {
+        self.tmdbId = tmdbId
+        self.title = title
+        self.year = year
+        self.season = season
+        self.episode = episode
+        self.filename = filename
+    }
+}
+
+protocol SubtitleManifestCapable {
+    var hasSubtitlesResource: Bool { get }
+    func supportsResource(_ name: String, type: String, id: String) -> Bool
+    func hasExplicitSubtitlePrefix(for id: String, type: String) -> Bool
+}
+
+extension SubtitleManifestCapable {
+    var hasSubtitlesResource: Bool { true }
+}
+
+struct SubtitleQueryPlan: Equatable, Sendable {
+    enum Strategy: Equatable, Sendable {
+        case standard
+        case anime
+        case addonPrefixed
+    }
+
+    let rawID: String
+    let subtitleType: String
+    let strategy: Strategy
+    let isSynthetic: Bool
+    let candidates: [String]
+    let animeAlternatives: [String]
+    let pluginVideoID: String?
+
+    func requestID(
+        for manifest: any SubtitleManifestCapable,
+        allowSyntheticExtrasFallback: Bool = false
+    ) -> String? {
+        guard manifest.hasSubtitlesResource else { return nil }
+        switch strategy {
+        case .anime:
+            if manifest.supportsResource("subtitles", type: subtitleType, id: rawID) {
+                return rawID
+            }
+            return animeAlternatives.first {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }
+        case .addonPrefixed:
+            if manifest.hasExplicitSubtitlePrefix(for: rawID, type: subtitleType) {
+                return rawID
+            }
+            if let match = candidates.first(where: {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }) {
+                return match
+            }
+            return animeAlternatives.first {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }
+        case .standard:
+            if let match = candidates.first(where: {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }) {
+                return match
+            }
+            if isSynthetic && candidates.isEmpty && allowSyntheticExtrasFallback
+                && manifest.supportsResource("subtitles", type: subtitleType, id: rawID) {
+                return rawID
+            }
+            return animeAlternatives.first {
+                manifest.supportsResource("subtitles", type: subtitleType, id: $0)
+            }
+        }
+    }
+}
+
+enum SubtitleLookupResolver {
+    private static let syntheticPrefixes = [
+        "plex-", "plex:", "jellyfin-", "jellyfin:", "emby-", "emby:", "cloud:", "iptv-vod:", "iptv:", "smb:"
+    ]
+    private static let videoExtensions: Set<String> = [
+        "mkv", "mp4", "avi", "mov", "webm", "ts", "m4v", "wmv", "iso", "img", "mpg", "mpeg", "flv", "m2ts"
+    ]
+
+    static func isSyntheticPlaybackID(_ id: String) -> Bool {
+        let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return syntheticPrefixes.contains { lower.hasPrefix($0) }
+    }
+
+    private static func isCloudID(_ id: String) -> Bool {
+        id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("cloud:")
+    }
+
+    static func parseMediaFilename(_ filename: String, parentPath: String = "") -> ParsedMediaName? {
+        let trimmed = filename.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let ext = (trimmed as NSString).pathExtension.lowercased()
+        let parseInput = videoExtensions.contains(ext) ? trimmed : "\(trimmed).mkv"
+        return MediaFilenameParser.parse(filename: parseInput, parentPath: parentPath)
+    }
+
+    static func cleanTitleSearchTarget(
+        title: String?,
+        year: Int?,
+        filename: String?,
+        isSeries: Bool
+    ) -> [(title: String, year: Int?, isSeries: Bool)] {
+        var targets: [(title: String, year: Int?, isSeries: Bool)] = []
+        var seen = Set<String>()
+
+        func appendTarget(_ rawTitle: String, _ targetYear: Int?, _ targetSeries: Bool) {
+            let clean = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return }
+            let key = "\(targetSeries)|\(clean.lowercased())|\(targetYear ?? -1)"
+            if seen.insert(key).inserted {
+                targets.append((clean, targetYear, targetSeries))
+            }
+        }
+
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            let ext = (title as NSString).pathExtension.lowercased()
+            let looksLikeReleaseFilename = videoExtensions.contains(ext)
+                || (!title.contains(" ") && title.contains("."))
+            if looksLikeReleaseFilename, let parsed = parseMediaFilename(title) {
+                appendTarget(parsed.title, year ?? parsed.year, isSeries || parsed.isSeries)
+            } else {
+                let (strippedTitle, parenYear) = strippingTrailingYear(from: title)
+                appendTarget(strippedTitle, year ?? parenYear, isSeries)
+            }
+        }
+
+        if let filename = filename?.trimmingCharacters(in: .whitespacesAndNewlines), !filename.isEmpty,
+           let parsed = parseMediaFilename(filename) {
+            appendTarget(parsed.title, year ?? parsed.year, isSeries || parsed.isSeries)
+        }
+
+        return targets
+    }
+
+    private static func strippingTrailingYear(from title: String) -> (String, Int?) {
+        let pattern = #"^(.*?)\s*[\(\[]?(19\d{2}|20\d{2})[\)\]]?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+              let nameRange = Range(match.range(at: 1), in: title),
+              let yearRange = Range(match.range(at: 2), in: title),
+              let parsedYear = Int(title[yearRange]) else {
+            return (title, nil)
+        }
+        let cleaned = String(title[nameRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count >= 2 else { return (title, nil) }
+        return (cleaned, parsedYear)
+    }
+
+    static func resolvePlan(
+        id: String,
+        type: String,
+        filename: String? = nil,
+        context: SubtitleLookupContext? = nil,
+        manifests: [any SubtitleManifestCapable] = [],
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String? = { tmdbId, type in
+            await CinemetaCatalogRepository.resolveImdbFromTmdb(tmdbId: tmdbId, type: type)
+        },
+        resolveSimklToImdb: @escaping @Sendable (String, String) async -> String? = { simklID, type in
+            await SimklDetailsService.resolveImdbID(simklID: simklID, type: type)
+        },
+        resolveTraktToImdb: @escaping @Sendable (String, Bool) async -> String? = { slug, isSeries in
+            await TraktDetailsService.resolveImdbFromSlug(slug, isSeries: isSeries)
+        },
+        resolveWetrakrToImdb: @escaping @Sendable (String, Bool) async -> String? = { wetrakrID, isSeries in
+            guard let token = WeTrakrRuntimeSession.authenticatedState()?.accessToken,
+                  !token.isEmpty else { return nil }
+            let clientID = WeTrakrConfig.clientID(in: ProfileSettings.current)
+            return await WeTrakrProgressService.resolveExternalID(
+                wetrakrID: wetrakrID,
+                isSeries: isSeries,
+                token: token,
+                clientID: clientID
+            )
+        },
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String? = { title, year, isSeries in
+            await CinemetaCatalogRepository.resolveBestImdbFromCinemetaSearch(
+                title: title,
+                year: year,
+                isSeries: isSeries
+            )
+        },
+        resolveAnimeAlternatives: @escaping @Sendable (String) async -> [String] = { videoId in
+            await AniListStreamIds.alternatives(for: videoId)
+        },
+        resolveCinemetaAnimeAlternatives: @escaping @Sendable (String) async -> [String] = { videoId in
+            await AniListStreamIds.cinemetaAlternatives(for: videoId)
+        }
+    ) async -> SubtitleQueryPlan {
+        let baseId = StreamsRepository.baseContentId(from: id)
+        let idSE = StreamsRepository.seasonEpisode(fromVideoId: id)
+        let effectiveFilename = filename ?? context?.filename
+        let parsedFilename = effectiveFilename.flatMap { parseMediaFilename($0) }
+        let cloudFile = isCloudID(baseId)
+        let season = idSE.season ?? context?.season ?? (cloudFile ? parsedFilename?.season : nil)
+        let episode = idSE.episode ?? context?.episode ?? (cloudFile ? parsedFilename?.episode : nil)
+        let inferredSeries = NuvioMeta.isSeriesType(type)
+            || (cloudFile && season != nil && episode != nil)
+        let subtitleType = inferredSeries ? "series" : "movie"
+
+        func appendingEpisode(_ rootId: String) -> String {
+            guard subtitleType == "series",
+                  let season, let episode,
+                  season >= 0, episode > 0,
+                  StreamsRepository.seasonEpisode(fromVideoId: rootId).season == nil else {
+                return rootId
+            }
+            return "\(rootId):\(season):\(episode)"
+        }
+
+        if AniListMetaBuilder.isAniListID(id) || AnimeSource.isOtherSourceTitle(id) {
+            let someoneNeeds = manifests.contains {
+                $0.hasSubtitlesResource && !$0.supportsResource("subtitles", type: subtitleType, id: id)
+            }
+            let alternatives = someoneNeeds ? await resolveAnimeAlternatives(id) : []
+            let pluginID = alternatives.first { $0.hasPrefix("tt") } ?? id
+            return SubtitleQueryPlan(
+                rawID: id,
+                subtitleType: subtitleType,
+                strategy: .anime,
+                isSynthetic: false,
+                candidates: [id],
+                animeAlternatives: alternatives,
+                pluginVideoID: pluginID
+            )
+        }
+
+        if let addonImdb = StreamsRepository.imdbRequestID(forAddonPrefixed: id) {
+            let canonicalAddonImdb = appendingEpisode(addonImdb)
+            let someoneNeeds = manifests.contains {
+                $0.hasSubtitlesResource && !$0.supportsResource("subtitles", type: subtitleType, id: canonicalAddonImdb)
+            }
+            let animeAlts = someoneNeeds ? await resolveCinemetaAnimeAlternatives(canonicalAddonImdb) : []
+            return SubtitleQueryPlan(
+                rawID: id,
+                subtitleType: subtitleType,
+                strategy: .addonPrefixed,
+                isSynthetic: false,
+                candidates: [canonicalAddonImdb],
+                animeAlternatives: animeAlts,
+                pluginVideoID: canonicalAddonImdb
+            )
+        }
+
+        if let directImdb = NuvioMeta.canonicalImdbID(from: baseId) {
+            let canonical = appendingEpisode(directImdb)
+            let someoneNeeds = manifests.contains {
+                $0.hasSubtitlesResource && !$0.supportsResource("subtitles", type: subtitleType, id: canonical)
+            }
+            let animeAlts = someoneNeeds ? await resolveCinemetaAnimeAlternatives(canonical) : []
+            return SubtitleQueryPlan(
+                rawID: id,
+                subtitleType: subtitleType,
+                strategy: .standard,
+                isSynthetic: false,
+                candidates: [canonical],
+                animeAlternatives: animeAlts,
+                pluginVideoID: canonical
+            )
+        }
+
+        let isSynthetic = isSyntheticPlaybackID(baseId)
+        let lowerBase = baseId.lowercased()
+        let tmdbNum: Int? = lowerBase.hasPrefix("tmdb:")
+            ? Int(baseId.dropFirst(5))
+            : context?.tmdbId
+
+        var imdb: String? = nil
+        if let tmdbNum, tmdbNum > 0 {
+            imdb = await resolveTmdbToImdb(tmdbNum, subtitleType)
+        } else if lowerBase.hasPrefix("simkl:") {
+            imdb = await resolveSimklToImdb(String(baseId.dropFirst(6)), subtitleType)
+        } else if lowerBase.hasPrefix("trakt:") {
+            imdb = await resolveTraktToImdb(String(baseId.dropFirst(6)), subtitleType == "series")
+        } else if lowerBase.hasPrefix("wetrakr:") {
+            imdb = await resolveWetrakrToImdb(String(baseId.dropFirst(8)), subtitleType == "series")
+        }
+
+        if imdb == nil {
+            let targets = cleanTitleSearchTarget(
+                title: context?.title,
+                year: context?.year,
+                filename: effectiveFilename,
+                isSeries: subtitleType == "series"
+            )
+            for target in targets {
+                guard !Task.isCancelled else { break }
+                if let found = await resolveTitleToImdb(target.title, target.year, target.isSeries) {
+                    imdb = found
+                    break
+                }
+            }
+        }
+
+        let resolvedImdb = imdb
+            .flatMap(NuvioMeta.canonicalImdbID(from:))
+            .map(appendingEpisode)
+        let resolvedTmdb = tmdbNum
+            .flatMap { $0 > 0 ? appendingEpisode("tmdb:\($0)") : nil }
+
+        var candidates: [String] = []
+        for candidate in [resolvedImdb, resolvedTmdb, isSynthetic ? nil : id].compactMap({ $0 }) {
+            if !candidates.contains(candidate) {
+                candidates.append(candidate)
+            }
+        }
+        let pluginID = resolvedImdb ?? resolvedTmdb ?? (isSynthetic ? nil : id)
+
+        return SubtitleQueryPlan(
+            rawID: id,
+            subtitleType: subtitleType,
+            strategy: .standard,
+            isSynthetic: isSynthetic,
+            candidates: candidates,
+            animeAlternatives: [],
+            pluginVideoID: pluginID
+        )
+    }
+}
+
+/// Shared metadata/artwork enrichment resolver for Cloud files, synthetic
+/// library titles missing server posters, and Continue Watching repair passes.
+enum MetadataFallbackResolver {
+    static let defaultTimeoutSeconds: TimeInterval = 1.5
+
+    static func metahubFallbackPosterURL(for imdbID: String) -> String {
+        "https://images.metahub.space/poster/small/\(imdbID)/img"
+    }
+
+    static func ensurePosterIfIMDbPresent(_ meta: NuvioMeta) -> NuvioMeta {
+        if let existing = meta.posterUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty {
+            return meta
+        }
+        guard let imdb = (meta.imdbId.flatMap(NuvioMeta.canonicalImdbID(from:))
+            ?? NuvioMeta.canonicalImdbID(from: meta.id)) else {
+            return meta
+        }
+        return meta.withPosterUrl(metahubFallbackPosterURL(for: imdb))
+    }
+
+    static func searchTargets(
+        title: String?,
+        year: Int?,
+        filename: String?,
+        extraTitles: [String] = [],
+        isSeries: Bool,
+        excludingRawID rawID: String
+    ) -> [(title: String, year: Int?, isSeries: Bool)] {
+        var combined: [(title: String, year: Int?, isSeries: Bool)] = []
+        var seen = Set<String>()
+
+        func appendFrom(_ targets: [(title: String, year: Int?, isSeries: Bool)]) {
+            for target in targets {
+                let clean = target.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty,
+                      clean.caseInsensitiveCompare(rawID) != .orderedSame,
+                      !SubtitleLookupResolver.isSyntheticPlaybackID(clean) else { continue }
+                let key = "\(target.isSeries)|\(clean.lowercased())|\(target.year ?? -1)"
+                if seen.insert(key).inserted {
+                    combined.append((clean, target.year, target.isSeries))
+                }
+            }
+        }
+
+        appendFrom(SubtitleLookupResolver.cleanTitleSearchTarget(
+            title: title,
+            year: year,
+            filename: filename,
+            isSeries: isSeries
+        ))
+        for extra in extraTitles {
+            appendFrom(SubtitleLookupResolver.cleanTitleSearchTarget(
+                title: extra,
+                year: year,
+                filename: nil,
+                isSeries: isSeries
+            ))
+        }
+        return combined
+    }
+
+    static func resolve(
+        id: String,
+        type: String,
+        baseMeta: NuvioMeta? = nil,
+        filename: String? = nil,
+        extraTitles: [String] = [],
+        timeoutSeconds: TimeInterval? = nil,
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String? = { tmdbId, metaType in
+            await CinemetaCatalogRepository.resolveImdbFromTmdb(tmdbId: tmdbId, type: metaType)
+        },
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String? = { title, year, isSeries in
+            await CinemetaCatalogRepository.resolveBestImdbFromCinemetaSearch(
+                title: title,
+                year: year,
+                isSeries: isSeries
+            )
+        },
+        fetchMetadata: @escaping @Sendable (String, String) async -> NuvioMeta? = { lookupID, lookupType in
+            try? await CinemetaCatalogRepository().getMetadata(id: lookupID, type: lookupType)
+        }
+    ) async -> NuvioMeta? {
+        guard !Task.isCancelled else { return nil }
+        if let timeoutSeconds, timeoutSeconds > 0 {
+            enum Outcome {
+                case completed(NuvioMeta?)
+                case timedOut
+            }
+            return await withTaskGroup(of: Outcome.self) { group in
+                group.addTask {
+                    let result = await resolveCore(
+                        id: id,
+                        type: type,
+                        baseMeta: baseMeta,
+                        filename: filename,
+                        extraTitles: extraTitles,
+                        resolveTmdbToImdb: resolveTmdbToImdb,
+                        resolveTitleToImdb: resolveTitleToImdb,
+                        fetchMetadata: fetchMetadata
+                    )
+                    return .completed(result)
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                    return .timedOut
+                }
+                defer { group.cancelAll() }
+                while let first = await group.next() {
+                    switch first {
+                    case .completed(let resolved):
+                        return resolved
+                    case .timedOut:
+                        return nil
+                    }
+                }
+                return nil
+            }
+        }
+        return await resolveCore(
+            id: id,
+            type: type,
+            baseMeta: baseMeta,
+            filename: filename,
+            extraTitles: extraTitles,
+            resolveTmdbToImdb: resolveTmdbToImdb,
+            resolveTitleToImdb: resolveTitleToImdb,
+            fetchMetadata: fetchMetadata
+        )
+    }
+
+    private static func resolveCore(
+        id: String,
+        type: String,
+        baseMeta: NuvioMeta?,
+        filename: String?,
+        extraTitles: [String],
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String?,
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String?,
+        fetchMetadata: @escaping @Sendable (String, String) async -> NuvioMeta?
+    ) async -> NuvioMeta? {
+        guard !Task.isCancelled else { return nil }
+        let baseId = StreamsRepository.baseContentId(from: id)
+        let isSeries = baseMeta?.isSeries == true || NuvioMeta.isSeriesType(type)
+        let metaType = isSeries ? "series" : "movie"
+
+        if let directImdb = baseMeta?.imdbId.flatMap(NuvioMeta.canonicalImdbID(from:))
+            ?? NuvioMeta.canonicalImdbID(from: baseId) {
+            if let fetched = await fetchMetadata(directImdb, metaType) {
+                return ensurePosterIfIMDbPresent(fetched)
+            }
+            return baseMeta.map { ensurePosterIfIMDbPresent($0.withImdbId(directImdb)) }
+        }
+
+        let lowerBase = baseId.lowercased()
+        let tmdbNum: Int? = lowerBase.hasPrefix("tmdb:")
+            ? Int(baseId.dropFirst(5))
+            : baseMeta?.tmdbId
+        if let tmdbNum, tmdbNum > 0 {
+            if let imdb = await resolveTmdbToImdb(tmdbNum, metaType),
+               let canonicalImdb = NuvioMeta.canonicalImdbID(from: imdb) {
+                if let fetched = await fetchMetadata(canonicalImdb, metaType) {
+                    return ensurePosterIfIMDbPresent(fetched.withTmdbId(fetched.tmdbId ?? tmdbNum))
+                }
+                return ensurePosterIfIMDbPresent(
+                    (baseMeta ?? NuvioMeta(id: canonicalImdb, name: baseMeta?.name ?? canonicalImdb, type: metaType))
+                        .withImdbId(canonicalImdb)
+                        .withTmdbId(tmdbNum)
+                )
+            }
+            if let tmdbFetched = await fetchMetadata("tmdb:\(tmdbNum)", metaType) {
+                return ensurePosterIfIMDbPresent(tmdbFetched)
+            }
+        }
+
+        let targets = searchTargets(
+            title: baseMeta?.name,
+            year: baseMeta?.year,
+            filename: filename,
+            extraTitles: extraTitles,
+            isSeries: isSeries,
+            excludingRawID: baseId
+        )
+        for target in targets {
+            guard !Task.isCancelled else { break }
+            let targetType = target.isSeries ? "series" : "movie"
+            if let imdb = await resolveTitleToImdb(target.title, target.year, target.isSeries),
+               let canonicalImdb = NuvioMeta.canonicalImdbID(from: imdb) {
+                if let fetched = await fetchMetadata(canonicalImdb, targetType) {
+                    return ensurePosterIfIMDbPresent(fetched)
+                }
+                return NuvioMeta(
+                    id: canonicalImdb,
+                    name: target.title,
+                    posterUrl: metahubFallbackPosterURL(for: canonicalImdb),
+                    imdbId: canonicalImdb,
+                    tmdbId: nil,
+                    type: targetType,
+                    year: target.year
+                )
+            }
+        }
+
+        return nil
     }
 }

@@ -436,7 +436,7 @@ struct PlayerLoadingOverlay: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "timer")
                                         .font(.system(size: 14, weight: .semibold))
-                                    Text(formattedElapsedTime(elapsed))
+                                    Text(Self.formattedElapsedTime(elapsed))
                                         .font(.system(size: 16, weight: .semibold, design: .monospaced))
                                 }
                                 .foregroundColor(Color.white.opacity(0.75))
@@ -631,7 +631,7 @@ struct PlayerLoadingOverlay: View {
         }
     }
 
-    private func formattedElapsedTime(_ elapsed: TimeInterval) -> String {
+    static func formattedElapsedTime(_ elapsed: TimeInterval) -> String {
         if elapsed < 60 {
             return String(format: "%.1fs", elapsed)
         } else {

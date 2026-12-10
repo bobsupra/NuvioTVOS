@@ -1,5 +1,8 @@
 import Darwin
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 // MARK: - Segment Provider Protocol
 
@@ -430,6 +433,14 @@ final class HLSLocalServer: @unchecked Sendable {
         return URL(string: "http://127.0.0.1:\(port)/\(pathToken)/\(livePlaylistPrefix)master_hdr.m3u8")
     }
 
+    /// AE#1143: whether the primary master names DV in SUPPLEMENTAL-CODECS, the one thing the reduced
+    /// master drops. Without it the two masters offer the panel the same variant.
+    var masterCarriesSupplementalCodecs: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return provider?.masterSupplementalCodecs != nil
+    }
+
     /// Numeric address of the peer on an accepted connection, or nil if the socket is already gone (#227 diag).
     static func peerAddress(of fd: Int32) -> String? {
         var storage = sockaddr_storage()
@@ -488,6 +499,13 @@ final class HLSLocalServer: @unchecked Sendable {
     /// Bumped by every start and stop, so an accept loop from an earlier start exits even when a
     /// later start has cleared `shouldStop` again.
     private var listenGeneration: UInt64 = 0
+    /// AE#1217: the accept loop of the current generation lost its listener without a stop. iOS
+    /// reclaims the sockets of an app it suspends, and the loop then exits on EBADF while `port` and
+    /// every URL still describe a live server. `ensureListening()` binds the same port again.
+    private var listenerLost = false
+    /// Every running server checks its own listener when the app comes back, the subtitle proxy and the
+    /// origin relay included, which no engine hook reaches (AE#1217 review).
+    private var foregroundObserver: NSObjectProtocol?
     private var clientFds = Set<Int32>()
 
     /// Audit SUB-107: whether `pathToken` is registered with the log redactor. The token is the
@@ -548,6 +566,61 @@ final class HLSLocalServer: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         return servedMediaBytes
+    }
+
+    /// AE#1150: init and media segment requests from an AirPlay receiver, meaning a peer that is
+    /// neither loopback nor one of this device's own addresses. `servedMediaBytes` cannot answer
+    /// "did the receiver start": the sender's own player fetches from this server over the LAN
+    /// address too (field log: the iPhone pulled `init.mp4` and `seg52.mp4` from its own LAN IP while
+    /// the receiver refused the master), and a session that played locally before the hop has served
+    /// segments long ago. A count, so the watchdog can compare against the moment it was armed.
+    private var receiverMediaRequests = 0
+    var receiverMediaRequestCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return receiverMediaRequests
+    }
+
+    private func noteMediaRequest(peer: String?) {
+        stateLock.lock(); servedMediaBytes = true; stateLock.unlock()
+        guard let peer, Self.isReceiverPeer(peer, ownAddresses: Self.ownIPAddresses()) else { return }
+        stateLock.lock(); receiverMediaRequests += 1; stateLock.unlock()
+    }
+
+    /// Whether a peer is another device: not loopback, not one of `ownAddresses` (AE#1150). The
+    /// addresses are read only for a peer that is not loopback, so local playback walks no interfaces.
+    static func isReceiverPeer(_ peer: String, ownAddresses: @autoclosure () -> Set<String>) -> Bool {
+        let bare = bareAddress(peer)
+        if bare.hasPrefix("127.") || bare == "::1" { return false }
+        return !ownAddresses().contains(bare)
+    }
+
+    /// The address without an IPv6 zone and without the IPv4-mapped prefix, so both sides compare.
+    static func bareAddress(_ address: String) -> String {
+        var bare = address.lowercased()
+        if let zone = bare.firstIndex(of: "%") { bare = String(bare[..<zone]) }
+        if bare.hasPrefix("::ffff:"), bare.contains(".") { bare = String(bare.dropFirst("::ffff:".count)) }
+        return bare
+    }
+
+    /// Every address on this device's interfaces, read at the moment of the call (AE#1150). Read per
+    /// request rather than cached, since the device can join another network mid-session.
+    static func ownIPAddresses() -> Set<String> {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+        defer { freeifaddrs(ifaddr) }
+        var addresses: Set<String> = []
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            guard let sa = ptr.pointee.ifa_addr,
+                  sa.pointee.sa_family == UInt8(AF_INET) || sa.pointee.sa_family == UInt8(AF_INET6) else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(sa, socklen_t(sa.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let terminator = host.firstIndex(of: 0) ?? host.endIndex
+            addresses.insert(bareAddress(String(decoding: host[..<terminator].map { UInt8(bitPattern: $0) },
+                                                as: UTF8.self)))
+        }
+        return addresses
     }
 
     /// AE#682: how long `iframe.m3u8` waits for the first media segment request when the rendition is
@@ -676,6 +749,29 @@ final class HLSLocalServer: @unchecked Sendable {
     // MARK: - Lifecycle
 
     func start() throws {
+        try bindAndListen(port: 0, rebindGeneration: nil)
+        #if os(iOS)
+        let observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.ensureListening()
+        }
+        stateLock.lock()
+        let previous = foregroundObserver
+        foregroundObserver = observer
+        stateLock.unlock()
+        if let previous { NotificationCenter.default.removeObserver(previous) }
+        #endif
+    }
+
+    /// `port` 0 lets the kernel pick one; a rebind after a reclaimed listener asks for the old one, so
+    /// the URLs AVPlayer and a receiver already hold stay valid.
+    ///
+    /// `rebindGeneration` is the generation `ensureListening()` retired the lost listener at. The new
+    /// listener is committed only while it is still current: a `stop()` that landed while the socket
+    /// was being bound moved it, and that stop wins (AE#1217 review). Otherwise the rebind undid the
+    /// stop and left a listener on 0.0.0.0 that nobody would ever close.
+    private func bindAndListen(port requestedPort: UInt16, rebindGeneration: UInt64?) throws {
         // SOCK_STREAM = TCP, IPPROTO_TCP = 6.
         let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         guard fd >= 0 else {
@@ -696,7 +792,7 @@ final class HLSLocalServer: @unchecked Sendable {
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0 // kernel picks ephemeral
+        addr.sin_port = requestedPort.bigEndian // 0: kernel picks ephemeral
         // Bind all interfaces (not just loopback) so an AirPlay receiver can reach the stream over the LAN
         // via the device's WiFi IP (#86, DrHurt). Local playback still uses 127.0.0.1; the URL host is only
         // swapped to the LAN IP while external playback is active. Ephemeral port, serves the current stream only.
@@ -740,9 +836,15 @@ final class HLSLocalServer: @unchecked Sendable {
         let assignedPort = UInt16(bigEndian: actual.sin_port)
 
         stateLock.lock()
+        if let rebindGeneration, shouldStop || listenGeneration != rebindGeneration {
+            stateLock.unlock()
+            close(fd)
+            throw HLSLocalServerError.stoppedDuringRebind
+        }
         listenFd = fd
         port = assignedPort
         shouldStop = false
+        listenerLost = false
         listenGeneration &+= 1
         let generation = listenGeneration
         if !tokenRegistered {
@@ -762,8 +864,92 @@ final class HLSLocalServer: @unchecked Sendable {
         accepter.start()
     }
 
+    /// AE#1217: true when the server listens, after binding its port again if iOS reclaimed the
+    /// listener while the app was suspended. False when it was stopped, never started, or the old port
+    /// could not be bound again; the caller then needs a new session. Cheap when nothing was lost.
+    @discardableResult
+    func ensureListening() -> Bool {
+        stateLock.lock()
+        if shouldStop || port == 0 { stateLock.unlock(); return false }
+        // Probed under the lock: the accept loop marks the loss under it before it closes the fd, so the
+        // number cannot belong to another socket while it is read here.
+        let lost = listenerLost || !Self.stillBound(listenFd, port: port)
+        let oldPort = port
+        if lost {
+            listenerLost = true
+            // The old loop leaves at its next generation check and closes its own fd.
+            listenGeneration &+= 1
+            listenFd = -1
+        }
+        let rebindGeneration = listenGeneration
+        stateLock.unlock()
+        guard lost else { return true }
+        do {
+            try bindAndListen(port: oldPort, rebindGeneration: rebindGeneration)
+            EngineLog.emit("[HLSLocalServer] listener was reclaimed; listening on port \(oldPort) again",
+                           category: .hlsServer)
+            return true
+        } catch HLSLocalServerError.stoppedDuringRebind {
+            return false
+        } catch {
+            stateLock.lock()
+            if listenGeneration == rebindGeneration { port = 0 }
+            stateLock.unlock()
+            EngineLog.emit("[HLSLocalServer] listener was reclaimed and port \(oldPort) could not be bound "
+                           + "again (\(error)); the session needs a new server", category: .hlsServer)
+            return false
+        }
+    }
+
+    /// Whether `fd` is still the socket bound to `port`. A reclaimed socket fails every socket call with
+    /// EBADF (TN2277). `SO_ACCEPTCONN` would be the direct question, but Darwin answers it with
+    /// ENOPROTOOPT for every socket, live ones included.
+    static func stillBound(_ fd: Int32, port: UInt16) -> Bool {
+        guard fd >= 0 else { return false }
+        var address = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let result = withUnsafeMutablePointer(to: &address) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+        }
+        return result == 0 && address.sin_family == sa_family_t(AF_INET)
+            && UInt16(bigEndian: address.sin_port) == port
+    }
+
+    private func currentPort() -> UInt16 {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return port
+    }
+
+    /// The accept loop's exit without a stop: noted so `ensureListening()` rebinds.
+    private func noteListenerLost(generation: UInt64, errno err: Int32) {
+        stateLock.lock()
+        let current = !shouldStop && listenGeneration == generation
+        if current { listenerLost = true }
+        let lostPort = port
+        stateLock.unlock()
+        guard current else { return }
+        EngineLog.emit("[HLSLocalServer] listener on port \(lostPort) lost (errno=\(err)); rebinding at the next "
+                       + "request for the server", category: .hlsServer)
+    }
+
+    #if DEBUG
+    /// TEST-ONLY: close the listener behind the accept loop, as iOS does to a suspended app.
+    func reclaimListenerForTesting() {
+        stateLock.lock()
+        let fd = listenFd
+        stateLock.unlock()
+        // The number stays allocated but no longer names the listening socket, which closes and frees
+        // the port: what a reclaimed listener looks like from here.
+        guard fd >= 0 else { return }
+        let null = open("/dev/null", O_RDONLY)
+        if null >= 0 { _ = dup2(null, fd); close(null) }
+    }
+    #endif
+
     func stop() {
         stateLock.lock()
+        let observer = foregroundObserver
+        foregroundObserver = nil
         shouldStop = true
         listenFd = -1
         listenGeneration &+= 1
@@ -783,6 +969,7 @@ final class HLSLocalServer: @unchecked Sendable {
         let unregisterToken = tokenRegistered
         tokenRegistered = false
         stateLock.unlock()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
         // Last, so a line still in flight from a connection being shut down is redacted too; the
         // token opens nothing once the listener is gone.
         defer { if unregisterToken { LogRedaction.unregister(pathToken) } }
@@ -811,7 +998,9 @@ final class HLSLocalServer: @unchecked Sendable {
             let ready = poll(&pfd, 1, Self.acceptPollMilliseconds)
             if ready == 0 { continue }
             if ready < 0 {
-                if errno == EINTR { continue }
+                let err = errno
+                if err == EINTR { continue }
+                noteListenerLost(generation: generation, errno: err)
                 return
             }
 
@@ -825,6 +1014,12 @@ final class HLSLocalServer: @unchecked Sendable {
             if clientFd < 0 {
                 let err = errno
                 if err == EBADF || err == EINVAL {
+                    noteListenerLost(generation: generation, errno: err)
+                    return
+                }
+                // A reclaimed listener can keep polling ready and answer ECONNABORTED forever.
+                if err == ECONNABORTED, !Self.stillBound(fd, port: currentPort()) {
+                    noteListenerLost(generation: generation, errno: err)
                     return
                 }
                 // EINTR / EAGAIN: spurious wakeup, retry. ECONNABORTED:
@@ -1115,7 +1310,8 @@ final class HLSLocalServer: @unchecked Sendable {
         EngineLog.emit("[HLSLocalServer] \(loggedRequest) fd=\(fd)", category: .hlsServer)
         // #227 diag: name each distinct client once, so an AirPlay session shows whether the receiver fetches
         // for itself (its own LAN address appears) or the sender pulls everything (only 127.0.0.1 / own IP).
-        if let peer = Self.peerAddress(of: fd) {
+        let peer = Self.peerAddress(of: fd)
+        if let peer {
             stateLock.lock()
             let isNewPeer = loggedPeers.insert(peer).inserted
             stateLock.unlock()
@@ -1341,7 +1537,7 @@ final class HLSLocalServer: @unchecked Sendable {
             return send200(fd: fd, path: normalizedPath, data: data, contentType: "video/mp4")
 
         case "/init.mp4":
-            stateLock.lock(); servedMediaBytes = true; stateLock.unlock()
+            noteMediaRequest(peer: peer)
             let data = provider?.initSegment() ?? Data()
             if data.isEmpty {
                 return send404(fd: fd, path: normalizedPath,
@@ -1367,7 +1563,7 @@ final class HLSLocalServer: @unchecked Sendable {
             }
             if normalizedPath.hasPrefix("/seg"),
                normalizedPath.hasSuffix(".mp4") {
-                stateLock.lock(); servedMediaBytes = true; stateLock.unlock()
+                noteMediaRequest(peer: peer)
                 let indexStr = normalizedPath.dropFirst(4).dropLast(4)
                 if let index = Int(indexStr), index >= 0 {
                     stateLock.lock()
@@ -2384,6 +2580,8 @@ enum HLSLocalServerError: Error, CustomStringConvertible, LocalizedError {
     case bind(errno: Int32)
     case listen(errno: Int32)
     case getsockname(errno: Int32)
+    /// A `stop()` landed while `ensureListening()` bound the port again; the stop stands.
+    case stoppedDuringRebind
 
     var description: String {
         switch self {
@@ -2391,6 +2589,7 @@ enum HLSLocalServerError: Error, CustomStringConvertible, LocalizedError {
         case .bind(let e):         return "HLSLocalServer: bind() failed (errno=\(e))"
         case .listen(let e):       return "HLSLocalServer: listen() failed (errno=\(e))"
         case .getsockname(let e):  return "HLSLocalServer: getsockname() failed (errno=\(e))"
+        case .stoppedDuringRebind: return "HLSLocalServer: stopped while its port was bound again"
         }
     }
 

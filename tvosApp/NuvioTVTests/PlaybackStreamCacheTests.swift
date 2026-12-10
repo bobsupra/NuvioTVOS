@@ -4852,4 +4852,317 @@ extension PlaybackStreamCacheTests {
         XCTAssertEqual(given, 7 * megabyte)
         PlaybackStreamDiskBudget.shared.lock.withLock { PlaybackStreamDiskBudget.shared.forget(current) }
     }
+
+    private static func dynamicRangeResponse(for request: URLRequest, totalLength: Int64, fillByte: UInt8 = 0x3A) -> PlaybackStreamCacheURLProtocol.Response {
+        let rangeHeader = request.value(forHTTPHeaderField: "Range") ?? "bytes=0-\(totalLength - 1)"
+        let spec = rangeHeader.replacingOccurrences(of: "bytes=", with: "")
+        let parts = spec.split(separator: "-", omittingEmptySubsequences: false)
+        let start = Int64(parts.first ?? "0") ?? 0
+        let end: Int64
+        if parts.count > 1, !parts[1].isEmpty, let parsedEnd = Int64(parts[1]) {
+            end = min(parsedEnd, totalLength - 1)
+        } else {
+            end = totalLength - 1
+        }
+        let length = max(0, Int(end - start + 1))
+        return PlaybackStreamCacheURLProtocol.Response(
+            data: Data(repeating: fillByte, count: length),
+            statusCode: 206,
+            contentRange: "bytes \(start)-\(end)/\(totalLength)"
+        )
+    }
+
+    func testAuxiliaryDistantGetDoesNotStealPlaybackAnchor() async throws {
+        let chunkSize = Int(PlaybackStreamDiskCache.defaultChunkSize)
+        let fileLength = Int64(chunkSize) * 100 // 200 MiB
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PlaybackStreamCacheURLProtocol.self]
+        PlaybackStreamCacheURLProtocol.resetMetrics()
+        PlaybackStreamCacheURLProtocol.handler = { request in
+            Self.dynamicRangeResponse(for: request, totalLength: fileLength)
+        }
+        let sessionID = "aux_get_anchor_\(UUID().uuidString)"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        defer {
+            PlaybackStreamCacheURLProtocol.handler = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let server = PlaybackStreamCacheServer(
+            remoteURL: URL(string: "https://cache-test.invalid/aux_anchor.mkv")!,
+            fileLength: fileLength,
+            sessionID: sessionID,
+            cacheRoot: root,
+            sessionConfiguration: configuration,
+            maxBatchChunks: 1
+        )
+        let localURL = try await server.start()
+        await server.updateTimeline(playheadOffset: 0, durationSeconds: 100)
+
+        var playbackRequest = URLRequest(url: localURL, timeoutInterval: 5)
+        playbackRequest.setValue("bytes=0-\(chunkSize - 1)", forHTTPHeaderField: "Range")
+        let (firstData, _) = try await URLSession.shared.data(for: playbackRequest)
+        XCTAssertEqual(firstData.count, chunkSize)
+
+        let anchorBeforeAux = await server.currentEffectiveAnchorOffset
+        XCTAssertEqual(anchorBeforeAux, Int64(chunkSize))
+
+        // Simulate an auxiliary side reader (e.g. SubtitleForwardPrefetcher) reading >= 256 KiB at 50%.
+        let auxStart = Int64(chunkSize) * 50
+        let auxEnd = auxStart + 512 * 1024 - 1
+        var auxRequest = URLRequest(url: localURL, timeoutInterval: 5)
+        auxRequest.setValue("bytes=\(auxStart)-\(auxEnd)", forHTTPHeaderField: "Range")
+        let (auxData, _) = try await URLSession.shared.data(for: auxRequest)
+        XCTAssertEqual(auxData.count, 512 * 1024)
+
+        let anchorAfterAux = await server.currentEffectiveAnchorOffset
+        XCTAssertEqual(anchorAfterAux, Int64(chunkSize))
+        await server.stop()
+    }
+
+    func testLargeVBRDriftKeepsAnchorOnSequentialClientReadOffset() async throws {
+        let chunkSize = Int(PlaybackStreamDiskCache.defaultChunkSize)
+        let fileLength = Int64(chunkSize) * 120 // 240 MiB
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PlaybackStreamCacheURLProtocol.self]
+        PlaybackStreamCacheURLProtocol.resetMetrics()
+        PlaybackStreamCacheURLProtocol.handler = { request in
+            Self.dynamicRangeResponse(for: request, totalLength: fileLength)
+        }
+        let sessionID = "vbr_drift_anchor_\(UUID().uuidString)"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        defer {
+            PlaybackStreamCacheURLProtocol.handler = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let server = PlaybackStreamCacheServer(
+            remoteURL: URL(string: "https://cache-test.invalid/vbr_drift.mkv")!,
+            fileLength: fileLength,
+            sessionID: sessionID,
+            cacheRoot: root,
+            sessionConfiguration: configuration,
+            maxBatchChunks: 1
+        )
+        let localURL = try await server.start()
+
+        for chunk in 0..<2 {
+            let start = Int64(chunk * chunkSize)
+            let end = start + Int64(chunkSize) - 1
+            var req = URLRequest(url: localURL, timeoutInterval: 5)
+            req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+            let (data, _) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual(data.count, chunkSize)
+        }
+
+        // Simulate > 64 MiB linear playhead drift ahead of actual sequential byte reads on a VBR remux.
+        await server.updateTimeline(playheadOffset: Int64(chunkSize) * 50, durationSeconds: 120, isSeek: false)
+
+        let effectiveAnchor = await server.currentEffectiveAnchorOffset
+        XCTAssertEqual(effectiveAnchor, Int64(chunkSize * 2))
+        await server.stop()
+    }
+
+    func testSubtitlePrefetchAheadDoesNotPingPongPlaybackAnchor() async throws {
+        let chunkSize = Int(PlaybackStreamDiskCache.defaultChunkSize)
+        let fileLength = Int64(chunkSize) * 100 // 200 MiB
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PlaybackStreamCacheURLProtocol.self]
+        PlaybackStreamCacheURLProtocol.resetMetrics()
+        PlaybackStreamCacheURLProtocol.handler = { request in
+            Self.dynamicRangeResponse(for: request, totalLength: fileLength)
+        }
+        let sessionID = "prefetch_anchor_hold_\(UUID().uuidString)"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        defer {
+            PlaybackStreamCacheURLProtocol.handler = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let server = PlaybackStreamCacheServer(
+            remoteURL: URL(string: "https://cache-test.invalid/prefetch_anchor.mkv")!,
+            fileLength: fileLength,
+            sessionID: sessionID,
+            cacheRoot: root,
+            sessionConfiguration: configuration,
+            maxBatchChunks: 1
+        )
+        let localURL = try await server.start()
+        await server.updateTimeline(playheadOffset: 0, durationSeconds: 120)
+
+        let eightMiB = Int64(chunkSize * 4)
+        var pumpInitial = URLRequest(url: localURL, timeoutInterval: 5)
+        pumpInitial.setValue("bytes=0-\(eightMiB - 1)", forHTTPHeaderField: "Range")
+        let (initialData, _) = try await URLSession.shared.data(for: pumpInitial)
+        XCTAssertEqual(initialData.count, Int(eightMiB))
+        let anchorAfterInitial = await server.currentEffectiveAnchorOffset
+        XCTAssertEqual(anchorAfterInitial, eightMiB)
+
+        // Simulate VBR drift putting linear playhead (44 MiB) closer to subtitle prefetch than pump (8 MiB).
+        await server.updateTimeline(playheadOffset: Int64(chunkSize * 22), durationSeconds: 120, isSeek: false)
+
+        // Two consecutive subtitle prefetch GETs at [40 MiB, 48 MiB) and [48 MiB, 56 MiB).
+        let firstPrefetchStart = Int64(40 * 1024 * 1024)
+        let firstPrefetchEnd = firstPrefetchStart + eightMiB - 1
+        var prefetchReq1 = URLRequest(url: localURL, timeoutInterval: 5)
+        prefetchReq1.setValue("bytes=\(firstPrefetchStart)-\(firstPrefetchEnd)", forHTTPHeaderField: "Range")
+        let (prefetchData1, _) = try await URLSession.shared.data(for: prefetchReq1)
+        XCTAssertEqual(prefetchData1.count, Int(eightMiB))
+        let anchorAfterPrefetch1 = await server.currentEffectiveAnchorOffset
+        XCTAssertEqual(anchorAfterPrefetch1, eightMiB)
+
+        let secondPrefetchStart = Int64(48 * 1024 * 1024)
+        let secondPrefetchEnd = secondPrefetchStart + eightMiB - 1
+        var prefetchReq2 = URLRequest(url: localURL, timeoutInterval: 5)
+        prefetchReq2.setValue("bytes=\(secondPrefetchStart)-\(secondPrefetchEnd)", forHTTPHeaderField: "Range")
+        let (prefetchData2, _) = try await URLSession.shared.data(for: prefetchReq2)
+        XCTAssertEqual(prefetchData2.count, Int(eightMiB))
+        let anchorAfterPrefetch2 = await server.currentEffectiveAnchorOffset
+        XCTAssertEqual(anchorAfterPrefetch2, eightMiB)
+
+        // Pump refill with AE#958 4 KiB overlap: [8 MiB - 4096, 16 MiB).
+        let sixteenMiB = Int64(16 * 1024 * 1024)
+        var pumpRefill = URLRequest(url: localURL, timeoutInterval: 5)
+        pumpRefill.setValue("bytes=\(eightMiB - 4096)-\(sixteenMiB - 1)", forHTTPHeaderField: "Range")
+        let (refillData, _) = try await URLSession.shared.data(for: pumpRefill)
+        XCTAssertEqual(refillData.count, Int(sixteenMiB - (eightMiB - 4096)))
+        let anchorAfterPumpRefill = await server.currentEffectiveAnchorOffset
+        XCTAssertEqual(anchorAfterPumpRefill, sixteenMiB)
+
+        // Explicit seek immediately re-anchors on the new playback read.
+        let seekStart = Int64(100 * 1024 * 1024)
+        let seekEnd = seekStart + eightMiB - 1
+        await server.updateTimeline(playheadOffset: seekStart, durationSeconds: 120, isSeek: true)
+        var seekReq = URLRequest(url: localURL, timeoutInterval: 5)
+        seekReq.setValue("bytes=\(seekStart)-\(seekEnd)", forHTTPHeaderField: "Range")
+        let (seekData, _) = try await URLSession.shared.data(for: seekReq)
+        XCTAssertEqual(seekData.count, Int(eightMiB))
+        let anchorAfterSeek = await server.currentEffectiveAnchorOffset
+        XCTAssertEqual(anchorAfterSeek, seekEnd + 1)
+
+        await server.stop()
+    }
+
+    func testBudgetOnlyPruneRemovesOldSessionImmediately() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let oldSessionDir = root.appendingPathComponent("session_old", isDirectory: true)
+        let currentSessionDir = root.appendingPathComponent("session_current", isDirectory: true)
+        try FileManager.default.createDirectory(at: oldSessionDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: currentSessionDir, withIntermediateDirectories: true)
+
+        try Data(repeating: 1, count: 2 * 1024 * 1024).write(to: oldSessionDir.appendingPathComponent("chunk_0.bin"))
+        try Data(repeating: 2, count: 2 * 1024 * 1024).write(to: currentSessionDir.appendingPathComponent("chunk_0.bin"))
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-1000)], ofItemAtPath: oldSessionDir.path)
+
+        let limit: Int64 = 3 * 1024 * 1024
+        let available = PlaybackStreamDiskBudget.shared.lock.withLock {
+            PlaybackStreamDiskBudget.shared.availableBytes(
+                in: root,
+                limit: limit,
+                preserving: currentSessionDir,
+                freeSpaceReserve: 0,
+                freeSpaceProvider: { _ in 10 * 1024 * 1024 * 1024 }
+            )
+        }
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldSessionDir.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: currentSessionDir.path))
+        XCTAssertEqual(available, limit)
+        PlaybackStreamDiskBudget.shared.lock.withLock { PlaybackStreamDiskBudget.shared.forget(currentSessionDir) }
+    }
+
+    func testFullyCachedVBRFileFillsRemainingProgressToEOF() async throws {
+        let chunkSize = Int(PlaybackStreamDiskCache.defaultChunkSize)
+        let fileLength = Int64(chunkSize) * 10 // 20 MiB
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PlaybackStreamCacheURLProtocol.self]
+        PlaybackStreamCacheURLProtocol.resetMetrics()
+        PlaybackStreamCacheURLProtocol.handler = { request in
+            Self.dynamicRangeResponse(for: request, totalLength: fileLength)
+        }
+        let sessionID = "vbr_eof_progress_\(UUID().uuidString)"
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(sessionID, isDirectory: true)
+        defer {
+            PlaybackStreamCacheURLProtocol.handler = nil
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let server = PlaybackStreamCacheServer(
+            remoteURL: URL(string: "https://cache-test.invalid/vbr_eof_progress.mkv")!,
+            fileLength: fileLength,
+            sessionID: sessionID,
+            cacheRoot: root,
+            sessionConfiguration: configuration,
+            maxBatchChunks: 1
+        )
+        let localURL = try await server.start()
+
+        // Cache all 10 chunks up to EOF, then leave anchor at 8 MiB (40%) while playhead is at 4 MiB (20%).
+        var fullReq = URLRequest(url: localURL, timeoutInterval: 5)
+        fullReq.setValue("bytes=0-\(fileLength - 1)", forHTTPHeaderField: "Range")
+        let (fullData, _) = try await URLSession.shared.data(for: fullReq)
+        XCTAssertEqual(fullData.count, Int(fileLength))
+
+        await server.updateTimeline(playheadOffset: Int64(chunkSize) * 4, durationSeconds: 100, isSeek: true)
+        let anchorReadLen = Int64(chunkSize) * 4 // 8 MiB
+        var anchorReq = URLRequest(url: localURL, timeoutInterval: 5)
+        anchorReq.setValue("bytes=0-\(anchorReadLen - 1)", forHTTPHeaderField: "Range")
+        let (anchorData, _) = try await URLSession.shared.data(for: anchorReq)
+        XCTAssertEqual(anchorData.count, Int(anchorReadLen))
+        await server.updateTimeline(playheadOffset: Int64(chunkSize) * 2, durationSeconds: 100, isSeek: false)
+
+        let progressAt40Pct = await server.contiguousCachedForwardFractionFromAnchor()
+        XCTAssertEqual(progressAt40Pct.bytesAhead, Int64(chunkSize) * 6)
+        XCTAssertEqual(progressAt40Pct.fractionAhead, 1.0, accuracy: 0.0001)
+
+        // Advance anchor to EOF; remaining fraction should still be 1.0 when the final byte is cached.
+        var eofReq = URLRequest(url: localURL, timeoutInterval: 5)
+        eofReq.setValue("bytes=\(anchorReadLen)-\(fileLength - 1)", forHTTPHeaderField: "Range")
+        let (eofData, _) = try await URLSession.shared.data(for: eofReq)
+        XCTAssertEqual(eofData.count, Int(fileLength - anchorReadLen))
+        let progressAtEOF = await server.contiguousCachedForwardFractionFromAnchor()
+        XCTAssertEqual(progressAtEOF.bytesAhead, 0)
+        XCTAssertEqual(progressAtEOF.fractionAhead, 1.0, accuracy: 0.0001)
+        await server.stop()
+
+        // Second server with a gap at chunk 7 (chunks 0..<7 cached, chunk 7+ unavailable): fractionAhead must be < 1.0.
+        let gapSessionID = "vbr_gap_progress_\(UUID().uuidString)"
+        let gapRoot = FileManager.default.temporaryDirectory.appendingPathComponent(gapSessionID, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: gapRoot) }
+        PlaybackStreamCacheURLProtocol.handler = { request in
+            let rangeHeader = request.value(forHTTPHeaderField: "Range") ?? "bytes=0-\(fileLength - 1)"
+            let start = Int64(rangeHeader.replacingOccurrences(of: "bytes=", with: "").split(separator: "-").first ?? "0") ?? 0
+            if start >= Int64(chunkSize) * 7 {
+                return PlaybackStreamCacheURLProtocol.Response(data: Data(), statusCode: 503, contentRange: "")
+            }
+            return Self.dynamicRangeResponse(for: request, totalLength: fileLength)
+        }
+        let gapServer = PlaybackStreamCacheServer(
+            remoteURL: URL(string: "https://cache-test.invalid/vbr_gap_progress.mkv")!,
+            fileLength: fileLength,
+            sessionID: gapSessionID,
+            cacheRoot: gapRoot,
+            sessionConfiguration: configuration,
+            maxBatchChunks: 1
+        )
+        let gapURL = try await gapServer.start()
+        let firstSevenEnd = Int64(chunkSize) * 7 - 1
+        var gapSetupReq = URLRequest(url: gapURL, timeoutInterval: 5)
+        gapSetupReq.setValue("bytes=0-\(firstSevenEnd)", forHTTPHeaderField: "Range")
+        let (gapSetupData, _) = try await URLSession.shared.data(for: gapSetupReq)
+        XCTAssertEqual(gapSetupData.count, Int(chunkSize) * 7)
+
+        await gapServer.updateTimeline(playheadOffset: Int64(chunkSize) * 2, durationSeconds: 100, isSeek: true)
+        var gapAnchorReq = URLRequest(url: gapURL, timeoutInterval: 5)
+        gapAnchorReq.setValue("bytes=0-\(anchorReadLen - 1)", forHTTPHeaderField: "Range")
+        let (gapAnchorData, _) = try await URLSession.shared.data(for: gapAnchorReq)
+        XCTAssertEqual(gapAnchorData.count, Int(anchorReadLen))
+
+        let gapProgress = await gapServer.contiguousCachedForwardFractionFromAnchor()
+        XCTAssertEqual(gapProgress.bytesAhead, Int64(chunkSize) * 3) // chunks 4, 5, 6 = 6 MiB out of 12 MiB remaining
+        XCTAssertEqual(gapProgress.fractionAhead, 0.5, accuracy: 0.0001)
+        await gapServer.stop()
+    }
 }

@@ -504,7 +504,7 @@ struct ScenePanelView: View {
         .padding(.vertical, 16)
         .padding(.horizontal, 12)
         .frame(width: 184, height: 256)
-        .modifier(TvCardGlassBackground(isFocused: false, shape: RoundedRectangle(cornerRadius: 32, style: .continuous)))
+        .modifier(TvCardGlassBackground(isFocused: false, shape: AppPanelStyle.shape()))
     }
     
     // MARK: - Info Tab Content (Horizontal Playback Telemetry)
@@ -530,6 +530,9 @@ struct ScenePanelView: View {
                         infoRow(label: "Resolution", value: info.resolution)
                         if let upscaling = info.upscaling, !upscaling.isEmpty {
                             infoRow(label: "Upscaling", value: upscaling)
+                        }
+                        if let stereo = info.videoStereo, !stereo.isEmpty {
+                            infoRow(label: "3D", value: stereo)
                         }
                         infoRow(label: "Frame Rate", value: info.frameRate)
                         infoRow(label: "Dynamic Range", value: info.dynamicRange)
@@ -586,7 +589,7 @@ struct ScenePanelView: View {
         .padding(.horizontal, 22)
         .padding(.vertical, 14)
         .frame(width: width, height: height, alignment: .topLeading)
-        .modifier(TvCardGlassBackground(isFocused: false, shape: RoundedRectangle(cornerRadius: 32, style: .continuous)))
+        .modifier(TvCardGlassBackground(isFocused: false, shape: AppPanelStyle.shape()))
     }
     
     private var networkSpeedSection: some View {

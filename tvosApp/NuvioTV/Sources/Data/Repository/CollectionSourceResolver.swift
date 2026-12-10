@@ -44,6 +44,11 @@ enum CollectionSourceError: LocalizedError {
     }
 }
 
+struct CollectionSourceBatchResult {
+    let pages: [Int: CatalogPage]
+    let errorMessages: [Int: String]
+}
+
 /// Resolves the heterogeneous collection source format shared with the Compose
 /// client. Its cursor is a Stremio item offset for add-ons and a page number for
 /// TMDB/Trakt; callers store the opaque value from `CatalogPage.nextSkip`.
@@ -51,6 +56,254 @@ struct CollectionSourceResolver {
     let repository: CatalogRepository
     var session: URLSession = .shared
     var settings: UserDefaults = ProfileSettings.current
+
+    static func isRetryableError(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return false
+        }
+        if let sourceError = error as? CollectionSourceError {
+            switch sourceError {
+            case .requestFailed(_, let status):
+                return status == 408 || status == 429 || (500...599).contains(status)
+            case .invalidResponse:
+                return true
+            case .invalidAddonSource,
+                 .missingTmdbAPIKey,
+                 .missingTmdbID,
+                 .missingTraktClientID,
+                 .missingTraktListID,
+                 .missingMdbListSource,
+                 .invalidJellyfinSource,
+                 .unavailableJellyfinServer,
+                 .staleJellyfinSource,
+                 .unsupportedProvider:
+                return false
+            }
+        }
+        if let urlError = error as? URLError {
+            return urlError.code != .cancelled
+        }
+        return true
+    }
+
+    static func concurrencyLane(
+        for source: NuvioCollectionSource,
+        index: Int,
+        resolvedAddonHost: String? = nil
+    ) -> String {
+        switch source.normalizedProvider {
+        case "mdblist":
+            return "provider:mdblist"
+        case "trakt":
+            return "provider:trakt"
+        case "jellyfin":
+            return "jellyfin:\(nonEmpty(source.jellyfinServerID) ?? "default")"
+        case "tmdb":
+            return "provider:tmdb:\(index % 2)"
+        default:
+            if let host = nonEmpty(resolvedAddonHost)?.lowercased() {
+                return "addon-host:\(host)"
+            }
+            if let raw = nonEmpty(source.addonId) {
+                if raw.hasPrefix("http://") || raw.hasPrefix("https://"),
+                   let host = URL(string: raw)?.host?.lowercased(),
+                   !host.isEmpty {
+                    return "addon-host:\(host)"
+                }
+                if raw.hasPrefix("addon:") {
+                    let components = raw.components(separatedBy: ":")
+                    if components.count >= 3,
+                       let schemeIndex = components.firstIndex(where: { $0 == "http" || $0 == "https" }) {
+                        let urlString = components[schemeIndex...].joined(separator: ":")
+                        if let host = URL(string: urlString)?.host?.lowercased(), !host.isEmpty {
+                            return "addon-host:\(host)"
+                        }
+                    }
+                }
+                return "addon-id:\(raw.lowercased())"
+            }
+            return "addon-default"
+        }
+    }
+
+    func resolvedConcurrencyLane(for source: NuvioCollectionSource, index: Int) async -> String {
+        if source.normalizedProvider == "addon" {
+            let host = await repository.cachedRateLimitHost(
+                forAddonId: nonEmpty(source.addonId),
+                contentType: nonEmpty(source.type),
+                catalogId: nonEmpty(source.catalogId)
+            )
+            return Self.concurrencyLane(for: source, index: index, resolvedAddonHost: host)
+        }
+        return Self.concurrencyLane(for: source, index: index)
+    }
+
+    private struct BatchAttemptResult {
+        let index: Int
+        let source: NuvioCollectionSource
+        let page: CatalogPage?
+        let errorMessage: String?
+        let isRetryable: Bool
+    }
+
+    /// Loads collection sources grouped by host/provider lane: distinct lanes
+    /// run concurrently (up to `maxConcurrentLanes`), while sources sharing a
+    /// lane execute serially to avoid rate-limit bursts. Transient failures
+    /// receive one automatic retry pass after `retryDelayNanoseconds`.
+    static func loadBatch(
+        sources: [NuvioCollectionSource],
+        maxConcurrentLanes: Int = 3,
+        retryDelayNanoseconds: UInt64 = 750_000_000,
+        laneForSource: (Int, NuvioCollectionSource) async -> String,
+        fetch: @escaping @Sendable (Int, NuvioCollectionSource) async throws -> CatalogPage,
+        onPage: (@MainActor (Int, CatalogPage) -> Void)? = nil
+    ) async -> CollectionSourceBatchResult {
+        guard !sources.isEmpty else {
+            return CollectionSourceBatchResult(pages: [:], errorMessages: [:])
+        }
+
+        var laneOrder: [String] = []
+        var grouped: [String: [(Int, NuvioCollectionSource)]] = [:]
+        for (index, source) in sources.enumerated() {
+            let lane = await laneForSource(index, source)
+            if grouped[lane] == nil {
+                laneOrder.append(lane)
+            }
+            grouped[lane, default: []].append((index, source))
+        }
+        let lanes: [(lane: String, items: [(Int, NuvioCollectionSource)])] = laneOrder.compactMap { lane in
+            guard let items = grouped[lane], !items.isEmpty else { return nil }
+            return (lane, items)
+        }
+
+        let laneCap = max(maxConcurrentLanes, 1)
+        var pages: [Int: CatalogPage] = [:]
+        var errorMessages: [Int: String] = [:]
+        var retryGrouped: [String: [(Int, NuvioCollectionSource)]] = [:]
+
+        await withTaskGroup(of: (String, [BatchAttemptResult]).self) { group in
+            var nextLane = 0
+            func enqueueNext() {
+                guard nextLane < lanes.count else { return }
+                let entry = lanes[nextLane]
+                nextLane += 1
+                group.addTask {
+                    var results: [BatchAttemptResult] = []
+                    for (index, source) in entry.items {
+                        if Task.isCancelled { break }
+                        do {
+                            let page = try await fetch(index, source)
+                            if let onPage {
+                                await onPage(index, page)
+                            }
+                            results.append(BatchAttemptResult(
+                                index: index,
+                                source: source,
+                                page: page,
+                                errorMessage: nil,
+                                isRetryable: false
+                            ))
+                        } catch {
+                            results.append(BatchAttemptResult(
+                                index: index,
+                                source: source,
+                                page: nil,
+                                errorMessage: error.localizedDescription,
+                                isRetryable: isRetryableError(error)
+                            ))
+                        }
+                    }
+                    return (entry.lane, results)
+                }
+            }
+
+            for _ in 0..<min(laneCap, lanes.count) {
+                enqueueNext()
+            }
+            while let (lane, results) = await group.next() {
+                for result in results {
+                    if let page = result.page {
+                        pages[result.index] = page
+                    } else {
+                        errorMessages[result.index] = result.errorMessage ?? "Catalog failed"
+                        if result.isRetryable {
+                            retryGrouped[lane, default: []].append((result.index, result.source))
+                        }
+                    }
+                }
+                if !Task.isCancelled {
+                    enqueueNext()
+                }
+            }
+        }
+
+        let retryLanes: [[(Int, NuvioCollectionSource)]] = laneOrder.compactMap { lane in
+            guard let items = retryGrouped[lane], !items.isEmpty else { return nil }
+            return items.sorted { $0.0 < $1.0 }
+        }
+
+        if !Task.isCancelled, !retryLanes.isEmpty {
+            await withTaskGroup(of: [BatchAttemptResult].self) { group in
+                var nextLane = 0
+                func enqueueNextRetry() {
+                    guard nextLane < retryLanes.count else { return }
+                    let items = retryLanes[nextLane]
+                    nextLane += 1
+                    group.addTask {
+                        if retryDelayNanoseconds > 0 {
+                            try? await Task.sleep(nanoseconds: retryDelayNanoseconds)
+                        }
+                        guard !Task.isCancelled else { return [] }
+                        var results: [BatchAttemptResult] = []
+                        for (index, source) in items {
+                            if Task.isCancelled { break }
+                            do {
+                                let page = try await fetch(index, source)
+                                if let onPage {
+                                    await onPage(index, page)
+                                }
+                                results.append(BatchAttemptResult(
+                                    index: index,
+                                    source: source,
+                                    page: page,
+                                    errorMessage: nil,
+                                    isRetryable: false
+                                ))
+                            } catch {
+                                results.append(BatchAttemptResult(
+                                    index: index,
+                                    source: source,
+                                    page: nil,
+                                    errorMessage: error.localizedDescription,
+                                    isRetryable: false
+                                ))
+                            }
+                        }
+                        return results
+                    }
+                }
+
+                for _ in 0..<min(laneCap, retryLanes.count) {
+                    enqueueNextRetry()
+                }
+                while let results = await group.next() {
+                    for result in results {
+                        if let page = result.page {
+                            pages[result.index] = page
+                            errorMessages.removeValue(forKey: result.index)
+                        } else if let errorMessage = result.errorMessage {
+                            errorMessages[result.index] = errorMessage
+                        }
+                    }
+                    if !Task.isCancelled {
+                        enqueueNextRetry()
+                    }
+                }
+            }
+        }
+
+        return CollectionSourceBatchResult(pages: pages, errorMessages: errorMessages)
+    }
 
     func browse(_ source: NuvioCollectionSource, cursor: Int = 0) async throws -> CatalogPage {
         if source.normalizedProvider == "jellyfin" {
@@ -141,7 +394,7 @@ struct CollectionSourceResolver {
             throw CollectionSourceError.invalidJellyfinSource
         }
 
-        let context = await MainActor.run { () -> (String, String, URL, String, String)? in
+        let context = await MainActor.run { () -> (String, String, URL, String, String, JellyfinServerKind)? in
             guard let server = JellyfinServerStore.shared.server(id: serverID),
                   let baseURL = server.baseURL,
                   !server.userId.isEmpty,
@@ -150,13 +403,13 @@ struct CollectionSourceResolver {
             let profileScope = ProfileSettings.activeProfileScope
             let token = JellyfinCredentialStore.token(forServerID: serverID, profileScope: profileScope)
             guard !token.isEmpty else { return nil }
-            return (profileID, profileScope, baseURL, server.userId, token)
+            return (profileID, profileScope, baseURL, server.userId, token, server.serverKind)
         }
-        guard let (profileID, profileScope, baseURL, userID, token) = context else {
+        guard let (profileID, profileScope, baseURL, userID, token, serverKind) = context else {
             throw CollectionSourceError.unavailableJellyfinServer
         }
 
-        let client = JellyfinClient(baseURL: baseURL, accessToken: token, session: session)
+        let client = JellyfinClient(baseURL: baseURL, accessToken: token, serverKind: serverKind, session: session)
         var requestCursor = cursor
         var latestPage: JellyfinItemsPage?
         var resolution = JellyfinLibraryResolution(titles: [], unmatched: [], completedAt: Date())
@@ -868,24 +1121,42 @@ struct CollectionSourceResolver {
 
     // MARK: - Networking
 
+    static func retryDelay(for response: HTTPURLResponse) -> TimeInterval {
+        if let raw = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           let seconds = Double(raw), seconds > 0 {
+            return min(max(seconds, 0.05), 5.0)
+        }
+        return response.statusCode == 429 ? 1.0 : 0.6
+    }
+
     private func requestData(
         _ url: URL,
         provider: String,
         headers: [String: String]
     ) async throws -> (data: Data, http: HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15
-        for (name, value) in headers {
-            request.setValue(value, forHTTPHeaderField: name)
-        }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw CollectionSourceError.invalidResponse(provider)
-        }
-        guard 200..<300 ~= http.statusCode else {
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 15
+            for (name, value) in headers {
+                request.setValue(value, forHTTPHeaderField: name)
+            }
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw CollectionSourceError.invalidResponse(provider)
+            }
+            if 200..<300 ~= http.statusCode {
+                return (data, http)
+            }
+            if attempt == 0 && (http.statusCode == 429 || http.statusCode == 503) {
+                let delay = Self.retryDelay(for: http)
+                try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                continue
+            }
             throw CollectionSourceError.requestFailed(provider, http.statusCode)
         }
-        return (data, http)
+        throw CollectionSourceError.invalidResponse(provider)
     }
 
     private func request<T: Decodable>(
@@ -906,18 +1177,7 @@ struct CollectionSourceResolver {
         provider: String,
         headers: [String: String]
     ) async throws -> (value: T, http: HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 15
-        for (name, value) in headers {
-            request.setValue(value, forHTTPHeaderField: name)
-        }
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw CollectionSourceError.invalidResponse(provider)
-        }
-        guard 200..<300 ~= http.statusCode else {
-            throw CollectionSourceError.requestFailed(provider, http.statusCode)
-        }
+        let (data, http) = try await requestData(url, provider: provider, headers: headers)
         do {
             return (try JSONDecoder().decode(T.self, from: data), http)
         } catch {

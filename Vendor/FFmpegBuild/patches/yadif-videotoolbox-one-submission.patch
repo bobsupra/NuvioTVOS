@@ -1,11 +1,8 @@
 avfilter/vf_yadif_videotoolbox: one command buffer per frame
 
-This is FFmpeg PR 26244 as reviewed upstream (head 73b7b4496b), ported to
-n8.1.3, plus one fix that upstream gets with the planned factoring of
-both VideoToolbox deinterlacers. n8.1.3's YADIFContext.filter returns
-void, where master returns the error since 2b99c068db, so filter() wraps
-the upstream body (filter_planes). A failed frame still goes out, so the
-wrapper gives it the attachments and field state a successful one gets.
+This is FFmpeg PR 26244 as reviewed upstream (head 73b7b4496b), its five
+commits applied to n9.1 unchanged, plus one fix that upstream gets with
+the planned factoring of both VideoToolbox deinterlacers.
 
 The added fix: the output pool takes the input frames context's range,
 or the negotiated one when that is unspecified, as bwdif_videotoolbox
@@ -27,13 +24,12 @@ fields of 1080p59.94 took 2.34 ms per field before and 1.86 ms after.
 Fixes that ride along, because the rewrite owns these lines:
 
 - commandBuffer and computeCommandEncoder return autoreleased (+0)
-  objects, and FFmpeg builds Objective-C without ARC, but n8.1.3 also
-  released them by hand. That over-release crashes a host app whose GCD
-  queue pops its autorelease pool when the work block ends. The per-frame
-  @autoreleasepool is now their only release (upstream since 7f2e5cdd7c).
-- A texture the texture cache fails to create stops the frame instead of
-  going into CFRelease as NULL. A missing command buffer or encoder and a
-  command buffer that ends in error are logged.
+  objects, and FFmpeg builds Objective-C without ARC. n9.1 already
+  carries the per-frame @autoreleasepool as their only release
+  (7f2e5cdd7c); the rewrite keeps it.
+- A texture the texture cache fails to create stops the frame (upstream
+  since 6dcbe26a7a; the rewrite keeps it). A missing command buffer or
+  encoder and a command buffer that ends in error are logged.
 - The output pool hands out the same pixel buffer again, and
   CVBufferPropagateAttachments only adds keys, so the output's attachments
   are cleared first. Before, an HLG transfer function from one frame
@@ -60,7 +56,7 @@ index 8a3d41a30f..c0eec142fe 100644
  
  /*
 diff --git a/libavfilter/vf_yadif_videotoolbox.m b/libavfilter/vf_yadif_videotoolbox.m
-index f8eb0c6bfa..5e9f2444a4 100644
+index 4c7dc261d8..aed66abfbf 100644
 --- a/libavfilter/vf_yadif_videotoolbox.m
 +++ b/libavfilter/vf_yadif_videotoolbox.m
 @@ -29,10 +29,10 @@
@@ -77,7 +73,7 @@ index f8eb0c6bfa..5e9f2444a4 100644
      YADIFContext yadif;
  
      AVBufferRef       *device_ref;
-@@ -44,133 +44,186 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.0)) YADIFVTContext {
+@@ -44,130 +44,154 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.0)) YADIFVTContext {
      id<MTLCommandQueue> mtlQueue;
      id<MTLComputePipelineState> mtlPipeline;
      id<MTLFunction> mtlFunction;
@@ -123,45 +119,57 @@ index f8eb0c6bfa..5e9f2444a4 100644
 +                         int tff) API_AVAILABLE(macos(10.11), ios(8.3))
  {
      YADIFVTContext *s = ctx->priv;
--    id<MTLCommandBuffer> buffer = s->mtlQueue.commandBuffer;
--    id<MTLComputeCommandEncoder> encoder = buffer.computeCommandEncoder;
--    struct mtlYadifParams *params = (struct mtlYadifParams *)s->mtlParamsBuffer.contents;
--    *params = (struct mtlYadifParams){
+-    @autoreleasepool {
+-        id<MTLCommandBuffer> buffer = s->mtlQueue.commandBuffer;
+-        id<MTLComputeCommandEncoder> encoder = buffer.computeCommandEncoder;
+-        struct mtlYadifParams *params = (struct mtlYadifParams *)s->mtlParamsBuffer.contents;
+-        *params = (struct mtlYadifParams){
+-            .channels = channels,
+-            .parity = parity,
+-            .tff = tff,
+-            .is_second_field = !(parity ^ tff),
+-            .skip_spatial_check = s->yadif.mode&2,
+-            .field_mode = s->yadif.current_field
+-        };
+-
+-        [encoder setTexture:dst  atIndex:0];
+-        [encoder setTexture:prev atIndex:1];
+-        [encoder setTexture:cur  atIndex:2];
+-        [encoder setTexture:next atIndex:3];
+-        [encoder setBuffer:s->mtlParamsBuffer offset:0 atIndex:4];
+-        ff_metal_compute_encoder_dispatch(s->mtlDevice, s->mtlPipeline, encoder, dst.width, dst.height);
+-        [encoder endEncoding];
+-
+-        [buffer commit];
+-        [buffer waitUntilCompleted];
+-    }
 +    struct mtlYadifParams params = {
-         .channels = channels,
-         .parity = parity,
--        .tff = tff,
-         .is_second_field = !(parity ^ tff),
-         .skip_spatial_check = s->yadif.mode&2,
--        .field_mode = s->yadif.current_field
-     };
- 
-     [encoder setTexture:dst  atIndex:0];
-     [encoder setTexture:prev atIndex:1];
-     [encoder setTexture:cur  atIndex:2];
-     [encoder setTexture:next atIndex:3];
--    [encoder setBuffer:s->mtlParamsBuffer offset:0 atIndex:4];
++        .channels = channels,
++        .parity = parity,
++        .is_second_field = !(parity ^ tff),
++        .skip_spatial_check = s->yadif.mode&2,
++    };
++
++    [encoder setTexture:dst  atIndex:0];
++    [encoder setTexture:prev atIndex:1];
++    [encoder setTexture:cur  atIndex:2];
++    [encoder setTexture:next atIndex:3];
 +    [encoder setBytes:&params length:sizeof(params) atIndex:4];
-     ff_metal_compute_encoder_dispatch(s->mtlDevice, s->mtlPipeline, encoder, dst.width, dst.height);
--    [encoder endEncoding];
--
--    [buffer commit];
--    [buffer waitUntilCompleted];
--
--    ff_objc_release(&encoder);
--    ff_objc_release(&buffer);
++    ff_metal_compute_encoder_dispatch(s->mtlDevice, s->mtlPipeline, encoder, dst.width, dst.height);
  }
  
--static void filter(AVFilterContext *ctx, AVFrame *dst,
--                   int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.0))
-+static int filter_planes(AVFilterContext *ctx, AVFrame *dst,
-+                         int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.3))
+ static int filter(AVFilterContext *ctx, AVFrame *dst,
+-                  int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.0))
++                  int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.3))
  {
      YADIFVTContext *s = ctx->priv;
      YADIFContext *y = &s->yadif;
--    int i;
--
--    for (i = 0; i < y->csp->nb_components; i++) {
++    // Four textures per plane, at most four planes. The GPU reads them until
++    // the command buffer completes, so they are released after the wait.
++    CVMetalTextureRef textures[16] = { NULL };
++    int nb_textures = 0, ret = 0;
+ 
+-    for (int i = 0; i < y->csp->nb_components; i++) {
 -        int pixel_size, channels;
 -        const AVComponentDescriptor *comp = &y->csp->comp[i];
 -        CVMetalTextureRef prev, cur, next, dest;
@@ -172,25 +180,16 @@ index f8eb0c6bfa..5e9f2444a4 100644
 -            // We process planes as a whole, so don't reprocess
 -            // them for additional components
 -            continue;
-+    // Four textures per plane, at most four planes. The GPU reads them until
-+    // the command buffer completes, so they are released after the wait.
-+    CVMetalTextureRef textures[16] = { NULL };
-+    int nb_textures = 0, ret = 0;
-+
+-        }
 +    @autoreleasepool {
 +        id<MTLCommandBuffer> buffer = s->mtlQueue.commandBuffer;
 +        id<MTLComputeCommandEncoder> encoder = buffer.computeCommandEncoder;
-+
-+        if (!buffer || !encoder) {
-+            av_log(ctx, AV_LOG_ERROR, "Failed to create Metal command buffer or encoder\n");
-+            return AVERROR_EXTERNAL;
-         }
  
 -        pixel_size = (comp->depth + comp->shift) / 8;
 -        channels = comp->step / pixel_size;
 -        if (pixel_size > 2 || channels > 2) {
 -            av_log(ctx, AV_LOG_ERROR, "Unsupported pixel format: %s\n", y->csp->name);
--            goto exit;
+-            return AVERROR(EINVAL);
 -        }
 -        switch (pixel_size) {
 -        case 1:
@@ -201,7 +200,34 @@ index f8eb0c6bfa..5e9f2444a4 100644
 -            break;
 -        default:
 -            av_log(ctx, AV_LOG_ERROR, "Unsupported pixel format: %s\n", y->csp->name);
--            goto exit;
+-            return AVERROR(EINVAL);
+-        }
+-        av_log(ctx, AV_LOG_TRACE,
+-               "Deinterlacing plane %d: pixel_size: %d channels: %d\n",
+-               comp->plane, pixel_size, channels);
+-
+-        prev = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->prev->data[3], i, format);
+-        cur  = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->cur->data[3], i, format);
+-        next = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->next->data[3], i, format);
+-        dest = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)dst->data[3], i, format);
+-
+-        if (!prev || !cur || !next || !dest) {
+-            av_log(ctx, AV_LOG_ERROR, "Failed to create Metal texture for plane %d\n", i);
+-            if (prev) CFRelease(prev);
+-            if (cur)  CFRelease(cur);
+-            if (next) CFRelease(next);
+-            if (dest) CFRelease(dest);
++        if (!buffer || !encoder) {
++            av_log(ctx, AV_LOG_ERROR, "Failed to create Metal command buffer or encoder\n");
+             return AVERROR_EXTERNAL;
+         }
+ 
+-        tex_prev = CVMetalTextureGetTexture(prev);
+-        tex_cur  = CVMetalTextureGetTexture(cur);
+-        tex_next = CVMetalTextureGetTexture(next);
+-        tex_dest = CVMetalTextureGetTexture(dest);
+-
+-        call_kernel(ctx, tex_dest, tex_prev, tex_cur, tex_next,
 +        for (int i = 0; i < y->csp->nb_components; i++) {
 +            int pixel_size, channels;
 +            const AVComponentDescriptor *comp = &y->csp->comp[i];
@@ -256,24 +282,13 @@ index f8eb0c6bfa..5e9f2444a4 100644
 +                         CVMetalTextureGetTexture(tex[0]),
 +                         CVMetalTextureGetTexture(tex[1]),
 +                         CVMetalTextureGetTexture(tex[2]),
-+                         channels, parity, tff);
-         }
--        av_log(ctx, AV_LOG_TRACE,
--               "Deinterlacing plane %d: pixel_size: %d channels: %d\n",
--               comp->plane, pixel_size, channels);
--
--        prev = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->prev->data[3], i, format);
--        cur  = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->cur->data[3], i, format);
--        next = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->next->data[3], i, format);
--        dest = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)dst->data[3], i, format);
--
--        tex_prev = CVMetalTextureGetTexture(prev);
--        tex_cur  = CVMetalTextureGetTexture(cur);
--        tex_next = CVMetalTextureGetTexture(next);
--        tex_dest = CVMetalTextureGetTexture(dest);
+                          channels, parity, tff);
++        }
  
--        call_kernel(ctx, tex_dest, tex_prev, tex_cur, tex_next,
--                         channels, parity, tff);
+-        CFRelease(prev);
+-        CFRelease(cur);
+-        CFRelease(next);
+-        CFRelease(dest);
 +        [encoder endEncoding];
 +        if (ret >= 0) {
 +            [buffer commit];
@@ -284,19 +299,15 @@ index f8eb0c6bfa..5e9f2444a4 100644
 +                ret = AVERROR_EXTERNAL;
 +            }
 +        }
-+    }
+     }
  
--        CFRelease(prev);
--        CFRelease(cur);
--        CFRelease(next);
--        CFRelease(dest);
 +    for (int i = 0; i < nb_textures; i++) {
 +        if (textures[i])
 +            CFRelease(textures[i]);
-     }
++    }
 +    if (ret < 0)
 +        return ret;
- 
++
 +    // The pool hands out the same pixel buffer again, and propagation only adds
 +    // keys, so an earlier frame's color tags would survive on an untagged one.
 +    CVBufferRemoveAllAttachments((CVPixelBufferRef)dst->data[3]);
@@ -309,42 +320,16 @@ index f8eb0c6bfa..5e9f2444a4 100644
  
      if (y->current_field == YADIF_FIELD_END) {
          y->current_field = YADIF_FIELD_NORMAL;
-     }
- 
--exit:
--    return;
-+    return 0;
+@@ -176,7 +200,7 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+     return 0;
  }
  
 -static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios(8.0))
-+// n8.1.3's YADIFContext.filter returns void (master propagates the error since
-+// 2b99c068db), so a failed frame still goes out; filter_planes() has logged it.
-+// It gets the attachments and field state a successful frame would have.
-+static void filter(AVFilterContext *ctx, AVFrame *dst,
-+                   int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.3))
-+{
-+    YADIFVTContext *s = ctx->priv;
-+    YADIFContext *y = &s->yadif;
-+
-+    CVPixelBufferRef dst_buf = (CVPixelBufferRef)dst->data[3];
-+
-+    if (filter_planes(ctx, dst, parity, tff) >= 0)
-+        return;
-+
-+    CVBufferRemoveAllAttachments(dst_buf);
-+    CVBufferPropagateAttachments((CVPixelBufferRef)y->cur->data[3], dst_buf);
-+    CVBufferRemoveAttachment(dst_buf, kCVImageBufferFieldCountKey);
-+    CVBufferRemoveAttachment(dst_buf, kCVImageBufferFieldDetailKey);
-+    CVBufferRemoveAttachment(dst_buf, kCVImageBufferChromaLocationBottomFieldKey);
-+    if (y->current_field == YADIF_FIELD_END)
-+        y->current_field = YADIF_FIELD_NORMAL;
-+}
-+
 +static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios(8.3))
  {
      YADIFVTContext *s = ctx->priv;
  
-@@ -180,7 +233,6 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
+@@ -186,7 +210,6 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
      av_buffer_unref(&s->input_frames_ref);
      s->input_frames = NULL;
  
@@ -352,7 +337,7 @@ index f8eb0c6bfa..5e9f2444a4 100644
      ff_objc_release(&s->mtlFunction);
      ff_objc_release(&s->mtlPipeline);
      ff_objc_release(&s->mtlQueue);
-@@ -196,12 +248,12 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
+@@ -202,12 +225,12 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
  
  static av_cold void yadif_videotoolbox_uninit(AVFilterContext *ctx)
  {
@@ -367,7 +352,7 @@ index f8eb0c6bfa..5e9f2444a4 100644
  {
      YADIFVTContext *s = ctx->priv;
      NSError *err = nil;
-@@ -248,14 +300,6 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+@@ -254,14 +277,6 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
          goto fail;
      }
  
@@ -382,7 +367,7 @@ index f8eb0c6bfa..5e9f2444a4 100644
      ret = CVMetalTextureCacheCreate(
          NULL,
          NULL,
-@@ -276,17 +320,17 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+@@ -282,17 +297,17 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
  
  static av_cold int yadif_videotoolbox_init(AVFilterContext *ctx)
  {
@@ -403,7 +388,7 @@ index f8eb0c6bfa..5e9f2444a4 100644
  {
      FilterLink *l = ff_filter_link(inlink);
      AVFilterContext *ctx = inlink->dst;
-@@ -312,19 +356,21 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
+@@ -318,19 +333,21 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
  static int config_input(AVFilterLink *inlink)
  {
      AVFilterContext *ctx = inlink->dst;
@@ -428,7 +413,7 @@ index f8eb0c6bfa..5e9f2444a4 100644
      AVFilterContext *ctx = link->src;
      YADIFVTContext *s = ctx->priv;
      YADIFContext *y = &s->yadif;
-@@ -353,7 +399,13 @@ static int do_config_output(AVFilterLink *link) API_AVAILABLE(macos(10.11), ios(
+@@ -359,7 +376,13 @@ static int do_config_output(AVFilterLink *link) API_AVAILABLE(macos(10.11), ios(
      output_frames->sw_format = s->input_frames->sw_format;
      output_frames->width     = ctx->inputs[0]->w;
      output_frames->height    = ctx->inputs[0]->h;
@@ -443,7 +428,7 @@ index f8eb0c6bfa..5e9f2444a4 100644
  
      ret = ff_filter_init_hw_frames(ctx, link, 10);
      if (ret < 0)
-@@ -380,10 +432,10 @@ static int do_config_output(AVFilterLink *link) API_AVAILABLE(macos(10.11), ios(
+@@ -386,10 +409,10 @@ static int do_config_output(AVFilterLink *link) API_AVAILABLE(macos(10.11), ios(
  static int config_output(AVFilterLink *link)
  {
      AVFilterContext *ctx = link->src;

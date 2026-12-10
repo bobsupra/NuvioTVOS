@@ -59,15 +59,18 @@ enum RemoteHLSSubtitleProxy {
                         tracks: [RemoteHLSSubtitleProvider.Track],
                         httpHeaders: [String: String],
                         needsRelay: Bool,
+                        timelineOrigin: Double? = nil,
                         resumeAt startPosition: Double? = nil,
                         budgetSeconds: TimeInterval = budgetSeconds,
-                        resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds) async -> Prepared? {
+                        resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds,
+                        proxied: Bool = false) async -> Prepared? {
         guard !tracks.isEmpty || needsRelay else { return nil }
         if !tracks.isEmpty {
             do {
                 let prepared = try await build(
                     originURL: originURL, tracks: tracks, httpHeaders: httpHeaders,
-                    needsRelay: needsRelay, startPosition: startPosition, budgetSeconds: budgetSeconds,
+                    needsRelay: needsRelay, timelineOrigin: timelineOrigin,
+                    startPosition: startPosition, budgetSeconds: budgetSeconds,
                     resumeWarmWaitSeconds: resumeWarmWaitSeconds)
                 EngineLog.emit(
                     "[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a "
@@ -83,21 +86,27 @@ enum RemoteHLSSubtitleProxy {
             }
         }
         guard needsRelay else { return nil }
-        return relayOnly(originURL: originURL, httpHeaders: httpHeaders)
+        return relayOnly(originURL: originURL, httpHeaders: httpHeaders, timelineOrigin: timelineOrigin,
+                         proxied: proxied)
     }
 
     /// The AE#495 half with nothing to inject: no provider, no playlist reads, and the player is
     /// pointed at the relay's own address for the origin.
-    private static func relayOnly(originURL: URL, httpHeaders: [String: String]) -> Prepared? {
-        let relay = HLSOriginRelay()
+    /// `proxied` is the caller's one read of the list, so the log says what the load does.
+    private static func relayOnly(originURL: URL, httpHeaders: [String: String],
+                                  timelineOrigin: Double?, proxied: Bool) -> Prepared? {
+        let relay = HLSOriginRelay(timelineOrigin: timelineOrigin)
         relay.grantCredentials(to: originURL, httpHeaders: httpHeaders)
         let server = HLSLocalServer(relay: relay)
         do {
             try server.start()
         } catch {
             EngineLog.emit(
-                "[AetherEngine] AE#495: relay did not start (\(error)). AVPlayer goes to the origin, "
-                + "which needs a certificate the system trusts", category: .engine)
+                proxied
+                    ? "[AetherEngine] AE#1196: relay did not start (\(error)). The load fails rather "
+                        + "than hand AVPlayer an origin the host wants behind its proxy"
+                    : "[AetherEngine] AE#495: relay did not start (\(error)). AVPlayer goes to the origin, "
+                        + "which needs a certificate the system trusts", category: .engine)
             relay.stop()
             return nil
         }
@@ -107,8 +116,11 @@ enum RemoteHLSSubtitleProxy {
             return nil
         }
         EngineLog.emit(
-            "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "
-            + "handshake runs where the evaluator is asked", category: .engine)
+            proxied
+                ? "[AetherEngine] AE#1196: routing \(originURL.host ?? "the origin") through the relay so "
+                    + "the requests carry the host's proxy configurations"
+                : "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "
+                    + "handshake runs where the evaluator is asked", category: .engine)
         return Prepared(server: server, provider: nil, masterURL: entry)
     }
 
@@ -129,6 +141,7 @@ enum RemoteHLSSubtitleProxy {
                               tracks: [RemoteHLSSubtitleProvider.Track],
                               httpHeaders: [String: String],
                               needsRelay: Bool,
+                              timelineOrigin: Double?,
                               startPosition: Double?,
                               budgetSeconds: TimeInterval,
                               resumeWarmWaitSeconds: TimeInterval) async throws -> Prepared {
@@ -161,8 +174,10 @@ enum RemoteHLSSubtitleProxy {
             servedVariant: servedVariant)
         let master = rewritten.master
 
+        // The whole-program rendition is one entry with item-time cues; under a timeline origin the
+        // video playlist starts at item zero, so the rendition spans the origin too.
         let provider = RemoteHLSSubtitleProvider(tracks: tracks, masterBody: master,
-                                                 programDuration: duration,
+                                                 programDuration: duration + (timelineOrigin ?? 0),
                                                  defaultHeaders: httpHeaders, mediaURL: originURL)
         if servedVariant != nil, !rewritten.servesVariant {
             EngineLog.emit(
@@ -180,7 +195,7 @@ enum RemoteHLSSubtitleProxy {
                     startPosition: startPosition ?? 0, waitSeconds: resumeWarmWaitSeconds))
             }
         }
-        let relay: HLSOriginRelay? = needsRelay ? HLSOriginRelay() : nil
+        let relay: HLSOriginRelay? = needsRelay ? HLSOriginRelay(timelineOrigin: timelineOrigin) : nil
         // Audit NET-109: the grant belongs to the URL the host handed over. A redirect target is
         // only allowed, or a cross-host redirect would move the token to the edge and leave the
         // host's own origin without it.
@@ -223,7 +238,8 @@ enum RemoteHLSSubtitleProxy {
         config.timeoutIntervalForResource = budgetSeconds
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(
-            configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate,
+            delegateQueue: nil)
     }
 
     /// Matches the sibling HLS fetchers (`HLSCarriageProbe`, `HLSVODIngestReader`). This proxy fetches

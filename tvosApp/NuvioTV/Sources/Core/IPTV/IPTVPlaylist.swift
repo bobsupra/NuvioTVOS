@@ -26,6 +26,7 @@ struct IPTVPlaylistParser {
         let groupTitle: String?
         /// An upstream-stable identifier, when supplied by a provider API.
         var providerID: String? = nil
+        var catchupInfo: IPTVCatchupInfo? = nil
     }
 
     enum ParserError: Error, Equatable {
@@ -59,6 +60,7 @@ struct IPTVPlaylistParser {
         let tvgID: String?
         let tvgName: String?
         let groupTitle: String?
+        let catchupInfo: IPTVCatchupInfo?
 
         func resolve(url: String) -> Stream {
             Stream(
@@ -67,7 +69,8 @@ struct IPTVPlaylistParser {
                 tvgLogo: tvgLogo,
                 tvgID: tvgID,
                 tvgName: tvgName,
-                groupTitle: groupTitle
+                groupTitle: groupTitle,
+                catchupInfo: catchupInfo
             )
         }
     }
@@ -257,7 +260,8 @@ struct IPTVPlaylistParser {
             tvgLogo: attributes["tvg-logo"],
             tvgID: attributes["tvg-id"],
             tvgName: attributes["tvg-name"],
-            groupTitle: attributes["group-title"]
+            groupTitle: attributes["group-title"],
+            catchupInfo: IPTVCatchupURLBuilder.parseM3U(attributes: attributes)
         )
     }
 

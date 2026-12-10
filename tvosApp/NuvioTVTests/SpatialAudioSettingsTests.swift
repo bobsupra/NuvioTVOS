@@ -6,7 +6,9 @@ final class SpatialAudioSettingsTests: XCTestCase {
     func testDualLayerDolbyVisionPreferenceIsRegisteredForProfileSync() {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.preferDualLayerDolbyVision))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.foldsDolbyVisionFEL))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.profile7HDR10BaseLayer))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.dolbyVisionOnHDR10Mode))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.softwarePathHardwareDecode))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.lowResUpscaling))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleScaler))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdr10ToneMapTargetPeakNits))
@@ -140,12 +142,42 @@ final class SpatialAudioSettingsTests: XCTestCase {
     }
 
     func testBinauralAudioSettingModesAndAudioShapingPrecedence() {
-        XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))
+        XCTAssertEqual(AetherPlaybackController.defaultBinauralMode, "off")
+        XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: false))
+        XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: "invalid", isHeadphoneRoute: true))
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: "off", isHeadphoneRoute: true))
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: "headphones", isHeadphoneRoute: false))
         XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: "headphones", isHeadphoneRoute: true))
         XCTAssertTrue(AetherPlaybackController.isBinauralAudioEnabled(mode: "always", isHeadphoneRoute: false))
+
+        // Standard wired/Bluetooth headphones qualify for automatic binaural; AirPods with native
+        // Spatial Audio enabled are excluded so they keep native Spatial Audio & E-AC-3 Atmos.
+        XCTAssertTrue(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothA2DP, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertTrue(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothLE, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertTrue(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .headphones, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothA2DP, isSpatialAudioEnabled: true)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothLE, isSpatialAudioEnabled: true)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .bluetoothA2DP, isSpatialAudioEnabled: true),
+            (portType: .headphones, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .HDMI, isSpatialAudioEnabled: false)
+        ]))
+        XCTAssertFalse(PlaybackSystemMonitor.isBinauralHeadphoneRoute(outputs: [
+            (portType: .airPlay, isSpatialAudioEnabled: false)
+        ]))
 
         let hdmiBinauralHeadphones = AetherPlaybackController.resolvedAudioShaping(
             dialogue: .off,
@@ -392,6 +424,81 @@ final class SpatialAudioSettingsTests: XCTestCase {
                 isPlainHDR10Source: true
             ),
             "Off"
+        )
+    }
+
+    func testProfile7HDR10BaseLayerAndFELFoldStateLabelHelpers() {
+        let dvPanelProfile7 = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: "hdr10PlusFirst",
+            panelPresentsDolbyVision: true,
+            isLive: false,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true,
+            profile7HDR10BaseLayer: true
+        )
+        XCTAssertEqual(
+            dvPanelProfile7,
+            .init(
+                dolbyVisionHandling: .baseLayerOnlyForProfile7,
+                forceDolbyVisionOnNonDVDisplay: false,
+                preferHDR10PlusOverForcedDolbyVision: false
+            )
+        )
+
+        let hdr10PanelOffPreferHDR10Plus = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: "off",
+            panelPresentsDolbyVision: false,
+            isLive: false,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true,
+            profile7HDR10BaseLayer: true
+        )
+        XCTAssertEqual(hdr10PanelOffPreferHDR10Plus.dolbyVisionHandling, .hdr10BaseLayerOnly)
+
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: true,
+                felComposedFrameCount: nil,
+                foldState: .off(.loadOption),
+                fallbackLabel: "Composed (Metal)"
+            ),
+            "Composed (Metal)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: false,
+                felComposedFrameCount: nil,
+                foldState: .active,
+                fallbackLabel: nil
+            ),
+            "FEL Curve Fold"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: false,
+                felComposedFrameCount: nil,
+                foldState: .paused(.displayWithoutDolbyVision),
+                fallbackLabel: nil
+            ),
+            "Fold Paused · No DV Display"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: false,
+                felComposedFrameCount: nil,
+                foldState: .failed,
+                fallbackLabel: nil
+            ),
+            "Fold Failed · Stream Mapping"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: false,
+                felComposedFrameCount: nil,
+                foldState: .off(.separateAudioSource),
+                fallbackLabel: nil
+            ),
+            "Fold Off · External Audio"
         )
     }
 }

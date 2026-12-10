@@ -16,24 +16,26 @@ import Foundation
 final class StreamsRepository: ObservableObject {
     static let shared = StreamsRepository()
 
-    /// Bounded per-add-on stream request timeout (seconds). Dead providers
-    /// finish as failed without blocking the rest or smart autoplay forever.
-    nonisolated static let streamRequestTimeout: TimeInterval = 15
+    /// Bounded per-add-on stream request timeout (seconds), matching Android TV's
+    /// 60 s OkHttp read timeout so slow cold searches (e.g. uncached scrapers)
+    /// can finish instead of timing out at 15 s.
+    nonisolated static let streamRequestTimeout: TimeInterval = 60
     /// The AIOStreams running here waits up to 20 s for its own add-ons (the
     /// "Nuvio plugins" card); Nuvio waits a little longer, so AIOStreams' answer
     /// with what it has still arrives instead of nothing.
     nonisolated static let builtInAIORequestTimeout: TimeInterval = 25
     /// A hosted AIOStreams (an instance somewhere else) waits for its own
     /// add-ons as long as its owner set, Usenet indexers included, and caches
-    /// what it finds: at 15 s Nuvio gave up on a slow first search that the
-    /// next request then got from that cache. Nuvio waits longer for it.
-    nonisolated static let hostedAIORequestTimeout: TimeInterval = 30
+    /// what it finds, so allow extra headroom beyond `streamRequestTimeout`.
+    nonisolated static let hostedAIORequestTimeout: TimeInterval = 75
 
     @Published private(set) var state = StreamsDiscoveryState()
 
     private var activeJob: Task<Void, Never>?
     private var activeRequestKey: String?
     private var activeAddonManifestURLs: [URL]?
+    private var activeProfileID: String?
+    nonisolated(unsafe) private var profileChangeObserver: NSObjectProtocol?
     /// Counts discovery runs, so work left over from an earlier run of the
     /// same request key can't change a newer one.
     private var discoveryRun = 0
@@ -44,7 +46,34 @@ final class StreamsRepository: ObservableObject {
     /// Actor-backed success-only cache (no permanent failure entries).
     private static let manifestCache = StreamManifestCache()
 
-    private init() {}
+    private init() {
+        profileChangeObserver = NotificationCenter.default.addObserver(
+            forName: ProfileSettings.activeProfileChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.resetForProfileChange()
+            }
+        }
+    }
+
+    deinit {
+        if let profileChangeObserver {
+            NotificationCenter.default.removeObserver(profileChangeObserver)
+        }
+    }
+
+    func resetForProfileChange() {
+        activeJob?.cancel()
+        activeJob = nil
+        activeRequestKey = nil
+        activeAddonManifestURLs = nil
+        activeProfileID = nil
+        runExternalSubtitles = nil
+        discoveryRun &+= 1
+        state = StreamsDiscoveryState()
+    }
 
     // MARK: - Request key
 
@@ -61,9 +90,13 @@ final class StreamsRepository: ObservableObject {
         activeRequestKey: String?,
         requestKey: String,
         activeAddonManifestURLs: [URL]?,
-        configuredAddonManifestURLs: [URL]
+        configuredAddonManifestURLs: [URL],
+        activeProfileID: String? = nil,
+        currentProfileID: String? = nil
     ) -> Bool {
-        activeRequestKey == requestKey && activeAddonManifestURLs == configuredAddonManifestURLs
+        activeRequestKey == requestKey
+            && activeAddonManifestURLs == configuredAddonManifestURLs
+            && activeProfileID == currentProfileID
     }
 
     /// Parse `tt1234567:1:5`-style series episode ids into season/episode.
@@ -117,12 +150,27 @@ final class StreamsRepository: ObservableObject {
     }
 
     private func jellyfinStreamGroup(videoId: String) -> AddonStreamGroup? {
+        mediaBrowserStreamGroup(videoId: videoId, serverKind: .jellyfin)
+    }
+
+    private func embyStreamGroup(videoId: String) -> AddonStreamGroup? {
+        mediaBrowserStreamGroup(videoId: videoId, serverKind: .emby)
+    }
+
+    private func mediaBrowserStreamGroup(videoId: String, serverKind: JellyfinServerKind) -> AddonStreamGroup? {
         let contentId = Self.baseContentId(from: videoId)
         let episode = Self.seasonEpisode(fromVideoId: videoId)
         let matchingTitles = JellyfinLibraryIndex.shared.titles(matching: contentId)
         guard !matchingTitles.isEmpty else { return nil }
 
-        let servers = Dictionary(uniqueKeysWithValues: JellyfinServerStore.shared.servers.map { ($0.id, $0) })
+        let servers = Dictionary(uniqueKeysWithValues: JellyfinServerStore.shared.servers
+            .filter { $0.serverKind == serverKind }
+            .map { ($0.id, $0) })
+        guard !servers.isEmpty else { return nil }
+
+        let logoReference: String = serverKind == .emby
+            ? IntegrationLogo.emby.streamLogoReference
+            : IntegrationLogo.jellyfin.streamLogoReference
         var streams: [NuvioStream] = []
 
         for title in matchingTitles {
@@ -132,7 +180,7 @@ final class StreamsRepository: ObservableObject {
             let matchingItems = title.items
                 .filter { $0.season == episode.season && $0.episode == episode.episode }
             for item in matchingItems {
-                guard let url = item.streamURL(baseURL: baseURL, accessToken: token) else { continue }
+                guard let url = item.streamURL(baseURL: baseURL, accessToken: token, serverKind: serverKind) else { continue }
                 streams.append(
                     NuvioStream(
                         url: url.absoluteString,
@@ -140,8 +188,8 @@ final class StreamsRepository: ObservableObject {
                         description: item.size.map {
                             ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
                         },
-                        addonName: "Jellyfin",
-                        addonLogoURL: IntegrationLogo.jellyfin.streamLogoReference,
+                        addonName: serverKind.displayName,
+                        addonLogoURL: logoReference,
                         videoSize: item.size
                     )
                 )
@@ -149,8 +197,8 @@ final class StreamsRepository: ObservableObject {
         }
         guard !streams.isEmpty else { return nil }
         return AddonStreamGroup(
-            addonId: "local.jellyfin",
-            displayName: "Jellyfin",
+            addonId: serverKind.addonID,
+            displayName: serverKind.displayName,
             streams: streams,
             isLoading: false
         )
@@ -279,7 +327,7 @@ final class StreamsRepository: ObservableObject {
             if let index = groups.firstIndex(where: { $0.addonId == plex.addonId }) {
                 groups[index] = plex
             } else {
-                let owned: Set<String> = ["local.smb", "local.jellyfin"]
+                let owned: Set<String> = ["local.smb", "local.jellyfin", "local.emby"]
                 groups.insert(plex, at: groups.prefix { owned.contains($0.addonId) }.count)
             }
             // Only the groups change. The loading and resolved-targets flags
@@ -302,18 +350,29 @@ final class StreamsRepository: ObservableObject {
 
     // MARK: - Public API
 
+    /// CloudStream stream searches of the current request were stopped as Details was left
+    /// (CS3Bridge): the next load of it looks for its streams again, rather than skipping a
+    /// request that hasn't really finished. Its groups still arriving aren't shown.
+    func forgetUnfinishedRequest() {
+        activeRequestKey = nil
+    }
+
     func load(
         type: String,
         videoId: String,
         season: Int? = nil,
         episode: Int? = nil,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        titleHint: String? = nil,
+        yearHint: Int? = nil,
+        tmdbIDHint: Int? = nil
     ) {
         let se = (season == nil && episode == nil)
             ? Self.seasonEpisode(fromVideoId: videoId)
             : (season, episode)
         let key = Self.requestKey(type: type, videoId: videoId, season: se.0, episode: se.1)
         let addonManifestURLs = CinemetaCatalogRepository.configuredStreamAddonManifestURLs
+        let currentProfileID = ProfileSettings.activeProfileID ?? "default"
         let current = state
 
         if !forceRefresh,
@@ -321,7 +380,9 @@ final class StreamsRepository: ObservableObject {
             activeRequestKey: activeRequestKey,
             requestKey: key,
             activeAddonManifestURLs: activeAddonManifestURLs,
-            configuredAddonManifestURLs: addonManifestURLs),
+            configuredAddonManifestURLs: addonManifestURLs,
+            activeProfileID: activeProfileID,
+            currentProfileID: currentProfileID),
            current.hasResolvedTargets || current.isAnyLoading || current.emptyStateReason != nil {
             print("[StreamsRepo] skip reload key=\(key) groups=\(current.groups.count) loading=\(current.isAnyLoading)")
             return
@@ -329,6 +390,7 @@ final class StreamsRepository: ObservableObject {
 
         activeRequestKey = key
         activeAddonManifestURLs = addonManifestURLs
+        activeProfileID = currentProfileID
         state = StreamsDiscoveryState(
             requestKey: key,
             revision: state.revision &+ 1,
@@ -342,7 +404,10 @@ final class StreamsRepository: ObservableObject {
                 requestKey: key,
                 type: type,
                 videoId: videoId,
-                addonManifestURLs: addonManifestURLs
+                addonManifestURLs: addonManifestURLs,
+                titleHint: titleHint,
+                yearHint: yearHint,
+                tmdbIDHint: tmdbIDHint
             )
         }
     }
@@ -458,8 +523,45 @@ final class StreamsRepository: ObservableObject {
 
     // MARK: - Discovery
 
+    private func iptvVODStreamGroup(
+        videoId: String,
+        type: String,
+        titleHint: String?,
+        yearHint: Int?,
+        tmdbIDHint: Int?
+    ) async -> AddonStreamGroup? {
+        let streams: [NuvioStream] = await withTaskGroup(of: [NuvioStream]?.self) { group in
+            group.addTask {
+                await IPTVVODLibraryIndex.shared.resolveStreams(
+                    videoId: videoId,
+                    type: type,
+                    titleHint: titleHint,
+                    yearHint: yearHint,
+                    tmdbIDHint: tmdbIDHint
+                )
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? []
+        }
+        guard !streams.isEmpty else { return nil }
+        return AddonStreamGroup(
+            addonId: "local.iptv.vod",
+            displayName: L10n.string("iptv_vod_stream_group_title", fallback: "IPTV Portal"),
+            streams: streams,
+            isLoading: false
+        )
+    }
+
     private func runDiscovery(requestKey: String, type: String, videoId: String,
-                              addonManifestURLs: [URL]) async {
+                              addonManifestURLs: [URL],
+                              titleHint: String? = nil,
+                              yearHint: Int? = nil,
+                              tmdbIDHint: Int? = nil) async {
         guard !Task.isCancelled else { return }
         discoveryRun &+= 1
         let run = discoveryRun
@@ -478,7 +580,21 @@ final class StreamsRepository: ObservableObject {
         }
         let plexTracks = await plexTracks(videoId: videoId)
         guard !Task.isCancelled else { return }
-        let ownedGroups = [localStreamGroup(videoId: videoId), jellyfinStreamGroup(videoId: videoId), plexStreamGroup(videoId: videoId, tracks: plexTracks)]
+        let iptvGroup = await iptvVODStreamGroup(
+            videoId: videoId,
+            type: type,
+            titleHint: titleHint,
+            yearHint: yearHint,
+            tmdbIDHint: tmdbIDHint
+        )
+        guard !Task.isCancelled else { return }
+        let ownedGroups = [
+            localStreamGroup(videoId: videoId),
+            jellyfinStreamGroup(videoId: videoId),
+            embyStreamGroup(videoId: videoId),
+            plexStreamGroup(videoId: videoId, tracks: plexTracks),
+            iptvGroup
+        ]
             .compactMap { $0 }
         // The owned groups as shown now, with Plex streams a slow lookup added.
         func currentOwnedGroups() -> [AddonStreamGroup] {
@@ -558,7 +674,11 @@ final class StreamsRepository: ObservableObject {
             )
         }
 
-        guard !targets.isEmpty || !pluginTargets.isEmpty || startingAIO else {
+        let hasExternalSubtitleCandidates = Self.hasExternalSubtitleCandidates(
+            ownedGroups: currentOwnedGroups(),
+            manifests: Array(manifestsByURL.values)
+        )
+        guard !targets.isEmpty || !pluginTargets.isEmpty || startingAIO || hasExternalSubtitleCandidates else {
             state = StreamsDiscoveryState(
                 requestKey: requestKey,
                 revision: state.revision &+ 1,
@@ -647,8 +767,22 @@ final class StreamsRepository: ObservableObject {
         // external subtitle decoration finishes. Stay "loading" through that step.
         publish(groups: state.groups, requestKey: requestKey, forceLoading: true)
 
+        let episodeSE = Self.seasonEpisode(fromVideoId: videoId)
+        let subtitleContext = (tmdbIDHint != nil || titleHint != nil || yearHint != nil || episodeSE.season != nil)
+            ? SubtitleLookupContext(
+                tmdbId: tmdbIDHint,
+                title: titleHint,
+                year: yearHint,
+                season: episodeSE.season,
+                episode: episodeSE.episode
+            )
+            : nil
         let externalSubtitles = await Self.fetchExternalSubtitles(
-            type: type, videoId: videoId, manifestURLs: enabledURLs)
+            type: type,
+            videoId: videoId,
+            manifestURLs: enabledURLs,
+            context: subtitleContext
+        )
         guard !Task.isCancelled, activeRequestKey == requestKey else { return }
         runExternalSubtitles = (run, externalSubtitles)
 
@@ -665,7 +799,7 @@ final class StreamsRepository: ObservableObject {
             let addedDuringMerge = state.groups.filter { !mergedIDs.contains($0.addonId) }
             if !addedDuringMerge.isEmpty {
                 let mergedAdditions = Self.mergingExternalSubtitles(externalSubtitles, into: addedDuringMerge)
-                let owned: Set<String> = ["local.smb", "local.jellyfin"]
+                let owned: Set<String> = ["local.smb", "local.jellyfin", "local.emby"]
                 for addition in mergedAdditions {
                     let insertIndex = finalGroups.prefix { owned.contains($0.addonId) }.count
                     finalGroups.insert(addition, at: insertIndex)
@@ -1201,44 +1335,73 @@ final class StreamsRepository: ObservableObject {
         }
     }
 
-    nonisolated private static func fetchExternalSubtitles(
+    nonisolated static func hasExternalSubtitleCandidates(
+        ownedGroups: [AddonStreamGroup],
+        manifests: [any SubtitleManifestCapable]
+    ) -> Bool {
+        !ownedGroups.isEmpty && manifests.contains(where: \.hasSubtitlesResource)
+    }
+
+    nonisolated static func fetchExternalSubtitles(
         type: String,
         videoId: String,
         manifestURLs: [URL],
         videoHash: String? = nil,
         videoSize: Int64? = nil,
-        filename: String? = nil
+        filename: String? = nil,
+        context: SubtitleLookupContext? = nil,
+        preloadedManifests: [URL: StreamAddonManifest]? = nil,
+        session: URLSession = .shared
     ) async -> [NuvioSubtitle] {
         guard !Task.isCancelled else { return [] }
-        let subtitleType = Self.isSeriesType(type) ? "series" : "movie"
+        let hasExtras = (videoHash != nil && !videoHash!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            || (videoSize != nil && videoSize! > 0)
+            || (filename != nil && !filename!.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         var endpoints: [(name: String, subtitleURL: URL)] = []
 
-        let manifests = await Self.loadManifestsConcurrently(urls: manifestURLs)
+        let manifests: [URL: StreamAddonManifest]
+        if let preloadedManifests {
+            manifests = preloadedManifests
+        } else {
+            manifests = await Self.loadManifestsConcurrently(urls: manifestURLs)
+        }
         guard !Task.isCancelled else { return [] }
-        // An AniList title: subtitle add-ons that don't take anilist: ids are asked by Kitsu or IMDb.
-        let alternatives = await Self.aniListAlternatives(
-            for: videoId, type: subtitleType, resource: "subtitles", manifests: manifestURLs.compactMap { manifests[$0] })
+        let plan = await SubtitleLookupResolver.resolvePlan(
+            id: videoId,
+            type: type,
+            filename: filename,
+            context: context,
+            manifests: manifestURLs.compactMap { manifests[$0] }
+        )
         guard !Task.isCancelled else { return [] }
-        let providers = Self.externalSubtitleProviders(
-            manifestURLs: manifestURLs, manifests: manifests, type: subtitleType, id: videoId, alternatives: alternatives)
-        for provider in providers {
+        let subtitleType = plan.subtitleType
+        for url in manifestURLs {
+            guard let manifest = manifests[url],
+                  let requestId = plan.requestID(
+                    for: manifest,
+                    allowSyntheticExtrasFallback: hasExtras
+                  ) else { continue }
+            let name = CinemetaCatalogRepository.streamAddonDisplayName(
+                for: url,
+                manifestName: manifest.displayName
+            )
             if let baseURL = AddonTransportUrls.buildResourceURL(
-                manifestURL: provider.manifestURL,
+                manifestURL: url,
                 resource: "subtitles",
                 type: subtitleType,
-                id: provider.id
+                id: requestId
             ) {
-                endpoints.append((provider.name, baseURL))
+                endpoints.append((name, baseURL))
             }
             if let extraURL = AddonTransportUrls.buildSubtitleURL(
-                manifestURL: provider.manifestURL,
+                manifestURL: url,
                 type: subtitleType,
-                id: provider.id,
+                id: requestId,
                 videoHash: videoHash,
                 videoSize: videoSize,
                 filename: filename
             ), !endpoints.contains(where: { $0.subtitleURL == extraURL }) {
-                endpoints.append((provider.name, extraURL))
+                endpoints.append((name, extraURL))
             }
         }
 
@@ -1248,7 +1411,7 @@ final class StreamsRepository: ObservableObject {
             for endpoint in endpoints {
                 group.addTask {
                     guard !Task.isCancelled else { return [] }
-                    return await Self.fetchSubtitles(from: endpoint.subtitleURL, source: endpoint.name)
+                    return await Self.fetchSubtitles(from: endpoint.subtitleURL, source: endpoint.name, session: session)
                 }
             }
             for await batch in group {
@@ -1298,13 +1461,17 @@ final class StreamsRepository: ObservableObject {
         }
     }
 
-    nonisolated private static func fetchSubtitles(from url: URL, source: String) async -> [NuvioSubtitle] {
+    nonisolated private static func fetchSubtitles(
+        from url: URL,
+        source: String,
+        session: URLSession = .shared
+    ) async -> [NuvioSubtitle] {
         await AIOStreamsHost.waitWhileWaking(for: url)
         do {
             var request = URLRequest(url: url)
             request.timeoutInterval = 8
             request.setValue("Mozilla/5.0 (AppleTV; tvOS 18.0) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode else {
                 return []
             }
@@ -1352,7 +1519,7 @@ actor StreamManifestCache {
 
 // MARK: - Manifest / response models (stream discovery)
 
-struct StreamAddonManifest: Decodable {
+struct StreamAddonManifest: Decodable, SubtitleManifestCapable {
     let id: String
     let name: String?
     let logo: String?
@@ -1366,6 +1533,10 @@ struct StreamAddonManifest: Decodable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    var hasSubtitlesResource: Bool {
+        (resources ?? []).contains { $0.name.caseInsensitiveCompare("subtitles") == .orderedSame }
+    }
+
     @_optimize(none)
     func supportsResource(_ name: String, type: String, id: String) -> Bool {
         guard let resources, !resources.isEmpty else { return false }
@@ -1375,6 +1546,20 @@ struct StreamAddonManifest: Decodable {
             if resource.name.caseInsensitiveCompare(name) == .orderedSame,
                resource.supportsType(type, fallbackTypes: fallbackTypes),
                resource.supportsId(id, fallbackPrefixes: fallbackPrefixes) {
+                return true
+            }
+        }
+        return false
+    }
+
+    @_optimize(none)
+    func hasExplicitSubtitlePrefix(for id: String, type: String) -> Bool {
+        guard let resources, !resources.isEmpty else { return false }
+        let fallbackTypes = types ?? []
+        let fallbackPrefixes = idPrefixes ?? []
+        for resource in resources where resource.name.caseInsensitiveCompare("subtitles") == .orderedSame {
+            guard resource.supportsType(type, fallbackTypes: fallbackTypes) else { continue }
+            if resource.matchesExplicitPrefix(id, fallbackPrefixes: fallbackPrefixes) {
                 return true
             }
         }
@@ -1420,6 +1605,12 @@ struct StreamAddonManifestResource: Decodable {
     func supportsId(_ id: String, fallbackPrefixes: [String]) -> Bool {
         let prefixes = (idPrefixes?.isEmpty == false) ? (idPrefixes ?? []) : fallbackPrefixes
         guard !prefixes.isEmpty else { return true }
+        return prefixes.contains { id.lowercased().hasPrefix($0.lowercased()) }
+    }
+
+    func matchesExplicitPrefix(_ id: String, fallbackPrefixes: [String]) -> Bool {
+        let prefixes = (idPrefixes?.isEmpty == false) ? (idPrefixes ?? []) : fallbackPrefixes
+        guard !prefixes.isEmpty else { return false }
         return prefixes.contains { id.lowercased().hasPrefix($0.lowercased()) }
     }
 }

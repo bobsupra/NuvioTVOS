@@ -107,6 +107,10 @@ enum PluginStreamDiscovery {
         func group(_ streams: [NuvioStream], error: String?) -> AddonStreamGroup {
             AddonStreamGroup(addonId: target.groupID, displayName: target.displayName, streams: streams, isLoading: false, error: error)
         }
+        // A CloudStream extension runs in CS3Bridge's engine, not in JavaScript.
+        if target.scraper.cs3 != nil {
+            return await CS3Streams.fetchGroup(target: target, type: type, videoID: videoID, onPartial: onPartial)
+        }
         guard let code = await PluginStore.shared.code(for: target.scraper) else {
             return group([], error: "The provider's code is not available. Refresh the repository.")
         }

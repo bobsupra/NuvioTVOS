@@ -15,7 +15,15 @@ enum RedirectHeaderPolicy {
         "x-emby-token",
         "x-emby-authorization",
         "x-mediabrowser-token",
+        "x-plex-token",
+        "x-api-key",
+        "api-key",
+        "x-profile-token",
     ]
+
+    static func isCredentialHeader(_ name: String) -> Bool {
+        credentialHeaders.contains(name.lowercased())
+    }
 
     static func headersToReplay(
         extraHeaders: [String: String],
@@ -25,7 +33,7 @@ enum RedirectHeaderPolicy {
         if credentialsAllowed(from: originalURL, to: redirectURL) {
             return extraHeaders
         }
-        return extraHeaders.filter { !credentialHeaders.contains($0.key.lowercased()) }
+        return extraHeaders.filter { !isCredentialHeader($0.key) }
     }
 
     /// Audit NET-7: the headers a host handed over for `anchor` as they may be sent to `target`, a URI
@@ -43,21 +51,27 @@ enum RedirectHeaderPolicy {
     /// the target is not credential-worthy. URLSession's default redirect copies every custom
     /// header except `Authorization` to the new host (measured on CFNetwork 3896, audit
     /// NET-108), so the scrub is what keeps a token and a cookie off a cross-origin target.
+    /// `redirectedBy` is the hop that answered with this redirect (the response URL); nil means
+    /// the original request did.
     static func redirectRequest(
         _ request: URLRequest,
         originalURL: URL?,
+        redirectedBy: URL? = nil,
         originalRange: String?,
         extraHeaders: [String: String]
     ) -> URLRequest {
         var updated = request
-        if let upgraded = upgradedDowngrade(request.url, from: originalURL) {
+        if let upgraded = upgradedDowngrade(request.url, from: redirectedBy ?? originalURL) {
             updated.url = upgraded
         }
         if let originalRange {
             updated.setValue(originalRange, forHTTPHeaderField: "Range")
         }
+        if !jarCookiesAllowed(from: originalURL, to: updated.url) {
+            updated.httpShouldHandleCookies = false
+        }
         if !credentialsAllowed(from: originalURL, to: updated.url) {
-            for name in credentialHeaders {
+            for name in (updated.allHTTPHeaderFields ?? [:]).keys where isCredentialHeader(name) {
                 updated.setValue(nil, forHTTPHeaderField: name)
             }
         }
@@ -69,24 +83,78 @@ enum RedirectHeaderPolicy {
         return updated
     }
 
+    /// Merges a caller-supplied `Cookie` header with cookies stored in a session's `HTTPCookieStorage`
+    /// for the destination URL. `Set-Cookie` jar values win on same-name collisions so rotated tokens
+    /// replace stale caller values while non-colliding caller cookies stay intact.
+    static func mergeCookieHeader(callerCookieHeader: String, jarCookies: [HTTPCookie]) -> String {
+        var orderedNames: [String] = []
+        var entriesByName: [String: (value: String, hasEquals: Bool)] = [:]
+        for rawPair in callerCookieHeader.split(separator: ";") {
+            let trimmed = rawPair.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            if let eq = trimmed.firstIndex(of: "=") {
+                let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+                let value = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { continue }
+                if entriesByName[name] == nil { orderedNames.append(name) }
+                entriesByName[name] = (value, true)
+            } else {
+                if entriesByName[trimmed] == nil { orderedNames.append(trimmed) }
+                entriesByName[trimmed] = ("", false)
+            }
+        }
+        for cookie in jarCookies {
+            if entriesByName[cookie.name] == nil {
+                orderedNames.append(cookie.name)
+            }
+            entriesByName[cookie.name] = (cookie.value, true)
+        }
+        return orderedNames.compactMap { name in
+            guard let entry = entriesByName[name] else { return nil }
+            if entry.value.isEmpty {
+                return entry.hasEquals ? "\(name)=" : name
+            }
+            return "\(name)=\(entry.value)"
+        }.joined(separator: "; ")
+    }
+
     /// An https source redirected to plain http on a public host: App Transport Security refuses
     /// that hop before a byte moves (-1022), and every reopen meets the same refusal until the
     /// opening budget runs out and the load reads as a source that never answered. A server behind
     /// a TLS-terminating proxy builds exactly this link from the inner http request (an add-on
     /// bridge whose 302 names its own host over http). Ask for the same address over https.
-    /// Local names and IP literals keep the redirect as sent (ATS lets local ones through, and a
-    /// certificate rarely names an address), and so does any target the app's own ATS
-    /// configuration already lets through over http.
+    ///
+    /// `original` is the hop that answered with the redirect. A target that lands, once upgraded,
+    /// on that hop's origin is always asked over https: the origin just answered over TLS, and
+    /// following the http link sends the body and any token in it in the clear (AE#1159). The one
+    /// exception is the hop's own URL, which a server that sends https to http on purpose would
+    /// redirect again until the hop limit. Any other local name or IP literal keeps the redirect as
+    /// sent (ATS lets local ones through, and a certificate rarely names an address), and so does
+    /// any other target the app's own ATS configuration already lets through over http.
     static func upgradedDowngrade(_ target: URL?, from original: URL?) -> URL? {
-        guard original?.scheme?.lowercased() == "https",
+        upgradedDowngrade(target, from: original, plainHTTPAllowed: appATSRules.allows)
+    }
+
+    static func upgradedDowngrade(
+        _ target: URL?, from original: URL?, plainHTTPAllowed: (String) -> Bool
+    ) -> URL? {
+        guard let original, original.scheme?.lowercased() == "https",
               let target, target.scheme?.lowercased() == "http",
-              let host = target.host?.lowercased(), !isLocalNetworkHost(host),
-              !appATSRules.allows(host),
+              let host = target.host?.lowercased(),
               var components = URLComponents(url: target, resolvingAgainstBaseURL: false)
         else { return nil }
         components.scheme = "https"
         if components.port == 80 { components.port = nil }
-        return components.url
+        guard let upgraded = components.url else { return nil }
+        let returnsToSource = original.host?.lowercased() == host
+            && effectivePort(original, scheme: "https") == effectivePort(upgraded, scheme: "https")
+            && !sameResource(upgraded, original)
+        if !returnsToSource, isLocalNetworkHost(host) || plainHTTPAllowed(host) { return nil }
+        return upgraded
+    }
+
+    private static func sameResource(_ a: URL, _ b: URL) -> Bool {
+        a.path == b.path && a.query == b.query
     }
 
     /// Single-label names, `.local` and IP literals.
@@ -142,6 +210,20 @@ enum RedirectHeaderPolicy {
                 .max { $0.key.count < $1.key.count }
             return parent?.value.allowsInsecureHTTP ?? arbitraryLoads
         }
+    }
+
+    /// Whether the session's cookie store may add its cookies to a request for `target`. Cookies are
+    /// scoped by host, not by port or scheme, so on another port or a plain-http hop of the same host
+    /// the store would hand over the origin's own cookies; those hops get none. Another host keeps
+    /// the store and gets what cookie domain matching gives it: the cookies it set itself, plus any
+    /// a server scoped to a shared parent domain on purpose. A CDN that authenticates with a session
+    /// cookie (Akamai `hdntl`, CloudFront signed cookies) refuses every request without it.
+    static func jarCookiesAllowed(from original: URL?, to target: URL?) -> Bool {
+        if credentialsAllowed(from: original, to: target) { return true }
+        guard let fromHost = original?.host?.lowercased(), let toHost = target?.host?.lowercased() else {
+            return false
+        }
+        return fromHost != toHost
     }
 
     /// Same host and no TLS downgrade. Ports may differ only across an http -> https

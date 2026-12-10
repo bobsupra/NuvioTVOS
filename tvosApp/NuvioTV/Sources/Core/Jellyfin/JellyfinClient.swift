@@ -43,6 +43,7 @@ struct JellyfinMediaItem: Codable, Equatable {
     let indexNumber: Int?
     let container: String?
     let sizeBytes: Int64?
+    var mediaSourceId: String? = nil
 }
 
 struct JellyfinItemsPage {
@@ -59,20 +60,33 @@ struct JellyfinItemsPage {
 struct JellyfinClient {
     let baseURL: URL
     let accessToken: String
+    let serverKind: JellyfinServerKind
     private let session: URLSession
 
     private static let deviceId = "NuvioTV-AppleTV"
     private static let itemFields = "Overview,ProductionYear,PremiereDate,CommunityRating,OfficialRating,Genres,RunTimeTicks,ProviderIds,MediaSources,ParentIndexNumber,IndexNumber,SeriesId,People,PrimaryImageAspectRatio"
 
-    init(baseURL: URL, accessToken: String, session: URLSession = .shared) {
-        self.baseURL = baseURL
+    init(
+        baseURL: URL,
+        accessToken: String,
+        serverKind: JellyfinServerKind = .jellyfin,
+        session: URLSession = .shared
+    ) {
+        self.baseURL = Self.trimmedBaseURL(baseURL)
         self.accessToken = accessToken
+        self.serverKind = serverKind
         self.session = session
     }
 
     struct AuthResult {
         let userId: String
         let accessToken: String
+        let resolvedBaseURL: URL
+    }
+
+    struct APIKeyResult {
+        let userId: String
+        let resolvedBaseURL: URL
     }
 
     struct ClientError: LocalizedError {
@@ -80,7 +94,29 @@ struct JellyfinClient {
         var errorDescription: String? { message }
     }
 
-    // MARK: - Headers
+    // MARK: - URL Normalization & Headers
+
+    static func trimmedBaseURL(_ url: URL) -> URL {
+        var string = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
+        while string.hasSuffix("/") && string.count > 1 {
+            string.removeLast()
+        }
+        return URL(string: string) ?? url
+    }
+
+    static func candidateBaseURLs(for baseURL: URL, serverKind: JellyfinServerKind) -> [URL] {
+        let trimmed = trimmedBaseURL(baseURL)
+        switch serverKind {
+        case .jellyfin:
+            return [trimmed]
+        case .emby:
+            let lastComponent = trimmed.pathComponents.last(where: { $0 != "/" })?.lowercased()
+            if lastComponent == "emby" {
+                return [trimmed]
+            }
+            return [trimmed.appendingPathComponent("emby"), trimmed]
+        }
+    }
 
     private static func authorizationHeader(token: String? = nil) -> String {
         var header = "MediaBrowser Client=\"Nuvio\", Device=\"Apple TV\", DeviceId=\"\(deviceId)\", Version=\"1.0.0\""
@@ -90,74 +126,152 @@ struct JellyfinClient {
         return header
     }
 
+    private static func applyAuthHeaders(
+        to request: inout URLRequest,
+        token: String? = nil,
+        serverKind: JellyfinServerKind
+    ) {
+        switch serverKind {
+        case .jellyfin:
+            request.setValue(authorizationHeader(token: token), forHTTPHeaderField: "Authorization")
+        case .emby:
+            request.setValue(authorizationHeader(token: token), forHTTPHeaderField: "X-Emby-Authorization")
+            if let token, !token.isEmpty {
+                request.setValue(token, forHTTPHeaderField: "X-Emby-Token")
+            }
+        }
+    }
+
     // MARK: - Authentication (no instance needed yet)
 
-    static func authenticate(baseURL: URL, username: String, password: String, session: URLSession = .shared) async throws -> AuthResult {
-        var request = URLRequest(url: baseURL.appendingPathComponent("Users/AuthenticateByName"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(authorizationHeader(), forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(["Username": username, "Pw": password])
+    static func authenticate(
+        baseURL: URL,
+        username: String,
+        password: String,
+        serverKind: JellyfinServerKind = .jellyfin,
+        session: URLSession = .shared
+    ) async throws -> AuthResult {
+        let candidates = candidateBaseURLs(for: baseURL, serverKind: serverKind)
+        var lastResponse: (Data, URLResponse)?
 
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response, data: data)
+        for (index, candidate) in candidates.enumerated() {
+            var request = URLRequest(url: candidate.appendingPathComponent("Users/AuthenticateByName"))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            applyAuthHeaders(to: &request, token: nil, serverKind: serverKind)
+            request.httpBody = try JSONEncoder().encode(["Username": username, "Pw": password])
 
-        struct Payload: Decodable {
-            struct User: Decodable { let Id: String }
-            let User: User
-            let AccessToken: String
+            let (data, response) = try await session.data(for: request)
+            if serverKind == .emby,
+               let http = response as? HTTPURLResponse,
+               http.statusCode == 404,
+               index + 1 < candidates.count {
+                lastResponse = (data, response)
+                continue
+            }
+            try Self.validate(response, data: data)
+
+            struct Payload: Decodable {
+                struct User: Decodable { let Id: String }
+                let User: User
+                let AccessToken: String
+            }
+            let payload = try JSONDecoder().decode(Payload.self, from: data)
+            return AuthResult(userId: payload.User.Id, accessToken: payload.AccessToken, resolvedBaseURL: candidate)
         }
-        let payload = try JSONDecoder().decode(Payload.self, from: data)
-        return AuthResult(userId: payload.User.Id, accessToken: payload.AccessToken)
+
+        if let (data, response) = lastResponse {
+            try Self.validate(response, data: data)
+        }
+        throw ClientError(message: "No response from server")
     }
 
     /// Resolves the user id for a raw API key, since every other endpoint
-    /// needs it. Jellyfin API keys are server-level tokens (not user-bound),
-    /// so we first check `/Users/Me` (Emby / session token behavior) and
-    /// fallback to `/Users` to find the server admin or matching user.
-    static func currentUserId(baseURL: URL, apiKey: String, username: String? = nil, session: URLSession = .shared) async throws -> String {
-        // 1. Try `/Users/Me` first (standard for Emby or user-bound tokens).
-        var meRequest = URLRequest(url: baseURL.appendingPathComponent("Users/Me"))
-        meRequest.setValue(authorizationHeader(token: apiKey), forHTTPHeaderField: "Authorization")
-        if let (data, response) = try? await session.data(for: meRequest),
-           let http = response as? HTTPURLResponse {
-            if http.statusCode == 401 {
-                throw ClientError(message: L10n.string("jellyfin_error_unauthorized", fallback: "Invalid API key or credentials"))
-            }
-            if (200...299).contains(http.statusCode) {
-                struct MePayload: Decodable { let Id: String }
-                if let payload = try? JSONDecoder().decode(MePayload.self, from: data), !payload.Id.isEmpty {
-                    return payload.Id
+    /// needs it. Jellyfin/Emby API keys can be server-level tokens (not
+    /// user-bound), so we first check `/Users/Me` and fallback to `/Users`
+    /// to find the matching user or server admin.
+    static func currentUserId(
+        baseURL: URL,
+        apiKey: String,
+        username: String? = nil,
+        serverKind: JellyfinServerKind = .jellyfin,
+        session: URLSession = .shared
+    ) async throws -> String {
+        try await resolveAPIKey(
+            baseURL: baseURL,
+            apiKey: apiKey,
+            username: username,
+            serverKind: serverKind,
+            session: session
+        ).userId
+    }
+
+    static func resolveAPIKey(
+        baseURL: URL,
+        apiKey: String,
+        username: String? = nil,
+        serverKind: JellyfinServerKind = .jellyfin,
+        session: URLSession = .shared
+    ) async throws -> APIKeyResult {
+        let candidates = candidateBaseURLs(for: baseURL, serverKind: serverKind)
+        var lastResponse: (Data, URLResponse)?
+
+        for (index, candidate) in candidates.enumerated() {
+            // 1. Try `/Users/Me` first (standard for Emby or user-bound tokens).
+            var meRequest = URLRequest(url: candidate.appendingPathComponent("Users/Me"))
+            applyAuthHeaders(to: &meRequest, token: apiKey, serverKind: serverKind)
+            if let (data, response) = try? await session.data(for: meRequest),
+               let http = response as? HTTPURLResponse {
+                if http.statusCode == 401 {
+                    throw ClientError(message: L10n.string("jellyfin_error_unauthorized", fallback: "Invalid API key or credentials"))
+                }
+                if (200...299).contains(http.statusCode) {
+                    struct MePayload: Decodable { let Id: String }
+                    if let payload = try? JSONDecoder().decode(MePayload.self, from: data), !payload.Id.isEmpty {
+                        return APIKeyResult(userId: payload.Id, resolvedBaseURL: candidate)
+                    }
                 }
             }
-        }
 
-        // 2. Fallback to `/Users` (Jellyfin admin API keys).
-        var usersRequest = URLRequest(url: baseURL.appendingPathComponent("Users"))
-        usersRequest.setValue(authorizationHeader(token: apiKey), forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: usersRequest)
-        try Self.validate(response, data: data)
-
-        struct UserPayload: Decodable {
-            struct Policy: Decodable {
-                let IsAdministrator: Bool?
+            // 2. Fallback to `/Users` (admin API keys).
+            var usersRequest = URLRequest(url: candidate.appendingPathComponent("Users"))
+            applyAuthHeaders(to: &usersRequest, token: apiKey, serverKind: serverKind)
+            let (data, response) = try await session.data(for: usersRequest)
+            if serverKind == .emby,
+               let http = response as? HTTPURLResponse,
+               http.statusCode == 404,
+               index + 1 < candidates.count {
+                lastResponse = (data, response)
+                continue
             }
-            let Id: String
-            let Name: String?
-            let Policy: Policy?
+            try Self.validate(response, data: data)
+
+            struct UserPayload: Decodable {
+                struct Policy: Decodable {
+                    let IsAdministrator: Bool?
+                }
+                let Id: String
+                let Name: String?
+                let Policy: Policy?
+            }
+            let users = try JSONDecoder().decode([UserPayload].self, from: data)
+            if let username = username?.trimmingCharacters(in: .whitespacesAndNewlines), !username.isEmpty,
+               let matched = users.first(where: { $0.Name?.localizedCaseInsensitiveCompare(username) == .orderedSame }) {
+                return APIKeyResult(userId: matched.Id, resolvedBaseURL: candidate)
+            }
+            if let adminUser = users.first(where: { $0.Policy?.IsAdministrator == true }) {
+                return APIKeyResult(userId: adminUser.Id, resolvedBaseURL: candidate)
+            }
+            if let firstUser = users.first {
+                return APIKeyResult(userId: firstUser.Id, resolvedBaseURL: candidate)
+            }
+            throw ClientError(message: L10n.string("jellyfin_error_no_users", fallback: "No users found on server"))
         }
-        let users = try JSONDecoder().decode([UserPayload].self, from: data)
-        if let username = username?.trimmingCharacters(in: .whitespacesAndNewlines), !username.isEmpty,
-           let matched = users.first(where: { $0.Name?.localizedCaseInsensitiveCompare(username) == .orderedSame }) {
-            return matched.Id
+
+        if let (data, response) = lastResponse {
+            try Self.validate(response, data: data)
         }
-        if let adminUser = users.first(where: { $0.Policy?.IsAdministrator == true }) {
-            return adminUser.Id
-        }
-        if let firstUser = users.first {
-            return firstUser.Id
-        }
-        throw ClientError(message: L10n.string("jellyfin_error_no_users", fallback: "No users found on server"))
+        throw ClientError(message: "No response from server")
     }
 
     // MARK: - Instance calls
@@ -188,14 +302,40 @@ struct JellyfinClient {
         struct ProviderIds: Decodable {
             let Imdb: String?
             let Tmdb: String?
+
+            init(from decoder: Decoder) throws {
+                let single = try decoder.singleValueContainer()
+                let raw = (try? single.decode([String: String].self)) ?? [:]
+                var imdb: String?
+                var tmdb: String?
+                for (key, value) in raw {
+                    let lowered = key.lowercased()
+                    if lowered == "imdb", imdb == nil {
+                        imdb = value
+                    } else if lowered == "tmdb", tmdb == nil {
+                        tmdb = value
+                    }
+                }
+                self.Imdb = imdb
+                self.Tmdb = tmdb
+            }
         }
         struct MediaSource: Decodable {
+            let Id: String?
             let Container: String?
             let Size: Int64?
         }
         struct Person: Decodable {
             let Name: String
             let PersonType: String?
+            let RoleType: String?
+
+            var resolvedRole: String? { PersonType ?? RoleType }
+
+            enum CodingKeys: String, CodingKey {
+                case Name, PersonType
+                case RoleType = "Type"
+            }
         }
         struct ImageTags: Decodable {
             let Primary: String?
@@ -281,21 +421,41 @@ struct JellyfinClient {
             officialRating: item.OfficialRating,
             genres: item.Genres,
             runTimeTicks: item.RunTimeTicks,
-            imdbId: item.ProviderIds?.Imdb,
+            imdbId: Self.normalizedImdbID(item.ProviderIds?.Imdb),
             tmdbId: item.ProviderIds?.Tmdb.flatMap(Int.init),
             primaryImageTag: item.ImageTags?.Primary,
             primaryImageAspectRatio: item.PrimaryImageAspectRatio,
             backdropImageTag: item.BackdropImageTags?.first,
-            cast: item.People?.filter { $0.PersonType == "Actor" }.map(\.Name),
-            directors: item.People?.filter { $0.PersonType == "Director" }.map(\.Name),
+            cast: item.People?.filter { $0.resolvedRole == "Actor" }.map(\.Name),
+            directors: item.People?.filter { $0.resolvedRole == "Director" }.map(\.Name),
             seriesId: item.SeriesId ?? fallbackSeriesId,
             parentIndexNumber: item.ParentIndexNumber,
             indexNumber: item.IndexNumber,
             container: item.MediaSources?.first?.Container,
-            sizeBytes: item.MediaSources?.first?.Size
+            sizeBytes: item.MediaSources?.first?.Size,
+            mediaSourceId: item.MediaSources?.first?.Id
         )
         mapped.primaryImageAspectRatio = item.PrimaryImageAspectRatio
         return mapped
+    }
+
+    private static func normalizedImdbID(_ raw: String?) -> String? {
+        guard var trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.lowercased().hasPrefix("imdb://") {
+            trimmed = String(trimmed.dropFirst("imdb://".count))
+        } else if trimmed.lowercased().hasPrefix("imdb:") {
+            trimmed = String(trimmed.dropFirst("imdb:".count))
+        }
+        if let queryIndex = trimmed.firstIndex(of: "?") {
+            trimmed = String(trimmed[..<queryIndex])
+        }
+        trimmed = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        if !trimmed.isEmpty, trimmed.allSatisfy({ $0 >= "0" && $0 <= "9" }) {
+            trimmed = "tt\(trimmed)"
+        }
+        return NuvioMeta.canonicalImdbID(from: trimmed)
     }
 
     /// Every movie, series, and episode under one library, with every field
@@ -529,7 +689,7 @@ struct JellyfinClient {
             throw ClientError(message: "Invalid request URL")
         }
         var request = URLRequest(url: url)
-        request.setValue(Self.authorizationHeader(token: accessToken), forHTTPHeaderField: "Authorization")
+        Self.applyAuthHeaders(to: &request, token: accessToken, serverKind: serverKind)
         // A library sync sends many requests in a row (one or more per series for
         // episodes). Servers behind a reverse proxy or a hosted plan can answer
         // 429 Too Many Requests, or 503 while busy. Wait and ask again instead of

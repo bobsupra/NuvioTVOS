@@ -1,8 +1,8 @@
 diff --git a/configure b/configure
-index 6be807a9f7..ec6008debf 100755
+index 7635398549..62d0cbc060 100755
 --- a/configure
 +++ b/configure
-@@ -4111,6 +4111,7 @@ coreimagesrc_filter_deps="coreimage appkit"
+@@ -4149,6 +4149,7 @@ coreimagesrc_filter_deps="coreimage appkit"
  coreimagesrc_filter_extralibs="-framework OpenGL"
  cover_rect_filter_deps="avcodec avformat gpl"
  cropdetect_filter_deps="gpl"
@@ -10,19 +10,19 @@ index 6be807a9f7..ec6008debf 100755
  deinterlace_qsv_filter_deps="libmfx"
  deinterlace_qsv_filter_select="qsvvpp"
  deinterlace_vaapi_filter_deps="vaapi"
-@@ -4129,6 +4130,7 @@ drawvg_filter_deps="cairo"
+@@ -4167,6 +4168,7 @@ drawvg_filter_deps="cairo"
  elbg_filter_deps="avcodec"
  eq_filter_deps="gpl"
  erosion_opencl_filter_deps="opencl"
 +fieldmatch_videotoolbox_filter_deps="metal corevideo videotoolbox"
  find_rect_filter_deps="avcodec avformat gpl"
- flip_vulkan_filter_deps="vulkan spirv_library"
+ flip_vulkan_filter_deps="vulkan spirv_compiler"
  flite_filter_deps="libflite threads"
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 0b6e4c32e0..b82a64c6a6 100644
+index 09cbf2d98c..1a2f3c4123 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -275,6 +275,9 @@ OBJS-$(CONFIG_DCTDNOIZ_FILTER)               += vf_dctdnoiz.o
+@@ -276,6 +276,9 @@ OBJS-$(CONFIG_DCTDNOIZ_FILTER)               += vf_dctdnoiz.o
  OBJS-$(CONFIG_DEBAND_FILTER)                 += vf_deband.o
  OBJS-$(CONFIG_DEBLOCK_FILTER)                += vf_deblock.o
  OBJS-$(CONFIG_DECIMATE_FILTER)               += vf_decimate.o
@@ -32,7 +32,7 @@ index 0b6e4c32e0..b82a64c6a6 100644
  OBJS-$(CONFIG_DERAIN_FILTER)                 += vf_derain.o
  OBJS-$(CONFIG_DECONVOLVE_FILTER)             += vf_convolve.o framesync.o
  OBJS-$(CONFIG_DEDOT_FILTER)                  += vf_dedot.o
-@@ -322,6 +325,9 @@ OBJS-$(CONFIG_FFTFILT_FILTER)                += vf_fftfilt.o
+@@ -323,6 +326,9 @@ OBJS-$(CONFIG_FFTFILT_FILTER)                += vf_fftfilt.o
  OBJS-$(CONFIG_FIELD_FILTER)                  += vf_field.o
  OBJS-$(CONFIG_FIELDHINT_FILTER)              += vf_fieldhint.o
  OBJS-$(CONFIG_FIELDMATCH_FILTER)             += vf_fieldmatch.o
@@ -43,7 +43,7 @@ index 0b6e4c32e0..b82a64c6a6 100644
  OBJS-$(CONFIG_FILLBORDERS_FILTER)            += vf_fillborders.o
  OBJS-$(CONFIG_FIND_RECT_FILTER)              += vf_find_rect.o lavfutils.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index 1f62658d1f..26a21947ba 100644
+index d2b5615c98..b2c6293942 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
 @@ -248,6 +248,7 @@ extern const FFFilter ff_vf_dctdnoiz;
@@ -1142,10 +1142,10 @@ index 0000000000..7bf3899c17
 +};
 diff --git a/libavfilter/vf_fieldmatch_videotoolbox.m b/libavfilter/vf_fieldmatch_videotoolbox.m
 new file mode 100644
-index 0000000000..599b7c3787
+index 0000000000..f120dddad9
 --- /dev/null
 +++ b/libavfilter/vf_fieldmatch_videotoolbox.m
-@@ -0,0 +1,1044 @@
+@@ -0,0 +1,1052 @@
 +/*
 + * Field matching for VideoToolbox frames, using Metal compute.
 + *
@@ -2079,6 +2079,11 @@ index 0000000000..599b7c3787
 +        av_log(ctx, AV_LOG_ERROR, "Video smaller than 32x16 is not supported\n");
 +        return AVERROR(EINVAL);
 +    }
++    /* vf_fieldmatch.c's own bound (3e6cf7803c). */
++    if (h <= fm->blocky / 2 || AV_CEIL_RSHIFT(h, desc->log2_chroma_h) < 4) {
++        av_log(ctx, AV_LOG_ERROR, "Height %d is too small\n", h);
++        return AVERROR(EINVAL);
++    }
 +
 +    fm->vsub = desc->log2_chroma_h;
 +    fm->scthresh = (int64_t)((w * h * 255.0 * fm->scthresh_flt) / 100.0);
@@ -2090,6 +2095,9 @@ index 0000000000..599b7c3787
 +        pl->channels = p ? 2 : 1;
 +        pl->startx = p ? 8 >> desc->log2_chroma_w : 8;
 +        pl->stopx = pl->w - pl->startx;
++        /* compare_fields stops at y < height - 1 - fbase since 20ef677352, and
++         * build_diff_map at y < height - 2. fbase is 1 or 2, so on the even plane
++         * heights accepted above both loops run (height - 3) / 2 times. */
 +        pl->nk = (pl->h - 3) / 2;
 +        pl->nseg = pl->stopx > pl->startx ? (pl->stopx - pl->startx + SEG - 1) / SEG : 0;
 +    }

@@ -172,7 +172,7 @@ struct StreamListStyle: Equatable {
     var hideFileSize = false
     /// Remove add-on names from displayed stream names and cards.
     var hideAddonName = false
-    /// Remove the stream title from stream cards when details exist.
+    /// Remove the stream title from stream cards when details or badges exist.
     var hideTitle = false
     /// Remove file names and description details from stream cards.
     var hideDescription = false
@@ -376,7 +376,10 @@ struct StreamListStyle: Equatable {
             }
     }
 
-    func resolvedCardText(for stream: NuvioStream) -> ResolvedCardText {
+    func resolvedCardText(
+        for stream: NuvioStream,
+        hasOtherContent: Bool = false
+    ) -> ResolvedCardText {
         let descriptionText: String?
         if hideDescription {
             descriptionText = nil
@@ -401,7 +404,7 @@ struct StreamListStyle: Equatable {
         let primaryName: String?
         if let first = lines.first {
             primaryName = first
-        } else if descriptionText == nil {
+        } else if descriptionText == nil && !hasOtherContent {
             primaryName = "Stream"
         } else {
             primaryName = nil
@@ -543,6 +546,18 @@ struct StreamListStyle: Equatable {
     var summary: String {
         var parts = ["Text \(Self.textScaleLabel(textScale))", "\(cardSize.label) cards", "\(width.label) width"]
         if height != .standard { parts.append("\(height.label) height") }
+        return parts.joined(separator: " · ")
+    }
+
+    var localizedSummary: String {
+        var parts = [
+            L10n.format("tvos_settings_stream_list_summary_text", fallback: "Text %@", Self.textScaleLabel(textScale)),
+            L10n.format("tvos_settings_stream_list_summary_cards", fallback: "%@ cards", L10n.optionLabel(cardSize.label)),
+            L10n.format("tvos_settings_stream_list_summary_width", fallback: "%@ width", L10n.optionLabel(width.label))
+        ]
+        if height != .standard {
+            parts.append(L10n.format("tvos_settings_stream_list_summary_height", fallback: "%@ height", L10n.optionLabel(height.label)))
+        }
         return parts.joined(separator: " · ")
     }
 }
