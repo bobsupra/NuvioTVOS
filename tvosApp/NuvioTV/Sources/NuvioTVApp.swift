@@ -7286,6 +7286,9 @@ private final class TVHomeFocusWork {
     }
     var cachedFocusRows: CachedFocusRows?
     var defersOverlayPreparation = false
+    /// The hero's Play or info button opened Details or the player, so focus goes back to the
+    /// hero when it closes, not to a card.
+    var overlayOpenedFromGridHero = false
     /// Bumped when focus leaves the card Home is putting it back on (after Details or the
     /// player), for the Back press that checks whether it stayed. Kept here, out of Home's state:
     /// bumped on every move after a return from Details, it redrew Home two more times a move.
@@ -7440,6 +7443,7 @@ private final class TVHomeFocusWork {
         pendingSectionId = nil
         defersOverlayPreparation = false
         pendingOverlayRestoreCardID = nil
+        overlayOpenedFromGridHero = false
         restoringOverlayCardID = nil
         acknowledgedNativeOverlayFocusCardID = nil
         lastFocusTransitionTime = 0
@@ -9098,6 +9102,7 @@ struct TVHomeView: View {
                 if !isFullScreenOverlayPresented {
                     focusWork.defersOverlayPreparation = false
                     focusWork.pendingOverlayRestoreCardID = nil
+                    focusWork.overlayOpenedFromGridHero = false
                 }
                 if overlayRestoreCardID != nil {
                     overlayRestoreGeneration &+= 1
@@ -9159,6 +9164,7 @@ struct TVHomeView: View {
                 visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
                 focusWork.defersOverlayPreparation = false
                 focusWork.pendingOverlayRestoreCardID = nil
+                focusWork.overlayOpenedFromGridHero = false
                 overlayRestoreGeneration &+= 1
                 overlayRestoreCardID = nil
                 focusWork.acknowledgedNativeOverlayFocusCardID = nil
@@ -9610,11 +9616,15 @@ struct TVHomeView: View {
                 refreshWatchedTitles()
             }
         }
-        let savedTarget: String? = overlayRestoreCardID
-            ?? focusWork.pendingOverlayRestoreCardID
-            ?? store.lastFocusedCardID
-        guard let rawTarget = savedTarget,
-              let target = validRestoreTarget(rawTarget) else { return }
+        // Opened from the hero: if this unmount comes first, the overlay's dismissal gives focus
+        // back to the hero; if it comes after, the dismissal has marked the return as handled,
+        // so a restore started below stops as a duplicate.
+        guard case .card(let rawTarget) = TVHomeOverlayReturn.target(
+            openedFromGridHero: focusWork.overlayOpenedFromGridHero,
+            overlayRestoreCardID: overlayRestoreCardID,
+            pendingCardID: focusWork.pendingOverlayRestoreCardID,
+            lastFocusedCardID: store.lastFocusedCardID
+        ), let target = validRestoreTarget(rawTarget) else { return }
         TVHomeDebugTrace.log(
             "home.details.disappeared generation=\(generation) restoring target=\(target)"
         )
@@ -9744,7 +9754,7 @@ struct TVHomeView: View {
                                 didRequestInitialCardFocus = true
                             },
                             onPlay: { selectedMeta in
-                                playTitleFromHome(id: selectedMeta.id, type: selectedMeta.type)
+                                playTitleFromHome(id: selectedMeta.id, type: selectedMeta.type, fromGridHero: true)
                             },
                             backdropBleed: heroBleed,
                             onFocusChange: { isFocused in
@@ -9768,7 +9778,7 @@ struct TVHomeView: View {
                                 }
                             }
                         ) { selectedMeta in
-                            navigateToDetailsFromHome(id: selectedMeta.id, type: selectedMeta.type)
+                            navigateToDetailsFromHome(id: selectedMeta.id, type: selectedMeta.type, fromGridHero: true)
                         }
                         .id("home-grid-hero-top")
                     }
@@ -10358,6 +10368,7 @@ struct TVHomeView: View {
             focusWork.acknowledgedNativeOverlayFocusCardID = nil
             focusWork.defersOverlayPreparation = false
             focusWork.pendingOverlayRestoreCardID = nil
+            focusWork.overlayOpenedFromGridHero = false
             if !isFullScreen {
                 clearDetailsPlayerReturnRestore()
                 fullScreenRestoreIsDetailsOrPlayer = false
@@ -10400,10 +10411,42 @@ struct TVHomeView: View {
             // A locked restore may already be running for this return (the
             // Details onDisappear signal can arrive first); prefer the card it
             // resolved over a possibly stale pending target.
-            let target = (overlayRestoreCardID ?? focusWork.pendingOverlayRestoreCardID ?? store.lastFocusedCardID)
-                .flatMap(validRestoreTarget)
+            let returnTarget = TVHomeOverlayReturn.target(
+                openedFromGridHero: focusWork.overlayOpenedFromGridHero,
+                overlayRestoreCardID: overlayRestoreCardID,
+                pendingCardID: focusWork.pendingOverlayRestoreCardID,
+                lastFocusedCardID: store.lastFocusedCardID
+            )
             focusWork.defersOverlayPreparation = false
             focusWork.pendingOverlayRestoreCardID = nil
+            focusWork.overlayOpenedFromGridHero = false
+            let hasGridHero = homeLayout == "Grid View" && heroEnabled && !gridHeroItems.isEmpty
+            let target: String?
+            switch returnTarget {
+            case .gridHero where hasGridHero:
+                // The hero's Play or info button opened it: focus goes back to the hero's Play
+                // button, on the same slide, and the page back to the top. Marking the return as
+                // handled makes a late Details unmount a duplicate, as after a card's return.
+                if isFullScreen {
+                    fullScreenRestoreStartedForPresentationID = fullScreenOverlayPresentationID
+                } else {
+                    visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
+                }
+                fullScreenRestoreIsDetailsOrPlayer = false
+                overlayRestoreGeneration &+= 1
+                overlayRestoreCardID = nil
+                focusWork.restoringOverlayCardID = nil
+                focusWork.acknowledgedNativeOverlayFocusCardID = nil
+                clearDetailsPlayerReturnRestore()
+                TVHomeDebugTrace.log("home.overlay.dismissal opened from the hero, focus back to the hero")
+                focusGridHeroSlideshow(keepsSlide: true)
+                return
+            case .card(let cardID):
+                target = validRestoreTarget(cardID)
+            case .gridHero, .none:
+                // Nothing saved, or the hero went away while Details or the player was open.
+                target = nil
+            }
             guard let target else {
                 overlayRestoreGeneration &+= 1
                 overlayRestoreCardID = nil
@@ -11248,8 +11291,9 @@ struct TVHomeView: View {
         }
     }
 
-    private func focusGridHeroSlideshow() {
-        TVHomeDebugTrace.log("home.focusGridHeroSlideshow")
+    /// `keepsSlide`: back from Details or the player the hero opened, it stays on that slide.
+    private func focusGridHeroSlideshow(keepsSlide: Bool = false) {
+        TVHomeDebugTrace.log("home.focusGridHeroSlideshow keepsSlide=\(keepsSlide)")
         focusWork.upwardFocusTask?.cancel()
         focusWork.landscapeScheduler.cancel()
         landscapeFocusedId = nil
@@ -11263,7 +11307,7 @@ struct TVHomeView: View {
         focusedSectionId = nil
         setFocusedCardID(nil)
         store.lastFocusedCardID = nil
-        gridHeroIndex = 0
+        if !keepsSlide { gridHeroIndex = 0 }
         isGridHeroFocused = true
         gridHeroFocusRequestGeneration &+= 1
         scrollToTopGeneration &+= 1
@@ -12002,11 +12046,15 @@ struct TVHomeView: View {
             : estimatedCollectionRowHeight(for: section)
     }
 
-    private func prepareForOverlayPresentation(restoreCardID: String? = nil) {
+    private func prepareForOverlayPresentation(restoreCardID: String? = nil, fromGridHero: Bool = false) {
         focusWork.defersOverlayPreparation = true
-        focusWork.pendingOverlayRestoreCardID = restoreCardID
-            ?? currentFocusedCardID
-            ?? store.lastFocusedCardID
+        focusWork.overlayOpenedFromGridHero = fromGridHero
+        focusWork.pendingOverlayRestoreCardID = TVHomeOverlayReturn.savedCardID(
+            openedFromGridHero: fromGridHero,
+            restoreCardID: restoreCardID,
+            focusedCardID: currentFocusedCardID,
+            lastFocusedCardID: store.lastFocusedCardID
+        )
     }
 
     /// Captures return identity without publishing SwiftUI state. Publishing
@@ -12016,9 +12064,10 @@ struct TVHomeView: View {
         id: String,
         type: String,
         restoreCardID: String? = nil,
-        preserveCollectionOrigin: Bool = false
+        preserveCollectionOrigin: Bool = false,
+        fromGridHero: Bool = false
     ) {
-        prepareForOverlayPresentation(restoreCardID: restoreCardID)
+        prepareForOverlayPresentation(restoreCardID: restoreCardID, fromGridHero: fromGridHero)
         if preserveCollectionOrigin, let onNavigateToContinueWatchingDetails {
             onNavigateToContinueWatchingDetails(id, type)
         } else {
@@ -12036,8 +12085,8 @@ struct TVHomeView: View {
         onOpenCalendarEntry(entry)
     }
 
-    private func playTitleFromHome(id: String, type: String) {
-        prepareForOverlayPresentation()
+    private func playTitleFromHome(id: String, type: String, fromGridHero: Bool = false) {
+        prepareForOverlayPresentation(fromGridHero: fromGridHero)
         onPlayTitle(id, type)
     }
 
