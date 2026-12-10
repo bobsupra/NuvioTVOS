@@ -1,5 +1,46 @@
 import SwiftUI
 
+enum PlayerStatusOverlayContent: Equatable {
+    case errorDiagnostic
+    case hidden
+    case loadingOverlay
+    case bufferingSpinner
+    case rebufferProgress
+}
+
+enum PlayerStatusOverlayPolicy {
+    static func resolve(
+        hasErrorDiagnostic: Bool,
+        hasPendingLivePreviewHandoff: Bool,
+        status: PlayerStatus,
+        isLoadingOverlayVisible: Bool,
+        hasRenderedFirstFrame: Bool,
+        hasRebufferProgress: Bool
+    ) -> PlayerStatusOverlayContent {
+        if hasErrorDiagnostic {
+            return .errorDiagnostic
+        }
+        if hasPendingLivePreviewHandoff && status == .idle {
+            return .hidden
+        }
+        if isLoadingOverlayVisible {
+            return .loadingOverlay
+        }
+        switch status {
+        case .buffering, .idle:
+            if !hasRenderedFirstFrame {
+                return .bufferingSpinner
+            }
+            if hasRebufferProgress {
+                return .rebufferProgress
+            }
+            return .hidden
+        default:
+            return .hidden
+        }
+    }
+}
+
 extension PlayerView {
     @ViewBuilder
     var contentWarningsOverlayLayer: some View {
@@ -82,82 +123,71 @@ extension PlayerView {
 
     @ViewBuilder
     var playerStatusOverlay: some View {
-        if let diagnostic = viewModel.currentErrorDiagnostic {
-            PlaybackErrorOverlayView(
-                diagnostic: diagnostic,
-                supportReport: PlaybackErrorSupportReport(
-                    httpStatusCode: diagnostic.httpStatusCode,
-                    engine: viewModel.activeEngineKind,
-                    appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-                    buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-                    renderedFirstFrame: viewModel.hasRenderedFirstFrame
-                ),
-                showSources: onRequestSources != nil || (diagnostic.isHostingIssue && (viewModel.availableSources.count > 1 || fetchPlaybackSources != nil)),
-                onSources: {
-                    if let onRequestSources {
-                        onRequestSources(viewModel.currentEpisodeVideo)
-                    } else {
-                        viewModel.openSidePanel(.sources)
-                    }
-                },
-                onRetry: {
-                    viewModel.retryCurrentPlayback()
-                },
-                onClose: {
-                    onBack()
-                },
-                onRemoteBack: onRemoteBack
-            )
-            .transition(.opacity)
-        } else if IPTVLivePreviewHandoffStore.shared.hasPending(matching: url),
-                  viewModel.status == .idle {
-            EmptyView()
-        } else {
-            switch viewModel.status {
-            case .buffering, .idle:
-                if isLoadingOverlayVisible {
-                    PlayerLoadingOverlay(
-                        backdropUrl: meta.backgroundUrl ?? meta.landscapePosterUrl ?? meta.posterUrl,
-                        logoUrl: meta.logoUrl,
-                        title: meta.name,
-                        message: viewModel.loadingStepMessage,
-                        startTime: PlaybackStartupTiming.requestDate(for: viewModel.startupBenchmarkToken),
-                        onDismiss: onRemoteBack,
-                        focusEnabled: loadingOverlayFocusEnabled,
-                        onSelect: { revealControlsAndFocusSettings() },
-                        onMove: handleLoadingOverlayMove
-                    )
-                    .id(viewModel.startupBenchmarkToken)
-                    .transition(.opacity)
-                } else if !viewModel.hasRenderedFirstFrame {
-                    ProgressView()
-                        .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                        .scaleEffect(2)
-                        .padding(48)
-                        .glassCircle()
-                } else if let rebuffer = viewModel.rebufferProgress {
-                    PlayerRebufferProgressPill(progress: rebuffer)
-                        .transition(.opacity)
-                }
-            case .playing, .paused:
-                if isLoadingOverlayVisible {
-                    PlayerLoadingOverlay(
-                        backdropUrl: meta.backgroundUrl ?? meta.landscapePosterUrl ?? meta.posterUrl,
-                        logoUrl: meta.logoUrl,
-                        title: meta.name,
-                        message: viewModel.loadingStepMessage,
-                        startTime: PlaybackStartupTiming.requestDate(for: viewModel.startupBenchmarkToken),
-                        onDismiss: onRemoteBack,
-                        focusEnabled: loadingOverlayFocusEnabled,
-                        onSelect: { revealControlsAndFocusSettings() },
-                        onMove: handleLoadingOverlayMove
-                    )
-                    .id(viewModel.startupBenchmarkToken)
-                    .transition(.opacity)
-                }
-            default:
-                EmptyView()
+        let content = PlayerStatusOverlayPolicy.resolve(
+            hasErrorDiagnostic: viewModel.currentErrorDiagnostic != nil,
+            hasPendingLivePreviewHandoff: IPTVLivePreviewHandoffStore.shared.hasPending(matching: url),
+            status: viewModel.status,
+            isLoadingOverlayVisible: isLoadingOverlayVisible,
+            hasRenderedFirstFrame: viewModel.hasRenderedFirstFrame,
+            hasRebufferProgress: viewModel.rebufferProgress != nil
+        )
+        switch content {
+        case .errorDiagnostic:
+            if let diagnostic = viewModel.currentErrorDiagnostic {
+                PlaybackErrorOverlayView(
+                    diagnostic: diagnostic,
+                    supportReport: PlaybackErrorSupportReport(
+                        httpStatusCode: diagnostic.httpStatusCode,
+                        engine: viewModel.activeEngineKind,
+                        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                        buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                        renderedFirstFrame: viewModel.hasRenderedFirstFrame
+                    ),
+                    showSources: onRequestSources != nil || (diagnostic.isHostingIssue && (viewModel.availableSources.count > 1 || fetchPlaybackSources != nil)),
+                    onSources: {
+                        if let onRequestSources {
+                            onRequestSources(viewModel.currentEpisodeVideo)
+                        } else {
+                            viewModel.openSidePanel(.sources)
+                        }
+                    },
+                    onRetry: {
+                        viewModel.retryCurrentPlayback()
+                    },
+                    onClose: {
+                        onBack()
+                    },
+                    onRemoteBack: onRemoteBack
+                )
+                .transition(.opacity)
             }
+        case .loadingOverlay:
+            PlayerLoadingOverlay(
+                backdropUrl: meta.backgroundUrl ?? meta.landscapePosterUrl ?? meta.posterUrl,
+                logoUrl: meta.logoUrl,
+                title: meta.name,
+                message: viewModel.loadingStepMessage,
+                startTime: PlaybackStartupTiming.requestDate(for: viewModel.startupBenchmarkToken),
+                onDismiss: onRemoteBack,
+                focusEnabled: loadingOverlayFocusEnabled,
+                onSelect: { revealControlsAndFocusSettings() },
+                onMove: handleLoadingOverlayMove
+            )
+            .id(viewModel.startupBenchmarkToken)
+            .transition(.opacity)
+        case .bufferingSpinner:
+            ProgressView()
+                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                .scaleEffect(2)
+                .padding(48)
+                .glassCircle()
+        case .rebufferProgress:
+            if let rebuffer = viewModel.rebufferProgress {
+                PlayerRebufferProgressPill(progress: rebuffer)
+                    .transition(.opacity)
+            }
+        case .hidden:
+            EmptyView()
         }
     }
 

@@ -188,6 +188,7 @@ let appTarget: Target = .target(
         .package(product: "MPVKitDynamic"),
         .package(product: "Realtime"),
         .package(product: "SwiftSoup"),
+        .package(product: "FluidAudio"),
         // Node.js 24 for tvOS (nodejs-mobile), for AIOStreams: Vendor/NodeMobile.
         .package(product: "NodeMobile"),
         // The OpenJDK Zero VM for CloudStream plugins (Core/CS3): Vendor/OpenJDKRuntime.
@@ -329,6 +330,8 @@ let project = Project(
         .package(url: "https://github.com/supabase/supabase-swift.git", .exact("2.55.4")),
         // HTML parsing for plugins' cheerio (jsoup on Android; SwiftSoup is its port).
         .package(url: "https://github.com/scinfu/SwiftSoup.git", .exact("2.14.3")),
+        // On-device Parakeet TDT-CTC speech recognition for live English subtitles.
+        .package(url: "https://github.com/FluidInference/FluidAudio", .revision("1b0ed50d686873128a4129b3510ce3914c849bab")),
     ],
     settings: .settings(
         base: projectBaseSettings,

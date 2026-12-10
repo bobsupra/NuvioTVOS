@@ -294,8 +294,10 @@ protocol PlaybackEngineControlling: AnyObject {
     func setAudioProcessing(dialogue: EnhanceDialogueMode, reduceLoud: Bool)
     func selectAudio(_ trackId: Int)
     func selectSubtitle(_ trackId: Int)
+    func selectSecondarySubtitle(_ trackId: Int)
     func selectDiscTitle(_ id: Int)
     func addSubtitle(_ subtitle: NuvioSubtitle, select: Bool)
+    func addSecondarySubtitle(_ subtitle: NuvioSubtitle, select: Bool)
     func addAudioUrl(_ url: String)
     func applySubtitleStyle()
     func destroyPlayer()
@@ -331,6 +333,8 @@ extension PlaybackEngineControlling {
     }
     func seekToMs(_ ms: Int64, exact: Bool) { seekToMs(ms) }
     func setAudioProcessing(dialogue: EnhanceDialogueMode, reduceLoud: Bool) {}
+    func selectSecondarySubtitle(_ trackId: Int) {}
+    func addSecondarySubtitle(_ subtitle: NuvioSubtitle, select: Bool) {}
     func selectDiscTitle(_ id: Int) {}
 }
 

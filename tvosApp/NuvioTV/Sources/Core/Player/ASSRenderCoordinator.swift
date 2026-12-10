@@ -33,6 +33,7 @@ final class ASSRenderCoordinator {
     var onRendererChanged: ((AssSubtitlesRenderer?) -> Void)?
 
     private let player: AetherEngine
+    private let channel: SubtitleChannel
     private var builder: ASSScriptBuilder?
     private var cancellables = Set<AnyCancellable>()
     private var generation = 0
@@ -64,8 +65,9 @@ final class ASSRenderCoordinator {
         let endTime: Double
     }
 
-    init(player: AetherEngine) {
+    init(player: AetherEngine, channel: SubtitleChannel = .primary) {
         self.player = player
+        self.channel = channel
     }
 
     func setSubtitleDelay(_ seconds: Double) {
@@ -118,7 +120,7 @@ final class ASSRenderCoordinator {
             }
             .store(in: &cancellables)
 
-        player.$subtitleCues
+        (channel == .primary ? player.$subtitleCues : player.$secondarySubtitleCues)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] cues in self?.consume(cues) }
             .store(in: &cancellables)

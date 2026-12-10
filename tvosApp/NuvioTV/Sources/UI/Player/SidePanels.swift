@@ -136,7 +136,7 @@ struct PlayerEpisodesPanel: View {
 
     var body: some View {
         let revealableKey = self.revealableNextEpisodeKey
-        PlayerSidePanelChrome(title: "Episodes", onExit: { viewModel.closeSidePanel() }) {
+        PlayerSidePanelChrome(title: L10n.string("settings_meta_episodes", fallback: "Episodes"), onExit: { viewModel.closeSidePanel() }) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 12) {
@@ -145,8 +145,8 @@ struct PlayerEpisodesPanel: View {
                         } else if episodes.isEmpty {
                             Button {} label: {
                                 PlayerPanelRow(
-                                    title: "Episodes unavailable",
-                                    subtitle: "No episode list for this session.",
+                                    title: L10n.string("player_episodes_unavailable", fallback: "Episodes unavailable"),
+                                    subtitle: L10n.string("player_episodes_unavailable_subtitle", fallback: "No episode list for this session."),
                                     isFocused: focusedID == "empty"
                                 )
                             }
@@ -576,7 +576,10 @@ struct PlayerSourcesPanel: View {
                 ScrollView {
                     LazyVStack(spacing: cards.style.metrics.cardSpacing) {
                         if mode == .secondaryAudio {
-                            Text("Choose another source to play its audio track automatically synced with the current video.")
+                            Text(L10n.string(
+                                "player_secondary_audio_panel_subtitle",
+                                fallback: "Choose another source to play its audio track automatically synced with the current video."
+                            ))
                                 .font(.system(size: 20, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.65))
                                 .frame(maxWidth: .infinity, alignment: .leading)
