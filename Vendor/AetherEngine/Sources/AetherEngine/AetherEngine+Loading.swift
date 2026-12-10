@@ -1228,7 +1228,8 @@ extension AetherEngine {
             videoTranscode: videoTranscode
         )
         session.transcodeDeinterlace = DeinterlaceConfig(
-            mode: loadedOptions.deinterlaceMode, fieldRate: loadedOptions.deinterlaceFieldRate)
+            mode: loadedOptions.deinterlaceMode, fieldRate: loadedOptions.deinterlaceFieldRate,
+            decomb: loadedOptions.deinterlaceDecomb)
         let needsHDR10PlusPrepareCancellation = dolbyVisionHandling == .hdr10BaseLayerOnly && !isCustomSource
         if needsHDR10PlusPrepareCancellation {
             inFlightNativeVideoSession = session
@@ -1294,6 +1295,9 @@ extension AetherEngine {
                 guard let self, self.dolbyVisionFoldState != state else { return }
                 self.dolbyVisionFoldState = state
             }
+        }
+        session.onAudioPipelineDescriptionChanged = { [weak self] label in
+            self?.hop(for: generation) { [weak self] in self?.activeAudioDecoder = label }
         }
         installPlaylistShiftRelay(on: session, generation: generation)
         session.onSeekStateChanged = { [weak self] inFlight, playlistTime in
@@ -1770,6 +1774,8 @@ extension AetherEngine {
         #if !DolbyVisionFelCurves
         if dolbyVisionConversion == .profile7ToProfile81 { dolbyVisionFoldState = .notBuilt }
         #endif
+        routeVideoFormat = mountedLoopbackRouteVideoFormat(
+            session: session, primaryMasterMounted: served.subtitleRenditionsServed)
         extractorYieldState.activate(session: session)
 
         // #15: the stores were created before start() (above) so the VideoSegmentProvider got the references at
@@ -2603,11 +2609,16 @@ extension AetherEngine {
         host.deinterlaceConfig = DeinterlaceConfig(
             mode: loadedOptions.deinterlaceMode,
             fieldRate: loadedOptions.deinterlaceFieldRate,
-            inverseTelecine: inverseTelecine
+            inverseTelecine: inverseTelecine,
+            decomb: loadedOptions.deinterlaceDecomb
         )
         host.prefersVideoToolbox = loadedOptions.softwarePathHardwareDecode
-        host.onFirstHDR10PlusDetected = { [weak self] in
-            Task { @MainActor in self?.handleHDR10PlusDetected() }
+        // A retired host's queued detection must not reach the next session's HDR10+ latch or route format.
+        host.onFirstHDR10PlusDetected = { [weak self, weak host] in
+            Task { @MainActor in
+                guard let self, let host, self.softwareHost === host else { return }
+                self.handleHDR10PlusDetected()
+            }
         }
         host.onDecodedVideoFormat = { [weak self, weak host] format in
             Task { @MainActor in
@@ -2857,6 +2868,13 @@ extension AetherEngine {
             if self.softwareHost === host { self.softwareHost = nil }
             throw error
         }
+        // A rebuild keeps the session's HDR10+ evidence; a fresh load has none yet and takes it later.
+        let hostFormat = Self.softwareRouteDisplayFormat(
+            host.presentedVideoFormat,
+            displayCapabilities: (sessionObservedDisplayCaps ?? Self.displayCapabilities)
+                .assertingDolbyVision(loadedOptions.panelPresentsDolbyVision),
+            perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable)
+        routeVideoFormat = sourceCarriesHDR10PlusMetadata ? Self.hdr10PlusUpgradedFormat(hostFormat) : hostFormat
         #if DEBUG
         softwareHostLoadedForTesting?(host)
         #endif
@@ -3417,6 +3435,17 @@ extension AetherEngine {
                 reopenedStartSeconds = pre.resolvedSourceStartOrigin
             }
         }
+        // A custom disc's title switch arrives here without a probe, and stopInternal keeps the outgoing
+        // title's source format: the clamp below would describe the previous title (an SDR title's clamp
+        // over the HDR10 title the new session serves). A background resume reopens the same title with
+        // `outgoingDiscTitleID` already cleared; it hands back its parked deinterlace decision, which a
+        // title switch never does (the verdict below reads the same signal), and keeps the cached inputs
+        // with their HDR10+ evidence.
+        if let inputs = Self.rebuildSourceInputs(
+            titleChanged: customPreopened != nil && restoredDeinterlaceWarmupDecision == nil && titleChanges,
+            reopenedVideoStream: customPreopened.flatMap { $0.stream(at: $0.videoStreamIndex) }) {
+            adoptRebuildSourceInputs(inputs)
+        }
 
         // A same-title custom reload passes its title ID too. Keep any decoded progressive
         // verdict for that title; only a different title invalidates the saved probe evidence.
@@ -3563,6 +3592,15 @@ extension AetherEngine {
                         + "hlg=\(displayCapsNow.supportsHLG) dv=\(displayCapsNow.supportsDolbyVision))",
                         category: .session)
                 }
+                // The route below is resolved from the options as they are now; a custom source's
+                // `dolbyVisionHandling` correction lands here without a probe, so the clamp the route
+                // format composes with is taken again from the same inputs.
+                sessionClampedVideoFormat = Self.rebuildClampedVideoFormat(
+                    sourceFormat: sourceVideoFormat,
+                    baseTransfer: sessionVideoBaseTransfer,
+                    dolbyVisionHandling: sessionDolbyVisionHandling,
+                    baseLayerPresentable: sourceDolbyVisionBaseLayerPresentable,
+                    capabilities: reloadDisplayCaps)
                 try await loadNative(
                     url: url,
                     sourceHTTPHeaders: loadedOptions.httpHeaders,
@@ -3613,7 +3651,7 @@ extension AetherEngine {
                 activeVideoDecoder = Self.videoDecoderLabel(
                     codecID: preservedVideoCodec, isSoftware: false
                 )
-                activeAudioDecoder = nativeVideoSession?.audioPipelineDescription
+                activeAudioDecoder = nativeVideoSession?.servedAudioPipelineDescription
                 presentCurrentLayer()
                 // Wait for pending AVKit display-criteria handshake before resuming (first frame must not hit a mid-transition panel).
                 // #274: this reload preserved the criteria (resetDisplayCriteria: false) and re-applies none,
@@ -3809,6 +3847,9 @@ extension AetherEngine {
         if sourceVideoFormat == .hdr10 {
             sourceVideoFormat = .hdr10Plus
         }
+        // The route's own format moves whatever the panel clamp says, so an HDR10 master still waiting on
+        // a tvOS panel's answer reads `.unconfirmedSent(.hdr10Plus)`.
+        routeVideoFormat = Self.hdr10PlusUpgradedFormat(routeVideoFormat)
         guard videoFormat == .hdr10 else { return }
         EngineLog.emit("[AetherEngine] HDR10+ T.35 detected, upgrading videoFormat .hdr10 → .hdr10Plus", category: .engine)
         videoFormat = .hdr10Plus
@@ -3836,11 +3877,20 @@ extension AetherEngine {
     /// and better than a sample entry can.
     @MainActor
     private func applyDolbyVisionLabelUpgrade(itemFormat: VideoFormat) {
+        let servesComposableRecord = nativeVideoSession?.servesComposableDolbyVisionRecord ?? false
+        if !routeLeftPrimaryMaster, let routeUpgrade = Self.dolbyVisionLabelUpgrade(
+            publishedFormat: routeVideoFormat,
+            sourceFormat: sourceVideoFormat,
+            itemFormat: itemFormat,
+            servesComposableRecord: servesComposableRecord,
+            perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable) {
+            routeVideoFormat = routeUpgrade
+        }
         guard let upgraded = Self.dolbyVisionLabelUpgrade(
             publishedFormat: videoFormat,
             sourceFormat: sourceVideoFormat,
             itemFormat: itemFormat,
-            servesComposableRecord: nativeVideoSession?.servesComposableDolbyVisionRecord ?? false,
+            servesComposableRecord: servesComposableRecord,
             perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable
         ) else { return }
         let evidence = itemFormat == .dolbyVision
