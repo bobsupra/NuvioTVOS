@@ -4067,6 +4067,12 @@ class PlayerViewModel: ObservableObject {
         isAwaitingStreamStart = awaiting
     }
 
+    /// A seek while playing leaves the engine loading and not playing until it lands. That is
+    /// not a pause: it would show the paused controls and save a pause to Trakt.
+    nonisolated static func keepsPlayingThroughSeek(isLoading: Bool, previous: PlayerStatus) -> Bool {
+        isLoading && previous == .playing
+    }
+
     static func scenePlaybackPollTransition(
         from previous: PlayerStatus,
         to latest: PlayerStatus,
@@ -4497,6 +4503,8 @@ class PlayerViewModel: ObservableObject {
                 engineStatus = .buffering
             }
         } else if c.isPlayerPlaying {
+            engineStatus = .playing
+        } else if Self.keepsPlayingThroughSeek(isLoading: c.isPlayerLoading, previous: previousStatus) {
             engineStatus = .playing
         } else {
             engineStatus = .paused
