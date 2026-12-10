@@ -303,6 +303,65 @@ final class TraktPkceAuthTests: XCTestCase {
         XCTAssertEqual(TraktConfig.redirectURI(in: store), "https://example.test/new-callback")
     }
 
+    func testRejectedTokenIsRefreshedAndTheRequestRetried() async throws {
+        store.set("rejected-token-id", forKey: SettingsKey.traktClientID)
+        TraktConfig.setRedirectURI(TraktConfig.defaultRedirectURI, in: store)
+        TraktAuthStore.saveToken(
+            TraktTokenResponse(
+                accessToken: "old-access",
+                tokenType: "Bearer",
+                expiresIn: 7_776_000,
+                refreshToken: "old-refresh",
+                createdAt: Int(Date().timeIntervalSince1970)
+            ),
+            clientID: "rejected-token-id",
+            store: store
+        )
+        TraktStubURLProtocol.responder = { request in
+            if request.url?.path.hasSuffix("oauth/token") == true {
+                return (200, Data("""
+                    {"access_token":"new-access","token_type":"Bearer","expires_in":7776000,"refresh_token":"new-refresh","created_at":\(Int(Date().timeIntervalSince1970))}
+                    """.utf8))
+            }
+            guard request.value(forHTTPHeaderField: "Authorization") == "Bearer new-access" else {
+                return (401, Data("{}".utf8))
+            }
+            return (200, Data(#"{"user":{"username":"user","ids":{"slug":"user"}}}"#.utf8))
+        }
+
+        let username = await TraktAuthService(session: stubbedSession(), store: store).fetchUserSettings()
+
+        XCTAssertNotNil(TraktStubURLProtocol.captured.first { $0.url.path.hasSuffix("oauth/token") }, "a 401 must try a token refresh")
+        XCTAssertEqual(username, "user")
+        XCTAssertEqual(TraktAuthStore.state(in: store).accessToken, "new-access")
+    }
+
+    func testRejectedTokenWhoseRefreshFailsIsNotRefreshedByEveryRequest() async throws {
+        store.set("refused-refresh-id", forKey: SettingsKey.traktClientID)
+        TraktConfig.setRedirectURI(TraktConfig.defaultRedirectURI, in: store)
+        TraktAuthStore.saveToken(
+            TraktTokenResponse(
+                accessToken: "refused-access",
+                tokenType: "Bearer",
+                expiresIn: 7_776_000,
+                refreshToken: "refused-refresh",
+                createdAt: Int(Date().timeIntervalSince1970)
+            ),
+            clientID: "refused-refresh-id",
+            store: store
+        )
+        TraktStubURLProtocol.responder = { request in
+            (request.url?.path.hasSuffix("oauth/token") == true ? 400 : 401, Data("{}".utf8))
+        }
+        let service = TraktAuthService(session: stubbedSession(), store: store)
+
+        _ = await service.fetchUserSettings()
+        _ = await service.fetchUserSettings()
+
+        let refreshes = TraktStubURLProtocol.captured.filter { $0.url.path.hasSuffix("oauth/token") }
+        XCTAssertEqual(refreshes.count, 1)
+    }
+
     func testConcurrentRefreshesShareOneTokenRequest() async throws {
         seedConnectedSession(clientID: "concurrent-refresh-id")
         TraktConfig.setRedirectURI(TraktConfig.defaultRedirectURI, in: store)
