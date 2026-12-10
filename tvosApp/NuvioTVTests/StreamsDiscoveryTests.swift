@@ -2547,6 +2547,138 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertEqual(subtitles.map(\.url), ["https://subs.example/en.srt"])
         XCTAssertEqual(subtitles.first?.source, "OpenSubtitles")
     }
+
+    func testCachedOnlyFilteredOutAllStreamsDetectsHiddenUncachedTorrentStreams() {
+        let cometStream = NuvioStream(
+            url: "https://comet.example/resolve/torbox/hash123",
+            name: "[TORRENT 🧲] Comet 2160p",
+            description: "You.Can.See.Everything.2026.2160p.WEB-DL.H.265\n💾 31.0 GB 🔎 DebridAccount|torbox",
+            addonName: "Comet"
+        )
+        let group = AddonStreamGroup(
+            addonId: "addon:comet:https://comet.example/manifest.json",
+            displayName: "Comet",
+            streams: [cometStream],
+            isLoading: false
+        )
+
+        XCTAssertTrue(
+            StreamPickerListBuilder.cachedOnlyFilteredOutAllStreams(
+                streams: [cometStream],
+                groups: [group],
+                selectedAddonId: nil,
+                includeDebrid: true,
+                cachedOnly: true,
+                preserveAddonStreams: false,
+                displayedCount: 0
+            )
+        )
+        XCTAssertFalse(
+            StreamPickerListBuilder.cachedOnlyFilteredOutAllStreams(
+                streams: [cometStream],
+                groups: [group],
+                selectedAddonId: nil,
+                includeDebrid: true,
+                cachedOnly: false,
+                preserveAddonStreams: false,
+                displayedCount: 0
+            )
+        )
+        XCTAssertFalse(
+            StreamPickerListBuilder.cachedOnlyFilteredOutAllStreams(
+                streams: [cometStream],
+                groups: [group],
+                selectedAddonId: nil,
+                includeDebrid: true,
+                cachedOnly: true,
+                preserveAddonStreams: false,
+                displayedCount: 1
+            )
+        )
+        XCTAssertFalse(
+            StreamPickerListBuilder.cachedOnlyFilteredOutAllStreams(
+                streams: [],
+                groups: [],
+                selectedAddonId: nil,
+                includeDebrid: true,
+                cachedOnly: true,
+                preserveAddonStreams: false,
+                displayedCount: 0
+            )
+        )
+    }
+
+    func testShowsCachedOnlyFilterRemainsVisibleWhenActiveWithoutBuiltInDebrid() {
+        XCTAssertTrue(
+            StreamPickerListBuilder.showsCachedOnlyFilter(
+                debridEnabled: false,
+                cachedOnlyPreference: true,
+                contentType: "movie"
+            )
+        )
+        XCTAssertFalse(
+            StreamPickerListBuilder.showsCachedOnlyFilter(
+                debridEnabled: false,
+                cachedOnlyPreference: false,
+                contentType: "movie"
+            )
+        )
+        XCTAssertTrue(
+            StreamPickerListBuilder.showsCachedOnlyFilter(
+                debridEnabled: true,
+                cachedOnlyPreference: false,
+                contentType: "series"
+            )
+        )
+        XCTAssertFalse(
+            StreamPickerListBuilder.showsCachedOnlyFilter(
+                debridEnabled: true,
+                cachedOnlyPreference: true,
+                contentType: "tv"
+            )
+        )
+    }
+
+    func testSameTitleDiscoveryDoesNotReuseResultsAfterProfileChanges() {
+        let key = StreamsRepository.requestKey(type: "movie", videoId: "tt1234567")
+        let providerURL = URL(string: "https://opensubtitles-v3.strem.io/manifest.json")!
+
+        XCTAssertTrue(StreamsRepository.requestConfigurationMatches(
+            activeRequestKey: key,
+            requestKey: key,
+            activeAddonManifestURLs: [providerURL],
+            configuredAddonManifestURLs: [providerURL],
+            activeProfileID: "1",
+            currentProfileID: "1"
+        ))
+        XCTAssertFalse(StreamsRepository.requestConfigurationMatches(
+            activeRequestKey: key,
+            requestKey: key,
+            activeAddonManifestURLs: [providerURL],
+            configuredAddonManifestURLs: [providerURL],
+            activeProfileID: "1",
+            currentProfileID: "2"
+        ))
+    }
+
+    @MainActor
+    func testStreamsRepositoryResetForProfileChangeClearsCachedState() {
+        let profileID = "streams-reset-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(profileID, isPrimary: false)
+        defer {
+            StreamsRepository.shared.resetForProfileChange()
+            ProfileSettings.clearActiveProfile()
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+        }
+
+        StreamsRepository.shared.load(type: "movie", videoId: "tt1234567")
+        XCTAssertEqual(StreamsRepository.shared.state.requestKey, "movie::tt1234567::::")
+
+        StreamsRepository.shared.resetForProfileChange()
+        XCTAssertNil(StreamsRepository.shared.state.requestKey)
+        XCTAssertTrue(StreamsRepository.shared.state.groups.isEmpty)
+        XCTAssertFalse(StreamsRepository.shared.state.isAnyLoading)
+    }
 }
 
 private final class MemoryJellyfinCredentialStorage: JellyfinCredentialStorage {

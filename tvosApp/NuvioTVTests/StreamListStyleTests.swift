@@ -292,6 +292,11 @@ final class StreamListStyleTests: XCTestCase {
         XCTAssertEqual(resolvedBothHidden.primaryName, "Stream")
         XCTAssertNil(resolvedBothHidden.descriptionText)
 
+        let resolvedBadgesOnly = hideBothStyle.resolvedCardText(for: namedWithDescription, hasOtherContent: true)
+        XCTAssertNil(resolvedBadgesOnly.primaryName)
+        XCTAssertNil(resolvedBadgesOnly.secondaryName)
+        XCTAssertNil(resolvedBadgesOnly.descriptionText)
+
         var hideAddonStyle = StreamListStyle()
         hideAddonStyle.hideAddonName = true
         let addonOnlyTitle = NuvioStream(

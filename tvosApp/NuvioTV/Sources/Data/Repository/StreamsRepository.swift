@@ -34,6 +34,8 @@ final class StreamsRepository: ObservableObject {
     private var activeJob: Task<Void, Never>?
     private var activeRequestKey: String?
     private var activeAddonManifestURLs: [URL]?
+    private var activeProfileID: String?
+    nonisolated(unsafe) private var profileChangeObserver: NSObjectProtocol?
     /// Counts discovery runs, so work left over from an earlier run of the
     /// same request key can't change a newer one.
     private var discoveryRun = 0
@@ -44,7 +46,34 @@ final class StreamsRepository: ObservableObject {
     /// Actor-backed success-only cache (no permanent failure entries).
     private static let manifestCache = StreamManifestCache()
 
-    private init() {}
+    private init() {
+        profileChangeObserver = NotificationCenter.default.addObserver(
+            forName: ProfileSettings.activeProfileChangedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.resetForProfileChange()
+            }
+        }
+    }
+
+    deinit {
+        if let profileChangeObserver {
+            NotificationCenter.default.removeObserver(profileChangeObserver)
+        }
+    }
+
+    func resetForProfileChange() {
+        activeJob?.cancel()
+        activeJob = nil
+        activeRequestKey = nil
+        activeAddonManifestURLs = nil
+        activeProfileID = nil
+        runExternalSubtitles = nil
+        discoveryRun &+= 1
+        state = StreamsDiscoveryState()
+    }
 
     // MARK: - Request key
 
@@ -61,9 +90,13 @@ final class StreamsRepository: ObservableObject {
         activeRequestKey: String?,
         requestKey: String,
         activeAddonManifestURLs: [URL]?,
-        configuredAddonManifestURLs: [URL]
+        configuredAddonManifestURLs: [URL],
+        activeProfileID: String? = nil,
+        currentProfileID: String? = nil
     ) -> Bool {
-        activeRequestKey == requestKey && activeAddonManifestURLs == configuredAddonManifestURLs
+        activeRequestKey == requestKey
+            && activeAddonManifestURLs == configuredAddonManifestURLs
+            && activeProfileID == currentProfileID
     }
 
     /// Parse `tt1234567:1:5`-style series episode ids into season/episode.
@@ -339,6 +372,7 @@ final class StreamsRepository: ObservableObject {
             : (season, episode)
         let key = Self.requestKey(type: type, videoId: videoId, season: se.0, episode: se.1)
         let addonManifestURLs = CinemetaCatalogRepository.configuredStreamAddonManifestURLs
+        let currentProfileID = ProfileSettings.activeProfileID ?? "default"
         let current = state
 
         if !forceRefresh,
@@ -346,7 +380,9 @@ final class StreamsRepository: ObservableObject {
             activeRequestKey: activeRequestKey,
             requestKey: key,
             activeAddonManifestURLs: activeAddonManifestURLs,
-            configuredAddonManifestURLs: addonManifestURLs),
+            configuredAddonManifestURLs: addonManifestURLs,
+            activeProfileID: activeProfileID,
+            currentProfileID: currentProfileID),
            current.hasResolvedTargets || current.isAnyLoading || current.emptyStateReason != nil {
             print("[StreamsRepo] skip reload key=\(key) groups=\(current.groups.count) loading=\(current.isAnyLoading)")
             return
@@ -354,6 +390,7 @@ final class StreamsRepository: ObservableObject {
 
         activeRequestKey = key
         activeAddonManifestURLs = addonManifestURLs
+        activeProfileID = currentProfileID
         state = StreamsDiscoveryState(
             requestKey: key,
             revision: state.revision &+ 1,
