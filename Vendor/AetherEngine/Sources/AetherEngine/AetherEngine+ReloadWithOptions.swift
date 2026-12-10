@@ -97,18 +97,19 @@ extension AetherEngine {
             codecID: lastDetectedVideoCodec,
             // AE#532: what the source is, not what its record claimed. A Profile 5 record the RPU
             // corrected is representable in software, so a flip to it is not refused.
-            dvProfile: DolbyVisionRecordAudit.correctedProfile(
-                record: sourceDVProfile, rpu: sourceDolbyVisionRPUProfile) ?? sourceDVProfile,
+            dvProfile: routedDVProfile,
             dvBLCompatID: sourceDVBLCompatID,
             // The proposal's handling against the loaded source's base layer: a correction that turns
             // the base layer on and moves to software in one step is honoured, one that keeps the
             // Dolby Vision on a Profile 5 record is refused as before.
-            presentsDolbyVisionBaseLayer: proposed.dolbyVisionHandling == .baseLayerOnly
-                ? sourceDolbyVisionBaseLayerPresentable
-                : (proposed.dolbyVisionHandling == .hdr10BaseLayerOnly
-                    && sourceDolbyVisionHDR10BaseLayerPresentable),
+            presentsDolbyVisionBaseLayer: proposed.dolbyVisionHandling == .hdr10BaseLayerOnly
+                ? sourceDolbyVisionHDR10BaseLayerPresentable
+                : (proposed.dolbyVisionHandling.resolved(
+                    forDolbyVisionProfile: routedDVProfile) == .baseLayerOnly
+                    && sourceDolbyVisionBaseLayerPresentable),
             isLive: loadedOptions.isLive,
-            hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil
+            hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil,
+            hasExternalAudio: proposed.externalAudio != nil
         ) {
             EngineLog.emit(
                 "[AetherEngine] #461: decode-path correction refused, the software path cannot serve "
@@ -126,8 +127,7 @@ extension AetherEngine {
             isCustomSource: isCustomSource,
             current: loadedOptions,
             proposed: proposed,
-            dvProfile: DolbyVisionRecordAudit.correctedProfile(
-                record: sourceDVProfile, rpu: sourceDolbyVisionRPUProfile) ?? sourceDVProfile
+            dvProfile: routedDVProfile
         ) {
             EngineLog.emit(
                 "[AetherEngine] DV P7 dual-layer: preferDualLayerDolbyVision / dualLayerRoute / dolbyVisionHandling correction refused, "
@@ -241,6 +241,22 @@ extension AetherEngine {
                 applied: applied, sessionOwned: sessionOwned + loadDecided, rebuilt: false)
         }
 
+        // AE#1157: a `dolbyVisionHandling` change that resolves to the handling this source already
+        // plays under (`.baseLayerOnly` to `.baseLayerOnlyForProfile7` on a Profile 7, `.automatic` to it
+        // on an 8.1) would rebuild into the route the session is on. Install it and keep the session.
+        if !resumesTornDownSession, sessionOwned.isEmpty, loadDecided.isEmpty,
+           SessionOptionCorrection.handlingChangeKeepsRoute(
+               applied: applied, current: loadedOptions, proposed: proposed, routedProfile: routedDVProfile) {
+            setLoadedDolbyVisionHandling(proposed.dolbyVisionHandling)
+            EngineLog.emit(
+                "[AetherEngine] #460: correction complete without a rebuild, dolbyVisionHandling="
+                + "\(proposed.dolbyVisionHandling.rawValue) resolves to the handling this DV Profile "
+                + "\(routedDVProfile ?? 0) source already plays under (AE#1157)",
+                category: .engine
+            )
+            return SessionOptionCorrectionOutcome(applied: applied, sessionOwned: [], rebuilt: false)
+        }
+
         // Install BEFORE the rebuild, not through it: the URL branch carries these options into
         // `load`, but the custom-source branch reaches `reloadWithAudioOverride`, which reads
         // `loadedOptions` field by field at reload time and never takes a struct. One write covers
@@ -285,8 +301,9 @@ public struct SessionOptionCorrectionOutcome: Sendable, Equatable {
     /// transport.
     public let sessionOwned: [String]
 
-    /// Whether the session was torn down and rebuilt at the playhead. False only when every changed
-    /// field was the session's own, where the rebuild would have carried nothing.
+    /// Whether the session was torn down and rebuilt at the playhead. False when every changed field
+    /// was the session's own, where the rebuild would have carried nothing, and when the only change
+    /// is a `dolbyVisionHandling` that resolves to the handling the source already plays under (AE#1157).
     public let rebuilt: Bool
 
     public init(applied: [String], sessionOwned: [String], rebuilt: Bool) {
@@ -336,6 +353,8 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
     /// panel would not follow. Call `load()` again with the new option. URL sources are not affected:
     /// their correction re-runs `load()`.
     case untaggedVideoColorNeedsFreshLoad
+    /// An external VOD audio source is attached, which is merged on the native loopback path only.
+    case externalAudioIsNativeOnly
 
     public var description: String {
         switch self {
@@ -353,6 +372,8 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
             return "the picture processing route of a custom source is decided by load(), not by a rebuild"
         case .untaggedVideoColorNeedsFreshLoad:
             return "the colour route of a custom source's untagged stream is decided by load(), not by a rebuild"
+        case .externalAudioIsNativeOnly:
+            return "the external audio source is merged on the native path only"
         }
     }
 }
@@ -375,6 +396,8 @@ enum SessionOptionCorrection {
         "sequentialOrigin",
         "heldSourceConnection",
         "sharedOutputRole",
+        "timelineOrigin",
+        "decryption",
     ]
 
     /// The fields a running SESSION owns, which a correction may name and the rebuild then decides
@@ -433,6 +456,12 @@ enum SessionOptionCorrection {
         if proposed.sharedOutputRole != current.sharedOutputRole {
             refused.append("sharedOutputRole")
         }
+        // The gap prefix is written into the playlists the session was opened on.
+        if proposed.effectiveTimelineOrigin != current.effectiveTimelineOrigin {
+            refused.append("timelineOrigin")
+        }
+        // AE#1180: the keys belong to the source, and a session opened without them has already failed.
+        if proposed.decryption != current.decryption { refused.append("decryption") }
         return refused
     }
 
@@ -457,7 +486,8 @@ enum SessionOptionCorrection {
         dvBLCompatID: Int?,
         presentsDolbyVisionBaseLayer: Bool = false,
         isLive: Bool,
-        hasCompanionAudioReader: Bool
+        hasCompanionAudioReader: Bool,
+        hasExternalAudio: Bool = false
     ) -> SessionReloadRefusal? {
         let flipsToSoftware = !routedSoftware
             && VideoRoutingPolicy.usesSoftwarePath(routedSoftware: routedSoftware, preferred: preferred)
@@ -475,12 +505,26 @@ enum SessionOptionCorrection {
         if isDemuxedAudioLive(isLive: isLive, hasCompanionAudioReader: hasCompanionAudioReader) {
             return .demuxedAudioLiveIsNativeOnly
         }
+        if hasExternalAudio {
+            return .externalAudioIsNativeOnly
+        }
         return nil
     }
 
     /// A live source whose audio arrives through a companion reader, which only the native path merges.
     static func isDemuxedAudioLive(isLive: Bool, hasCompanionAudioReader: Bool) -> Bool {
         isLive && hasCompanionAudioReader
+    }
+
+    /// AE#1157: true when a correction changes nothing but `dolbyVisionHandling`, and both values resolve
+    /// to the same handling for the profile the session routes as. The rebuild would land on the route
+    /// the session already plays, so the correction is installed without one.
+    static func handlingChangeKeepsRoute(
+        applied: [String], current: LoadOptions, proposed: LoadOptions, routedProfile: Int?
+    ) -> Bool {
+        applied == ["dolbyVisionHandling"]
+            && current.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedProfile)
+                == proposed.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedProfile)
     }
 
     /// Why a `preferDualLayerDolbyVision` or `dolbyVisionHandling` correction cannot be honoured, or nil
@@ -504,7 +548,10 @@ enum SessionOptionCorrection {
     ) -> SessionReloadRefusal? {
         guard DualLayerRouteDecision.isBuiltIn, isCustomSource, dvProfile == 7 else { return nil }
         let preferenceChanged = proposed.preferDualLayerDolbyVision != current.preferDualLayerDolbyVision
-        let handlingMovesRoute = proposed.dolbyVisionHandling != current.dolbyVisionHandling
+        // AE#1157: compared as this Profile 7 source resolves them, so `.baseLayerOnly` and
+        // `.baseLayerOnlyForProfile7` are the same route here.
+        let handlingMovesRoute = proposed.dolbyVisionHandling.resolved(forDolbyVisionProfile: 7)
+            != current.dolbyVisionHandling.resolved(forDolbyVisionProfile: 7)
             && proposed.preferDualLayerDolbyVision
         let routeMoves = proposed.dualLayerRoute != current.dualLayerRoute && proposed.preferDualLayerDolbyVision
         guard preferenceChanged || handlingMovesRoute || routeMoves else { return nil }
@@ -577,19 +624,19 @@ enum SessionOptionCorrection {
     /// deliberately. Update this list and, if the field names the session, `loadIdentityFields`.
     static let knownFields: [String] = [
         "sourceDiagnosticsContext",
-        "omitCriteriaColorExtensions", "suppressDisplayCriteria", "displayCriteriaOwner", "httpHeaders", "discImageHint", "nativeVideoFrameDiagnostics", "nativeVideoFrameRecovery", "hostRetriesExhaustedLiveReplay",
+        "omitCriteriaColorExtensions", "suppressDisplayCriteria", "displayCriteriaOwner", "httpHeaders", "discImageHint", "decryption", "nativeVideoFrameDiagnostics", "nativeVideoFrameRecovery", "hostRetriesExhaustedLiveReplay",
         "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "upscalesFullHDVideo", "videoProcessing", "matchContentEnabled",
         "panelIsInHDRMode", "attemptsHDRMasterOnUnprovenPanel", "panelPresentsDolbyVision",
         "audioBridgeMode", "objectAudioRendering", "rendersDTSXObjectAudio", "stereoPresentation", "isLive", "audioOnly",
         "dvrWindowSeconds",
         "softwareDVRRetention", "liveDVRByteBudget",
-        "liveBlockingReload", "liveJoinProfile", "sourceOpenPolicy", "liveStartupGraceSeconds", "liveStartupSingleSegmentMinimumSeconds", "liveEdgeCushionSeconds", "liveJoinStartsImmediately", "liveJoinsAtPlaylistStart",
-        "clampsLiveResumeToWindow", "nativeRemoteHLS", "nativeRemoteHLSIngestFallback", "nativeRemoteHLSReadinessBudgetSeconds",
+        "liveBlockingReload", "liveJoinProfile", "sourceOpenPolicy", "detourBlockBudgetSeconds", "liveStartupGraceSeconds", "liveStartupSingleSegmentMinimumSeconds", "liveEdgeCushionSeconds", "liveJoinStartsImmediately", "liveRebufferResumeSeconds", "liveJoinsAtPlaylistStart",
+        "clampsLiveResumeToWindow", "nativeRemoteHLS", "nativeRemoteHLSIngestFallback", "nativeRemoteHLSReadinessBudgetSeconds", "timelineOrigin",
         "preserveASSMarkup", "prepareNativeSubtitles", "recognizesBitmapSubtitleText", "eagerNativeSubtitleReaders", "nativeAudioTrackMenu", "serveIFramePlaylist", "generatesBackgroundScrubPreviews", "confirmAtmos",
         "nativeSubtitlePreferredLanguages", "sequentialOrigin", "maxConcurrentSourceRequests", "heldSourceConnection",
-        "declaredDurationSeconds", "probesize", "maxAnalyzeDuration", "skipsContainerAttachments", "readsContainerAttachmentsAtOpen", "preferredAudioLanguages",
+        "declaredDurationSeconds", "probesize", "maxAnalyzeDuration", "skipsContainerAttachments", "readsContainerAttachmentsAtOpen", "readsContainerAttachmentsAtFirstFrame", "preferredAudioLanguages",
         "preferredSubtitleLanguages", "externalSubtitles", "initialSubtitleTrackID", "forwardBufferSegments", "sessionCacheByteBudget", "sessionCacheHardLimitBytes", "sessionCacheFreeReserveBytes", "softwarePacketCacheStorage", "retainsSessionCacheAfterStop", "progressiveSegmentDelivery", "autoplay",
-        "audioDelaySeconds", "audioShaping", "normalizationGainDB", "teletextPage", "deinterlaceMode", "deinterlaceFieldRate", "inverseTelecine", "preferredDecodePath",
+        "audioDelaySeconds", "audioShaping", "normalizationGainDB", "teletextPage", "deinterlaceMode", "deinterlaceFieldRate", "deinterlaceDecomb", "inverseTelecine", "softwarePathHardwareDecode", "preferredDecodePath", "transcodesVideoForAirPlayReceiver",
         "escalatesToSoftwarePath", "sharedOutputRole", "isLiveRejoin", "subtitleSessionCarryover", "hlsPlaylistProvenByBody",
         "inverseTelecineCarryover",
     ]

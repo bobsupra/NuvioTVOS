@@ -6,7 +6,9 @@ final class SpatialAudioSettingsTests: XCTestCase {
     func testDualLayerDolbyVisionPreferenceIsRegisteredForProfileSync() {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.preferDualLayerDolbyVision))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.foldsDolbyVisionFEL))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.profile7HDR10BaseLayer))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.dolbyVisionOnHDR10Mode))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.softwarePathHardwareDecode))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.lowResUpscaling))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleScaler))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdr10ToneMapTargetPeakNits))
@@ -422,6 +424,81 @@ final class SpatialAudioSettingsTests: XCTestCase {
                 isPlainHDR10Source: true
             ),
             "Off"
+        )
+    }
+
+    func testProfile7HDR10BaseLayerAndFELFoldStateLabelHelpers() {
+        let dvPanelProfile7 = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: "hdr10PlusFirst",
+            panelPresentsDolbyVision: true,
+            isLive: false,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true,
+            profile7HDR10BaseLayer: true
+        )
+        XCTAssertEqual(
+            dvPanelProfile7,
+            .init(
+                dolbyVisionHandling: .baseLayerOnlyForProfile7,
+                forceDolbyVisionOnNonDVDisplay: false,
+                preferHDR10PlusOverForcedDolbyVision: false
+            )
+        )
+
+        let hdr10PanelOffPreferHDR10Plus = AetherPlaybackController.resolvedDolbyVisionOnHDR10Configuration(
+            mode: "off",
+            panelPresentsDolbyVision: false,
+            isLive: false,
+            isRemoteHLS: false,
+            sourceSupportsHDR10PlusPreflight: true,
+            profile7HDR10BaseLayer: true
+        )
+        XCTAssertEqual(hdr10PanelOffPreferHDR10Plus.dolbyVisionHandling, .hdr10BaseLayerOnly)
+
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: true,
+                felComposedFrameCount: nil,
+                foldState: .off(.loadOption),
+                fallbackLabel: "Composed (Metal)"
+            ),
+            "Composed (Metal)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: false,
+                felComposedFrameCount: nil,
+                foldState: .active,
+                fallbackLabel: nil
+            ),
+            "FEL Curve Fold"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: false,
+                felComposedFrameCount: nil,
+                foldState: .paused(.displayWithoutDolbyVision),
+                fallbackLabel: nil
+            ),
+            "Fold Paused · No DV Display"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: false,
+                felComposedFrameCount: nil,
+                foldState: .failed,
+                fallbackLabel: nil
+            ),
+            "Fold Failed · Stream Mapping"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedDolbyVisionFELStateLabel(
+                isDualLayerActive: false,
+                felComposedFrameCount: nil,
+                foldState: .off(.separateAudioSource),
+                fallbackLabel: nil
+            ),
+            "Fold Off · External Audio"
         )
     }
 }

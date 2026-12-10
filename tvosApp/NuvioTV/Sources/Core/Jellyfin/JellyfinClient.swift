@@ -421,7 +421,7 @@ struct JellyfinClient {
             officialRating: item.OfficialRating,
             genres: item.Genres,
             runTimeTicks: item.RunTimeTicks,
-            imdbId: item.ProviderIds?.Imdb,
+            imdbId: Self.normalizedImdbID(item.ProviderIds?.Imdb),
             tmdbId: item.ProviderIds?.Tmdb.flatMap(Int.init),
             primaryImageTag: item.ImageTags?.Primary,
             primaryImageAspectRatio: item.PrimaryImageAspectRatio,
@@ -437,6 +437,25 @@ struct JellyfinClient {
         )
         mapped.primaryImageAspectRatio = item.PrimaryImageAspectRatio
         return mapped
+    }
+
+    private static func normalizedImdbID(_ raw: String?) -> String? {
+        guard var trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if trimmed.lowercased().hasPrefix("imdb://") {
+            trimmed = String(trimmed.dropFirst("imdb://".count))
+        } else if trimmed.lowercased().hasPrefix("imdb:") {
+            trimmed = String(trimmed.dropFirst("imdb:".count))
+        }
+        if let queryIndex = trimmed.firstIndex(of: "?") {
+            trimmed = String(trimmed[..<queryIndex])
+        }
+        trimmed = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        if !trimmed.isEmpty, trimmed.allSatisfy({ $0 >= "0" && $0 <= "9" }) {
+            trimmed = "tt\(trimmed)"
+        }
+        return NuvioMeta.canonicalImdbID(from: trimmed)
     }
 
     /// Every movie, series, and episode under one library, with every field

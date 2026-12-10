@@ -1,6 +1,5 @@
 import XCTest
 import Testing
-import Synchronization
 @testable import AetherEngine
 
 final class ByteFIFOTests: XCTestCase {
@@ -108,6 +107,21 @@ final class ByteFIFOTests: XCTestCase {
             fifo.read(into: $0.baseAddress!, maxLength: 4)
         }
         wait(for: [expectation], timeout: 300)
+    }
+
+    func testCancelReleasesBufferedBytes() {
+        let fifo = ByteFIFO(capacity: 1024)
+        XCTAssertTrue(fifo.write(Data([10, 20, 30, 40])))
+        XCTAssertEqual(fifo.queuedByteCount, 4)
+
+        fifo.cancel()
+        XCTAssertEqual(fifo.queuedByteCount, 0)
+
+        var buffer = [UInt8](repeating: 0, count: 4)
+        let n = buffer.withUnsafeMutableBufferPointer {
+            fifo.read(into: $0.baseAddress!, maxLength: 4)
+        }
+        XCTAssertEqual(n, -1)
     }
 }
 

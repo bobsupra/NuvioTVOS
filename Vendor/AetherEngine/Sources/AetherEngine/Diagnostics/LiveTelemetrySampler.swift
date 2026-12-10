@@ -417,9 +417,18 @@ final class LiveTelemetrySampler {
             averageBitrateMbps = declared.average
         }
 
-        // Feed the extractor yield gate (#93 startup): nil on non-native paths keeps the
-        // gate conservative there, but those paths have no active session to gate anyway.
-        engine.extractorYieldState.setForwardBuffer(forwardBufferSeconds)
+        // Feed the extractor yield gate (#93 startup). The software path has no forward buffer in
+        // seconds, so its tick reads the decoded cushion and the rebuffer flag (Sodalite#118).
+        if engine.playbackBackend == .software {
+            engine.extractorYieldState.recordSoftwareTick(ExtractorYieldState.softwareTickVerdict(
+                state: engine.state,
+                isLive: engine.isLive,
+                isRebuffering: engine.softwareHost?.isRebuffering ?? true,
+                displayCushionSeconds: displayCushionSeconds,
+                readerWindowAheadBytes: readerWindowAheadBytes))
+        } else {
+            engine.extractorYieldState.setForwardBuffer(forwardBufferSeconds)
+        }
 
         if let readings = nativeReadings {
             emitLagDiag(engine: engine, readings: readings, netMbps: transferMbps)
@@ -520,11 +529,16 @@ final class LiveTelemetrySampler {
         // Raw loaded end; on a resume/seek into the tail the playhead runs ahead of loaded media, so
         // default to the playhead (loadedEnd == playhead) which fails the final-segment-loaded guard.
         let loadedEnd = readings.loadedRangeEndSeconds ?? playhead
+        // AE#1177: judged on the display axis, where `duration` is; the frozen check below stays raw.
+        // Folded only on a waiting tick, the only kind that can qualify.
+        let parked = waitingToPlay && minimizingStalls
+        let judgedPlayhead = parked ? engine.nativeEndJudgeSeconds(raw: playhead) : playhead
+        let judgedLoadedEnd = parked ? engine.nativeEndJudgeSeconds(raw: loadedEnd) : loadedEnd
         let qualifies = AetherEngine.endOfMediaParkTickQualifies(
             isLive: engine.isLive,
             duration: engine.duration,
-            playhead: playhead,
-            loadedEnd: loadedEnd,
+            playhead: judgedPlayhead,
+            loadedEnd: judgedLoadedEnd,
             waitingToPlay: waitingToPlay,
             minimizingStalls: minimizingStalls)
         let frozen = eomParkLastPlayhead.map { abs(playhead - $0) < Self.eomParkFrozenEpsilonSeconds } ?? false
@@ -533,7 +547,7 @@ final class LiveTelemetrySampler {
             previous: eomParkFrozenTicks, tickQualifies: qualifies, playheadFrozen: frozen)
         if AetherEngine.shouldSynthesizeEndOfMediaFromPark(frozenTicks: eomParkFrozenTicks) {
             didSynthesizeEomPark = true
-            engine.synthesizeEndOfMediaFromTailPark(playhead: playhead, loadedEnd: loadedEnd)
+            engine.synthesizeEndOfMediaFromTailPark(playhead: judgedPlayhead, loadedEnd: judgedLoadedEnd)
         }
     }
 

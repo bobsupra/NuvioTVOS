@@ -345,6 +345,34 @@ final class HomeLayoutSettingsTests: XCTestCase {
         ))
     }
 
+    func testVisibleOverlayDismissalRestoreSkipsTabSwitchesWithNoVisibleOverlay() {
+        // Initial state: no visible overlay was presented while Home was active.
+        XCTAssertFalse(TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+            visiblePresentationID: 0,
+            restoredPresentationID: nil,
+            hasCapturedRestoreCard: false
+        ))
+
+        // Tab switch neutralized the prior visible presentation ID.
+        XCTAssertFalse(TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+            visiblePresentationID: 2,
+            restoredPresentationID: 2,
+            hasCapturedRestoreCard: false
+        ))
+
+        // Real visible overlay presented while Home was active.
+        XCTAssertTrue(TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+            visiblePresentationID: 2,
+            restoredPresentationID: 1,
+            hasCapturedRestoreCard: false
+        ))
+        XCTAssertTrue(TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+            visiblePresentationID: 0,
+            restoredPresentationID: nil,
+            hasCapturedRestoreCard: true
+        ))
+    }
+
     func testTwoStepBackToggleReturnsToRowBeginningThenMovesToContinueWatchingWithoutAffectingHorizontalScroll() {
         let cwSectionID = TVHomeSection.continueWatchingId
         let cwFirstCardKey = "\(cwSectionID)\u{1}title:movie:cw0"
@@ -3628,3 +3656,102 @@ final class DetailsParentalGuideTests: XCTestCase {
     }
 }
 
+/// Where focus goes on Home when Details or the player closes.
+final class TVHomeOverlayReturnTests: XCTestCase {
+    private let lastCard = "collection_moods\u{1}folder:cozy"
+
+    func testTheHeroSavesNoCardEvenWithACardUsedEarlier() {
+        XCTAssertNil(TVHomeOverlayReturn.savedCardID(
+            openedFromGridHero: true,
+            restoreCardID: nil,
+            focusedCardID: nil,
+            lastFocusedCardID: lastCard
+        ))
+        // A card the rows still report as focused is no target either.
+        XCTAssertNil(TVHomeOverlayReturn.savedCardID(
+            openedFromGridHero: true,
+            restoreCardID: nil,
+            focusedCardID: lastCard,
+            lastFocusedCardID: lastCard
+        ))
+    }
+
+    func testTheHeroGetsFocusBackWhateverCardIsSaved() {
+        XCTAssertEqual(TVHomeOverlayReturn.target(
+            openedFromGridHero: true,
+            overlayRestoreCardID: nil,
+            pendingCardID: nil,
+            lastFocusedCardID: lastCard
+        ), .gridHero)
+        XCTAssertEqual(TVHomeOverlayReturn.target(
+            openedFromGridHero: true,
+            overlayRestoreCardID: lastCard,
+            pendingCardID: lastCard,
+            lastFocusedCardID: lastCard
+        ), .gridHero)
+    }
+
+    func testACardSavesItselfFirstThenTheFocusedCardThenTheLastCard() {
+        XCTAssertEqual(TVHomeOverlayReturn.savedCardID(
+            openedFromGridHero: false,
+            restoreCardID: "row\u{1}opened",
+            focusedCardID: "row\u{1}focused",
+            lastFocusedCardID: lastCard
+        ), "row\u{1}opened")
+        XCTAssertEqual(TVHomeOverlayReturn.savedCardID(
+            openedFromGridHero: false,
+            restoreCardID: nil,
+            focusedCardID: "row\u{1}focused",
+            lastFocusedCardID: lastCard
+        ), "row\u{1}focused")
+        XCTAssertEqual(TVHomeOverlayReturn.savedCardID(
+            openedFromGridHero: false,
+            restoreCardID: nil,
+            focusedCardID: nil,
+            lastFocusedCardID: lastCard
+        ), lastCard)
+    }
+
+    func testACardReturnsToTheCardSavedForIt() {
+        XCTAssertEqual(TVHomeOverlayReturn.target(
+            openedFromGridHero: false,
+            overlayRestoreCardID: nil,
+            pendingCardID: "row\u{1}opened",
+            lastFocusedCardID: lastCard
+        ), .card("row\u{1}opened"))
+        // A restore already running for this return wins over the saved card.
+        XCTAssertEqual(TVHomeOverlayReturn.target(
+            openedFromGridHero: false,
+            overlayRestoreCardID: "row\u{1}restoring",
+            pendingCardID: "row\u{1}opened",
+            lastFocusedCardID: lastCard
+        ), .card("row\u{1}restoring"))
+        XCTAssertEqual(TVHomeOverlayReturn.target(
+            openedFromGridHero: false,
+            overlayRestoreCardID: nil,
+            pendingCardID: nil,
+            lastFocusedCardID: nil
+        ), .none)
+    }
+
+    func testTheHeroSavesNoCardEvenWhenACardIsPassed() {
+        XCTAssertNil(TVHomeOverlayReturn.savedCardID(
+            openedFromGridHero: true,
+            restoreCardID: "row\u{1}opened",
+            focusedCardID: nil,
+            lastFocusedCardID: nil
+        ))
+    }
+
+    /// After the hero's return, the flag and the saved cards are cleared, so a late Details
+    /// unmount finds only the card focus moved to since. TVHomeView stops that restore as a
+    /// duplicate of the hero's return.
+    func testWithOnlyTheLastCardTheReturnGoesToThatCard() {
+        XCTAssertEqual(TVHomeOverlayReturn.target(
+            openedFromGridHero: false,
+            overlayRestoreCardID: nil,
+            pendingCardID: nil,
+            lastFocusedCardID: lastCard
+        ), .card(lastCard))
+    }
+}

@@ -127,15 +127,20 @@ final class MP4SegmentMuxer {
         let soundSampleEntryOverride: Data?
         /// AE#458: ISO 639-2/T for the track's `mdhd`. Nil writes nothing, leaving movenc's `und`.
         let language: String?
+        /// Sodalite#267: the source states this AAC track's priming, so the init says "trim nothing"
+        /// (`AACPrimingEditList`). False for every other track.
+        let statesAACPriming: Bool
 
         init(codecpar: UnsafePointer<AVCodecParameters>,
              timeBase: AVRational,
              soundSampleEntryOverride: Data? = nil,
-             language: String? = nil) {
+             language: String? = nil,
+             statesAACPriming: Bool = false) {
             self.codecpar = codecpar
             self.timeBase = timeBase
             self.soundSampleEntryOverride = soundSampleEntryOverride
             self.language = language
+            self.statesAACPriming = statesAACPriming
         }
     }
 
@@ -313,10 +318,79 @@ final class MP4SegmentMuxer {
 
     /// AE#847: where each track's written samples end, in its own muxer time base, audio before
     /// the AE#464 offset (the axis the producer stamps). Int64.min until a packet has landed.
+    /// Not a measure of how far the video got: the frame before a gap is written as lasting the whole
+    /// gap, so the video end reaches across it. Reach checks read `writtenVideoLatestStartPts`.
     private(set) var writtenVideoEndPts: Int64 = Int64.min
     private(set) var writtenAudioEndPts: Int64 = Int64.min
+    /// Recent jumps in the written video, in `muxerVideoTimeBase`: spans no video sample covers. A damaged
+    /// stretch takes both tracks, a gap in the audio alone is a property of the file (PR #1175).
+    private(set) var recentVideoGaps: [(start: Int64, end: Int64)] = []
+    static let videoGapSeconds = 0.25
+    static let recentVideoGapLimit = 32
     /// AE#847: the earliest video pts of the segment being written, Int64.min before its first.
     private(set) var segmentVideoStartPts: Int64 = Int64.min
+    /// AE#1211: the earliest audio pts of the segment being written, in `muxerAudioTimeBase`, with the
+    /// AE#464 offset in (that is where AVPlayer has the sound). Reset at every cut, unlike the live
+    /// sound span, which only the live finalizer consumes.
+    private var segmentAudioStartPts: Int64 = Int64.min
+    /// AE#1211: how far after its first video frame the segment cut last began its audio, in seconds,
+    /// never negative; 0 for a segment without audio or video. AVPlayer reports a run as held from
+    /// where both tracks have samples, so a run opening on that segment reads this much late.
+    private(set) var lastCutAudioLeadInSeconds: Double = 0
+
+    static func audioLeadInSeconds(
+        videoStartPts: Int64, videoTimeBase: AVRational, audioStartPts: Int64, audioTimeBase: AVRational
+    ) -> Double {
+        guard videoStartPts != Int64.min, audioStartPts != Int64.min,
+              videoTimeBase.den > 0, audioTimeBase.den > 0 else { return 0 }
+        let leadIn = Double(audioStartPts) * av_q2d(audioTimeBase)
+            - Double(videoStartPts) * av_q2d(videoTimeBase)
+        return leadIn.isFinite ? max(0, leadIn) : 0
+    }
+
+    private func noteSegmentAudioLeadInAndReset() {
+        lastCutAudioLeadInSeconds = Self.audioLeadInSeconds(
+            videoStartPts: segmentVideoStartPts, videoTimeBase: muxerVideoTimeBase,
+            audioStartPts: segmentAudioStartPts, audioTimeBase: muxerAudioTimeBase)
+        segmentAudioStartPts = Int64.min
+    }
+
+    /// Decode time of the last video sample written, Int64.min before the first or after a sample
+    /// without one, so a gap is never measured across a stretch of unknown time.
+    private var lastVideoDts: Int64 = Int64.min
+    /// Whether the last video sample's own container duration covered the step to the next one.
+    private var lastVideoHoldDeclared = false
+    /// Set by the producer before writing a video sample whose container duration (Matroska
+    /// BlockDuration, an MP4 sample table) already covers the step to the next sample: a frame held on
+    /// purpose, as in a still scene of a variable frame rate file, not a gap. Consumed by the next
+    /// video write, written or not.
+    var nextVideoSampleDeclaresHold = false
+    /// The latest presentation time a written video sample STARTS at, Int64.min before the first. What
+    /// the damage check reads ("did the video reach into the hole").
+    private(set) var writtenVideoLatestStartPts: Int64 = Int64.min
+
+    private func noteVideoGap(pts: Int64, dts: Int64, declared: Bool) {
+        defer {
+            lastVideoDts = dts
+            lastVideoHoldDeclared = declared
+        }
+        guard !lastVideoHoldDeclared,
+              let gap = Self.videoGap(previousDts: lastVideoDts, dts: dts, timeBase: muxerVideoTimeBase) else { return }
+        // Onto the presentation axis the audio holes are on: decode times run a reorder delay behind.
+        let reorder = pts != Int64.min ? pts &- dts : 0
+        recentVideoGaps.append((gap.start &+ reorder, gap.end &+ reorder))
+        if recentVideoGaps.count > Self.recentVideoGapLimit { recentVideoGaps.removeFirst() }
+    }
+
+    /// The span between two consecutive video samples when it is a gap. Measured on decode times, not on
+    /// where the written samples end: the producer writes the frame before a gap as lasting the whole
+    /// gap (`resolveVideoSampleDuration`, up to 10 s), since a fragment cannot leave one, so the written
+    /// end never showed a gap below that. Decode times run in order, B-frames or not.
+    static func videoGap(previousDts: Int64, dts: Int64, timeBase: AVRational) -> (start: Int64, end: Int64)? {
+        guard previousDts != Int64.min, dts != Int64.min, timeBase.num > 0, timeBase.den > 0,
+              Double(dts &- previousDts) * av_q2d(timeBase) > videoGapSeconds else { return nil }
+        return (previousDts, dts)
+    }
 
     let videoOutputStreamIndex: Int32 = 0
     let audioOutputStreamIndex: Int32 = 1
@@ -355,6 +429,9 @@ final class MP4SegmentMuxer {
         if removesUHDPaddingCrop {
             // A one-shot builder (I-frame, JPEG, preview) makes a muxer per keyframe: one line per session is enough.
             EngineLog.emit("[MP4SegmentMuxer] 3840x2176 HEVC cropped to 2160: conformance window cleared in the init segment and in-band SPS, clap crops to 2160 (Apple TV hardware decode)", category: .session, level: isOneShot ? .verbose : .info)
+        }
+        if !removesUHDPaddingCrop, Self.dropsSourceCleanAperture(for: video) {
+            EngineLog.emit("[MP4SegmentMuxer] HDR source crop left out of the init segment: AVFoundation squeezes PQ and Dolby Vision into a clap instead of cropping, so the full frame goes out with its bars", category: .session, level: isOneShot ? .verbose : .info)
         }
         // AE#561: the override, when there is one, is the record that reaches the sample entry. Both
         // carry the same width (the #19 rebuild keeps the source header's first 22 bytes), so this
@@ -399,9 +476,23 @@ final class MP4SegmentMuxer {
 
         let sampleEntryOverride = audio?.soundSampleEntryOverride
         let stereo = video.stereo
+        let marksAACUnprimed = sampleEntryOverride == nil && audio.map {
+            $0.statesAACPriming && $0.codecpar.pointee.codec_id == AV_CODEC_ID_AAC
+        } ?? false
         self.splitter = FragmentSplitter(
             onHeaderComplete: { initBytes in
                 var initBytes = Self.installingSoundSampleEntry(sampleEntryOverride, in: initBytes)
+                if marksAACUnprimed {
+                    if let edited = AACPrimingEditList.installing(in: initBytes) {
+                        initBytes = edited
+                    } else {
+                        EngineLog.emit(
+                            "[MP4SegmentMuxer] Sodalite#267: AAC edit list not installed (no sound track in the "
+                            + "\(initBytes.count) B init, or it has an edts of its own)",
+                            category: .session
+                        )
+                    }
+                }
                 if case .framePacked(let packing)? = stereo {
                     if let packed = StereoVideoSignal.installingViewPacking(packing, in: initBytes) {
                         initBytes = packed
@@ -414,7 +505,7 @@ final class MP4SegmentMuxer {
                     }
                 }
                 // AE#187 defense-in-depth: strip a zero-sample video `sdtp` from the fragmented init before
-                // forwarding it. The pinned FFmpegBuild (n8.1.2) never writes it, so this is a no-op there;
+                // forwarding it. The pinned FFmpegBuild (n9.1) never writes it, so this is a no-op there;
                 // it neutralizes the box only for a consumer that links an older FFmpeg (a -force_load'ed
                 // 7.1.5 shadowing the vendored build), whose init Apple TV would otherwise reject.
                 let clean = HLSVideoEngine.stripEmptyVideoSampleDependencyBox(fromInit: [UInt8](initBytes))
@@ -661,6 +752,10 @@ final class MP4SegmentMuxer {
             // `clap` of 3840x2160, so AVFoundation hides the padding lines the decoder now hands out.
             videoStream.pointee.codecpar.pointee.height = 2160 + Int32(HEVCConformanceCrop.paddingLines)
             Self.setTVOSPaddingClap(videoStream.pointee.codecpar, lines: HEVCConformanceCrop.paddingLines)
+        } else if Self.dropsSourceCleanAperture(for: video) {
+            av_packet_side_data_remove(videoStream.pointee.codecpar.pointee.coded_side_data,
+                                       &videoStream.pointee.codecpar.pointee.nb_coded_side_data,
+                                       AV_PKT_DATA_FRAME_CROPPING)
         }
         if video.stereo == .multiview {
             // movenc writes `lhvC` (the second layer's parameter sets, which the extradata carries after
@@ -719,6 +814,7 @@ final class MP4SegmentMuxer {
         // use_editlist=0: +delay_moov derives an elst from the first packet timestamp (restart anchor);
         // AVPlayer fetches EXT-X-MAP once so post-restart fragments play against a stale elst causing
         // lipsync drift. Position belongs in each fragment's tfdt; moov stays restart-invariant.
+        // An AAC track still gets a fixed "trim nothing" elst afterwards (AACPrimingEditList, Sodalite#267).
         av_dict_set(&opts, "use_editlist", "0", 0)
         av_dict_set(&opts, "avoid_negative_ts", "disabled", 0)
 
@@ -743,6 +839,12 @@ final class MP4SegmentMuxer {
     /// Write one packet via av_interleaved_write_frame (caller must rescale pts/dts to muxerVideoTimeBase / muxerAudioTimeBase).
     @discardableResult
     func writePacket(_ packet: UnsafeMutablePointer<AVPacket>) -> (rc: Int32, written: WrittenTimestamps) {
+        // Taken before any early return, so a sample that is not written cannot pass its hold on.
+        var declaresHold = false
+        if packet.pointee.stream_index == videoOutputStreamIndex {
+            declaresHold = nextVideoSampleDeclaresHold
+            nextVideoSampleDeclaresHold = false
+        }
         guard let ctx = formatContext else { return (-1, .none) }
 
         // AE#464: the host's lip-sync offset, applied to the audio track only and BEFORE the
@@ -904,6 +1006,8 @@ final class MP4SegmentMuxer {
         // must keep the exact stock code path, no extra early fragment flush, so nothing perturbs its audio.
         if rc >= 0, clean.pts != Int64.min {
             if streamIndex == videoOutputStreamIndex {
+                noteVideoGap(pts: clean.pts, dts: clean.dts, declared: declaresHold)
+                writtenVideoLatestStartPts = max(writtenVideoLatestStartPts, clean.pts)
                 writtenVideoEndPts = max(writtenVideoEndPts, clean.pts &+ writtenDuration)
                 segmentVideoStartPts = segmentVideoStartPts == Int64.min
                     ? clean.pts : min(segmentVideoStartPts, clean.pts)
@@ -916,6 +1020,8 @@ final class MP4SegmentMuxer {
             audioPacketWritten = true
             if rc >= 0, clean.pts != Int64.min {
                 if segmentSoundFirstPts == Int64.min { segmentSoundFirstPts = clean.pts }
+                segmentAudioStartPts = segmentAudioStartPts == Int64.min
+                    ? clean.pts : min(segmentAudioStartPts, clean.pts)
                 segmentSoundLastPts = clean.pts
             }
             if audioNeedsParsedPacketForMoov, !moovFlushed, fragmentWindowFirstVideoDts != Int64.min {
@@ -1071,6 +1177,7 @@ final class MP4SegmentMuxer {
         }
         // New segment starts a fresh buffered-fragment window (#64).
         fragmentWindowFirstVideoDts = Int64.min
+        noteSegmentAudioLeadInAndReset()
         segmentVideoStartPts = Int64.min
 
         // 2. Snapshot the completed segment + reset counters.
@@ -1135,6 +1242,7 @@ final class MP4SegmentMuxer {
         _ = av_interleaved_write_frame(ctx, nil)
         _ = av_write_frame(ctx, nil)
         _ = av_write_trailer(ctx)
+        noteSegmentAudioLeadInAndReset()
 
         let finalPath = currentStagingPath
         let finalBytes = byteCounter.bytesWrittenCurrentSegment
@@ -1359,6 +1467,36 @@ final class MP4SegmentMuxer {
                 rec.pointee.dv_version_minor = 0
             }
             return
+        }
+    }
+
+    /// Whether the source's crop (an MP4 `clap`, which FFmpeg reads into `AV_PKT_DATA_FRAME_CROPPING`)
+    /// has to stay out of the init segment. movenc would write it back as a `clap`, and for HDR
+    /// AVFoundation does not crop to it: it scales every coded line into the aperture. A 2.40:1 film
+    /// stored as 3840x2160 with a clap of 3840x1600 then played squeezed vertically on an iPad Pro
+    /// (DV Profile 20 served as P5), and PQ on an Apple TV did the same with the 2176 padding crop
+    /// (AE#1094). Without the clap the full frame plays at its real geometry, bars included.
+    /// SDR keeps it, since AVFoundation crops correctly there. HLG is unmeasured and treated as PQ:
+    /// the cost of a wrong guess is visible bars instead of a squeezed picture.
+    /// Reads the source, not the output stream: a `.strip` route has already removed the DV record
+    /// there. A crop of at most 16 lines and 16 columns (padding or a few garbage lines) keeps its
+    /// `clap`, since squeezing it is invisible and showing those lines is not.
+    static func dropsSourceCleanAperture(for video: VideoConfig) -> Bool {
+        let source = video.codecpar
+        let sideData = source.pointee.coded_side_data
+        let count = source.pointee.nb_coded_side_data
+        guard let crop = av_packet_side_data_get(sideData, count, AV_PKT_DATA_FRAME_CROPPING),
+              crop.pointee.size >= 16, let raw = crop.pointee.data else { return false }
+        // Four little-endian UInt32 in movenc's order: top, bottom, left, right.
+        let edges = (0..<4).map { index in
+            (0..<4).reduce(UInt64(0)) { $0 | UInt64(raw[index * 4 + $1]) << (8 * $1) }
+        }
+        guard edges[0] + edges[1] > 16 || edges[2] + edges[3] > 16 else { return false }
+        switch video.colorOverride?.trc ?? source.pointee.color_trc {
+        case AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67:
+            return true
+        default:
+            return av_packet_side_data_get(sideData, count, AV_PKT_DATA_DOVI_CONF) != nil
         }
     }
 

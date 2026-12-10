@@ -43,27 +43,27 @@
 
 Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/NuvioTVOS/releases), then sideload it with Xcode, Apple Configurator, or your preferred tool. See the release notes for known issues.
 
-> **AltStore / SideStore / Feather Source:** Add `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` · [Add to AltStore](altstore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Add to SideStore](sidestore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Install with BeamIPA (macOS)](https://beamipa.app/install?repo=bobsupra/NuvioTVOS)
+> **AltStore / SideStore / Feather Source:** Add `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` · [Add to AltStore](altstore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Add to SideStore](sidestore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Install with BeamIPA (macOS & Windows)](https://beamipa.app/install?repo=bobsupra/NuvioTVOS)
 
 > **New beta alerts:** [Manage notifications](https://github.com/bobsupra/NuvioTVOS/subscription) → choose **Custom → Releases**.
 
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.5.5** is the latest tvOS release.
+**Beta 3.5.7** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.5/NuvioTV-3.5.5-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.5) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.7/NuvioTV-3.5.7-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.7) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.5.5
+### New in Beta 3.5.7
 
-- **Usenet Powerhouse & Archives:** Added ARM64 NEON yEnc decoding with hardware zlib CRC32, password-protected/nested RAR & stored 7z playback, Blu-ray/DVD `.iso` streaming, server connection/port tuning, optional NNTP pipelining, archive-aware availability checks, and smarter failover.
-- **Playback, HDR10 & Audio:** Kept heavy optional stages off the active playback path for smoother high-bitrate remuxes, added HDR10 tone-mapping & DV-on-HDR10 controls, binaural/spatial audio options, VideoToolbox-gated **Prefer AV1 Sources**, **Skip Ending** next-episode fix, and a compact two-column Debug HUD.
-- **Stream List, Badges & AIOStreams:** Added multi-pack **Manage Badges** with live preview and **Badge Spacing**, customizable stream card title size/weight, reorderable built-in AIOStreams add-on, optional persistent setup URL, and faster badge/subtitle matching.
-- **Home, Details & IPTV:** Added app-wide **Card Size** presets, Jellyfin BoxSet & focused-hero collections, uniform hero logos, **Focused Button Title** enabled by default, scrollable long reviews with focus restoration, and AetherEngine inline IPTV previews.
-- **Sync, Profiles & Housekeeping:** Improved aired Up Next tracking (Trakt, Simkl, MDBList), missed Trakt pause recovery on next launch, zero-touch Plex/Jellyfin/SMB auto-sync, external-player profile skip, instant cached Calendar loading, and stale Core ML cache cleanup.
+- **AetherEngine 7.79.0, FFmpeg n9 & MPVKitDynamic:** Upgraded AetherEngine and FFmpegBuild to FFmpeg n9 (adding live HLS fMP4/`EXT-X-MAP` ingest, AirPlay video transcoding for software-decoded codecs, and Blu-ray `discPlaylist` switching) alongside a dynamically linked `MPVKitDynamic.framework`.
+- **AutoCrop Subtitles & HUD Polish:** Added `AutoCrop` picture-fill geometry support for subtitle overlays, Debug HUD `Runway` readouts, improved `SeekPreviewLane` thumbnail handling, and smoother PiP surface rebinding.
+- **IPTV Sports, Multiview & Channel Sorting:** Expanded Sports Hub, VOD, and multiview player flows, added per-profile channel sorting (**Default**, **A–Z**, **Z–A**), locked sidebar focus return to the active tab, and fixed Stalker XUI `/play/live.php` token resolution.
+- **Cloud & Server Subtitle Resolution:** Added canonical IMDb + episode ID resolution for Cloud Library files, Plex legacy GUIDs, Jellyfin provider IDs, and local/SMB playback, plus 60s/75s add-on stream timeouts.
+- **Collections, Source Focus & Plugin Stability:** Streamlined collection folder browsing with skeleton placeholder rows, waited for higher-ranked add-ons before initial stream focus (#887), fixed Details movie rewatch resume (#884), and aborted oversized plugin fetches early (#881).
 
 ### Built-in Player
 

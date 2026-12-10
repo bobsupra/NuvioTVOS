@@ -77,6 +77,27 @@ enum AudioLookaheadPolicy {
         return (atRingEnd && !sourceEnded && lead < underrunPauseLeadSeconds) ? .pauseForRebuffer : .none
     }
 
+    /// AE#1168: how far a hold is from the resume `clockAction` grants. The resume needs the audio lead
+    /// at `rebufferResumeLeadSeconds` and, with a cushion, that much media buffered ahead too, so the
+    /// reading names whichever of the two is further from its threshold. The fraction then reaches 1
+    /// exactly when both conditions of `clockAction` hold. An infinite `bufferedAheadSeconds` passes the
+    /// cushion there, and a NaN fails it, so they read as met and as empty here.
+    static func rebufferProgress(
+        lastFedAudioPTS: Double,
+        clockSeconds: Double,
+        bufferedAheadSeconds: Double = .infinity,
+        resumeCushionSeconds: Double? = nil
+    ) -> RebufferProgress {
+        let lead = lastFedAudioPTS.isFinite && clockSeconds.isFinite ? lastFedAudioPTS - clockSeconds : 0
+        let leadReading = RebufferProgress(bufferedSeconds: lead, targetSeconds: rebufferResumeLeadSeconds)
+        guard let cushion = resumeCushionSeconds, bufferedAheadSeconds != .infinity else { return leadReading }
+        let cushionReading = RebufferProgress(
+            bufferedSeconds: bufferedAheadSeconds.isNaN ? 0 : bufferedAheadSeconds, targetSeconds: cushion)
+        guard let cushionFraction = cushionReading.fraction, let leadFraction = leadReading.fraction
+        else { return leadReading }
+        return cushionFraction < leadFraction ? cushionReading : leadReading
+    }
+
     /// AE#1121: the clock rule for software Live without a DVR window, which reads its source through
     /// `DirectLiveAudioReadAhead` and has no ring. An empty read-ahead is that route's dry ring, so the
     /// feeder's rule applies unchanged, without the VOD pause arm: a live source that sits under the
@@ -124,6 +145,13 @@ enum AudioLookaheadPolicy {
               lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return nil }
         let untilUnderrun = (lastFedAudioPTS - clockSeconds - underrunPauseLeadSeconds) / Double(rate)
         return max(untilUnderrun, directLiveMinimumWaitSeconds)
+    }
+
+    /// Whether fed audio holds `targetLeadSeconds` over an armed clock: `decide`'s stop. No audio fed yet
+    /// counts as lead 0, the most starved state there is.
+    static func leadReached(lastFedAudioPTS: Double, clockSeconds: Double, targetLeadSeconds: Double) -> Bool {
+        decide(clockArmed: true, preArmPacketsFed: 0, lastFedAudioPTS: lastFedAudioPTS,
+               clockSeconds: clockSeconds, targetLeadSeconds: targetLeadSeconds) == .stop
     }
 
     static func decide(

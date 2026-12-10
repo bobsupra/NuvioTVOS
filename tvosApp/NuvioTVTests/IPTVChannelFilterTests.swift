@@ -374,6 +374,29 @@ final class IPTVChannelFilterTests: XCTestCase {
         store.endFullscreenSessionWithoutReturn(channelID: "ch-88")
         XCTAssertNil(store.activeFullscreenChannelID)
         XCTAssertEqual(store.returnGeneration, genBeforeEnd &+ 1)
+
+        // Calling discardReturn(notify: true) when nothing is pending must be a no-op
+        // so receivers subscribed to $returnGeneration cannot enter an infinite feedback loop.
+        let genWhenEmpty = store.returnGeneration
+        store.discardReturn(notify: true)
+        XCTAssertEqual(store.returnGeneration, genWhenEmpty)
+
+        // Calling discardReturn(notify: false) clears a pending return without bumping returnGeneration.
+        let discardEngine = try AetherEngine()
+        store.stageReturn(
+            IPTVLivePreviewHandoffStore.ReturnSession(
+                channelID: "ch-99",
+                engine: discardEngine,
+                url: streamURL,
+                headers: [:],
+                probe: nil,
+                startedAt: startedAt
+            )
+        )
+        let genAfterStage = store.returnGeneration
+        store.discardReturn(notify: false)
+        XCTAssertFalse(store.hasPendingReturn(for: "ch-99"))
+        XCTAssertEqual(store.returnGeneration, genAfterStage)
     }
 
     func testLiveFailoverDoesNotRetrySameURLOnUnsupportedSegmentFormat() {

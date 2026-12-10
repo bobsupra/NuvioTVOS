@@ -45,6 +45,7 @@ struct ScenePlaybackInfo: Equatable, Sendable {
     var resolution: String
     var frameRate: String
     var upscaling: String?
+    var videoStereo: String?
     var dynamicRange: String
     var dolbyVisionProfile: String?
     var videoBitrate: String
@@ -67,6 +68,7 @@ struct ScenePlaybackInfo: Equatable, Sendable {
         resolution: String = "—",
         frameRate: String = "—",
         upscaling: String? = nil,
+        videoStereo: String? = nil,
         dynamicRange: String = "—",
         dolbyVisionProfile: String? = nil,
         videoBitrate: String = "—",
@@ -86,6 +88,7 @@ struct ScenePlaybackInfo: Equatable, Sendable {
         self.resolution = resolution
         self.frameRate = frameRate
         self.upscaling = upscaling
+        self.videoStereo = videoStereo
         self.dynamicRange = dynamicRange
         self.dolbyVisionProfile = dolbyVisionProfile
         self.videoBitrate = videoBitrate

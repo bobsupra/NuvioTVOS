@@ -32,9 +32,10 @@ import Foundation
 ///
 /// The master is therefore always offered. A receiver that will not take it fails silently, with no
 /// `-11868`, no failed item, and the rate flickering to `playing` for one tick so even `hasEverPlayed`
-/// latches, which is why `AetherEngine`'s progress watchdog is the thing that catches it: five seconds
-/// without a segment fetched reloads the LAN media playlist, and that receiver is remembered for the rest
-/// of the process so it is never made to wait again. Offering the master a second time to exploit the
+/// latches, which is why `AetherEngine`'s progress watchdog is the thing that catches it (`receiverStart`):
+/// 2.5 s paused against the play intent, or five seconds in all, without the receiver fetching a segment
+/// reloads the LAN media playlist, and that receiver is remembered for the rest of the process so it is
+/// never made to wait again. Offering the master a second time to exploit the
 /// output switch the first attempt triggers was tried on device and changed nothing but the wait.
 enum AirPlayPlaylistDecision {
 
@@ -54,14 +55,23 @@ enum AirPlayPlaylistDecision {
     ///     device takes the HDR branch and the renditions are dropped for no reason.
     ///   - receiverRefusedHDRMaster: this receiver already failed to start on an HDR master this process.
     ///     Skips the offer and the watchdog wait it would cost again.
+    ///   - appInBackground: the app is not in the foreground (AE#1217 device run). A receiver that
+    ///     refuses an HDR master parks the player at paused, and iOS refuses every later start from the
+    ///     background, so the fallback to the media playlist could never play: the TV stayed black.
+    ///     The media playlist goes first there.
+    ///   - receiverAcceptedHDRMaster: this receiver already started on an HDR master this process, so the
+    ///     background has nothing to fear from offering it again, and its subtitle renditions travel.
     static func playlistForReceiver(
         servingMasterPlaylist: Bool,
         sourceIsHDR: Bool,
-        receiverRefusedHDRMaster: Bool = false
+        receiverRefusedHDRMaster: Bool = false,
+        appInBackground: Bool = false,
+        receiverAcceptedHDRMaster: Bool = false
     ) -> ReceiverPlaylist {
         guard servingMasterPlaylist else { return .media }
         guard sourceIsHDR else { return .master }
-        return receiverRefusedHDRMaster ? .media : .master
+        if receiverRefusedHDRMaster { return .media }
+        return appInBackground && !receiverAcceptedHDRMaster ? .media : .master
     }
 
     /// Whether the playlist handed to the receiver carries the `EXT-X-MEDIA:TYPE=SUBTITLES` renditions.
@@ -106,13 +116,76 @@ enum AirPlayPlaylistDecision {
     /// refuses it (#526), so the route change did nothing and the receiver was left on 127.0.0.1, which
     /// it cannot reach, and played nothing. Neither needs a rebuild. The loopback server listens on every
     /// interface and keeps the segments it cut, so only the address the player is handed has to change.
+    ///
+    /// AE#1150: an on-demand session going onto a wireless receiver swaps as well. The rebuild reopened
+    /// the source for nothing (2.3 s on a cloud MKV before the receiver saw the LAN address). The way
+    /// back to the device still rebuilds, because that picks the playlist and display criteria for the
+    /// local panel again, and so does a live URL session, so it rejoins at the edge.
+    ///
+    /// AE#1213: the way back swaps too when the session went onto the receiver by a swap. Its playlist
+    /// and display criteria are still the ones it chose for the local panel, so the local item it played
+    /// before is the right one to return to, and a rebuild only reopened the source again: 6 to 16 s on a
+    /// DASH title read from a CDN, past the host's start deadline, while the receiver, left with nothing
+    /// to play, dropped the route and set off the next edge. A session that was built for the receiver
+    /// (loaded while AirPlay was already on) has no local item and still rebuilds.
     static func routeChangeHop(sequentialOrigin: Bool,
                                isLive: Bool,
                                isCustomSource: Bool,
-                               customSourceIsSeekable: Bool) -> RouteChangeHop {
+                               customSourceIsSeekable: Bool,
+                               toWirelessReceiver: Bool,
+                               hasLocalItem: Bool = false) -> RouteChangeHop {
         if sequentialOrigin && !isLive { return .swapItem }
         if isCustomSource && !customSourceIsSeekable { return .swapItem }
+        if toWirelessReceiver && !isLive { return .swapItem }
+        if !toWirelessReceiver && hasLocalItem && !isLive { return .swapItem }
         return .rebuild
+    }
+
+    /// AE#1213 review: the item remembered on the way out is the way back only while the session still
+    /// serves the playlist it served then. A receiver that refused the master moved the session to the
+    /// media playlist, tore the I-frame rendition down and latched the refusal as the local panel's, and
+    /// only a rebuild resets that. No remembered item, or no session, is never a match.
+    static func localItemStillServed(rememberedMaster: Bool?, servingMasterNow: Bool?) -> Bool {
+        guard let rememberedMaster, let servingMasterNow else { return false }
+        return rememberedMaster == servingMasterNow
+    }
+
+    /// What the progress watchdog makes of a receiver that was handed a master (AE#1150).
+    enum ReceiverStart: Equatable {
+        /// The receiver fetched a segment or the clock moved: it took the playlist.
+        case started
+        /// It did not, and the media playlist goes in.
+        case refused
+        /// Too early to tell.
+        case keepWatching
+    }
+
+    /// How long the player may sit paused against the viewer's play intent, with the receiver fetching
+    /// nothing, before the master counts as refused (AE#1150). A refusing receiver drops the sender's
+    /// player to paused within 0.14 s (field log, Mac mini receiver), and one that takes the master
+    /// fetches its init segment within about a second (device log 2026-07-27, Apple TV 4K).
+    static let refusalGraceSeconds: Double = 2.5
+
+    /// Clock movement that counts as the receiver playing, matching the watchdog's earlier check.
+    static let startedClockAdvance: Double = 0.5
+
+    /// Whether a start the receiver did not make says anything about the receiver. It does not when the
+    /// item failed on this side or the session is in `.error`: a loopback server iOS reclaimed while the
+    /// app was suspended answers -1004, the clock stands still and nothing is fetched, which reads exactly
+    /// like a refusal. Judged as one, it booked an Apple TV that had just played HEVC as refusing both HEVC
+    /// and HDR masters (AE#1217 device run, 2026-12-07). The item failure has its own recovery path.
+    static func receiverStartIsJudgeable(itemFailed: Bool, sessionErrored: Bool) -> Bool {
+        !itemFailed && !sessionErrored
+    }
+
+    static func receiverStart(elapsed: Double,
+                              clockAdvanced: Double,
+                              receiverFetchedSegment: Bool,
+                              pausedAgainstIntentFor: Double,
+                              deadline: Double) -> ReceiverStart {
+        if receiverFetchedSegment || clockAdvanced >= startedClockAdvance { return .started }
+        if pausedAgainstIntentFor >= refusalGraceSeconds || elapsed >= deadline { return .refused }
+        return .keepWatching
     }
 
     /// The loopback URL rewritten for the receiver: same port and query, the device's LAN IP for the host

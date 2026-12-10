@@ -213,6 +213,7 @@ extension PlayerView {
                     videoNaturalSize: viewModel.videoNaturalSize,
                     aspectMode: viewModel.aspectMode,
                     style: viewModel.subtitleStyle,
+                    secondaryPosition: viewModel.secondarySubtitlePosition,
                     controlsVisible: arePlaybackControlsVisible
                 )
                 .offset(y: viewModel.showScenePanel ? -430 : 0)
@@ -362,13 +363,16 @@ extension PlayerView {
             onBegan: { viewModel.remoteTouchBegan() },
             onMoved: { dx, dy in viewModel.remoteTouchMoved(dx: dx, dy: dy) },
             onEnded: { dx, dy in
-                if viewModel.showControls && viewModel.isTimelineFocused && !viewModel.isScrubbing && dy < -15 && abs(dy) > abs(dx) {
+                if viewModel.shouldPromoteUpFromTimelineOnTouchEnd(dx: dx, dy: dy) {
                     viewModel.suppressTransportUpBriefly()
                     skipSegmentFocused = false
                     requestedControlFocus = .firstTransportButton
                 }
                 viewModel.remoteTouchEnded(dx: dx, dy: dy)
-            }
+            },
+            onPressBegan: { pressType in viewModel.remotePressBegan(pressType) },
+            onPressEnded: { pressType in viewModel.remotePressEnded(pressType) },
+            onResetPresses: { viewModel.resetRemotePressTracking() }
         )
         .allowsHitTesting(false)
         .frame(width: 0, height: 0)
@@ -416,6 +420,7 @@ extension PlayerView {
                 viewModel.stopRepeatingSkip()
             },
             canRevealControls: { canRevealControlsFromRemotePress },
+            onWillReceiveUpPress: { viewModel.remotePressBegan(.upArrow) },
             canHandleUp: {
                 canRevealControlsFromRemotePress || canFocusTransportFromTimeline
             },
@@ -1058,6 +1063,9 @@ extension PlayerView {
                 .zIndex(25)
         } else if viewModel.sidePanel == .sources {
             PlayerSourcesPanel(viewModel: viewModel)
+                .zIndex(25)
+        } else if viewModel.sidePanel == .secondaryAudioSources {
+            PlayerSourcesPanel(viewModel: viewModel, mode: .secondaryAudio)
                 .zIndex(25)
         } else if viewModel.sidePanel == .liveChannels {
             PlayerLiveChannelsPanel(viewModel: viewModel)

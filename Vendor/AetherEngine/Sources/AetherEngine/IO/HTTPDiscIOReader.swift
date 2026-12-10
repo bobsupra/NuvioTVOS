@@ -188,7 +188,7 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
         let config = sessionConfiguration ?? {
             let c = URLSessionConfiguration.ephemeral
             c.requestCachePolicy = .reloadIgnoringLocalCacheData
-            return c
+            return EngineNetwork.configure(c)
         }()
         return URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
     }
@@ -413,24 +413,34 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
     /// 206 that starts somewhere else places its body at `position` regardless, corrupting the disc
     /// structure or media stream read through it (audit NET-9). The body is also trimmed to `length`
     /// in case the server sent more than asked.
-    private func fetchWithRetry(offset: Int64, length: Int) -> Data? {
+    private func fetchWithRetry(offset: Int64, length: Int, stop: RangeFetchStop? = nil) -> Data? {
         var attempt = 0
         while true {
-            cancelLock.lock(); let stop = cancelled; cancelLock.unlock()
-            if stop { return nil }
+            cancelLock.lock(); let halt = cancelled; cancelLock.unlock()
+            if halt || stop?.isStopped == true { return nil }
             let response = Self.rangeGet(url: url, extraHeaders: extraHeaders, session: session,
-                                         timeout: requestTimeout, offset: offset, length: length)
+                                         timeout: requestTimeout, offset: offset, length: length, stop: stop)
             if let response, !response.body.isEmpty {
                 transferLock.lock(); transferredBytes &+= Int64(response.body.count); transferLock.unlock()
             }
+            // A stop that cancelled the body part-way leaves a short 206; it is not an answer.
+            if stop?.isStopped == true { return nil }
             if let r = response, r.status == 206, !r.body.isEmpty,
                let contentRange = r.contentRange,
                Self.parseContentRangeStart(contentRange) == offset {
                 return r.body.count > length ? r.body.prefix(length) : r.body
             }
+            // AE#1212 review: the DASH cache asks ahead only while the origin has no ceiling, so a
+            // refusal here has to teach the budget one, or the fetches ahead keep running into it.
+            if let status = response?.status, [429, 503, 509].contains(status) {
+                OriginRequestBudget.shared.noteRefusal(for: url, status: status)
+            }
             attempt += 1
             if attempt > maxRetries { return nil }
-            Thread.sleep(forTimeInterval: min(0.25 * Double(attempt), 1.0))
+            cancelLock.lock(); let stopped = cancelled; cancelLock.unlock()
+            if stopped || stop?.isStopped == true { return nil }
+            let backoff = min(0.25 * Double(attempt), 1.0)
+            if let stop { stop.sleep(for: backoff) } else { Thread.sleep(forTimeInterval: backoff) }
         }
     }
 
@@ -506,9 +516,12 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
     /// "URLSession retains completed completion-handler bodies until invalidation" reading of the
     /// AVIOReader leak (see `AVIOReader.persistentSession`): the owner was always the caller
     /// thread's pool, and delegate-based delivery fixed that path by keeping the body off it.
+    /// `stop` (AE#1219) cancels the request when it is stopped, and a stopped one is never sent.
     static func rangeGet(url: URL, extraHeaders: [String: String], session: URLSession,
-                                 timeout: TimeInterval, offset: Int64, length: Int) -> RangeResponse? {
-        autoreleasepool {
+                         timeout: TimeInterval, offset: Int64, length: Int,
+                         stop: RangeFetchStop? = nil) -> RangeResponse? {
+        if stop?.isStopped == true { return nil }
+        return autoreleasepool {
             var req = URLRequest(engineURL: url, timeoutInterval: timeout)
             req.httpMethod = "GET"
             req.setValue(rangeHeader(offset: offset, length: length), forHTTPHeaderField: "Range")
@@ -519,6 +532,12 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
             delegate.onCompletion = { sem.signal() }
             let task = session.dataTask(with: req)
             task.delegate = delegate
+            // A stop between the check above and here; the task is never resumed, so cancel it.
+            guard stop?.attach({ task.cancel() }) ?? true else {
+                task.cancel()
+                return nil
+            }
+            defer { stop?.detach() }
             task.resume()
             if sem.wait(timeout: .now() + timeout + 5) == .timedOut {
                 task.cancel()
@@ -627,5 +646,42 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         onCompletion?()
+    }
+}
+
+/// AE#1212: the DASH cache fetches each subsegment in one exact request, and the next one ahead of the
+/// read. `fetchWithRetry` touches only the cancel flag and the transfer tally, each under its own lock,
+/// so it is safe beside a `read` on another thread and leaves the read cursor where it was.
+extension HTTPDiscIOReader: ByteRangeFetching {
+    /// How often `fetchRange` asks again for the rest of a body cut off part-way before it fails.
+    static let fetchRangeContinuations = 8
+
+    var budgetURL: URL? { url }
+
+    /// All of `offset..<offset + length` or nil, never less. A connection that drops part-way (Wi-Fi
+    /// roaming, a CDN reset) still ends in a 206 that starts where asked, so `fetchWithRetry` hands back
+    /// the shorter body as a success; `read` copes because its caller asks again for the rest, but a
+    /// caller that keeps the answer as the whole range would serve the missing tail as the end of it.
+    /// The rest is asked for from where the body stopped. Every request either brings bytes or uses up
+    /// `fetchWithRetry`'s own retries, so a link that keeps failing ends in nil.
+    func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]? {
+        guard length > 0, offset >= 0 else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(length)
+        var continuations = 0
+        while bytes.count < length {
+            // A body cut off once is a dropped connection; one cut off every few KiB is a throttle,
+            // and asking again without end would be a burst of requests nobody counts.
+            if !bytes.isEmpty {
+                continuations += 1
+                if continuations > Self.fetchRangeContinuations { return nil }
+            }
+            guard let data = fetchWithRetry(offset: offset + Int64(bytes.count), length: length - bytes.count,
+                                            stop: stop) else {
+                return nil
+            }
+            bytes.append(contentsOf: data)
+        }
+        return bytes
     }
 }

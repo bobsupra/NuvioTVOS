@@ -1053,8 +1053,21 @@ final class SeekPreviewLane {
         let key = diskKey
         let started = Date()
         let task = Task { @MainActor [weak self] () -> CGImage? in
-            let image = await extractor.thumbnail(at: center, maxWidth: Self.width)
-            let isDecodeUnsupported = image == nil ? await extractor.isDecodeUnsupported : false
+            let outcome = await extractor.thumbnailOutcome(at: center, maxWidth: Self.width)
+            let image = outcome.image
+            let isDecodeUnsupported: Bool
+            let countsAsFailure: Bool
+            switch outcome {
+            case .image:
+                isDecodeUnsupported = false
+                countsAsFailure = false
+            case .yielded:
+                isDecodeUnsupported = false
+                countsAsFailure = false
+            case .unavailable:
+                isDecodeUnsupported = await extractor.isDecodeUnsupported
+                countsAsFailure = true
+            }
             // The cell's keyframe: at or before its center, how far is not known here.
             SeekPreviewOriginTags.shared.tag(image, "lane-net", seconds: center)
             guard let self else { return image }
@@ -1071,14 +1084,14 @@ final class SeekPreviewLane {
                     self.queueNeighbors(of: cell, direction: self.scrubDirection(to: cell), duration: duration)
                 }
             } else {
-                // A retired decode gets its budget back; a real failure counts toward stopping.
+                // A retired or yielded decode gets its budget back; only a real failure counts toward stopping.
                 self.networkDecodes = max(0, self.networkDecodes - 1)
                 if isDecodeUnsupported {
                     self.decodeDisabledReason = "unsupported codec"
                     self.backgroundQueue.removeAll()
                     self.backgroundTask?.cancel()
                     self.backgroundTask = nil
-                } else if countsFailures, !superseded, self.lastDecision == .allowed, self.transport.trippedReason == nil {
+                } else if countsAsFailure, countsFailures, !superseded, self.lastDecision == .allowed, self.transport.trippedReason == nil {
                     self.consecutiveDecodeFailures += 1
                     if self.consecutiveDecodeFailures >= Self.consecutiveDecodeFailureLimit {
                         self.decodeDisabledReason = "decode failed"

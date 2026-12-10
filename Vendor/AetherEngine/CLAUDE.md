@@ -4,8 +4,8 @@ Guidance for Claude Code (local sessions and the GitHub review/triage bot) worki
 
 ## What this is
 
-AetherEngine is a Swift package that plays video and audio on Apple platforms (iOS 18+, tvOS 18+,
-macOS 15+, visionOS 1+). FFmpeg demuxes and, where needed, decodes; Apple's native stack displays.
+AetherEngine is a Swift package that plays video and audio on Apple platforms (iOS 17.4+, tvOS 17.4+,
+macOS 14.4+, visionOS 1+). FFmpeg demuxes and, where needed, decodes; Apple's native stack displays.
 Two first-party hosts consume it, [Sodalite](https://github.com/superuser404notfound/Sodalite)
 (Jellyfin client, tvOS + iOS) and [AetherPlayer](https://github.com/superuser404notfound/AetherPlayer)
 (macOS), plus third-party apps listed in the README. Hosts pin releases by commit SHA.
@@ -47,7 +47,7 @@ To verify a playback change against real media, use `aetherctl` (`swift run aeth
 
 Native AVPlayer is the default route: the engine demuxes with FFmpeg and serves HLS (fMP4) from a
 local loopback server, so HEVC / H.264 / hardware AV1 keep Dolby Vision, HDR and Atmos signalling.
-AV1 without hardware decode, interlaced or MVC-carrying H.264, Dolby Vision Profile 7 FEL (when
+AV1 without hardware decode (and all AV1 on tvOS, AE#1144), interlaced or MVC-carrying H.264, Dolby Vision Profile 7 FEL (when
 requested and built in) and every codec the native route does not carry (VP9, VP8, MPEG-2, VC-1, ...)
 go to the software host (dav1d / libavcodec into `AVSampleBufferDisplayLayer`).
 Audio is stream-copied where Apple can play it and otherwise bridged (FLAC, or APAC for rendered

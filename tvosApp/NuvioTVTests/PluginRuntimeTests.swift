@@ -357,6 +357,64 @@ final class PluginRuntimeTests: XCTestCase {
         XCTAssertEqual(object["missingText"] as? String, "missing")
     }
 
+    /// Runs `fetch(url, options)` in a plugin and returns what the script saw. A failed fetch
+    /// resolves with status 0 and the reason in statusText, like the Android runtime.
+    private func fetchOutcome(_ url: String, options: String = "{}") async throws -> [String: Any] {
+        let code = """
+        module.exports.go = async function () {
+          try {
+            var r = await fetch('\(url)', \(options));
+            var text = await r.text();
+            return { status: r.status, statusText: r.statusText, length: r.headers.get('content-length'), bodyLength: text.length };
+          } catch (e) {
+            return { error: String((e && e.message) || e) };
+          }
+        };
+        """
+        let result = try await PluginRuntime.call(code: code, scraperId: "x", function: "go", timeout: 20)
+        return try XCTUnwrap(result as? [String: Any])
+    }
+
+    private func useStub(_ handler: @escaping (URLRequest) -> (Int, [String: String], Data)) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PluginURLProtocolStub.self]
+        PluginRuntime.session = PluginRuntime.makeSession(configuration: configuration)
+        PluginURLProtocolStub.handler = handler
+    }
+
+    func testFetchStopsABodyThatGrowsPastTheLimit() async throws {
+        useStub { _ in (200, ["Content-Type": "video/mp4"], Data(count: PluginRuntime.maxResponseBytes + 1)) }
+        let outcome = try await fetchOutcome("https://cdn.example.com/movie.mp4")
+        XCTAssertEqual(outcome["status"] as? Int, 0, "an oversized body must not reach the script: \(outcome)")
+        XCTAssertEqual(outcome["bodyLength"] as? Int, 0)
+        XCTAssertEqual(outcome["statusText"] as? String, PluginFetchDelegate.responseTooLarge.localizedDescription)
+    }
+
+    func testFetchStopsBeforeTheBodyWhenTheDeclaredLengthIsTooLarge() async throws {
+        useStub { _ in (200, ["Content-Type": "video/mp4", "Content-Length": "8170174412"], Data("x".utf8)) }
+        let outcome = try await fetchOutcome("https://cdn.example.com/movie.mp4")
+        XCTAssertEqual(outcome["status"] as? Int, 0)
+        XCTAssertEqual(outcome["statusText"] as? String, PluginFetchDelegate.responseTooLarge.localizedDescription)
+    }
+
+    func testFetchHeadKeepsALargeDeclaredLength() async throws {
+        useStub { request in
+            XCTAssertEqual(request.httpMethod, "HEAD")
+            return (200, ["Content-Type": "video/x-matroska", "Content-Length": "8170174412"], Data())
+        }
+        let outcome = try await fetchOutcome("https://cdn.example.com/movie.mkv", options: "{ method: 'HEAD' }")
+        XCTAssertNil(outcome["error"], "HEAD states the file's size and carries no body: \(outcome)")
+        XCTAssertEqual(outcome["status"] as? Int, 200)
+        XCTAssertEqual(outcome["length"] as? String, "8170174412")
+    }
+
+    func testFetchKeepsAResponseUnderTheLimit() async throws {
+        useStub { _ in (200, ["Content-Type": "text/html"], Data(repeating: 0x61, count: 2 * 1_048_576)) }
+        let outcome = try await fetchOutcome("https://site.example.com/page")
+        XCTAssertNil(outcome["error"], "\(outcome)")
+        XCTAssertEqual(outcome["bodyLength"] as? Int, 2 * 1_048_576)
+    }
+
     // MARK: - Streams
 
     func testPluginResultsBecomeStreamsLikeOnAndroid() throws {

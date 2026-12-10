@@ -171,6 +171,7 @@ final class PictureInPictureManager: NSObject, ObservableObject {
         possibleObservation?.invalidate()
         possibleObservation = nil
         if hadPendingOrActivePiP { oldController?.stopPictureInPicture() }
+        activeAetherController?.engine.setNativeSubtitleRendering(false)
         activeAetherController?.engine.pictureInPictureActive = false
         if clearingSource {
             cancellables.removeAll()
@@ -385,6 +386,7 @@ extension PictureInPictureManager: @preconcurrency AVPictureInPictureControllerD
         _ = pipStartState.begin()
         guard pipStartState.isStarting else { return }
         activeAetherController?.engine.pictureInPictureActive = true
+        activeAetherController?.engine.setNativeSubtitleRendering(true)
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
@@ -392,6 +394,7 @@ extension PictureInPictureManager: @preconcurrency AVPictureInPictureControllerD
         let startedGeneration = sessionGeneration
         print("[PictureInPicture] didStartPictureInPicture")
         activeAetherController?.engine.pictureInPictureActive = true
+        activeAetherController?.engine.setNativeSubtitleRendering(true)
         guard sessionGeneration == startedGeneration, pipController === pictureInPictureController else { return }
         isPictureInPictureActive = true
         guard sessionGeneration == startedGeneration, pipController === pictureInPictureController else { return }
@@ -407,6 +410,7 @@ extension PictureInPictureManager: @preconcurrency AVPictureInPictureControllerD
         let failedCoordinator = activeCoordinator
         let failedAetherController = activeAetherController
         print("[PictureInPicture] failedToStartPictureInPictureWithError: \(error.localizedDescription)")
+        activeAetherController?.engine.setNativeSubtitleRendering(false)
         activeAetherController?.engine.pictureInPictureActive = false
         guard sessionGeneration == failedGeneration, pipController === pictureInPictureController else { return }
         activeAetherController?.rebindSurface()
@@ -434,6 +438,7 @@ extension PictureInPictureManager: @preconcurrency AVPictureInPictureControllerD
         print("[PictureInPicture] didStopPictureInPicture (isRestoringUI=\(isRestoringUI))")
         isPictureInPictureActive = false
         guard sessionGeneration == stoppedGeneration, pipController === pictureInPictureController else { return }
+        activeAetherController?.engine.setNativeSubtitleRendering(false)
         activeAetherController?.engine.pictureInPictureActive = false
         guard sessionGeneration == stoppedGeneration, pipController === pictureInPictureController else { return }
         activeAetherController?.rebindSurface()

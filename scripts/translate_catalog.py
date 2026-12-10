@@ -63,8 +63,46 @@ LANGUAGE_MAP = {
 
 # Regex to match placeholders in formatted strings (%1$s, %2$d, %@, %d, %s, %f, %.1f, {0}, etc.)
 PLACEHOLDER_REGEX = re.compile(
-    r'(%[0-9]+\$[a-zA-Z]|%[@dsf]|%\.[0-9]+f|\{[0-9]+\}|%[a-zA-Z])'
+    r'%(?:\d+\$)?[0-9.]*[@a-zA-Z]|\{[0-9]+\}'
 )
+CHECK_PLACEHOLDER_REGEX = re.compile(r'%(?:\d+\$)?[0-9.]*[@a-zA-Z]')
+
+NON_TRANSLATABLE_EXACT = {
+    "IMDb", "TMDB", "Trakt", "Plex", "Jellyfin", "Emby", "Simkl", "Kitsu", "AniList",
+    "MyAnimeList", "MDBList", "WeTrakr", "Rotten Tomatoes", "Letterboxd", "TVDB",
+    "TVmaze", "Cinemeta", "AIOStreams", "CloudStream", "Stremio", "Nuvio", "NuvioTV",
+    "Apple TV", "Apple TV+", "AetherEngine", "MPVKit", "AVPlayer", "ExoPlayer",
+    "FFmpeg", "Node.js", "TorBox", "Real-Debrid", "Premiumize", "AllDebrid",
+    "EasyDebrid", "Debrid-Link", "Offcloud", "Put.io", "PikPak", "Netflix",
+    "Disney+", "Max", "Prime Video", "Hulu", "Paramount+", "Peacock", "Crunchyroll",
+    "Dolby Vision", "Dolby Atmos", "HDR10", "HDR10+", "HLG", "SDR", "MetalFX",
+    "Anime4K", "H.264 / AVC", "HEVC / H.265", "AV1", "PCM", "LPCM", "AC3", "EAC3",
+    "DTS", "TrueHD", "FLAC", "Opus", "AAC", "SubRip", "ASS", "SRT", "VTT", "MKV",
+    "HLS", "MP4", "WebDAV", "SMB", "NZB", "Usenet", "Torrents", "P2P BitTorrent",
+    "AutoSubSync", "InSight", "Watch Party", "Top Shelf", "Seekr", "OK", "ID", "URL",
+    "GIF", "QR", "API", "PIN", "EPG", "IPTV", "VOD", "M3U", "Xtream", "Stalker",
+    "Inter", "traktListId", "atvloadly", "arm-server", "Bro IPTV Player", "OpenIPTV",
+    "A24", "HBO", "Pixar", "Warner Bros.", "Universal", "Marvel", "DC",
+    "Viki", "iQIYI", "Kocowa", "HD", "4K", "1080p", "720p", "24h", "12h",
+}
+
+
+def should_translate_english_copy(key: str, en_text: str) -> bool:
+    """Return True if an English-identical value in a non-English table is real English copy."""
+    stripped = en_text.strip()
+    if not stripped or stripped in NON_TRANSLATABLE_EXACT:
+        return False
+    # Pure placeholders, numbers, symbols, URLs, or version strings
+    no_ph = PLACEHOLDER_REGEX.sub("", stripped).strip()
+    if not any(ch.isalpha() for ch in no_ph):
+        return False
+    if len(no_ph) <= 2:
+        return False
+    if stripped.startswith("http://") or stripped.startswith("https://"):
+        return False
+    if key.startswith("settings_rating_provider_") or key.startswith("mdblist_") and key.endswith("_title"):
+        return False
+    return True
 
 
 def protect_placeholders(text: str):
@@ -89,7 +127,11 @@ def restore_placeholders(text: str, placeholders: list) -> str:
 def restore_placeholders_safely(text: str, placeholders: list, original: str) -> str:
     """Restore tokens without accepting a translation that loses arguments."""
     restored = restore_placeholders(text, placeholders)
+    if "PH_" in restored or "[[_X_" in restored:
+        return original
     if collections.Counter(PLACEHOLDER_REGEX.findall(restored)) != collections.Counter(placeholders):
+        return original
+    if collections.Counter(CHECK_PLACEHOLDER_REGEX.findall(restored)) != collections.Counter(CHECK_PLACEHOLDER_REGEX.findall(original)):
         return original
     return restored
 
@@ -176,34 +218,51 @@ def translate_batch(texts: list, target_lang_code: str, source_lang: str = "en")
     return [translate_single(t, target_lang_code, source_lang) for t in texts]
 
 
+def _unescape_swift_string(raw: str) -> str:
+    """Unescape a Swift double-quoted string literal body."""
+    def repl_unicode(match):
+        try:
+            return chr(int(match.group(1), 16))
+        except ValueError:
+            return match.group(0)
+
+    out = re.sub(r'\\u\{([0-9a-fA-F]+)\}', repl_unicode, raw)
+    out = out.replace(r'\"', '"').replace(r"\'", "'")
+    out = out.replace(r'\n', '\n').replace(r'\t', '\t').replace(r'\r', '\r')
+    out = out.replace(r'\\', '\\')
+    return out
+
+
 def extract_l10n_from_sources(sources_dir: str) -> dict:
-    """Scans Swift source files for L10n.string and L10n.format calls."""
+    """Scans Swift source files for L10n.string, L10n.format, and L10n.resolvedFormatTemplate calls."""
     extracted = {}
     pattern = re.compile(
-        r'L10n\.(?:string|format)\(\s*\"([^\"]+)\"\s*,\s*fallback:\s*\"([^\"]*)\"',
+        r'(?:L10n\.)?(?:string|format|resolvedFormatTemplate)\(\s*"([^"]+)"\s*,\s*fallback:\s*"((?:[^"\\]|\\.)*)"',
         re.DOTALL
     )
     nested_pattern = re.compile(
-        r'L10n\.(?:string|format)\(\s*\"([^\"]+)\"\s*,\s*'
-        r'fallback:\s*L10n\.(?:string|format)\(\s*\"[^\"]+\"\s*,\s*'
-        r'fallback:\s*\"([^\"]*)\"',
+        r'(?:L10n\.)?(?:string|format|resolvedFormatTemplate)\(\s*"([^"]+)"\s*,\s*'
+        r'fallback:\s*(?:L10n\.)?(?:string|format|resolvedFormatTemplate)\(\s*"[^"]+"\s*,\s*'
+        r'fallback:\s*"((?:[^"\\]|\\.)*)"',
         re.DOTALL
     )
 
     for root, _, files in os.walk(sources_dir):
-        for f in files:
+        for f in sorted(files):
             if f.endswith(".swift"):
                 path = os.path.join(root, f)
                 with open(path, "r", encoding="utf-8") as file:
                     content = file.read()
-                    matches = pattern.findall(content)
-                    for key, fallback in matches:
+                    for key, fallback in pattern.findall(content):
+                        if r'\(' in fallback:
+                            continue
                         if key not in extracted:
-                            extracted[key] = fallback
-                    nested_matches = nested_pattern.findall(content)
-                    for key, fallback in nested_matches:
+                            extracted[key] = _unescape_swift_string(fallback)
+                    for key, fallback in nested_pattern.findall(content):
+                        if r'\(' in fallback:
+                            continue
                         if key not in extracted:
-                            extracted[key] = fallback
+                            extracted[key] = _unescape_swift_string(fallback)
 
     return extracted
 
@@ -241,6 +300,11 @@ def main():
         "--dry-run",
         action="store_true",
         help="Only display missing keys without making translation requests"
+    )
+    parser.add_argument(
+        "--translate-english-copies",
+        action="store_true",
+        help="Also translate non-English entries whose current value is identical to English"
     )
     args = parser.parse_args()
 
@@ -286,7 +350,10 @@ def main():
         target_table = catalog[lang]
         missing_keys = []
         for key, en_text in catalog["en"].items():
-            if key not in target_table or not target_table[key] or target_table[key].strip() == "":
+            existing = target_table.get(key)
+            if not existing or not existing.strip():
+                missing_keys.append((key, en_text))
+            elif args.translate_english_copies and existing == en_text and should_translate_english_copy(key, en_text):
                 missing_keys.append((key, en_text))
         if missing_keys:
             missing_by_lang[lang] = missing_keys

@@ -14,6 +14,7 @@ enum PlayerControlFocus: Hashable {
     case subtitles
     case audio
     case speed
+    case engine
     case settings
     case timeline
     case firstTransportButton
@@ -28,6 +29,7 @@ private extension TVPlayerButton {
         case .subtitles: return .subtitles
         case .audio: return .audio
         case .speed: return .speed
+        case .engine: return .engine
         }
     }
 }
@@ -36,12 +38,14 @@ enum PlayerQuickMenu: Hashable {
     case subtitles
     case audio
     case speed
+    case engine
 
     var focusKey: PlayerControlFocus {
         switch self {
         case .subtitles: return .subtitles
         case .audio: return .audio
         case .speed: return .speed
+        case .engine: return .engine
         }
     }
 }
@@ -50,6 +54,8 @@ private enum PlayerQuickMenuPage: Equatable {
     case root
     case subtitleLanguage(String)
     case subtitleStyle
+    case secondarySubtitles
+    case secondarySubtitleLanguage(String)
     case audioDialogue
     case audioLoudness
 }
@@ -92,6 +98,7 @@ struct PlayerControls: View {
     @AppStorage(SettingsKey.playerShowSubtitles) private var playerShowSubtitles = true
     @AppStorage(SettingsKey.playerShowAudio) private var playerShowAudio = true
     @AppStorage(SettingsKey.playerShowSpeed) private var playerShowSpeed = true
+    @AppStorage(SettingsKey.playerShowEngineSwitch) private var playerShowEngineSwitch = false
     @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
@@ -499,7 +506,9 @@ struct PlayerControls: View {
         switch quickMenuPage {
         case .root:
             closeQuickMenu()
-        case .subtitleLanguage(_), .subtitleStyle, .audioDialogue, .audioLoudness:
+        case .secondarySubtitleLanguage(_):
+            quickMenuPage = .secondarySubtitles
+        case .subtitleLanguage(_), .subtitleStyle, .secondarySubtitles, .audioDialogue, .audioLoudness:
             quickMenuPage = .root
         }
     }
@@ -520,7 +529,8 @@ struct PlayerControls: View {
             }
             switch menu {
             case .subtitles:
-                if subtitleNoneOption?.isSelected == true { return "subtitle.none" }
+                if viewModel.isPrimaryGeneratedSubtitleSelected { return "subtitle.generated.primary" }
+                if subtitleNoneOption?.isSelected == true && !viewModel.isPrimaryGeneratedSubtitleSelected { return "subtitle.none" }
                 if let selectedGroup = subtitleLanguageGroups.first(where: \.hasSelected) {
                     return subtitleLanguageRowID(selectedGroup.language)
                 }
@@ -537,6 +547,8 @@ struct PlayerControls: View {
                 return "quick-menu.close"
             case .speed:
                 return speedRowID(viewModel.playbackSpeed)
+            case .engine:
+                return viewModel.activeEngineKind == .aether ? "engine.aether" : "engine.mpv"
             }
         case .subtitleLanguage(let language):
             guard let group = subtitleLanguageGroups.first(where: { $0.language == language }) else { return nil }
@@ -546,6 +558,16 @@ struct PlayerControls: View {
                 return "subtitle.style.\(active.id)"
             }
             return SubtitleStylePresetStore.shared.allPresets().first.map { "subtitle.style.\($0.id)" }
+        case .secondarySubtitles:
+            if viewModel.isSecondaryGeneratedSubtitleSelected { return "subtitle.generated.secondary" }
+            if !viewModel.hasActiveSecondarySubtitle { return "subtitle.secondary.none" }
+            if let selectedGroup = secondarySubtitleLanguageGroups.first(where: \.hasSelected) {
+                return secondarySubtitleLanguageRowID(selectedGroup.language)
+            }
+            return "subtitle.secondary.none"
+        case .secondarySubtitleLanguage(let language):
+            guard let group = secondarySubtitleLanguageGroups.first(where: { $0.language == language }) else { return nil }
+            return group.selectedOption.map(secondarySubtitleOptionRowID) ?? group.options.first.map(secondarySubtitleOptionRowID)
         case .audioDialogue:
             return "audio.dialogue.\(viewModel.enhanceDialogueMode.rawValue)"
         case .audioLoudness:
@@ -560,11 +582,16 @@ struct PlayerControls: View {
             case .subtitles: return "subtitles.root"
             case .audio: return "audio.root"
             case .speed: return "speed.root"
+            case .engine: return "engine.root"
             }
         case .subtitleLanguage(let language):
             return "subtitles.language.\(language)"
         case .subtitleStyle:
             return "subtitles.style"
+        case .secondarySubtitles:
+            return "subtitles.secondary"
+        case .secondarySubtitleLanguage(let language):
+            return "subtitles.secondary.language.\(language)"
         case .audioDialogue:
             return "audio.dialogue"
         case .audioLoudness:
@@ -584,11 +611,17 @@ struct PlayerControls: View {
                     : L10n.string("player_audio_tracks", fallback: "Audio Tracks")
             case .speed:
                 return L10n.string("player_speed_title", fallback: "Playback Speed")
+            case .engine:
+                return L10n.string("player_engine_title", fallback: "Playback Engine")
             }
         case .subtitleLanguage(let language):
             return language
         case .subtitleStyle:
             return L10n.string("subtitle_style_title", fallback: "Subtitle Style")
+        case .secondarySubtitles:
+            return L10n.string("player_secondary_subtitle_title", fallback: "Secondary Subtitle")
+        case .secondarySubtitleLanguage(let language):
+            return language
         case .audioDialogue:
             return L10n.string("player_enhance_dialogue", fallback: "Enhance Dialogue")
         case .audioLoudness:
@@ -655,6 +688,34 @@ struct PlayerControls: View {
                         viewModel.showPlayerToast("Speed \(speed.label)")
                     }
                 }
+            case .engine:
+                let aetherUnavailable = viewModel.activeEngineKind != .aether
+                    ? viewModel.engineSwitchUnavailabilityReason(for: .aether)
+                    : nil
+                builder.addRow(
+                    id: "engine.aether",
+                    title: "AetherEngine",
+                    subtitle: aetherUnavailable ?? L10n.string("player_engine_aether_subtitle", fallback: "Native & hardware decode"),
+                    isSelected: viewModel.activeEngineKind == .aether,
+                    isDisabled: aetherUnavailable != nil,
+                    closesMenu: true
+                ) {
+                    viewModel.switchPlaybackEngine(to: .aether)
+                }
+
+                let mpvUnavailable = viewModel.activeEngineKind != .mpv
+                    ? viewModel.engineSwitchUnavailabilityReason(for: .mpv)
+                    : nil
+                builder.addRow(
+                    id: "engine.mpv",
+                    title: "MPVKit",
+                    subtitle: mpvUnavailable ?? L10n.string("player_engine_mpv_subtitle", fallback: "Compatibility player"),
+                    isSelected: viewModel.activeEngineKind == .mpv,
+                    isDisabled: mpvUnavailable != nil,
+                    closesMenu: true
+                ) {
+                    viewModel.switchPlaybackEngine(to: .mpv)
+                }
             }
 
         case .subtitleLanguage(let language):
@@ -717,6 +778,106 @@ struct PlayerControls: View {
                     SubtitleStylePresetStore.shared.applyPreset(preset)
                     viewModel.applySubtitleStyle()
                     viewModel.showPlayerToast(L10n.format("subtitle_style_applied_toast", fallback: "Style: %@", preset.name))
+                }
+            }
+
+        case .secondarySubtitles:
+            builder.addRow(
+                id: "subtitle.secondary.position",
+                title: L10n.string("player_secondary_subtitle_position", fallback: "Position"),
+                subtitle: viewModel.secondarySubtitlePosition.displayTitle,
+                systemImage: "arrow.up.and.down"
+            ) {
+                let all = DualSubtitlePosition.allCases
+                let nextIndex = ((all.firstIndex(of: viewModel.secondarySubtitlePosition) ?? 0) + 1) % all.count
+                viewModel.setSecondarySubtitlePosition(all[nextIndex])
+            }
+            builder.addSeparator(id: "subtitle.secondary.sep")
+            let offTrack = viewModel.subtitles.first(where: { $0.id == "off" })
+                ?? SubtitleTrack(id: "off", name: "Off", language: "", isSelected: false, isSecondarySelected: true)
+            builder.addRow(
+                id: "subtitle.secondary.none",
+                title: L10n.string("action_none", fallback: "None"),
+                isSelected: !viewModel.hasActiveSecondarySubtitle,
+                closesMenu: true
+            ) {
+                viewModel.selectSecondarySubtitle(offTrack)
+            }
+            if viewModel.offersGeneratedSubtitles {
+                builder.addRow(
+                    id: "subtitle.generated.secondary",
+                    title: L10n.string("player_generated_subs_title", fallback: "English (Generated)"),
+                    subtitle: viewModel.generatedSubtitleStatusText,
+                    systemImage: "waveform",
+                    isSelected: viewModel.isSecondaryGeneratedSubtitleSelected,
+                    closesMenu: viewModel.speechModelState == .ready
+                ) {
+                    viewModel.selectGeneratedSubtitle(slot: .secondary)
+                }
+            }
+            for group in secondarySubtitleLanguageGroups {
+                let selectedTitle = group.selectedOption.map { SubtitleMenuFormatter.optionDisplayTitle(for: $0) } ?? ""
+                let subtitle = !selectedTitle.isEmpty
+                    && selectedTitle.caseInsensitiveCompare(group.language) != .orderedSame
+                    ? selectedTitle
+                    : nil
+                let rowID = secondarySubtitleLanguageRowID(group.language)
+                builder.addRow(
+                    id: rowID,
+                    title: group.language,
+                    subtitle: subtitle,
+                    isSelected: group.hasSelected,
+                    showsChevron: true
+                ) {
+                    showQuickMenuPage(.secondarySubtitleLanguage(group.language), returningTo: rowID)
+                }
+            }
+
+        case .secondarySubtitleLanguage(let language):
+            if let group = secondarySubtitleLanguageGroups.first(where: { $0.language == language }) {
+                let hasBothSections = !group.builtInOptions.isEmpty && !group.externalOptions.isEmpty
+                if !group.builtInOptions.isEmpty {
+                    if hasBothSections {
+                        builder.addSectionHeader(
+                            id: "subtitle.secondary.section.built-in",
+                            title: L10n.string("tvos_settings_option_built_in", fallback: "Built-In"),
+                            isCompactTop: true
+                        )
+                    }
+                    for option in group.builtInOptions {
+                        let labels = SubtitleMenuFormatter.builtInMenuLabels(option: option)
+                        builder.addRow(
+                            id: secondarySubtitleOptionRowID(option),
+                            title: labels.title,
+                            subtitle: labels.subtitle,
+                            isSelected: option.isSelected,
+                            closesMenu: true
+                        ) {
+                            selectSecondarySubtitlePickerOption(option)
+                        }
+                    }
+                }
+                if !group.externalOptions.isEmpty {
+                    if hasBothSections {
+                        builder.addSeparator(id: "subtitle.secondary.section.sep")
+                        builder.addSectionHeader(
+                            id: "subtitle.secondary.section.external",
+                            title: L10n.string("player_external_subtitles", fallback: "External Subtitles"),
+                            isCompactTop: false
+                        )
+                    }
+                    for option in group.externalOptions {
+                        let labels = SubtitleMenuFormatter.groupedExternalMenuLabels(option: option)
+                        builder.addRow(
+                            id: secondarySubtitleOptionRowID(option),
+                            title: labels.title,
+                            subtitle: labels.subtitle,
+                            isSelected: option.isSelected,
+                            closesMenu: true
+                        ) {
+                            selectSecondarySubtitlePickerOption(option)
+                        }
+                    }
                 }
             }
 
@@ -897,25 +1058,55 @@ struct PlayerControls: View {
             showQuickMenuPage(.subtitleStyle, returningTo: "subtitle.style")
         }
 
+        builder.addRow(
+            id: "subtitle.secondary",
+            title: L10n.string("player_secondary_subtitle_title", fallback: "Secondary Subtitle"),
+            subtitle: viewModel.secondarySubtitleSummaryText,
+            systemImage: "captions.bubble",
+            showsChevron: true
+        ) {
+            showQuickMenuPage(.secondarySubtitles, returningTo: "subtitle.secondary")
+        }
+
         builder.addSeparator(id: "subtitle.tracks.sep")
 
         if let none = subtitleNoneOption {
             builder.addRow(
                 id: "subtitle.none",
                 title: L10n.string("action_none", fallback: "None"),
-                isSelected: none.isSelected,
+                isSelected: none.isSelected && !viewModel.isPrimaryGeneratedSubtitleSelected,
                 closesMenu: true
             ) {
                 selectSubtitlePickerOption(none)
             }
         }
 
+        if viewModel.offersGeneratedSubtitles {
+            builder.addRow(
+                id: "subtitle.generated.primary",
+                title: L10n.string("player_generated_subs_title", fallback: "English (Generated)"),
+                subtitle: viewModel.generatedSubtitleStatusText,
+                systemImage: "waveform",
+                isSelected: viewModel.isPrimaryGeneratedSubtitleSelected,
+                closesMenu: viewModel.speechModelState == .ready
+            ) {
+                viewModel.selectGeneratedSubtitle(slot: .primary)
+            }
+        }
+
         for group in subtitleLanguageGroups {
             let selectedTitle = group.selectedOption.map { SubtitleMenuFormatter.optionDisplayTitle(for: $0) } ?? ""
-            let subtitle = !selectedTitle.isEmpty
+            let baseSubtitle = !selectedTitle.isEmpty
                 && selectedTitle.caseInsensitiveCompare(group.language) != .orderedSame
                 ? selectedTitle
                 : nil
+            let subtitle: String?
+            if group.hasSelected && viewModel.isSubtitleLoading {
+                let loadingText = L10n.string("player_subtitles_loading", fallback: "Loading…")
+                subtitle = baseSubtitle.map { "\($0) · \(loadingText)" } ?? loadingText
+            } else {
+                subtitle = baseSubtitle
+            }
             let rowID = subtitleLanguageRowID(group.language)
             builder.addRow(
                 id: rowID,
@@ -960,8 +1151,76 @@ struct PlayerControls: View {
             }
         }
 
-        if !orderedAudioTracks.isEmpty {
+        if viewModel.supportsExternalAudioSource {
             if viewModel.supportsAudioProcessing {
+                builder.addSeparator(id: "audio.secondary.sep")
+            }
+            let secondarySubtitle: String? = {
+                switch viewModel.externalAudioState {
+                case .idle:
+                    return nil
+                case .resolving(let name):
+                    return "Resolving \(name)…"
+                case .syncing(let name):
+                    return "Syncing \(name)…"
+                case .active(let info):
+                    let offsetText = ExternalAudioFormatting.offsetLabel(seconds: info.offsetSeconds)
+                    return info.isResyncing ? "Re-syncing…" : "\(info.sourceName) (\(offsetText))"
+                }
+            }()
+            builder.addRow(
+                id: "audio.secondary.pick",
+                title: viewModel.externalAudioState.isActive
+                    ? "Change Secondary Audio Source…"
+                    : "Audio from Another Source…",
+                subtitle: secondarySubtitle,
+                systemImage: "waveform.badge.plus",
+                isDisabled: viewModel.externalAudioState.isBusy,
+                closesMenu: true
+            ) {
+                viewModel.openSidePanel(.secondaryAudioSources)
+            }
+            if let activeInfo = viewModel.externalAudioState.activeInfo {
+                builder.addRow(
+                    id: "audio.secondary.resync",
+                    title: "Re-sync Secondary Audio Here",
+                    subtitle: "Offset: \(ExternalAudioFormatting.offsetLabel(seconds: activeInfo.offsetSeconds))",
+                    systemImage: "arrow.triangle.2.circlepath",
+                    isDisabled: activeInfo.isResyncing,
+                    closesMenu: true
+                ) {
+                    viewModel.resyncExternalAudioAtCurrentPosition()
+                }
+                builder.addRow(
+                    id: "audio.secondary.remove",
+                    title: "Remove Secondary Audio",
+                    systemImage: "xmark.circle",
+                    closesMenu: true
+                ) {
+                    viewModel.detachExternalAudio()
+                }
+                if !viewModel.externalAudioTracks.isEmpty {
+                    builder.addSectionHeader(
+                        id: "audio.secondary.tracks.header",
+                        title: "Secondary Source Tracks",
+                        isCompactTop: false
+                    )
+                    for track in viewModel.externalAudioTracks {
+                        builder.addRow(
+                            id: "audio.secondary.track.\(track.id)",
+                            title: audioMenuTrackTitle(for: track),
+                            isSelected: track.isSelected,
+                            closesMenu: true
+                        ) {
+                            viewModel.selectExternalAudioTrack(track)
+                        }
+                    }
+                }
+            }
+        }
+
+        if !orderedAudioTracks.isEmpty {
+            if viewModel.supportsAudioProcessing || viewModel.supportsExternalAudioSource {
                 builder.addSeparator(id: "audio.tracks.sep")
                 builder.addSectionHeader(
                     id: "audio.tracks.header",
@@ -981,7 +1240,7 @@ struct PlayerControls: View {
             }
         }
 
-        if !viewModel.supportsAudioProcessing && orderedAudioTracks.isEmpty {
+        if !viewModel.supportsAudioProcessing && orderedAudioTracks.isEmpty && !viewModel.supportsExternalAudioSource {
             builder.addRow(
                 id: "quick-menu.close",
                 title: L10n.string("action_close", fallback: "Close"),
@@ -996,6 +1255,14 @@ struct PlayerControls: View {
 
     private func subtitleOptionRowID(_ option: SubtitlePanelOption) -> String {
         "subtitle.option.\(option.id)"
+    }
+
+    private func secondarySubtitleLanguageRowID(_ language: String) -> String {
+        "subtitle.secondary.language.\(language)"
+    }
+
+    private func secondarySubtitleOptionRowID(_ option: SubtitlePanelOption) -> String {
+        "subtitle.secondary.option.\(option.id)"
     }
 
     private func audioTrackRowID(_ track: AudioTrack) -> String {
@@ -1067,6 +1334,19 @@ struct PlayerControls: View {
             viewModel.selectSubtitle(track)
         case .external(let subtitle):
             viewModel.selectExternalSubtitle(subtitle)
+        case .generatedEnglish:
+            viewModel.selectGeneratedSubtitle(slot: .primary)
+        }
+    }
+
+    private func selectSecondarySubtitlePickerOption(_ option: SubtitlePanelOption) {
+        switch option.kind {
+        case .track(let track):
+            viewModel.selectSecondarySubtitle(track)
+        case .external(let subtitle):
+            viewModel.selectSecondaryExternalSubtitle(subtitle)
+        case .generatedEnglish:
+            viewModel.selectGeneratedSubtitle(slot: .secondary)
         }
     }
 
@@ -1150,6 +1430,8 @@ struct PlayerControls: View {
                 return didReportPlaybackStarted && canShowAudioPicker && playerShowAudio
             case .speed:
                 return didReportPlaybackStarted && playerShowSpeed
+            case .engine:
+                return didReportPlaybackStarted && playerShowEngineSwitch
             }
         }
     }
@@ -1164,7 +1446,8 @@ struct PlayerControls: View {
     /// asks on every pass; the list costs a locale lookup and a track search per add-on subtitle.
     /// Every add-on subtitle is an option, and with none of them no track is filtered out.
     private var canShowSubtitlePicker: Bool {
-        !viewModel.availableExternalSubtitles.isEmpty
+        viewModel.offersGeneratedSubtitles
+            || !viewModel.availableExternalSubtitles.isEmpty
             || viewModel.subtitles.contains { $0.id != "off" }
     }
 
@@ -1513,6 +1796,23 @@ struct PlayerControls: View {
             }
             .accessibilityLabel(L10n.string("player_speed_title", fallback: "Playback Speed"))
             .id("speed_button")
+
+        case .engine:
+            glassIconButton(
+                size: 70,
+                iconSize: 28,
+                focusKey: .engine,
+                isFocused: focusedControl == .engine,
+                isMenuPresented: activeQuickMenu == .engine,
+                action: { presentQuickMenu(.engine) }
+            ) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+            }
+            .anchorPreference(key: PlayerQuickMenuAnchorPreferenceKey.self, value: .bounds) {
+                [.engine: $0]
+            }
+            .accessibilityLabel(L10n.string("player_engine_title", fallback: "Playback Engine"))
+            .id("engine_button")
         }
     }
 
@@ -1563,9 +1863,18 @@ struct PlayerControls: View {
     }
 
     private var subtitleLanguageGroups: [SubtitleLanguageGroup] {
+        groupedSubtitleLanguages(from: subtitlePickerOptions)
+    }
+
+    private var secondarySubtitleLanguageGroups: [SubtitleLanguageGroup] {
+        groupedSubtitleLanguages(from: subtitlePanelOptions(for: viewModel, slot: .secondary, includeGenerated: false))
+    }
+
+    private func groupedSubtitleLanguages(from options: [SubtitlePanelOption]) -> [SubtitleLanguageGroup] {
         var groups: [String: [SubtitlePanelOption]] = [:]
         var order: [String] = []
-        for option in subtitlePickerOptions {
+        for option in options {
+            if case .generatedEnglish = option.kind { continue }
             if groups[option.language] == nil {
                 order.append(option.language)
             }
@@ -3474,6 +3783,7 @@ struct SubtitlePanelOption: Identifiable, Equatable {
     enum Kind: Equatable {
         case track(SubtitleTrack)
         case external(NuvioSubtitle)
+        case generatedEnglish
     }
 
     let id: String
@@ -3491,8 +3801,14 @@ struct SubtitleLanguageGroup: Identifiable, Equatable {
     let options: [SubtitlePanelOption]
     var builtInOptions: [SubtitlePanelOption] {
         options.filter { option in
-            guard case .track(let track) = option.kind else { return false }
-            return track.externalFilename.isEmpty
+            switch option.kind {
+            case .track(let track):
+                return track.externalFilename.isEmpty
+            case .generatedEnglish:
+                return true
+            case .external:
+                return false
+            }
         }
     }
     var externalOptions: [SubtitlePanelOption] {
@@ -3502,6 +3818,8 @@ struct SubtitleLanguageGroup: Identifiable, Equatable {
                 return !track.externalFilename.isEmpty
             case .external:
                 return true
+            case .generatedEnglish:
+                return false
             }
         }
     }
@@ -3607,6 +3925,8 @@ enum SubtitleMenuFormatter {
         case .external:
             let labels = groupedExternalMenuLabels(option: option)
             return labels.title
+        case .generatedEnglish:
+            return option.title
         }
     }
 }
@@ -3615,9 +3935,28 @@ enum SubtitleMenuFormatter {
 /// externals), then the stream's add-on subtitles. Add-on entries that mpv
 /// has already loaded read their selection state off the matching track.
 @MainActor
-private func subtitlePanelOptions(for viewModel: PlayerViewModel) -> [SubtitlePanelOption] {
+private func subtitlePanelOptions(
+    for viewModel: PlayerViewModel,
+    slot: SubtitleSelectionSlot = .primary,
+    includeGenerated: Bool = true
+) -> [SubtitlePanelOption] {
     let externalUrls = Set(viewModel.availableExternalSubtitles.map(\.url))
     var options: [SubtitlePanelOption] = []
+
+    if includeGenerated, viewModel.offersGeneratedSubtitles {
+        let isSelected = slot == .primary
+            ? viewModel.isPrimaryGeneratedSubtitleSelected
+            : viewModel.isSecondaryGeneratedSubtitleSelected
+        options.append(SubtitlePanelOption(
+            id: SubtitleTrack.generatedEnglishID,
+            kind: .generatedEnglish,
+            badge: L10n.string("player_generated_subs_badge", fallback: "On-Device"),
+            title: L10n.string("player_generated_subs_title", fallback: "English (Generated)"),
+            detail: viewModel.generatedSubtitleStatusText,
+            language: "English",
+            isSelected: isSelected
+        ))
+    }
 
     for track in viewModel.subtitles where track.id != "off" {
         // Loaded add-on subtitles are rendered from the add-on list below;
@@ -3625,6 +3964,7 @@ private func subtitlePanelOptions(for viewModel: PlayerViewModel) -> [SubtitlePa
         if !track.externalFilename.isEmpty, externalUrls.contains(track.externalFilename) { continue }
         let isExternal = !track.externalFilename.isEmpty
         let rawLanguage = track.language.isEmpty ? track.name : track.language
+        let isSelected = slot == .primary ? track.isSelected : track.isSecondarySelected
         options.append(SubtitlePanelOption(
             id: "track-\(track.id)",
             kind: .track(track),
@@ -3632,7 +3972,7 @@ private func subtitlePanelOptions(for viewModel: PlayerViewModel) -> [SubtitlePa
             title: track.name,
             detail: nil,
             language: SubtitleLanguageDisplay.name(for: rawLanguage),
-            isSelected: track.isSelected
+            isSelected: isSelected
         ))
     }
 
@@ -3644,6 +3984,9 @@ private func subtitlePanelOptions(for viewModel: PlayerViewModel) -> [SubtitlePa
         }
         let notes = [label, viewModel.subtitleAutoSyncNote(for: subtitle.url)].compactMap { $0 }
         let detail = notes.isEmpty ? nil : notes.joined(separator: " · ")
+        let isSelected = slot == .primary
+            ? (loadedTrack?.isSelected ?? false)
+            : (loadedTrack?.isSecondarySelected ?? false)
         options.append(SubtitlePanelOption(
             id: "ext-\(subtitle.url)",
             kind: .external(subtitle),
@@ -3651,7 +3994,7 @@ private func subtitlePanelOptions(for viewModel: PlayerViewModel) -> [SubtitlePa
             title: language,
             detail: detail,
             language: language,
-            isSelected: loadedTrack?.isSelected ?? false
+            isSelected: isSelected
         ))
     }
 
@@ -3685,6 +4028,7 @@ struct PlayerSettingsPanel: View {
         case heightMinus, heightPlus
         case bold
         case position
+        case secondaryPosition
         case color(String)
         case opacityMinus, opacityPlus
         case outline
@@ -3696,13 +4040,19 @@ struct PlayerSettingsPanel: View {
 
     private enum AudioControl: Hashable {
         case delayMinus, delayPlus
+        case extOffsetMinus, extOffsetPlus
         case ampMinus, ampPlus
         case persist
+        case secondaryPick
+        case secondaryResync
+        case secondaryRemove
+        case secondaryTrack(String)
     }
 
     private enum Focus: Hashable {
         case tab(Tab)
         case discTitle(Int)
+        case subtitleSlot(SubtitleSelectionSlot)
         case noneRow
         case language(String)
         case option(String)
@@ -3741,6 +4091,7 @@ struct PlayerSettingsPanel: View {
     @State private var isMakingCustomGesture = false
     @State private var gestureSensitivity = PlayerGestureSettings.sensitivity()
     @State private var selectedLanguage: String?
+    @State private var subtitleSlot: SubtitleSelectionSlot = .primary
     @State private var style = SubtitleStyle.current
     @State private var isNamingPreset = false
     @State private var presetNameToSave = ""
@@ -4038,7 +4389,7 @@ struct PlayerSettingsPanel: View {
     }
 
     private var allOptions: [SubtitlePanelOption] {
-        subtitlePanelOptions(for: viewModel)
+        subtitlePanelOptions(for: viewModel, slot: subtitleSlot)
     }
 
     private var visibleOptions: [SubtitlePanelOption] {
@@ -4103,17 +4454,29 @@ struct PlayerSettingsPanel: View {
     }
 
     private var subtitlesAreOff: Bool {
-        viewModel.subtitles.first { $0.id == "off" }?.isSelected ?? true
+        switch subtitleSlot {
+        case .primary:
+            return !viewModel.isPrimaryGeneratedSubtitleSelected
+                && (viewModel.subtitles.first { $0.id == "off" }?.isSelected ?? true)
+        case .secondary:
+            return !viewModel.hasActiveSecondarySubtitle
+        }
     }
 
     private var languagesColumn: some View {
         VStack(alignment: .leading, spacing: 18) {
             columnHeader("Languages")
+            subtitleSlotPicker
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 10) {
                     languageRow(title: "None", count: nil, showsCheck: subtitlesAreOff, focusKey: .noneRow) {
-                        if let off = viewModel.subtitles.first(where: { $0.id == "off" }) {
+                        let off = viewModel.subtitles.first(where: { $0.id == "off" })
+                            ?? SubtitleTrack(id: "off", name: "Off", language: "", isSelected: true)
+                        switch subtitleSlot {
+                        case .primary:
                             viewModel.selectSubtitle(off)
+                        case .secondary:
+                            viewModel.selectSecondarySubtitle(off)
                         }
                     }
                     ForEach(languages, id: \.name) { entry in
@@ -4127,6 +4490,54 @@ struct PlayerSettingsPanel: View {
             .focusSection()
         }
         .frame(width: 360, alignment: .leading)
+    }
+
+    private var subtitleSlotPicker: some View {
+        HStack(spacing: 10) {
+            subtitleSlotButton(
+                title: L10n.string("player_subtitle_slot_primary", fallback: "Primary"),
+                slot: .primary,
+                showsActiveDot: false
+            )
+            subtitleSlotButton(
+                title: L10n.string("player_subtitle_slot_secondary", fallback: "Secondary"),
+                slot: .secondary,
+                showsActiveDot: viewModel.hasActiveSecondarySubtitle
+            )
+        }
+        .focusSection()
+    }
+
+    private func subtitleSlotButton(title: String, slot: SubtitleSelectionSlot, showsActiveDot: Bool) -> some View {
+        let isFocused = focus == .subtitleSlot(slot)
+        let isActiveSlot = subtitleSlot == slot
+        return Button {
+            subtitleSlot = slot
+            selectedLanguage = nil
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundColor(isFocused ? .black : .white)
+                if showsActiveDot {
+                    Circle()
+                        .fill(isFocused ? Color.black.opacity(0.65) : Color.white.opacity(0.85))
+                        .frame(width: 7, height: 7)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(
+                Capsule().fill(
+                    isFocused
+                        ? Color.white
+                        : (isActiveSlot ? Color.white.opacity(0.20) : Color.white.opacity(0.08))
+                )
+            )
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($focus, equals: .subtitleSlot(slot))
+        .focusEffectDisabledIfAvailable()
     }
 
     private func languageRow(
@@ -4214,11 +4625,19 @@ struct PlayerSettingsPanel: View {
     private func optionCard(_ option: SubtitlePanelOption) -> some View {
         let isFocused = focus == .option(option.id)
         return Button {
-            switch option.kind {
-            case .track(let track):
+            switch (subtitleSlot, option.kind) {
+            case (.primary, .track(let track)):
                 viewModel.selectSubtitle(track)
-            case .external(let subtitle):
+            case (.primary, .external(let subtitle)):
                 viewModel.selectExternalSubtitle(subtitle)
+            case (.primary, .generatedEnglish):
+                viewModel.selectGeneratedSubtitle(slot: .primary)
+            case (.secondary, .track(let track)):
+                viewModel.selectSecondarySubtitle(track)
+            case (.secondary, .external(let subtitle)):
+                viewModel.selectSecondaryExternalSubtitle(subtitle)
+            case (.secondary, .generatedEnglish):
+                viewModel.selectGeneratedSubtitle(slot: .secondary)
             }
         } label: {
             HStack(alignment: .center, spacing: 14) {
@@ -4434,6 +4853,16 @@ struct PlayerSettingsPanel: View {
                         updateStyle {
                             $0.verticalAlignment = ($0.verticalAlignment.caseInsensitiveCompare("Top") == .orderedSame) ? "Bottom" : "Top"
                         }
+                    }
+
+                    cycleRow(
+                        title: L10n.string("player_secondary_subtitle_position", fallback: "Secondary Position"),
+                        value: viewModel.secondarySubtitlePosition.displayTitle,
+                        focusKey: .secondaryPosition
+                    ) {
+                        let all = DualSubtitlePosition.allCases
+                        let nextIndex = ((all.firstIndex(of: viewModel.secondarySubtitlePosition) ?? 0) + 1) % all.count
+                        viewModel.setSecondarySubtitlePosition(all[nextIndex])
                     }
 
                     colorRow
@@ -4784,7 +5213,7 @@ struct PlayerSettingsPanel: View {
     private var audioTracksColumn: some View {
         VStack(alignment: .leading, spacing: 18) {
             columnHeader(L10n.string("player_audio_tracks", fallback: "Audio Tracks"))
-            if viewModel.audioTracks.isEmpty {
+            if viewModel.audioTracks.isEmpty && !viewModel.supportsExternalAudioSource {
                 Text(L10n.string("player_no_audio_tracks_available", fallback: "No audio tracks available"))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.45))
@@ -4793,6 +5222,9 @@ struct PlayerSettingsPanel: View {
             } else {
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 14) {
+                        if viewModel.supportsExternalAudioSource {
+                            secondaryAudioSettingsSection
+                        }
                         ForEach(orderedAudioTracks) { track in
                             audioTrackCard(track)
                         }
@@ -4803,6 +5235,154 @@ struct PlayerSettingsPanel: View {
             }
         }
         .frame(width: 840, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var secondaryAudioSettingsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let pickFocused = focus == .audioControl(.secondaryPick)
+            let subtitle: String = {
+                switch viewModel.externalAudioState {
+                case .idle:
+                    return "Play a dubbed or alternate language track from another source"
+                case .resolving(let name):
+                    return "Resolving \(name)…"
+                case .syncing(let name):
+                    return "Synchronizing \(name)…"
+                case .active(let info):
+                    let offsetText = ExternalAudioFormatting.offsetLabel(seconds: info.offsetSeconds)
+                    return info.isResyncing ? "Re-syncing \(info.sourceName)…" : "\(info.sourceName) • \(offsetText)"
+                }
+            }()
+            Button {
+                onClose()
+                viewModel.openSidePanel(.secondaryAudioSources)
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "waveform.badge.plus")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundColor(pickFocused ? .black : .white)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(viewModel.externalAudioState.isActive
+                             ? "Change Secondary Audio Source…"
+                             : "Audio from Another Source…")
+                            .font(.system(size: 25, weight: .semibold))
+                            .foregroundColor(pickFocused ? .black : .white)
+                            .lineLimit(1)
+                        Text(subtitle)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundColor(pickFocused ? .black.opacity(0.6) : .white.opacity(0.6))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(pickFocused ? .black.opacity(0.6) : .white.opacity(0.5))
+                }
+                .padding(.horizontal, 26)
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(pickFocused ? Color.white : Color.white.opacity(0.09))
+                )
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focused($focus, equals: .audioControl(.secondaryPick))
+            .focusEffectDisabledIfAvailable()
+            .disabled(viewModel.externalAudioState.isBusy)
+
+            if let activeInfo = viewModel.externalAudioState.activeInfo {
+                HStack(spacing: 12) {
+                    let resyncFocused = focus == .audioControl(.secondaryResync)
+                    Button {
+                        viewModel.resyncExternalAudioAtCurrentPosition()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                            Text(activeInfo.isResyncing ? "Syncing…" : "Re-sync Here")
+                        }
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundColor(resyncFocused ? .black : .white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(resyncFocused ? Color.white : Color.white.opacity(0.08))
+                        )
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focused($focus, equals: .audioControl(.secondaryResync))
+                    .focusEffectDisabledIfAvailable()
+                    .disabled(activeInfo.isResyncing)
+
+                    let removeFocused = focus == .audioControl(.secondaryRemove)
+                    Button {
+                        viewModel.detachExternalAudio()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "xmark.circle")
+                            Text("Remove")
+                        }
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundColor(removeFocused ? .black : .white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(removeFocused ? Color.white : Color.white.opacity(0.08))
+                        )
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focused($focus, equals: .audioControl(.secondaryRemove))
+                    .focusEffectDisabledIfAvailable()
+                }
+
+                ForEach(viewModel.externalAudioTracks) { extTrack in
+                    let isFocused = focus == .audioControl(.secondaryTrack(extTrack.id))
+                    Button {
+                        viewModel.selectExternalAudioTrack(extTrack)
+                    } label: {
+                        HStack(spacing: 14) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(extTrack.name)
+                                    .font(.system(size: 24, weight: .semibold))
+                                    .foregroundColor(isFocused ? .black : .white)
+                                    .lineLimit(1)
+                                let secondaryDetail = [extTrack.languageName, extTrack.detail]
+                                    .filter { !$0.isEmpty }
+                                    .joined(separator: " • ")
+                                if !secondaryDetail.isEmpty {
+                                    Text(secondaryDetail)
+                                        .font(.system(size: 18, weight: .medium))
+                                        .foregroundColor(isFocused ? .black.opacity(0.55) : .white.opacity(0.55))
+                                        .lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if extTrack.isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 23, weight: .bold))
+                                    .foregroundColor(isFocused ? .black : .white)
+                            }
+                        }
+                        .padding(.horizontal, 26)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(isFocused ? Color.white : Color.white.opacity(0.06))
+                        )
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focused($focus, equals: .audioControl(.secondaryTrack(extTrack.id)))
+                    .focusEffectDisabledIfAvailable()
+                }
+            }
+        }
+        .padding(.bottom, 8)
     }
 
     /// Preferred audio first, followed by the remaining languages
@@ -4880,6 +5460,29 @@ struct PlayerSettingsPanel: View {
             columnHeader(L10n.string("player_audio_adjustments", fallback: "Audio Adjustments"))
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 28) {
+                    if let activeExt = viewModel.externalAudioState.activeInfo {
+                        let extMs = Int((activeExt.offsetSeconds * 1000.0).rounded())
+                        let extCaption: String = {
+                            if let est = activeExt.lastEstimate {
+                                return est.isReliable
+                                    ? String(format: "Auto-synced (confidence %.1f) • Range: ±120.00s", est.standout)
+                                    : "Low-confidence sync • Fine-tune manually (±120.00s)"
+                            }
+                            return "Range: -120.00s to +120.00s"
+                        }()
+                        audioStepper(
+                            title: "Secondary Audio Offset",
+                            value: ExternalAudioFormatting.offsetLabel(seconds: activeExt.offsetSeconds),
+                            caption: extCaption,
+                            minusKey: .extOffsetMinus,
+                            plusKey: .extOffsetPlus,
+                            minusDisabled: extMs <= -ExternalAudioFormatting.maxOffsetMs,
+                            plusDisabled: extMs >= ExternalAudioFormatting.maxOffsetMs,
+                            onMinus: { viewModel.adjustExternalAudioOffsetMs(-50) },
+                            onPlus: { viewModel.adjustExternalAudioOffsetMs(50) }
+                        )
+                    }
+
                     audioStepper(
                         title: L10n.string("player_audio_delay", fallback: "Audio Delay"),
                         value: String(format: "%.3fs", Double(viewModel.audioDelayMs) / 1000.0),

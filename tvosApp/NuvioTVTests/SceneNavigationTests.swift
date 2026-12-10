@@ -93,6 +93,30 @@ final class SceneNavigationTests: XCTestCase {
         XCTAssertFalse(viewModel.moveSuppressed, "Swipe up from timeline to transport buttons must not suppress move commands")
     }
 
+    func testTouchpadUpFromPausedTimelinePromotesUpInsteadOfOpeningScrub() {
+        let viewModel = PlayerViewModel()
+        viewModel.time = PlayerTime(current: 120, duration: 3600)
+        viewModel.status = .paused
+        viewModel.showControls = true
+        viewModel.isTimelineFocused = true
+
+        viewModel.remoteTouchBegan()
+        viewModel.remoteTouchMoved(dx: 0, dy: -35)
+        // Lateral roll as the finger lifts off the pad must not fall through into scrub mode.
+        viewModel.remoteTouchMoved(dx: 48, dy: -20)
+
+        XCTAssertFalse(viewModel.isScrubbing, "Upward touch from paused timeline must not open seek preview")
+        XCTAssertFalse(viewModel.moveSuppressed, "Upward touch from paused timeline must not suppress navigation")
+        XCTAssertTrue(
+            viewModel.shouldPromoteUpFromTimelineOnTouchEnd(dx: 48, dy: -20),
+            "Upward touch from paused timeline must still promote focus up even after trailing lift roll"
+        )
+
+        viewModel.remoteTouchEnded(dx: 48, dy: -20)
+        XCTAssertFalse(viewModel.isScrubbing)
+        XCTAssertFalse(viewModel.moveSuppressed)
+    }
+
     func testTouchpadSwipeDownFromTimelineOpensScene() {
         let viewModel = PlayerViewModel()
         viewModel.status = .playing

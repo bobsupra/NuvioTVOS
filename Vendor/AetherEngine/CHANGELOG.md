@@ -10,7 +10,7 @@ the public-API contract.
 
 ## [Unreleased]
 
-### Fixed
+### Nuvio Host Patches
 
 - **A pump restart no longer forgets that the relaxed QoS class is too slow (AE#850 follow-up, Nuvio
   host patch).** The verdict "`.utility` produced below real time" was kept on the producer, and a
@@ -18,9 +18,6 @@ the public-API contract.
   Atmos rendered to APAC on an A15) spent at least 8 s below real time again before it was
   re-measured. The verdict now lives on the session (`PumpRelaxationVerdict`) and every producer
   reads it.
-
-### Changed
-
 - **The persistent thumbnail output asks AVFoundation for thumbnail size (Nuvio host patch).** The
   output that serves `captureCurrentVideoFrame` stays attached for a whole SDR session, and
   AVFoundation converts every decoded frame for it. At source size that was 8 MB of BGRA per 1080p
@@ -32,6 +29,783 @@ the public-API contract.
   `sourceOutrunsConsumer` and caps subsequent bounded requests to `winHighWater - keptAhead` plus
   any AE#958 check overlap, so fast origins (such as the local playback cache server) complete
   cleanly at `connEndedAtRangeEnd` instead of tearing down 32 MB transfers mid-flight.
+
+### Added
+
+- **A recording that is still being written plays on the software path (AE#1249).** An MPEG-TS HLS
+  playlist with `#EXT-X-PLAYLIST-TYPE:EVENT` and no `EXT-X-ENDLIST` yet now takes the AE#990 route. It
+  gets there with `preferredDecodePath = .software` at load, and through the AE#561 rebuild when
+  AVPlayer refuses its media (MP2 audio, for example). Before, both landed on the AVPlayer bypass
+  again, and a refused stream ended in an error. The ingest re-reads the playlist every target
+  duration, `duration` grows, a seek reaches what is recorded, and the session waits at the newest
+  segment. Load it with `isLive: false`.
+
+### Changed
+
+- **The floor is iOS 17.4, tvOS 17.4 and macOS 14.4 again, down from 18 / 18 / 15.** Asked on Discord
+  for iPads that stop at iOS 17. 7.0.0 raised it when the 27 SDKs made `AVSampleBufferDisplayLayer`
+  main-actor only and the pre-18 branch that drew into the layer itself had to go. That branch stays
+  gone: the software path now uses the layer's video renderer on 17.4 too. On iOS and tvOS 17.5 in
+  the Simulator both test clips (VP9, H.264) played and showed picture. Below 18, blocking engine
+  tasks run on the cooperative pool again (no task executors there), and the binaural render cannot
+  switch head tracking off on iOS and tvOS. LibTrueHD 3.2.1 is built for the same floor, since
+  SwiftPM refuses the `TrueHDObjectAudio` trait while its library asks for more than the host. No
+  public symbol changed.
+
+### Fixed
+
+- **An E-AC-3 Atmos track that Apple's decoder plays silent now plays as its 5.1 core.** Reported on
+  Discord for Dune: Part Two (768 kbit/s DD+ JOC) on an iPhone. Measured on macOS without the
+  engine, Apple's object decoder returns exact zeros for that track while its core decodes fine. The
+  engine now decodes the first frames of every stream-copied JOC track both ways. When the core is
+  audible and the objects stay silent, the init goes out without the JOC flag in `dec3`, so AVPlayer
+  picks the core decoder. A healthy track decides on its first audible frame and keeps Atmos. A
+  `[JOCProbe]` log line names the decision.
+
+## [7.80.0] - 2026-12-09
+
+### Added
+
+- **`LoadOptions.deinterlaceDecomb` puts back pictures that were only sent as fields (AE#1230, by
+  @classicjazz).** Opt-in, off by default. Much 1080i and 480i broadcast was shot as whole pictures
+  (30p news and studio shows, progressive SD series, film with offset field pairs), and bwdif halved its
+  vertical detail wherever something moved. With the option the GPU graph runs `bwdecomb_videotoolbox`
+  from FFmpegBuild: bwdif, plus a per-block weave of the fields that belong to one picture. True
+  interlace looks as before, the output rate does not change, and inverse telecine keeps
+  `bwdif_videotoolbox`. It needs an A14 or later GPU (Apple TV 4K from the 3rd generation) or a Mac;
+  elsewhere, and with a missing filter or one that fails, `bwdif_videotoolbox` runs.
+  `aetherctl play --deinterlace-decomb` sets it. See
+  [Formats › Decomb](docs/formats.md#decomb-opt-in-ae1230).
+
+- **`$dynamicRangeState` says which dynamic range the mounted route puts on the display (AE#1227, by
+  @Quick104).** A host matching subtitle brightness to the picture could not use `videoFormat`. On tvOS
+  it reads `.sdr` until the panel proves HDR, and it is the format clamp, so a Dolby Vision Profile 8.2
+  read Dolby Vision while the route served its SDR base. `VideoDynamicRangeState` is `.confirmed(format)`
+  or `.unconfirmedSent(format)` for an HDR master a tvOS panel has not confirmed yet. It follows the
+  route through base-layer serving, fallbacks off the primary master, display refusals, AirPlay, the
+  software route and rebuilds. See
+  [Formats › What the display gets](docs/formats.md#what-the-display-gets-dynamicrangestate-ae1227).
+
+- **`$attachmentReadState` says when a load's Matroska attachment read is over, and how many fonts it
+  found (AE#1226, asked for by @samimt55).** `fontAttachments` publishes nothing for a file without fonts
+  or a side read that failed, so a host that holds its ASS lines until the fonts arrive had to parse the
+  `[Attachments]` log lines to know when to stop waiting. The new `AttachmentReadState` is
+  `.notApplicable`, `.pending`, `.finished(fonts:bytes:)` or `.failed`, and a read at open is `.finished`
+  when `load()` returns. `aetherctl play` prints an `ATTACHMENTS` line per change. See
+  [API › `readsContainerAttachmentsAtOpen`](docs/api.md#readscontainerattachmentsatopen).
+
+### Fixed
+
+- **A seek or resume in the first half second of a segment no longer leaves the clock up to 0.5 s behind
+  the picture (AE#1247).** After an exact seek AVPlayer first reports the loaded range as starting at the seek
+  target, and only later, sometimes never, fills it in down to the segment's start. The placement check took
+  that first range for the segment's position whenever it lay within half a second of it, so
+  `presentationAxisMap` and `sourceTime` ran behind the picture by the distance between the two: 0.18 s for a
+  seek to 99.7 into a segment starting at 99.5, 0.48 s for a seek to 100.0. A resume hit it the same way.
+  The host now records its last seek target, and a range that opens exactly there is not read as a placement.
+  When AVPlayer never fills it in, the composed axis is kept, as for any placement nobody could measure.
+
+- **The tvOS display mode check no longer blocks the main thread for seconds after a load (AE#1228,
+  reported by @l984-451).** The `[DisplayCriteria] mode check` line read `currentVideoFrameRate` on the main
+  actor while the item was still buffering. It now reads only after 1 s of settled playback, off the main
+  actor, one read per process. See
+  [Architecture › The mode check line](docs/architecture-native.md#shared-outputs-and-the-display-switch).
+
+## [7.79.1] - 2026-12-07
+
+### Fixed
+
+- **macOS: a native session cast to an AirPlay receiver is served over the LAN address (AE#1223).** The LAN swap (#86) was compiled for iOS only, so a Mac whose route picker sent the player to a receiver handed it `127.0.0.1`, which it cannot reach. macOS has no audio session to read the route from, so the route there is the player the picker routed: held while that player is kept through a swap or rebuild, and read from its own flag once the new item is attached. See [Formats › Wireless AirPlay](docs/formats.md#wireless-airplay-86-227).
+
+### Performance
+
+- **The GPU deinterlacer (`bwdif_videotoolbox`) takes about 40% less time per field, with the same output (AE#1193, FFmpegBuild 4.0.1).** Its Metal kernel read the planes through unorm texture views, so every sample went to a float and back, and luma ran the two-lane kernel of the CbCr plane. It now reads integer views and luma gets a one-lane kernel. On an M1, 1080i NV12 went from about 6.1 to 3.7 ms per input frame; the frames equal CPU `bwdif` as before. A device that cannot make the integer views falls back to CPU `bwdif` at runtime, like any GPU deinterlace failure. Not yet timed on an Apple TV.
+
+- **Lanczos upscaling (`upscalesFullHDVideo`) takes about 40% less GPU time, with the same picture (AE#1225).** Each plane ran two kernels, a row pass into a float32 texture of the target width and a column pass from it, with four lanes of arithmetic on planes that have one (luma) or two (CbCr). Now one kernel per plane runs both passes for a 32 x 64 output tile, the rows it needs held in threadgroup memory, with one lane for luma and two for CbCr. A8 and A10X GPUs (16 KB of threadgroup memory) take a 32 x 32 tile. The output is the same bit for bit, which `LanczosFusedKernelTests` now pins against the old kernels. For 1920x1080 to 3840x2160 the GPU time per frame went from 0.43 to 0.24 ms on an M1 Max and from 1.90 to 1.05 ms on an M1. The stage also no longer holds the two temp textures (about 25 MB at 3840 wide). Not yet timed on an Apple TV.
+
+## [7.79.0] - 2026-12-07
+
+### Added
+
+- **`LoadOptions.transcodesVideoForAirPlayReceiver` puts the picture of a software-decoded title on an AirPlay receiver (AE#1216).** VP9, AV1, MPEG-2, VC-1 and the rest of what the software host draws reached a receiver as sound alone, because that host's layer stays on the device. With the option on and a video receiver on the route, such a source is decoded here, encoded by the hardware encoder (HEVC, Main10 for HDR, H.264 for an SDR source a receiver refused as HEVC) with a keyframe on every segment boundary, and served on the native path. Interlaced content is deinterlaced on the device first. An audio-only output never takes the route. `$videoTranscode` says what is in use.
+
+- **Live HLS with fMP4 segments (`EXT-X-MAP`, CMAF) plays through the live ingest.** `HLSLiveIngestReader`
+  refused every such playlist with `unsupportedSegmentFormat` before asking for a segment, so a live
+  channel packaged as fMP4 failed at once and the host fell back to another player. Now the stream is the
+  init section followed by the segments, read by FFmpeg's `mp4` demuxer. The reader names that demuxer
+  itself, so the `"mpegts"` hint hosts pass needs no change. Map `BYTERANGE`, an AES-128 key with an IV over
+  the map, a repeated map and fMP4 audio renditions are handled. A map whose bytes change ends the stream
+  there for the live reopen; where the session cannot continue in place (a changed video configuration, a
+  demuxed audio rendition, the software route) it asks the host to retune, never `.ended`. The demuxer's
+  sample index is dropped at each segment end, so it does not grow with the session.
+
+- **`LoadOptions.readsContainerAttachmentsAtFirstFrame` starts the font side read right after the first
+  frame (AE#1202, patch by @samimt55).** By default the second reader waits until playback holds 15 s
+  ahead, and gives up after 10 s. A host that draws ASS with the embedded fonts on a slow link can skip that wait and accept that the read shares the
+  link with the start of playback. The first frame is not delayed. Off by default; `aetherctl play
+  --attachments-at-first-frame` sets it.
+
+- **A host can route the engine's requests through its own proxy (AE#1196).** A host that reaches a source
+  through a SOCKS5 or HTTP CONNECT endpoint, a tunnel inside the app for a media server at home, could set
+  that on its own sessions and not on the engine's, which are built internally. `EngineNetwork.proxyConfigurations`
+  takes the same `[ProxyConfiguration]` and every session the engine builds carries it, the stream-task
+  transports included. It is engine-wide and scoped with `matchDomains`; a change applies from the next load,
+  and a load that is running keeps its shared sessions. Empty, the default, changes nothing.
+
+  AVPlayer takes no proxy configuration, so while the list holds anything, native remote HLS goes through the
+  loopback relay and a remote audio-only source is decoded by libavcodec. That covers a playlist or redirect
+  that leads to a covered host. A load whose relay cannot start throws
+  `AetherEngineError.proxiedOriginRelayUnavailable` instead of reaching the origin directly.
+
+- **A Blu-ray title opens and switches by its playlist name (AE#1171).** A host that stored
+  `TitleInfo.playlist` had to probe a whole image to turn the name back into a title id, and a folder opened
+  with `preferredPlaylist` listed one title, so `selectTitle(id:)` had nowhere to go. `load` and every probe
+  overload now take `discPlaylist` (`00800.mpls`; case and the suffix do not matter), on an image, an image
+  over HTTP and a folder alike, and the title list stays the whole disc. `selectTitle(playlist:)` switches by
+  name; on a `preferredPlaylist` folder it reads the new playlist alone, the way the folder was opened. A
+  name the disc lacks opens the main title. `aetherctl probe --playlist NAME` probes one.
+
+- **A probe can open a chosen disc title, and every Blu-ray title lists its clips and streams (AE#1172).**
+  `probe` reported tracks for the main title only, so a host had to start playback to learn another title's
+  languages. Every probe overload now takes `discTitleID`, and `SourceProbe` adds `selectedDiscTitleID` and
+  `discChapters`. `TitleInfo.clips` lists each PlayItem (clip, `IN_time`, `OUT_time`, STC id, connection
+  condition) and `TitleInfo.streams` the STN table (kind, PID, coding type, codec, language), both read from
+  the playlist alone. `aetherctl probe --title N` prints them.
+
+- **A 7.1.4 or 9.1.6 PCM track plays at full width (AE#1199).** Such a track, a server's own render of TrueHD
+  Atmos or DTS:X, played as stereo, because the bridge counted anything above 8 channels as unresolved. A linear PCM track
+  whose speakers are exactly the 7.1.4 bed or the 9.1.6 bed with wides (MP4 or MOV with a `chnl` box, not
+  Matroska) now goes out as 24-bit PCM on the AVPlayer route and on the software host under
+  `audioBridgeMode = .lossless`, without the object-audio traits. `.surroundCompat` keeps it stereo. It
+  leaves in CoreAudio's order for its `Atmos_*` tag, and tvOS runs the Atmos output activator for it as for a
+  rendered bed. It leaves at 48 kHz, the rendered bed's rate, whatever the source's. Active audio shaping
+  folds it to 7.1 first, except binaural, which renders from the full bed. Any other layout above 8 channels plays as before,
+  and the log says why (`docs/formats.md`).
+
+- **`rebufferProgress` says how far a rebuffer is from resuming (AE#1168).** A host knew only that playback
+  was rebuffering, not the threshold it waits for, so any bar it drew was a guess: it filled before playback
+  resumed, or playback resumed at 40 %. The value carries the buffered seconds, the target and a 0 to 1
+  `fraction`, and is non-nil exactly while `playbackPhase` is `.rebuffering`. The software path always has a
+  target, since the engine resumes there itself.
+- **`LoadOptions.liveRebufferResumeSeconds` lets the engine end a live rebuffer on the AVPlayer paths
+  (AE#1168).** AVPlayer resumes on its own rate estimate, which no API exposes, so these paths report a
+  target only with this option. Set, the engine calls `playImmediately` once that much media stands ahead of
+  the playhead, and the value is the bar's target. Off by default; a resume on a thinner cushion can stall
+  again sooner.
+
+- **`SystemCaptionRequest.trackID` names the track behind a caption pick (AE#1141).** The request carried
+  only a language, so on a file with a forced English ahead of a full one, a host answered the viewer's
+  pick of the full track with the forced one. The engine now maps the picked option back to its own
+  subtitle track the same way it selects one. `language` stays, and `trackID` is nil when no track backs
+  the option.
+
+- **`dolbyVisionHandling = .baseLayerOnlyForProfile7` plays only Profile 7 as its HDR10 base layer (AE#1157).**
+  `.baseLayerOnly` also took Dolby Vision away from every 8.1, 8.4 and 10.x title, so a host that offered
+  "Profile 7 as HDR10" had to probe each source first or reload after the load and switch modes twice. The
+  load now decides it once the source is open, and the `dolbyVisionHandling=` log line says which way it went.
+- **`dolbyVisionFoldState` says what the FEL curve fold is doing (AE#1158).** A host could show what it asked
+  for (`foldsDolbyVisionFEL`) but not what happened: whether the fold runs, waits on a display without Dolby
+  Vision, was not armed and why, found a MEL with nothing to fold, or lost its decoder. That was only in the
+  log. It updates on pause and resume and is nil without a Profile 7 conversion.
+
+- **A host can hand the engine a DASH manifest it built itself (AE#1181).** Some APIs serve no MPD, only
+  JSON with one video and one audio URL and their `SegmentBase` ranges. A host could build the MPD but had
+  nowhere to put it. A local `.mpd` opened as a media file and failed, since FFmpeg has no DASH demuxer. A
+  `file://` URL ending in `.mpd` now takes the AE#859 path, on both routes and in `probe`. Its MPD-level
+  `BaseURL` names the origin that gets credential headers; every other header reaches every representation host.
+
+- **`$airPlayRouteAwaitsLoad` tells a host when only its load moves the picture to the AirPlay receiver.**
+  Interlaced H.264 follows a video receiver by itself on a URL source (AE#1070), but a custom source keeps
+  the route it loaded with, and nothing told the host that the receiver answer had changed under it. The flag
+  is true while that is the case, so a host can load the source again at the playhead.
+
+- **Clear-key CENC decryption for MP4 and fragmented MP4 (AE#1180).** `LoadOptions.decryption` takes a
+  `ClearKeyDecryption` with a default key, keys by key ID, or both, 16 bytes each. The demuxer decrypts every
+  sample, so the native route serves clear fMP4 and the software path decodes clear samples. Before, an
+  encrypted file went to a decoder as ciphertext and stalled with a black picture. Without keys it now
+  fails the load with `AetherEngineError.encryptedWithoutKey` (`PlaybackErrorKind.encryptedWithoutKey`),
+  and no reader hands out an encrypted sample. A wrong key, or keys that name none of a track's key IDs,
+  fails the load with `AetherEngineError.decryptionFailed` (`PlaybackErrorKind.decryptionFailed`) instead of
+  playing a black picture or noise. Both checks read the start of the file. A file with a clear lead fails
+  once a reader reaches its first encrypted sample, with the same kinds on both routes, and no revive reads
+  it again. The
+  keys are never logged.
+- **`failureDisposition(of:event:)` says whether an item failure is the engine's (AE#1151).** A host that
+  observes `currentAVPlayer`'s items saw a failure a millisecond before the engine claimed it, and rebuilt a
+  session the engine was already recovering in place (ready after 10.4 s instead of about 5 s). The answer is
+  decided once per item and event, so the host and the engine agree whichever asks first.
+- **Hosts can read the 3D layout a source declares (AE PR #1154).** `sourceVideoStereoLayout` publishes a
+  `VideoStereoLayout` at load: side by side or over-under (with the right view first when the container
+  says so), MV-HEVC, frame sequence (a 3D Blu-ray MVC remux), another packing, or 2D. Before, only the
+  visionOS stereo session used the declaration, so a host that badges a 3D title or draws the views
+  itself had to guess from the file name. It reads the same on every system and under every
+  `stereoPresentation`, and is nil when the source declares nothing.
+
+- **`aetherctl felcheck` measures the FEL curve fold frame by frame (AE#1156).** It compares the base layer,
+  the stream's mapping without the fold and the fold with the picture composed from both layers, in Delta E
+  ITP, and prints percentiles, the worst frames and scenes, and how often the fold is worse than leaving it
+  off. Needs the `DolbyVisionFelCurves` and `DualLayerDolbyVision` traits. The measurements on nine FEL clips
+  are in [Dolby Vision FEL › Curve fold](docs/dolby-vision-fel.md#7-curve-fold-on-the-native-route).
+
+- **A load can cap the wait for one detour block (`LoadOptions.detourBlockBudgetSeconds`).** A detour block
+  waits up to 4 s before the reader reconnects at its offset. Behind a local proxy that reads its provider over
+  one connection, a block the proxy does not hold can only wait behind the pump's own range. A 4K MP4 whose sparse
+  `mov_text` track puts a sample for time 0 at 51 MB opened 4 s late (`detour=0(4005ms,1fetch)`), and the
+  reconnect after it served in 5 ms. The cap reaches only that load's readers, only shortens the wait, and the tail
+  prefetch keeps 4 s.
+  Covered by `DetourBlockBudgetTests`.
+
+- **Hardware decode for H.264 and HEVC on the software path (`LoadOptions.softwarePathHardwareDecode`, PR #1163).**
+  `SoftwareVideoDecoder` then decodes those codecs through libavcodec's VideoToolbox hwaccel, so captions,
+  timestamp repair and the deinterlacer stay as they are. A stream VideoToolbox refuses is decoded in software,
+  and one it accepts but fails before its first frame reopens in software at the next keyframe. H.264 4:2:2 /
+  4:4:4 stays on the CPU on tvOS (see below), and so does HEVC VideoToolbox refused a hardware session for, since
+  the hwaccel would otherwise open Apple's slower software HEVC decoder. The hardware context runs on one thread.
+  Off by default.
+  The case it is for: a 2160p50 HEVC live channel on an Apple TV 4K (A10X) reached 35 to 38 fps decoded on the CPU.
+
+### Changed
+
+- **FFmpegBuild 4.0.0: FFmpeg 9.1 instead of 8.1.3.** Every FFmpeg library takes a new major version
+  (libavcodec and libavformat 63, libavutil 61). What changes for playback: a Dolby Vision RPU is found
+  in any NAL of an access unit, not only the last one, so a frame with a suffix SEI behind its RPU keeps
+  its metadata; `best_effort_timestamp` after a seek no longer carries guesses from before it; fragmented
+  MP4 with audio and video in separate fragments seeks correctly; and `initial_padding` comes from an MP4
+  audio edit list, which `AACPrimingEditList` (Sodalite#267) now reads directly. A GPU deinterlacer
+  frame that fails on Metal is now an error, so the session falls back to CPU bwdif instead of showing
+  a stale frame (`docs/formats.md`).
+
+### Fixed
+
+- **The engine builds for visionOS again.** The AirPlay transcode route (AE#1216) used three VideoToolbox
+  hardware encoder keys that exist only from visionOS 1.1, while the package allows 1.0, so the visionOS build
+  failed. On visionOS 1.0 the route now reports no hardware encoder and is not taken.
+- **The engine builds with Xcode 26 again.** Xcode 26.3 could not type-check the edit list box of the AAC
+  priming fix (Sodalite#267) in reasonable time and stopped the build. It is now put together part by part.
+- **A playing live channel with a demuxed audio rendition is no longer rerouted into a failure (AE#1221).**
+  On a Pluto TV channel the #168 carriage watchdog read `item.tracks` with no video track after its grace and
+  moved a session that was playing onto the live ingest. The watchdog now also asks AVPlayer whether it
+  decodes a picture (`presentationSize`), and either witness keeps the native session. The ingest then failed
+  because the audio rendition opened on a bumper segment without audio: the companion reader now steps over
+  up to four such leading segments. And the failed reroute was remembered as a verdict, so every host retry
+  failed again in half a second. The verdict is now kept only once the ingest opened. When the ingest could
+  not play the stream, the host's next load of that master stays native with the watchdog off for 30 minutes.
+
+- **A load while a video plays in the background starts (AE#1217).** The load paused and emptied the player,
+  after which iOS refused every start of the new title (`SetRateFailed`), on AirPlay and off it. The playing
+  item now stays attached until the new one replaces it, as under PiP. On AirPlay the emptied player's
+  external-playback edge also cleared the engine's AirPlay flag, and the next title was served on
+  127.0.0.1, which the receiver cannot reach. The flag now holds while the wireless route does.
+
+- **The loopback server survives a suspension (AE#1217).** iOS reclaims the sockets of a suspended app. The
+  accept loop left without a word, the URLs kept naming the dead port, and the AirPlay swap on return failed
+  with -1004. The server now binds the same port again on `willEnterForeground` and before an AirPlay item
+  swap, and reloads the session when the port is taken.
+
+- **A failed item is no receiver refusal (AE#1217).** The #227 playlist watchdog and the transcode route's
+  start watch booked an Apple TV as refusing HDR masters and HEVC after the -1004 above, and the next HDR
+  title reached it as raw AV1 with no picture. Neither gives a verdict on a failed item or an errored session.
+
+- **An HDR title loaded in the background reaches an AirPlay receiver (AE#1217).** It was handed the HDR
+  master first. A receiver that refused it parked the player, iOS refused every start from the background
+  after that, and the TV stayed black. In the background the receiver gets the media playlist straight away.
+
+- **A player reading ahead is no scrub (AE#1217).** A producer restart for the segment after the player's
+  previous request was reported as a `nativeScrub`, stalled after 8 s, with `isSeeking` the whole time. It
+  is now logged as read-ahead and publishes nothing.
+
+- **A producer near a retained scrub band no longer restarts itself every nine segments (AE#1217).** The
+  check for whether the running producer would deliver a requested segment counted from where it started,
+  not from where it was writing. Every ninth segment then restarted it, an 8 s `nativeScrub` with
+  `isSeeking` and a stalled seek each time.
+
+- **The transcode route rebuilds an encoder whose loss shows only in the frame handler (AE#1217).** On macOS
+  27.2.1 an invalidated compression session took every frame with noErr and failed it in the handler, so
+  every frame after the invalidation was lost.
+
+- **No Metal deinterlace graph in the background (AE#1217).** iOS refuses GPU work there; each producer
+  restart paid about 300 ms for a graph that failed on its first frame. The software graph is built
+  instead, and the GPU comes back in the foreground.
+
+- **After a resume or a seek out of the buffer, the clock no longer runs a frame or two behind the picture
+  (AE#1211, reported by @samimt55).** The engine checks where AVPlayer put each new run by reading where
+  `loadedTimeRanges` begins. That range begins where both tracks have samples, and the first audio packet after
+  the opening keyframe usually starts a little after the picture. The check took that gap for a shift of the
+  whole segment, so `presentationAxisMap` and `sourceTime` ran that far behind the picture until the next run:
+  57 ms on a FLAC clip resumed at 33 s, 11 ms with AAC, and up to 136 ms after a few seeks, because the next
+  placement built on the wrong value. The muxer now records how late each segment's audio starts, and the check
+  takes that off first. A real shift (the AE#418 cases, seconds) still reads as before.
+
+  A host audio delay (`LoadOptions` audio delay, AE#464) hit the same check harder: with +300 ms the clock ran
+  about 0.36 s behind the picture after a resume. The delay is now part of what the check takes off.
+
+- **Leaving an AirPlay receiver no longer reopens the source (AE#1213, PR #1215 by @bulai0408).** A session
+  that went onto the receiver by an item swap swaps back to the item the device played. It still rebuilds
+  when the receiver refused the master (the session then serves the media playlist) or when a dual-layer
+  Dolby Vision route was handed to the 8.1 base layer on the way out. A rebuild that ends with no backend no
+  longer settles a held external-playback edge as "AirPlay ended". The next host load settles it against the
+  receiver route before serving anything, also when that load is the one that superseded the rebuild.
+- **Damaged stretches shorter than 10 s are found again, and a gap in the audio alone no longer moves the
+  sound (follow-up to PR #1175).** The check for whether the video lost the same stretch as the audio looked at
+  where the written video ended. The frame before a gap is written as lasting the whole gap, so every video gap
+  under 10 s stayed hidden: the audio hole read as one the video played through, it was not filled, and the
+  skip never armed. On a test clip with 2 s missing from both tracks, the sound ran 2 s ahead of the picture for
+  the rest of the segment. Video gaps are now measured between decode times. A gap in the audio alone is now
+  filled too, since left open it had the same effect; playback still never skips it.
+
+- **Re-encoded audio stays with the picture after a gap in the source (AE#1208, reported with a repro by
+  @dlev02).** A TrueHD or DTS-HD MA track goes through the audio bridge, which stamps its output from its own
+  sample count. A gap in the source audio (a damaged stretch, packets the decoder rejected) put the sound ahead
+  of the picture by the gap's length until the next seek: 1.98 s after a 2 s hole in a TrueHD test file.
+  Outside live the bridge now fills such a gap with silence in its own codec, as PR #1175 did for stream-copied audio,
+  and a gap the video lost too counts toward the damaged-stretch skip.
+
+- **The engine builds for an Apple TV device with Xcode 27.3 again (reported on AE#1151 by @hp561, same fix
+  in PR #1207 by @brandomoore).** The
+  27.3 SDK marks MetalFX's spatial scaler as tvOS 27.2, and the upscale stage checked for 27.1, so every
+  `appletvos` build failed in `FrameUpscaler.swift`. The check is now tvOS 27.2. On tvOS 27.1 the stage
+  starts without MetalFX: the ML pass runs and the display scales the rest, as on a GPU without it.
+
+- **A software-path load no longer walks the whole temporary directory before the first frame (AE#1203).** The disk
+  packet spool put its session directories straight into the temporary directory and swept it on every
+  session start. A non-sandboxed process (a macOS host outside the sandbox, `swift test`) shares that
+  directory with every other process of the user; with 80k entries there one walk took 8 s, and loads that
+  ran together queued behind it. Spools now live under `aether-software-packets/`, as segment caches live
+  under `aether-segments/`, and the sweep at load lists that folder. Spool directories an older build left in
+  the bare temporary directory are no longer swept.
+- **The software path reports its real buffer, and Matroska fonts no longer wait 10 s for it (AE#1202).**
+  Matroska stores millisecond timestamps, and an AAC frame there can start a tick or two later than the
+  sample clock says. The strict audio coverage splits at such a jump, which is right for a cached seek, but
+  `bufferedPosition` used the same answer. Measured on a 2-minute HEVC MKV started at 0:50: the read-ahead
+  held 43 s while `bufferedPosition` said 10 s and stood still, so the font side read (AE#1129) always waited
+  out its 10 s cap. The published position now walks across a gap shorter than half a frame. A missing
+  packet is a whole frame and still ends it, and cached seeks keep the strict coverage. Fonts on that run:
+  10.1 s after the first frame before, 0.2 s after.
+
+- **macOS PiP: the docs now say to clear `pictureInPictureActive` in `willStop` (AE#1201).** Cleared in
+  `didStop`, as the guide said, the software layer went back to full-view size while the system tore the
+  PiP window down, and Apple's `PIPAgent` process crashed. The guide, `docs/api.md` and the
+  `makePictureInPictureController()` doc comment also say to clear it on a failed start. No code change.
+
+- **A speed set on a paused mount before it is ready no longer starts it (AE#1187, PR #1189).**
+  `load(autoplay: false)` can return while `state` is still `.loading`, and `setRate` kept a speed from being
+  a play press only at `.paused` (#730). A `setRate(1)` in that window started the item. Now it becomes the
+  rate the next `play()` starts at, and the session settles `.paused` as before.
+
+- **A speed set during an audio switch on a paused session no longer starts it (AE#1187).** The rebuild
+  reads `.loading` too, and the speed went to the transport, which played the outgoing item. It now follows
+  the transport the rebuild comes back in.
+
+- **A speed set during a seek of a paused item no longer starts it (AE#1190).** `setRate` passed the speed
+  on at `.seeking`, and the native host took it as a play press, so a scrub started paused, or a seek a
+  paused load held and replayed, landed playing. The speed now follows the transport the seek lands in,
+  on every host. The software host no longer re-rates its clock in the middle of a seek either; the
+  landing starts at the new speed.
+  A pause during an autoplay load that `load` returned from before readiness already held the speed
+  since AE#1187; a test now pins that too.
+
+- **A speed set while a load is still running waits for that load's own start (AE#1187).** It started
+  AVPlayer ahead of the play gate, the same early start AE#1117 took away from `play()`. The load now starts
+  at that speed.
+
+- **An audio-only session starts at a speed set right after `load` (AE#1186).** The FFmpeg audio host
+  kept the speed from when `play()` ran and armed its clock at it on the first decoded sample, so a
+  `setRate` in between was lost. The clock ran at 1.0 while `rate` said 2.0. It now reads the speed when the
+  clock arms.
+
+- **A pause right after `play()` on an audio-only session holds (AE#1186).** The same gap lost a
+  `pause()`, and the clock armed on the first decoded sample at the old speed and ran under a paused state.
+  The host now leaves the clock alone until it arms, and checks the transport once more right after arming.
+  A non-zero `setRate` while paused or after the end no longer starts the clock either.
+
+- **A live connection that breaks after real data counts as an unplanned reconnect.** When the
+  window was empty, a live connection that ended with a transport error or a watchdog cancel after more than
+  64 KB reconnected on the free path, with no log line and no `lastUnplannedReconnectAt`. The live producer
+  reads that stamp to tie a backward timestamp jump to a Jellyfin transcode respawn, so such a respawn could
+  slip past it. The reconnect stays immediate; it is now logged and stamped. Only a connection the source
+  closed cleanly goes without.
+
+- **A live reader that lags its source no longer counts healthy connection ends as faults.** A live
+  source that closes every connection after real data was reconnected for free once the reader had read
+  everything, but when the reader was still behind, the same end went through the faulted-runway refill.
+  The log said `replacing a faulted connection` for every connection, and the unproductive streak rose on a
+  stream that never failed. A connection the source closed itself, without an error and after more than
+  64 KB, is now replaced at once on that path too. A watchdog cancel or a transport error is still charged.
+  The full-pace test checks the log for charged reconnects instead of a two-second clock, which once read
+  18 s in the full suite.
+
+- **A live session on the loopback route publishes its buffer (AE#1205).** A live channel played through
+  AVPlayer had no segment plan, so the disk cache's read-ahead was always 0 and `bufferedPosition` stayed equal
+  to `currentTime` for the whole session, however much AVPlayer held. A host that reads the buffer saw an empty
+  one on every live channel, and a watchdog that waits for `bufferedPosition` to stop moving never fired, since
+  it followed the clock. It now counts AVPlayer's loaded range contiguous with the playhead, or the disk band
+  when that reaches further, as the documented contract says. A live session also refreshes it on every change
+  of AVPlayer's loaded ranges, so a paused live session follows them too. VOD reads as before wherever the disk
+  band leads, which is the usual case; where the band ends below the playhead (after an eviction), VOD now reads
+  AVPlayer's range instead of no buffer. Its refresh cadence is unchanged.
+
+- **A resumed title ends on time when it reaches its end (AE#1177).** A session that started mid-title can
+  run with AVPlayer's clock a second or two behind the title's own time. At the real end the engine read that
+  as an early end and seeked into nothing, so the state sat on buffering or paused and `.ended` came 20 s
+  later. Both end checks now read the position on the title's own axis, so the item ends at once and a host's
+  next item starts. A title played from the start, and an audio track that outlasts the video (AE#287),
+  behave as before.
+
+- **HDR with a `clap` crop plays at its real shape (Dolby Vision Profile 20 report on Discord).** A 2.40:1
+  film stored as 3840x2160 with a `clap` of 3840x1600 played squeezed vertically on an iPad Pro, while Files
+  played it right. The native remux copied the source crop into the init segment, and for PQ and Dolby Vision
+  AVFoundation scales every coded line into the `clap` instead of cropping (the same behaviour as AE#1094).
+  The crop now stays out for PQ, HLG and Dolby Vision, so the full frame plays with its black bars. SDR keeps it,
+  and so does a crop of 16 lines or less.
+
+- **Dense typeset ASS reaches a host renderer in time (AE#1174).** The subtitle drainer decoded at most 256
+  packets per 0.5 s, about 512 a second. A passage at 60 events a frame needs about 1,440, so a host drawing
+  ASS through `preserveASSMarkup` got every later line of it after its end time (a 6 s passage drew for 2.5 s).
+  A run the cap cuts short now starts the next one at once while it is less than 10 s ahead of the playhead.
+  Sparse tracks never hit the cap and run as before.
+
+- **A Mac labels Profile 8.1 and Profile 7 Dolby Vision as Dolby Vision, not HDR10 (Sodalite#268).** macOS
+  applies the RPU of these grades (measured in AE#493), but their items report `hvc1`, so the AE#515 upgrade
+  never fired and `videoFormat` stayed `.hdr10`. A host badged every streaming-grade DV title HDR10 while
+  other players on the same Mac said Dolby Vision. The served `init.mp4` record now counts as evidence too.
+  tvOS, iOS and a Mac display without HDR are unchanged.
+
+- **Confirmed Atmos and DTS:X flags stay with their disc title and their source (AE#1170 follow-up).** The
+  engine remembers which stream indices it confirmed as JOC (`confirmAtmos`) or DTS:X, keyed by the source
+  URL alone. Stream indices are per disc title, so after a title switch a track of the new title could show
+  Atmos or DTS:X because a track with the same index on the old title had it. Every custom reader also shared
+  the placeholder `aether-custom://source`, so the next custom item could inherit the previous one's flags.
+  The flags are now kept per source load and per title, and a title switched back to keeps its own. The
+  Atmos pass also reads the selected title instead of the main one, and runs again after a title switch on a
+  custom disc.
+- **A fold no longer drops a wide pair (AE#1197).** libswresample's downmix has no rule for wide speakers
+  (WL/WR), so a layout with wides folded into one without them lost both channels. That hit the software
+  decode of an 8-channel `FL FR FC LFE SL SR WL WR` (whose 7.1 output has backs, not wides), its E-AC-3 5.1
+  bridge, the audio tap's mono downmix, and any `maxChannels` cap. Each wide now folds into the front and the
+  side on its side at -3 dB, scaled to the front's power, so in a stereo fold it is never louder than the front.
+  On an integer output (the FLAC bridge) the rest of a fold with wides plays 3 to 4.6 dB lower, since the fold is
+  still scaled to full scale. Every layout without wides keeps libswresample's fold exactly (`docs/formats.md`,
+  PR #1198).
+- **Scrub previews of a disc folder or a custom ISO reader show the selected title (AE#1170).** For a custom
+  reader, `makeFrameExtractor()` built its extractor without the title, so after `selectTitle(id:)` the
+  stills of a `DiscDirectoryReader`, an `HTTPDiscDirectoryReader` or a custom ISO still came from the main
+  title. It now passes the selected title, as the URL path already did, and the public
+  `FrameExtractor(reader:formatHint:selectTitleID:yieldWhile:)` takes one too.
+- **A Blu-ray title plays only the part of each clip its playlist names (AE#1169).** Titles were built from
+  whole `.m2ts` files, so on a TV disc with several episodes in one clip every episode started at the first
+  one and ran past its own end. Each play item is now cut to its `in_time`..`out_time` at the clip's EP-map
+  keyframes, rounded inward so no frame of a neighbouring episode shows, on images and on BDMV folders.
+  Duration, chapters and seeking follow the cut. A clip without a readable CLPI still plays whole.
+- **AAC audio from an MP4 or MKV that states its priming is in sync on the native path (Sodalite#267).** It
+  played early: about 44 ms for AAC-LC at 48 kHz and about 88 ms for HE-AAC, which a viewer notices. The
+  init had no edit list, so CoreMedia assumed 2112 samples of encoder priming that the timestamps already
+  accounted for. Such a track now carries an edit list that trims nothing, the one ffmpeg's own HLS output
+  writes. A source that states no priming (MPEG-TS, an MP4 without an audio edit list) is muxed as before.
+- **An ended item whose audio outlasts its picture still hands over its last frame (Sodalite#267).**
+  `holdOutgoingPicture(on:)` steps an ended item 1 ms back to make it render again. When the audio ran past
+  the last frame, that step landed after the picture and nothing came. It now starts from the picture's end.
+- **The picture turns with the device on iOS (AE#1167).** During a rotation it jumped to its final size in the
+  first frame, then turned with the window. UIKit animates only a view's backing layer, and the picture is a
+  sublayer of `AetherPlayerView`. Its layers, a held still and the fill zoom now take over the view's own
+  resize animation. A resize outside an animation still moves them at once.
+- **Subtitle text that is not UTF-8 shows up (PR #1164).** libavcodec drops every event of a text subtitle that is
+  not valid UTF-8, so an embedded Windows-1252 or Windows-1254 SubRip track delivered packets and no cue
+  (`outcome=undecodable`), and such an `.srt` sidecar showed nothing. The embedded and the sidecar decoder now
+  re-encode such a packet before decoding, in the Windows page the track's language names (a sidecar takes
+  `ExternalSubtitleTrack.language`), else Windows-1254 for text with bytes only Turkish uses in that page and
+  Windows-1252 otherwise. It covers SubRip, ASS/SSA and the other plain-text formats. Text in a non-Latin script
+  without a language that names its page is left alone, as is UTF-8. Covered by `SubtitleTextCharsetTests`.
+- **An https redirect to http on the same origin is followed over https, whatever ATS allows (AE#1159).**
+  The upgrade from #954 stood down for every host the app's ATS settings let through, so an app with
+  `NSAllowsArbitraryLoads` followed a TLS-terminating proxy's `http://` link to its own public host in the
+  clear, body and any token in the Location included. The redirecting URL itself sent to http is still
+  followed as sent, so a server that means it does not loop. The URLSession paths now judge each hop by the
+  URL that redirected, as the HTTP/1.1 transports already did, not by the first URL of the chain.
+- **`X-Profile-Token` no longer follows a cross-origin redirect (AE#1159).** It joined the credential header
+  list next to `X-Plex-Token` and `X-Api-Key`.
+
+- **A seek before `timelineOrigin` during a load or rebuild is refused at once.** It was held for after the
+  load like any early seek, so `seekEvents` said `.began`, the clock jumped into the gap, and the refusal only
+  came with the replay. Seen as a flaky `TimelineOriginPlaybackTests` run under a busy test machine.
+
+- **The FEL curve fold checks each scene's curve at every later keyframe (AE#1156).** The curve was fitted on
+  a scene's first picture and kept for the whole scene, so a scene that brightened later drifted away from it.
+  Now a curve that misses a later keyframe by more than two 10-bit codes, or whose pivots changed, is fitted again there. On a Minions
+  battle clip the fold's 95th-percentile frame went from 3.25 to 2.07 Delta E ITP against the real FEL
+  picture. Clips without such a scene come out unchanged. A scene whose first picture could not be decoded
+  now gets its curve at the next keyframe.
+
+- **Damaged stretches in a file no longer silence the sound or pull it out of sync (PR #1175).** A Matroska file with zeroed
+  stretches (28 of them, H.264 and AAC) lost its sound on an Apple TV 4K (2nd generation): dropouts after the first
+  stretch that cost a keyframe, silence from the second, while the picture played on. The folded segment was
+  rebuilt from a keyframe below its boundary, handing AVPlayer media it had already queued. At stretches that did
+  not fold, the muxer stretched the last audio frame across the hole, and the sound ran ahead of the picture and
+  subtitles by the hole's length. Audio holes are now filled with silence, and playback seeks past each damaged
+  stretch, folded or not, when the playhead reaches it: a short jump, then picture, sound and subtitles together.
+  A gap in the audio alone, where the video played on, is not skipped.
+  See [formats.md › Damaged stretches in a file](docs/formats.md#damaged-stretches-in-a-file).
+
+- **Closing companion audio during an encrypted live tune cancels its pending key lookup (PR #1178).**
+  When the companion closed after joining a shared AES-128 key request but before it started waiting, and the
+  request then finished, the closed companion still got the key instead of a cancellation. It now gets
+  `CancellationError` in both orders, and video still receives the key.
+
+- **MPEG-TS keeps playing when an unidentified data track sends a packet (AE#1087 follow-up).**
+  On the software path, restoring that track after stream analysis let FFmpeg hold audio and video
+  while it tried to identify the track. MPEG-TS now keeps the track discarded after the analysis,
+  both on live sources and in recordings, and also discards such a track when a later PMT version adds it.
+
+- **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder
+  that serves scrub stills from the packet cache or the live DVR ring stayed open after one hover until playback
+  stopped. It now closes with the others while playback goes on, and the next still opens it again.
+- **A file that runs its video far ahead of its audio plays on the software path (AE#1152).** A Matroska file
+  read 501 video packets between two audio packets, and the 256-packet cap held the read short of the next
+  audio. The clock crawled at a third of real time behind endless rebuffer pauses. On VOD the read now goes past
+  the cap while audio is short of its lead, up to 192 MB or 60 s of parked video, and only while the renderer
+  keeps taking it.
+- **Two item failures no longer end in silence (AE#1151).** A loopback `failedToPlayToEndTime` before the
+  first frame was only logged, and a media playlist that died as the readiness gate's last fallback was
+  discarded. The first is now confirmed and handled as a startup failure, the second ends the load with the
+  failure the gate held.
+- **A Resume after a paused restore reuses the kept segments (AE#1143 retest).** `autoplay` no longer
+  counts when a load is matched against the parked session of AE#1095. A restore from the background
+  mounts paused and the next start plays, so the two never matched and the next start fetched again.
+- **The readiness gate's media fallback line no longer claims an HDR10 base for Profile 5 (AE#1143
+  retest).** It names what the media playlist gives up: the DV upgrade only when the master carried DV in
+  `SUPPLEMENTAL-CODECS`, the subtitle renditions always.
+
+- **AirPlay to a receiver that refuses an HDR master starts in about 3 s instead of 8 or never (AE#1150).**
+  Three things added up on an iPhone sending a 4K HDR10 title to a Mac mini on an SDR display. Going onto the
+  receiver rebuilt the session, which reopened the source for 2.3 s; it now swaps the player's item onto the
+  LAN address. The watchdog waited a flat 5 s; it now calls a refusal after 2.5 s paused against the play
+  intent with nothing fetched. And it counted the sender's own segment fetches over the LAN address as the
+  receiver starting, so the media fallback could never come; only fetches from another device count now.
+
+- **A segment request just below the producer's anchor restarts at once instead of waiting 30 s.** With an
+  empty cache, any request within two segments of the anchor counted as a cold start and waited for the
+  producer, but a producer never writes below its anchor. An audio switch near the end of a film reopened at
+  54.90 s on seg8, AVPlayer asked for seg6 first, and the picture stayed black for 30 s
+  (`seg6: cache miss after 30005ms`). Only a request at or up to two segments past the anchor waits now.
+  Covered by `SegmentFetchWaitTests`.
+- **A seek during an audio switch is no longer dropped.** The switch raises `.loading` before it tears the old
+  session down, so a host seek landing in that window was stashed (#178) and then rejected by the teardown
+  (`seek#N deferred rejected(noActiveSession)`). The rebuilt session came back at the old playhead: measured on an
+  Apple TV, a seek to 15.25 s during a switch at 47.10 s played on from 47.10 s. The stash now survives the
+  teardown, a VOD rebuild reopens at the seek's target, and the stash resolves on the way out of `.loading` like
+  any seek during a load. A title switch, a live session and the engine's own stashed seeks keep the old
+  behaviour, and a target within 2 s of the end reopens at the old playhead and lets the replay end playback.
+  Covered by `RebuildCarriesStashedSeekTests`.
+- **An untagged standard-definition stream is shown as BT.601 (PR #1162).** A stream under 1280 wide and at
+  most 576 high that declares neither primaries nor matrix played as BT.709, like VideoToolbox's own output. An
+  untagged 720x576 MPEG-2 film then showed a colour cast against its source (Cb -5.6, Cr -7.3). The demuxer now
+  marks such a stream BT.601 in `codecpar`, with mpv's primaries (EBU at 576 lines, SMPTE-C at 480 and 486,
+  BT.709 otherwise), so the native route, both software-host decoders and stills read the same tags. A declared
+  description, a PQ or HLG transfer, RGB, Dolby Vision and every larger stream are untouched, and the
+  probe-free remote-HLS bypass leaves the reading to AVPlayer. Covered by `UntaggedStandardDefinitionColorTests`.
+- **H.264 High 4:2:2 and 4:4:4 play through the software path on tvOS (PR #1163).** VideoToolbox builds a hardware session
+  for the config record there, so the routing probe kept the native path, and AVPlayer played the item for 33.5 s
+  before its first picture (High 4:4:4 Predictive, Apple TV 4K A10X). H.264 whose pixel format is 4:2:2 or 4:4:4 now
+  routes to libavcodec ahead of the probe on tvOS for on-demand files (lossless 4:2:0 under profile 244 stays native); live H.264 does not consult the gate, so a live
+  channel keeps the native path. Every other platform keeps the probe's answer. Covered by
+  `VideoRoutingPolicyTests`.
+- **On tvOS H.264 HDR on the media playlist moves to the software path.** After a display refusal (`-11848`,
+  `-11868`) an H.264 Main PQ film on the media playlist of an Apple TV 4K (A10X) showed wrong colours: SSIM 0.54
+  against the source, where the software path reads 0.87 with the same judge. The engine now decides on that
+  state, not on the refusal: a refusal the latch trusts, this session's or an earlier title's, or a display not
+  eligible for HDR. A refusal the latch distrusts and a playlist parse failure stay native. Once the media
+  playlist is mounted it rebuilds the session on the software path at its playhead, as the one escalation per
+  session. HEVC, AV1 and every other platform keep the media playlist. The event carries the refusal code also when the #35
+  gate absorbed the refusal, and 0 only for a route that was media-direct from the start. Covered by `RefusedHDRMasterEscalationTests`.
+- **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
+  enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
+  them, so on the native route the picture moved once a second. The producer now appends the last RPU to every
+  frame without one, until a keyframe arrives without one: 28 frames in 30 s before, 693 to 696 after.
+- **Software live without DVR keeps the picture on the clock after a stall (AE#1145).** A source that came
+  back with a burst of audio ahead of its video closed the read gate on the audio lead, so the parked video
+  ran out and the picture fell up to 3 s behind the clock in slow motion, then jumped ahead. The gate now
+  stays open while the video read is less than 1 s ahead of the clock (up to 12 s of audio), and while it
+  holds, the renderer takes every parked packet it will instead of one per 20 ms wait.
+- **A killed session's segments are removed at the next load of any route (AE#1148).** The sweep of
+  abandoned session directories ran only when a segment cache or a disk packet spool was created. A
+  load on the software path with the memory store (the tvOS default), or of an audio-only source,
+  ran neither, so a session killed mid-playback could keep close to a gigabyte in the temporary
+  directory until some later native load. Engine creation and every `load()` now schedule the same sweep off
+  their path, at most once every ten minutes. It still spares live owners and directories younger than an
+  hour.
+- **Subtitle lines that start together stay in the source's order.** The retained cue store put each new
+  cue in front of the cues already sharing its start, so a SubRip track that stores each line of a subtitle
+  as its own entry with the same timing reached the host bottom line first, and
+  an overlay drawing `subtitleCues` in order showed it upside down. A new cue now goes after them, in the
+  CEA-608 caption store too (`upperBoundByStartTime`). Sidecar files and the native cue store's snapshots sort
+  with ties kept in order (`sortedByStart`), and `docs/api.md` states the order under Cue retention.
+
+### Performance
+
+- **A DASH title starts in about a second instead of five to twenty (AE#1212).** The open read each
+  representation file in 1 MiB blocks counted from byte 0 through the ranged reader's growing window: the
+  heads again, then 256 KiB, 512 KiB and 1 MiB requests in series, 3.5 MB before the first frame of a
+  480p title that needs 400 KB. Each request is now one subsegment as the sidx declares it, the next one
+  is requested whenever the current one is read, and the open asks for the first subsegment of every file
+  at once. A body cut off part-way is fetched again from where it stopped and never kept short. First
+  frame against a 150 ms, 8 Mb/s origin: 4.9 s to 1.3-1.7 s. An origin with a request ceiling
+  (`maxConcurrentSourceRequests` on the manifest's or the media's origin, or one learned from a refusal)
+  gets no fetches ahead and is read one request at a time as before; a scrub still's reader fetches none
+  either.
+- **A DASH seek no longer waits beside fetches ahead of where the read was (AE#1219).** A fetch ahead in
+  flight when the reader jumped (a seek, a start position, fast scrubs) ran to its end. On a 4K title that was a whole
+  4 MiB block per file on the same link as the request the seek waits for, and landing late it could push a
+  block still in use out of the cache. A jump now stops every fetch ahead of that file except one for the
+  block right after the read, and the stop cancels its request at once.
+- **The FEL curve fold holds far less memory between fits (AE#1209, reported by @dlev02).** Its two
+  VideoToolbox sessions (the 4K base layer and the 1080p enhancement layer) stayed open for the whole film
+  next to the player's own decoder, and every enhancement-layer frame was copied into a pool of its own just
+  to carry colour tags nobody reads. Both decoders now hand out their frames as decoded and close after each
+  fit; the next fit opens them again at its keyframe, where every fit starts anyway. On five UHD Blu-ray FEL
+  clips, `aetherctl felcurves` peaked at 38 to 98 MB before and 28 to 36 MB after (M3 Max), with the same run
+  time and the RPUs bit for bit the same. A base decoder that fails to reopen three fits in a row reports
+  `.failed`. `felcurves` now prints the engine's log lines as well.
+
+- **Live channels start faster without loosening probe safety or origin caps.** Raw live MPEG-TS over HTTP
+  used to wait on FFmpeg's multi-kilobyte format probe and 20-frame frame-rate probe, cold loads serialized
+  `AVAudioSession` and `DisplayCapabilities` ahead of the network open, and the tvOS `.brief` display gate
+  spent its full 200 ms after session setup. Live opens now pass an explicit `mpegts` format when the initial
+  HTTP bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a
+  non-text `Content-Type`. Live video uses a 50 MiB / 15 s probe profile (`fps_probe_size = 6`), while
+  audio-only live HLS and companion audio renditions use 8 MiB / 5 s. Startup probes now overlap audio-session
+  and display-capability setup, detach `Demuxer` `close()` calls off `MainActor` on supersession, and credit
+  elapsed time since the engine's synchronous criteria write against Stage 1's `.brief` grace while keeping an
+  immediate entry poll. On the tvOS Simulator `avformat_open_input` for a live IPTV channel went from 491 ms
+  to 56 ms (PR #1147); Apple TV hardware is not measured yet.
+- **Live HLS ingest isolates per-tune sessions, overlaps uncapped audio and keys, and hardens origin caps.**
+  `HLSLiveIngestReader` allocates one ephemeral `URLSession` per tune (64 connections per host, private
+  in-memory cookie store merged with any caller `Cookie` header), shared with its companion audio reader and
+  in-session live reopen along with a tune-scoped AES-128 key cache. Demuxed companion audio starts eagerly on
+  uncapped or multi-slot origins, and cold AES-128 key fetches coalesce and overlap only when all participating
+  origins are uncapped and unpaced. Destination and parent playlist origins are reserved atomically under a
+  10 s per-attempt wait retried within the 60 s contention budget, multi-slot caps partition across active
+  video and companion audio, parked `OriginRequestBudget` waits wake immediately on close or cancellation, and
+  the tune transport invalidates on failed loads, `stop()`, and background pipeline release.
+  Behaviour change: an explicit `maxConcurrentSourceRequests` ceiling that stays full now ends the ingest
+  with `URLError.timedOut` after about 70 s (10 s wait plus the 60 s contention budget). Before, the ingest
+  went over the ceiling after 10 s and kept playing. A learned cap still goes over after the first 10 s
+  wait, and a fetch keeps its place in the wait queue across retries. A CDN on another host gets the stored
+  cookies scoped to it, such as its own session cookie; only another port or plain http on the playlist's
+  host gets none.
+
+## [7.78.0] - 2026-11-30
+
+### Added
+
+- **A remote HLS stream that starts mid-item plays on the item's timeline (`LoadOptions.timelineOrigin`).**
+  A server that restarts a remux at a resume point numbers it from zero, so AVPlayer, AVKit's Now Playing
+  and sidecar subtitles ran that many seconds early or late. With the origin set, the relay serves every
+  media playlist with `#EXT-X-GAP` entries in front, and everything reads item time. A seek before the
+  origin is reported on `timelineGapSeek` instead of performed. `aetherctl play --timeline-origin`.
+- **The state of a native subtitle select is published (AE#1141).** A select first fills the rendition and
+  then deselects and reselects, so AVKit's legible selection reads empty for up to seconds, which a host
+  following AVKit's menu could not tell from the viewer picking Off. `nativeSubtitleSelectionState` reads
+  `idle`, `preparing`, `selected` or `refused` (`NativeSubtitleSelectionState`), and
+  `emptySelectionMeansOff` holds the rule. A refused pick, empty at the playhead, was silent before.
+
+### Fixed
+
+- **Stopping the relay while it serves a request no longer crashes the app.** A fetch that started after
+  `HLSOriginRelay.stop()` created a task on the invalidated session, which raises an uncaught exception.
+  It now fails with a 502.
+- **AV1 shows a picture on the Apple TV 4K (4th generation) (AE#1144).** It is the first Apple TV with
+  hardware AV1, so AV1 took the native route, and there AVPlayer played the sound over a black picture,
+  with no error to fall back on. tvOS now keeps AV1 on dav1d, the route every earlier Apple TV takes,
+  Dolby Vision 10.1 included. `AetherEngine.usesHardwareAV1OnTVOS` (`@_spi(Diagnostics)`) lifts that for
+  a test on a later tvOS.
+- **A panel that refuses the HDR master pays for it once, not on every start (AE#1143).** After a display
+  switch, the startup readiness gate held the refusal, reloaded the master, tried the reduced master and
+  only then fell back, without recording what it had learned. Behind a cable that could not carry the HDR
+  link, the first HDR start took about 14 s and the next about 26 s. A refusal now skips the master reload (and the
+  reduced master too, unless it drops Dolby Vision the refused one carried), and the gate's media fallback latches the refusal like the reactive path, so later HDR titles go
+  media-direct until the next return from the background. The gate's reloads also stay on the loopback
+  address unless a receiver is involved; they went to the LAN address on every run.
+- **A `play()` during a load waits for the load (AE#1117).** It used to reach AVPlayer and write
+  `.playing` at once: on the harness 30 ms into the load, about 2 s before the first frame, so a host
+  spinner fell early and a mounted item could start ahead of the display switch. The press is now held
+  and only the end of the load acts on it. An autostarting load needs nothing from it; a paused mount
+  starts playing when `load()` returns. A `pause()` or a second `togglePlayPause()` withdraws it. On a
+  paused mount the press used to be lost: the state read `.playing` for a moment, then the session sat
+  paused.
+- **A sparse first subtitle track no longer parks the side readers at its first cue (AE#1142).** Both
+  subtitle side readers anchored their seek on the lowest routed track, and Matroska raises a seek target
+  to the anchor's first cue. On an MKV whose first track is a forced track starting at 900 s, the native
+  readers jumped there and every pick on an Apple TV ended `cues=0 exit=deadline`. The anchor is now a
+  track whose index reaches the target. Measured with aetherctl on the reporter's synthetic file, the
+  readers parked at `demuxPos=900.0s` with `totalCues=0` before. After, the pre-fill ends `exit=target` in
+  160 ms and the forward prefetch harvests 30 packets instead of 0.
+- **Subtitles off during a native pre-fill stays off (AE#1141).** `clearSubtitle()` while the rendition was
+  the display deselected the item, but a select still waiting on its pre-fill landed a second later and
+  turned the rendition back on with nothing feeding it. Measured with aetherctl (`nativerender@8,subsoff@8`):
+  `selected=English engineActive=nil` before, `selected=none` after.
+
+## [7.77.0] - 2026-11-28
+
+### Added
+
+- **A fill that zooms past bars painted into the picture (Sodalite#118).** A 2.39 film delivered as a 16:9
+  file has its black bars in the frame, so `.resizeAspectFill` had nothing to crop. `PictureAreaScanner`
+  samples keyframes through `FrameExtractor` and returns where the picture sits (`PictureArea`, snapped to a
+  cinema ratio). Its look-ahead keeps sampling ahead of the playhead, and the area only grows, so a film with
+  IMAX passages ends at 16:9 instead of losing picture. `setFillPictureArea(_:animated:)` zooms the bound
+  `AetherPlayerView` so that area covers it, and `PictureFillGeometry` has the same math for hosts that
+  render through AVKit. `FrameExtractor.thumbnailOutcome(at:maxWidth:)` tells a still that yielded to
+  playback from one that failed.
+
+### Fixed
+
+- **Stills yield to a starved pipeline on every path (Sodalite#118).** Only the native loopback session armed
+  the extractor's yield gate. On a remote HLS transcode and on the software host, session-coupled stills
+  read the original file unthrottled, on a transcode over the line that was already too thin for it. Both
+  paths now arm it. On the software path a paused tick counts as healthy, and a playing one needs a decoded
+  cushion, 4 MB of reader runway (not on live, where the edge caps it) and no rebuffer, so stills stand back
+  before a thin line stalls. A seek or a load leaves the gate as it was instead of holding previews back.
+
+- **Go Live on a software-path channel no longer lands past the newest media after a native live session
+  (AE#1135).** The native path's 1 Hz live window timer ran one more pass after the stop cancelled it. By
+  then the next load had already set up its own live window, so that pass wrote the previous channel's
+  seekable end into it. The edge only ever grows, so it stayed there. In the report it sat at 398 s while
+  the software ring held about 302 s, and `seekToLiveEdge()` froze the picture for 95 s while the source
+  caught up. A timer pass now ends with the session that started it, and the software host's edge
+  callback only publishes while that host is still the engine's.
+- **A constant-rate Matroska track that drifts off the frame grid no longer hitches every few seconds
+  (PR #1139).** A track whose frame is a hair longer than the standard rate's (41.70839 ms against 41.70833
+  on a Blu-ray remux) left the AE#886 grid a few minutes in, and the first frame of a fragment then landed a
+  frame early. The grid now checks each frame against a band the segment's first frame opens, so a drifting
+  track stays on it. A 12-minute resume into a test file drifting 3.6 ms went from 0 of 1632 frames on the
+  grid to all of them, and a restarted producer writes the same presentation times as a continuous one.
+- **A sequential origin no longer fails at the start of a seek to 0 (AE#1117).** On an IPTV catch-up whose
+  first keyframe came 2.1 s after its first timestamp, a seek to 0 issued during the load reached the
+  first segment at item time -2.1 s. The AE#412 repair then asked for a restart to re-cut that segment,
+  and a sequential origin answers every restart by failing the session (`Source cannot be repositioned`,
+  code -5), within 4 s of the start. A VOD seek target now stops at the start of the item, as a live one
+  already did, and the repair leaves a sequential origin alone, since it has no restart to repair with.
+- **A stereo title after a software-path title no longer goes out as multichannel PCM (Sodalite#256).**
+  The software and audio-only paths set the audio session's preferred channel count, and nothing set it
+  back. The value is process-wide, so the next title on AVPlayer inherited it. Measured on an Apple TV 4K
+  into a Sonos Arc, a stereo title after a 5.1 software title arrived as Multichannel PCM 5.1 every time,
+  until the app restarted. The engine now writes back the value from before the first renderer write when
+  the last renderer path stops, or when an engine moves on to a native title without stopping. With the
+  fix the same stereo title arrives as PCM 2.0, with and without `stop()` in between.
+- **7.1 on the software path reaches a 5.1 soundbar as 5.1, not stereo.** The Arc refuses a preference of 8
+  with error -50, and tvOS then stays in stereo instead of trying a smaller layout. A refused 8 now steps
+  down to 6, and the Arc shows Multichannel PCM 5.1.
+- **VC-1 and WMV3 decoded on several threads no longer read a reference row too early (FFmpegBuild
+  3.19.3).** Near the top edge of a picture, motion compensation could pass its wait before the reference
+  row it reads was decoded, on intact streams too. On damaged streams, error concealment could rewrite rows
+  another thread was already reading, and a repeated slice header could turn a B picture into a reference
+  picture. The frame threading patch is now at the fifth review round of FFmpeg PR 26273 (AE#1107).
+- **The engine builds without warnings under Xcode 27.2 again (AE#1140).** Six diagnostics that code added
+  since #1062 brought back: a mutable timing value captured by the ML upscaler's callbacks, two unused values
+  in the subtitle drain, a `weak self` inside a task that already holds `self`, and an inout pointer to a
+  generic value in the binaural renderer's property setter. A seventh, macOS only, was left in on purpose at
+  #1062: the PiP area tracker's `nonisolated(unsafe)` view, which the 27 SDK no longer wants and the 26 SDK
+  still needs. It now goes through a wrapper both accept. Nothing changes at runtime. Thanks to YangHanqing
+  for the report.
 
 ## [7.76.0] - 2026-11-26
 

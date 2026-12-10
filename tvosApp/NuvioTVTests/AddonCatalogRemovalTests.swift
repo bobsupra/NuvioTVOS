@@ -311,4 +311,95 @@ final class AddonCatalogRemovalTests: XCTestCase {
         XCTAssertTrue(syncManager.canPushAddonPreferences(forSyncKey: key))
         XCTAssertFalse(syncManager.canPushAddonPreferences(forSyncKey: "user-1:2"))
     }
+
+    func testEmptyRemoteAddonPullPreservesLocalInstalledAddons() throws {
+        let (id, settings) = profile()
+        let cURL = "https://c.example/manifest.json"
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences([
+            StreamAddonPreference(url: aURL, enabled: true),
+            StreamAddonPreference(url: bURL, enabled: true),
+            StreamAddonPreference(url: cURL, enabled: true)
+        ], in: settings)
+        install(settings)
+        XCTAssertTrue(AddonCatalogRemovalStore.hasPendingRemoval(in: settings))
+
+        let result = try NuvioAPIClient().applyAddons([], localProfileId: id)
+        XCTAssertEqual(result.appliedCount, 2)
+        XCTAssertFalse(result.didChange)
+        XCTAssertEqual(
+            CinemetaCatalogRepository.configuredStreamAddonPreferences(in: settings).map(\.url),
+            [aURL, bURL]
+        )
+        XCTAssertTrue(AddonCatalogRemovalStore.hasPendingRemoval(in: settings))
+    }
+
+    func testEmptyRemoteAddonPullAcknowledgesPendingRemovalWhenLocalIsEmpty() throws {
+        let (id, settings) = profile()
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences([
+            StreamAddonPreference(url: aURL, enabled: true)
+        ], in: settings)
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences(
+            [],
+            in: settings,
+            knownManifestIDs: [aURL: "a"]
+        )
+        XCTAssertTrue(AddonCatalogRemovalStore.hasPendingRemoval(in: settings))
+
+        let result = try NuvioAPIClient().applyAddons([], localProfileId: id)
+        XCTAssertEqual(result.appliedCount, 0)
+        XCTAssertFalse(result.didChange)
+        XCTAssertFalse(AddonCatalogRemovalStore.hasPendingRemoval(in: settings))
+    }
+
+    func testApplyAddonsClearsStaleDisabledAddonHomeFilters() throws {
+        let (id, settings) = profile()
+        install(settings)
+        TVHomeCatalogOrder.setDisabledAddonSources(ids: ["a"], names: ["Addon A"])
+        XCTAssertEqual(TVHomeCatalogOrder.disabledAddonIDs(), ["a"])
+        XCTAssertEqual(TVHomeCatalogOrder.disabledAddonNames(), ["addona"])
+
+        _ = try NuvioAPIClient().applyAddons([
+            RemoteAddon(url: aURL, enabled: true, sortOrder: 0),
+            RemoteAddon(url: bURL, enabled: true, sortOrder: 1)
+        ], localProfileId: id)
+
+        XCTAssertTrue(TVHomeCatalogOrder.disabledAddonIDs().isEmpty)
+        XCTAssertTrue(TVHomeCatalogOrder.disabledAddonNames().isEmpty)
+        XCTAssertNil(settings.object(forKey: SettingsKey.homeCatalogDisabledAddonIDs))
+        XCTAssertNil(settings.object(forKey: SettingsKey.homeCatalogDisabledAddonNames))
+    }
+
+    func testClearCacheHelpersResetRemovalReceiptsAndDisabledAddonFilters() {
+        let (_, settings) = profile()
+        install(settings)
+        removeA(settings)
+        TVHomeCatalogOrder.setDisabledAddonSources(ids: ["b"], names: ["Addon B"])
+        let remote = [
+            StreamAddonPreference(url: aURL, enabled: true),
+            StreamAddonPreference(url: bURL, enabled: true)
+        ]
+        XCTAssertEqual(AddonCatalogRemovalStore.filterRemote(remote, in: settings).map(\.url), [bURL])
+
+        AddonCatalogRemovalStore.clear(in: settings)
+        TVHomeCatalogOrder.clearOrder()
+
+        XCTAssertFalse(AddonCatalogRemovalStore.hasPendingRemoval(in: settings))
+        XCTAssertTrue(AddonCatalogRemovalStore.context(in: settings).addonIDs.isEmpty)
+        XCTAssertEqual(AddonCatalogRemovalStore.filterRemote(remote, in: settings).map(\.url), [aURL, bURL])
+        XCTAssertTrue(TVHomeCatalogOrder.disabledAddonIDs().isEmpty)
+        XCTAssertTrue(TVHomeCatalogOrder.disabledAddonNames().isEmpty)
+    }
+
+    @MainActor
+    func testAddonsReadOnlyPolicyMatchesPrimarySharingRules() {
+        let primary = Profile(id: "1", name: "Primary", isAdmin: true, usesPrimaryAddons: true)
+        let secondaryIndependent = Profile(id: "2", name: "Secondary", isAdmin: false, usesPrimaryAddons: false)
+        let secondaryShared = Profile(id: "3", name: "Kid", isAdmin: false, usesPrimaryAddons: true)
+
+        XCTAssertFalse(NuvioSyncManager.isAddonsReadOnly(profile: nil, remoteProfileId: 1))
+        XCTAssertFalse(NuvioSyncManager.isAddonsReadOnly(profile: primary, remoteProfileId: 1))
+        XCTAssertFalse(NuvioSyncManager.isAddonsReadOnly(profile: secondaryIndependent, remoteProfileId: 2))
+        XCTAssertTrue(NuvioSyncManager.isAddonsReadOnly(profile: secondaryShared, remoteProfileId: 3))
+        XCTAssertFalse(NuvioSyncManager.isAddonsReadOnly(profile: secondaryShared, remoteProfileId: 1))
+    }
 }

@@ -245,6 +245,12 @@ struct SearchView: View {
 
                 Spacer()
 
+                if viewModel.isLoading && !visibleResults.isEmpty {
+                    ProgressView()
+                        .scaleEffect(0.85)
+                        .tint(.white.opacity(0.6))
+                }
+
                 if !visibleResults.isEmpty {
                     Text(resultsCountLabel)
                         .font(.system(size: 22, weight: .medium))
@@ -261,15 +267,19 @@ struct SearchView: View {
         return viewModel.results.filter { !ContentReleasePolicy.isUnreleased($0) }
     }
 
+    private var isShowingBlockingLoading: Bool {
+        viewModel.isLoading && visibleResults.isEmpty
+    }
+
     @ViewBuilder
     private var resultsContainer: some View {
-        if viewModel.isLoading {
+        if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
                     .tint(.white)
             }
-        } else if let error = viewModel.error {
+        } else if let error = viewModel.error, visibleResults.isEmpty {
             centeredState {
                 messageState(icon: "wifi.exclamationmark", title: error)
             }

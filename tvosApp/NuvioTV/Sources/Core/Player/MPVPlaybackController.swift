@@ -1518,6 +1518,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         // moment a selection actually changes. See `refreshTracks`.
         mpv_observe_property(mpv, 0, "aid", MPV_FORMAT_STRING)
         mpv_observe_property(mpv, 0, "sid", MPV_FORMAT_STRING)
+        mpv_observe_property(mpv, 0, "secondary-sid", MPV_FORMAT_STRING)
         // Available for text tracks even when `sub-visibility` is off, which
         // lets the host overlay replace MPV's renderer without losing cues.
         mpv_observe_property(mpv, 0, "sub-text", MPV_FORMAT_STRING)
@@ -1860,6 +1861,12 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         pendingIsLiveStream = false
         pendingCacheProfile = .fromSettings(ProfileSettings.current.string(forKey: SettingsKey.networkCache))
         pendingURL = urlString
+        hasCoherentTimeSample = false
+        isAtEndOfFile = false
+        isPlayerLoading = true
+        isPlayerEnded = false
+        durationMs = 0
+        positionMs = 0
         resetScrubThumbnailSource(
             playbackURL: URL(string: urlString), headers: [:], isLive: false,
             streamKey: TrickplayDiskCache.streamKey(for: urlString), canonicalMediaKey: nil)
@@ -1889,6 +1896,12 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         pendingIsLiveStream = request.isLiveStream
         pendingCacheProfile = request.cacheProfile
         pendingURL = request.videoURL.absoluteString
+        hasCoherentTimeSample = false
+        isAtEndOfFile = false
+        isPlayerLoading = true
+        isPlayerEnded = false
+        durationMs = 0
+        positionMs = 0
         currentMediaTitle = request.nowPlayingTitle ?? request.streamName
         currentMediaArtist = request.nowPlayingTitle != nil ? request.nowPlayingSubtitle : request.streamDescription
         currentAspectMode = request.aspectMode
@@ -1927,10 +1940,16 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     }
 
     private func attemptStartPendingLoad() {
-        guard let url = pendingURL, mpv != nil else { return }
+        guard let url = pendingURL else { return }
         // The active display wait will start the latest queued load once safe.
         guard !isDisplaySwitchInFlight else { return }
         guard isViewLoaded, view.bounds.width > 1, view.bounds.height > 1 else { return }
+        if mpv == nil {
+            NotificationCenter.default.removeObserver(self)
+            setupMpv()
+            setupNotifications()
+        }
+        guard mpv != nil else { return }
 #if NUVIO_MPV_MEMORY_WATCHDOG && os(tvOS)
         memoryDiagnosticSessionID = UUID().uuidString
         memoryDiagnosticCacheMode = "pending"
@@ -2490,7 +2509,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         setStringProperty("video-unscaled", "no")
         metalLayer.contentsGravity = .resize
         switch mode {
-        case .fit:
+        case .fit, .autoCrop:
             setFlag("keepaspect", true)
             setDoubleProperty("panscan", 0.0)
         case .fill:
@@ -2648,6 +2667,16 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         applySubtitleSelection(trackId)
     }
 
+    func selectSecondarySubtitle(_ trackId: Int) {
+        guard mpv != nil else { return }
+        if trackId < 0 {
+            setStringProperty("secondary-sid", "no")
+        } else {
+            var id = Int64(trackId)
+            mpv_set_property(mpv, "secondary-sid", MPV_FORMAT_INT64, &id)
+        }
+    }
+
     private func applySubtitleSelection(_ trackId: Int) {
         guard mpv != nil else { return }
         if trackId < 0 {
@@ -2670,6 +2699,22 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             subtitle.label ?? "",
             subtitle.language
         ], url: subtitle.url, selectionGeneration: subtitleSelectionGeneration, selectsWhenReady: select)
+    }
+
+    func addSecondarySubtitle(_ subtitle: NuvioSubtitle, select: Bool) {
+        guard mpv != nil else { return }
+        if let existing = subtitleTracks.first(where: { $0.externalFilename == subtitle.url }) {
+            if select {
+                selectSecondarySubtitle(existing.id)
+            }
+            return
+        }
+        commandAsyncTrack("sub-add", args: [
+            subtitle.url,
+            "auto",
+            subtitle.label ?? "",
+            subtitle.language
+        ], url: subtitle.url, selectionGeneration: subtitleSelectionGeneration, selectsWhenReady: false)
     }
 
     func addAudioUrl(_ url: String) {
@@ -2857,6 +2902,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     /// Lightweight state refresh — called by the view model poll (every 250ms).
     func refreshPlaybackState() {
         guard mpv != nil else { return }
+        if pendingURL != nil {
+            return
+        }
         if isApplicationBackgrounded || lifecycleRestorePending {
             publishLifecycleSnapshot()
             return
@@ -3062,6 +3110,8 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         var audio = [PlaybackTrackInfo]()
         var subs = [PlaybackTrackInfo]()
         let count = getInt("track-list/count")
+        let primarySid = Int(getString("sid") ?? "")
+        let secondarySid = Int(getString("secondary-sid") ?? "")
         var audioIdx = 0
         var subIdx = 0
 
@@ -3090,8 +3140,11 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             } else if type == "sub" {
                 let display = trackTitle(title: title, lang: lang, codec: codec,
                                          channelCount: 0, fallback: "Subtitle \(subIdx + 1)")
+                let isPrimarySelected = primarySid.map { $0 == id } ?? selected
+                let isSecondarySelected = secondarySid == id
                 subs.append(PlaybackTrackInfo(index: subIdx, id: id, type: type, title: display, lang: lang,
-                                      selected: selected, externalFilename: externalFilename,
+                                      selected: isPrimarySelected, secondarySelected: isSecondarySelected,
+                                      externalFilename: externalFilename,
                                       isForced: isForced, detail: codec))
                 subIdx += 1
             }
@@ -4175,7 +4228,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
                     let name = eventPtr.pointee.data.map {
                         String(cString: UnsafePointer<mpv_event_property>(OpaquePointer($0)).pointee.name)
                     } ?? ""
-                    let tracksChanged = name == "track-list/count" || name == "aid" || name == "sid" || name.isEmpty
+                    let tracksChanged = name == "track-list/count" || name == "aid" || name == "sid" || name == "secondary-sid" || name.isEmpty
                     DispatchQueue.main.async {
                         if tracksChanged {
                             self.updateState()

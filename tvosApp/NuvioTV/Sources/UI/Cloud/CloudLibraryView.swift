@@ -5,7 +5,7 @@ import SwiftUI
 /// playable files inside a multi-file item.
 struct CloudLibraryView: View {
     @StateObject private var viewModel: CloudLibraryViewModel
-    let onPlay: (URL, NuvioMeta) -> Void
+    let onPlay: (CloudPlaybackSelection) -> Void
     let onBack: () -> Void
 
     /// The item whose files are being shown; `nil` at the top level.
@@ -13,7 +13,7 @@ struct CloudLibraryView: View {
     @FocusState private var focused: String?
     @FocusState private var isLoadingFocusActive: Bool
 
-    init(store: UserDefaults, onPlay: @escaping (URL, NuvioMeta) -> Void, onBack: @escaping () -> Void) {
+    init(store: UserDefaults, onPlay: @escaping (CloudPlaybackSelection) -> Void, onBack: @escaping () -> Void) {
         _viewModel = StateObject(wrappedValue: CloudLibraryViewModel(store: store))
         self.onPlay = onPlay
         self.onBack = onBack
@@ -150,7 +150,7 @@ struct CloudLibraryView: View {
                     ) {
                         viewModel.focusedKey = key
                         focused = key
-                        viewModel.play(item: item, file: file, onResolved: onPlay)
+                        viewModel.playSelection(item: item, file: file, onResolved: onPlay)
                     }
                 }
             }
@@ -176,7 +176,7 @@ struct CloudLibraryView: View {
         if playable.count == 1 {
             viewModel.focusedKey = item.stableKey
             focused = item.stableKey
-            viewModel.play(item: item, file: playable[0], onResolved: onPlay)
+            viewModel.playSelection(item: item, file: playable[0], onResolved: onPlay)
         } else if !playable.isEmpty {
             openItem = item
             viewModel.openItem = item

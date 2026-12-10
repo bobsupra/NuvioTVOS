@@ -4366,6 +4366,41 @@ enum StreamPickerListBuilder {
         )
     }
 
+    /// True when `cachedOnly` is active and hid every playable stream that
+    /// would otherwise be shown for the current add-on filter.
+    static func cachedOnlyFilteredOutAllStreams(
+        streams: [NuvioStream],
+        groups: [AddonStreamGroup],
+        selectedAddonId: String?,
+        includeDebrid: Bool,
+        cachedOnly: Bool,
+        preserveAddonStreams: Bool,
+        includeUnknownCacheStatus: Bool = true,
+        displayedCount: Int
+    ) -> Bool {
+        guard cachedOnly, displayedCount == 0 else { return false }
+        let unfiltered = playableStreams(
+            streams: streams,
+            groups: groups,
+            selectedAddonId: selectedAddonId,
+            includeDebrid: includeDebrid,
+            cachedOnly: false,
+            preserveAddonStreams: preserveAddonStreams,
+            includeUnknownCacheStatus: includeUnknownCacheStatus,
+            selectionMode: .manual
+        )
+        return !unfiltered.isEmpty
+    }
+
+    static func showsCachedOnlyFilter(
+        debridEnabled: Bool,
+        cachedOnlyPreference: Bool,
+        contentType: String
+    ) -> Bool {
+        SmartPlaybackSelector.effectiveCachedOnly(true, contentType: contentType)
+            && (debridEnabled || cachedOnlyPreference)
+    }
+
     /// Filter + sort result shown in the picker list.
     static func displayedStreams(
         streams: [NuvioStream],
@@ -4382,9 +4417,11 @@ enum StreamPickerListBuilder {
         capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         let source = sourceStreams(streams: streams, groups: groups, selectedAddonId: selectedAddonId)
+        let preservesEpisodeOrder = preserveAddonStreams && sortOption == .default
         return displayedStreams(
             tiers: episodeTiers(from: source, target: episodeTarget, selectionMode: selectionMode,
-                                ownedLibraries: ownedLibraryNames(in: groups)),
+                                ownedLibraries: ownedLibraryNames(in: groups),
+                                preserveAddonOrder: preservesEpisodeOrder),
             sortOption: sortOption,
             includeDebrid: includeDebrid,
             cachedOnly: cachedOnly,
@@ -4449,9 +4486,11 @@ enum StreamPickerListBuilder {
         capability: AppleTVCapability = .current
     ) -> [NuvioStream] {
         let source = sourceStreams(streams: streams, groups: groups, selectedAddonId: nil)
+        let preservesEpisodeOrder = preserveAddonStreams && sortOption == .default
         let displayed = displayedStreams(
             tiers: episodeTiers(from: source, target: episodeTarget, selectionMode: .automatic,
-                                ownedLibraries: ownedLibraryNames(in: groups)),
+                                ownedLibraries: ownedLibraryNames(in: groups),
+                                preserveAddonOrder: preservesEpisodeOrder),
             sortOption: sortOption,
             includeDebrid: includeDebrid,
             cachedOnly: cachedOnly,
@@ -4468,7 +4507,7 @@ enum StreamPickerListBuilder {
            preferredTags.bingeGroup != nil || preferredTags.releaseFingerprint != nil {
             let firstTier = result.first.flatMap { episodeTarget?.match(for: $0) }
             if let matchingIndex = result.indices.first(where: { index in
-                episodeTarget?.match(for: result[index]) == firstTier
+                (preservesEpisodeOrder || episodeTarget?.match(for: result[index]) == firstTier)
                     && tags(result[index], match: preferredTags)
             }), matchingIndex > 0 {
                 let matching = result.remove(at: matchingIndex)
@@ -4490,9 +4529,26 @@ enum StreamPickerListBuilder {
         from source: [NuvioStream],
         target: StreamEpisodeTarget?,
         selectionMode: SelectionMode,
-        ownedLibraries: Set<String> = []
+        ownedLibraries: Set<String> = [],
+        preserveAddonOrder: Bool = false
     ) -> [[NuvioStream]] {
         guard let target else { return [source] }
+        if preserveAddonOrder {
+            // Preserve the add-on's relative order across confirmed and episode-untagged
+            // (e.g. Priority Mode / dynamic) streams while keeping explicit wrong-episode
+            // mismatches out of automatic selection and at the bottom of the picker.
+            var primary: [NuvioStream] = []
+            var mismatch: [NuvioStream] = []
+            for stream in source {
+                if !ownedLibraries.contains(stream.addonName ?? ""),
+                   target.match(for: stream) == .mismatch {
+                    if selectionMode == .manual { mismatch.append(stream) }
+                } else {
+                    primary.append(stream)
+                }
+            }
+            return mismatch.isEmpty ? [primary] : [primary, mismatch]
+        }
         var confirmed: [NuvioStream] = []
         var unknown: [NuvioStream] = []
         var mismatch: [NuvioStream] = []
@@ -4786,6 +4842,23 @@ enum StreamPickerListBuilder {
         if matches(#"\bac[ ._-]?3\b|\bdts\b|\baac\b|\bdolby[ ._-]+digital\b"#) { return 2 }
         if matches(#"\bstereo\b|\b2[.]0\b"#) { return 1 }
         return 0
+    }
+
+    /// Whether an add-on ranked above the one that supplies `firstRow` is still loading.
+    /// The Default sort keeps add-on order, so that add-on's sources would go above
+    /// `firstRow`. Other sorts, and a single add-on's filter, never wait.
+    static func higherRankedAddonStillLoading(
+        sortOption: StreamSortOption,
+        selectedAddonId: String?,
+        groups: [AddonStreamGroup],
+        firstRow: NuvioStream?
+    ) -> Bool {
+        guard sortOption == .default, selectedAddonId == nil, let firstRow,
+              let rowGroup = groups.firstIndex(where: { group in
+                  group.streams.contains { $0.id == firstRow.id }
+              })
+        else { return false }
+        return groups[..<rowGroup].contains(where: \.isLoading)
     }
 
     /// One candidate per known resolution, in descending resolution order.
@@ -11700,11 +11773,14 @@ private struct TvDetailsEpisodes: View {
 
     private var watchPartySelectionPrompt: some View {
         HStack(spacing: 18) {
-            Label("Choose an episode for your Watch Party", systemImage: "person.2.fill")
+            Label(
+                L10n.string("party_choose_episode_prompt", fallback: "Choose an episode for your Watch Party"),
+                systemImage: "person.2.fill"
+            )
                 .font(.system(size: 23, weight: .semibold))
                 .foregroundStyle(.white)
             Spacer()
-            Button("Cancel", action: onCancelWatchPartySelection)
+            Button(L10n.string("action_cancel", fallback: "Cancel"), action: onCancelWatchPartySelection)
                 .buttonStyle(PosterCardButtonStyle())
                 .focusEffectDisabledIfAvailable()
         }
@@ -13232,11 +13308,13 @@ private struct TvStreamPickerOverlay: View {
     /// The cards' actions go through this, so a card that skips redrawing still reaches
     /// the list's current `select` (`TvStreamCard` is Equatable).
     @State private var cardActions = TvStreamCardActions()
+    @State private var cachedOnlyHidAllStreams = false
 
 
     private let filterAllKey = "filter::all"
     private let sortKey = "filter::sort"
     private let refreshKey = "filter::refresh"
+    private let showAllCacheKey = "empty::showAllCache"
 
     private func filterKey(_ addonId: String) -> String { "filter::\(addonId)" }
 
@@ -13251,7 +13329,11 @@ private struct TvStreamPickerOverlay: View {
     }
 
     private var showsCachedOnlyFilter: Bool {
-        DebridResolver(store: ProfileSettings.current).isEnabled && SmartPlaybackSelector.effectiveCachedOnly(true, contentType: meta.type)
+        StreamPickerListBuilder.showsCachedOnlyFilter(
+            debridEnabled: DebridResolver(store: ProfileSettings.current).isEnabled,
+            cachedOnlyPreference: cachedOnly,
+            contentType: meta.type
+        )
     }
 
     private var effectivePreferAV1Sources: Bool {
@@ -13642,6 +13724,16 @@ private struct TvStreamPickerOverlay: View {
             selectedAddonId: selectedAddonId
         )
         displayedStreams = refreshedStreams
+        cachedOnlyHidAllStreams = StreamPickerListBuilder.cachedOnlyFilteredOutAllStreams(
+            streams: streams,
+            groups: groups,
+            selectedAddonId: selectedAddonId,
+            includeDebrid: includeDebrid,
+            cachedOnly: effectiveCachedOnly,
+            preserveAddonStreams: preserveAddonOrder,
+            includeUnknownCacheStatus: true,
+            displayedCount: refreshedStreams.count
+        )
         displayedStreamRowFocusIDs = StreamPickerListBuilder.rowFocusIDs(
             for: refreshedStreams,
             inSourceOrder: sourceStreams
@@ -13967,7 +14059,7 @@ private struct TvStreamPickerOverlay: View {
     /// Sort or the cached-only filter differs from the default, so the
     /// options button shows a dot.
     private var filterOptionsActive: Bool {
-        pickerSortOption != .quality || (showsCachedOnlyFilter && cachedOnly)
+        pickerSortOption != .quality || effectiveCachedOnly
     }
 
     private var filterRow: some View {
@@ -14175,6 +14267,17 @@ private struct TvStreamPickerOverlay: View {
                                 .font(.system(size: 26, weight: .regular))
                                 .foregroundColor(.white.opacity(0.55))
                                 .multilineTextAlignment(.center)
+                        }
+
+                        if cachedOnlyHidAllStreams && selectedGroupError == nil {
+                            TvStreamFilterButton(
+                                title: L10n.string("details_all_cache", fallback: "All cache"),
+                                isSelected: false,
+                                focusBinding: $focusedItem,
+                                focusValue: showAllCacheKey,
+                                action: { cachedOnly = false }
+                            )
+                            .padding(.top, 8)
                         }
                     }
                 }
@@ -14413,7 +14516,13 @@ private struct TvStreamPickerOverlay: View {
             if selectedGroup.error != nil {
                 return L10n.format("details_addon_failed", fallback: "%@ failed", selectedGroup.displayName)
             }
+            if !selectedGroupIsLoading && cachedOnlyHidAllStreams {
+                return L10n.string("details_no_cached_streams_found", fallback: "No cached streams found")
+            }
             return L10n.format("details_no_streams_from_addon", fallback: "No streams from %@", selectedGroup.displayName)
+        }
+        if !isLoading && cachedOnlyHidAllStreams {
+            return L10n.string("details_no_cached_streams_found", fallback: "No cached streams found")
         }
         switch emptyReason {
         case .noAddonsConfigured:
@@ -14430,6 +14539,9 @@ private struct TvStreamPickerOverlay: View {
     private var emptyPanelDetail: String? {
         if let error = selectedGroupError {
             return error
+        }
+        if !isLoading && !selectedGroupIsLoading && cachedOnlyHidAllStreams {
+            return L10n.string("details_cached_only_hiding_streams", fallback: "Cached Only is hiding available streams. Switch to All cache to view them.")
         }
         switch emptyReason {
         case .noAddonsConfigured:
@@ -14481,7 +14593,7 @@ private struct TvStreamPickerOverlay: View {
 
     private func initialStreamFocusID() -> String? {
         guard ProfileSettings.current.bool(forKey: SettingsKey.rememberLastSourceFocus),
-              let scope = rememberedSourceScope else { return firstRenderedStreamFocusID() }
+              let scope = rememberedSourceScope else { return settledFirstStreamFocusID() }
         if lastPlayedSourceMatch != nil,
            let lastPlayedSourceRowFocusID,
            let index = activePickerRowFocusIDs.firstIndex(of: lastPlayedSourceRowFocusID) {
@@ -14494,6 +14606,19 @@ private struct TvStreamPickerOverlay: View {
             profileID: scope.profileID, metaID: meta.id,
             type: LastManualSourceStore.contentType(for: meta),
             season: scope.season, episode: scope.episode
+        ) { return nil }
+        return settledFirstStreamFocusID()
+    }
+
+    /// The first row, once no add-on that can still put sources above it is loading.
+    /// Focus is placed only once, so placing it on an early first row would leave it
+    /// below the sources of add-ons ranked higher that answer later.
+    private func settledFirstStreamFocusID() -> String? {
+        if isLoading, StreamPickerListBuilder.higherRankedAddonStillLoading(
+            sortOption: pickerSortOption,
+            selectedAddonId: selectedAddonId,
+            groups: groups,
+            firstRow: activeSourceRows.first
         ) { return nil }
         return firstRenderedStreamFocusID()
     }
@@ -14944,8 +15069,10 @@ struct TvStreamCardPresentation {
     let fileSizeLabel: String?
     let badgePlacement: StreamBadgePlacement
     let showAddonLogo: Bool
+    let isPending: Bool
 
     init(stream: NuvioStream, badgeSettings: StreamBadgeSettingsSnapshot) {
+        isPending = false
         fileSizeLabel = badgeSettings.showFileSizeBadges
             ? StreamBadgeSizing.fileSizeLabel(for: stream)
             : nil
@@ -14987,6 +15114,9 @@ struct TvStreamCardPresentation {
         fileSizeLabel = nil
         badgePlacement = badgeSettings.badgePlacement
         showAddonLogo = badgeSettings.showAddonLogo
+        isPending = badgeSettings.useNuvioBadges
+            || badgeSettings.showFileSizeBadges
+            || badgeSettings.rules.activeImport != nil
     }
 }
 
@@ -15092,6 +15222,7 @@ struct TvStreamCard: View, Equatable {
             && lhs.fileSizeLabel == rhs.fileSizeLabel
             && lhs.badgePlacement == rhs.badgePlacement
             && lhs.showAddonLogo == rhs.showAddonLogo
+            && lhs.isPending == rhs.isPending
             && lhs.style == rhs.style
             && lhs.previewFocused == rhs.previewFocused
             && lhs.availability == rhs.availability
@@ -15108,6 +15239,7 @@ struct TvStreamCard: View, Equatable {
     private let fileSizeLabel: String?
     private let badgePlacement: StreamBadgePlacement
     private let showAddonLogo: Bool
+    private let isPending: Bool
     /// Settings → Playback → Stream List.
     private let style: StreamListStyle
     /// The Stream List preview draws its first card as focused.
@@ -15150,13 +15282,25 @@ struct TvStreamCard: View, Equatable {
         self.previewFocused = previewFocused
         self.importedBadges = presentation.importedBadges
         self.nuvioBadges = presentation.nuvioBadges
-        self.fileSizeLabel = style.hideFileSize ? nil : presentation.fileSizeLabel
+        let resolvedFileSizeLabel = style.hideFileSize ? nil : presentation.fileSizeLabel
+        self.fileSizeLabel = resolvedFileSizeLabel
         self.badgePlacement = presentation.badgePlacement
         self.showAddonLogo = presentation.showAddonLogo
+        self.isPending = presentation.isPending
         self.externalFocus = externalFocus
         self.action = action
         self.onSelectPlayer = onSelectPlayer
-        let resolvedText = style.resolvedCardText(for: stream)
+        let hasBadges = !presentation.importedBadges.isEmpty
+            || !presentation.nuvioBadges.isEmpty
+            || resolvedFileSizeLabel != nil
+        let hasOtherContent = hasBadges
+            || presentation.isPending
+            || presentation.showAddonLogo
+            || lastPlayedAt != nil
+            || isPlaying
+            || stream.debridCacheStatusUnavailable == true
+            || availability != nil
+        let resolvedText = style.resolvedCardText(for: stream, hasOtherContent: hasOtherContent)
         self.primaryName = resolvedText.primaryName
         self.secondaryName = resolvedText.secondaryName
         self.descriptionText = resolvedText.descriptionText
@@ -15176,6 +15320,14 @@ struct TvStreamCard: View, Equatable {
 
     var body: some View {
         let showImportedBadges = !importedBadges.isEmpty || !nuvioBadges.isEmpty || fileSizeLabel != nil
+        let hasMiddleTextContent = primaryName != nil
+            || secondaryName != nil
+            || (descriptionText.map { !$0.isEmpty } ?? false)
+            || lastPlayedAt != nil
+            || isPlaying
+            || stream.debridCacheStatusUnavailable == true
+            || availability != nil
+        let hasMiddleRow = hasMiddleTextContent || showAddonLogo
         let metrics = style.metrics
         let looksFocused = isFocused || previewFocused
         // The focused card can show everything (Expand Focused Card).
@@ -15190,88 +15342,90 @@ struct TvStreamCard: View, Equatable {
                     badgeRow
                 }
 
-                HStack(alignment: .center, spacing: 34) {
-                    VStack(alignment: .leading, spacing: metrics.lineSpacing) {
-                        if let primaryName {
-                            StreamSymbolText.text(primaryName, symbols: style.symbolIcons)
-                                .font(.system(size: style.primaryTitleFontSize, weight: style.primaryTitleFontWeight))
-                                .foregroundColor(.white)
-                                .lineLimit(nameLines)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                if hasMiddleRow {
+                    HStack(alignment: .center, spacing: 34) {
+                        VStack(alignment: .leading, spacing: metrics.lineSpacing) {
+                            if let primaryName {
+                                StreamSymbolText.text(primaryName, symbols: style.symbolIcons)
+                                    .font(.system(size: style.primaryTitleFontSize, weight: style.primaryTitleFontWeight))
+                                    .foregroundColor(.white)
+                                    .lineLimit(nameLines)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
 
-                        if let secondaryName {
-                            StreamSymbolText.text(secondaryName, symbols: style.symbolIcons)
-                                .font(.system(size: style.secondaryTitleFontSize, weight: style.secondaryTitleFontWeight))
-                                .foregroundColor(.white)
-                                .lineLimit(nameLines)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                            if let secondaryName {
+                                StreamSymbolText.text(secondaryName, symbols: style.symbolIcons)
+                                    .font(.system(size: style.secondaryTitleFontSize, weight: style.secondaryTitleFontWeight))
+                                    .foregroundColor(.white)
+                                    .lineLimit(nameLines)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
 
-                        if let description = descriptionText, !description.isEmpty {
-                            StreamSymbolText.text(description, symbols: style.symbolIcons)
-                                .font(.system(size: style.detailFont(26), weight: .regular))
-                                .foregroundColor(.white.opacity(0.62))
-                                .lineSpacing(style.detailLineSpacing)
-                                .lineLimit(descriptionLines)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                            if let description = descriptionText, !description.isEmpty {
+                                StreamSymbolText.text(description, symbols: style.symbolIcons)
+                                    .font(.system(size: style.detailFont(26), weight: .regular))
+                                    .foregroundColor(.white.opacity(0.62))
+                                    .lineSpacing(style.detailLineSpacing)
+                                    .lineLimit(descriptionLines)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
 
-                        if let lastPlayedAt {
-                            HStack(spacing: 6) {
-                                Text(L10n.string("details_last_played", fallback: "Last played"))
-                                TimelineView(.periodic(from: lastPlayedAt, by: 60)) { context in
-                                    Text(NuvioLastPlayedDisplay.formatted(from: lastPlayedAt, relativeTo: context.date))
+                            if let lastPlayedAt {
+                                HStack(spacing: 6) {
+                                    Text(L10n.string("details_last_played", fallback: "Last played"))
+                                    TimelineView(.periodic(from: lastPlayedAt, by: 60)) { context in
+                                        Text(NuvioLastPlayedDisplay.formatted(from: lastPlayedAt, relativeTo: context.date))
+                                    }
                                 }
+                                .font(.system(size: style.detailFont(22), weight: .medium))
+                                .foregroundColor(.white.opacity(0.58))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
                             }
-                            .font(.system(size: style.detailFont(22), weight: .medium))
-                            .foregroundColor(.white.opacity(0.58))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
 
-                        if isPlaying {
-                            HStack(spacing: 8) {
-                                Image(systemName: "checkmark")
-                                Text(L10n.string("player_now_playing", fallback: "Now Playing"))
+                            if isPlaying {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "checkmark")
+                                    Text(L10n.string("player_now_playing", fallback: "Now Playing"))
+                                }
+                                .font(.system(size: style.detailFont(22), weight: .bold))
+                                .foregroundColor(.white.opacity(0.85))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
                             }
-                            .font(.system(size: style.detailFont(22), weight: .bold))
-                            .foregroundColor(.white.opacity(0.85))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: false, vertical: true)
+
+                            if stream.debridCacheStatusUnavailable == true {
+                                Text(L10n.string(
+                                    "debrid_cache_status_unavailable",
+                                    fallback: "Cache status unavailable"
+                                ))
+                                .font(.system(size: style.detailFont(22), weight: .medium))
+                                .foregroundColor(.white.opacity(0.52))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            if let availability {
+                                TvStreamAvailabilityLine(state: availability, fontSize: style.detailFont(22))
+                            }
+
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                        if stream.debridCacheStatusUnavailable == true {
-                            Text(L10n.string(
-                                "debrid_cache_status_unavailable",
-                                fallback: "Cache status unavailable"
-                            ))
-                            .font(.system(size: style.detailFont(22), weight: .medium))
-                            .foregroundColor(.white.opacity(0.52))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: false, vertical: true)
-                        }
+                        if showAddonLogo {
+                            Spacer(minLength: 28)
 
-                        if let availability {
-                            TvStreamAvailabilityLine(state: availability, fontSize: style.detailFont(22))
-                        }
+                            VStack(spacing: 18) {
+                                addonLogo
 
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if showAddonLogo {
-                        Spacer(minLength: 28)
-
-                        VStack(spacing: 18) {
-                            addonLogo
-
-                            if !style.hideAddonName, let addonName = stream.addonName {
-                                Text(addonName)
-                                    .font(.system(size: style.font(22), weight: .medium))
-                                    .foregroundColor(.white.opacity(0.42))
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                                    .frame(width: 220)
+                                if !style.hideAddonName, let addonName = stream.addonName {
+                                    Text(addonName)
+                                        .font(.system(size: style.font(22), weight: .medium))
+                                        .foregroundColor(.white.opacity(0.42))
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.center)
+                                        .frame(width: 220)
+                                }
                             }
                         }
                     }
@@ -15279,7 +15433,7 @@ struct TvStreamCard: View, Equatable {
 
                 if showImportedBadges && badgePlacement == .bottom {
                     badgeRow
-                        .padding(.top, 4)
+                        .padding(.top, hasMiddleRow ? 4 : 0)
                 }
             }
             .padding(.horizontal, metrics.horizontalPadding)

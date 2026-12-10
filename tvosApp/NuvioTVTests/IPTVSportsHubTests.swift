@@ -106,4 +106,995 @@ final class IPTVSportsHubTests: XCTestCase {
     func testMalformedJSONDegradesGracefully() {
         XCTAssertTrue(IPTVSportsChannelMatcher.parseESPNScoreboard(data: Data("{bad".utf8), league: .nfl).isEmpty)
     }
+
+    func testSportsPreferencesToggleMovePersistenceAndSortingByUserRank() throws {
+        let suite = "iptv-sports-prefs-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let profileID = "profile-a"
+        var prefs = IPTVSportsPreferencesStore.load(defaults: defaults, profileID: profileID)
+        XCTAssertEqual(prefs, .defaults)
+        XCTAssertEqual(prefs.filterBarLeagues.first, .all)
+
+        // Move F1 up into #1 rank and disable NHL and MLB
+        prefs = IPTVSportsPreferencesStore.toggling(.nhl, in: prefs)
+        prefs = IPTVSportsPreferencesStore.toggling(.mlb, in: prefs)
+        XCTAssertFalse(prefs.isEnabled(.nhl))
+        XCTAssertFalse(prefs.isEnabled(.mlb))
+        XCTAssertEqual(Array(prefs.settingsDisplayOrder.suffix(2)), [.mlb, .nhl])
+
+        while prefs.enabledRankedLeagues.first != .f1 {
+            prefs = IPTVSportsPreferencesStore.moving(.f1, delta: -1, in: prefs)
+        }
+        // Moving above rank 0 is a no-op
+        let clampedTop = IPTVSportsPreferencesStore.moving(.f1, delta: -1, in: prefs)
+        XCTAssertEqual(clampedTop, prefs)
+
+        // Move NBA right behind F1 at #2
+        while prefs.enabledRankedLeagues[1] != .nba {
+            prefs = IPTVSportsPreferencesStore.moving(.nba, delta: -1, in: prefs)
+        }
+
+        IPTVSportsPreferencesStore.save(prefs, defaults: defaults, profileID: profileID)
+        let reloaded = IPTVSportsPreferencesStore.load(defaults: defaults, profileID: profileID)
+        XCTAssertEqual(reloaded, prefs)
+        XCTAssertEqual(reloaded.enabledRankedLeagues.prefix(2), [.f1, .nba])
+        XCTAssertEqual(reloaded.filterBarLeagues.prefix(3), [.all, .f1, .nba])
+
+        // Re-enabling NHL puts it at the end of enabled leagues cleanly
+        let reenabled = IPTVSportsPreferencesStore.toggling(.nhl, in: reloaded)
+        XCTAssertTrue(reenabled.isEnabled(.nhl))
+        XCTAssertEqual(reenabled.enabledRankedLeagues.last, .nhl)
+        XCTAssertEqual(reenabled.settingsDisplayOrder.last, .mlb)
+
+        // Sorting matched events excludes disabled leagues and ranks live F1 ahead of earlier NBA,
+        // and NBA ahead of NFL, even within the same live state.
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let ch = IPTVBaseChannel(
+            id: "ch1", sourceID: UUID(), sourceName: "S", rawChannelID: "1", name: "Sports 1",
+            logoURL: nil, group: "Sports", category: "Sports", guideID: nil, brandColorIndex: 0,
+            logoText: "SP1", streamURL: URL(string: "https://example.test/1.m3u8")
+        )
+        let nbaEarly = IPTVSportsMatchedEvent(
+            event: IPTVSportsEvent(
+                id: "nba-1", league: .nba, name: "NBA Early", shortName: "NBA",
+                homeTeam: "A", awayTeam: "B", homeAbbrev: "A", awayAbbrev: "B",
+                homeScore: "10", awayScore: "12", homeLogoURL: nil, awayLogoURL: nil,
+                statusText: "Q1", state: .live, startDate: now.addingTimeInterval(-3600), broadcasts: []
+            ),
+            matchedChannels: [ch]
+        )
+        let f1Live = IPTVSportsMatchedEvent(
+            event: IPTVSportsEvent(
+                id: "f1-1", league: .f1, name: "F1 Grand Prix", shortName: "F1",
+                homeTeam: "Race", awayTeam: "", homeAbbrev: "F1", awayAbbrev: "",
+                homeScore: nil, awayScore: nil, homeLogoURL: nil, awayLogoURL: nil,
+                statusText: "Lap 20", state: .live, startDate: now.addingTimeInterval(-600), broadcasts: []
+            ),
+            matchedChannels: []
+        )
+        let nflUpcoming = IPTVSportsMatchedEvent(
+            event: IPTVSportsEvent(
+                id: "nfl-1", league: .nfl, name: "NFL Later", shortName: "NFL",
+                homeTeam: "C", awayTeam: "D", homeAbbrev: "C", awayAbbrev: "D",
+                homeScore: nil, awayScore: nil, homeLogoURL: nil, awayLogoURL: nil,
+                statusText: "7:00 PM", state: .upcoming, startDate: now.addingTimeInterval(1800), broadcasts: []
+            ),
+            matchedChannels: [ch]
+        )
+        let nbaUpcoming = IPTVSportsMatchedEvent(
+            event: IPTVSportsEvent(
+                id: "nba-2", league: .nba, name: "NBA Upcoming", shortName: "NBA2",
+                homeTeam: "E", awayTeam: "F", homeAbbrev: "E", awayAbbrev: "F",
+                homeScore: nil, awayScore: nil, homeLogoURL: nil, awayLogoURL: nil,
+                statusText: "8:00 PM", state: .upcoming, startDate: now.addingTimeInterval(3600), broadcasts: []
+            ),
+            matchedChannels: []
+        )
+        let disabledNHL = IPTVSportsMatchedEvent(
+            event: IPTVSportsEvent(
+                id: "nhl-1", league: .nhl, name: "NHL Hidden", shortName: "NHL",
+                homeTeam: "G", awayTeam: "H", homeAbbrev: "G", awayAbbrev: "H",
+                homeScore: "1", awayScore: "0", homeLogoURL: nil, awayLogoURL: nil,
+                statusText: "P1", state: .live, startDate: now, broadcasts: []
+            ),
+            matchedChannels: [ch]
+        )
+
+        let sorted = IPTVSportsChannelMatcher.sortMatchedEvents(
+            [nflUpcoming, disabledNHL, nbaEarly, nbaUpcoming, f1Live],
+            preferences: reloaded
+        )
+        XCTAssertEqual(sorted.map(\.event.id), ["f1-1", "nba-1", "nba-2", "nfl-1"])
+
+        // When only a single league remains enabled, `.all` pill is omitted cleanly
+        var onlyOne = IPTVSportsPreferences.defaults
+        for league in IPTVSportsLeague.fetchableLeagues where league != .ufc {
+            onlyOne = IPTVSportsPreferencesStore.toggling(league, in: onlyOne)
+        }
+        XCTAssertEqual(onlyOne.filterBarLeagues, [.ufc])
+
+        IPTVSportsPreferencesStore.removeAll(defaults: defaults, profileID: profileID)
+        XCTAssertEqual(IPTVSportsPreferencesStore.load(defaults: defaults, profileID: profileID), .defaults)
+    }
+
+    func testConfidentMatchRequiresBothGuideAndEPGAndWorksForUpcomingEvents() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let upcomingStart = now.addingTimeInterval(7200)
+        let sourceID = UUID()
+
+        let liveEvent = IPTVSportsEvent(
+            id: "nba:live-1",
+            league: .nba,
+            name: "Boston Celtics at Los Angeles Lakers",
+            shortName: "BOS @ LAL",
+            homeTeam: "Los Angeles Lakers",
+            awayTeam: "Boston Celtics",
+            homeAbbrev: "LAL",
+            awayAbbrev: "BOS",
+            homeScore: "94",
+            awayScore: "90",
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Q4",
+            state: .live,
+            startDate: now.addingTimeInterval(-3600),
+            broadcasts: ["Fox Sports 1"]
+        )
+        let upcomingConfident = IPTVSportsEvent(
+            id: "nba:up-1",
+            league: .nba,
+            name: "Miami Heat at Denver Nuggets",
+            shortName: "MIA @ DEN",
+            homeTeam: "Denver Nuggets",
+            awayTeam: "Miami Heat",
+            homeAbbrev: "DEN",
+            awayAbbrev: "MIA",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "10:00 PM",
+            state: .upcoming,
+            startDate: upcomingStart,
+            broadcasts: ["ESPN"]
+        )
+        let upcomingGuideOnly = IPTVSportsEvent(
+            id: "nba:up-0",
+            league: .nba,
+            name: "Phoenix Suns at Dallas Mavericks",
+            shortName: "PHX @ DAL",
+            homeTeam: "Dallas Mavericks",
+            awayTeam: "Phoenix Suns",
+            homeAbbrev: "DAL",
+            awayAbbrev: "PHX",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "9:30 PM",
+            state: .upcoming,
+            startDate: upcomingStart.addingTimeInterval(-1800),
+            broadcasts: ["ESPN"]
+        )
+
+        let fs1Channel = IPTVBaseChannel(
+            id: "fs1",
+            sourceID: sourceID,
+            sourceName: "US Sports",
+            rawChannelID: "fs1",
+            name: "FS1 HD",
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: "fs1.epg",
+            brandColorIndex: 0,
+            logoText: "FS1",
+            streamURL: URL(string: "https://example.test/fs1.m3u8")
+        )
+        let epgOnlyChannel = IPTVBaseChannel(
+            id: "tnt",
+            sourceID: sourceID,
+            sourceName: "US Sports",
+            rawChannelID: "tnt",
+            name: "TNT East",
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: "tnt.epg",
+            brandColorIndex: 1,
+            logoText: "TNT",
+            streamURL: URL(string: "https://example.test/tnt.m3u8")
+        )
+        let espnChannel = IPTVBaseChannel(
+            id: "espn",
+            sourceID: sourceID,
+            sourceName: "US Sports",
+            rawChannelID: "espn",
+            name: "ESPN",
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: "espn.epg",
+            brandColorIndex: 2,
+            logoText: "ESPN",
+            streamURL: URL(string: "https://example.test/espn.m3u8")
+        )
+
+        let guide: [String: [IPTVProgramme]] = [
+            "fs1.epg": [
+                IPTVProgramme(
+                    channelID: "fs1.epg",
+                    title: "NBA: Boston Celtics vs Los Angeles Lakers",
+                    start: now.addingTimeInterval(-3600),
+                    end: now.addingTimeInterval(3600)
+                )
+            ],
+            "tnt.epg": [
+                IPTVProgramme(
+                    channelID: "tnt.epg",
+                    title: "Boston Celtics vs Los Angeles Lakers",
+                    start: now.addingTimeInterval(-3600),
+                    end: now.addingTimeInterval(3600)
+                )
+            ],
+            "espn.epg": [
+                IPTVProgramme(
+                    channelID: "espn.epg",
+                    title: "Miami Heat at Denver Nuggets",
+                    start: upcomingStart,
+                    end: upcomingStart.addingTimeInterval(7200)
+                )
+            ]
+        ]
+
+        let matched = IPTVSportsChannelMatcher.match(
+            events: [liveEvent, upcomingGuideOnly, upcomingConfident],
+            channels: [epgOnlyChannel, fs1Channel, espnChannel],
+            guideByChannel: guide,
+            now: now
+        )
+
+        let liveResult = matched.first { $0.event.id == liveEvent.id }
+        XCTAssertNotNil(liveResult)
+        XCTAssertTrue(liveResult?.hasConfidentMatch == true)
+        XCTAssertEqual(liveResult?.channelMatches.first?.channel.id, fs1Channel.id)
+        XCTAssertEqual(liveResult?.channelMatches.first?.confidence, .confident)
+        XCTAssertEqual(liveResult?.channelMatches.first?.matchedBroadcast, "Fox Sports 1")
+        XCTAssertEqual(liveResult?.channelMatches.first?.matchedProgrammeTitle, "NBA: Boston Celtics vs Los Angeles Lakers")
+        XCTAssertEqual(liveResult?.channelMatches.last?.channel.id, epgOnlyChannel.id)
+        XCTAssertEqual(liveResult?.channelMatches.last?.confidence, .epg)
+
+        let upcomingResult = matched.first { $0.event.id == upcomingConfident.id }
+        XCTAssertEqual(upcomingResult?.hasConfidentMatch, true)
+        XCTAssertEqual(upcomingResult?.channelMatches.first?.confidence, .confident)
+
+        let guideOnlyResult = matched.first { $0.event.id == upcomingGuideOnly.id }
+        XCTAssertEqual(guideOnlyResult?.hasConfidentMatch, false)
+        XCTAssertEqual(guideOnlyResult?.channelMatches.first?.confidence, .guide)
+
+        let sorted = IPTVSportsChannelMatcher.sortMatchedEvents(matched, preferences: .defaults)
+        XCTAssertEqual(sorted.map(\.event.id), [liveEvent.id, upcomingConfident.id, upcomingGuideOnly.id])
+    }
+
+    func testParseESPNScoreboardTeamColors() throws {
+        let json = """
+        {
+          "events": [
+            {
+              "id": "402",
+              "name": "Miami Dolphins at Denver Broncos",
+              "shortName": "MIA @ DEN",
+              "date": "2026-12-06T21:05:00Z",
+              "competitions": [
+                {
+                  "status": {
+                    "type": {
+                      "state": "in",
+                      "shortDetail": "Halftime"
+                    }
+                  },
+                  "competitors": [
+                    {
+                      "homeAway": "home",
+                      "score": "20",
+                      "team": {
+                        "displayName": "Denver Broncos",
+                        "abbreviation": "DEN",
+                        "color": "0a2343",
+                        "alternateColor": "fc4c02"
+                      }
+                    },
+                    {
+                      "homeAway": "away",
+                      "score": "3",
+                      "team": {
+                        "displayName": "Miami Dolphins",
+                        "abbreviation": "MIA",
+                        "color": "008e97",
+                        "alternateColor": "fc4c02"
+                      }
+                    }
+                  ],
+                  "geoBroadcasts": [
+                    {
+                      "media": {
+                        "shortName": "Fox"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let events = IPTVSportsChannelMatcher.parseESPNScoreboard(data: Data(json.utf8), league: .nfl)
+        let event = try XCTUnwrap(events.first)
+        XCTAssertEqual(event.homeColorHex, "0a2343")
+        XCTAssertEqual(event.homeAlternateColorHex, "fc4c02")
+        XCTAssertEqual(event.awayColorHex, "008e97")
+        XCTAssertEqual(event.awayAlternateColorHex, "fc4c02")
+    }
+
+    func testTeamColorResolverSplitsAndFallbacks() {
+        // Distinct usable colors are preserved and overly bright colors are tone-mapped into matte range.
+        let bright = IPTVSportsTeamColorResolver.resolveSplitColors(
+            awayPrimaryHex: "0085ca",
+            awayAlternateHex: "000000",
+            homePrimaryHex: "4f2683",
+            homeAlternateHex: "ffc62f",
+            league: .nfl
+        )
+        let awayHSB = IPTVSportsTeamColorResolver.rgbToHSB(bright.away)
+        let homeHSB = IPTVSportsTeamColorResolver.rgbToHSB(bright.home)
+        XCTAssertLessThanOrEqual(awayHSB.b, 0.661)
+        XCTAssertGreaterThanOrEqual(homeHSB.b, 0.239)
+        XCTAssertGreaterThan(awayHSB.b, 0.4)
+        XCTAssertTrue(bright.away.blue > bright.away.red)
+        XCTAssertTrue(bright.home.red > bright.home.green && bright.home.blue > bright.home.green)
+
+        // Near-white primary falls back to usable alternate color.
+        let whitePrimary = IPTVSportsTeamColorResolver.resolveTeamPanelColor(
+            primaryHex: "ffffff",
+            alternateHex: "cc0000"
+        )
+        XCTAssertNotNil(whitePrimary)
+        if let whitePrimary {
+            XCTAssertGreaterThan(whitePrimary.red, 0.7)
+            XCTAssertLessThan(whitePrimary.green, 0.1)
+        }
+
+        // Ultra-dark primary with vibrant chromatic alternate prefers alternate (e.g. Broncos),
+        // while regular dark navy stays navy (e.g. Patriots).
+        let broncos = IPTVSportsTeamColorResolver.resolveTeamPanelColor(
+            primaryHex: "0a2343",
+            alternateHex: "fc4c02"
+        )
+        XCTAssertNotNil(broncos)
+        if let broncos {
+            XCTAssertGreaterThan(broncos.red, 0.9)
+            XCTAssertLessThan(broncos.blue, 0.1)
+        }
+
+        let patriots = IPTVSportsTeamColorResolver.resolveTeamPanelColor(
+            primaryHex: "002a5c",
+            alternateHex: "c60c30"
+        )
+        XCTAssertNotNil(patriots)
+        if let patriots {
+            XCTAssertGreaterThan(patriots.blue, patriots.red)
+        }
+
+        // Identical away and home colors are separated so the 50/50 split stays visible.
+        let identical = IPTVSportsTeamColorResolver.resolveSplitColors(
+            awayPrimaryHex: "00338d",
+            awayAlternateHex: "d50a0a",
+            homePrimaryHex: "00338d",
+            homeAlternateHex: nil,
+            league: .nfl
+        )
+        let dr = identical.away.red - identical.home.red
+        let dg = identical.away.green - identical.home.green
+        let db = identical.away.blue - identical.home.blue
+        XCTAssertGreaterThan(sqrt(dr * dr + dg * dg + db * db), 0.05)
+
+        // Nil or malformed hexes fall back cleanly to distinct league colors.
+        let malformed = IPTVSportsTeamColorResolver.resolveSplitColors(
+            awayPrimaryHex: "not-a-hex",
+            awayAlternateHex: nil,
+            homePrimaryHex: nil,
+            homeAlternateHex: "12",
+            league: .nba
+        )
+        XCTAssertNotEqual(malformed.away, malformed.home)
+    }
+
+    func testCardFormattingLiveStatusAndFooter() {
+        XCTAssertEqual(IPTVSportsCardFormatting.liveStatusText("Halftime"), "HALFTIME")
+        XCTAssertEqual(IPTVSportsCardFormatting.liveStatusText("5:53 - 2nd"), "5:53 · 2ND")
+        XCTAssertEqual(IPTVSportsCardFormatting.liveStatusText("  "), "LIVE")
+
+        XCTAssertEqual(
+            IPTVSportsCardFormatting.footerText(
+                league: .nfl,
+                broadcast: "Fox",
+                matchedChannelName: nil,
+                extraChannelCount: 0
+            ),
+            "NFL · FOX"
+        )
+        XCTAssertEqual(
+            IPTVSportsCardFormatting.footerText(
+                league: .nfl,
+                broadcast: "CBS",
+                matchedChannelName: nil,
+                extraChannelCount: 0
+            ),
+            "NFL · CBS"
+        )
+        XCTAssertEqual(
+            IPTVSportsCardFormatting.footerText(
+                league: .nfl,
+                broadcast: "Fox",
+                matchedChannelName: "FOX HD",
+                extraChannelCount: 1
+            ),
+            "NFL · FOX HD +1"
+        )
+        XCTAssertEqual(
+            IPTVSportsCardFormatting.footerText(
+                league: .nfl,
+                broadcast: nil,
+                matchedChannelName: nil,
+                extraChannelCount: 0
+            ),
+            "NFL"
+        )
+    }
+
+    func testESPNEventIDStripsLeaguePrefix() {
+        let prefixed = IPTVSportsEvent(
+            id: "nfl:401873103",
+            league: .nfl,
+            name: "Miami Dolphins at Denver Broncos",
+            shortName: "MIA @ DEN",
+            homeTeam: "Denver Broncos",
+            awayTeam: "Miami Dolphins",
+            homeAbbrev: "DEN",
+            awayAbbrev: "MIA",
+            homeScore: "20",
+            awayScore: "3",
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Halftime",
+            state: .live,
+            startDate: Date(),
+            broadcasts: ["Fox"]
+        )
+        XCTAssertEqual(prefixed.espnEventID, "401873103")
+
+        let unprefixed = IPTVSportsEvent(
+            id: "401999",
+            league: .nba,
+            name: "Game",
+            shortName: "GM",
+            homeTeam: "Home",
+            awayTeam: "Away",
+            homeAbbrev: "HOM",
+            awayAbbrev: "AWY",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "",
+            state: .upcoming,
+            startDate: Date(),
+            broadcasts: []
+        )
+        XCTAssertEqual(unprefixed.espnEventID, "401999")
+    }
+
+    func testParseESPNSummaryNFLStatsDrivesAndHeader() throws {
+        let json = """
+        {
+          "header": {
+            "competitions": [
+              {
+                "status": {
+                  "type": {
+                    "state": "in",
+                    "shortDetail": "Halftime"
+                  }
+                },
+                "competitors": [
+                  {
+                    "homeAway": "away",
+                    "score": "3",
+                    "team": { "abbreviation": "MIA" }
+                  },
+                  {
+                    "homeAway": "home",
+                    "score": "20",
+                    "team": { "abbreviation": "DEN" }
+                  }
+                ]
+              }
+            ]
+          },
+          "boxscore": {
+            "teams": [
+              {
+                "homeAway": "away",
+                "team": { "abbreviation": "MIA" },
+                "statistics": [
+                  { "name": "firstDowns", "label": "1st Downs", "displayValue": "7" },
+                  { "name": "thirdDownEff", "label": "3rd down efficiency", "displayValue": "2-7" },
+                  { "name": "totalYards", "label": "Total Yards", "displayValue": "128" },
+                  { "name": "netPassingYards", "label": "Passing", "displayValue": "91" },
+                  { "name": "rushingYards", "label": "Rushing", "displayValue": "37" },
+                  { "name": "turnovers", "label": "Turnovers", "displayValue": "1" },
+                  { "name": "interceptions", "label": "Interceptions thrown", "displayValue": "1" },
+                  { "name": "interceptions", "label": "Interceptions thrown", "displayValue": "99" }
+                ]
+              },
+              {
+                "homeAway": "home",
+                "team": { "abbreviation": "DEN" },
+                "statistics": [
+                  { "name": "firstDowns", "label": "1st Downs", "displayValue": "13" },
+                  { "name": "thirdDownEff", "label": "3rd down efficiency", "displayValue": "4-7" },
+                  { "name": "totalYards", "label": "Total Yards", "displayValue": "236" },
+                  { "name": "netPassingYards", "label": "Passing", "displayValue": "161" },
+                  { "name": "rushingYards", "label": "Rushing", "displayValue": "75" },
+                  { "name": "turnovers", "label": "Turnovers", "displayValue": "0" },
+                  { "name": "interceptions", "label": "Interceptions thrown", "displayValue": "0" }
+                ]
+              }
+            ]
+          },
+          "drives": {
+            "previous": [
+              {
+                "plays": [
+                  {
+                    "id": "p1",
+                    "clock": { "displayValue": "14:10" },
+                    "period": { "number": 2 },
+                    "text": "R.Harvey 5 yd run TOUCHDOWN.",
+                    "awayScore": 3,
+                    "homeScore": 20,
+                    "scoringPlay": true
+                  }
+                ]
+              }
+            ],
+            "current": {
+              "plays": [
+                {
+                  "id": "p2",
+                  "clock": { "displayValue": "12:32" },
+                  "period": { "number": 3 },
+                  "text": "B.Nix pass incomplete short left.",
+                  "awayScore": 3,
+                  "homeScore": 20,
+                  "scoringPlay": false
+                }
+              ]
+            }
+          }
+        }
+        """
+
+        let summary = IPTVSportsChannelMatcher.parseESPNSummary(
+            data: Data(json.utf8),
+            league: .nfl,
+            awayAbbrev: "MIA",
+            homeAbbrev: "DEN"
+        )
+
+        XCTAssertEqual(summary.liveAwayScore, "3")
+        XCTAssertEqual(summary.liveHomeScore, "20")
+        XCTAssertEqual(summary.liveStatusText, "Halftime")
+
+        XCTAssertEqual(
+            summary.stats.prefix(6).map { "\($0.label):\($0.awayValue)-\($0.homeValue)" },
+            [
+                "Total yards:128-236",
+                "Passing yards:91-161",
+                "Rushing yards:37-75",
+                "First downs:7-13",
+                "Third downs:2/7-4/7",
+                "Turnovers:1-0"
+            ]
+        )
+        XCTAssertEqual(summary.stats.last?.awayValue, "1")
+
+        XCTAssertEqual(summary.plays.count, 2)
+        let latest = try XCTUnwrap(summary.plays.first)
+        XCTAssertEqual(latest.id, "p2")
+        XCTAssertEqual(latest.period, "Q3")
+        XCTAssertEqual(latest.clock, "12:32")
+        XCTAssertEqual(latest.awayScore, "3")
+        XCTAssertEqual(latest.homeScore, "20")
+        XCTAssertFalse(latest.isScoringPlay)
+
+        let earlier = try XCTUnwrap(summary.plays.last)
+        XCTAssertEqual(earlier.id, "p1")
+        XCTAssertEqual(earlier.period, "Q2")
+        XCTAssertTrue(earlier.isScoringPlay)
+    }
+
+    func testParseESPNSummarySoccerStatsAndKeyEvents() throws {
+        let json = """
+        {
+          "boxscore": {
+            "teams": [
+              {
+                "homeAway": "away",
+                "team": { "abbreviation": "FUL" },
+                "statistics": [
+                  { "name": "possessionPct", "label": "Possession", "displayValue": "51.2" },
+                  { "name": "totalShots", "label": "SHOTS", "displayValue": "11" },
+                  { "name": "wonCorners", "label": "Corner Kicks", "displayValue": "4" }
+                ]
+              },
+              {
+                "homeAway": "home",
+                "team": { "abbreviation": "EVE" },
+                "statistics": [
+                  { "name": "possessionPct", "label": "Possession", "displayValue": "48.8" },
+                  { "name": "totalShots", "label": "SHOTS", "displayValue": "20" },
+                  { "name": "wonCorners", "label": "Corner Kicks", "displayValue": "11" }
+                ]
+              }
+            ]
+          },
+          "keyEvents": [
+            {
+              "id": "k1",
+              "clock": { "displayValue": "32'" },
+              "type": { "text": "Yellow Card" },
+              "text": "Yellow Card for Fulham."
+            },
+            {
+              "id": "k2",
+              "clock": { "displayValue": "68'" },
+              "type": { "text": "Goal" },
+              "text": "Goal! Everton 1, Fulham 1."
+            }
+          ]
+        }
+        """
+
+        let summary = IPTVSportsChannelMatcher.parseESPNSummary(
+            data: Data(json.utf8),
+            league: .premierLeague,
+            awayAbbrev: "FUL",
+            homeAbbrev: "EVE"
+        )
+
+        XCTAssertEqual(
+            summary.stats.map { "\($0.label):\($0.awayValue)-\($0.homeValue)" },
+            [
+                "Possession:51.2%-48.8%",
+                "Shots:11-20",
+                "Corner kicks:4-11"
+            ]
+        )
+
+        XCTAssertEqual(summary.plays.count, 2)
+        let goal = try XCTUnwrap(summary.plays.first)
+        XCTAssertEqual(goal.clock, "68'")
+        XCTAssertEqual(goal.period, "Goal")
+        XCTAssertTrue(goal.isScoringPlay)
+
+        let card = try XCTUnwrap(summary.plays.last)
+        XCTAssertFalse(card.isScoringPlay)
+    }
+
+    func testSearchChannelsMatchesNameEPGAndExcludesUnplayable() {
+        let srcID = UUID()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let unplayableFox = IPTVBaseChannel(
+            id: "fox-dead",
+            sourceID: srcID,
+            sourceName: "US",
+            rawChannelID: "0",
+            name: "FOX",
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: nil,
+            brandColorIndex: 0,
+            logoText: "FOX",
+            streamURL: nil
+        )
+        let containsFox = IPTVBaseChannel(
+            id: "us-fox",
+            sourceID: srcID,
+            sourceName: "US",
+            rawChannelID: "1",
+            name: "US: Fox Sports 1",
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: nil,
+            brandColorIndex: 1,
+            logoText: "FS1",
+            streamURL: URL(string: "https://example.test/fs1.m3u8")
+        )
+        let exactFox = IPTVBaseChannel(
+            id: "fox-exact",
+            sourceID: srcID,
+            sourceName: "US",
+            rawChannelID: "2",
+            name: "FOX",
+            logoURL: nil,
+            group: "Broadcast",
+            category: "Broadcast",
+            guideID: nil,
+            brandColorIndex: 2,
+            logoText: "FOX",
+            streamURL: URL(string: "https://example.test/fox.m3u8")
+        )
+        let epgBroncos = IPTVBaseChannel(
+            id: "tsn-epg",
+            sourceID: srcID,
+            sourceName: "CA",
+            rawChannelID: "3",
+            name: "TSN 2",
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: "tsn2.epg",
+            brandColorIndex: 3,
+            logoText: "TSN",
+            streamURL: URL(string: "https://example.test/tsn2.m3u8")
+        )
+
+        let guide: [String: [IPTVProgramme]] = [
+            "tsn2.epg": [
+                IPTVProgramme(
+                    channelID: "tsn2.epg",
+                    title: "NFL: Miami Dolphins at Denver Broncos",
+                    start: now.addingTimeInterval(-1800),
+                    end: now.addingTimeInterval(3600)
+                )
+            ]
+        ]
+
+        let foxResults = IPTVSportsChannelMatcher.searchChannels(
+            query: "fox",
+            in: [unplayableFox, containsFox, exactFox, epgBroncos],
+            guideByChannel: guide,
+            now: now
+        )
+        XCTAssertEqual(foxResults.map(\.id), ["fox-exact", "us-fox"])
+
+        let epgResults = IPTVSportsChannelMatcher.searchChannels(
+            query: "broncos",
+            in: [unplayableFox, containsFox, exactFox, epgBroncos],
+            guideByChannel: guide,
+            now: now
+        )
+        XCTAssertEqual(epgResults.map(\.id), ["tsn-epg"])
+    }
+
+    func testChannelMatcherRejectsFalsePositiveBroadcastAndSubstringMatches() {
+        let srcID = UUID()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        func makeChannel(
+            id: String,
+            name: String,
+            sourceName: String = "US",
+            group: String = "Sports",
+            category: String = "Sports",
+            guideID: String? = nil
+        ) -> IPTVBaseChannel {
+            IPTVBaseChannel(
+                id: id,
+                sourceID: srcID,
+                sourceName: sourceName,
+                rawChannelID: id,
+                name: name,
+                logoURL: nil,
+                group: group,
+                category: category,
+                guideID: guideID,
+                brandColorIndex: 0,
+                logoText: "TV",
+                streamURL: URL(string: "https://example.test/\(id).m3u8")
+            )
+        }
+
+        // 1. Basketball matchup "CB San..." must NOT match CBS, while real CBS affiliates and dedicated NFL stream DO match.
+        let panthersVikings = IPTVSportsEvent(
+            id: "nfl:panthers-vikings",
+            league: .nfl,
+            name: "Carolina Panthers at Minnesota Vikings",
+            shortName: "CAR @ MIN",
+            homeTeam: "Minnesota Vikings",
+            awayTeam: "Carolina Panthers",
+            homeAbbrev: "MIN",
+            awayAbbrev: "CAR",
+            homeScore: "20",
+            awayScore: "0",
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Halftime",
+            state: .live,
+            startDate: now.addingTimeInterval(-3600),
+            broadcasts: ["CBS"]
+        )
+
+        let basketballFalsePositive = makeChannel(
+            id: "rigas-cbsan",
+            name: "⏱️ Rīgas Zeļļi vs CB San Pablo Burgos",
+            sourceName: "Basketball",
+            group: "Basketball",
+            category: "Basketball"
+        )
+        let cbsSportsNetwork = makeChannel(id: "cbssn", name: "CBS Sports Network")
+        let cbsEast = makeChannel(id: "cbs-east", name: "US: CBS East HD")
+        let cbsGlued = makeChannel(id: "cbs-glued", name: "CBSHD")
+        let dedicatedNFL = makeChannel(id: "nfl-direct", name: "NFL: Panthers vs Vikings")
+
+        let cbsMatched = IPTVSportsChannelMatcher.match(
+            events: [panthersVikings],
+            channels: [basketballFalsePositive, cbsSportsNetwork, cbsEast, cbsGlued, dedicatedNFL],
+            guideByChannel: [:],
+            now: now
+        )
+        XCTAssertEqual(
+            Set(cbsMatched.first?.matchedChannels.map(\.id) ?? []),
+            Set(["cbs-east", "cbs-glued", "nfl-direct"])
+        )
+
+        // 2. FOX News must NOT match FOX; ESPN 2 must NOT match ESPN; FOX 5 New York HD and US: ESPN FHD DO match.
+        let foxNews = makeChannel(id: "fox-news", name: "FOX News HD")
+        let fox5 = makeChannel(id: "fox-5", name: "FOX 5 New York HD")
+        let espn2 = makeChannel(id: "espn-2", name: "US: ESPN 2 HD")
+        let espnMain = makeChannel(id: "espn-main", name: "US: ESPN FHD")
+
+        let dolphinsBroncos = IPTVSportsEvent(
+            id: "nfl:mia-den",
+            league: .nfl,
+            name: "Miami Dolphins at Denver Broncos",
+            shortName: "MIA @ DEN",
+            homeTeam: "Denver Broncos",
+            awayTeam: "Miami Dolphins",
+            homeAbbrev: "DEN",
+            awayAbbrev: "MIA",
+            homeScore: "20",
+            awayScore: "3",
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Halftime",
+            state: .live,
+            startDate: now.addingTimeInterval(-3600),
+            broadcasts: ["FOX"]
+        )
+        let foxMatched = IPTVSportsChannelMatcher.match(
+            events: [dolphinsBroncos],
+            channels: [foxNews, fox5],
+            guideByChannel: [:],
+            now: now
+        )
+        XCTAssertEqual(foxMatched.first?.matchedChannels.map(\.id), ["fox-5"])
+
+        let nbaOnESPN = IPTVSportsEvent(
+            id: "nba:phx-hou",
+            league: .nba,
+            name: "Phoenix Suns at Houston Rockets",
+            shortName: "PHX @ HOU",
+            homeTeam: "Houston Rockets",
+            awayTeam: "Phoenix Suns",
+            homeAbbrev: "HOU",
+            awayAbbrev: "PHX",
+            homeScore: "80",
+            awayScore: "75",
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Q4",
+            state: .live,
+            startDate: now.addingTimeInterval(-3600),
+            broadcasts: ["ESPN"]
+        )
+        let espnMatched = IPTVSportsChannelMatcher.match(
+            events: [nbaOnESPN],
+            channels: [espn2, espnMain],
+            guideByChannel: [:],
+            now: now
+        )
+        XCTAssertEqual(espnMatched.first?.matchedChannels.map(\.id), ["espn-main"])
+
+        // 3. Word-boundary team matching: "Movie Theatre" must NOT match "Miami Heat".
+        let theatreChannel = makeChannel(id: "theatre-ch", name: "Cinema HD", guideID: "theatre.epg")
+        let miamiHeatGame = IPTVSportsEvent(
+            id: "nba:mia-bos",
+            league: .nba,
+            name: "Miami Heat at Boston Celtics",
+            shortName: "MIA @ BOS",
+            homeTeam: "Boston Celtics",
+            awayTeam: "Miami Heat",
+            homeAbbrev: "BOS",
+            awayAbbrev: "MIA",
+            homeScore: "50",
+            awayScore: "48",
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Q2",
+            state: .live,
+            startDate: now.addingTimeInterval(-1800),
+            broadcasts: []
+        )
+        let theatreGuide: [String: [IPTVProgramme]] = [
+            "theatre.epg": [
+                IPTVProgramme(
+                    channelID: "theatre.epg",
+                    title: "Movie Theatre Classics",
+                    start: now.addingTimeInterval(-900),
+                    end: now.addingTimeInterval(3600)
+                )
+            ]
+        ]
+        let heatMatched = IPTVSportsChannelMatcher.match(
+            events: [miamiHeatGame],
+            channels: [theatreChannel],
+            guideByChannel: theatreGuide,
+            now: now
+        )
+        XCTAssertTrue(heatMatched.first?.matchedChannels.isEmpty == true)
+    }
+
+    func testParseESPNDateFormatsWithoutSeconds() throws {
+        let minuteOnly = try XCTUnwrap(IPTVSportsChannelMatcher.parseESPNDate("2026-12-08T01:15Z"))
+        let withSeconds = try XCTUnwrap(IPTVSportsChannelMatcher.parseESPNDate("2026-12-08T01:15:00Z"))
+        let withFractional = try XCTUnwrap(IPTVSportsChannelMatcher.parseESPNDate("2026-12-08T01:15:00.250Z"))
+
+        XCTAssertEqual(minuteOnly.timeIntervalSince1970, withSeconds.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertEqual(withFractional.timeIntervalSince1970, withSeconds.timeIntervalSince1970 + 0.25, accuracy: 0.001)
+        XCTAssertNil(IPTVSportsChannelMatcher.parseESPNDate(""))
+        XCTAssertNil(IPTVSportsChannelMatcher.parseESPNDate("not-a-date"))
+
+        let json = """
+        {
+          "events": [
+            {
+              "id": "g2",
+              "name": "Dallas Cowboys at Seattle Seahawks",
+              "shortName": "DAL @ SEA",
+              "date": "2026-12-08T01:15Z",
+              "competitions": [
+                {
+                  "status": { "type": { "state": "pre", "shortDetail": "12/7 - 8:15 PM EST" } },
+                  "competitors": []
+                }
+              ]
+            },
+            {
+              "id": "g1",
+              "name": "Charlotte Hornets at Toronto Raptors",
+              "shortName": "CHA @ TOR",
+              "date": "2026-12-08T00:00Z",
+              "competitions": [
+                {
+                  "status": { "type": { "state": "pre", "shortDetail": "12/7 - 7:00 PM EST" } },
+                  "competitors": []
+                }
+              ]
+            }
+          ]
+        }
+        """
+
+        let events = IPTVSportsChannelMatcher.parseESPNScoreboard(data: Data(json.utf8), league: .nba)
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0].startDate.timeIntervalSince1970 - events[1].startDate.timeIntervalSince1970, 4500, accuracy: 0.001)
+    }
 }

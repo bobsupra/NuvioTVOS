@@ -84,6 +84,11 @@ final class IPTVProfileCleanupTests: XCTestCase {
             let key = IPTVFavoritesStore.key(sourceID: src.id, channelID: "channel")
             IPTVFavoritesStore(defaults: defaults).save([key])
             IPTVRecentChannelStore(defaults: defaults).save(key)
+            let sports = IPTVSportsPreferences(
+                rankedLeagues: [.f1, .nba, .nfl],
+                disabledLeagues: [.nhl, .mlb]
+            )
+            IPTVSportsPreferencesStore.save(sports, defaults: defaults, profileID: id)
         }
         return (removedSource, keptSource)
     }
@@ -94,10 +99,17 @@ final class IPTVProfileCleanupTests: XCTestCase {
         XCTAssertEqual(try store.load(profileID: removed), [], "a reused id must not inherit the sources", file: file, line: line)
         XCTAssertTrue(IPTVFavoritesStore(defaults: ProfileSettings.store(for: removed)).load().isEmpty, file: file, line: line)
         XCTAssertNil(IPTVRecentChannelStore(defaults: ProfileSettings.store(for: removed)).load(), file: file, line: line)
+        XCTAssertEqual(IPTVSportsPreferencesStore.load(defaults: ProfileSettings.store(for: removed), profileID: removed), .defaults, file: file, line: line)
 
         XCTAssertEqual(try store.load(profileID: kept), [keptSource], file: file, line: line)
         XCTAssertEqual(IPTVFavoritesStore(defaults: ProfileSettings.store(for: kept)).load().count, 1, file: file, line: line)
         XCTAssertNotNil(IPTVRecentChannelStore(defaults: ProfileSettings.store(for: kept)).load(), file: file, line: line)
+        XCTAssertEqual(
+            IPTVSportsPreferencesStore.load(defaults: ProfileSettings.store(for: kept), profileID: kept).disabledLeagues,
+            [.nhl, .mlb],
+            file: file,
+            line: line
+        )
     }
 
     func testAProfileRemovedBySyncTakesItsIPTVSourcesAlong() throws {

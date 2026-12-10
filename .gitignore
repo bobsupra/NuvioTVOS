@@ -39,6 +39,7 @@ scripts/scrape_android_compose_animation_docs.py
 tools
 AGENTS.md
 server
+__pycache__/
 
 # Local Android TV reference checkout; this tvOS repository does not track it
 /NuvioTVandroid/

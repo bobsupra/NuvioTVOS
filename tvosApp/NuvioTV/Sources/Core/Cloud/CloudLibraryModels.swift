@@ -75,9 +75,116 @@ protocol CloudLibraryProvider {
     func resolvePlayback(apiKey: String, item: CloudItem, file: CloudFile) async -> CloudPlaybackResult
 }
 
+/// Resolved cloud file ready for playback, preserving parsed episode/title
+/// metadata alongside the original release filename and file size.
+struct CloudPlaybackSelection: Equatable, Sendable {
+    let url: URL
+    let meta: NuvioMeta
+    let subtitle: String
+    let filename: String?
+    let videoSize: Int64?
+    let episodes: [NuvioVideo]
+    let currentEpisode: NuvioVideo?
+
+    init(
+        url: URL,
+        meta: NuvioMeta,
+        subtitle: String,
+        filename: String?,
+        videoSize: Int64?,
+        episodes: [NuvioVideo] = [],
+        currentEpisode: NuvioVideo? = nil
+    ) {
+        self.url = url
+        self.meta = meta
+        self.subtitle = subtitle
+        self.filename = filename
+        self.videoSize = videoSize
+        self.episodes = episodes
+        self.currentEpisode = currentEpisode
+    }
+
+    func applyingResolvedMetadata(
+        _ resolvedMeta: NuvioMeta,
+        season: Int?,
+        episode: Int?
+    ) -> CloudPlaybackSelection {
+        let posterEnsured = MetadataFallbackResolver.ensurePosterIfIMDbPresent(resolvedMeta)
+        let videos = posterEnsured.isSeries ? (posterEnsured.videos ?? []) : []
+        let matchedEpisode: NuvioVideo? = {
+            guard let season, let episode else { return nil }
+            return videos.first { $0.season == season && $0.episode == episode }
+        }()
+        let nextSubtitle: String = {
+            guard let season, let episode else { return subtitle }
+            if let epTitle = matchedEpisode?.title.trimmingCharacters(in: .whitespacesAndNewlines),
+               !epTitle.isEmpty,
+               epTitle.caseInsensitiveCompare("TBA") != .orderedSame {
+                return "S\(season) · E\(episode) · \(epTitle)"
+            }
+            return subtitle.isEmpty ? "S\(season) · E\(episode)" : subtitle
+        }()
+        return CloudPlaybackSelection(
+            url: url,
+            meta: posterEnsured,
+            subtitle: nextSubtitle,
+            filename: filename,
+            videoSize: videoSize,
+            episodes: videos,
+            currentEpisode: matchedEpisode
+        )
+    }
+}
+
+enum CloudPlaybackMetadataResolver {
+    static func resolve(
+        for selection: CloudPlaybackSelection,
+        itemName: String,
+        timeoutSeconds: TimeInterval? = MetadataFallbackResolver.defaultTimeoutSeconds,
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String? = { tmdbId, type in
+            await CinemetaCatalogRepository.resolveImdbFromTmdb(tmdbId: tmdbId, type: type)
+        },
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String? = { title, year, isSeries in
+            await CinemetaCatalogRepository.resolveBestImdbFromCinemetaSearch(
+                title: title,
+                year: year,
+                isSeries: isSeries
+            )
+        },
+        fetchMetadata: @escaping @Sendable (String, String) async -> NuvioMeta? = { id, type in
+            try? await CinemetaCatalogRepository().getMetadata(id: id, type: type)
+        }
+    ) async -> CloudPlaybackSelection {
+        let resolved = await MetadataFallbackResolver.resolve(
+            id: selection.meta.id,
+            type: selection.meta.type,
+            baseMeta: selection.meta,
+            filename: selection.filename,
+            extraTitles: [itemName],
+            timeoutSeconds: timeoutSeconds,
+            resolveTmdbToImdb: resolveTmdbToImdb,
+            resolveTitleToImdb: resolveTitleToImdb,
+            fetchMetadata: fetchMetadata
+        )
+        guard let resolved else { return selection }
+        let numbers = EpisodeTagResolver.episodeNumbers(in: selection.subtitle)
+            ?? selection.filename.flatMap { EpisodeTagResolver.episodeNumbers(in: $0) }
+            ?? EpisodeTagResolver.episodeNumbers(in: itemName)
+        return selection.applyingResolvedMetadata(
+            resolved,
+            season: numbers?.season,
+            episode: numbers?.episode
+        )
+    }
+}
+
 // MARK: - Playback bridge
 
 extension NuvioMeta {
+    private static let cloudVideoExtensions: Set<String> = [
+        "mkv", "mp4", "avi", "mov", "webm", "ts", "m4v", "wmv", "iso", "img", "mpg", "mpeg", "flv", "m2ts"
+    ]
+
     /// A minimal placeholder meta so a raw cloud file can flow through the
     /// player, which is built around `NuvioMeta`. There's no catalog metadata
     /// for an arbitrary account file, so only the id/name/type are meaningful.
@@ -87,6 +194,62 @@ extension NuvioMeta {
             logoUrl: nil, imdbId: nil, tmdbId: nil, type: "movie", year: nil, genres: nil,
             rating: nil, releaseInfo: nil, runtime: nil, cast: nil, director: nil,
             writer: nil, certification: nil, country: nil, released: nil
+        )
+    }
+
+    static func cloudSelection(
+        url: URL,
+        itemName: String,
+        file: CloudFile,
+        resolvedFilename: String?,
+        resolvedVideoSize: Int64?
+    ) -> CloudPlaybackSelection {
+        let trimmedResolved = resolvedFilename?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveFilename = (trimmedResolved?.isEmpty == false ? trimmedResolved! : file.name)
+        let ext = (effectiveFilename as NSString).pathExtension.lowercased()
+        let parseInput = cloudVideoExtensions.contains(ext) ? effectiveFilename : "\(effectiveFilename).mkv"
+        let parsed = MediaFilenameParser.parse(filename: parseInput, parentPath: itemName)
+        let fallbackSE = EpisodeTagResolver.episodeNumbers(in: effectiveFilename)
+            ?? EpisodeTagResolver.episodeNumbers(in: itemName)
+        let season = parsed?.season ?? fallbackSE?.season
+        let episode = parsed?.episode ?? fallbackSE?.episode
+        let isSeries = (parsed?.isSeries == true) || (season != nil && episode != nil)
+        let title = parsed?.title ?? effectiveFilename
+        let year = parsed?.year
+        let subtitle: String = {
+            if isSeries, let season, let episode {
+                return "S\(season) · E\(episode)"
+            }
+            return ""
+        }()
+        let meta = NuvioMeta(
+            id: "cloud:\(file.id)",
+            name: title,
+            description: nil,
+            posterUrl: nil,
+            backgroundUrl: nil,
+            logoUrl: nil,
+            imdbId: nil,
+            tmdbId: nil,
+            type: isSeries ? "series" : "movie",
+            year: year,
+            genres: nil,
+            rating: nil,
+            releaseInfo: year.map(String.init),
+            runtime: nil,
+            cast: nil,
+            director: nil,
+            writer: nil,
+            certification: nil,
+            country: nil,
+            released: nil
+        )
+        return CloudPlaybackSelection(
+            url: url,
+            meta: meta,
+            subtitle: subtitle,
+            filename: effectiveFilename,
+            videoSize: resolvedVideoSize ?? file.sizeBytes
         )
     }
 }

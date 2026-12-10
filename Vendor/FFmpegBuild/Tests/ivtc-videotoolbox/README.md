@@ -9,7 +9,7 @@ They come from AetherEngine issue 1108 (classicjazz) and run on macOS only, beca
 The scripts expect this next to each other:
 
 ```
-<dir>/ffmpeg-src      FFmpeg n8.1.3 with patches/bwdif-videotoolbox.patch and patches/ivtc-videotoolbox.patch applied
+<dir>/ffmpeg-src      FFmpeg at the pinned tag (n9.1) with every build.sh patch applied, or at least bwdif-videotoolbox and ivtc-videotoolbox
 <dir>/ivtc-tests      a copy of this folder, with a fixtures/ folder inside
 ```
 
@@ -22,4 +22,6 @@ The scripts expect this next to each other:
 
 `timing-engine.sh` compares AetherEngine's GPU-engine chain with CPU and GPU cadence filters. `platform-compile.sh` compiles the kernels and wrappers for every Apple platform.
 
-Last run: 2026-11-22 on an M1, harness 0 differences, matrix 63 of 63 identical.
+Last run: 2026-12-04 on an M1 against n9.1, harness 0 differences (fieldmatch 15000 cases, decimate 288), matrix 63 of 63 identical. Before that: 2026-11-22 against n8.1.3, same result.
+
+n9.1 changed three things in `vf_fieldmatch.c` and one in `vf_decimate.c`. `compare_fields` stops at `y < height - 1 - fbase` (`20ef677352`); `fbase` is 1 or 2, so on the even plane heights the GPU filter accepts it runs as often as before, and the kernels did not change. The new height bound (`3e6cf7803c`) is copied into `fieldmatch_videotoolbox`. The chroma marking (`6760d6b338`) only runs with `chroma=1`, which the GPU filter refuses. `decimate_videotoolbox` already had the chroma block bound of `590fb407b0`.
