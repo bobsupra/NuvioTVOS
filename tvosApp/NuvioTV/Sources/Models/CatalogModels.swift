@@ -425,18 +425,48 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
     }
 
+    /// Localized media type label ("Movie" / "Series" / "Anime") for display.
+    var localizedTypeLabel: String {
+        switch type.lowercased() {
+        case "movie":
+            return L10n.string("type_movie", fallback: "Movie")
+        case "series", "tv", "show", "tvshow":
+            return L10n.string("type_series", fallback: "Series")
+        case "anime":
+            return L10n.string("type_anime", fallback: "Anime")
+        default:
+            return type.capitalized
+        }
+    }
+
     /// Release status badge text ("ONGOING" / "ENDED" / "RELEASED"); shared by the details header
     /// and the Home hero.
     var statusBadgeLabel: String? {
         if let status = status?.trimmingCharacters(in: .whitespacesAndNewlines), !status.isEmpty {
             let lower = status.lowercased()
-            if lower == "continuing" || lower == "returning series" {
-                return "ONGOING"
+            switch lower {
+            case "continuing", "returning series", "ongoing":
+                return L10n.string("tvos_status_ongoing", fallback: "ONGOING")
+            case "ended":
+                return L10n.string("tvos_status_ended", fallback: "ENDED")
+            case "canceled", "cancelled":
+                return L10n.string("tvos_status_canceled", fallback: "CANCELED")
+            case "in production":
+                return L10n.string("tvos_status_in_production", fallback: "IN PRODUCTION")
+            case "planned":
+                return L10n.string("tvos_status_planned", fallback: "PLANNED")
+            case "pilot":
+                return L10n.string("tvos_status_pilot", fallback: "PILOT")
+            case "rumored":
+                return L10n.string("tvos_status_rumored", fallback: "RUMORED")
+            case "released":
+                return L10n.string("tvos_status_released", fallback: "RELEASED")
+            default:
+                return status.uppercased()
             }
-            return status.uppercased()
         }
         if !isSeries && (released != nil || year != nil || releaseInfo != nil) {
-            return "RELEASED"
+            return L10n.string("tvos_status_released", fallback: "RELEASED")
         }
         return nil
     }
@@ -502,6 +532,71 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
             status: resolvedStatus,
             videos: (videos?.isEmpty == false ? videos : nil) ?? fullMeta.videos,
             trailerYtIds: trailerYtIds,
+            trailerStreams: (trailerStreams?.isEmpty == false ? trailerStreams : nil) ?? fullMeta.trailerStreams,
+            externalRatings: externalRatings ?? fullMeta.externalRatings,
+            posterShape: posterShape ?? fullMeta.posterShape,
+            isFromAddon: isFromAddon ?? fullMeta.isFromAddon,
+            landscapePosterUrl: resolvedLandscape
+        )
+    }
+
+    /// Merges full metadata into a placeholder or partial card (such as Cloud
+    /// files or library items without server artwork), filling missing posters,
+    /// external IDs, descriptions, credits, and episode guides while keeping
+    /// the current content identity by default.
+    func enrichingMissingMetadata(
+        from fullMeta: NuvioMeta,
+        preservingID: Bool = true
+    ) -> NuvioMeta {
+        guard preservingID else { return fullMeta }
+
+        let currentPoster = trimmedNonEmpty(posterUrl)
+        let currentBackground = trimmedNonEmpty(backgroundUrl)
+        let currentLandscape = trimmedNonEmpty(landscapePosterUrl)
+        let currentLogo = trimmedNonEmpty(logoUrl)
+        let currentImdb = trimmedNonEmpty(imdbId)
+        let resolvedPoster = currentPoster ?? trimmedNonEmpty(fullMeta.posterUrl)
+        let resolvedBackground = currentBackground ?? trimmedNonEmpty(fullMeta.backgroundUrl)
+        let resolvedLandscape = currentLandscape ?? trimmedNonEmpty(fullMeta.landscapePosterUrl)
+        let resolvedLogo = currentLogo ?? trimmedNonEmpty(fullMeta.logoUrl)
+        let resolvedImdb = currentImdb ?? trimmedNonEmpty(fullMeta.imdbId)
+        let resolvedName: String = {
+            if let candidate = trimmedNonEmpty(fullMeta.name),
+               currentPoster == nil && currentImdb == nil {
+                return candidate
+            }
+            return trimmedNonEmpty(name) ?? trimmedNonEmpty(fullMeta.name) ?? name
+        }()
+        let resolvedVideos = (videos?.isEmpty == false ? videos : nil) ?? fullMeta.videos
+        let resolvedType = (trimmedNonEmpty(type) == nil || (NuvioMeta.isSeriesType(fullMeta.type) && resolvedVideos?.isEmpty == false))
+            ? fullMeta.type
+            : type
+
+        return NuvioMeta(
+            id: id,
+            name: resolvedName,
+            description: trimmedNonEmpty(description) ?? trimmedNonEmpty(fullMeta.description),
+            posterUrl: resolvedPoster,
+            backgroundUrl: resolvedBackground,
+            logoUrl: resolvedLogo,
+            imdbId: resolvedImdb,
+            tmdbId: tmdbId ?? fullMeta.tmdbId,
+            type: resolvedType,
+            year: year ?? fullMeta.year,
+            genres: (genres?.isEmpty == false ? genres : nil) ?? fullMeta.genres,
+            rating: rating ?? fullMeta.rating,
+            releaseInfo: trimmedNonEmpty(releaseInfo) ?? trimmedNonEmpty(fullMeta.releaseInfo),
+            runtime: trimmedNonEmpty(runtime) ?? trimmedNonEmpty(fullMeta.runtime),
+            cast: (cast?.isEmpty == false ? cast : nil) ?? fullMeta.cast,
+            director: (director?.isEmpty == false ? director : nil) ?? fullMeta.director,
+            writer: (writer?.isEmpty == false ? writer : nil) ?? fullMeta.writer,
+            certification: trimmedNonEmpty(certification) ?? trimmedNonEmpty(fullMeta.certification),
+            country: trimmedNonEmpty(country) ?? trimmedNonEmpty(fullMeta.country),
+            language: trimmedNonEmpty(language) ?? trimmedNonEmpty(fullMeta.language),
+            released: trimmedNonEmpty(released) ?? trimmedNonEmpty(fullMeta.released),
+            status: trimmedNonEmpty(status) ?? trimmedNonEmpty(fullMeta.status),
+            videos: resolvedVideos,
+            trailerYtIds: (trailerYtIds?.isEmpty == false ? trailerYtIds : nil) ?? fullMeta.trailerYtIds,
             trailerStreams: (trailerStreams?.isEmpty == false ? trailerStreams : nil) ?? fullMeta.trailerStreams,
             externalRatings: externalRatings ?? fullMeta.externalRatings,
             posterShape: posterShape ?? fullMeta.posterShape,
@@ -621,6 +716,41 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
             )
         }
         return resolved
+    }
+
+    func withPosterUrl(_ newPosterUrl: String?) -> NuvioMeta {
+        guard posterUrl != newPosterUrl else { return self }
+        return NuvioMeta(
+            id: id,
+            name: name,
+            description: description,
+            posterUrl: newPosterUrl,
+            backgroundUrl: backgroundUrl,
+            logoUrl: logoUrl,
+            imdbId: imdbId,
+            tmdbId: tmdbId,
+            type: type,
+            year: year,
+            genres: genres,
+            rating: rating,
+            releaseInfo: releaseInfo,
+            runtime: runtime,
+            cast: cast,
+            director: director,
+            writer: writer,
+            certification: certification,
+            country: country,
+            language: language,
+            released: released,
+            status: status,
+            videos: videos,
+            trailerYtIds: trailerYtIds,
+            trailerStreams: trailerStreams,
+            externalRatings: externalRatings,
+            posterShape: posterShape,
+            isFromAddon: isFromAddon,
+            landscapePosterUrl: landscapePosterUrl
+        )
     }
 
     func withImdbId(_ newImdbId: String?) -> NuvioMeta {
@@ -936,13 +1066,13 @@ enum CustomPosterScreen: String, CaseIterable, Hashable, Identifiable, Sendable 
 
     var title: String {
         switch self {
-        case .home: return "Home"
-        case .continueWatching: return "Continue Watching"
-        case .collections: return "Collections"
-        case .library: return "Library"
-        case .search: return "Search"
-        case .details: return "Details"
-        case .tvRecommendations: return "TV Recommendations"
+        case .home: return L10n.string("nav_home", fallback: "Home")
+        case .continueWatching: return L10n.string("home_continue_watching", fallback: "Continue Watching")
+        case .collections: return L10n.string("tmdb_collections_title", fallback: "Collections")
+        case .library: return L10n.string("nav_library", fallback: "Library")
+        case .search: return L10n.string("nav_search", fallback: "Search")
+        case .details: return L10n.string("action_details", fallback: "Details")
+        case .tvRecommendations: return L10n.string("tvos_custom_poster_tv_recommendations", fallback: "TV Recommendations")
         }
     }
 
@@ -3554,6 +3684,49 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
         case upNextSeedSeason
     }
 
+    /// Returns a copy with missing metadata/artwork filled from `resolvedMeta`,
+    /// preserving playback identity, stream URL, and resume progress.
+    func enrichingMetadata(from resolvedMeta: NuvioMeta, compactMeta: Bool = false) -> ContinueWatchingItem {
+        let mergedMeta = meta.enrichingMissingMetadata(from: resolvedMeta, preservingID: true)
+        let persistedMeta = compactMeta ? mergedMeta.persistenceSnapshot : mergedMeta
+        let numbers = episodeNumbers
+        let matchedEpisode = numbers.flatMap { num in
+            mergedMeta.videos?.first { $0.season == num.season && $0.episode == num.episode }
+        }
+        let cleanTitle = matchedEpisode?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validTitle = cleanTitle.flatMap {
+            ($0.isEmpty || $0.caseInsensitiveCompare("TBA") == .orderedSame) ? nil : $0
+        }
+        let currentTitle = episodeTitleOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nextTitle = (currentTitle.isEmpty || currentTitle.caseInsensitiveCompare("TBA") == .orderedSame)
+            ? (validTitle ?? episodeTitleOverride)
+            : episodeTitleOverride
+        let currentOverview = episodeOverviewOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nextOverview = currentOverview.isEmpty
+            ? (matchedEpisode?.overview ?? episodeOverviewOverride)
+            : episodeOverviewOverride
+        let currentThumbnail = episodeThumbnailOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nextThumbnail = currentThumbnail.isEmpty
+            ? (matchedEpisode?.thumbnail ?? episodeThumbnailOverride)
+            : episodeThumbnailOverride
+
+        return ContinueWatchingItem(
+            meta: persistedMeta,
+            streamUrl: streamUrl,
+            position: position,
+            duration: duration,
+            lastWatchedAt: lastWatchedAt,
+            season: season,
+            episode: episode,
+            released: released ?? matchedEpisode?.released,
+            episodeTitleOverride: nextTitle,
+            episodeOverviewOverride: nextOverview,
+            episodeThumbnailOverride: nextThumbnail,
+            isUpNext: isUpNext,
+            upNextSeedSeason: upNextSeedSeason
+        )
+    }
+
     /// Episode numbers for display, plus the guide entry they point at. Entries
     /// saved before episode tracking have nil season/episode; for those, fall
     /// back to a stream filename tag when possible, then to the first playable
@@ -4510,6 +4683,30 @@ enum ContinueWatchingStore {
 
     private static func episodeText(_ value: String?) -> String {
         value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// Upgrades any existing Continue Watching row matching `resolvedMeta` with
+    /// newly discovered artwork, IDs, or episode metadata while preserving
+    /// playback identity and resume position.
+    @discardableResult
+    static func enrichArtwork(with resolvedMeta: NuvioMeta) -> Bool {
+        let current = items()
+        guard !current.isEmpty else { return false }
+
+        var changed = false
+        let updated: [ContinueWatchingItem] = current.map { item in
+            guard item.meta.id == resolvedMeta.id || WatchedStore.sameContent(item.meta, resolvedMeta) else {
+                return item
+            }
+            let candidate = item.enrichingMetadata(from: resolvedMeta)
+            if candidate != item {
+                changed = true
+            }
+            return candidate
+        }
+
+        guard changed else { return false }
+        return persist(updated)
     }
 
     /// Removes a title from the rendered row.

@@ -2312,14 +2312,15 @@ struct ContentView: View {
     /// point still applies — Details' play path looks it up per episode.
     private func playContinueWatchingManually(_ item: ContinueWatchingItem) {
         let episode = Self.manualPlaybackEpisode(for: item)
+        let targetId = item.meta.id.lowercased().hasPrefix("cloud:") ? item.meta.streamId : item.meta.id
         withAnimation(.easeInOut(duration: 0.28)) {
             continueWatchingMenuItem = nil
             reopenStreamPickerOnDetails = true
             reopenStreamPickerEpisode = episode
             reopenStreamPickerResumePosition = Self.resumePosition(for: item)
             openDetailsRoot(
-                id: item.meta.id, type: item.meta.type,
-                collectionContext: collectionContext(id: item.meta.id, type: item.meta.type, resuming: true)
+                id: targetId, type: item.meta.type,
+                collectionContext: collectionContext(id: targetId, type: item.meta.type, resuming: true)
             )
         }
     }
@@ -3563,10 +3564,13 @@ struct ContentView: View {
                 resumePlayback(item)
             },
             onNavigateToContinueWatchingDetails: { id, type in
+                let resolvedId = Self.continueWatchingItem(forShelfID: id).map { item in
+                    item.meta.id.lowercased().hasPrefix("cloud:") ? item.meta.streamId : id
+                } ?? id
                 withAnimation(.easeInOut(duration: 0.28)) {
                     openDetailsRoot(
-                        id: id, type: type,
-                        collectionContext: collectionContext(id: id, type: type, resuming: true)
+                        id: resolvedId, type: type,
+                        collectionContext: collectionContext(id: resolvedId, type: type, resuming: true)
                     )
                 }
             },
@@ -3596,18 +3600,7 @@ struct ContentView: View {
                 }
             },
             onPlayCloudFile: { selection in
-                playbackEpisodes = []
-                playbackCurrentEpisode = nil
-                presentPlayback(
-                    url: selection.url,
-                    meta: selection.meta,
-                    subtitle: selection.subtitle,
-                    externalSubtitles: [],
-                    resumeFrom: nil,
-                    origin: .cloudLibrary,
-                    filename: selection.filename ?? selection.meta.name,
-                    videoSize: selection.videoSize
-                )
+                playCloudSelection(selection)
             },
             onPlayLiveChannel: { url, meta, headers, liveProgrammes in
                 playbackEpisodes = []
@@ -3825,6 +3818,21 @@ struct ContentView: View {
         )
     }
 
+    private func playCloudSelection(_ selection: CloudPlaybackSelection) {
+        playbackEpisodes = selection.episodes
+        playbackCurrentEpisode = selection.currentEpisode
+        presentPlayback(
+            url: selection.url,
+            meta: selection.meta,
+            subtitle: selection.subtitle,
+            externalSubtitles: [],
+            resumeFrom: nil,
+            origin: .cloudLibrary,
+            filename: selection.filename ?? selection.meta.name,
+            videoSize: selection.videoSize
+        )
+    }
+
     private func cloudLibraryScreen() -> some View {
         let activeProfileId = profileViewModel.activeProfile?.id
         return CloudLibraryView(
@@ -3834,18 +3842,7 @@ struct ContentView: View {
                       profileViewModel?.activeProfile?.id == activeProfileId else {
                     return
                 }
-                playbackEpisodes = []
-                playbackCurrentEpisode = nil
-                presentPlayback(
-                    url: selection.url,
-                    meta: selection.meta,
-                    subtitle: selection.subtitle,
-                    externalSubtitles: [],
-                    resumeFrom: nil,
-                    origin: .cloudLibrary,
-                    filename: selection.filename ?? selection.meta.name,
-                    videoSize: selection.videoSize
-                )
+                playCloudSelection(selection)
             },
             onBack: {
                 withAnimation(.easeInOut(duration: 0.24)) {
@@ -5945,7 +5942,9 @@ private struct TVMainTabView: View {
     /// Name shown on the profile tab, mirroring the sidebar header's
     /// display-name logic.
     private var profileTabTitle: String {
-        guard let displayedProfile else { return "Nuvio Guest" }
+        guard let displayedProfile else {
+            return L10n.string("tvos_settings_nuvio_guest", fallback: "Nuvio Guest")
+        }
         return ProfileDisplayName.resolve(profile: displayedProfile, settingsName: settingsProfileName)
     }
 
@@ -15150,6 +15149,12 @@ enum TVHomeCatalogOrder {
         HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogDeleted)
         HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogAddonManifestOrder)
         ProfileSettings.current.removeObject(forKey: SettingsKey.homeCatalogTitles)
+        if ProfileSettings.current.object(forKey: SettingsKey.homeCatalogDisabledAddonIDs) != nil {
+            ProfileSettings.current.removeObject(forKey: SettingsKey.homeCatalogDisabledAddonIDs)
+        }
+        if ProfileSettings.current.object(forKey: SettingsKey.homeCatalogDisabledAddonNames) != nil {
+            ProfileSettings.current.removeObject(forKey: SettingsKey.homeCatalogDisabledAddonNames)
+        }
         let storageKey = snapshotStorageKey(for: ProfileSettings.current)
         LargePayloadStore.remove(key: storageKey, directory: snapshotDirectoryName)
         invalidateSnapshotCache(for: storageKey)
@@ -16485,6 +16490,7 @@ enum TVPlayerButton: String, CaseIterable, Identifiable {
     case subtitles
     case audio
     case speed
+    case engine
 
     var id: String { rawValue }
 
@@ -16496,6 +16502,7 @@ enum TVPlayerButton: String, CaseIterable, Identifiable {
         case "subtitles": self = .subtitles
         case "audio": self = .audio
         case "speed": self = .speed
+        case "engine": self = .engine
         default: return nil
         }
     }
@@ -16514,6 +16521,8 @@ enum TVPlayerButton: String, CaseIterable, Identifiable {
             return L10n.string("tvos_settings_player_audio", fallback: "Audio & Sound Button")
         case .speed:
             return L10n.string("tvos_settings_player_speed", fallback: "Playback Speed Button")
+        case .engine:
+            return L10n.string("tvos_settings_player_engine_switch", fallback: "Engine Switch Button")
         }
     }
 }
@@ -16521,7 +16530,7 @@ enum TVPlayerButton: String, CaseIterable, Identifiable {
 /// Profile-scoped ordering for the player controls row.
 enum TVPlayerButtonOrder {
     static let changedNotification = Notification.Name("nuvio.tv.playerButtonOrder.changed")
-    static let defaultOrder: [TVPlayerButton] = [.pip, .episodes, .sources, .subtitles, .audio, .speed]
+    static let defaultOrder: [TVPlayerButton] = [.pip, .episodes, .sources, .subtitles, .audio, .speed, .engine]
 
     static func currentOrder(in settings: UserDefaults = ProfileSettings.current) -> [TVPlayerButton] {
         var result: [TVPlayerButton] = []
@@ -18361,6 +18370,7 @@ enum AppCacheManager {
 
         // 2. Wipe catalog order & snapshots
         TVHomeCatalogOrder.clearOrder()
+        AddonCatalogRemovalStore.clear(in: ProfileSettings.current)
 
         // 3. Wipe row data & repository caches
         CinemetaCatalogRepository.clearMetadataCache()
@@ -20072,7 +20082,7 @@ struct TVHeroMetaLine: View {
 
     var body: some View {
         let values = [
-            episodeLine ?? meta.type.capitalized,
+            episodeLine ?? meta.localizedTypeLabel,
             meta.genres?.first,
             episodeLine == nil ? formattedRuntime : nil,
             episodeLine == nil ? releaseDate : (meta.releaseInfo ?? meta.year.map(String.init))

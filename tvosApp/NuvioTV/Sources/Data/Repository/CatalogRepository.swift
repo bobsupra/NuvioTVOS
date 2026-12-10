@@ -5549,3 +5549,210 @@ enum SubtitleLookupResolver {
         )
     }
 }
+
+/// Shared metadata/artwork enrichment resolver for Cloud files, synthetic
+/// library titles missing server posters, and Continue Watching repair passes.
+enum MetadataFallbackResolver {
+    static let defaultTimeoutSeconds: TimeInterval = 1.5
+
+    static func metahubFallbackPosterURL(for imdbID: String) -> String {
+        "https://images.metahub.space/poster/small/\(imdbID)/img"
+    }
+
+    static func ensurePosterIfIMDbPresent(_ meta: NuvioMeta) -> NuvioMeta {
+        if let existing = meta.posterUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !existing.isEmpty {
+            return meta
+        }
+        guard let imdb = (meta.imdbId.flatMap(NuvioMeta.canonicalImdbID(from:))
+            ?? NuvioMeta.canonicalImdbID(from: meta.id)) else {
+            return meta
+        }
+        return meta.withPosterUrl(metahubFallbackPosterURL(for: imdb))
+    }
+
+    static func searchTargets(
+        title: String?,
+        year: Int?,
+        filename: String?,
+        extraTitles: [String] = [],
+        isSeries: Bool,
+        excludingRawID rawID: String
+    ) -> [(title: String, year: Int?, isSeries: Bool)] {
+        var combined: [(title: String, year: Int?, isSeries: Bool)] = []
+        var seen = Set<String>()
+
+        func appendFrom(_ targets: [(title: String, year: Int?, isSeries: Bool)]) {
+            for target in targets {
+                let clean = target.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty,
+                      clean.caseInsensitiveCompare(rawID) != .orderedSame,
+                      !SubtitleLookupResolver.isSyntheticPlaybackID(clean) else { continue }
+                let key = "\(target.isSeries)|\(clean.lowercased())|\(target.year ?? -1)"
+                if seen.insert(key).inserted {
+                    combined.append((clean, target.year, target.isSeries))
+                }
+            }
+        }
+
+        appendFrom(SubtitleLookupResolver.cleanTitleSearchTarget(
+            title: title,
+            year: year,
+            filename: filename,
+            isSeries: isSeries
+        ))
+        for extra in extraTitles {
+            appendFrom(SubtitleLookupResolver.cleanTitleSearchTarget(
+                title: extra,
+                year: year,
+                filename: nil,
+                isSeries: isSeries
+            ))
+        }
+        return combined
+    }
+
+    static func resolve(
+        id: String,
+        type: String,
+        baseMeta: NuvioMeta? = nil,
+        filename: String? = nil,
+        extraTitles: [String] = [],
+        timeoutSeconds: TimeInterval? = nil,
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String? = { tmdbId, metaType in
+            await CinemetaCatalogRepository.resolveImdbFromTmdb(tmdbId: tmdbId, type: metaType)
+        },
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String? = { title, year, isSeries in
+            await CinemetaCatalogRepository.resolveBestImdbFromCinemetaSearch(
+                title: title,
+                year: year,
+                isSeries: isSeries
+            )
+        },
+        fetchMetadata: @escaping @Sendable (String, String) async -> NuvioMeta? = { lookupID, lookupType in
+            try? await CinemetaCatalogRepository().getMetadata(id: lookupID, type: lookupType)
+        }
+    ) async -> NuvioMeta? {
+        guard !Task.isCancelled else { return nil }
+        if let timeoutSeconds, timeoutSeconds > 0 {
+            enum Outcome {
+                case completed(NuvioMeta?)
+                case timedOut
+            }
+            return await withTaskGroup(of: Outcome.self) { group in
+                group.addTask {
+                    let result = await resolveCore(
+                        id: id,
+                        type: type,
+                        baseMeta: baseMeta,
+                        filename: filename,
+                        extraTitles: extraTitles,
+                        resolveTmdbToImdb: resolveTmdbToImdb,
+                        resolveTitleToImdb: resolveTitleToImdb,
+                        fetchMetadata: fetchMetadata
+                    )
+                    return .completed(result)
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                    return .timedOut
+                }
+                defer { group.cancelAll() }
+                while let first = await group.next() {
+                    switch first {
+                    case .completed(let resolved):
+                        return resolved
+                    case .timedOut:
+                        return nil
+                    }
+                }
+                return nil
+            }
+        }
+        return await resolveCore(
+            id: id,
+            type: type,
+            baseMeta: baseMeta,
+            filename: filename,
+            extraTitles: extraTitles,
+            resolveTmdbToImdb: resolveTmdbToImdb,
+            resolveTitleToImdb: resolveTitleToImdb,
+            fetchMetadata: fetchMetadata
+        )
+    }
+
+    private static func resolveCore(
+        id: String,
+        type: String,
+        baseMeta: NuvioMeta?,
+        filename: String?,
+        extraTitles: [String],
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String?,
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String?,
+        fetchMetadata: @escaping @Sendable (String, String) async -> NuvioMeta?
+    ) async -> NuvioMeta? {
+        guard !Task.isCancelled else { return nil }
+        let baseId = StreamsRepository.baseContentId(from: id)
+        let isSeries = baseMeta?.isSeries == true || NuvioMeta.isSeriesType(type)
+        let metaType = isSeries ? "series" : "movie"
+
+        if let directImdb = baseMeta?.imdbId.flatMap(NuvioMeta.canonicalImdbID(from:))
+            ?? NuvioMeta.canonicalImdbID(from: baseId) {
+            if let fetched = await fetchMetadata(directImdb, metaType) {
+                return ensurePosterIfIMDbPresent(fetched)
+            }
+            return baseMeta.map { ensurePosterIfIMDbPresent($0.withImdbId(directImdb)) }
+        }
+
+        let lowerBase = baseId.lowercased()
+        let tmdbNum: Int? = lowerBase.hasPrefix("tmdb:")
+            ? Int(baseId.dropFirst(5))
+            : baseMeta?.tmdbId
+        if let tmdbNum, tmdbNum > 0 {
+            if let imdb = await resolveTmdbToImdb(tmdbNum, metaType),
+               let canonicalImdb = NuvioMeta.canonicalImdbID(from: imdb) {
+                if let fetched = await fetchMetadata(canonicalImdb, metaType) {
+                    return ensurePosterIfIMDbPresent(fetched.withTmdbId(fetched.tmdbId ?? tmdbNum))
+                }
+                return ensurePosterIfIMDbPresent(
+                    (baseMeta ?? NuvioMeta(id: canonicalImdb, name: baseMeta?.name ?? canonicalImdb, type: metaType))
+                        .withImdbId(canonicalImdb)
+                        .withTmdbId(tmdbNum)
+                )
+            }
+            if let tmdbFetched = await fetchMetadata("tmdb:\(tmdbNum)", metaType) {
+                return ensurePosterIfIMDbPresent(tmdbFetched)
+            }
+        }
+
+        let targets = searchTargets(
+            title: baseMeta?.name,
+            year: baseMeta?.year,
+            filename: filename,
+            extraTitles: extraTitles,
+            isSeries: isSeries,
+            excludingRawID: baseId
+        )
+        for target in targets {
+            guard !Task.isCancelled else { break }
+            let targetType = target.isSeries ? "series" : "movie"
+            if let imdb = await resolveTitleToImdb(target.title, target.year, target.isSeries),
+               let canonicalImdb = NuvioMeta.canonicalImdbID(from: imdb) {
+                if let fetched = await fetchMetadata(canonicalImdb, targetType) {
+                    return ensurePosterIfIMDbPresent(fetched)
+                }
+                return NuvioMeta(
+                    id: canonicalImdb,
+                    name: target.title,
+                    posterUrl: metahubFallbackPosterURL(for: canonicalImdb),
+                    imdbId: canonicalImdb,
+                    tmdbId: nil,
+                    type: targetType,
+                    year: target.year
+                )
+            }
+        }
+
+        return nil
+    }
+}

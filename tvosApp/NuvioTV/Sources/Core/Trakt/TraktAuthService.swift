@@ -1981,6 +1981,35 @@ struct TraktProgressService {
         }
     }
 
+    /// Upgrades any optimistic local playback checkpoint when missing artwork or
+    /// metadata finishes resolving mid-session.
+    static func enrichLocalPlaybackCheckpoint(with resolvedMeta: NuvioMeta) {
+        let profileId = ContinueWatchingStore.activeProfileId
+        var didChange = false
+        localPlaybackCheckpoints = localPlaybackCheckpoints.map { checkpoint in
+            guard checkpoint.profileId == profileId,
+                  checkpoint.item.meta.id == resolvedMeta.id
+                    || WatchedStore.sameContent(checkpoint.item.meta, resolvedMeta) else {
+                return checkpoint
+            }
+            let updatedItem = checkpoint.item.enrichingMetadata(from: resolvedMeta, compactMeta: true)
+            if updatedItem != checkpoint.item {
+                didChange = true
+            }
+            return LocalPlaybackCheckpoint(
+                profileId: checkpoint.profileId,
+                source: checkpoint.source,
+                item: updatedItem
+            )
+        }
+        if didChange {
+            NotificationCenter.default.post(
+                name: TraktSettingsStore.continueWatchingChangedNotification,
+                object: nil
+            )
+        }
+    }
+
     /// The last fetched list for this profile and provider, if one is cached.
     /// Callers use this for stable membership checks without reading playback
     /// positions or starting another provider request.

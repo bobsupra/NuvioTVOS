@@ -83,6 +83,99 @@ struct CloudPlaybackSelection: Equatable, Sendable {
     let subtitle: String
     let filename: String?
     let videoSize: Int64?
+    let episodes: [NuvioVideo]
+    let currentEpisode: NuvioVideo?
+
+    init(
+        url: URL,
+        meta: NuvioMeta,
+        subtitle: String,
+        filename: String?,
+        videoSize: Int64?,
+        episodes: [NuvioVideo] = [],
+        currentEpisode: NuvioVideo? = nil
+    ) {
+        self.url = url
+        self.meta = meta
+        self.subtitle = subtitle
+        self.filename = filename
+        self.videoSize = videoSize
+        self.episodes = episodes
+        self.currentEpisode = currentEpisode
+    }
+
+    func applyingResolvedMetadata(
+        _ resolvedMeta: NuvioMeta,
+        season: Int?,
+        episode: Int?
+    ) -> CloudPlaybackSelection {
+        let posterEnsured = MetadataFallbackResolver.ensurePosterIfIMDbPresent(resolvedMeta)
+        let videos = posterEnsured.isSeries ? (posterEnsured.videos ?? []) : []
+        let matchedEpisode: NuvioVideo? = {
+            guard let season, let episode else { return nil }
+            return videos.first { $0.season == season && $0.episode == episode }
+        }()
+        let nextSubtitle: String = {
+            guard let season, let episode else { return subtitle }
+            if let epTitle = matchedEpisode?.title.trimmingCharacters(in: .whitespacesAndNewlines),
+               !epTitle.isEmpty,
+               epTitle.caseInsensitiveCompare("TBA") != .orderedSame {
+                return "S\(season) · E\(episode) · \(epTitle)"
+            }
+            return subtitle.isEmpty ? "S\(season) · E\(episode)" : subtitle
+        }()
+        return CloudPlaybackSelection(
+            url: url,
+            meta: posterEnsured,
+            subtitle: nextSubtitle,
+            filename: filename,
+            videoSize: videoSize,
+            episodes: videos,
+            currentEpisode: matchedEpisode
+        )
+    }
+}
+
+enum CloudPlaybackMetadataResolver {
+    static func resolve(
+        for selection: CloudPlaybackSelection,
+        itemName: String,
+        timeoutSeconds: TimeInterval? = MetadataFallbackResolver.defaultTimeoutSeconds,
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String? = { tmdbId, type in
+            await CinemetaCatalogRepository.resolveImdbFromTmdb(tmdbId: tmdbId, type: type)
+        },
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String? = { title, year, isSeries in
+            await CinemetaCatalogRepository.resolveBestImdbFromCinemetaSearch(
+                title: title,
+                year: year,
+                isSeries: isSeries
+            )
+        },
+        fetchMetadata: @escaping @Sendable (String, String) async -> NuvioMeta? = { id, type in
+            try? await CinemetaCatalogRepository().getMetadata(id: id, type: type)
+        }
+    ) async -> CloudPlaybackSelection {
+        let resolved = await MetadataFallbackResolver.resolve(
+            id: selection.meta.id,
+            type: selection.meta.type,
+            baseMeta: selection.meta,
+            filename: selection.filename,
+            extraTitles: [itemName],
+            timeoutSeconds: timeoutSeconds,
+            resolveTmdbToImdb: resolveTmdbToImdb,
+            resolveTitleToImdb: resolveTitleToImdb,
+            fetchMetadata: fetchMetadata
+        )
+        guard let resolved else { return selection }
+        let numbers = EpisodeTagResolver.episodeNumbers(in: selection.subtitle)
+            ?? selection.filename.flatMap { EpisodeTagResolver.episodeNumbers(in: $0) }
+            ?? EpisodeTagResolver.episodeNumbers(in: itemName)
+        return selection.applyingResolvedMetadata(
+            resolved,
+            season: numbers?.season,
+            episode: numbers?.episode
+        )
+    }
 }
 
 // MARK: - Playback bridge

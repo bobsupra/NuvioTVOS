@@ -39,6 +39,37 @@ enum ContinueWatchingBuilder {
     private static let lock = NSLock()
     private static var rebuildTask: Task<Void, Never>?
     private static var generation: UInt = 0
+    private static var attemptedArtworkRepairKeys: Set<String> = []
+
+    static func needsArtwork(_ meta: NuvioMeta?) -> Bool {
+        guard let meta else { return false }
+        return meta.posterUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
+    }
+
+    private static func artworkRepairKey(for contentId: String, profileId: String?) -> String {
+        "\(profileId ?? "default")|\(contentId)"
+    }
+
+    private static func hasAttemptedArtworkRepair(for contentId: String, profileId: String?) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return attemptedArtworkRepairKeys.contains(artworkRepairKey(for: contentId, profileId: profileId))
+    }
+
+    private static func recordArtworkRepairAttempt(for contentId: String, profileId: String?) {
+        lock.lock()
+        if attemptedArtworkRepairKeys.count >= 500 {
+            attemptedArtworkRepairKeys.removeAll()
+        }
+        attemptedArtworkRepairKeys.insert(artworkRepairKey(for: contentId, profileId: profileId))
+        lock.unlock()
+    }
+
+    static func resetArtworkRepairAttempts() {
+        lock.lock()
+        attemptedArtworkRepairKeys.removeAll()
+        lock.unlock()
+    }
 
     private static func nextGeneration() -> UInt {
         lock.lock()
@@ -505,19 +536,24 @@ enum ContinueWatchingBuilder {
             existingById[item.meta.id] = item
         }
 
-        var needsFetch: [(id: String, type: String, needsVideos: Bool)] = []
+        var needsFetch: [(id: String, type: String, needsVideos: Bool, fallbackMeta: NuvioMeta?)] = []
         var requested: Set<String> = []
         for entry in slice {
             let record = entry.record
             guard !requested.contains(record.contentId) else { continue }
             let cached = metaById[record.contentId]
             // A seed needs a real episode guide to find the next episode, so a
-            // cached entry without videos still has to be refetched.
+            // cached entry without videos still has to be refetched. An entry
+            // without a poster (e.g. a Cloud or unscraped Library file) also
+            // triggers one repair lookup per session.
             let needsVideos = record.isSeries
-            let hasUsableCache = cached != nil && (!needsVideos || cached?.videos?.isEmpty == false)
+            let needsArtwork = !CinemetaCatalogRepository.isLiveContentType(record.contentType)
+                && Self.needsArtwork(cached)
+                && !Self.hasAttemptedArtworkRepair(for: record.contentId, profileId: profileId)
+            let hasUsableCache = cached != nil && (!needsVideos || cached?.videos?.isEmpty == false) && !needsArtwork
             guard !hasUsableCache else { continue }
             requested.insert(record.contentId)
-            needsFetch.append((record.contentId, record.contentType, needsVideos))
+            needsFetch.append((record.contentId, record.contentType, needsVideos, cached))
         }
 
         let fetched = await fetchMetadata(
@@ -764,14 +800,14 @@ enum ContinueWatchingBuilder {
     // MARK: - Metadata
 
     private static func fetchMetadata(
-        _ requests: [(id: String, type: String, needsVideos: Bool)],
+        _ requests: [(id: String, type: String, needsVideos: Bool, fallbackMeta: NuvioMeta?)],
         generation currentGeneration: UInt,
         profileId: String?
     ) async -> [String: NuvioMeta] {
         guard !requests.isEmpty else { return [:] }
         var resolved: [String: NuvioMeta] = [:]
 
-        await withTaskGroup(of: (String, String, NuvioMeta?, String?, Bool).self) { group in
+        await withTaskGroup(of: (String, String, Bool, NuvioMeta?, String?, Bool).self) { group in
             var index = 0
             var inFlight = 0
 
@@ -796,17 +832,26 @@ enum ContinueWatchingBuilder {
                         id: request.id,
                         type: request.type,
                         needsVideos: request.needsVideos,
-                        repository: repository
+                        repository: repository,
+                        fallbackMeta: request.fallbackMeta
                     )
-                    return (request.id, request.type, result.meta, result.failureReason, result.wasCancelled)
+                    let hadFallbackNeedingArtwork = Self.needsArtwork(request.fallbackMeta)
+                    return (request.id, request.type, hadFallbackNeedingArtwork, result.meta, result.failureReason, result.wasCancelled)
                 }
             }
 
             for _ in 0..<min(metadataConcurrency, requests.count) { addNext() }
             while inFlight > 0 {
-                guard let (id, type, meta, failure, wasCancelled) = await group.next() else { break }
+                guard let (id, type, hadFallbackNeedingArtwork, meta, failure, wasCancelled) = await group.next() else { break }
                 inFlight -= 1
-                if let meta { resolved[id] = meta }
+                if let meta {
+                    resolved[id] = meta
+                } else if hadFallbackNeedingArtwork && !wasCancelled {
+                    Self.recordArtworkRepairAttempt(for: id, profileId: profileId)
+                }
+                if hadFallbackNeedingArtwork, let meta, Self.needsArtwork(meta) {
+                    Self.recordArtworkRepairAttempt(for: id, profileId: profileId)
+                }
                 if let failure {
                     let outcome = wasCancelled ? "cancelled" : "failed"
                     cwLog("[ContinueWatchingBuilder] metadata lookup \(outcome): id=\(id), type=\(type), reason=\(failure)")
@@ -833,7 +878,18 @@ enum ContinueWatchingBuilder {
         id: String,
         type: String,
         needsVideos: Bool,
-        repository: any CatalogRepository
+        repository: any CatalogRepository,
+        fallbackMeta: NuvioMeta? = nil,
+        resolveTmdbToImdb: @escaping @Sendable (Int, String) async -> String? = { tmdbId, metaType in
+            await CinemetaCatalogRepository.resolveImdbFromTmdb(tmdbId: tmdbId, type: metaType)
+        },
+        resolveTitleToImdb: @escaping @Sendable (String, Int?, Bool) async -> String? = { title, year, isSeries in
+            await CinemetaCatalogRepository.resolveBestImdbFromCinemetaSearch(
+                title: title,
+                year: year,
+                isSeries: isSeries
+            )
+        }
     ) async -> MetadataLookupResult {
         guard !Task.isCancelled else {
             return MetadataLookupResult(meta: nil, failureReason: "cancelled before lookup", wasCancelled: true)
@@ -841,11 +897,40 @@ enum ContinueWatchingBuilder {
 
         // A seed needs a real episode guide, so bypass the cache for those; a
         // plain resume row is happy with whatever metadata is cached.
-        let rawMeta: NuvioMeta
         do {
-            rawMeta = needsVideos
+            let rawMeta = needsVideos
                 ? try await repository.refreshMetadata(id: id, type: type)
                 : try await repository.getMetadata(id: id, type: type)
+            guard !Task.isCancelled else {
+                return MetadataLookupResult(meta: nil, failureReason: "cancelled after lookup", wasCancelled: true)
+            }
+            let localized = await TmdbDetailsService.localizedMetadata(for: rawMeta)
+            guard !Task.isCancelled else {
+                return MetadataLookupResult(meta: nil, failureReason: "cancelled during localization", wasCancelled: true)
+            }
+            let shouldTryFallback = fallbackMeta != nil
+                || localized.imdbId != nil
+                || localized.tmdbId != nil
+                || NuvioMeta.canonicalImdbID(from: id) != nil
+                || id.lowercased().hasPrefix("tmdb:")
+                || SubtitleLookupResolver.isSyntheticPlaybackID(id)
+            if !needsArtwork(localized) || CinemetaCatalogRepository.isLiveContentType(type) || !shouldTryFallback {
+                return MetadataLookupResult(meta: localized, failureReason: nil, wasCancelled: false)
+            }
+            if let fallbackResolved = await MetadataFallbackResolver.resolve(
+                id: id,
+                type: type,
+                baseMeta: localized,
+                resolveTmdbToImdb: resolveTmdbToImdb,
+                resolveTitleToImdb: resolveTitleToImdb,
+                fetchMetadata: { lookupID, lookupType in
+                    try? await repository.getMetadata(id: lookupID, type: lookupType)
+                }
+            ) {
+                let enriched = localized.enrichingMissingMetadata(from: fallbackResolved, preservingID: true)
+                return MetadataLookupResult(meta: enriched, failureReason: nil, wasCancelled: false)
+            }
+            return MetadataLookupResult(meta: localized, failureReason: nil, wasCancelled: false)
         } catch is CancellationError {
             return MetadataLookupResult(meta: nil, failureReason: "cancelled during lookup", wasCancelled: true)
         } catch {
@@ -853,17 +938,25 @@ enum ContinueWatchingBuilder {
             let wasCancelled = nsError.domain == NSURLErrorDomain
                 && nsError.code == URLError.cancelled.rawValue
             let reason = "error domain=\(nsError.domain) code=\(nsError.code)"
+            if !wasCancelled,
+               let fallbackMeta,
+               !CinemetaCatalogRepository.isLiveContentType(type),
+               !Task.isCancelled,
+               let resolvedFallback = await MetadataFallbackResolver.resolve(
+                   id: id,
+                   type: type,
+                   baseMeta: fallbackMeta,
+                   resolveTmdbToImdb: resolveTmdbToImdb,
+                   resolveTitleToImdb: resolveTitleToImdb,
+                   fetchMetadata: { lookupID, lookupType in
+                       try? await repository.getMetadata(id: lookupID, type: lookupType)
+                   }
+               ) {
+                let enriched = fallbackMeta.enrichingMissingMetadata(from: resolvedFallback, preservingID: true)
+                return MetadataLookupResult(meta: enriched, failureReason: nil, wasCancelled: false)
+            }
             return MetadataLookupResult(meta: nil, failureReason: reason, wasCancelled: wasCancelled)
         }
-
-        guard !Task.isCancelled else {
-            return MetadataLookupResult(meta: nil, failureReason: "cancelled after lookup", wasCancelled: true)
-        }
-        let localized = await TmdbDetailsService.localizedMetadata(for: rawMeta)
-        guard !Task.isCancelled else {
-            return MetadataLookupResult(meta: nil, failureReason: "cancelled during localization", wasCancelled: true)
-        }
-        return MetadataLookupResult(meta: localized, failureReason: nil, wasCancelled: false)
     }
 
     // MARK: - Watched retirement
