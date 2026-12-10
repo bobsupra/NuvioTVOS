@@ -45,6 +45,14 @@ struct FilterAvailabilityTests {
         }
     }
 
+    @Test("bwdecomb_videotoolbox is available")
+    func bwdecombAvailable() {
+        // AetherEngine's opt-in decomb (patches/bwdecomb-videotoolbox.patch, AetherEngine#1230)
+        // takes bwdif_videotoolbox's place in the GPU graph. Without it the engine falls back to
+        // bwdif_videotoolbox, so a missing filter would only show as "no change" on a device.
+        #expect(avfilter_get_by_name("bwdecomb_videotoolbox") != nil)
+    }
+
     @Test("inverse telecine filters are available")
     func inverseTelecineAvailable() {
         // AetherEngine#853 detects telecine with idet and undoes it with
