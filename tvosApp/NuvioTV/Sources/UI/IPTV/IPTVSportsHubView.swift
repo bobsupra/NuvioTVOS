@@ -1126,7 +1126,7 @@ private struct IPTVSportsEventDetailView: View {
                 ScrollView(.vertical, showsIndicators: false) {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if searchedChannels.isEmpty {
-                            Text("No matching channels found for \"\(channelSearchQuery)\".")
+                            Text(L10n.format("tvos_sports_no_matching_channels", fallback: "No matching channels found for \"%@\".", channelSearchQuery))
                                 .font(.system(size: 20, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.65))
                                 .padding(.vertical, 20)
@@ -1153,8 +1153,8 @@ private struct IPTVSportsEventDetailView: View {
                                 .foregroundStyle(.white.opacity(0.7))
                             Text(
                                 event.broadcasts.first.map {
-                                    "Broadcast on \($0) · No matched channel in your Live TV sources."
-                                } ?? "No matched Live TV channels found."
+                                    L10n.format("tvos_sports_broadcast_unmatched", fallback: "Broadcast on %@ · No matched channel in your Live TV sources.", $0)
+                                } ?? L10n.string("tvos_sports_no_matched_channels", fallback: "No matched Live TV channels found.")
                             )
                             .font(.system(size: 21, weight: .medium))
                             .foregroundStyle(.white.opacity(0.75))
@@ -1196,7 +1196,7 @@ private struct IPTVSportsEventDetailView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "magnifyingglass")
                                     .font(.system(size: 20, weight: .semibold))
-                                Text("Find channel")
+                                Text(L10n.string("tvos_sports_find_channel", fallback: "Find channel"))
                                     .font(.system(size: 22, weight: .medium))
                             }
                             .foregroundStyle(.white.opacity(0.90))
@@ -1217,7 +1217,7 @@ private struct IPTVSportsEventDetailView: View {
                             HStack(spacing: 12) {
                                 Image(systemName: "plus.circle")
                                     .font(.system(size: 20, weight: .semibold))
-                                Text("Add Live TV Source")
+                                Text(L10n.string("tvos_sports_add_source", fallback: "Add Live TV Source"))
                                     .font(.system(size: 22, weight: .medium))
                             }
                             .foregroundStyle(.white.opacity(0.90))
@@ -1350,13 +1350,13 @@ private struct IPTVSportsEventDetailView: View {
             if isLoadingSummary && summary == nil {
                 VStack(spacing: 14) {
                     ProgressView()
-                    Text("Loading game stats…")
+                    Text(L10n.string("tvos_sports_loading_stats", fallback: "Loading game stats…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(.white.opacity(0.7))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if stats.isEmpty {
-                Text("Team stats will appear once the game is underway.")
+                Text(L10n.string("tvos_sports_stats_empty", fallback: "Team stats will appear once the game is underway."))
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(.white.opacity(0.65))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1440,13 +1440,13 @@ private struct IPTVSportsEventDetailView: View {
             if isLoadingSummary && summary == nil {
                 VStack(spacing: 14) {
                     ProgressView()
-                    Text("Loading play-by-play…")
+                    Text(L10n.string("tvos_sports_loading_plays", fallback: "Loading play-by-play…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(.white.opacity(0.7))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if plays.isEmpty {
-                Text("Play-by-play will appear once the game is underway.")
+                Text(L10n.string("tvos_sports_plays_empty", fallback: "Play-by-play will appear once the game is underway."))
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(.white.opacity(0.65))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

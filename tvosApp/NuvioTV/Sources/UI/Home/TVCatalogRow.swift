@@ -1215,6 +1215,7 @@ enum TVContinueWatchingCardLabels {
             String(item.lastWatchedAt.timeIntervalSinceReferenceDate),
             item.isUpNext == true ? "u" : "",
             item.upNextSeedSeason.map(String.init) ?? "",
+            String(AppLocaleManager.shared.revision),
         ].joined(separator: "\u{1f}")
         let now = ProcessInfo.processInfo.systemUptime
         if let cached = cache[key], now - cached.at < lifetime {
@@ -1683,7 +1684,7 @@ struct TVHomeCatalogBrowseView: View {
                         .font(.system(size: 42, weight: .bold))
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    Text("1 catalog")
+                    Text(L10n.string("collection_catalog_count_one", fallback: "1 catalog"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.55))
                 }
@@ -2276,12 +2277,14 @@ struct TVCollectionFolderCard: View {
 
     private var displayTitle: String {
         let t = folder.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "Folder" : t
+        return t.isEmpty ? L10n.string("tvos_collection_folder_fallback", fallback: "Folder") : t
     }
 
     private var subtitle: String {
         let count = folder.sources.count
-        return count == 1 ? "1 catalog" : "\(count) catalogs"
+        return count == 1
+            ? L10n.string("collection_catalog_count_one", fallback: "1 catalog")
+            : L10n.format("collection_catalog_count_other", fallback: "%d catalogs", count)
     }
 
     private var cardCornerRadius: CGFloat {

@@ -243,7 +243,9 @@ struct CollectionFolderBrowseView: View {
 
     private var subtitleLine: String {
         let count = folder.sources.count
-        let catalogs = count == 1 ? "1 catalog" : "\(count) catalogs"
+        let catalogs = count == 1
+            ? L10n.string("collection_catalog_count_one", fallback: "1 catalog")
+            : L10n.format("collection_catalog_count_other", fallback: "%d catalogs", count)
         return catalogs
     }
 

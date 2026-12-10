@@ -30,9 +30,10 @@ enum NuvioDateDisplay {
         timeZone: TimeZone = .current
     ) -> String? {
         guard let value, !value.isEmpty else { return nil }
-        let cacheKey = "\(fullDates ? "f" : "y")\u{1}\(timeZone.identifier)\u{1}\(value)" as NSString
+        let locale = L10n.activeLocale
+        let cacheKey = "\(fullDates ? "f" : "y")\u{1}\(timeZone.identifier)\u{1}\(locale.identifier)\u{1}\(value)" as NSString
         if let cached = formatted.object(forKey: cacheKey) { return cached as String }
-        guard let result = format(value, fullDates: fullDates, timeZone: timeZone) else { return nil }
+        guard let result = format(value, fullDates: fullDates, timeZone: timeZone, locale: locale) else { return nil }
         formatted.setObject(result as NSString, forKey: cacheKey)
         return result
     }
@@ -40,7 +41,8 @@ enum NuvioDateDisplay {
     private static func format(
         _ value: String,
         fullDates: Bool,
-        timeZone: TimeZone
+        timeZone: TimeZone,
+        locale: Locale
     ) -> String? {
         let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else {
@@ -61,7 +63,7 @@ enum NuvioDateDisplay {
                 if !fullDates {
                     return String(format: "%04d", year)
                 }
-                return "\(monthNames[month - 1]) \(day), \(String(format: "%04d", year))"
+                return formatCalendarDate(year: year, month: month, day: day, timeZone: timeZone, locale: locale)
             }
         }
 
@@ -74,7 +76,38 @@ enum NuvioDateDisplay {
             return raw
         }
 
-        return "\(monthNames[components.month - 1]) \(components.day), \(String(format: "%04d", components.year))"
+        return formatCalendarDate(year: components.year, month: components.month, day: components.day, timeZone: timeZone, locale: locale)
+    }
+
+    private static func formatCalendarDate(
+        year: Int,
+        month: Int,
+        day: Int,
+        timeZone: TimeZone,
+        locale: Locale
+    ) -> String {
+        let langCode = locale.language.languageCode?.identifier ?? "en"
+        if langCode == "en" {
+            return "\(monthNames[month - 1]) \(day), \(String(format: "%04d", year))"
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var comps = DateComponents()
+        comps.calendar = calendar
+        comps.timeZone = timeZone
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = 12
+        guard let date = calendar.date(from: comps) else {
+            return "\(monthNames[month - 1]) \(day), \(String(format: "%04d", year))"
+        }
+        let formatter = DateFormatter()
+        formatter.calendar = calendar
+        formatter.timeZone = timeZone
+        formatter.locale = locale
+        formatter.setLocalizedDateFormatFromTemplate("MMMMdy")
+        return formatter.string(from: date)
     }
 
     private static func parseCalendarDay(_ datePart: String) -> (year: Int, month: Int, day: Int)? {
