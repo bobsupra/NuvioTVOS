@@ -632,6 +632,80 @@ final class NuvioSyncManager: ObservableObject {
         schedulePull(force: true)
     }
 
+    /// Matches Android TV's `AddonManagementAccess.isReadOnly`: secondary profiles
+    /// inheriting the primary profile's add-ons cannot edit the add-on list.
+    static func isAddonsReadOnly(profile: Profile?, remoteProfileId: Int) -> Bool {
+        guard let profile else { return false }
+        return !profile.isAdmin && remoteProfileId != 1 && profile.usesPrimaryAddons
+    }
+
+    var isActiveProfileAddonsReadOnly: Bool {
+        guard let profileViewModel,
+              let activeProfile = profileViewModel.activeProfile ?? profileViewModel.profiles.first else {
+            return false
+        }
+        let remoteProfileId = ProfileSyncIndexStore.remoteId(
+            for: activeProfile,
+            in: profileViewModel.profiles
+        )
+        return Self.isAddonsReadOnly(profile: activeProfile, remoteProfileId: remoteProfileId)
+    }
+
+    /// Re-pulls the active profile's add-on list from the account and clears
+    /// manifest caches without wiping posters, metadata, or catalog layout.
+    @discardableResult
+    func refreshAddonsNow() async -> Bool {
+        guard NSClassFromString("XCTestCase") == nil else { return false }
+        guard AuthConfig.isConfigured,
+              let authManager,
+              authManager.isAuthenticated,
+              let profileViewModel,
+              let activeProfile = profileViewModel.activeProfile ?? profileViewModel.profiles.first,
+              let session = await authManager.validSessionForSync() else {
+            return false
+        }
+
+        let remoteProfileId = ProfileSyncIndexStore.remoteId(
+            for: activeProfile,
+            in: profileViewModel.profiles
+        )
+        let addonProfileId = (activeProfile.usesPrimaryAddons && remoteProfileId != 1)
+            ? 1
+            : remoteProfileId
+
+        do {
+            try ensureStillSyncing(profileId: activeProfile.id, accountId: session.userId)
+            let remoteAddons = try await client.pullAddons(
+                session: session,
+                remoteProfileId: addonProfileId
+            )
+            try ensureStillSyncing(profileId: activeProfile.id, accountId: session.userId)
+            let profileDefaults = ProfileSettings.store(for: activeProfile.id)
+            if !remoteAddons.isEmpty || CinemetaCatalogRepository.configuredStreamAddonPreferences(in: profileDefaults).isEmpty {
+                lastPulledAddonRows = remoteAddons
+            }
+            let (appliedCount, didChange) = try client.applyAddons(remoteAddons, localProfileId: activeProfile.id)
+            if let key = currentSyncKey() {
+                completedAddonPullKeys.insert(key)
+            }
+            await StremioManifestDataCache.shared.clear()
+            await StreamsRepository.clearManifestCache()
+            if didChange {
+                homeCatalogRevision &+= 1
+            }
+            Self.addonSyncDiagnostic = "remote \(remoteAddons.count), enabled \(appliedCount)"
+            NotificationCenter.default.post(name: Self.homeContentSyncedNotification, object: nil)
+            print("Nuvio manual add-on sync pulled \(appliedCount) enabled add-on(s).")
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            Self.addonSyncDiagnostic = "failed: \(error.localizedDescription)"
+            print("Nuvio manual add-on sync failed: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     func activeProfileChanged(_ profile: Profile?) {
         let profileId = profile?.id
         guard profileId != observedActiveProfileId else { return }
@@ -1558,7 +1632,10 @@ final class NuvioSyncManager: ObservableObject {
             do {
                 let remoteAddons = try await remoteAddonsRequest
                 try ensureStillSyncing(profileId: activeProfile.id)
-                lastPulledAddonRows = remoteAddons
+                let profileDefaults = ProfileSettings.store(for: activeProfile.id)
+                if !remoteAddons.isEmpty || CinemetaCatalogRepository.configuredStreamAddonPreferences(in: profileDefaults).isEmpty {
+                    lastPulledAddonRows = remoteAddons
+                }
                 let (appliedCount, didChange) = try client.applyAddons(remoteAddons, localProfileId: activeProfile.id)
                 if let key = currentSyncKey() {
                     completedAddonPullKeys.insert(key)
@@ -1566,7 +1643,6 @@ final class NuvioSyncManager: ObservableObject {
                 if didChange {
                     homeCatalogRevision &+= 1
                 }
-                let profileDefaults = ProfileSettings.store(for: activeProfile.id)
                 if AddonCatalogRemovalStore.hasPendingRemoval(in: profileDefaults) {
                     pushAddonPreferences(
                         CinemetaCatalogRepository.configuredStreamAddonPreferences(in: profileDefaults),
@@ -2973,6 +3049,7 @@ enum PlayerSettingsSyncMapper {
         ("player_show_subtitles", SettingsKey.playerShowSubtitles),
         ("player_show_audio", SettingsKey.playerShowAudio),
         ("player_show_speed", SettingsKey.playerShowSpeed),
+        ("player_show_engine_switch", SettingsKey.playerShowEngineSwitch),
         ("seek_preview_enabled", SettingsKey.seekPreviewEnabled),
         ("show_player_loading_status", SettingsKey.showLoadingStatus),
         ("player_show_loading_status", SettingsKey.showLoadingStatus)
@@ -3003,6 +3080,7 @@ enum PlayerSettingsSyncMapper {
         (SettingsKey.playerShowSubtitles, "player_show_subtitles"),
         (SettingsKey.playerShowAudio, "player_show_audio"),
         (SettingsKey.playerShowSpeed, "player_show_speed"),
+        (SettingsKey.playerShowEngineSwitch, "player_show_engine_switch"),
         (SettingsKey.seekPreviewEnabled, "seek_preview_enabled"),
         (SettingsKey.showLoadingStatus, "show_player_loading_status")
     ]
@@ -3424,14 +3502,26 @@ final class NuvioAPIClient {
         }
 
         let defaults = ProfileSettings.store(for: localProfileId)
-        let preferences = AddonCatalogRemovalStore.filterRemote(receivedPreferences, in: defaults)
         let currentPreferences = CinemetaCatalogRepository.configuredStreamAddonPreferences(in: defaults)
+        if receivedPreferences.isEmpty && !currentPreferences.isEmpty {
+            return (currentPreferences.filter(\.enabled).count, false)
+        }
+
+        let preferences = AddonCatalogRemovalStore.filterRemote(receivedPreferences, in: defaults)
         let didChange = currentPreferences != preferences
         if didChange {
             CinemetaCatalogRepository.setConfiguredStreamAddonPreferences(preferences, in: defaults,
                 profileID: localProfileId, isLocalEdit: false)
             Task {
                 await StremioManifestDataCache.shared.clear()
+            }
+        }
+        if didChange || preferences.allSatisfy(\.enabled) {
+            if defaults.object(forKey: SettingsKey.homeCatalogDisabledAddonIDs) != nil {
+                defaults.removeObject(forKey: SettingsKey.homeCatalogDisabledAddonIDs)
+            }
+            if defaults.object(forKey: SettingsKey.homeCatalogDisabledAddonNames) != nil {
+                defaults.removeObject(forKey: SettingsKey.homeCatalogDisabledAddonNames)
             }
         }
         return (preferences.filter(\.enabled).count, didChange)
