@@ -21,6 +21,8 @@ enum IPTVReshapedSourceMapping {
         case .stalker:
             guard let mac = source.mac, !mac.isEmpty, !source.playlistURL.isEmpty else { return nil }
             return "stalker|\(source.playlistURL.lowercased())|\(mac)"
+        case .addon:
+            return nil
         }
     }
 
@@ -94,7 +96,8 @@ enum IPTVReshapedSourceMapping {
         let xtreamOutput = kind == .xtream ? transportPreference.xtreamOutput : .mpegTS
         return IPTVSource(id: id, name: name, playlistURL: endpoint, kind: kind,
                           username: username, password: password, mac: mac,
-                          xtreamOutput: xtreamOutput, transportPreference: transportPreference)
+                          xtreamOutput: xtreamOutput, transportPreference: transportPreference,
+                          isEnabled: existing?.isEnabled ?? true)
     }
 
     /// Updates represented fields on an existing source dictionary while retaining its
@@ -125,6 +128,8 @@ enum IPTVReshapedSourceMapping {
             updated["mac"] = mac
             updated["user"] = source.username ?? ""
             updated["password"] = source.password ?? ""
+        case .addon:
+            return nil
         }
 
         // The upstream dictionary is selected by the caller before applying the edit;

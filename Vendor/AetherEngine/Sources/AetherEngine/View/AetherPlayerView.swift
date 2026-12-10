@@ -102,6 +102,11 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     private var pictureArea: CGSize?
     /// `clipsToBounds` / `masksToBounds` as the host had it, restored when the fit ends.
     private var clipsBeforeFit: Bool?
+    /// Sodalite#118: the picture area the engine zooms to cover this view, and the software path's
+    /// presented size (the native path reads its plane off `AVPlayerLayer.videoRect`).
+    private var fillArea: CGRect?
+    private var fillSoftwareSize: CGSize?
+    private var videoRectObservation: NSKeyValueObservation?
 
     /// Engine-internal. Shape the hosted software layer to the picture (`size` non-nil, PiP active) or
     /// back to the full view (nil). No-op for a layer that is not a sample buffer layer.
@@ -128,6 +133,93 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         applyLayerFrame()
     }
 
+    /// Engine-internal. Zoom the hosted layers so `area` of the picture covers this view (nil: no zoom).
+    func setFill(area: CGRect?, softwarePresentationSize: CGSize?, animated: Bool) {
+        fillArea = area
+        fillSoftwareSize = softwarePresentationSize
+        updateClipping()
+        applyFillTransform(animated: animated)
+    }
+
+    /// The zoom as a sublayer transform, so the hosted layer, the overlay and a held still move as one
+    /// and their frames stay what the PiP fit lays out. No zoom while a PiP fit shapes the layer: the
+    /// system window mirrors the layer's own geometry, not this view's. nil while the plane is not
+    /// known: a rebuild under a held still clears the software size and a reused native item reports an
+    /// empty `videoRect` for a moment, and dropping to identity there showed the bars for the length of
+    /// the swap, then snapped the zoom back.
+    private var fillTransform: CGAffineTransform? {
+        guard let area = fillArea, pictureFit == nil, pictureArea == nil else { return .identity }
+        let size = bounds.size
+        let plane: CGRect?
+        if let player = hostedLayer as? AVPlayerLayer {
+            plane = player.videoRect.isEmpty ? nil : player.videoRect
+        } else if let software = fillSoftwareSize {
+            plane = PictureFillGeometry.fitPlane(presentationSize: software, bounds: size)
+        } else {
+            plane = nil
+        }
+        guard let plane else { return nil }
+        return PictureFillGeometry.coverTransform(plane: plane, area: area, bounds: size)
+    }
+
+    /// `resize`: the backing layer's running resize animation (AE#1167). The zoom then follows it
+    /// instead of jumping to the end size's transform.
+    private func applyFillTransform(animated: Bool, following resize: CABasicAnimation? = nil) {
+        #if canImport(UIKit)
+        let host: CALayer = layer
+        let yUp = false
+        #elseif canImport(AppKit)
+        guard let host = layer else { return }
+        // The view's own flip, not the layer's flag: AppKit sets a backing layer's `geometryFlipped`
+        // relative to the superview, so inside a flipped SwiftUI host it reads true over a y-up space.
+        let yUp = !isFlipped
+        #endif
+        guard let transform = fillTransform else { return }
+        let t = PictureFillGeometry.sublayerTransform(transform, bounds: host.bounds,
+                                                      anchorPoint: host.anchorPoint, yUp: yUp)
+        let target = CATransform3DMakeAffineTransform(t)
+        guard !CATransform3DEqualToTransform(host.sublayerTransform, target) else { return }
+        CATransaction.begin()
+        if animated {
+            let animation = CABasicAnimation(keyPath: "sublayerTransform")
+            animation.fromValue = NSValue(caTransform3D: host.presentation()?.sublayerTransform ?? host.sublayerTransform)
+            animation.toValue = NSValue(caTransform3D: target)
+            animation.duration = 0.35
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            host.add(animation, forKey: "aether.fill")
+        } else if let resize {
+            let from = host.presentation()?.sublayerTransform ?? host.sublayerTransform
+            host.add(ResizeFollow.animation(keyPath: "sublayerTransform", from: NSValue(caTransform3D: from),
+                                            to: NSValue(caTransform3D: target), template: resize),
+                     forKey: "aether.fill")
+        } else {
+            // A layout or plane change mid-animation retargets: the old animation would ease to the stale zoom.
+            host.removeAnimation(forKey: "aether.fill")
+        }
+        CATransaction.setDisableActions(true)
+        host.sublayerTransform = target
+        CATransaction.commit()
+    }
+
+    private func observeVideoRect(of layer: CALayer) {
+        videoRectObservation = nil
+        guard let player = layer as? AVPlayerLayer else { return }
+        videoRectObservation = player.observe(\.videoRect, options: []) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // The plane settles a moment after a rotation's layout pass; ease over what is left of it.
+                    #if canImport(UIKit)
+                    let resize = ResizeFollow.template(on: self.layer).flatMap { ResizeFollow.remainder(of: $0, on: self.layer) }
+                    #else
+                    let resize: CABasicAnimation? = nil
+                    #endif
+                    self.applyFillTransform(animated: false, following: resize)
+                }
+            }
+        }
+    }
+
     /// Engine-internal. Re-applies the hosted layer's frame now, for a state it depends on that changed
     /// without a layout pass (the display layer's gravity). Not a layout pass on macOS during PiP,
     /// where the layer's autoresizing is off.
@@ -150,6 +242,8 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
 
     /// The aspect-fill rectangle is larger than the view, so the view clips it while the fit is on.
     private var wantsClipping: Bool {
+        // A zoomed picture overflows the view on at least one axis.
+        if fillArea != nil { return true }
         guard let sample = hostedLayer as? AVSampleBufferDisplayLayer else { return false }
         // The area frame can exceed this view, so the view clips it.
         if pictureArea != nil { return true }
@@ -205,12 +299,30 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
 
     private func applyLayerFrame() {
         guard hostedLayer != nil || stillLayer != nil else { return }
+        #if canImport(UIKit)
+        // AE#1167: inside a rotation UIKit animates only this view's backing layer, so the picture's
+        // layers take its animation over; otherwise they move at once, as before.
+        let resize = ResizeFollow.template(on: layer)
+        let followed: [CALayer] = resize == nil ? []
+            : ([hostedLayer, overlayLayer, presenter.layer, presenter.playerLayer] as [CALayer?]).compactMap { $0 }
+        let before = followed.map(\.frame)
+        #else
+        let resize: CABasicAnimation? = nil
+        #endif
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         hostedLayer?.frame = hostedFrame
         overlayLayer?.frame = bounds
         presenter.layout(bounds)
+        #if canImport(UIKit)
+        if let resize {
+            for (sublayer, old) in zip(followed, before) {
+                ResizeFollow.follow(sublayer, from: old, to: sublayer.frame, template: resize)
+            }
+        }
+        #endif
         CATransaction.commit()
+        applyFillTransform(animated: false, following: resize)
     }
 
     // MARK: - Engine-only attachment
@@ -248,6 +360,8 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         updateClipping()
         layer.frame = hostedFrame
         CATransaction.commit()
+        observeVideoRect(of: layer)
+        applyFillTransform(animated: false)
     }
 
     /// Engine-internal. Draws `layer` over the hosted layer, or removes the overlay with nil. Same frame as
@@ -279,6 +393,11 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         // The PiP layout belongs to the engine that set it; a view bound again later starts clean.
         pictureFit = nil
         pictureArea = nil
+        fillArea = nil
+        fillSoftwareSize = nil
+        videoRectObservation = nil
+        applyFillTransform(animated: false)
+        updateClipping()
         guard let hosted = hostedLayer else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)

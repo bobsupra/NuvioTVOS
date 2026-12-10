@@ -1,0 +1,407 @@
+From 374cc2b41b20e71ba39fd46e78ec35b0d448c268 Mon Sep 17 00:00:00 2001
+From: classicjazz <7338491+classicjazz@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:23:49 +0100
+Subject: [PATCH] avfilter/bwdif_videotoolbox: read samples through integer
+ views, one lane for luma
+
+The kernel read every sample as unorm and converted it back to an
+integer, and ran two lanes on every plane, luma included. It now reads
+the sources through R8Uint to RG16Uint views and runs luma in its own
+one-lane kernel (deint), with deint_uv for two-channel planes. The math
+is unchanged and stays in floats.
+
+Output equals CPU bwdif on NV12 and P010, both modes and both parities;
+the FATE bwdif_videotoolbox tests pass unchanged.
+---
+ libavfilter/metal/vf_bwdif_videotoolbox.metal | 155 +++++++++++-------
+ libavfilter/vf_bwdif_videotoolbox.m           |  70 ++++----
+ 2 files changed, 133 insertions(+), 92 deletions(-)
+
+diff --git a/libavfilter/metal/vf_bwdif_videotoolbox.metal b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+index 74ffa43a98..98e075425e 100644
+--- a/libavfilter/metal/vf_bwdif_videotoolbox.metal
++++ b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+@@ -29,6 +29,13 @@
+  * x >> n is floor(x * 2^-n), which matches C's >> on negative values too.
+  * Deeper samples would overflow that range, so the filter refuses them.
+  *
++ * The sources are read through integer views of the planes (R8Uint to
++ * RG16Uint), so a sample is the texel shifted right, with no conversion
++ * from unorm. A plane with one channel (luma) has its own kernel (deint),
++ * so it does not compute a second lane; deint_uv runs two-channel planes.
++ * Together these halve the GPU time on 1080i NV12 against unorm reads and
++ * two lanes everywhere (M1 Max, measured 2026-12-03).
++ *
+  * This file is part of FFmpeg.
+  *
+  * FFmpeg is free software; you can redistribute it and/or
+@@ -53,16 +60,16 @@
+ using namespace metal;
+ 
+ /*
+- * Parameters for the deint kernel. Must match struct mtlBwdifParams in
+- * vf_bwdif_videotoolbox.m.
++ * Parameters for the deint and deint_uv kernels. Must match struct
++ * mtlBwdifParams in vf_bwdif_videotoolbox.m.
+  *
+  * parity:    the field kept as is (rows with y % 2 == parity are copied).
+  * tff:       top field first.
+  * field_end: set when the yadif_common.c scheduler selects YADIF_FIELD_END.
+  *            Such a field is interpolated spatially only, as in vf_bwdif.c.
+  * shift:     how far the sample sits above bit 0 in its container (6 for p010).
+- * scale:     the largest container value (255 or 65535), to read unorm texels
+- *            back as integers.
++ * scale:     the largest container value (255 or 65535), to write to the
++ *            unorm destination.
+  * clip_max:  the largest sample value, (1 << depth) - 1.
+  */
+ struct deintParams {
+@@ -79,48 +86,57 @@ constant float coef_lf[2] = { 4309.0f, 213.0f };
+ constant float coef_hf[3] = { 5570.0f, 3801.0f, 1016.0f };
+ constant float coef_sp[2] = { 5077.0f, 981.0f };
+ 
+-typedef texture2d<float, access::read> src_tex;
+ 
+-/* One texel as integer samples; .y is 0 on a single-channel plane. The shift
+- * is done on integers, a runtime reciprocal may be off by one ulp. */
+-static inline float2 load(src_tex tex, uint x, int y, constant deintParams& p)
++typedef texture2d<uint, access::read> src_tex;
++
++/* One texel as integer samples, held in floats (V is float or float2). */
++template <typename V> static inline V load(src_tex t, int x, int y, uint shift);
++template <> inline float load<float>(src_tex t, int x, int y, uint shift)
++{
++    return float(t.read(uint2(x, y)).x >> shift);
++}
++template <> inline float2 load<float2>(src_tex t, int x, int y, uint shift)
+ {
+-    float2 v = tex.read(uint2(x, uint(y))).xy;
+-    return float2(uint2(rint(v * float(p.scale))) >> p.shift);
++    return float2(t.read(uint2(x, y)).xy >> shift);
+ }
+ 
+-static inline float2 store_value(float2 v, constant deintParams& p)
++static inline float4 store_value(float v, constant deintParams& p)
++{
++    return float4(v * float(1u << p.shift) / float(p.scale));
++}
++static inline float4 store_value(float2 v, constant deintParams& p)
+ {
+-    return v * float(1u << p.shift) / float(p.scale);
++    return (v * float(1u << p.shift) / float(p.scale)).xyyy;
+ }
+ 
+-static inline float2 bw_max3(float2 a, float2 b, float2 c) { return max(a, max(b, c)); }
+-static inline float2 bw_min3(float2 a, float2 b, float2 c) { return min(a, min(b, c)); }
++/* x >> n in floats: floor(x * 2^-n), as C on negative values too. */
++template <typename V> static inline V shr(V x, int n)
++{
++    return floor(x * (1.0f / float(1 << n)));
++}
+ 
+-kernel void deint(
+-    texture2d<float, access::write> dst [[texture(0)]],
+-    src_tex prev [[texture(1)]],
+-    src_tex cur  [[texture(2)]],
+-    src_tex next [[texture(3)]],
+-    constant deintParams& p [[buffer(4)]],
+-    uint2 pos [[thread_position_in_grid]])
++template <typename V>
++static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev, src_tex cur,
++                               src_tex next, constant deintParams& p, uint2 pos)
+ {
+     const int w = int(dst.get_width());
+     const int h = int(dst.get_height());
+-    const uint x = pos.x;
++    const int x = int(pos.x);
+     const int y = int(pos.y);
++    const uint s = p.shift;
+ 
+-    if (int(x) >= w || y >= h)
++    if (x >= w || y >= h)
+         return;
+ 
+-    // The kept field passes through unchanged.
++    // The kept field passes through unchanged, container bits below the
++    // sample included.
+     if (uint(y) % 2 == p.parity) {
+-        dst.write(cur.read(pos), pos);
++        dst.write(float4(cur.read(pos)) / float(p.scale), pos);
+         return;
+     }
+ 
+-    const float2 zero = float2(0.0f);
+-    const float2 cmax = float2(float(p.clip_max));
++    const V zero = V(0.0f);
++    const V cmax = V(float(p.clip_max));
+ 
+     // Neighbouring rows, mirrored at the frame edges exactly as vf_bwdif.c does.
+     const int yp1 = (y + 1) < h ? y + 1 : y - 1;
+@@ -129,9 +145,9 @@ kernel void deint(
+     if (p.field_end) {
+         const int yp3 = (y + 3) < h ? y + 3 : y - 1;
+         const int ym3 = y > 2 ? y - 3 : y + 1;
+-        float2 interpol = floor((coef_sp[0] * (load(cur, x, ym1, p) + load(cur, x, yp1, p))
+-                       - coef_sp[1] * (load(cur, x, ym3, p) + load(cur, x, yp3, p))) * (1.0f / 8192.0f));
+-        dst.write(store_value(clamp(interpol, zero, cmax), p).xyyy, pos);
++        const V interpol = shr(coef_sp[0] * (load<V>(cur, x, ym1, s) + load<V>(cur, x, yp1, s))
++                             - coef_sp[1] * (load<V>(cur, x, ym3, s) + load<V>(cur, x, yp3, s)), 13);
++        dst.write(store_value(clamp(interpol, zero, cmax), p), pos);
+         return;
+     }
+ 
+@@ -141,56 +157,71 @@ kernel void deint(
+     src_tex prev2 = prev2_is_prev ? prev : cur;
+     src_tex next2 = prev2_is_prev ? cur  : next;
+ 
+-    const float2 c = load(cur, x, ym1, p);
+-    const float2 e = load(cur, x, yp1, p);
+-    const float2 p2_0 = load(prev2, x, y, p);
+-    const float2 n2_0 = load(next2, x, y, p);
+-    const float2 d = floor((p2_0 + n2_0) * 0.5f);
++    const V c = load<V>(cur, x, ym1, s);
++    const V e = load<V>(cur, x, yp1, s);
++    const V p2_0 = load<V>(prev2, x, y, s);
++    const V n2_0 = load<V>(next2, x, y, s);
++    const V d = shr(p2_0 + n2_0, 1);
+ 
+-    const float2 temporal_diff0 = abs(p2_0 - n2_0);
+-    const float2 temporal_diff1 = floor((abs(load(prev, x, ym1, p) - c) + abs(load(prev, x, yp1, p) - e)) * 0.5f);
+-    const float2 temporal_diff2 = floor((abs(load(next, x, ym1, p) - c) + abs(load(next, x, yp1, p) - e)) * 0.5f);
+-    float2 diff = bw_max3(floor(temporal_diff0 * 0.5f), temporal_diff1, temporal_diff2);
++    const V temporal_diff0 = abs(p2_0 - n2_0);
++    const V temporal_diff1 = shr(abs(load<V>(prev, x, ym1, s) - c) + abs(load<V>(prev, x, yp1, s) - e), 1);
++    const V temporal_diff2 = shr(abs(load<V>(next, x, ym1, s) - c) + abs(load<V>(next, x, yp1, s) - e), 1);
++    V diff = max(shr(temporal_diff0, 1), max(temporal_diff1, temporal_diff2));
+     // bwdifdsp.c returns the temporal average before the spatial check when
+     // nothing moved, so this test uses diff as it stands here.
+-    const bool2 still = diff == float2(0.0f);
++    const auto still = diff == zero;
+ 
+     const bool edge = (y < 4) || ((y + 5) > h);
+     // filter_edge runs the spatial check only away from the outermost rows.
+     const bool spat = !edge || !((y < 2) || ((y + 3) > h));
+ 
+-    float2 interpol;
++    V interpol;
+     if (spat) {
+-        const float2 p2_m2 = load(prev2, x, y - 2, p);
+-        const float2 n2_m2 = load(next2, x, y - 2, p);
+-        const float2 p2_p2 = load(prev2, x, y + 2, p);
+-        const float2 n2_p2 = load(next2, x, y + 2, p);
+-        const float2 b = floor((p2_m2 + n2_m2) * 0.5f) - c;
+-        const float2 f = floor((p2_p2 + n2_p2) * 0.5f) - e;
+-        const float2 dc = d - c;
+-        const float2 de = d - e;
+-        const float2 mx = bw_max3(de, dc, min(b, f));
+-        const float2 mn = bw_min3(de, dc, max(b, f));
+-        diff = bw_max3(diff, mn, -mx);
++        const V p2_m2 = load<V>(prev2, x, y - 2, s);
++        const V n2_m2 = load<V>(next2, x, y - 2, s);
++        const V p2_p2 = load<V>(prev2, x, y + 2, s);
++        const V n2_p2 = load<V>(next2, x, y + 2, s);
++        const V b = shr(p2_m2 + n2_m2, 1) - c;
++        const V f = shr(p2_p2 + n2_p2, 1) - e;
++        const V dc = d - c;
++        const V de = d - e;
++        const V mx = max(de, max(dc, min(b, f)));
++        const V mn = min(de, min(dc, max(b, f)));
++        diff = max(diff, max(mn, -mx));
+ 
+         if (!edge) {
+-            const float2 c3 = load(cur, x, y - 3, p) + load(cur, x, y + 3, p);
+-            const float2 hf = floor((coef_hf[0] * (p2_0 + n2_0)
++            const V c3 = load<V>(cur, x, y - 3, s) + load<V>(cur, x, y + 3, s);
++            const V hf = shr(coef_hf[0] * (p2_0 + n2_0)
+                            - coef_hf[1] * (p2_m2 + n2_m2 + p2_p2 + n2_p2)
+-                           + coef_hf[2] * (load(prev2, x, y - 4, p) + load(next2, x, y - 4, p)
+-                                         + load(prev2, x, y + 4, p) + load(next2, x, y + 4, p))) * 0.25f);
+-            const float2 temporal = floor((hf + coef_lf[0] * (c + e) - coef_lf[1] * c3) * (1.0f / 8192.0f));
+-            const float2 spatial  = floor((coef_sp[0] * (c + e) - coef_sp[1] * c3) * (1.0f / 8192.0f));
++                           + coef_hf[2] * (load<V>(prev2, x, y - 4, s) + load<V>(next2, x, y - 4, s)
++                                         + load<V>(prev2, x, y + 4, s) + load<V>(next2, x, y + 4, s)), 2);
++            const V temporal = shr(hf + coef_lf[0] * (c + e) - coef_lf[1] * c3, 13);
++            const V spatial  = shr(coef_sp[0] * (c + e) - coef_sp[1] * c3, 13);
+             interpol = select(spatial, temporal, abs(c - e) > temporal_diff0);
+         } else {
+-            interpol = floor((c + e) * 0.5f);
++            interpol = shr(c + e, 1);
+         }
+     } else {
+-        interpol = floor((c + e) * 0.5f);
++        interpol = shr(c + e, 1);
+     }
+ 
+     interpol = clamp(interpol, d - diff, d + diff);
+     interpol = clamp(interpol, zero, cmax);
+-    const float2 result = select(interpol, d, still);
+-    dst.write(store_value(result, p).xyyy, pos);
++    dst.write(store_value(select(interpol, d, still), p), pos);
+ }
++
++#define DEINT_KERNEL(name, V)                                       \
++kernel void name(                                                   \
++    texture2d<float, access::write> dst [[texture(0)]],             \
++    src_tex prev [[texture(1)]],                                    \
++    src_tex cur  [[texture(2)]],                                    \
++    src_tex next [[texture(3)]],                                    \
++    constant deintParams& p [[buffer(4)]],                          \
++    uint2 pos [[thread_position_in_grid]])                          \
++{                                                                   \
++    deint_plane<V>(dst, prev, cur, next, p, pos);                   \
++}
++
++/* deint: planes with one channel (luma). deint_uv: two (a CbCr plane). */
++DEINT_KERNEL(deint,    float)
++DEINT_KERNEL(deint_uv, float2)
+diff --git a/libavfilter/vf_bwdif_videotoolbox.m b/libavfilter/vf_bwdif_videotoolbox.m
+index 1518239e14..0946cf88f4 100644
+--- a/libavfilter/vf_bwdif_videotoolbox.m
++++ b/libavfilter/vf_bwdif_videotoolbox.m
+@@ -48,19 +48,21 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+     id<MTLDevice> mtlDevice;
+     id<MTLLibrary> mtlLibrary;
+     id<MTLCommandQueue> mtlQueue;
+-    id<MTLComputePipelineState> mtlPipeline;
+-    id<MTLFunction> mtlFunction;
++    // deint for planes with one channel, deint_uv for planes with two.
++    id<MTLComputePipelineState> mtlPipeline[2];
+ 
+     CVMetalTextureCacheRef textureCache;
+ 
+-    // The texture format of each plane, chosen in config_output.
+-    MTLPixelFormat plane_format[4];
++    // The texture formats of each plane, chosen in config_output: the
++    // sources are read through integer views, the output is written unorm.
++    MTLPixelFormat src_format[4];
++    MTLPixelFormat dst_format[4];
+ } BWDIFVTContext API_AVAILABLE(macos(10.11), ios(8.3));
+ 
+ // Using sizeof(BWDIFVTContext) outside of an availability check will error
+ // if we're targeting an older OS version, so we need to calculate the size ourselves
+ // (we'll statically verify it's correct in bwdif_videotoolbox_init behind a check)
+-#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 9 + sizeof(NSUInteger) * 4)
++#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 9 + sizeof(NSUInteger) * 8)
+ 
+ // Must match struct deintParams in metal/vf_bwdif_videotoolbox.metal.
+ struct mtlBwdifParams {
+@@ -81,6 +83,7 @@ static void encode_plane(AVFilterContext *ctx,
+                          id<MTLTexture> cur,
+                          id<MTLTexture> next,
+                          const AVComponentDescriptor *comp,
++                         id<MTLComputePipelineState> pipeline,
+                          int parity,
+                          int tff) API_AVAILABLE(macos(10.11), ios(8.3))
+ {
+@@ -99,7 +102,7 @@ static void encode_plane(AVFilterContext *ctx,
+     [encoder setTexture:cur  atIndex:2];
+     [encoder setTexture:next atIndex:3];
+     [encoder setBytes:&params length:sizeof(params) atIndex:4];
+-    ff_metal_compute_encoder_dispatch(s->mtlDevice, s->mtlPipeline, encoder, dst.width, dst.height);
++    ff_metal_compute_encoder_dispatch(s->mtlDevice, pipeline, encoder, dst.width, dst.height);
+ }
+ 
+ static int filter(AVFilterContext *ctx, AVFrame *dst,
+@@ -124,7 +127,9 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+ 
+         for (int i = 0; i < y->csp->nb_components; i++) {
+             const AVComponentDescriptor *comp = &y->csp->comp[i];
+-            MTLPixelFormat format = s->plane_format[comp->plane];
++            MTLPixelFormat src_format = s->src_format[comp->plane];
++            MTLPixelFormat dst_format = s->dst_format[comp->plane];
++            int two_ch = src_format == MTLPixelFormatRG8Uint || src_format == MTLPixelFormatRG16Uint;
+             CVMetalTextureRef *tex = &textures[nb_textures];
+ 
+             if (comp->plane < i) {
+@@ -133,10 +138,10 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+                 continue;
+             }
+ 
+-            tex[0] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->prev->data[3], i, format);
+-            tex[1] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->cur->data[3], i, format);
+-            tex[2] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->next->data[3], i, format);
+-            tex[3] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, dst_buf, i, format);
++            tex[0] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->prev->data[3], i, src_format);
++            tex[1] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->cur->data[3], i, src_format);
++            tex[2] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, (CVPixelBufferRef)y->next->data[3], i, src_format);
++            tex[3] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, dst_buf, i, dst_format);
+             nb_textures += 4;
+ 
+             if (!tex[0] || !tex[1] || !tex[2] || !tex[3]) {
+@@ -150,7 +155,7 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+                          CVMetalTextureGetTexture(tex[0]),
+                          CVMetalTextureGetTexture(tex[1]),
+                          CVMetalTextureGetTexture(tex[2]),
+-                         comp, parity, tff);
++                         comp, s->mtlPipeline[two_ch], parity, tff);
+         }
+ 
+         [encoder endEncoding];
+@@ -199,8 +204,8 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
+     av_buffer_unref(&s->input_frames_ref);
+     s->input_frames = NULL;
+ 
+-    ff_objc_release(&s->mtlFunction);
+-    ff_objc_release(&s->mtlPipeline);
++    ff_objc_release(&s->mtlPipeline[0]);
++    ff_objc_release(&s->mtlPipeline[1]);
+     ff_objc_release(&s->mtlQueue);
+     ff_objc_release(&s->mtlLibrary);
+     ff_objc_release(&s->mtlDevice);
+@@ -246,24 +251,26 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+         goto fail;
+     }
+ 
+-    s->mtlFunction = [s->mtlLibrary newFunctionWithName:@"deint"];
+-    if (!s->mtlFunction) {
+-        av_log(ctx, AV_LOG_ERROR, "Failed to create Metal function!\n");
+-        goto fail;
+-    }
+-
+     s->mtlQueue = s->mtlDevice.newCommandQueue;
+     if (!s->mtlQueue) {
+         av_log(ctx, AV_LOG_ERROR, "Failed to create Metal command queue!\n");
+         goto fail;
+     }
+ 
+-    s->mtlPipeline = [s->mtlDevice
+-        newComputePipelineStateWithFunction:s->mtlFunction
+-        error:&err];
+-    if (err) {
+-        av_log(ctx, AV_LOG_ERROR, "Failed to create Metal compute pipeline: %s\n", err.description.UTF8String);
+-        goto fail;
++    for (int i = 0; i < 2; i++) {
++        id<MTLFunction> function = [s->mtlLibrary newFunctionWithName:i ? @"deint_uv" : @"deint"];
++        if (!function) {
++            av_log(ctx, AV_LOG_ERROR, "Failed to create Metal function!\n");
++            goto fail;
++        }
++        s->mtlPipeline[i] = [s->mtlDevice
++            newComputePipelineStateWithFunction:function
++            error:&err];
++        ff_objc_release(&function);
++        if (err) {
++            av_log(ctx, AV_LOG_ERROR, "Failed to create Metal compute pipeline: %s\n", err.description.UTF8String);
++            goto fail;
++        }
+     }
+ 
+     ret = CVMetalTextureCacheCreate(
+@@ -367,10 +374,13 @@ static int do_config_output(AVFilterLink *link) API_AVAILABLE(macos(10.11), ios(
+             av_log(ctx, AV_LOG_ERROR, "Unsupported pixel format: %s\n", desc->name);
+             return AVERROR(ENOSYS);
+         }
+-        if (pixel_size == 1)
+-            s->plane_format[comp->plane] = channels == 1 ? MTLPixelFormatR8Unorm : MTLPixelFormatRG8Unorm;
+-        else
+-            s->plane_format[comp->plane] = channels == 1 ? MTLPixelFormatR16Unorm : MTLPixelFormatRG16Unorm;
++        if (pixel_size == 1) {
++            s->src_format[comp->plane] = channels == 1 ? MTLPixelFormatR8Uint  : MTLPixelFormatRG8Uint;
++            s->dst_format[comp->plane] = channels == 1 ? MTLPixelFormatR8Unorm : MTLPixelFormatRG8Unorm;
++        } else {
++            s->src_format[comp->plane] = channels == 1 ? MTLPixelFormatR16Uint  : MTLPixelFormatRG16Uint;
++            s->dst_format[comp->plane] = channels == 1 ? MTLPixelFormatR16Unorm : MTLPixelFormatRG16Unorm;
++        }
+     }
+     // The kernel reads up to four rows away and mirrors at most three, as vf_bwdif.c does.
+     if (AV_CEIL_RSHIFT(ctx->inputs[0]->w, desc->log2_chroma_w) < 3 ||

@@ -20,7 +20,7 @@ final class OwnedLibraryEpisodeTests: XCTestCase {
     func testDefaultOrderKeepsLibraryFirstForAnEpisode() {
         let all = StreamPickerListBuilder.displayedStreams(
             streams: [], groups: groups(), selectedAddonId: nil,
-            sortOption: .default, includeDebrid: false, preserveAddonStreams: true,
+            sortOption: .default, includeDebrid: false, preserveAddonStreams: false,
             episodeTarget: target
         )
         XCTAssertEqual(all.map(\.id), [plex.id, addonHD.id, addonUHD.id, addonUnnamed.id])
@@ -37,9 +37,18 @@ final class OwnedLibraryEpisodeTests: XCTestCase {
     func testAnAddOnNamedLikeALibraryIsNotTrusted() {
         let all = StreamPickerListBuilder.displayedStreams(
             streams: [], groups: groups(plexId: "some.addon"), selectedAddonId: nil,
-            sortOption: .default, includeDebrid: false, preserveAddonStreams: true,
+            sortOption: .default, includeDebrid: false, preserveAddonStreams: false,
             episodeTarget: target
         )
         XCTAssertEqual(all.first?.id, addonHD.id)
+    }
+
+    func testPreserveAddonOrderKeepsExactGroupOrderForAnEpisode() {
+        let all = StreamPickerListBuilder.displayedStreams(
+            streams: [], groups: groups(plexId: "some.addon"), selectedAddonId: nil,
+            sortOption: .default, includeDebrid: false, preserveAddonStreams: true,
+            episodeTarget: target
+        )
+        XCTAssertEqual(all.map(\.id), [plex.id, addonUnnamed.id, addonHD.id, addonUHD.id])
     }
 }

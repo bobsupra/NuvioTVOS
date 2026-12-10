@@ -425,18 +425,48 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
         )
     }
 
+    /// Localized media type label ("Movie" / "Series" / "Anime") for display.
+    var localizedTypeLabel: String {
+        switch type.lowercased() {
+        case "movie":
+            return L10n.string("type_movie", fallback: "Movie")
+        case "series", "tv", "show", "tvshow":
+            return L10n.string("type_series", fallback: "Series")
+        case "anime":
+            return L10n.string("type_anime", fallback: "Anime")
+        default:
+            return type.capitalized
+        }
+    }
+
     /// Release status badge text ("ONGOING" / "ENDED" / "RELEASED"); shared by the details header
     /// and the Home hero.
     var statusBadgeLabel: String? {
         if let status = status?.trimmingCharacters(in: .whitespacesAndNewlines), !status.isEmpty {
             let lower = status.lowercased()
-            if lower == "continuing" || lower == "returning series" {
-                return "ONGOING"
+            switch lower {
+            case "continuing", "returning series", "ongoing":
+                return L10n.string("tvos_status_ongoing", fallback: "ONGOING")
+            case "ended":
+                return L10n.string("tvos_status_ended", fallback: "ENDED")
+            case "canceled", "cancelled":
+                return L10n.string("tvos_status_canceled", fallback: "CANCELED")
+            case "in production":
+                return L10n.string("tvos_status_in_production", fallback: "IN PRODUCTION")
+            case "planned":
+                return L10n.string("tvos_status_planned", fallback: "PLANNED")
+            case "pilot":
+                return L10n.string("tvos_status_pilot", fallback: "PILOT")
+            case "rumored":
+                return L10n.string("tvos_status_rumored", fallback: "RUMORED")
+            case "released":
+                return L10n.string("tvos_status_released", fallback: "RELEASED")
+            default:
+                return status.uppercased()
             }
-            return status.uppercased()
         }
         if !isSeries && (released != nil || year != nil || releaseInfo != nil) {
-            return "RELEASED"
+            return L10n.string("tvos_status_released", fallback: "RELEASED")
         }
         return nil
     }
@@ -502,6 +532,71 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
             status: resolvedStatus,
             videos: (videos?.isEmpty == false ? videos : nil) ?? fullMeta.videos,
             trailerYtIds: trailerYtIds,
+            trailerStreams: (trailerStreams?.isEmpty == false ? trailerStreams : nil) ?? fullMeta.trailerStreams,
+            externalRatings: externalRatings ?? fullMeta.externalRatings,
+            posterShape: posterShape ?? fullMeta.posterShape,
+            isFromAddon: isFromAddon ?? fullMeta.isFromAddon,
+            landscapePosterUrl: resolvedLandscape
+        )
+    }
+
+    /// Merges full metadata into a placeholder or partial card (such as Cloud
+    /// files or library items without server artwork), filling missing posters,
+    /// external IDs, descriptions, credits, and episode guides while keeping
+    /// the current content identity by default.
+    func enrichingMissingMetadata(
+        from fullMeta: NuvioMeta,
+        preservingID: Bool = true
+    ) -> NuvioMeta {
+        guard preservingID else { return fullMeta }
+
+        let currentPoster = trimmedNonEmpty(posterUrl)
+        let currentBackground = trimmedNonEmpty(backgroundUrl)
+        let currentLandscape = trimmedNonEmpty(landscapePosterUrl)
+        let currentLogo = trimmedNonEmpty(logoUrl)
+        let currentImdb = trimmedNonEmpty(imdbId)
+        let resolvedPoster = currentPoster ?? trimmedNonEmpty(fullMeta.posterUrl)
+        let resolvedBackground = currentBackground ?? trimmedNonEmpty(fullMeta.backgroundUrl)
+        let resolvedLandscape = currentLandscape ?? trimmedNonEmpty(fullMeta.landscapePosterUrl)
+        let resolvedLogo = currentLogo ?? trimmedNonEmpty(fullMeta.logoUrl)
+        let resolvedImdb = currentImdb ?? trimmedNonEmpty(fullMeta.imdbId)
+        let resolvedName: String = {
+            if let candidate = trimmedNonEmpty(fullMeta.name),
+               currentPoster == nil && currentImdb == nil {
+                return candidate
+            }
+            return trimmedNonEmpty(name) ?? trimmedNonEmpty(fullMeta.name) ?? name
+        }()
+        let resolvedVideos = (videos?.isEmpty == false ? videos : nil) ?? fullMeta.videos
+        let resolvedType = (trimmedNonEmpty(type) == nil || (NuvioMeta.isSeriesType(fullMeta.type) && resolvedVideos?.isEmpty == false))
+            ? fullMeta.type
+            : type
+
+        return NuvioMeta(
+            id: id,
+            name: resolvedName,
+            description: trimmedNonEmpty(description) ?? trimmedNonEmpty(fullMeta.description),
+            posterUrl: resolvedPoster,
+            backgroundUrl: resolvedBackground,
+            logoUrl: resolvedLogo,
+            imdbId: resolvedImdb,
+            tmdbId: tmdbId ?? fullMeta.tmdbId,
+            type: resolvedType,
+            year: year ?? fullMeta.year,
+            genres: (genres?.isEmpty == false ? genres : nil) ?? fullMeta.genres,
+            rating: rating ?? fullMeta.rating,
+            releaseInfo: trimmedNonEmpty(releaseInfo) ?? trimmedNonEmpty(fullMeta.releaseInfo),
+            runtime: trimmedNonEmpty(runtime) ?? trimmedNonEmpty(fullMeta.runtime),
+            cast: (cast?.isEmpty == false ? cast : nil) ?? fullMeta.cast,
+            director: (director?.isEmpty == false ? director : nil) ?? fullMeta.director,
+            writer: (writer?.isEmpty == false ? writer : nil) ?? fullMeta.writer,
+            certification: trimmedNonEmpty(certification) ?? trimmedNonEmpty(fullMeta.certification),
+            country: trimmedNonEmpty(country) ?? trimmedNonEmpty(fullMeta.country),
+            language: trimmedNonEmpty(language) ?? trimmedNonEmpty(fullMeta.language),
+            released: trimmedNonEmpty(released) ?? trimmedNonEmpty(fullMeta.released),
+            status: trimmedNonEmpty(status) ?? trimmedNonEmpty(fullMeta.status),
+            videos: resolvedVideos,
+            trailerYtIds: (trailerYtIds?.isEmpty == false ? trailerYtIds : nil) ?? fullMeta.trailerYtIds,
             trailerStreams: (trailerStreams?.isEmpty == false ? trailerStreams : nil) ?? fullMeta.trailerStreams,
             externalRatings: externalRatings ?? fullMeta.externalRatings,
             posterShape: posterShape ?? fullMeta.posterShape,
@@ -621,6 +716,41 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
             )
         }
         return resolved
+    }
+
+    func withPosterUrl(_ newPosterUrl: String?) -> NuvioMeta {
+        guard posterUrl != newPosterUrl else { return self }
+        return NuvioMeta(
+            id: id,
+            name: name,
+            description: description,
+            posterUrl: newPosterUrl,
+            backgroundUrl: backgroundUrl,
+            logoUrl: logoUrl,
+            imdbId: imdbId,
+            tmdbId: tmdbId,
+            type: type,
+            year: year,
+            genres: genres,
+            rating: rating,
+            releaseInfo: releaseInfo,
+            runtime: runtime,
+            cast: cast,
+            director: director,
+            writer: writer,
+            certification: certification,
+            country: country,
+            language: language,
+            released: released,
+            status: status,
+            videos: videos,
+            trailerYtIds: trailerYtIds,
+            trailerStreams: trailerStreams,
+            externalRatings: externalRatings,
+            posterShape: posterShape,
+            isFromAddon: isFromAddon,
+            landscapePosterUrl: landscapePosterUrl
+        )
     }
 
     func withImdbId(_ newImdbId: String?) -> NuvioMeta {
@@ -936,13 +1066,13 @@ enum CustomPosterScreen: String, CaseIterable, Hashable, Identifiable, Sendable 
 
     var title: String {
         switch self {
-        case .home: return "Home"
-        case .continueWatching: return "Continue Watching"
-        case .collections: return "Collections"
-        case .library: return "Library"
-        case .search: return "Search"
-        case .details: return "Details"
-        case .tvRecommendations: return "TV Recommendations"
+        case .home: return L10n.string("nav_home", fallback: "Home")
+        case .continueWatching: return L10n.string("home_continue_watching", fallback: "Continue Watching")
+        case .collections: return L10n.string("tmdb_collections_title", fallback: "Collections")
+        case .library: return L10n.string("nav_library", fallback: "Library")
+        case .search: return L10n.string("nav_search", fallback: "Search")
+        case .details: return L10n.string("action_details", fallback: "Details")
+        case .tvRecommendations: return L10n.string("tvos_custom_poster_tv_recommendations", fallback: "TV Recommendations")
         }
     }
 
@@ -1513,6 +1643,28 @@ extension NuvioMeta {
         }
         return rawId
     }
+
+    /// Canonical lookup id for external subtitle add-ons and plugins.
+    /// Uses `canonicalEpisodeStreamId(for:)` / `streamId` so library and server
+    /// titles (`plex-`, `jellyfin-`, `tmdb:`) query by their IMDb id + S/E
+    /// instead of a synthetic local id.
+    func subtitleContentId(
+        currentEpisode: NuvioVideo?,
+        subtitle: String = "",
+        streamURL: String? = nil
+    ) -> String {
+        if let currentEpisode {
+            return canonicalEpisodeStreamId(for: currentEpisode)
+        }
+        if isSeries {
+            let numbers = EpisodeTagResolver.episodeNumbers(in: subtitle)
+                ?? streamURL.flatMap { EpisodeTagResolver.episodeNumbers(in: $0) }
+            if let numbers {
+                return "\(streamId):\(numbers.season):\(numbers.episode)"
+            }
+        }
+        return streamId
+    }
 }
 
 enum EpisodeReleasePolicy {
@@ -1540,6 +1692,7 @@ enum EpisodeReleasePolicy {
     }()
     private struct CachedReleaseDate {
         let value: Date?
+        let hasTimeComponent: Bool
     }
     private static var releaseDateCache: [String: CachedReleaseDate] = [:]
     private static var releaseDateCacheOrder: [String] = []
@@ -1551,25 +1704,33 @@ enum EpisodeReleasePolicy {
         return ProfileSettings.current.bool(forKey: showUnairedNextUpKey)
     }
 
-    static func hasAired(_ released: String?) -> Bool {
+    static func hasAired(
+        _ released: String?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Bool {
         // A date-only release (e.g. "2026-08-13") is a calendar-day statement.
         // Comparing it as absolute UTC time makes "today" flip to "already
         // aired" once local time passes UTC midnight — 02:00 in UTC+2. Keep it
         // day-based so an episode airing today stays "today" all day, exactly
         // as `isAiringToday` compares calendar days.
         let trimmed = released?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let day = isoDay(released), day == trimmed {
-            return day < todayIsoDay()
+        if let day = rawIsoDayPrefix(trimmed), day == trimmed {
+            return day < todayIsoDay(now: now, timeZone: timeZone)
         }
         guard let releaseDate = releaseDate(for: released) else { return true }
-        return Date() >= releaseDate
+        return now >= releaseDate
     }
 
     /// Episodes scheduled for the current calendar day remain visible even
     /// before their exact release time, including when future Up Next
     /// suggestions are off.
-    static func isAiringToday(_ released: String?) -> Bool {
-        isoDay(released) == todayIsoDay()
+    static func isAiringToday(
+        _ released: String?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Bool {
+        isoDay(released, timeZone: timeZone) == todayIsoDay(now: now, timeZone: timeZone)
     }
 
     static func hasDatedEpisodes(in videos: [NuvioVideo]?) -> Bool {
@@ -1577,18 +1738,25 @@ enum EpisodeReleasePolicy {
         return videos.contains { releaseDate(for: $0.released) != nil }
     }
 
-    static func hasAired(_ released: String?, in videos: [NuvioVideo]?) -> Bool {
+    static func hasAired(
+        _ released: String?,
+        in videos: [NuvioVideo]?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Bool {
         if releaseDate(for: released) == nil, hasDatedEpisodes(in: videos) {
             return false
         }
-        return hasAired(released)
+        return hasAired(released, now: now, timeZone: timeZone)
     }
 
     static func shouldSurfaceNextEpisode(
         watchedSeason: Int?,
         candidateSeason: Int?,
         released: String?,
-        seriesHasDatedEpisodes: Bool = false
+        seriesHasDatedEpisodes: Bool = false,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
     ) -> Bool {
         let isSeasonRollover = seasonSortKey(candidateSeason ?? 0) != seasonSortKey(watchedSeason ?? 0)
         if seriesHasDatedEpisodes && releaseDate(for: released) == nil {
@@ -1599,30 +1767,39 @@ enum EpisodeReleasePolicy {
             return !isSeasonRollover && showUnairedNextUp
         }
         if !isSeasonRollover {
-            return showUnairedNextUp || isAiringToday(released) || hasAired(released)
+            return showUnairedNextUp
+                || isAiringToday(released, now: now, timeZone: timeZone)
+                || hasAired(released, now: now, timeZone: timeZone)
         }
-        if hasAired(released) {
+        if hasAired(released, now: now, timeZone: timeZone) {
             return true
         }
-        if isAiringToday(released) {
+        if isAiringToday(released, now: now, timeZone: timeZone) {
             return true
         }
         guard showUnairedNextUp else {
             return false
         }
-        guard let releaseDate = calendarDayDate(for: released) else {
+        guard let releaseDate = calendarDayDate(for: released, timeZone: timeZone) else {
             return true
         }
-        let days = Calendar.current.dateComponents([.day], from: today(), to: releaseDate).day
+        let days = gregorianCalendar(in: timeZone)
+            .dateComponents([.day], from: today(now: now, timeZone: timeZone), to: releaseDate).day
         return days.map { (0...upcomingNextSeasonWindowDays).contains($0) } ?? false
     }
 
-    static func airDateText(for released: String?) -> String? {
-        guard let released, !hasAired(released) else { return nil }
-        if isAiringToday(released) {
+    static func airDateText(
+        for released: String?,
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String? {
+        guard let released, !hasAired(released, now: now, timeZone: timeZone) else { return nil }
+        if isAiringToday(released, now: now, timeZone: timeZone) {
             return L10n.string("date_today", fallback: "Today")
         }
-        return NuvioDateDisplay.formattedDate(released) ?? released.prefix(10).description
+        return NuvioDateDisplay.formattedDate(released, timeZone: timeZone)
+            ?? isoDay(released, timeZone: timeZone)
+            ?? released.prefix(10).description
     }
 
     /// True when `released` is a real timestamp within the last `days` days.
@@ -1653,55 +1830,66 @@ enum EpisodeReleasePolicy {
     /// values fall back to midnight UTC, matching Android's
     /// `parseReleaseDateToEpochMs` behavior.
     static func releaseDate(for released: String?) -> Date? {
+        releaseDateEntry(for: released)?.value
+    }
+
+    /// Parses `released` only when it contains an explicit time component
+    /// (e.g. `"2026-12-07T04:00:00.000Z"` or `"2026-12-07T04:00:00+02:00"`).
+    /// Date-only values (`"2026-12-07"`) and unparseable strings return `nil`.
+    static func timestampDate(for released: String?) -> Date? {
+        guard let entry = releaseDateEntry(for: released), entry.hasTimeComponent else {
+            return nil
+        }
+        return entry.value
+    }
+
+    private static func releaseDateEntry(for released: String?) -> CachedReleaseDate? {
         guard let raw = released?.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else { return nil }
 
         releaseDateCacheLock.lock()
         defer { releaseDateCacheLock.unlock() }
         if let cached = releaseDateCache[raw] {
-            return cached.value
+            return cached
         }
 
         let parsed: Date?
+        let hasTimeComponent: Bool
         if let date = fastUTCDate(raw) {
             parsed = date
-        } else if !raw.contains("T"), let day = isoDay(raw) {
-            let parts = day.split(separator: "-").compactMap { Int($0) }
-            if parts.count == 3 {
-                var calendar = Calendar(identifier: .gregorian)
-                calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-                var components = DateComponents()
-                components.year = parts[0]
-                components.month = parts[1]
-                components.day = parts[2]
-                parsed = calendar.date(from: components)
-            } else {
-                parsed = nil
-            }
+            hasTimeComponent = raw.utf8.count > 10
+        } else if !raw.contains("T"), !raw.contains("t"), let day = rawIsoDayPrefix(raw) {
+            parsed = midnightUTC(forIsoDay: day)
+            hasTimeComponent = false
         } else if let date = fractionalISO8601Formatter.date(from: raw) {
             parsed = date
+            hasTimeComponent = true
         } else if let date = standardISO8601Formatter.date(from: raw) {
             parsed = date
-        } else if let day = isoDay(raw) {
-            let parts = day.split(separator: "-").compactMap { Int($0) }
-            guard parts.count == 3 else {
-                cacheReleaseDate(nil, for: raw)
-                return nil
-            }
-
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-            var components = DateComponents()
-            components.year = parts[0]
-            components.month = parts[1]
-            components.day = parts[2]
-            parsed = calendar.date(from: components)
+            hasTimeComponent = true
+        } else if let day = rawIsoDayPrefix(raw) {
+            parsed = midnightUTC(forIsoDay: day)
+            hasTimeComponent = false
         } else {
             parsed = nil
+            hasTimeComponent = false
         }
 
-        cacheReleaseDate(parsed, for: raw)
-        return parsed
+        let entry = CachedReleaseDate(value: parsed, hasTimeComponent: hasTimeComponent)
+        cacheReleaseDate(entry, for: raw)
+        return entry
+    }
+
+    private static func midnightUTC(forIsoDay day: String) -> Date? {
+        let parts = day.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+        var components = DateComponents()
+        components.year = parts[0]
+        components.month = parts[1]
+        components.day = parts[2]
+        return calendar.date(from: components)
     }
 
     /// "2008-01-20", "2008-01-20T19:00:00Z" and "2008-01-20T19:00:00.000Z", the shapes addons
@@ -1756,8 +1944,8 @@ enum EpisodeReleasePolicy {
         return Date(timeIntervalSince1970: Double(days * 86_400 + seconds) + fraction)
     }
 
-    private static func cacheReleaseDate(_ value: Date?, for raw: String) {
-        releaseDateCache[raw] = CachedReleaseDate(value: value)
+    private static func cacheReleaseDate(_ entry: CachedReleaseDate, for raw: String) {
+        releaseDateCache[raw] = entry
         releaseDateCacheOrder.append(raw)
         if releaseDateCacheOrder.count > releaseDateCacheLimit {
             let evicted = releaseDateCacheOrder.removeFirst()
@@ -1765,40 +1953,74 @@ enum EpisodeReleasePolicy {
         }
     }
 
-    /// Parses the calendar day portion at local midnight. This is used only for
+    /// Parses the calendar day portion at midnight in `timeZone`. This is used only for
     /// the upcoming-season visibility window, which is date-based on Android.
-    private static func calendarDayDate(for value: String?) -> Date? {
-        guard let day = isoDay(value) else { return nil }
+    private static func calendarDayDate(
+        for value: String?,
+        timeZone: TimeZone = .current
+    ) -> Date? {
+        guard let day = isoDay(value, timeZone: timeZone) else { return nil }
         let parts = day.split(separator: "-").compactMap { Int($0) }
         guard parts.count == 3 else { return nil }
         var components = DateComponents()
-        components.calendar = Calendar(identifier: .gregorian)
-        components.timeZone = TimeZone.current
+        components.calendar = gregorianCalendar(in: timeZone)
+        components.timeZone = timeZone
         components.year = parts[0]
         components.month = parts[1]
         components.day = parts[2]
         return components.date
     }
 
-    private static func isoDay(_ value: String?) -> String? {
+    static func isoDay(_ value: String?, timeZone: TimeZone = .current) -> String? {
+        if let timestamp = timestampDate(for: value) {
+            let day = formatIsoDay(timestamp, in: timeZone)
+            return day.isEmpty ? nil : day
+        }
+        return rawIsoDayPrefix(value)
+    }
+
+    private static func rawIsoDayPrefix(_ value: String?) -> String? {
         guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines),
               raw.count >= 10 else { return nil }
         let day = String(raw.prefix(10))
-        guard day.split(separator: "-").count == 3 else { return nil }
+        let parts = day.split(separator: "-")
+        guard parts.count == 3,
+              parts[0].count == 4,
+              parts[1].count == 2,
+              parts[2].count == 2,
+              parts.allSatisfy({ Int($0) != nil }) else {
+            return nil
+        }
         return day
     }
 
-    private static func todayIsoDay() -> String {
-        let components = Calendar(identifier: .gregorian)
-            .dateComponents(in: TimeZone.current, from: Date())
+    private static func gregorianCalendar(in timeZone: TimeZone) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    private static func formatIsoDay(_ date: Date, in timeZone: TimeZone) -> String {
+        let components = gregorianCalendar(in: timeZone)
+            .dateComponents([.year, .month, .day], from: date)
         guard let year = components.year,
               let month = components.month,
               let day = components.day else { return "" }
         return String(format: "%04d-%02d-%02d", year, month, day)
     }
 
-    private static func today() -> Date {
-        Calendar.current.startOfDay(for: Date())
+    private static func todayIsoDay(
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String {
+        formatIsoDay(now, in: timeZone)
+    }
+
+    private static func today(
+        now: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> Date {
+        gregorianCalendar(in: timeZone).startOfDay(for: now)
     }
 
     private static func seasonSortKey(_ season: Int) -> Int {
@@ -2403,9 +2625,9 @@ enum PlaybackMarkers {
 enum EpisodeTagResolver {
     static func episodeNumbers(in text: String) -> (season: Int, episode: Int)? {
         let patterns = [
-            #"(?i)(?:^|[^A-Za-z0-9])S(\d{1,2})[\s._-]*E(\d{1,3})(?:[^A-Za-z0-9]|$)"#,
+            #"(?i)(?:^|[^A-Za-z0-9])S(\d{1,2})[\s._·•-]*E(\d{1,3})(?:[^A-Za-z0-9]|$)"#,
             #"(?i)(?:^|[^A-Za-z0-9])(\d{1,2})x(\d{1,3})(?:[^A-Za-z0-9]|$)"#,
-            #"(?i)(?:season|s)[\s._-]*(\d{1,2})[\s._-]*(?:episode|ep|e)[\s._-]*(\d{1,3})"#,
+            #"(?i)(?:season|s)[\s._·•-]*(\d{1,2})[\s._·•-]*(?:episode|ep|e)[\s._·•-]*(\d{1,3})"#,
             #"(?i)(?:^|[^A-Za-z0-9])tt\d+:(\d{1,2}):(\d{1,3})(?:[^A-Za-z0-9]|$)"#
         ]
 
@@ -3462,6 +3684,49 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
         case upNextSeedSeason
     }
 
+    /// Returns a copy with missing metadata/artwork filled from `resolvedMeta`,
+    /// preserving playback identity, stream URL, and resume progress.
+    func enrichingMetadata(from resolvedMeta: NuvioMeta, compactMeta: Bool = false) -> ContinueWatchingItem {
+        let mergedMeta = meta.enrichingMissingMetadata(from: resolvedMeta, preservingID: true)
+        let persistedMeta = compactMeta ? mergedMeta.persistenceSnapshot : mergedMeta
+        let numbers = episodeNumbers
+        let matchedEpisode = numbers.flatMap { num in
+            mergedMeta.videos?.first { $0.season == num.season && $0.episode == num.episode }
+        }
+        let cleanTitle = matchedEpisode?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validTitle = cleanTitle.flatMap {
+            ($0.isEmpty || $0.caseInsensitiveCompare("TBA") == .orderedSame) ? nil : $0
+        }
+        let currentTitle = episodeTitleOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nextTitle = (currentTitle.isEmpty || currentTitle.caseInsensitiveCompare("TBA") == .orderedSame)
+            ? (validTitle ?? episodeTitleOverride)
+            : episodeTitleOverride
+        let currentOverview = episodeOverviewOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nextOverview = currentOverview.isEmpty
+            ? (matchedEpisode?.overview ?? episodeOverviewOverride)
+            : episodeOverviewOverride
+        let currentThumbnail = episodeThumbnailOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let nextThumbnail = currentThumbnail.isEmpty
+            ? (matchedEpisode?.thumbnail ?? episodeThumbnailOverride)
+            : episodeThumbnailOverride
+
+        return ContinueWatchingItem(
+            meta: persistedMeta,
+            streamUrl: streamUrl,
+            position: position,
+            duration: duration,
+            lastWatchedAt: lastWatchedAt,
+            season: season,
+            episode: episode,
+            released: released ?? matchedEpisode?.released,
+            episodeTitleOverride: nextTitle,
+            episodeOverviewOverride: nextOverview,
+            episodeThumbnailOverride: nextThumbnail,
+            isUpNext: isUpNext,
+            upNextSeedSeason: upNextSeedSeason
+        )
+    }
+
     /// Episode numbers for display, plus the guide entry they point at. Entries
     /// saved before episode tracking have nil season/episode; for those, fall
     /// back to a stream filename tag when possible, then to the first playable
@@ -4418,6 +4683,30 @@ enum ContinueWatchingStore {
 
     private static func episodeText(_ value: String?) -> String {
         value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// Upgrades any existing Continue Watching row matching `resolvedMeta` with
+    /// newly discovered artwork, IDs, or episode metadata while preserving
+    /// playback identity and resume position.
+    @discardableResult
+    static func enrichArtwork(with resolvedMeta: NuvioMeta) -> Bool {
+        let current = items()
+        guard !current.isEmpty else { return false }
+
+        var changed = false
+        let updated: [ContinueWatchingItem] = current.map { item in
+            guard item.meta.id == resolvedMeta.id || WatchedStore.sameContent(item.meta, resolvedMeta) else {
+                return item
+            }
+            let candidate = item.enrichingMetadata(from: resolvedMeta)
+            if candidate != item {
+                changed = true
+            }
+            return candidate
+        }
+
+        guard changed else { return false }
+        return persist(updated)
     }
 
     /// Removes a title from the rendered row.

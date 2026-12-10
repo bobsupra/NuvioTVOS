@@ -725,7 +725,15 @@ final class PluginInstance: @unchecked Sendable {
 
         let method = request.httpMethod ?? "GET"
         let started = Date()
-        let task = session.dataTask(with: request) { [weak self] data, response, error in
+        // The body is collected by PluginFetchDelegate, which stops the transfer once it passes
+        // maxResponseBytes. A completion-handler task would hold the whole body in memory before
+        // the size could be checked: a plugin that GETs a video link pulled gigabytes into the app
+        // until the system ended it.
+        let fetch = PluginFetchDelegate(
+            limit: PluginRuntime.maxResponseBytes,
+            followsRedirects: (options["redirect"] as? String)?.lowercased() != "manual",
+            checksDeclaredLength: method != "HEAD"
+        ) { [weak self] data, response, error in
             guard let self else { return }
             PluginNetworkLog.record(
                 scraperId: self.scraperId,
@@ -742,9 +750,8 @@ final class PluginInstance: @unchecked Sendable {
                 self.deliverFetch(id, PluginInstance.fetchPayload(data: data, response: response, error: error, requestedURL: url))
             }
         }
-        if (options["redirect"] as? String)?.lowercased() == "manual" {
-            task.delegate = PluginNoRedirectDelegate.shared
-        }
+        let task = session.dataTask(with: request)
+        task.delegate = fetch
         tasks[id] = task
         task.resume()
     }
@@ -875,7 +882,7 @@ enum PluginNetworkLog {
     }
 }
 
-/// `redirect: 'manual'`: hand the 3xx response (and its Location) to the script.
+/// Hands a 3xx response (and its Location) back instead of following it.
 final class PluginNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     static let shared = PluginNoRedirectDelegate()
 
@@ -887,6 +894,86 @@ final class PluginNoRedirectDelegate: NSObject, URLSessionTaskDelegate, @uncheck
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         completionHandler(nil)
+    }
+}
+
+/// One plugin `fetch`: collects the body as it arrives and cancels the transfer as soon as it
+/// would pass `limit`, or before any body when the declared length already does. The plugin then
+/// gets the same "larger than" error a finished oversized response always produced.
+/// `redirect: 'manual'` (`followsRedirects` false) hands the 3xx response and its Location to the
+/// script. HEAD keeps its declared length: it states the resource's size and carries no body.
+final class PluginFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// `data` is nil when the body passed the limit; `error` then is `responseTooLarge`.
+    typealias Completion = (_ data: Data?, _ response: URLResponse?, _ error: Error?) -> Void
+
+    static let responseTooLarge = NSError(
+        domain: "NuvioPluginFetch", code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "The response is larger than \(PluginRuntime.maxResponseBytes / 1_048_576) MB."]
+    )
+
+    private let limit: Int
+    private let followsRedirects: Bool
+    private let checksDeclaredLength: Bool
+    private let completion: Completion
+    private let lock = NSLock()
+    private var body = Data()
+    private var tooLarge = false
+
+    init(limit: Int, followsRedirects: Bool, checksDeclaredLength: Bool, completion: @escaping Completion) {
+        self.limit = limit
+        self.followsRedirects = followsRedirects
+        self.checksDeclaredLength = checksDeclaredLength
+        self.completion = completion
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if checksDeclaredLength, response.expectedContentLength > Int64(limit) {
+            lock.lock(); tooLarge = true; lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        if tooLarge { lock.unlock(); return }
+        if body.count + data.count > limit {
+            tooLarge = true
+            body = Data()
+            lock.unlock()
+            dataTask.cancel()
+            return
+        }
+        body.append(data)
+        lock.unlock()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(followsRedirects ? request : nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let oversized = tooLarge
+        let collected = body
+        lock.unlock()
+        if oversized {
+            completion(nil, task.response, Self.responseTooLarge)
+        } else {
+            completion(collected, task.response, error)
+        }
     }
 }
 

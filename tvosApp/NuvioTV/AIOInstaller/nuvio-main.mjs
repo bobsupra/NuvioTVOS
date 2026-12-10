@@ -45,6 +45,7 @@ import zlib from 'node:zlib';
 import v8 from 'node:v8';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { installChildProcessGuard } from './child-process-guard.mjs';
 import { installFfprobeBridge } from './ffprobe-bridge.mjs';
 import { createAIOConfigurationProxy, validKeptToken } from './aio-setup-gate.mjs';
 
@@ -899,6 +900,9 @@ log(`starting AIOStreams from ${aioRoot} (node ${process.version}, ${process.arc
 // iterators: without them segment() crashes the app. Node.js for tvOS keeps them since
 // node-tvos-v24.20.0-0-r2; asking which locales it supports doesn't make one.
 log(`Intl.Segmenter: ${Intl.Segmenter.supportedLocalesOf(['en']).length > 0 ? 'ICU break iterators present' : 'no ICU break iterators: segment() would crash Nuvio'}`);
+if (process.platform === 'ios' || process.versions.mobile) {
+  installChildProcessGuard(undefined, { log });
+}
 try {
   installFfprobeBridge(process.env.NUVIO_FFPROBE_URL, log);
 } catch (error) {

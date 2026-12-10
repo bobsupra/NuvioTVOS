@@ -658,15 +658,16 @@ extension View {
     /// fallback for tvOS < 26 that keeps the previous translucent look.
     @ViewBuilder
     func loginGlassPanel() -> some View {
+        let panelShape = AppPanelStyle.shape()
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
             // The buttons and fields on the panel skip their own glass.
             environment(\.onGlassPanel, true)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .glassEffect(.regular, in: panelShape)
         } else {
             background(.ultraThinMaterial)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clipShape(panelShape)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    panelShape
                         .stroke(Color.white.opacity(0.12), lineWidth: 1)
                 )
         }
@@ -683,12 +684,10 @@ private struct LoginGlassCapsule: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass, !onGlassPanel {
-            content.glassEffect(
-                highlighted
-                    ? Glass.regular.tint(.white.opacity(0.92))
-                    : prominent ? Glass.regular.tint(.white.opacity(0.75)) : Glass.regular,
-                in: Capsule()
-            )
+            let filled = highlighted || prominent
+            content
+                .background(Color.white.opacity(highlighted ? 1 : (prominent ? 0.92 : 0)), in: Capsule())
+                .glassEffect(filled ? Glass.identity : Glass.regular.interactive(), in: Capsule())
         } else {
             content
                 .background(

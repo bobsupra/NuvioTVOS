@@ -110,6 +110,7 @@ extension PlayerView {
             videoSurfaceLayer
             playerBottomFadeLayer
             postPlayRecommendationLayer
+            postPlayPreviewLayer
             remoteTouchCatcherLayer
             remoteSeekPressCatcherLayer
             playerStatusOverlay
@@ -118,6 +119,14 @@ extension PlayerView {
                 .zIndex(11)
             playerToastLayer
                 .zIndex(22)
+            if let zapChannel = viewModel.liveZapBannerChannel {
+                PlayerLiveZapBanner(
+                    channel: zapChannel,
+                    badgeText: viewModel.liveZapBannerSubtitle,
+                    programmes: viewModel.liveProgrammes
+                )
+                .zIndex(23)
+            }
             focusSinkLayer
             gestureCaptureLayer
             gestureObserverLayer
@@ -204,6 +213,7 @@ extension PlayerView {
                     videoNaturalSize: viewModel.videoNaturalSize,
                     aspectMode: viewModel.aspectMode,
                     style: viewModel.subtitleStyle,
+                    secondaryPosition: viewModel.secondarySubtitlePosition,
                     controlsVisible: arePlaybackControlsVisible
                 )
                 .offset(y: viewModel.showScenePanel ? -430 : 0)
@@ -229,12 +239,12 @@ extension PlayerView {
             width: viewModel.postPlayState.isVisible ? 580 : nil,
             height: viewModel.postPlayState.isVisible ? 326 : nil
         )
-        .clipShape(RoundedRectangle(cornerRadius: viewModel.postPlayState.isVisible ? 16 : 0))
+        .clipShape(RoundedRectangle(cornerRadius: viewModel.postPlayState.isVisible ? 16 : 0, style: .continuous))
         .scaleEffect(viewModel.postPlayState.isVisible && postPlayFocus == .miniPlayer ? 1.05 : 1.0)
         .animation(.easeOut(duration: 0.16), value: postPlayFocus)
         .overlay {
             if viewModel.postPlayState.isVisible {
-                RoundedRectangle(cornerRadius: 16)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .stroke(
                         postPlayFocus == .miniPlayer ? Color.white : Color.white.opacity(0.35),
                         lineWidth: postPlayFocus == .miniPlayer ? 4 : 2
@@ -259,6 +269,23 @@ extension PlayerView {
         .padding(.trailing, viewModel.postPlayState.isVisible ? 60 : 0)
         .zIndex(viewModel.postPlayState.isVisible ? 5 : 0)
         .ignoresSafeArea(edges: viewModel.postPlayState.isVisible ? [] : .all)
+    }
+
+    /// The small card shown through the credits, top right, while the video keeps the screen.
+    /// It hides while the controls are up, which put the "Ends at" pill in that corner.
+    @ViewBuilder
+    var postPlayPreviewLayer: some View {
+        if viewModel.postPlayState.isPreviewVisible,
+           !viewModel.postPlayState.isVisible,
+           !viewModel.showControls,
+           let recommendation = viewModel.postPlayState.recommendation {
+            PostPlayPreviewCard(recommendation: recommendation, currentTitle: meta.name)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                .padding(.top, 50)
+                .padding(.trailing, 60)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder
@@ -336,13 +363,16 @@ extension PlayerView {
             onBegan: { viewModel.remoteTouchBegan() },
             onMoved: { dx, dy in viewModel.remoteTouchMoved(dx: dx, dy: dy) },
             onEnded: { dx, dy in
-                if viewModel.showControls && viewModel.isTimelineFocused && !viewModel.isScrubbing && dy < -15 && abs(dy) > abs(dx) {
+                if viewModel.shouldPromoteUpFromTimelineOnTouchEnd(dx: dx, dy: dy) {
                     viewModel.suppressTransportUpBriefly()
                     skipSegmentFocused = false
                     requestedControlFocus = .firstTransportButton
                 }
                 viewModel.remoteTouchEnded(dx: dx, dy: dy)
-            }
+            },
+            onPressBegan: { pressType in viewModel.remotePressBegan(pressType) },
+            onPressEnded: { pressType in viewModel.remotePressEnded(pressType) },
+            onResetPresses: { viewModel.resetRemotePressTracking() }
         )
         .allowsHitTesting(false)
         .frame(width: 0, height: 0)
@@ -354,7 +384,7 @@ extension PlayerView {
             // Tap or hold left/right seek is active during video playback,
             // when controls are hidden or when the timeline is focused.
             isActive: PlayerWindowInputCapturePolicy.allowsCapture(
-                existingConditions: didReportPlaybackStarted
+                existingConditions: (didReportPlaybackStarted || viewModel.canSurfLiveChannelsFromRemote)
                 && !isWakingFromBackground
                 && viewModel.currentErrorDiagnostic == nil
                 && !viewModel.showSettingsPanel
@@ -390,6 +420,7 @@ extension PlayerView {
                 viewModel.stopRepeatingSkip()
             },
             canRevealControls: { canRevealControlsFromRemotePress },
+            onWillReceiveUpPress: { viewModel.remotePressBegan(.upArrow) },
             canHandleUp: {
                 canRevealControlsFromRemotePress || canFocusTransportFromTimeline
             },
@@ -995,7 +1026,12 @@ extension PlayerView {
                 requestedFocus: $requestedControlFocus,
                 onFocusSkipSegment: { focusSkipSegment() },
                 onFocusNextEpisode: { focusNextEpisode(allowWhenControlsVisible: true) },
-                onRemoteBackAction: { handleRemoteBack() }
+                onRemoteBackAction: { handleRemoteBack() },
+                onOpenLiveMultiview: {
+                    if let context = viewModel.prepareLiveMultiviewLaunch() {
+                        onOpenLiveMultiview?(context)
+                    }
+                }
             )
             .offset(y: viewModel.showScenePanel ? -160 : 0)
             .opacity(shouldShowControls ? 1 : 0)
@@ -1027,6 +1063,12 @@ extension PlayerView {
                 .zIndex(25)
         } else if viewModel.sidePanel == .sources {
             PlayerSourcesPanel(viewModel: viewModel)
+                .zIndex(25)
+        } else if viewModel.sidePanel == .secondaryAudioSources {
+            PlayerSourcesPanel(viewModel: viewModel, mode: .secondaryAudio)
+                .zIndex(25)
+        } else if viewModel.sidePanel == .liveChannels {
+            PlayerLiveChannelsPanel(viewModel: viewModel)
                 .zIndex(25)
         }
     }

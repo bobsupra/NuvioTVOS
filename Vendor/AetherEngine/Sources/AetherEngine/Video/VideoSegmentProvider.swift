@@ -847,6 +847,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// segments. Only then may the rendition claim `"<n>/JOC"`; a JOC source that fell back to the
     /// FLAC bridge has lost its objects and must advertise its bed count like any other track.
     private let audioIsAtmosStreamCopy: Bool
+    /// Decides whether the init goes out without its JOC extension (`EAC3JOCObjectsProbe`).
+    private let jocObjectsProbe: EAC3JOCObjectsProbe?
 
     /// #15: native subtitle cue stores (one per text track) for the WebVTT rendition served to AVPlayer.
     /// Immutable references; each store is internally locked and filled lazily by the readers on selection.
@@ -866,13 +868,17 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// carries below its advertised start is what moves the axis every consumer folds with.
     private let segmentPlacedHandler: (@Sendable (Int) -> Void)?
     /// AE#418 round 7: what the server made of that request. Set alongside the placed handler.
-    private let segmentServedHandler: (@Sendable (Int, Bool) -> Void)?
+    /// AE#1211: with the audio lead-in of the bytes it served, nil when it served none.
+    private let segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)?
     /// Sodalite#32 Phase 2: tap-fed stores can carry raw ASS event lines (the overlay renders the
     /// styling); the WebVTT rendition must serve plain text, so strip at build time.
     private let stripASSMarkupInVTT: Bool
 
     /// Synchronous teardown + relaunch at the given absolute segment index.
     private let restartHandler: ((Int) -> VODProviderRestartResult)?
+    /// A folded index AVPlayer reached by playing on into it (`foldReanchorContinuesRun`): the session
+    /// moves playback past the damage instead of rebuilding the index. nil falls back to the re-anchor.
+    private let continuousFoldHandler: ((Int) -> Void)?
     /// Called with a plan index the consumer wants and no pump will ever open (#358).
     private let unrecoverableGapHandler: ((Int) -> Void)?
     /// True while the engine's restart coalescer has an in-flight run (#93 residual): waiting
@@ -925,7 +931,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private var _forwardMissFront: Int = .min
 
     /// Base index of the engine's current producer. Guards against stale-producer waits:
-    /// abs(index - lastRestartIndex) <= 2 = cold start, wait; larger = restart needed.
+    /// With an empty cache, an index from the anchor to 2 past it is a cold start and waits; anything
+    /// below the anchor or further past it needs a restart.
     /// Guarded by stateLock (concurrent workQueue can double-trigger on stale value).
     private var lastRestartIndex: Int {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _lastRestartIndex }
@@ -1133,6 +1140,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         audioLanguage: String? = nil,
         audioChannelCount: Int? = nil,
         audioIsAtmosStreamCopy: Bool = false,
+        jocObjectsProbe: EAC3JOCObjectsProbe? = nil,
         audioMenuChoices: [AudioRenditionChoice] = [],
         servedAudioTrackID: Int = -1,
         videoLayout: String? = nil,
@@ -1149,6 +1157,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         blockingReloadOverride: Bool? = nil,
         liveCadencePolicy: LiveCadencePolicy? = nil,
         restartHandler: ((Int) -> VODProviderRestartResult)? = nil,
+        continuousFoldHandler: ((Int) -> Void)? = nil,
         unrecoverableGapHandler: ((Int) -> Void)? = nil,
         restartActivity: (() -> Bool)? = nil,
         activeProducerBase: (() -> Int?)? = nil,
@@ -1172,7 +1181,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         nativeSubtitleWholeProgram: Bool = false,
         currentShiftSeconds: @escaping @Sendable () -> Double = { 0 },
         segmentPlacedHandler: (@Sendable (Int) -> Void)? = nil,
-        segmentServedHandler: (@Sendable (Int, Bool) -> Void)? = nil
+        segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)? = nil
     ) {
         self.cache = cache
         self.segments = segments
@@ -1206,8 +1215,10 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.servedAudioTrackID = servedAudioTrackID
         self.audioChannelCount = audioChannelCount
         self.audioIsAtmosStreamCopy = audioIsAtmosStreamCopy
+        self.jocObjectsProbe = jocObjectsProbe
         self.videoLayout = videoLayout
         self.restartHandler = restartHandler
+        self.continuousFoldHandler = continuousFoldHandler
         self.unrecoverableGapHandler = unrecoverableGapHandler
         self.restartActivity = restartActivity
         self.activeProducerBase = activeProducerBase
@@ -1702,7 +1713,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     // MARK: - HLSSegmentProvider
 
     func initSegment() -> Data? {
-        return cache.fetchInit(timeout: 30.0)
+        served(cache.fetchInit(timeout: 30.0))
     }
 
     func initVersionID(forSegment index: Int) -> Int {
@@ -1710,8 +1721,15 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     }
 
     func initSegment(versionID: Int) -> Data? {
-        if versionID == 0 { return cache.fetchInit(timeout: 30.0) }  // version 0 may not be ready yet at startup
-        return cache.initData(versionID: versionID)
+        if versionID == 0 { return served(cache.fetchInit(timeout: 30.0)) }  // version 0 may not be ready yet at startup
+        return served(cache.initData(versionID: versionID))
+    }
+
+    /// An init on its way to AVPlayer. Only the HTTP path goes through here; the scrub-preview reader
+    /// keeps the bytes as muxed, since it decodes video only.
+    private func served(_ data: Data?) -> Data? {
+        guard let data, let jocObjectsProbe else { return data }
+        return jocObjectsProbe.servedInit(data)
     }
 
     /// File URL for sendfile(2) fast path. Drives same side effects as mediaSegment(at:);
@@ -1808,8 +1826,12 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
 
     /// AE#418 round 7: the server's account of a media-segment response, forwarded to the session so
     /// a placement can tell a request still being answered from one that never will be.
+    ///
+    /// AE#1211: the lead-in is read here because these are the bytes AVPlayer now holds; the cache
+    /// can re-adopt or evict the index before the placement is measured.
     func didServeMediaSegment(index: Int, delivered: Bool) {
-        segmentServedHandler?(index, delivered)
+        guard let segmentServedHandler else { return }
+        segmentServedHandler(index, delivered, delivered ? cache.audioLeadIn(index) : nil)
     }
 
     /// AE#418 round 2: whether this request puts a segment into AVPlayer's timeline anew.
@@ -1824,6 +1846,23 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// counted, and counting it twice would move the axis by an offset AVPlayer applied once.
     static func placesSegmentAnew(index: Int, previousTarget: Int) -> Bool {
         return index != previousTarget
+    }
+
+    /// Whether AVPlayer reached a folded index by playing on into it, rather than by seeking there.
+    ///
+    /// A fold in the middle of a run means the source lost the keyframe at that boundary, usually to
+    /// damaged bytes: the segment before it already carries everything up to the hole, and nothing
+    /// can be put in the folded index that joins both sides of it. Rebuilding it there, by re-aiming
+    /// below the boundary (AE#408) or by stitching the run across the hole on a shifted axis, handed
+    /// AVPlayer media it had already enqueued or an axis it did not follow, and the sound went first:
+    /// on an Apple TV 4K (2nd generation) with a Matroska file whose clusters read as zeros at about
+    /// 1188 s and 1316 s, the output fell to -38 dB, then silence, or drifted far out of sync while the
+    /// picture played on. A seek past the hole is a fresh run on the path every seek takes, with its
+    /// placement measured (AE#418): a short cut, then picture, sound and subtitles together.
+    ///
+    /// A seek onto a folded index already is that fresh run, so it keeps the re-anchor.
+    static func foldReanchorContinuesRun(index: Int, previousTarget: Int) -> Bool {
+        previousTarget >= 0 && index == previousTarget + 1
     }
 
     static func foldedTargetDecision(folds: Int, alreadyReanchoredHere: Bool) -> FoldedTargetDecision {
@@ -1888,6 +1927,17 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                 unrecoverableGapHandler?(index)
                 return
             case .reanchor:
+                if Self.foldReanchorContinuesRun(index: index, previousTarget: previousTarget),
+                   let skip = continuousFoldHandler {
+                    EngineLog.emit(
+                        "[VideoSegmentProvider] #358 seg\(index) was folded away by the cutter and AVPlayer "
+                        + "played on into it; moving playback past the damage instead of rebuilding it",
+                        category: .session
+                    )
+                    lastRestartIndex = index
+                    skip(index)
+                    return
+                }
                 guard let restart = restartHandler else { break }
                 EngineLog.emit(
                     "[VideoSegmentProvider] #358 seg\(index) was folded away by the cutter; "
@@ -1959,10 +2009,58 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// The loopback server's entry: a segment being written comes back as a reader over its staging
     /// file when progressive delivery is on (`SegmentCache.fetchSource`).
     func mediaSegmentSource(at index: Int, onSlow: (@Sendable () -> Void)?) -> SegmentSource? {
+        noteRequest(index)
         guard let onSlow, !isLive else { return serveSource(at: index) }
         let signal = SlowServeSignal(thresholdSeconds: slowServeThresholdSeconds, onSlow: onSlow)
         defer { signal.complete() }
         return serveSource(at: index)
+    }
+
+    // MARK: - Read-ahead restarts (AE#1217)
+
+    /// The player reading on past the cache asks for the segment after the one it just asked for, and
+    /// when that one is not resident the producer restarts there. That is no scrub: the picture is not
+    /// going there. Published as one, it ran an 8 s landing watch that ended `.stalled`, with
+    /// `isSeeking` up the whole time (device run, both restarts after a seek back). A scrub asks for a
+    /// segment away from the last request. Two ahead still continues the run, since AVPlayer can have
+    /// two requests out.
+    static func requestContinuesRun(index: Int, previous: Int) -> Bool {
+        index > previous && index - previous <= 2
+    }
+
+    private let requestRunLock = NSLock()
+    private var lastRequestIndex: Int?
+    private var continuingRequests = Set<Int>()
+    private var readAheadRestarts = Set<Int>()
+
+    private func noteRequest(_ index: Int) {
+        requestRunLock.lock()
+        defer { requestRunLock.unlock() }
+        if let last = lastRequestIndex, Self.requestContinuesRun(index: index, previous: last) {
+            // Bounded: only the requests still waiting on a restart decision matter.
+            if continuingRequests.count > 32 { continuingRequests.removeAll() }
+            continuingRequests.insert(index)
+        } else {
+            continuingRequests.remove(index)
+        }
+        lastRequestIndex = index
+    }
+
+    /// Recorded right before a restart fires, read by the session when it publishes the restart.
+    private func noteRestartReason(_ index: Int) {
+        requestRunLock.lock()
+        if continuingRequests.contains(index) {
+            if readAheadRestarts.count > 32 { readAheadRestarts.removeAll() }
+            readAheadRestarts.insert(index)
+        }
+        requestRunLock.unlock()
+    }
+
+    /// Whether the restart at `index` came from a request that continued the player's run. Answers once.
+    func takeReadAheadRestart(_ index: Int) -> Bool {
+        requestRunLock.lock()
+        defer { requestRunLock.unlock() }
+        return readAheadRestarts.remove(index) != nil
     }
 
     /// For a caller that needs the whole segment: a progressive source is read to its seal.
@@ -2014,8 +2112,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
 
         // staleBelowProducer: indexRange() can still report stale lower bounds from a previous producer
-        // (cold-start probe wrote seg-0/1 before resume restart at baseIndex=N); tolerance of 2 matches
-        // the empty-cache cold-start heuristic.
+        // (cold-start probe wrote seg-0/1 before resume restart at baseIndex=N), so an index up to 2 below
+        // the anchor is not treated as stale here. The empty-cache branch has no such bounds and restarts
+        // any index below the anchor.
         //
         // producerPassedAndPruned: highWater alone is not enough -- during normal forward-march the producer
         // races ahead while segments are still resident (repro: cache=0..24 highWater=24, request seg15 ->
@@ -2159,7 +2258,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             // Empty cache: cold start (producer at lastRestartIndex, hasn't written yet) vs. big scrub
             // (producer far from index, won't backfill). index > 2 heuristic missed the repro where
             // producer was at idx 1314 and AVPlayer requested seg-0 after a back-scrub (30 s timeout).
-            needsRestart = abs(index - lastRestartIndex) > 2
+            // Only AHEAD of the anchor is a cold start. A producer never writes below where it was
+            // anchored, so seg6 under a producer at seg8 waited the whole 30 s before its restart.
+            needsRestart = index < lastRestartIndex || index - lastRestartIndex > 2
         }
 
         if needsRestart, let restart = restartHandler {
@@ -2185,7 +2286,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                     // back-to-back restarts at the same index, one dropped frame each). The #50
                     // same-index orphan (producer settled elsewhere) is covered by one backstop
                     // re-fire on the final attempt. An index the ACTIVE producer demonstrably
-                    // covers (base <= index <= base + forward window) never fires OR backstops:
+                    // covers (base <= index <= march front + forward window) never fires OR backstops:
                     // the march will deliver it, and the backstop killed a 75%-complete capture
                     // on device while a forward-march neighbor got its healthy producer restarted.
                     // AE#169 round 2: a march proven dead (finished pump / frozen front across a
@@ -2215,6 +2316,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                             lastRestartIndex = target
                             clearForwardWaitMiss()
                             firedAt = DispatchTime.now()
+                            noteRestartReason(target)
                             // Reset highWater only after an admitted replacement actually starts.
                             cache.resetHighWaterForRestart()
                         }
@@ -2538,9 +2640,20 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return residentFrontier - index >= prefetchDepth
     }
 
+    /// Whether the active producer's march reaches `index`: at or past its base, and no further than
+    /// the forward-wait window ahead of its write front. Measured from the base, as it was, a producer
+    /// that had marched more than eight segments disowned every next index, so a request inside a
+    /// retained scrub band's range restarted it at the segment it was about to write: every nine
+    /// segments, each one an 8 s `nativeScrub` the host saw as `isSeeking` and a stalled seek
+    /// (AE#1217 device run, VP9 transcode after a seek back from 480 s; any route with a band above
+    /// the march and requests that meet the front).
     private func activeProducerCovers(_ index: Int) -> Bool {
         guard let base = activeProducerBase?() else { return false }
-        return base <= index && index - base <= Self.forwardWaitWindow
+        return Self.producerMarchCovers(index: index, base: base, front: activeMarchFront)
+    }
+
+    static func producerMarchCovers(index: Int, base: Int, front: Int) -> Bool {
+        base <= index && index <= max(base, front) + forwardWaitWindow
     }
 
     /// The active producer's write front: the highest index written since its restart (highWater

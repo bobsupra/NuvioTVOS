@@ -229,15 +229,15 @@ struct SceneDetailView: View {
             .background {
                 if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
                     Color.clear
-                        .glassEffect(.regular.tint(Color.black.opacity(0.28)), in: .rect(cornerRadius: 28))
+                        .glassEffect(.regular, in: AppPanelStyle.shape())
                 } else {
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    AppPanelStyle.shape()
                         .fill(Color.black.opacity(0.40))
-                        .background(RoundedRectangle(cornerRadius: 28, style: .continuous).fill(.ultraThinMaterial))
+                        .background(AppPanelStyle.shape().fill(.ultraThinMaterial))
                 }
             }
             .overlay(
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                AppPanelStyle.shape()
                     .stroke(Color.white.opacity(0.18), lineWidth: 1.5)
             )
             Spacer()

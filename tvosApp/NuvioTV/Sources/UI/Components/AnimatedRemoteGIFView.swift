@@ -33,18 +33,26 @@ struct AnimatedRemoteGIFView: View {
     @State private var loadFailed = false
     @State private var loadTask: Task<Void, Never>?
 
+    private var resolvedDecoded: DecodedAnimatedImage? {
+        if let decoded { return decoded }
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return nil }
+        return AnimatedGIFCache.shared.image(for: url, maxPixelSize: maxPixelSize)
+    }
+
     var body: some View {
+        let currentDecoded = resolvedDecoded
         ZStack {
-            if let decoded {
+            if let currentDecoded {
                 NativeAnimatedGIFRepresentable(
-                    decoded: decoded,
+                    decoded: currentDecoded,
                     isPlaying: isActive,
                     contentMode: contentMode
                 )
             }
         }
-        .opacity(isActive && decoded != nil ? 1 : 0)
-        .animation(.easeInOut(duration: 0.2), value: isActive && decoded != nil)
+        .opacity(isActive && currentDecoded != nil ? 1 : 0)
+        .animation(.easeInOut(duration: 0.2), value: isActive && currentDecoded != nil)
         .onAppear {
             loadFailed = false
             ensureLoaded()

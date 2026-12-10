@@ -70,10 +70,13 @@ struct NuvioTVApp: App {
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
                 Color.black
             } else {
-                ContentView()
-                    .environmentObject(atvloadlyService)
-                    .overlay { CardDisintegrationOverlay() }
-                    .overlay { LaunchSplashOverlay() }
+                // CS3Bridge: while a CloudStream extension is prepared, its progress and nothing else.
+                CS3BusyGate {
+                    ContentView()
+                        .environmentObject(atvloadlyService)
+                        .overlay { CardDisintegrationOverlay() }
+                }
+                .overlay { LaunchSplashOverlay() }
             }
         }
     }
@@ -335,6 +338,8 @@ enum TVScreen: Equatable, CustomStringConvertible {
     case productionBrowse(MetaCompany)
     /// Movies and series associated with a TMDB person.
     case personBrowse(TmdbPersonMetadata)
+    /// Full-screen multi-stream Live TV workspace.
+    case liveMultiview(UUID)
 
     var description: String {
         switch self {
@@ -346,6 +351,7 @@ enum TVScreen: Equatable, CustomStringConvertible {
         case .cloudLibrary: return "cloudLibrary"
         case let .productionBrowse(company): return "productionBrowse(\(company.name))"
         case let .personBrowse(person): return "personBrowse(\(person.name))"
+        case let .liveMultiview(id): return "liveMultiview(\(id.uuidString))"
         }
     }
 
@@ -712,6 +718,7 @@ struct ContentView: View {
     @State private var playbackIsActionPlaybackSession = false
     @State private var playbackOrigin: PlaybackOrigin = .main
     @State private var playbackLiveProgrammes: [IPTVProgramme] = []
+    @State private var activeMultiviewContext: IPTVMultiviewLaunchContext?
     @State private var playerDismissalHandoffGeneration: UInt = 0
     @State private var playerDismissalHandoffTarget: TVScreen?
     @State private var playbackLibraryWatchedContext: LibraryWatchedContext?
@@ -870,7 +877,7 @@ struct ContentView: View {
                         }
                 }
 
-            case .main, .details, .player, .cloudLibrary, .productionBrowse, .personBrowse:
+            case .main, .details, .player, .cloudLibrary, .productionBrowse, .personBrowse, .liveMultiview:
                 // The tab view (Home included) stays mounted for the whole
                 // session; Details and Player are presented as overlays on TOP
                 // of it rather than replacing it. Returning therefore leaves
@@ -969,8 +976,10 @@ struct ContentView: View {
                 liftProfileGate()
             }
         }
-        .onChange(of: selectedTab) { _, tab in
+        .onChange(of: selectedTab) { oldTab, tab in
             partySourceNavigationRevision &+= 1
+            // CloudStream searches stop once the search screen is left: nobody waits for them (CS3Bridge).
+            if oldTab == .search, tab != .search { CS3Runtime.shared.stop([.search]) }
             if isPreparingProfile, tab != .home, tab != .profile {
                 liftProfileGate(generation: profileGateGeneration)
             }
@@ -984,6 +993,8 @@ struct ContentView: View {
         }
         .onChange(of: activeScreen) { oldScreen, newScreen in
             TVHomeDebugTrace.log("app.activeScreen changed from \(oldScreen) to \(newScreen)")
+            // A title opened from the search screen covers it: its CloudStream searches stop too.
+            if oldScreen == .main, newScreen != .main, selectedTab == .search { CS3Runtime.shared.stop([.search]) }
             if oldScreen.isPlayer, !newScreen.isPlayer,
                let transitionID = watchPartyOwner.incomingMediaTransition?.id {
                 watchPartyOwner.cancelIncomingMediaTransition(transitionID)
@@ -1006,7 +1017,7 @@ struct ContentView: View {
                     }
                 }
                 .padding(50)
-                .modifier(GlassOrMaterialBackground(shape: RoundedRectangle(cornerRadius: 24), material: .regularMaterial))
+                .modifier(GlassOrMaterialBackground(shape: AppPanelStyle.shape(), material: .regularMaterial))
             }
         }
         .background(Color.black.ignoresSafeArea())
@@ -1359,7 +1370,7 @@ struct ContentView: View {
     private var fullScreenOverlayPresented: Bool {
         if isResolvingContinueWatchingStream { return true }
         switch activeScreen {
-        case .details, .player, .cloudLibrary, .productionBrowse, .personBrowse: return true
+        case .details, .player, .cloudLibrary, .productionBrowse, .personBrowse, .liveMultiview: return true
         default: return false
         }
     }
@@ -1413,6 +1424,8 @@ struct ContentView: View {
             }
         case .personBrowse:
             leaveDetails()
+        case .liveMultiview:
+            exitMultiviewToLiveTV(previewHandoff: nil)
         default:
             break
         }
@@ -1564,13 +1577,16 @@ struct ContentView: View {
     /// The selection change is non-animated so returning to the restored Home
     /// (or parent) is instantaneous rather than sliding/cross-fading.
     private func popTransientFolder() {
-        if !transientFolderStack.isEmpty {
-            transientFolderStack.removeLast()
-        }
-        let next: TVTab = transientFolderStack.last.map { .collection($0.id) } ?? .home
         var transaction = Transaction()
         transaction.animation = nil
-        withTransaction(transaction) { selectedTab = next }
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if !transientFolderStack.isEmpty {
+                transientFolderStack.removeLast()
+            }
+            let next: TVTab = transientFolderStack.last.map { .collection($0.id) } ?? .home
+            selectedTab = next
+        }
     }
 
     private var selectedCollectionFolder: TVCollectionFolderItem? {
@@ -2087,10 +2103,31 @@ struct ContentView: View {
                 episodeId: episode.id
             )
         }
-        guard !WatchedStore.contains(meta: meta) else { return nil }
-        return ContinueWatchingStore.item(for: meta)?.resumePosition
-            ?? ContinueWatchingStore.item(for: meta.id)?.resumePosition
-            ?? ContinueWatchingStore.resumePosition(for: meta, season: nil, episode: nil)
+        let item = ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id)
+        return detailsMovieResumePosition(
+            isWatched: WatchedStore.contains(meta: meta),
+            continueWatching: item.map { ($0.position, $0.duration, $0.resumePosition) },
+            fallback: { ContinueWatchingStore.resumePosition(for: meta, season: nil, episode: nil) }
+        )
+    }
+
+    /// Resume point for a movie started from its details page. Uses the same rule as the
+    /// Continue Watching row: a movie already marked watched resumes a rewatch in progress
+    /// and starts over only when that progress is complete or unknown. Without a Continue
+    /// Watching entry, a watched movie starts over.
+    static func detailsMovieResumePosition(
+        isWatched: Bool,
+        continueWatching: (position: Double, duration: Double, resumePosition: Double)?,
+        fallback: () -> Double?
+    ) -> Double? {
+        if let progress = continueWatching {
+            return continueWatchingMovieStartsOver(
+                isWatched: isWatched,
+                position: progress.position,
+                duration: progress.duration
+            ) ? nil : progress.resumePosition
+        }
+        return isWatched ? nil : fallback()
     }
 
     private static func seasonSortKey(_ season: Int) -> Int {
@@ -2275,14 +2312,15 @@ struct ContentView: View {
     /// point still applies — Details' play path looks it up per episode.
     private func playContinueWatchingManually(_ item: ContinueWatchingItem) {
         let episode = Self.manualPlaybackEpisode(for: item)
+        let targetId = item.meta.id.lowercased().hasPrefix("cloud:") ? item.meta.streamId : item.meta.id
         withAnimation(.easeInOut(duration: 0.28)) {
             continueWatchingMenuItem = nil
             reopenStreamPickerOnDetails = true
             reopenStreamPickerEpisode = episode
             reopenStreamPickerResumePosition = Self.resumePosition(for: item)
             openDetailsRoot(
-                id: item.meta.id, type: item.meta.type,
-                collectionContext: collectionContext(id: item.meta.id, type: item.meta.type, resuming: true)
+                id: targetId, type: item.meta.type,
+                collectionContext: collectionContext(id: targetId, type: item.meta.type, resuming: true)
             )
         }
     }
@@ -2490,6 +2528,8 @@ struct ContentView: View {
                errorURL: errorCallback
            ),
            UIApplication.shared.canOpenURL(launchURL) {
+            IPTVLivePreviewHandoffStore.shared.discard()
+            IPTVLivePreviewHandoffStore.shared.endFullscreenSessionWithoutReturn()
             PlaybackStartupTiming.cancel(token: startupBenchmarkToken)
             if let externalSession {
                 ExternalPlaybackSessionStore.save(externalSession)
@@ -3025,7 +3065,8 @@ struct ContentView: View {
         sourceID: String? = nil,
         collectionContext: CollectionPlaybackContext? = nil,
         party: WatchPartyAppOwner.Presentation? = nil,
-        liveProgrammes: [IPTVProgramme] = []
+        liveProgrammes: [IPTVProgramme] = [],
+        animated: Bool = true
     ) {
         if party == nil {
             partyLaunchID = UUID()
@@ -3039,6 +3080,9 @@ struct ContentView: View {
         if PictureInPictureManager.shared.isPictureInPictureActive,
            PictureInPictureManager.shared.activeContext?.url != url {
             PictureInPictureManager.shared.invalidateSession()
+        }
+        if origin != .liveTV {
+            IPTVLivePlaybackBridge.shared.clear()
         }
         playbackOrigin = origin
         playbackLiveProgrammes = liveProgrammes
@@ -3060,15 +3104,24 @@ struct ContentView: View {
         playbackStartupBenchmarkToken = startupBenchmarkToken
         playbackDidStart = false
         playerSurfaceID = UUID()
-        withAnimation(.easeInOut(duration: 0.28)) {
-            activeScreen = .player(
-                url: url,
-                meta: meta,
-                subtitle: subtitle,
-                httpHeaders: httpHeaders,
-                externalSubtitles: externalSubtitles,
-                resumeFrom: resumeFrom
-            )
+        let nextScreen: TVScreen = .player(
+            url: url,
+            meta: meta,
+            subtitle: subtitle,
+            httpHeaders: httpHeaders,
+            externalSubtitles: externalSubtitles,
+            resumeFrom: resumeFrom
+        )
+        if animated {
+            withAnimation(.easeInOut(duration: 0.28)) {
+                activeScreen = nextScreen
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                activeScreen = nextScreen
+            }
         }
     }
 
@@ -3193,6 +3246,26 @@ struct ContentView: View {
                     startupBenchmarkToken: playbackStartupBenchmarkToken
                 )
                 .transition(.leavingScreen)
+                .onDisappear {
+                    detailsDidDisappearGeneration &+= 1
+                }
+                .zIndex(2)
+            }
+
+            if case .liveMultiview(let id) = activeScreen,
+               let multiviewContext = activeMultiviewContext,
+               multiviewContext.id == id {
+                IPTVMultiviewScreen(
+                    context: multiviewContext,
+                    onWatchFullScreen: { session in
+                        launchFullScreenFromMultiview(session)
+                    },
+                    onExit: { previewHandoff in
+                        exitMultiviewToLiveTV(previewHandoff: previewHandoff)
+                    }
+                )
+                .ignoresSafeArea()
+                .id(id)
                 .onDisappear {
                     detailsDidDisappearGeneration &+= 1
                 }
@@ -3491,10 +3564,13 @@ struct ContentView: View {
                 resumePlayback(item)
             },
             onNavigateToContinueWatchingDetails: { id, type in
+                let resolvedId = Self.continueWatchingItem(forShelfID: id).map { item in
+                    item.meta.id.lowercased().hasPrefix("cloud:") ? item.meta.streamId : id
+                } ?? id
                 withAnimation(.easeInOut(duration: 0.28)) {
                     openDetailsRoot(
-                        id: id, type: type,
-                        collectionContext: collectionContext(id: id, type: type, resuming: true)
+                        id: resolvedId, type: type,
+                        collectionContext: collectionContext(id: resolvedId, type: type, resuming: true)
                     )
                 }
             },
@@ -3523,18 +3599,8 @@ struct ContentView: View {
                     activeScreen = .cloudLibrary
                 }
             },
-            onPlayCloudFile: { url, meta in
-                playbackEpisodes = []
-                playbackCurrentEpisode = nil
-                presentPlayback(
-                    url: url,
-                    meta: meta,
-                    subtitle: "",
-                    externalSubtitles: [],
-                    resumeFrom: nil,
-                    origin: .cloudLibrary,
-                    filename: meta.name
-                )
+            onPlayCloudFile: { selection in
+                playCloudSelection(selection)
             },
             onPlayLiveChannel: { url, meta, headers, liveProgrammes in
                 playbackEpisodes = []
@@ -3550,6 +3616,23 @@ struct ContentView: View {
                     filename: meta.name,
                     liveProgrammes: liveProgrammes
                 )
+            },
+            onPlayVODItem: { url, meta, headers, subtitle, currentEpisode, episodes in
+                playbackEpisodes = episodes
+                playbackCurrentEpisode = currentEpisode
+                presentPlayback(
+                    url: url,
+                    meta: meta,
+                    subtitle: subtitle,
+                    externalSubtitles: [],
+                    resumeFrom: nil,
+                    httpHeaders: headers,
+                    origin: .liveTV,
+                    filename: meta.name
+                )
+            },
+            onOpenLiveMultiview: { context in
+                openLiveMultiview(context, animated: true)
             },
             onOpenCalendarEntry: { entry in
                 openCalendarEntry(entry)
@@ -3735,26 +3818,31 @@ struct ContentView: View {
         )
     }
 
+    private func playCloudSelection(_ selection: CloudPlaybackSelection) {
+        playbackEpisodes = selection.episodes
+        playbackCurrentEpisode = selection.currentEpisode
+        presentPlayback(
+            url: selection.url,
+            meta: selection.meta,
+            subtitle: selection.subtitle,
+            externalSubtitles: [],
+            resumeFrom: nil,
+            origin: .cloudLibrary,
+            filename: selection.filename ?? selection.meta.name,
+            videoSize: selection.videoSize
+        )
+    }
+
     private func cloudLibraryScreen() -> some View {
         let activeProfileId = profileViewModel.activeProfile?.id
         return CloudLibraryView(
             store: ProfileSettings.store(for: activeProfileId),
-            onPlay: { [weak profileViewModel] url, meta in
+            onPlay: { [weak profileViewModel] selection in
                 guard activeScreen == .cloudLibrary,
                       profileViewModel?.activeProfile?.id == activeProfileId else {
                     return
                 }
-                playbackEpisodes = []
-                playbackCurrentEpisode = nil
-                presentPlayback(
-                    url: url,
-                    meta: meta,
-                    subtitle: "",
-                    externalSubtitles: [],
-                    resumeFrom: nil,
-                    origin: .cloudLibrary,
-                    filename: meta.name
-                )
+                playCloudSelection(selection)
             },
             onBack: {
                 withAnimation(.easeInOut(duration: 0.24)) {
@@ -4317,8 +4405,22 @@ struct ContentView: View {
                 )
             },
             reloadCurrentStream: (isStandalonePlaybackSession || party != nil) ? nil : { currentEpisode, excludedURLs in
-                let profileId = profileViewModel.activeProfile?.id
                 let excluded = Set(excludedURLs)
+                if playbackOrigin == .liveTV, IPTVLivePlaybackBridge.shared.isActive {
+                    guard let backupStream = await IPTVLivePlaybackBridge.shared.nextBackupStream(excluding: excluded) else {
+                        return nil
+                    }
+                    playbackLiveProgrammes = backupStream.programmes
+                    return PreparedNextStream(
+                        url: backupStream.url,
+                        httpHeaders: backupStream.headers,
+                        subtitleLine: "",
+                        subtitles: [],
+                        filename: backupStream.channel.name,
+                        provider: backupStream.backupLabel
+                    )
+                }
+                let profileId = profileViewModel.activeProfile?.id
                 if let episode = currentEpisode {
                     let streamId = meta.canonicalEpisodeStreamId(for: episode)
                     return await Self.resolveStream(
@@ -4338,7 +4440,7 @@ struct ContentView: View {
                     )
                 }
                 return await Self.resolveStream(
-                    contentId: meta.id,
+                    contentId: meta.subtitleContentId(currentEpisode: nil, subtitle: subtitle),
                     type: meta.type,
                     subtitleLine: subtitle,
                     profileId: profileId,
@@ -4416,6 +4518,9 @@ struct ContentView: View {
                     openDetailsRoot(id: recMeta.id, type: recMeta.type)
                 }
             },
+            onOpenLiveMultiview: (isStandalonePlaybackSession || party != nil) ? nil : { context in
+                openLiveMultiview(context, animated: false)
+            },
             partyPlayback: party,
             partyPlaybackIdentity: playbackPartyID,
             watchPartyOwner: watchPartyOwner,
@@ -4447,7 +4552,7 @@ struct ContentView: View {
         let profileId = profileViewModel.activeProfile?.id
         Task {
             let prepared = await Self.resolveStream(
-                contentId: meta.id,
+                contentId: meta.streamId,
                 type: meta.type,
                 subtitleLine: "",
                 profileId: profileId
@@ -4541,6 +4646,97 @@ struct ContentView: View {
                     : .main
             }
             playbackLibraryWatchedContext = nil
+        }
+    }
+
+    private func openLiveMultiview(_ context: IPTVMultiviewLaunchContext, animated: Bool) {
+        activeMultiviewContext = context
+        let nextScreen: TVScreen = .liveMultiview(context.id)
+        if animated {
+            withAnimation(.easeInOut(duration: 0.24)) {
+                activeScreen = nextScreen
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                activeScreen = nextScreen
+            }
+        }
+    }
+
+    private func launchFullScreenFromMultiview(_ session: IPTVMultiviewHandoffSession) {
+        IPTVLivePreviewHandoffStore.shared.stage(
+            IPTVLivePreviewHandoffStore.Session(
+                engine: session.engine,
+                url: session.url,
+                headers: session.headers,
+                probe: session.probe,
+                startedAt: session.startedAt
+            )
+        )
+        IPTVLivePreviewHandoffStore.shared.beginFullscreenSession(channelID: session.channel.id)
+        IPTVLivePlaybackBridge.shared.markChannelTuned(session.channel)
+        let meta = NuvioMeta(
+            id: "iptv:\(session.channel.id)",
+            name: session.channel.name,
+            description: nil,
+            posterUrl: session.channel.logoURL?.absoluteString,
+            backgroundUrl: nil,
+            logoUrl: nil,
+            imdbId: nil,
+            tmdbId: nil,
+            type: "channel",
+            year: nil,
+            genres: nil,
+            rating: nil,
+            releaseInfo: nil,
+            runtime: nil,
+            cast: nil,
+            director: nil,
+            writer: nil,
+            certification: nil,
+            country: nil,
+            released: nil
+        )
+        playbackEpisodes = []
+        playbackCurrentEpisode = nil
+        activeMultiviewContext = nil
+        presentBuiltInPlayer(
+            url: session.url,
+            meta: meta,
+            subtitle: "",
+            httpHeaders: session.headers,
+            externalSubtitles: [],
+            resumeFrom: nil,
+            origin: .liveTV,
+            filename: session.channel.name,
+            liveProgrammes: IPTVLivePlaybackBridge.shared.programmes(for: session.channel),
+            animated: false
+        )
+    }
+
+    private func exitMultiviewToLiveTV(previewHandoff: IPTVMultiviewHandoffSession?) {
+        if let handoff = previewHandoff {
+            IPTVLivePlaybackBridge.shared.markChannelTuned(handoff.channel)
+            IPTVLivePreviewHandoffStore.shared.stageReturn(
+                IPTVLivePreviewHandoffStore.ReturnSession(
+                    channelID: handoff.channel.id,
+                    engine: handoff.engine,
+                    url: handoff.url,
+                    headers: handoff.headers,
+                    probe: handoff.probe,
+                    startedAt: handoff.startedAt
+                )
+            )
+        } else {
+            IPTVLivePreviewHandoffStore.shared.endFullscreenSessionWithoutReturn()
+        }
+        IPTVLivePlaybackBridge.shared.clear()
+        activeMultiviewContext = nil
+        selectedTab = ProfileSettings.current.bool(forKey: SettingsKey.nativeIPTVEnabled) ? .liveTV : .home
+        withAnimation(.easeInOut(duration: 0.24)) {
+            activeScreen = .main
         }
     }
 }
@@ -4741,6 +4937,41 @@ extension CrossfadingBackdrop: Equatable {
 
 /// Shared full-screen or top-right masked backdrop + gradient scrims used by
 /// both Home and collection folder Rows mode.
+/// The gradient that darkens the leading side of a full-screen backdrop, behind the text.
+/// With Increase Contrast on it is darker and reaches further across.
+enum BackdropScrim {
+    static func leadingStops(_ color: Color, contrast: ColorSchemeContrast) -> [Gradient.Stop] {
+        if contrast == .increased {
+            return [
+                .init(color: color, location: 0),
+                .init(color: color.opacity(0.96), location: 0.30),
+                .init(color: color.opacity(0.86), location: 0.58),
+                .init(color: color.opacity(0.50), location: 0.84),
+                .init(color: .clear, location: 1)
+            ]
+        }
+        return [
+            .init(color: color.opacity(0.96), location: 0),
+            .init(color: color.opacity(0.85), location: 0.22),
+            .init(color: color.opacity(0.52), location: 0.46),
+            .init(color: color.opacity(0.14), location: 0.76),
+            .init(color: .clear, location: 1)
+        ]
+    }
+
+    /// The share of the screen's width the gradient covers.
+    static func widthShare(contrast: ColorSchemeContrast) -> CGFloat {
+        contrast == .increased ? 0.72 : 0.58
+    }
+}
+
+extension ColorSchemeContrast {
+    /// The opacity for grey text over artwork: at least 0.9 with Increase Contrast on.
+    func secondaryTextOpacity(_ base: Double) -> Double {
+        self == .increased ? max(base, 0.9) : base
+    }
+}
+
 struct HomeHeroBackdropView: View, Equatable {
     let url: String?
     var alignment: Alignment = .center
@@ -4748,6 +4979,14 @@ struct HomeHeroBackdropView: View, Equatable {
     let homeLayout: String
     let amoled: Bool
     let bodyColor: String
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    static func == (lhs: HomeHeroBackdropView, rhs: HomeHeroBackdropView) -> Bool {
+        lhs.url == rhs.url && lhs.alignment == rhs.alignment
+            && lhs.fullscreenHeroBackdrop == rhs.fullscreenHeroBackdrop
+            && lhs.homeLayout == rhs.homeLayout && lhs.amoled == rhs.amoled
+            && lhs.bodyColor == rhs.bodyColor
+    }
 
     var body: some View {
         let backdropColor = Color.nuvioBackground(amoled: amoled, body: bodyColor)
@@ -4810,17 +5049,11 @@ struct HomeHeroBackdropView: View, Equatable {
             if fullscreenHeroBackdrop {
                 GeometryReader { proxy in
                     LinearGradient(
-                        stops: [
-                            .init(color: backdropColor.opacity(0.96), location: 0),
-                            .init(color: backdropColor.opacity(0.85), location: 0.22),
-                            .init(color: backdropColor.opacity(0.52), location: 0.46),
-                            .init(color: backdropColor.opacity(0.14), location: 0.76),
-                            .init(color: .clear, location: 1)
-                        ],
+                        stops: BackdropScrim.leadingStops(backdropColor, contrast: contrast),
                         startPoint: .leading,
                         endPoint: .trailing
                     )
-                    .frame(width: proxy.size.width * 0.58, height: proxy.size.height)
+                    .frame(width: proxy.size.width * BackdropScrim.widthShare(contrast: contrast), height: proxy.size.height)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 .ignoresSafeArea()
@@ -5651,8 +5884,10 @@ private struct TVMainTabView: View {
     /// menu instead of the generic title actions.
     let onLongPressContinueWatching: (ContinueWatchingItem) -> Void
     let onOpenCloudLibrary: () -> Void
-    let onPlayCloudFile: (URL, NuvioMeta) -> Void
+    let onPlayCloudFile: (CloudPlaybackSelection) -> Void
     let onPlayLiveChannel: (URL, NuvioMeta, [String: String], [IPTVProgramme]) -> Void
+    var onPlayVODItem: ((URL, NuvioMeta, [String: String], String, NuvioVideo?, [NuvioVideo]) -> Void)? = nil
+    var onOpenLiveMultiview: ((IPTVMultiviewLaunchContext) -> Void)? = nil
     var onOpenCalendarEntry: ((CalendarEntry) -> Void)? = nil
     @State private var observedTabSettings: TVMainTabSettings?
     @State private var tabSettingsReadThrough = TVMainTabSettingsReadThrough()
@@ -5707,7 +5942,9 @@ private struct TVMainTabView: View {
     /// Name shown on the profile tab, mirroring the sidebar header's
     /// display-name logic.
     private var profileTabTitle: String {
-        guard let displayedProfile else { return "Nuvio Guest" }
+        guard let displayedProfile else {
+            return L10n.string("tvos_settings_nuvio_guest", fallback: "Nuvio Guest")
+        }
         return ProfileDisplayName.resolve(profile: displayedProfile, settingsName: settingsProfileName)
     }
 
@@ -5874,7 +6111,10 @@ private struct TVMainTabView: View {
                 onLongPressContinueWatching: onLongPressContinueWatching,
                 onRequestAccountRefresh: onRequestAccountRefresh,
                 onRequestReauth: { showingReauthSheet = true },
-                onOpenCalendarEntry: onOpenCalendarEntry
+                onOpenCalendarEntry: onOpenCalendarEntry,
+                onOpenLiveTVHomeChannel: { channelID in
+                    openLiveTVChannelFromHome(channelID)
+                }
             )
             .id(activeProfile?.id ?? "none")
         )
@@ -5931,8 +6171,70 @@ private struct TVMainTabView: View {
     }
 
     private var liveTVTabContent: some View {
-        IPTVLiveView(profileID: activeProfile?.id ?? "", isActive: selectedTab == .liveTV && !isFullScreenOverlayPresented, loadedCache: liveTVLoadedCache, onPlay: onPlayLiveChannel)
+        IPTVLiveView(
+            profileID: activeProfile?.id ?? "",
+            isActive: selectedTab == .liveTV && !isFullScreenOverlayPresented,
+            loadedCache: liveTVLoadedCache,
+            onPlay: onPlayLiveChannel,
+            onPlayVOD: onPlayVODItem,
+            onOpenMultiview: onOpenLiveMultiview
+        )
             .id(activeProfile?.id ?? "none")
+    }
+
+    private func openLiveTVChannelFromHome(_ channelID: String) {
+        let profileId = activeProfile?.id ?? ""
+        guard let item = IPTVHomeLiveSnapshotStore.shared.item(for: profileId, channelID: channelID) else {
+            selectedTab = .liveTV
+            return
+        }
+        if let rawURL = item.streamURL,
+           let parsedURL = URL(string: rawURL),
+           let scheme = parsedURL.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            let savedSource = (try? IPTVSourceStore().load(profileID: profileId))?.first(where: { $0.id == item.sourceID })
+            let resolvedURL = savedSource?.transportPreference.resolvedStreamURL(from: parsedURL) ?? parsedURL
+            var headers: [String: String] = [:]
+            if let customUA = savedSource?.customUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !customUA.isEmpty {
+                headers["User-Agent"] = customUA
+            }
+            var guideProgrammes: [IPTVProgramme] = []
+            if let source = savedSource,
+               let cachedGuide = IPTVLineupDiskCache.shared.loadGuide(profileID: profileId, source: source) {
+                let channelPrefix = IPTVPreparedLineup.guidePrefix(for: source.id)
+                let matching = cachedGuide.filter { $0.channelID.hasPrefix(channelPrefix) }
+                if !matching.isEmpty {
+                    guideProgrammes = matching
+                }
+            }
+            let meta = NuvioMeta(
+                id: "iptv:\(item.id)",
+                name: item.name,
+                description: item.currentProgrammeTitle,
+                posterUrl: item.logoURL,
+                backgroundUrl: nil,
+                logoUrl: nil,
+                imdbId: nil,
+                tmdbId: nil,
+                type: "channel",
+                year: nil,
+                genres: nil,
+                rating: nil,
+                releaseInfo: item.currentProgrammeTitle,
+                runtime: nil,
+                cast: nil,
+                director: nil,
+                writer: nil,
+                certification: nil,
+                country: nil,
+                released: nil
+            )
+            onPlayLiveChannel(resolvedURL, meta, headers, guideProgrammes)
+            return
+        }
+        IPTVHomeLiveSnapshotStore.shared.setPendingAutoTuneChannelID(channelID)
+        selectedTab = .liveTV
     }
 
     private var settingsTabContent: some View {
@@ -6960,6 +7262,8 @@ private final class TVHomeFocusWork {
         let localCount: Int
         let jellyfinCount: Int
         let plexCount: Int
+        let iptvVODCount: Int
+        let iptvLiveHomeCount: Int
         let storeRevision: UInt
         let hideUnreleased: Bool
         let cwLandscape: Bool
@@ -6982,6 +7286,9 @@ private final class TVHomeFocusWork {
     }
     var cachedFocusRows: CachedFocusRows?
     var defersOverlayPreparation = false
+    /// The hero's Play or info button opened Details or the player, so focus goes back to the
+    /// hero when it closes, not to a card.
+    var overlayOpenedFromGridHero = false
     /// Bumped when focus leaves the card Home is putting it back on (after Details or the
     /// player), for the Back press that checks whether it stayed. Kept here, out of Home's state:
     /// bumped on every move after a return from Details, it redrew Home two more times a move.
@@ -7040,6 +7347,8 @@ private final class TVHomeFocusWork {
     var jellyfinSectionsTask: Task<[TVHomeSection], Never>?
     var plexSectionsGeneration = 0
     var plexSectionsTask: Task<[TVHomeSection], Never>?
+    var iptvVODSectionsGeneration = 0
+    var iptvVODSectionsTask: Task<[TVHomeSection], Never>?
     var localContinueWatchingGeneration = 0
     var localContinueWatchingTask: Task<Void, Never>?
     var originsRefreshGeneration = 0
@@ -7110,6 +7419,9 @@ private final class TVHomeFocusWork {
         plexSectionsGeneration &+= 1
         plexSectionsTask?.cancel()
         plexSectionsTask = nil
+        iptvVODSectionsGeneration &+= 1
+        iptvVODSectionsTask?.cancel()
+        iptvVODSectionsTask = nil
         localContinueWatchingGeneration &+= 1
         localContinueWatchingTask?.cancel()
         localContinueWatchingTask = nil
@@ -7131,6 +7443,7 @@ private final class TVHomeFocusWork {
         pendingSectionId = nil
         defersOverlayPreparation = false
         pendingOverlayRestoreCardID = nil
+        overlayOpenedFromGridHero = false
         restoringOverlayCardID = nil
         acknowledgedNativeOverlayFocusCardID = nil
         lastFocusTransitionTime = 0
@@ -7713,6 +8026,8 @@ private struct TVHomeSettingsSnapshot: Equatable {
     let smbLocalRowEnabled: Bool
     let jellyfinLocalRowEnabled: Bool
     let plexLocalRowEnabled: Bool
+    let nativeIPTVEnabled: Bool
+    let showLiveTVHomeRow: Bool
     let catalogAutoRefreshInterval: String
 
     static func read(profileID: String?) -> Self {
@@ -7758,6 +8073,8 @@ private struct TVHomeSettingsSnapshot: Equatable {
             smbLocalRowEnabled: bool(SettingsKey.smbLocalRowEnabled, true),
             jellyfinLocalRowEnabled: bool(SettingsKey.jellyfinLocalRowEnabled, true),
             plexLocalRowEnabled: bool(SettingsKey.plexLocalRowEnabled, true),
+            nativeIPTVEnabled: bool(SettingsKey.nativeIPTVEnabled, false),
+            showLiveTVHomeRow: bool(SettingsKey.showLiveTVHomeRow, true),
             catalogAutoRefreshInterval: string(SettingsKey.catalogAutoRefreshInterval, "30 Minutes")
         )
     }
@@ -7810,6 +8127,8 @@ private struct TVHomeSettingsObserver: View {
     @AppStorage(SettingsKey.smbLocalRowEnabled) private var smbLocalRowEnabled = true
     @AppStorage(SettingsKey.jellyfinLocalRowEnabled) private var jellyfinLocalRowEnabled = true
     @AppStorage(SettingsKey.plexLocalRowEnabled) private var plexLocalRowEnabled = true
+    @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
+    @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
     @AppStorage(SettingsKey.catalogAutoRefreshInterval) private var catalogAutoRefreshInterval = "30 Minutes"
 
     private var snapshot: TVHomeSettingsSnapshot {
@@ -7848,6 +8167,8 @@ private struct TVHomeSettingsObserver: View {
             smbLocalRowEnabled: smbLocalRowEnabled,
             jellyfinLocalRowEnabled: jellyfinLocalRowEnabled,
             plexLocalRowEnabled: plexLocalRowEnabled,
+            nativeIPTVEnabled: nativeIPTVEnabled,
+            showLiveTVHomeRow: showLiveTVHomeRow,
             catalogAutoRefreshInterval: catalogAutoRefreshInterval
         )
     }
@@ -7912,6 +8233,8 @@ struct TVHomeView: View {
     var onRequestReauth: () -> Void = {}
     /// Opens a card of the Today row on its episode.
     var onOpenCalendarEntry: ((CalendarEntry) -> Void)? = nil
+    /// Opens or plays a channel tapped from the pinned Live TV Home row.
+    var onOpenLiveTVHomeChannel: ((String) -> Void)? = nil
 
     @State private var observedHomeSettings: TVHomeSettingsSnapshot?
     @State private var homeSettingsReadThrough = TVHomeSettingsReadThrough()
@@ -7965,6 +8288,8 @@ struct TVHomeView: View {
     private var smbLocalRowEnabled: Bool { homeSettings.smbLocalRowEnabled }
     private var jellyfinLocalRowEnabled: Bool { homeSettings.jellyfinLocalRowEnabled }
     private var plexLocalRowEnabled: Bool { homeSettings.plexLocalRowEnabled }
+    private var nativeIPTVEnabled: Bool { homeSettings.nativeIPTVEnabled }
+    private var showLiveTVHomeRow: Bool { homeSettings.showLiveTVHomeRow }
     private var catalogAutoRefreshInterval: String { homeSettings.catalogAutoRefreshInterval }
 
     private func receiveHomeSettings(_ snapshot: TVHomeSettingsSnapshot) {
@@ -7977,6 +8302,8 @@ struct TVHomeView: View {
     @State private var localTitlesSection: TVHomeSection?
     @State private var jellyfinSections: [TVHomeSection] = []
     @State private var plexSections: [TVHomeSection] = []
+    @State private var iptvVODSections: [TVHomeSection] = []
+    @State private var iptvLiveHomeSection: TVHomeSection? = nil
     @State private var isLoading = true
     @State private var profileGateFailedLoadIdentity: TVHomeContentIdentity?
     @State private var focusedMeta: NuvioMeta?
@@ -8296,6 +8623,9 @@ struct TVHomeView: View {
                                 navigateToDetailsFromHome(id: heroMeta.id, type: heroMeta.type)
                             }
                             .equatable()
+                        } else if let collectionFolder = collectionHome?.destination.folder {
+                            TVCollectionFolderHeroView(folder: collectionFolder)
+                                .equatable()
                         }
                     }
                     
@@ -8626,6 +8956,20 @@ struct TVHomeView: View {
             guard isActive && !isFullScreenOverlayPresented else { return }
             Task { await loadPlexSections() }
         }
+        .task(id: "\(contentIdentity.profileId):\(nativeIPTVEnabled):\(showLiveTVHomeRow):iptvVOD") {
+            await loadIPTVVODSections(triggerSync: true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: IPTVVODLibraryIndex.changedNotification).receive(on: RunLoop.main)) { _ in
+            guard isActive && !isFullScreenOverlayPresented else { return }
+            Task { await loadIPTVVODSections(triggerSync: false) }
+        }
+        .task(id: "\(contentIdentity.profileId):\(nativeIPTVEnabled):\(showLiveTVHomeRow):iptvLiveHome") {
+            loadIPTVLiveHomeSection()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: IPTVHomeLiveSnapshotStore.changedNotification).receive(on: RunLoop.main)) { _ in
+            guard isActive && !isFullScreenOverlayPresented else { return }
+            loadIPTVLiveHomeSection()
+        }
         .onReceive(NotificationCenter.default.publisher(for: PlexLibraryIndex.watchStateChangedNotification).receive(on: RunLoop.main)) { _ in
             // Progress on Plex (here or in another Plex app) moves, adds, or
             // retires Continue Watching cards.
@@ -8750,9 +9094,16 @@ struct TVHomeView: View {
                     + "suppressAnimations=\(suppressReturnFocusAnimations))"
             )
             if active {
-                // A tab switch can also toggle the environment's `isEnabled`.
-                // That is not an overlay dismissal, so discard any focus lock
-                // accidentally captured while Home was becoming inactive.
+                // A tab switch can toggle the environment's `isEnabled`.
+                // That is not a visible overlay dismissal, so neutralize any
+                // pending visible-overlay restore and discard any focus lock
+                // or deferred overlay prep captured across the tab switch.
+                visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
+                if !isFullScreenOverlayPresented {
+                    focusWork.defersOverlayPreparation = false
+                    focusWork.pendingOverlayRestoreCardID = nil
+                    focusWork.overlayOpenedFromGridHero = false
+                }
                 if overlayRestoreCardID != nil {
                     overlayRestoreGeneration &+= 1
                     overlayRestoreCardID = nil
@@ -8808,7 +9159,12 @@ struct TVHomeView: View {
             } else {
                 collectionHome?.cancel()
                 // Details and Player leave Home selected; a real tab change
-                // must never carry their one-card restoration lock back Home.
+                // must never carry their one-card restoration lock or pending
+                // visible-overlay state back Home.
+                visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
+                focusWork.defersOverlayPreparation = false
+                focusWork.pendingOverlayRestoreCardID = nil
+                focusWork.overlayOpenedFromGridHero = false
                 overlayRestoreGeneration &+= 1
                 overlayRestoreCardID = nil
                 focusWork.acknowledgedNativeOverlayFocusCardID = nil
@@ -9193,6 +9549,7 @@ struct TVHomeView: View {
             .background(UserActivityMonitorInstaller().frame(width: 0, height: 0))
             .fullScreenCover(item: $browsingSection) { section in
                 browseSectionView(section: section)
+                    .cs3BusyGate()
             }
             .onExitCommand(perform: canHandleExitCommand ? handleBackCommand : nil)
             .background(
@@ -9259,11 +9616,15 @@ struct TVHomeView: View {
                 refreshWatchedTitles()
             }
         }
-        let savedTarget: String? = overlayRestoreCardID
-            ?? focusWork.pendingOverlayRestoreCardID
-            ?? store.lastFocusedCardID
-        guard let rawTarget = savedTarget,
-              let target = validRestoreTarget(rawTarget) else { return }
+        // Opened from the hero: if this unmount comes first, the overlay's dismissal gives focus
+        // back to the hero; if it comes after, the dismissal has marked the return as handled,
+        // so a restore started below stops as a duplicate.
+        guard case .card(let rawTarget) = TVHomeOverlayReturn.target(
+            openedFromGridHero: focusWork.overlayOpenedFromGridHero,
+            overlayRestoreCardID: overlayRestoreCardID,
+            pendingCardID: focusWork.pendingOverlayRestoreCardID,
+            lastFocusedCardID: store.lastFocusedCardID
+        ), let target = validRestoreTarget(rawTarget) else { return }
         TVHomeDebugTrace.log(
             "home.details.disappeared generation=\(generation) restoring target=\(target)"
         )
@@ -9393,7 +9754,7 @@ struct TVHomeView: View {
                                 didRequestInitialCardFocus = true
                             },
                             onPlay: { selectedMeta in
-                                playTitleFromHome(id: selectedMeta.id, type: selectedMeta.type)
+                                playTitleFromHome(id: selectedMeta.id, type: selectedMeta.type, fromGridHero: true)
                             },
                             backdropBleed: heroBleed,
                             onFocusChange: { isFocused in
@@ -9417,7 +9778,7 @@ struct TVHomeView: View {
                                 }
                             }
                         ) { selectedMeta in
-                            navigateToDetailsFromHome(id: selectedMeta.id, type: selectedMeta.type)
+                            navigateToDetailsFromHome(id: selectedMeta.id, type: selectedMeta.type, fromGridHero: true)
                         }
                         .id("home-grid-hero-top")
                     }
@@ -9990,6 +10351,31 @@ struct TVHomeView: View {
     /// environment, so this transition hook replaces the old Details-specific
     /// `isEnabled` callback without rebuilding every resident shelf.
     private func handleHomeOverlayStateChange(isPresented: Bool, isFullScreen: Bool) {
+        // TabView may disable an unselected Home tab. Only overlay transitions
+        // while Home remains selected should arm or run visible-overlay focus
+        // restoration; leaving Home for another tab must never prime a restore.
+        guard isActive else {
+            if isPresented && isFullScreen {
+                fullScreenOverlayPresentationID &+= 1
+                fullScreenRestoreStartedForPresentationID = nil
+                clearDetailsPlayerReturnRestore()
+                fullScreenRestoreIsDetailsOrPlayer = isDetailsOrPlayerOverlayPresented
+            } else if !isFullScreen {
+                visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
+            }
+            overlayRestoreGeneration &+= 1
+            overlayRestoreCardID = nil
+            focusWork.acknowledgedNativeOverlayFocusCardID = nil
+            focusWork.defersOverlayPreparation = false
+            focusWork.pendingOverlayRestoreCardID = nil
+            focusWork.overlayOpenedFromGridHero = false
+            if !isFullScreen {
+                clearDetailsPlayerReturnRestore()
+                fullScreenRestoreIsDetailsOrPlayer = false
+            }
+            return
+        }
+
         if isPresented {
             if isFullScreen {
                 fullScreenOverlayPresentationID &+= 1
@@ -10000,17 +10386,6 @@ struct TVHomeView: View {
                 visibleOverlayPresentationID &+= 1
                 visibleRestoreStartedForPresentationID = nil
             }
-        }
-
-        // TabView may disable an unselected Home tab. Only overlay restoration
-        // while Home remains selected should touch the saved focus target.
-        guard isActive else {
-            overlayRestoreGeneration &+= 1
-            overlayRestoreCardID = nil
-            focusWork.acknowledgedNativeOverlayFocusCardID = nil
-            clearDetailsPlayerReturnRestore()
-            fullScreenRestoreIsDetailsOrPlayer = false
-            return
         }
 
         if isPresented {
@@ -10036,10 +10411,42 @@ struct TVHomeView: View {
             // A locked restore may already be running for this return (the
             // Details onDisappear signal can arrive first); prefer the card it
             // resolved over a possibly stale pending target.
-            let target = (overlayRestoreCardID ?? focusWork.pendingOverlayRestoreCardID ?? store.lastFocusedCardID)
-                .flatMap(validRestoreTarget)
+            let returnTarget = TVHomeOverlayReturn.target(
+                openedFromGridHero: focusWork.overlayOpenedFromGridHero,
+                overlayRestoreCardID: overlayRestoreCardID,
+                pendingCardID: focusWork.pendingOverlayRestoreCardID,
+                lastFocusedCardID: store.lastFocusedCardID
+            )
             focusWork.defersOverlayPreparation = false
             focusWork.pendingOverlayRestoreCardID = nil
+            focusWork.overlayOpenedFromGridHero = false
+            let hasGridHero = homeLayout == "Grid View" && heroEnabled && !gridHeroItems.isEmpty
+            let target: String?
+            switch returnTarget {
+            case .gridHero where hasGridHero:
+                // The hero's Play or info button opened it: focus goes back to the hero's Play
+                // button, on the same slide, and the page back to the top. Marking the return as
+                // handled makes a late Details unmount a duplicate, as after a card's return.
+                if isFullScreen {
+                    fullScreenRestoreStartedForPresentationID = fullScreenOverlayPresentationID
+                } else {
+                    visibleRestoreStartedForPresentationID = visibleOverlayPresentationID
+                }
+                fullScreenRestoreIsDetailsOrPlayer = false
+                overlayRestoreGeneration &+= 1
+                overlayRestoreCardID = nil
+                focusWork.restoringOverlayCardID = nil
+                focusWork.acknowledgedNativeOverlayFocusCardID = nil
+                clearDetailsPlayerReturnRestore()
+                TVHomeDebugTrace.log("home.overlay.dismissal opened from the hero, focus back to the hero")
+                focusGridHeroSlideshow(keepsSlide: true)
+                return
+            case .card(let cardID):
+                target = validRestoreTarget(cardID)
+            case .gridHero, .none:
+                // Nothing saved, or the hero went away while Details or the player was open.
+                target = nil
+            }
             guard let target else {
                 overlayRestoreGeneration &+= 1
                 overlayRestoreCardID = nil
@@ -10059,20 +10466,30 @@ struct TVHomeView: View {
                 suppressAnimations: true,
                 source: "overlay.dismissal"
             )
-        } else if let saved = overlayRestoreCardID ?? store.lastFocusedCardID {
-            guard let target = validRestoreTarget(saved) else {
-                overlayRestoreCardID = nil
-                focusWork.restoringOverlayCardID = nil
-                focusWork.acknowledgedNativeOverlayFocusCardID = nil
-                clearDetailsPlayerReturnRestore()
+        } else {
+            if !isFullScreen,
+               !TVHomeOverlayFocusRestore.shouldRestoreVisibleOverlayDismissal(
+                   visiblePresentationID: visibleOverlayPresentationID,
+                   restoredPresentationID: visibleRestoreStartedForPresentationID,
+                   hasCapturedRestoreCard: overlayRestoreCardID != nil
+               ) {
                 return
             }
-            beginOverlayFocusRestore(
-                to: target,
-                isFullScreen: isFullScreen,
-                suppressAnimations: false,
-                source: "overlay.dismissal.fallback"
-            )
+            if let saved = overlayRestoreCardID ?? store.lastFocusedCardID {
+                guard let target = validRestoreTarget(saved) else {
+                    overlayRestoreCardID = nil
+                    focusWork.restoringOverlayCardID = nil
+                    focusWork.acknowledgedNativeOverlayFocusCardID = nil
+                    clearDetailsPlayerReturnRestore()
+                    return
+                }
+                beginOverlayFocusRestore(
+                    to: target,
+                    isFullScreen: isFullScreen,
+                    suppressAnimations: false,
+                    source: "overlay.dismissal.fallback"
+                )
+            }
         }
     }
 
@@ -10330,8 +10747,12 @@ struct TVHomeView: View {
         // Account progress is available before the add-on catalog requests
         // finish. Do not cover a ready Continue Watching row with the global
         // spinner while BetterPosters (or another large add-on) is loading.
+        // Grid View filters out loading placeholders, so keep the spinner up
+        // until at least one real row arrives there.
+        let hasOnlyLoadingPlaceholders = homeLayout == "Grid View"
+            && store.sections.allSatisfy(\.isLoadingPlaceholder)
         return isLoading
-            && store.sections.isEmpty
+            && (store.sections.isEmpty || hasOnlyLoadingPlaceholders)
             && continueWatching.isEmpty
             && profileGateStartupFocusTarget == nil
     }
@@ -10870,8 +11291,9 @@ struct TVHomeView: View {
         }
     }
 
-    private func focusGridHeroSlideshow() {
-        TVHomeDebugTrace.log("home.focusGridHeroSlideshow")
+    /// `keepsSlide`: back from Details or the player the hero opened, it stays on that slide.
+    private func focusGridHeroSlideshow(keepsSlide: Bool = false) {
+        TVHomeDebugTrace.log("home.focusGridHeroSlideshow keepsSlide=\(keepsSlide)")
         focusWork.upwardFocusTask?.cancel()
         focusWork.landscapeScheduler.cancel()
         landscapeFocusedId = nil
@@ -10885,7 +11307,7 @@ struct TVHomeView: View {
         focusedSectionId = nil
         setFocusedCardID(nil)
         store.lastFocusedCardID = nil
-        gridHeroIndex = 0
+        if !keepsSlide { gridHeroIndex = 0 }
         isGridHeroFocused = true
         gridHeroFocusRequestGeneration &+= 1
         scrollToTopGeneration &+= 1
@@ -10913,6 +11335,11 @@ struct TVHomeView: View {
         if visibleSections.contains(where: {
             $0.id == TVHomeSection.continueWatchingId && $0.isLoadingPlaceholder
         }) {
+            return nil
+        }
+        // In a collection, wait for the first row if it is still a loading
+        // placeholder so faster lower rows don't yank initial focus downward.
+        if collectionHome != nil, visibleSections.first?.isLoadingPlaceholder == true {
             return nil
         }
         guard let section = visibleSections.first(where: {
@@ -11285,7 +11712,13 @@ struct TVHomeView: View {
                 },
                 onSelect: { meta in
                     let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
-                    if section.id == TVHomeSection.calendarTodayId {
+                    if section.id == TVHomeSection.iptvLiveHomeId {
+                        let rawID = meta.id.hasPrefix(IPTVHomeLiveSnapshotStore.homeMetaIDPrefix)
+                            ? String(meta.id.dropFirst(IPTVHomeLiveSnapshotStore.homeMetaIDPrefix.count))
+                            : meta.id
+                        prepareForOverlayPresentation(restoreCardID: cardKey)
+                        onOpenLiveTVHomeChannel?(rawID)
+                    } else if section.id == TVHomeSection.calendarTodayId {
                         openCalendarTodayCard(meta, restoreCardID: cardKey)
                     } else if (section.id == TVHomeSection.continueWatchingId || section.id == TVHomeSection.upcomingId),
                         let item = continueWatchingByMetaId[meta.id]
@@ -11613,11 +12046,15 @@ struct TVHomeView: View {
             : estimatedCollectionRowHeight(for: section)
     }
 
-    private func prepareForOverlayPresentation(restoreCardID: String? = nil) {
+    private func prepareForOverlayPresentation(restoreCardID: String? = nil, fromGridHero: Bool = false) {
         focusWork.defersOverlayPreparation = true
-        focusWork.pendingOverlayRestoreCardID = restoreCardID
-            ?? currentFocusedCardID
-            ?? store.lastFocusedCardID
+        focusWork.overlayOpenedFromGridHero = fromGridHero
+        focusWork.pendingOverlayRestoreCardID = TVHomeOverlayReturn.savedCardID(
+            openedFromGridHero: fromGridHero,
+            restoreCardID: restoreCardID,
+            focusedCardID: currentFocusedCardID,
+            lastFocusedCardID: store.lastFocusedCardID
+        )
     }
 
     /// Captures return identity without publishing SwiftUI state. Publishing
@@ -11627,9 +12064,10 @@ struct TVHomeView: View {
         id: String,
         type: String,
         restoreCardID: String? = nil,
-        preserveCollectionOrigin: Bool = false
+        preserveCollectionOrigin: Bool = false,
+        fromGridHero: Bool = false
     ) {
-        prepareForOverlayPresentation(restoreCardID: restoreCardID)
+        prepareForOverlayPresentation(restoreCardID: restoreCardID, fromGridHero: fromGridHero)
         if preserveCollectionOrigin, let onNavigateToContinueWatchingDetails {
             onNavigateToContinueWatchingDetails(id, type)
         } else {
@@ -11647,8 +12085,8 @@ struct TVHomeView: View {
         onOpenCalendarEntry(entry)
     }
 
-    private func playTitleFromHome(id: String, type: String) {
-        prepareForOverlayPresentation()
+    private func playTitleFromHome(id: String, type: String, fromGridHero: Bool = false) {
+        prepareForOverlayPresentation(fromGridHero: fromGridHero)
         onPlayTitle(id, type)
     }
 
@@ -11657,7 +12095,11 @@ struct TVHomeView: View {
         sectionTitle: String,
         restoreCardID: String? = nil
     ) {
-        prepareForOverlayPresentation(restoreCardID: restoreCardID)
+        if let target = restoreCardID ?? currentFocusedCardID ?? store.lastFocusedCardID {
+            store.lastFocusedCardID = target
+        }
+        focusWork.landscapeScheduler.cancel()
+        focusWork.focusSettleTask?.cancel()
         onOpenCollectionFolder(folder, sectionTitle)
     }
 
@@ -11710,6 +12152,8 @@ struct TVHomeView: View {
             localCount: localTitlesSection?.items.count ?? 0,
             jellyfinCount: jellyfinSections.reduce(0) { $0 + $1.items.count },
             plexCount: plexSections.reduce(0) { $0 + $1.items.count },
+            iptvVODCount: (nativeIPTVEnabled && showLiveTVHomeRow) ? iptvVODSections.reduce(0) { $0 + $1.items.count } : 0,
+            iptvLiveHomeCount: (nativeIPTVEnabled && showLiveTVHomeRow) ? (iptvLiveHomeSection?.items.count ?? 0) : 0,
             storeRevision: store.sectionsRevision,
             hideUnreleased: hideUnreleased,
             cwLandscape: continueWatchingLandscape,
@@ -11747,6 +12191,8 @@ struct TVHomeView: View {
             + [localTitlesSection].compactMap { $0 }
             + jellyfinSections
             + plexSections
+            + ((nativeIPTVEnabled && showLiveTVHomeRow) ? iptvVODSections : [])
+            + ((nativeIPTVEnabled && showLiveTVHomeRow) ? [iptvLiveHomeSection].compactMap { $0 } : [])
         let allSections = collectionHome == nil ? pinnedSections + store.sections : store.sections
 
         let result: [TVHomeSection]
@@ -11760,7 +12206,9 @@ struct TVHomeView: View {
                     || section.id == TVHomeSection.localTitlesId
                     || section.id == TVHomeSection.jellyfinId
                     || section.id.hasPrefix(TVHomeSection.jellyfinLibraryIdPrefix)
-                    || section.id.hasPrefix(TVHomeSection.plexLibraryIdPrefix) {
+                    || section.id.hasPrefix(TVHomeSection.plexLibraryIdPrefix)
+                    || section.id.hasPrefix(TVHomeSection.iptvVODIdPrefix)
+                    || section.id == TVHomeSection.iptvLiveHomeId {
                     return section
                 }
                 var copy = section
@@ -11899,7 +12347,7 @@ struct TVHomeView: View {
             focusedMeta: visibleFocusedMeta,
             fallbackHero: visibleHero,
             deferringPosterFallbackForMetaID: heroBackdropEnrichmentPendingMetaID
-        )
+        ) ?? collectionLoadingBackdropURL
     }
 
     nonisolated static func hasDedicatedBackdrop(for meta: NuvioMeta) -> Bool {
@@ -14363,6 +14811,78 @@ extension TVHomeView {
         plexSections = sections
     }
 
+    @MainActor
+    fileprivate func loadIPTVLiveHomeSection() {
+        let profileId = contentIdentity.profileId
+        guard collectionHome == nil,
+              nativeIPTVEnabled,
+              showLiveTVHomeRow,
+              profileId != "none", !profileId.isEmpty else {
+            if iptvLiveHomeSection != nil {
+                focusWork.cachedVisibleSections = nil
+                iptvLiveHomeSection = nil
+            }
+            return
+        }
+        let nextSection = IPTVHomeLiveSnapshotStore.shared.homeSection(for: profileId)
+        focusWork.cachedVisibleSections = nil
+        iptvLiveHomeSection = nextSection
+    }
+
+    @MainActor
+    fileprivate func loadIPTVVODSections(triggerSync: Bool) async {
+        focusWork.iptvVODSectionsGeneration &+= 1
+        let generation = focusWork.iptvVODSectionsGeneration
+        focusWork.iptvVODSectionsTask?.cancel()
+        focusWork.iptvVODSectionsTask = nil
+
+        let profileId = contentIdentity.profileId
+        guard collectionHome == nil,
+              profileId != "none", !profileId.isEmpty else {
+            focusWork.cachedVisibleSections = nil
+            iptvVODSections = []
+            return
+        }
+        let showsHomeRows = nativeIPTVEnabled && showLiveTVHomeRow
+        if !showsHomeRows {
+            if !iptvVODSections.isEmpty {
+                focusWork.cachedVisibleSections = nil
+                iptvVODSections = []
+            }
+            guard nativeIPTVEnabled && triggerSync else { return }
+            let warmTask = Task.detached(priority: .utility) { () -> [TVHomeSection] in
+                await IPTVVODLibraryIndex.shared.syncConfiguredSources(profileID: profileId, force: false)
+                return []
+            }
+            focusWork.iptvVODSectionsTask = warmTask
+            return
+        }
+        let identity = contentIdentity
+        let immediate = IPTVVODLibraryIndex.shared.homeSections(for: profileId)
+        if !immediate.isEmpty || !triggerSync {
+            focusWork.cachedVisibleSections = nil
+            iptvVODSections = immediate
+        }
+        guard triggerSync else { return }
+
+        let task = Task.detached(priority: .utility) { () -> [TVHomeSection] in
+            await IPTVVODLibraryIndex.shared.syncConfiguredSources(profileID: profileId, force: false)
+            return IPTVVODLibraryIndex.shared.homeSections(for: profileId)
+        }
+        focusWork.iptvVODSectionsTask = task
+        let sections = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard !Task.isCancelled,
+              focusWork.iptvVODSectionsGeneration == generation,
+              contentIdentity == identity,
+              collectionHome == nil else { return }
+        focusWork.cachedVisibleSections = nil
+        iptvVODSections = sections
+    }
+
     nonisolated private static func buildPlexSections(
         titles: [PlexIndexedTitle],
         serverOrder: [String: Int],
@@ -14419,6 +14939,14 @@ struct TVHomeSection: Identifiable, Sendable {
     static let plexLibraryIdPrefix = "plex_library_"
     static func plexLibraryId(serverID: String, libraryID: String) -> String {
         "\(plexLibraryIdPrefix)\(serverID):\(libraryID)"
+    }
+    static let iptvVODIdPrefix = "iptv_vod_"
+    static let iptvLiveHomeId = "iptv_live_home"
+    static func iptvVODMoviesId(sourceID: UUID) -> String {
+        "\(iptvVODIdPrefix)movies_\(sourceID.uuidString.lowercased())"
+    }
+    static func iptvVODSeriesId(sourceID: UUID) -> String {
+        "\(iptvVODIdPrefix)series_\(sourceID.uuidString.lowercased())"
     }
     /// Id prefix for rows built from account-synced collections.
     static let collectionIdPrefix = "collection_"
@@ -14673,6 +15201,12 @@ enum TVHomeCatalogOrder {
         HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogDeleted)
         HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogAddonManifestOrder)
         ProfileSettings.current.removeObject(forKey: SettingsKey.homeCatalogTitles)
+        if ProfileSettings.current.object(forKey: SettingsKey.homeCatalogDisabledAddonIDs) != nil {
+            ProfileSettings.current.removeObject(forKey: SettingsKey.homeCatalogDisabledAddonIDs)
+        }
+        if ProfileSettings.current.object(forKey: SettingsKey.homeCatalogDisabledAddonNames) != nil {
+            ProfileSettings.current.removeObject(forKey: SettingsKey.homeCatalogDisabledAddonNames)
+        }
         let storageKey = snapshotStorageKey(for: ProfileSettings.current)
         LargePayloadStore.remove(key: storageKey, directory: snapshotDirectoryName)
         invalidateSnapshotCache(for: storageKey)
@@ -16008,6 +16542,7 @@ enum TVPlayerButton: String, CaseIterable, Identifiable {
     case subtitles
     case audio
     case speed
+    case engine
 
     var id: String { rawValue }
 
@@ -16019,6 +16554,7 @@ enum TVPlayerButton: String, CaseIterable, Identifiable {
         case "subtitles": self = .subtitles
         case "audio": self = .audio
         case "speed": self = .speed
+        case "engine": self = .engine
         default: return nil
         }
     }
@@ -16037,6 +16573,8 @@ enum TVPlayerButton: String, CaseIterable, Identifiable {
             return L10n.string("tvos_settings_player_audio", fallback: "Audio & Sound Button")
         case .speed:
             return L10n.string("tvos_settings_player_speed", fallback: "Playback Speed Button")
+        case .engine:
+            return L10n.string("tvos_settings_player_engine_switch", fallback: "Engine Switch Button")
         }
     }
 }
@@ -16044,7 +16582,7 @@ enum TVPlayerButton: String, CaseIterable, Identifiable {
 /// Profile-scoped ordering for the player controls row.
 enum TVPlayerButtonOrder {
     static let changedNotification = Notification.Name("nuvio.tv.playerButtonOrder.changed")
-    static let defaultOrder: [TVPlayerButton] = [.pip, .episodes, .sources, .subtitles, .audio, .speed]
+    static let defaultOrder: [TVPlayerButton] = [.pip, .episodes, .sources, .subtitles, .audio, .speed, .engine]
 
     static func currentOrder(in settings: UserDefaults = ProfileSettings.current) -> [TVPlayerButton] {
         var result: [TVPlayerButton] = []
@@ -17884,6 +18422,7 @@ enum AppCacheManager {
 
         // 2. Wipe catalog order & snapshots
         TVHomeCatalogOrder.clearOrder()
+        AddonCatalogRemovalStore.clear(in: ProfileSettings.current)
 
         // 3. Wipe row data & repository caches
         CinemetaCatalogRepository.clearMetadataCache()
@@ -17994,6 +18533,7 @@ struct TVHeroView: View {
     var continueIsNextEpisodeSpoilerRevealable: Bool = false
     var leadingPadding: CGFloat = TVLayout.rowLeading
     let onSelect: () -> Void
+    @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
     @AppStorage(SettingsKey.hideUnwatchedEpisodeDescriptions) private var hideUnwatchedEpisodeDescriptions = false
     @AppStorage(SettingsKey.hideUnwatchedEpisodeTitles) private var hideUnwatchedEpisodeTitles = false
@@ -18056,7 +18596,7 @@ struct TVHeroView: View {
             if let continueItem {
                 Text(continueItem.isUpNextEntry ? continueItem.upNextBadgeText : continueItem.remainingText.uppercased())
                     .font(.appFont(size: 22, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.66))
+                    .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.66)))
             }
 
             if let description = heroDescription {
@@ -19563,6 +20103,7 @@ struct TVHeroMetaLine: View {
     @State private var fetchedTitleFallbackRatingsKey: String?
     @State private var heroRatingConfigurationIdentity = AddonRatingsService.heroRatingsConfigurationIdentity()
     @State private var heroRatingConfigurationRevision = 0
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private var isEpisodeRatingsEnabled: Bool {
         AddonRatingsService.episodeRatingsChoice() != "None"
@@ -19593,7 +20134,7 @@ struct TVHeroMetaLine: View {
 
     var body: some View {
         let values = [
-            episodeLine ?? meta.type.capitalized,
+            episodeLine ?? meta.localizedTypeLabel,
             meta.genres?.first,
             episodeLine == nil ? formattedRuntime : nil,
             episodeLine == nil ? releaseDate : (meta.releaseInfo ?? meta.year.map(String.init))
@@ -19645,7 +20186,7 @@ struct TVHeroMetaLine: View {
                     if hasPrimary {
                         Text(primaryValues.joined(separator: "  •  "))
                             .font(.appFont(size: 22, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.66))
+                            .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.66)))
                             .lineLimit(1)
                     }
 

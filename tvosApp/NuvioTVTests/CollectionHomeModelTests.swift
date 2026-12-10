@@ -419,4 +419,469 @@ final class CollectionHomeModelTests: XCTestCase {
         XCTAssertNotEqual(depth0, depth1)
         XCTAssertNotEqual(depth0.key, depth1.key)
     }
+
+    // MARK: - Host/provider lane batch loading & rate-limit retry regressions
+
+    private actor ConcurrencyRecorder {
+        private var activeByKey: [String: Int] = [:]
+        private var maxByKey: [String: Int] = [:]
+        private var totalActive = 0
+        private var maxTotalActive = 0
+        private var attemptsByIndex: [Int: Int] = [:]
+
+        func begin(key: String, index: Int) -> (keyActive: Int, attempt: Int) {
+            totalActive += 1
+            maxTotalActive = max(maxTotalActive, totalActive)
+            let keyActive = (activeByKey[key] ?? 0) + 1
+            activeByKey[key] = keyActive
+            maxByKey[key] = max(maxByKey[key] ?? 0, keyActive)
+            let attempt = (attemptsByIndex[index] ?? 0) + 1
+            attemptsByIndex[index] = attempt
+            return (keyActive, attempt)
+        }
+
+        func end(key: String) {
+            totalActive = max(0, totalActive - 1)
+            activeByKey[key] = max(0, (activeByKey[key] ?? 0) - 1)
+        }
+
+        func maxConcurrency(for key: String) -> Int { maxByKey[key] ?? 0 }
+        func overallMaxConcurrency() -> Int { maxTotalActive }
+        func attempts(for index: Int) -> Int { attemptsByIndex[index] ?? 0 }
+    }
+
+    private final class BurstRejectingRepository: CatalogRepository, @unchecked Sendable {
+        private let lock = NSLock()
+        private var activeByAddon: [String: Int] = [:]
+        private var maxByAddon: [String: Int] = [:]
+
+        func getHomeCatalogs() async throws -> [NuvioCatalog] { [] }
+        func getMetadata(id: String, type: String) async throws -> NuvioMeta {
+            NuvioMeta(id: id, name: id, type: type)
+        }
+        func getStreams(id: String, type: String) async throws -> [NuvioStream] { [] }
+        func search(query: String) async throws -> [NuvioMeta] { [] }
+        func browseCatalog(contentType: String, catalogId: String, page: Int, genre: String?, year: Int?, sort: String?) async throws -> CatalogPage {
+            CatalogPage(items: [], hasMore: false, page: page)
+        }
+        func browseCatalog(contentType: String, catalogId: String, skip: Int, genre: String?) async throws -> CatalogPage {
+            CatalogPage(items: [], hasMore: false, page: 0, nextSkip: skip)
+        }
+        func getGenres(contentType: String) async throws -> [String] { [] }
+        func getCollectionFolderItems(sources: [NuvioCollectionCatalogSource], limit: Int) async -> [NuvioMeta] { [] }
+
+        func browseCatalog(
+            addonId: String?,
+            contentType: String,
+            catalogId: String,
+            skip: Int,
+            genre: String?
+        ) async throws -> CatalogPage {
+            let key = addonId ?? "default"
+            let concurrentCount: Int = lock.withLock {
+                let next = (activeByAddon[key] ?? 0) + 1
+                activeByAddon[key] = next
+                maxByAddon[key] = max(maxByAddon[key] ?? 0, next)
+                return next
+            }
+            defer {
+                lock.withLock {
+                    activeByAddon[key] = max(0, (activeByAddon[key] ?? 0) - 1)
+                }
+            }
+            if concurrentCount > 1 {
+                throw URLError(.badServerResponse)
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+            let item = NuvioMeta(id: "tt-\(catalogId)", name: "Item \(catalogId)", type: contentType)
+            return CatalogPage(items: [item], hasMore: false, page: 1, nextSkip: nil)
+        }
+
+        func maxConcurrency(for addonId: String) -> Int {
+            lock.withLock { maxByAddon[addonId] ?? 0 }
+        }
+    }
+
+    private final class RetryStubProtocol: URLProtocol, @unchecked Sendable {
+        struct Reply {
+            let status: Int
+            let headers: [String: String]
+            let body: Data
+        }
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var queues: [String: [Reply]] = [:]
+        nonisolated(unsafe) private static var requestCountByPath: [String: Int] = [:]
+
+        static func reset() {
+            lock.withLock {
+                queues = [:]
+                requestCountByPath = [:]
+            }
+        }
+
+        static func enqueue(_ replies: [Reply], for path: String) {
+            lock.withLock {
+                queues[path] = replies
+            }
+        }
+
+        static func requestCount(for path: String) -> Int {
+            lock.withLock { requestCountByPath[path] ?? 0 }
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else { return }
+            let path = "\(url.host ?? "")\(url.path)"
+            let reply: Reply = Self.lock.withLock {
+                Self.requestCountByPath[path, default: 0] += 1
+                if var list = Self.queues[path], !list.isEmpty {
+                    let next = list.removeFirst()
+                    Self.queues[path] = list
+                    return next
+                }
+                return Reply(status: 404, headers: [:], body: Data())
+            }
+            var headers = reply.headers
+            headers["Content-Type"] = "application/json"
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: reply.status,
+                httpVersion: "HTTP/1.1",
+                headerFields: headers
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: reply.body)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        override func stopLoading() {}
+    }
+
+    func testCollectionSourceBatchLoaderSerializesSameAddonAndRetriesRateLimitedFailures() async {
+        let sources = (0..<4).map { idx in
+            NuvioCollectionSource(
+                provider: "addon",
+                addonId: "shared-addon",
+                type: "movie",
+                catalogId: "cat-\(idx)",
+                title: "Catalog \(idx)"
+            )
+        }
+        let recorder = ConcurrencyRecorder()
+        let result = await CollectionSourceResolver.loadBatch(
+            sources: sources,
+            maxConcurrentLanes: 3,
+            retryDelayNanoseconds: 10_000_000,
+            laneForSource: { index, source in
+                CollectionSourceResolver.concurrencyLane(for: source, index: index)
+            },
+            fetch: { index, source in
+                let lane = CollectionSourceResolver.concurrencyLane(for: source, index: index)
+                let state = await recorder.begin(key: lane, index: index)
+                try await Task.sleep(nanoseconds: 15_000_000)
+                await recorder.end(key: lane)
+                if index == 2 && state.attempt == 1 {
+                    throw URLError(.badServerResponse)
+                }
+                return CatalogPage(
+                    items: [NuvioMeta(id: "tt\(index)", name: "Title \(index)", type: "movie")],
+                    hasMore: false,
+                    page: 1
+                )
+            }
+        )
+
+        let maxConcurrent = await recorder.maxConcurrency(for: "addon-id:shared-addon")
+        let attemptsFor2 = await recorder.attempts(for: 2)
+        XCTAssertEqual(maxConcurrent, 1)
+        XCTAssertEqual(attemptsFor2, 2)
+        XCTAssertEqual(result.pages.count, 4)
+        XCTAssertTrue(result.errorMessages.isEmpty)
+    }
+
+    func testCollectionSourceBatchLoaderRunsDistinctHostsConcurrentlyWithinCap() async {
+        let sources = [
+            NuvioCollectionSource(provider: "addon", addonId: "https://host-a.invalid/manifest.json", type: "movie", catalogId: "a", title: "A"),
+            NuvioCollectionSource(provider: "addon", addonId: "https://host-b.invalid/manifest.json", type: "movie", catalogId: "b", title: "B"),
+            NuvioCollectionSource(provider: "addon", addonId: "https://host-c.invalid/manifest.json", type: "movie", catalogId: "c", title: "C"),
+            NuvioCollectionSource(provider: "addon", addonId: "https://host-d.invalid/manifest.json", type: "movie", catalogId: "d", title: "D")
+        ]
+        let recorder = ConcurrencyRecorder()
+        let result = await CollectionSourceResolver.loadBatch(
+            sources: sources,
+            maxConcurrentLanes: 3,
+            retryDelayNanoseconds: 10_000_000,
+            laneForSource: { index, source in
+                CollectionSourceResolver.concurrencyLane(for: source, index: index)
+            },
+            fetch: { index, source in
+                let lane = CollectionSourceResolver.concurrencyLane(for: source, index: index)
+                _ = await recorder.begin(key: lane, index: index)
+                try await Task.sleep(nanoseconds: 50_000_000)
+                await recorder.end(key: lane)
+                return CatalogPage(
+                    items: [NuvioMeta(id: "tt\(index)", name: "Title \(index)", type: "movie")],
+                    hasMore: false,
+                    page: 1
+                )
+            }
+        )
+
+        let maxOverall = await recorder.overallMaxConcurrency()
+        XCTAssertGreaterThan(maxOverall, 1)
+        XCTAssertLessThanOrEqual(maxOverall, 3)
+        XCTAssertEqual(result.pages.count, 4)
+        XCTAssertTrue(result.errorMessages.isEmpty)
+    }
+
+    func testCollectionSourceBatchLoaderSkipsRetryForConfigErrors() async {
+        let sources = [
+            NuvioCollectionSource(provider: "tmdb", tmdbSourceType: "DISCOVER", title: "Missing Key")
+        ]
+        let recorder = ConcurrencyRecorder()
+        let result = await CollectionSourceResolver.loadBatch(
+            sources: sources,
+            maxConcurrentLanes: 3,
+            retryDelayNanoseconds: 10_000_000,
+            laneForSource: { index, source in
+                CollectionSourceResolver.concurrencyLane(for: source, index: index)
+            },
+            fetch: { index, source in
+                let lane = CollectionSourceResolver.concurrencyLane(for: source, index: index)
+                _ = await recorder.begin(key: lane, index: index)
+                await recorder.end(key: lane)
+                throw CollectionSourceError.missingTmdbAPIKey
+            }
+        )
+
+        let attempts = await recorder.attempts(for: 0)
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(result.pages.isEmpty)
+        XCTAssertNotNil(result.errorMessages[0])
+    }
+
+    func testCollectionHomeModelLoadSucceedsWhenAddonRejectsConcurrentBursts() async {
+        let previousProfileID = CollectionsStore.activeProfileId
+        let profileID = "test-profile-\(UUID().uuidString)"
+        CollectionsStore.setActiveProfile(profileID)
+        defer { CollectionsStore.setActiveProfile(previousProfileID) }
+
+        let sources = (0..<4).map { idx in
+            NuvioCollectionSource(
+                provider: "addon",
+                addonId: "rate-limited-addon",
+                type: "movie",
+                catalogId: "cat-\(idx)",
+                title: "Catalog \(idx)"
+            )
+        }
+        let folderJSON = """
+        {"id": "fold-burst", "title": "Burst Folder"}
+        """.data(using: .utf8)!
+        let folder = try! JSONDecoder().decode(NuvioCollectionFolder.self, from: folderJSON)
+        let destination = CollectionHomeDestination(
+            id: CollectionHomeID(profileID: profileID, collectionID: "col-burst", folderID: "fold-burst"),
+            collectionTitle: "Burst Collection",
+            folder: TVCollectionFolderItem(
+                collectionId: "col-burst",
+                folder: folder,
+                sources: sources,
+                viewMode: .followLayout,
+                showAllTab: false
+            )
+        )
+
+        let repository = BurstRejectingRepository()
+        let model = CollectionHomeModel(destination: destination, repository: repository)
+        let identity = TVHomeContentIdentity(
+            profileId: profileID,
+            catalogRevision: 1,
+            collectionScope: destination.id.key
+        )
+
+        let error = await model.load(identity: identity, force: true)
+        XCTAssertNil(error)
+        XCTAssertTrue(model.failures.isEmpty)
+        XCTAssertEqual(repository.maxConcurrency(for: "rate-limited-addon"), 1)
+        XCTAssertEqual(model.store.sections.count, 4)
+        XCTAssertEqual(model.store.sections.map(\.title), ["Catalog 0", "Catalog 1", "Catalog 2", "Catalog 3"])
+    }
+
+    func testCollectionSourceResolverRetriesHTTP429WithRetryAfter() async throws {
+        RetryStubProtocol.reset()
+        defer { RetryStubProtocol.reset() }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [RetryStubProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+
+        let listPath = "mdblist.com/lists/curator/top-scifi/json"
+        let okJSON = """
+        [
+            {"id": 603, "title": "The Matrix", "mediatype": "movie", "release_year": 1999, "imdb_id": "tt0133093"}
+        ]
+        """.data(using: .utf8)!
+        RetryStubProtocol.enqueue([
+            RetryStubProtocol.Reply(status: 429, headers: ["Retry-After": "0.05"], body: Data()),
+            RetryStubProtocol.Reply(status: 200, headers: [:], body: okJSON)
+        ], for: listPath)
+
+        let resolver = CollectionSourceResolver(
+            repository: BurstRejectingRepository(),
+            session: session
+        )
+        let source = NuvioCollectionSource(
+            provider: "mdblist",
+            title: "Top Sci-Fi",
+            mdblistUrl: "https://mdblist.com/lists/curator/top-scifi"
+        )
+
+        let page = try await resolver.browse(source)
+        XCTAssertEqual(RetryStubProtocol.requestCount(for: listPath), 2)
+        XCTAssertEqual(page.items.count, 1)
+        XCTAssertEqual(page.items.first?.id, "tt0133093")
+    }
+
+    private final class GatedCatalogRepository: CatalogRepository, @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuations: [String: CheckedContinuation<Void, Never>] = [:]
+        private var released: Set<String> = []
+        private var startedCallbacks: [String: CheckedContinuation<Void, Never>] = [:]
+        private var started: Set<String> = []
+
+        func getHomeCatalogs() async throws -> [NuvioCatalog] { [] }
+        func getMetadata(id: String, type: String) async throws -> NuvioMeta {
+            NuvioMeta(id: id, name: id, type: type)
+        }
+        func getStreams(id: String, type: String) async throws -> [NuvioStream] { [] }
+        func search(query: String) async throws -> [NuvioMeta] { [] }
+        func browseCatalog(contentType: String, catalogId: String, page: Int, genre: String?, year: Int?, sort: String?) async throws -> CatalogPage {
+            CatalogPage(items: [], hasMore: false, page: page)
+        }
+        func browseCatalog(contentType: String, catalogId: String, skip: Int, genre: String?) async throws -> CatalogPage {
+            CatalogPage(items: [], hasMore: false, page: 0, nextSkip: skip)
+        }
+        func getGenres(contentType: String) async throws -> [String] { [] }
+        func getCollectionFolderItems(sources: [NuvioCollectionCatalogSource], limit: Int) async -> [NuvioMeta] { [] }
+
+        func waitUntilStarted(_ catalogId: String) async {
+            await withCheckedContinuation { continuation in
+                let alreadyStarted: Bool = lock.withLock {
+                    if started.contains(catalogId) {
+                        return true
+                    }
+                    startedCallbacks[catalogId] = continuation
+                    return false
+                }
+                if alreadyStarted {
+                    continuation.resume()
+                }
+            }
+        }
+
+        func release(_ catalogId: String) {
+            let continuation: CheckedContinuation<Void, Never>? = lock.withLock {
+                released.insert(catalogId)
+                return continuations.removeValue(forKey: catalogId)
+            }
+            continuation?.resume()
+        }
+
+        func browseCatalog(
+            addonId: String?,
+            contentType: String,
+            catalogId: String,
+            skip: Int,
+            genre: String?
+        ) async throws -> CatalogPage {
+            let startedContinuation: CheckedContinuation<Void, Never>? = lock.withLock {
+                started.insert(catalogId)
+                return startedCallbacks.removeValue(forKey: catalogId)
+            }
+            startedContinuation?.resume()
+
+            await withCheckedContinuation { continuation in
+                let shouldResumeNow: Bool = lock.withLock {
+                    if released.contains(catalogId) {
+                        return true
+                    }
+                    continuations[catalogId] = continuation
+                    return false
+                }
+                if shouldResumeNow {
+                    continuation.resume()
+                }
+            }
+
+            let item = NuvioMeta(id: "tt-\(catalogId)", name: "Item \(catalogId)", type: contentType)
+            return CatalogPage(items: [item], hasMore: false, page: 1, nextSkip: nil)
+        }
+    }
+
+    func testCollectionHomeModelPublishesPlaceholdersAndUpdatesProgressively() async {
+        let previousProfileID = CollectionsStore.activeProfileId
+        let profileID = "test-profile-\(UUID().uuidString)"
+        CollectionsStore.setActiveProfile(profileID)
+        defer { CollectionsStore.setActiveProfile(previousProfileID) }
+
+        let sources = [
+            NuvioCollectionSource(provider: "addon", addonId: "host-a", type: "movie", catalogId: "fast", title: "Fast Row"),
+            NuvioCollectionSource(provider: "addon", addonId: "host-b", type: "movie", catalogId: "slow", title: "Slow Row")
+        ]
+        let folderJSON = """
+        {"id": "fold-prog", "title": "Progressive Folder"}
+        """.data(using: .utf8)!
+        let folder = try! JSONDecoder().decode(NuvioCollectionFolder.self, from: folderJSON)
+        let destination = CollectionHomeDestination(
+            id: CollectionHomeID(profileID: profileID, collectionID: "col-prog", folderID: "fold-prog"),
+            collectionTitle: "Progressive Collection",
+            folder: TVCollectionFolderItem(
+                collectionId: "col-prog",
+                folder: folder,
+                sources: sources,
+                viewMode: .followLayout,
+                showAllTab: false
+            )
+        )
+
+        let repository = GatedCatalogRepository()
+        let model = CollectionHomeModel(destination: destination, repository: repository)
+        let identity = TVHomeContentIdentity(
+            profileId: profileID,
+            catalogRevision: 1,
+            collectionScope: destination.id.key
+        )
+
+        let loadTask = Task { @MainActor in
+            await model.load(identity: identity, force: true)
+        }
+
+        await repository.waitUntilStarted("fast")
+        await repository.waitUntilStarted("slow")
+
+        // Before either source resolves, both rows are seeded as loading placeholders.
+        XCTAssertEqual(model.store.sections.count, 2)
+        XCTAssertEqual(model.store.sections.map(\.title), ["Fast Row", "Slow Row"])
+        XCTAssertEqual(model.store.sections.map(\.isLoadingPlaceholder), [true, true])
+        XCTAssertNil(model.store.hero)
+
+        // Release only the fast row; it replaces its placeholder while slow stays loading.
+        repository.release("fast")
+        for _ in 0..<50 where model.store.sections.first?.isLoadingPlaceholder == true {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.store.sections.map(\.isLoadingPlaceholder), [false, true])
+        XCTAssertEqual(model.store.sections[0].items.map(\.id), ["tt-fast"])
+        XCTAssertEqual(model.store.hero?.id, "tt-fast")
+
+        repository.release("slow")
+        let error = await loadTask.value
+        XCTAssertNil(error)
+        XCTAssertEqual(model.store.sections.map(\.isLoadingPlaceholder), [false, false])
+        XCTAssertEqual(model.store.sections[1].items.map(\.id), ["tt-slow"])
+    }
 }

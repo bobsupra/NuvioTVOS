@@ -35,11 +35,11 @@ COMPONENTS = [
         "pattern": r'FFMPEG_VERSION="([^"]+)"',
         "repo": "FFmpeg/FFmpeg",
         "prefix": "n",
-        # Only newer patches on the pinned minor line count as actionable. Moving off 8.1 is a
-        # deliberate decision with its own tracking issue, and reporting n9.x every week would
-        # train the reader to skip the whole report.
+        # Only newer patches on the pinned minor line count as actionable. Moving to a new minor
+        # or major is a deliberate decision with its own tracking issue, and reporting every new
+        # line each week would train the reader to skip the whole report.
         "same_minor_only": True,
-        "note": "a minor or major move is a deliberate decision, tracked in FFmpegBuild issue #2",
+        "note": "a minor or major move is a deliberate decision with its own tracking issue (the move to 9.1 was FFmpegBuild issue #2)",
     },
     {
         "name": "dav1d",

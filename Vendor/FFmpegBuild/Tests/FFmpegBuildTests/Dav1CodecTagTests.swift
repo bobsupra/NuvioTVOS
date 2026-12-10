@@ -3,13 +3,14 @@ import AetherLibavcodec
 import AetherLibavformat
 import AetherLibavutil
 
-/// Proves the dav1 sample entry (build.sh `patch_ffmpeg_dav1_tag`) is in the shipped
-/// libavformat, in both directions.
+/// Proves the dav1 sample entry is in the shipped libavformat, in both directions. It was
+/// build.sh `patch_ffmpeg_dav1_tag` until FFmpeg 9.1 shipped it (`4c6d67fe0f`), and the
+/// test stays as a guard.
 ///
 /// MP4RA registers 'dav1' as the AV1 variant of 'av01' that signals Dolby Vision, and
 /// Dolby Vision Profile 10.0 needs it: the AV1 counterpart of HEVC Profile 5, an
 /// IPT-PQ-c2 signal with no compatible base layer, so 'av01' is not an alternative.
-/// Stock FFmpeg carries the tag in neither of its two mp4 tag tables, so a file written
+/// FFmpeg before 9.1 carries the tag in neither of its two mp4 tag tables, so a file written
 /// with it reads back as "unknown codec" and a requested tag is rejected by
 /// validate_codec_tag(), leaving avformat_write_header with EINVAL (AetherEngine #547).
 ///

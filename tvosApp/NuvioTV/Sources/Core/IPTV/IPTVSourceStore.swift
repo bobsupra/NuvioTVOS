@@ -1,8 +1,8 @@
 import Foundation
 import Security
 
-struct IPTVSource: Codable, Identifiable, Equatable {
-    enum Kind: String, Codable, CaseIterable { case m3u, xtream, stalker }
+struct IPTVSource: Codable, Identifiable, Equatable, Sendable {
+    enum Kind: String, Codable, CaseIterable, Sendable { case m3u, xtream, stalker, addon }
     let id: UUID
     var name: String
     var playlistURL: String
@@ -10,8 +10,16 @@ struct IPTVSource: Codable, Identifiable, Equatable {
     var username: String?
     var password: String?
     var mac: String?
+    var addonCatalogID: String?
+    var addonCatalogType: String?
+    var addonName: String?
     var xtreamOutput: IPTVXtreamOutput
     var transportPreference: IPTVTransportPreference
+    var isEnabled: Bool
+    var customEPGURL: String?
+    var epgTimeOffsetHours: Double?
+    var customUserAgent: String?
+    var epgNameMatchingEnabled: Bool
 
     init(
         id: UUID,
@@ -21,11 +29,27 @@ struct IPTVSource: Codable, Identifiable, Equatable {
         username: String? = nil,
         password: String? = nil,
         mac: String? = nil,
+        addonCatalogID: String? = nil,
+        addonCatalogType: String? = nil,
+        addonName: String? = nil,
         xtreamOutput: IPTVXtreamOutput = .mpegTS,
-        transportPreference: IPTVTransportPreference? = nil
+        transportPreference: IPTVTransportPreference? = nil,
+        isEnabled: Bool = true,
+        customEPGURL: String? = nil,
+        epgTimeOffsetHours: Double? = nil,
+        customUserAgent: String? = nil,
+        epgNameMatchingEnabled: Bool = true
     ) {
         self.id = id; self.name = name; self.playlistURL = playlistURL
         self.kind = kind; self.username = username; self.password = password; self.mac = mac
+        self.addonCatalogID = addonCatalogID
+        self.addonCatalogType = addonCatalogType
+        self.addonName = addonName
+        self.isEnabled = isEnabled
+        self.customEPGURL = customEPGURL
+        self.epgTimeOffsetHours = epgTimeOffsetHours
+        self.customUserAgent = customUserAgent
+        self.epgNameMatchingEnabled = epgNameMatchingEnabled
         if let transportPreference {
             self.transportPreference = transportPreference
             self.xtreamOutput = transportPreference.xtreamOutput
@@ -36,7 +60,10 @@ struct IPTVSource: Codable, Identifiable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, playlistURL, kind, username, password, mac, xtreamOutput, transportPreference
+        case id, name, playlistURL, kind, username, password, mac
+        case addonCatalogID, addonCatalogType, addonName
+        case xtreamOutput, transportPreference, isEnabled
+        case customEPGURL, epgTimeOffsetHours, customUserAgent, epgNameMatchingEnabled
     }
 
     init(from decoder: Decoder) throws {
@@ -48,6 +75,14 @@ struct IPTVSource: Codable, Identifiable, Equatable {
         username = try c.decodeIfPresent(String.self, forKey: .username)
         password = try c.decodeIfPresent(String.self, forKey: .password)
         mac = try c.decodeIfPresent(String.self, forKey: .mac)
+        addonCatalogID = try c.decodeIfPresent(String.self, forKey: .addonCatalogID)
+        addonCatalogType = try c.decodeIfPresent(String.self, forKey: .addonCatalogType)
+        addonName = try c.decodeIfPresent(String.self, forKey: .addonName)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        customEPGURL = try c.decodeIfPresent(String.self, forKey: .customEPGURL)
+        epgTimeOffsetHours = try c.decodeIfPresent(Double.self, forKey: .epgTimeOffsetHours)
+        customUserAgent = try c.decodeIfPresent(String.self, forKey: .customUserAgent)
+        epgNameMatchingEnabled = try c.decodeIfPresent(Bool.self, forKey: .epgNameMatchingEnabled) ?? true
         if let decodedPreference = try c.decodeIfPresent(IPTVTransportPreference.self, forKey: .transportPreference) {
             transportPreference = decodedPreference
             xtreamOutput = decodedPreference.xtreamOutput
@@ -147,6 +182,11 @@ struct IPTVSourceStore {
         IPTVFavoritesStore(defaults: settings).save([])
         IPTVRecentChannelStore.remove(from: settings)
         IPTVCategoryPreferencesStore.removeAll(defaults: settings)
+        IPTVChannelPreferencesStore.removeAll(defaults: settings, profileID: profileID)
+        IPTVSportsPreferencesStore.removeAll(defaults: settings, profileID: profileID)
+        IPTVHomeLiveSnapshotStore.shared.removeProfile(profileID, defaults: settings)
+        IPTVVODLibraryIndex.shared.removeProfile(profileID)
+        IPTVLineupDiskCache.shared.removeProfile(profileID)
     }
 
     /// Retries every deletion that failed earlier; called at launch.
@@ -170,6 +210,8 @@ struct IPTVSourceStore {
                 print("Failed to clear IPTV sources from Keychain; retrying later")
             }
         }
+        IPTVLineupDiskCache.shared.removeAll()
+        IPTVVODLibraryIndex.shared.clearAll()
     }
 
     private static func retryRemoval(_ profileID: String, storage: any IPTVSourceStorage) {
@@ -215,7 +257,9 @@ struct IPTVSourceStore {
     private func validated(_ sources: [IPTVSource], profileID: String) throws -> Data? {
         guard !profileID.isEmpty else { throw IPTVSourceStoreError.invalidProfile }
         var ids = Set<UUID>()
-        for source in sources {
+        var normalizedSources: [IPTVSource] = []
+        normalizedSources.reserveCapacity(sources.count)
+        for var source in sources {
             guard ids.insert(source.id).inserted else { throw IPTVSourceStoreError.duplicateID }
             guard !source.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let url = URL(string: source.playlistURL),
@@ -234,8 +278,40 @@ struct IPTVSourceStore {
                     throw IPTVSourceStoreError.invalidSource
                 }
             }
+            if source.kind == .addon {
+                guard let catalogID = source.addonCatalogID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !catalogID.isEmpty,
+                      let catalogType = source.addonCatalogType?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !catalogType.isEmpty else {
+                    throw IPTVSourceStoreError.invalidSource
+                }
+            }
+
+            let trimmedEPG = source.customEPGURL?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmedEPG.isEmpty {
+                source.customEPGURL = nil
+            } else {
+                guard let epgURL = URL(string: trimmedEPG),
+                      let epgScheme = epgURL.scheme?.lowercased(), ["http", "https"].contains(epgScheme),
+                      let epgHost = epgURL.host, !epgHost.isEmpty else {
+                    throw IPTVSourceStoreError.invalidSource
+                }
+                source.customEPGURL = trimmedEPG
+            }
+
+            let trimmedUA = source.customUserAgent?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            source.customUserAgent = trimmedUA.isEmpty ? nil : trimmedUA
+
+            if let offset = source.epgTimeOffsetHours, offset.isFinite {
+                let clamped = min(12.0, max(-12.0, offset))
+                source.epgTimeOffsetHours = abs(clamped) < 0.01 ? nil : clamped
+            } else {
+                source.epgTimeOffsetHours = nil
+            }
+
+            normalizedSources.append(source)
         }
-        return sources.isEmpty ? nil : try JSONEncoder().encode(sources)
+        return normalizedSources.isEmpty ? nil : try JSONEncoder().encode(normalizedSources)
     }
 }
 

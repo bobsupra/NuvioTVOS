@@ -66,9 +66,11 @@ stream, cold and in long sessions with reads in between. Without the
 option, and with it on files that are not fragmented, packets and reads
 are those of the unpatched demuxer.
 
+diff --git a/libavformat/isom.h b/libavformat/isom.h
+index 18c2fe41b9..eeb20285f1 100644
 --- a/libavformat/isom.h
 +++ b/libavformat/isom.h
-@@ -151,6 +151,8 @@
+@@ -158,6 +158,8 @@ typedef struct MOVFragmentStreamInfo {
  
  typedef struct MOVFragmentIndexItem {
      int64_t moof_offset;
@@ -77,11 +79,10 @@ are those of the unpatched demuxer.
      int headers_read;
      int current;
      int nb_stream_info;
-@@ -164,7 +166,22 @@
-     int nb_items;
+@@ -172,6 +174,21 @@ typedef struct MOVFragmentIndex {
      MOVFragmentIndexItem * item;
  } MOVFragmentIndex;
-+
+ 
 +/* lazy_frag_index: a fragment found by resynchronising or by following the box chain */
 +typedef struct MOVLazyFrag {
 +    int64_t offset;         ///< of the moof
@@ -91,7 +92,7 @@ are those of the unpatched demuxer.
 +    int64_t time_end;       ///< reference track: tfdt plus the sample durations
 +    int has_ref;            ///< the fragment has samples of the reference track
 +} MOVLazyFrag;
- 
++
 +typedef struct MOVLazyHint {
 +    int64_t time;           ///< tfra time of the reference track
 +    int64_t offset;         ///< tfra moof offset
@@ -100,7 +101,7 @@ are those of the unpatched demuxer.
  typedef struct MOVIndexRange {
      int64_t start;
      int64_t end;
-@@ -377,6 +394,26 @@
+@@ -391,6 +408,26 @@ typedef struct MOVContext {
      int have_read_mfra_size;
      uint32_t mfra_size;
      uint32_t max_stts_delta;
@@ -127,9 +128,11 @@ are those of the unpatched demuxer.
      int primary_item_id;
      int cur_item_id;
      HEIFItem **heif_item;
+diff --git a/libavformat/mov.c b/libavformat/mov.c
+index 4aeb80a5ca..e41f6ebe54 100644
 --- a/libavformat/mov.c
 +++ b/libavformat/mov.c
-@@ -1821,6 +1821,8 @@
+@@ -1936,6 +1936,8 @@ static int update_frag_index(MOVContext *c, int64_t offset)
  
      item = &c->frag_index.item[index];
      item->headers_read = 0;
@@ -138,7 +141,7 @@ are those of the unpatched demuxer.
      item->current = 0;
      item->nb_stream_info = c->fc->nb_streams;
      item->moof_offset = offset;
-@@ -1868,6 +1870,18 @@
+@@ -1983,6 +1985,18 @@ static int mov_read_moof(MOVContext *c, AVIOContext *pb, MOVAtom atom)
      c->fragment.moof_offset = c->fragment.implicit_offset = avio_tell(pb) - 8;
      av_log(c->fc, AV_LOG_TRACE, "moof offset %"PRIx64"\n", c->fragment.moof_offset);
      c->frag_index.current = update_frag_index(c, c->fragment.moof_offset);
@@ -157,7 +160,7 @@ are those of the unpatched demuxer.
      return mov_read_default(c, pb, atom);
  }
  
-@@ -6237,7 +6251,11 @@
+@@ -6650,7 +6664,11 @@ static int mov_read_sidx(MOVContext *c, AVIOContext *pb, MOVAtom atom)
          pts += duration;
      }
  
@@ -170,7 +173,7 @@ are those of the unpatched demuxer.
  
      sc->has_sidx = 1;
  
-@@ -6281,7 +6299,10 @@
+@@ -6694,7 +6712,10 @@ static int mov_read_sidx(MOVContext *c, AVIOContext *pb, MOVAtom atom)
              }
          }
  
@@ -182,14 +185,10 @@ are those of the unpatched demuxer.
              c->frag_index.complete = 1;
      }
  
-@@ -9567,8 +9588,944 @@
-     for (int i = 0; i < nb_atoms; i++)
-         av_free(atoms[i].data);
-     av_free(atoms);
-+
-+    return ret;
-+}
-+
+@@ -10301,6 +10322,942 @@ static int mov_read_mhac(MOVContext *c, AVIOContext *pb, MOVAtom atom)
+     return ret;
+ }
+ 
 +/*
 + * Lazy fragment index (option lazy_frag_index).
 + *
@@ -846,7 +845,7 @@ are those of the unpatched demuxer.
 +    index = mov_lazy_find(c, lo);
 +    return index;
 +}
- 
++
 +/**
 + * The reference-track fragment before the one at offset.
 + *
@@ -1014,7 +1013,7 @@ are those of the unpatched demuxer.
 +
 +    for (int n = 0; ret >= 0 && n < 65536; n++)
 +        ret = mov_lazy_next(c, pb, c->lazy_frags[ret].offset);
-     return ret;
++    return ret;
 +}
 +
 +/**
@@ -1124,10 +1123,12 @@ are those of the unpatched demuxer.
 +        c->frag_index.nb_items && !c->frag_index.complete)
 +        mov_lazy_init(c, pb);
 +    return c->lazy_state > 0 && !c->frag_index.complete;
- }
- 
++}
++
  static const MOVParseTableEntry mov_default_parse_table[] = {
-@@ -9802,6 +10759,27 @@
+ { MKTAG('A','C','L','R'), mov_read_aclr },
+ { MKTAG('A','P','R','G'), mov_read_avid },
+@@ -10539,6 +11496,27 @@ static int mov_read_default(MOVContext *c, AVIOContext *pb, MOVAtom atom)
                  c->atom_depth --;
                  return 0;
              }
@@ -1155,7 +1156,7 @@ are those of the unpatched demuxer.
              left = a.size - avio_tell(pb) + start_pos;
              if (left > 0) /* skip garbage at atom end */
                  avio_skip(pb, left);
-@@ -10210,6 +11188,9 @@
+@@ -10952,6 +11930,9 @@ static int mov_read_close(AVFormatContext *s)
          av_freep(&mov->frag_index.item[i].stream_info);
      }
      av_freep(&mov->frag_index.item);
@@ -1165,7 +1166,7 @@ are those of the unpatched demuxer.
  
      av_freep(&mov->aes_decrypt);
      av_freep(&mov->chapter_tracks);
-@@ -11101,7 +12082,7 @@
+@@ -12501,7 +13482,7 @@ static int mov_read_header(AVFormatContext *s)
          }
      }
  
@@ -1174,7 +1175,7 @@ are those of the unpatched demuxer.
          for (i = 0; i < s->nb_streams; i++) {
              AVStream *st = s->streams[i];
              MOVStreamContext *sc = st->priv_data;
-@@ -11257,6 +12238,11 @@
+@@ -12657,6 +13638,11 @@ static int mov_switch_root(AVFormatContext *s, int64_t target, int index)
          mov->frag_index.item[index].moof_offset == target) {
          if (index + 1 < mov->frag_index.nb_items)
              mov->next_root_atom = mov->frag_index.item[index + 1].moof_offset;
@@ -1186,7 +1187,7 @@ are those of the unpatched demuxer.
          if (mov->frag_index.item[index].headers_read)
              return 0;
          mov->frag_index.item[index].headers_read = 1;
-@@ -11455,6 +12441,12 @@
+@@ -12876,6 +13862,12 @@ static int mov_read_packet(AVFormatContext *s, AVPacket *pkt)
              mov->frag_index.allocated_size = 0;
              mov->frag_index.current = -1;
              mov->frag_index.complete = 0;
@@ -1199,15 +1200,15 @@ are those of the unpatched demuxer.
          }
  
          for (i = 0; i < s->nb_streams; i++) {
-@@ -11609,11 +12601,297 @@
+@@ -13033,11 +14025,297 @@ static int mov_read_packet(AVFormatContext *s, AVPacket *pkt)
      return 0;
  }
  
 -static int mov_seek_fragment(AVFormatContext *s, AVStream *st, int64_t timestamp)
 +/* Read the headers of the fragment at offset, unless they have been read. */
 +static int mov_lazy_load(AVFormatContext *s, int64_t offset)
- {
-     MOVContext *mov = s->priv_data;
++{
++    MOVContext *mov = s->priv_data;
 +    int index = update_frag_index(mov, offset);
 +
 +    if (index < 0)
@@ -1488,8 +1489,8 @@ are those of the unpatched demuxer.
 +}
 +
 +static int mov_seek_fragment(AVFormatContext *s, AVStream *st, int64_t timestamp, int flags)
-+{
-+    MOVContext *mov = s->priv_data;
+ {
+     MOVContext *mov = s->priv_data;
      int index;
  
 +    if (mov->lazy_state > 0 && !mov->frag_index.complete)
@@ -1498,7 +1499,7 @@ are those of the unpatched demuxer.
      if (!mov->frag_index.complete)
          return 0;
  
-@@ -11684,15 +12962,24 @@
+@@ -13108,15 +14386,24 @@ static int mov_seek_stream(AVFormatContext *s, AVStream *st, int64_t timestamp,
      // can search over the DTS timeline.
      timestamp -= (sc->min_corrected_pts + sc->dts_shift);
  
@@ -1524,7 +1525,7 @@ are those of the unpatched demuxer.
          if (sample < 0) /* not sure what to do */
              return AVERROR_INVALIDDATA;
  
-@@ -11713,6 +13000,25 @@
+@@ -13137,6 +14424,25 @@ static int mov_seek_stream(AVFormatContext *s, AVStream *st, int64_t timestamp,
          timestamp = next_ts;
      }
  
@@ -1550,7 +1551,7 @@ are those of the unpatched demuxer.
      mov_current_sample_set(sc, sample);
      av_log(s, AV_LOG_TRACE, "stream %d, found sample %d\n", st->index, sc->current_sample);
      /* adjust time to sample index */
-@@ -11777,6 +13083,7 @@
+@@ -13200,6 +14506,7 @@ static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
  
      st = s->streams[stream_index];
      sti = ffstream(st);
@@ -1558,7 +1559,7 @@ are those of the unpatched demuxer.
      sample = mov_seek_stream(s, st, sample_time, flags);
      if (sample < 0)
          return sample;
-@@ -11784,6 +13091,21 @@
+@@ -13207,6 +14514,21 @@ static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
      if (mc->seek_individually) {
          /* adjust seek timestamp to found sample timestamp */
          int64_t seek_timestamp = sti->index_entries[sample].timestamp;
@@ -1580,7 +1581,7 @@ are those of the unpatched demuxer.
          sti->skip_samples = mov_get_skip_samples(st, sample);
  
          for (i = 0; i < s->nb_streams; i++) {
-@@ -11795,7 +13117,9 @@
+@@ -13218,7 +14540,9 @@ static int mov_read_seek(AVFormatContext *s, int stream_index, int64_t sample_ti
                  continue;
  
              timestamp = av_rescale_q(seek_timestamp, s->streams[stream_index]->time_base, st->time_base);
@@ -1590,7 +1591,7 @@ are those of the unpatched demuxer.
              if (sample >= 0)
                  sti->skip_samples = mov_get_skip_samples(st, sample);
          }
-@@ -11872,6 +13196,8 @@
+@@ -13295,6 +14619,8 @@ static const AVOption mov_options[] = {
          {.i64 = 0}, 0, 1, FLAGS },
      { "max_stts_delta", "treat offsets above this value as invalid", OFFSET(max_stts_delta), AV_OPT_TYPE_INT, {.i64 = UINT_MAX-48000*10 }, 0, UINT_MAX, .flags = AV_OPT_FLAG_DECODING_PARAM },
      { "interleaved_read", "Interleave packets from multiple tracks at demuxer level", OFFSET(interleaved_read), AV_OPT_TYPE_BOOL, {.i64 = 1 }, 0, 1, .flags = AV_OPT_FLAG_DECODING_PARAM },

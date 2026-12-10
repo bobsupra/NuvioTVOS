@@ -619,7 +619,7 @@ struct NativeSearchView: View {
               overlayRestoreResultID == nil,
               !overlayFocusRestorationActive,
               !discoverOverlayTransitionActive,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               let firstResultID = visibleResults.first?.id else { return }
 
@@ -640,7 +640,7 @@ struct NativeSearchView: View {
                   overlayRestoreResultID == nil,
                   !overlayFocusRestorationActive,
                   !discoverOverlayTransitionActive,
-                  !viewModel.isLoading,
+                  !isShowingBlockingLoading,
                   viewModel.error == nil,
                   visibleResults.first?.id == firstResultID else { return }
             focusedFilterID = nil
@@ -766,7 +766,7 @@ struct NativeSearchView: View {
               !isFullScreenOverlayPresented,
               !discoverOverlayTransitionActive,
               viewModel.hasQuery,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               let presentationGeneration = pendingOverlayLeftPressPresentationGeneration,
               presentationGeneration == overlayRestorePresentationGeneration,
@@ -815,7 +815,7 @@ struct NativeSearchView: View {
               !isFullScreenOverlayPresented,
               !discoverOverlayTransitionActive,
               viewModel.hasQuery,
-              !viewModel.isLoading,
+              !isShowingBlockingLoading,
               viewModel.error == nil,
               pendingOverlayLeftPressPresentationGeneration == snapshot.presentationGeneration || completedOverlayLeftPressPresentationGeneration == snapshot.presentationGeneration,
               overlayRestorePresentationGeneration == snapshot.presentationGeneration,
@@ -875,6 +875,12 @@ struct NativeSearchView: View {
 
             Spacer()
 
+            if viewModel.isLoading && !visibleResults.isEmpty {
+                ProgressView()
+                    .scaleEffect(0.85)
+                    .tint(.white.opacity(0.6))
+            }
+
             if !visibleResults.isEmpty {
                 Text(resultsCountLabel)
                     .font(.system(size: 22, weight: .medium))
@@ -912,13 +918,17 @@ struct NativeSearchView: View {
         return resultsMemo.ids
     }
 
+    private var isShowingBlockingLoading: Bool {
+        viewModel.isLoading && visibleResults.isEmpty
+    }
+
     private var gridSuggestionTitles: [String] {
         let query = viewModel.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         let matchingRecent = viewModel.recentSearches.filter {
             $0.localizedCaseInsensitiveContains(query)
         }
-        let titles = viewModel.isLoading || viewModel.error != nil ? [] : visibleResults.map(\.name)
+        let titles = isShowingBlockingLoading || viewModel.error != nil ? [] : visibleResults.map(\.name)
         var seen = Set<String>()
         return (titles + matchingRecent).filter { title in
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -930,13 +940,13 @@ struct NativeSearchView: View {
 
     @ViewBuilder
     private func resultsContainer(isGridMode: Bool) -> some View {
-        if viewModel.isLoading {
+        if isShowingBlockingLoading {
             centeredState {
                 ProgressView()
                     .scaleEffect(1.6)
                     .tint(.white)
             }
-        } else if let error = viewModel.error {
+        } else if let error = viewModel.error, visibleResults.isEmpty {
             centeredState {
                 messageState(icon: "wifi.exclamationmark", title: error)
             }
@@ -1254,30 +1264,74 @@ struct NativeSearchKeyboardHost: View {
     var topPadding: CGFloat = 56
     /// Defaults to a compact height until the detector measures the native key plane.
     var expandedHeight: CGFloat = 220
-    var collapsedHeight: CGFloat = 110
+    var collapsedHeight: CGFloat = 96
     var onSubmit: (() -> Void)? = nil
 
+    static func collapsedBarContent(text: String, prompt: String) -> (displayText: String, isPlaceholder: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed.isEmpty ? prompt : text, trimmed.isEmpty)
+    }
+
+    var bodyHeight: CGFloat {
+        isPresented ? (expandedHeight + topPadding) : (collapsedHeight + topPadding)
+    }
+
     var body: some View {
-        NavigationStack {
-            Color.clear
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .searchable(text: $text, prompt: prompt)
-                .onSubmit(of: .search) {
-                    onSubmit?()
-                }
-                #if os(tvOS)
-                .toolbar(.hidden, for: .navigationBar)
-                #endif
+        ZStack(alignment: .topLeading) {
+            NavigationStack {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .searchable(text: $text, prompt: prompt)
+                    .onSubmit(of: .search) {
+                        onSubmit?()
+                    }
+                    #if os(tvOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
+            }
+            .padding(.top, topPadding)
+            .opacity(isPresented ? 1 : 0)
+            .allowsHitTesting(isPresented)
+            .accessibilityHidden(!isPresented)
+
+            if !isPresented {
+                collapsedSearchBar
+                    .padding(.top, topPadding)
+                    .padding(.horizontal, NativeSearchGridMetrics.pageInset)
+                    .transition(.opacity)
+            }
         }
-        .padding(.top, topPadding)
         .frame(maxWidth: .infinity, alignment: .top)
         .frame(
-            height: isPresented ? (expandedHeight + topPadding) : (collapsedHeight + topPadding),
+            height: bodyHeight,
             alignment: .top
         )
         .clipped()
         .disabled(isDisabled)
         .animation(.easeInOut(duration: 0.22), value: isPresented)
+    }
+
+    private var collapsedSearchBar: some View {
+        let content = Self.collapsedBarContent(text: text, prompt: prompt)
+        return HStack(spacing: 18) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundColor(.white.opacity(0.7))
+
+            Text(content.displayText)
+                .font(.system(size: 30, weight: .regular))
+                .foregroundColor(content.isPlaceholder ? .white.opacity(0.45) : .white)
+                .lineLimit(1)
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 34)
+        .frame(height: 72)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(GlassCapsule(focused: false))
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(content.displayText)
     }
 }
 

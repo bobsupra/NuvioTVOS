@@ -1,11 +1,12 @@
 import Testing
 import AetherLibavcodec
 
-/// Proves the VC-1 parse context seeding (build.sh `patch_ffmpeg_vc1_parser`) is in the
-/// shipped libavcodec and behaves as intended.
+/// Proves the VC-1 parse context seeding is in the shipped libavcodec and behaves as
+/// intended. It was build.sh `patch_ffmpeg_vc1_parser` until FFmpeg 9.1 shipped it
+/// (`aa7d1596db`, `ba7675a2d9`), and the test stays as a guard.
 ///
 /// libavformat closes and reopens the parser on every reposition, so a seek hands
-/// `vc1_parse` a zeroed `VC1Context`. Stock `vc1_parser.c` never seeds it from
+/// `vc1_parse` a zeroed `VC1Context`. Before 9.1, `vc1_parser.c` never seeded it from
 /// `avctx->extradata`, so an entry point landing there is read at the wrong bit offset:
 /// `hrd_full[]` precedes `coded_size_flag` only when the sequence header set
 /// `hrd_param_flag`, which a zeroed context cannot know. The bit taken for

@@ -1,4 +1,5 @@
 import XCTest
+import AetherEngine
 @testable import NuvioTV
 
 final class IPTVChannelFilterTests: XCTestCase {
@@ -274,5 +275,150 @@ final class IPTVChannelFilterTests: XCTestCase {
 
         IPTVSelectedSourceStore.save(nil, defaults: defaults)
         XCTAssertNil(IPTVSelectedSourceStore.load(defaults: defaults))
+    }
+
+    @MainActor
+    func testLivePreviewHandoffAdoptsRunningEngineWithoutReload() throws {
+        defer { IPTVLivePreviewHandoffStore.shared.discard() }
+
+        let engine = try AetherEngine()
+        let streamURL = URL(string: "https://provider.example/live/user/pass/42.m3u8")!
+        let otherURL = URL(string: "https://provider.example/live/user/pass/99.m3u8")!
+        let startedAt = Date(timeIntervalSince1970: 1_700_000_000)
+
+        IPTVLivePreviewHandoffStore.shared.stage(
+            IPTVLivePreviewHandoffStore.Session(
+                engine: engine,
+                url: streamURL,
+                headers: ["User-Agent": "NuvioTest"],
+                probe: nil,
+                startedAt: startedAt
+            )
+        )
+
+        XCTAssertTrue(IPTVLivePreviewHandoffStore.shared.hasPending(matching: streamURL))
+        XCTAssertFalse(IPTVLivePreviewHandoffStore.shared.hasPending(matching: otherURL))
+        XCTAssertNil(IPTVLivePreviewHandoffStore.shared.consume(matching: otherURL))
+
+        let coordinator = PlaybackSessionCoordinator(
+            engineSettingProvider: { PlayerEngineSetting.aether.settingsRawValue }
+        )
+        let request = PlaybackLoadRequest(
+            videoURL: streamURL,
+            httpHeaders: ["User-Agent": "NuvioTest"],
+            cacheProfile: .auto,
+            assMode: .off,
+            isLiveStream: true,
+            autoplay: true
+        )
+        coordinator.load(request)
+
+        XCTAssertTrue(coordinator.didAdoptRunningLiveSession)
+        XCTAssertEqual(coordinator.adoptedLiveSessionStartedAt, startedAt)
+        XCTAssertTrue(coordinator.aetherController?.engine === engine)
+        XCTAssertEqual(coordinator.aetherController?.isPlayerLoading, false)
+        XCTAssertEqual(coordinator.aetherController?.isPlayerPlaying, true)
+        XCTAssertFalse(IPTVLivePreviewHandoffStore.shared.hasPending(matching: streamURL))
+
+        coordinator.aetherController?.destroyPlayer()
+    }
+
+    @MainActor
+    func testLivePreviewReturnHandoffStagesConsumesAndNotifies() throws {
+        defer {
+            IPTVLivePreviewHandoffStore.shared.discardReturn()
+            IPTVLivePreviewHandoffStore.shared.endFullscreenSessionWithoutReturn()
+        }
+
+        let engine = try AetherEngine()
+        let streamURL = URL(string: "https://provider.example/live/user/pass/77.m3u8")!
+        let startedAt = Date(timeIntervalSince1970: 1_700_000_123)
+        let store = IPTVLivePreviewHandoffStore.shared
+
+        store.beginFullscreenSession(channelID: "ch-77")
+        XCTAssertEqual(store.activeFullscreenChannelID, "ch-77")
+
+        let genBeforeStage = store.returnGeneration
+        store.stageReturn(
+            IPTVLivePreviewHandoffStore.ReturnSession(
+                channelID: "ch-77",
+                engine: engine,
+                url: streamURL,
+                headers: ["Referer": "https://provider.example"],
+                probe: nil,
+                startedAt: startedAt
+            )
+        )
+        XCTAssertNil(store.activeFullscreenChannelID)
+        XCTAssertEqual(store.returnGeneration, genBeforeStage &+ 1)
+        XCTAssertTrue(store.hasPendingReturn(for: "ch-77"))
+        XCTAssertFalse(store.hasPendingReturn(for: "ch-other"))
+        XCTAssertNil(store.consumeReturn(for: "ch-other"))
+
+        let consumed = try XCTUnwrap(store.consumeReturn(for: "ch-77"))
+        XCTAssertTrue(consumed.engine === engine)
+        XCTAssertEqual(consumed.url, streamURL)
+        XCTAssertEqual(consumed.headers, ["Referer": "https://provider.example"])
+        XCTAssertEqual(consumed.startedAt, startedAt)
+        XCTAssertFalse(store.hasPendingReturn(for: "ch-77"))
+        consumed.engine.stop(resetDisplayCriteria: false)
+
+        // Exiting fullscreen without a returnable AetherEngine still clears activeFullscreenChannelID
+        // and bumps returnGeneration so IPTVLiveView resumes inline preview.
+        store.beginFullscreenSession(channelID: "ch-88")
+        let genBeforeEnd = store.returnGeneration
+        store.endFullscreenSessionWithoutReturn(channelID: "ch-other")
+        XCTAssertEqual(store.activeFullscreenChannelID, "ch-88")
+        XCTAssertEqual(store.returnGeneration, genBeforeEnd)
+
+        store.endFullscreenSessionWithoutReturn(channelID: "ch-88")
+        XCTAssertNil(store.activeFullscreenChannelID)
+        XCTAssertEqual(store.returnGeneration, genBeforeEnd &+ 1)
+
+        // Calling discardReturn(notify: true) when nothing is pending must be a no-op
+        // so receivers subscribed to $returnGeneration cannot enter an infinite feedback loop.
+        let genWhenEmpty = store.returnGeneration
+        store.discardReturn(notify: true)
+        XCTAssertEqual(store.returnGeneration, genWhenEmpty)
+
+        // Calling discardReturn(notify: false) clears a pending return without bumping returnGeneration.
+        let discardEngine = try AetherEngine()
+        store.stageReturn(
+            IPTVLivePreviewHandoffStore.ReturnSession(
+                channelID: "ch-99",
+                engine: discardEngine,
+                url: streamURL,
+                headers: [:],
+                probe: nil,
+                startedAt: startedAt
+            )
+        )
+        let genAfterStage = store.returnGeneration
+        store.discardReturn(notify: false)
+        XCTAssertFalse(store.hasPendingReturn(for: "ch-99"))
+        XCTAssertEqual(store.returnGeneration, genAfterStage)
+    }
+
+    func testLiveFailoverDoesNotRetrySameURLOnUnsupportedSegmentFormat() {
+        let url = "https://sports.example/live/nba.m3u8"
+        let transient = LiveStreamFailoverPolicy.decide(
+            isLive: true,
+            currentURL: url,
+            retriedURLs: [],
+            failedURLs: [],
+            errorMessage: "Live source unavailable"
+        )
+        XCTAssertTrue(transient.retryCurrent)
+        XCTAssertTrue(transient.exclusions.isEmpty)
+
+        let unsupported = LiveStreamFailoverPolicy.decide(
+            isLive: true,
+            currentURL: url,
+            retriedURLs: [],
+            failedURLs: [],
+            errorMessage: "Unsupported segment format"
+        )
+        XCTAssertFalse(unsupported.retryCurrent)
+        XCTAssertEqual(unsupported.exclusions, [url])
     }
 }

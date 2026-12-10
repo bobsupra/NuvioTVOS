@@ -25,16 +25,17 @@ struct IPTVPlaylistLoader {
         self.session = session
     }
 
-    func load(url: URL, sourceID: String) async throws -> [IPTVChannel] {
-        try await loadPlaylist(url: url, sourceID: sourceID).channels
+    func load(url: URL, sourceID: String, userAgent: String? = nil) async throws -> [IPTVChannel] {
+        try await loadPlaylist(url: url, sourceID: sourceID, userAgent: userAgent).channels
     }
 
-    func loadPlaylist(url: URL, sourceID: String) async throws -> IPTVLoadedPlaylist {
+    func loadPlaylist(url: URL, sourceID: String, userAgent: String? = nil) async throws -> IPTVLoadedPlaylist {
         guard Self.isWebURL(url) else { throw IPTVPlaylistLoadError.invalidURL }
         guard !sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw IPTVPlaylistLoadError.invalidSourceID }
         try Task.checkCancellation()
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+        let resolvedUserAgent = userAgent?.trimmingCharacters(in: .whitespacesAndNewlines)
+        request.setValue((resolvedUserAgent?.isEmpty == false ? resolvedUserAgent : nil) ?? "NuvioTV", forHTTPHeaderField: "User-Agent")
         let response: IPTVBoundedDownloadResponse
         do {
             response = try await IPTVBoundedDataDownloader.download(

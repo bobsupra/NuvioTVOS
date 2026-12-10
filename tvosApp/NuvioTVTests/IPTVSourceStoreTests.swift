@@ -98,6 +98,70 @@ final class IPTVSourceStoreTests: XCTestCase {
         XCTAssertEqual(try store.load(profileID: "one"), [source])
     }
 
+    func testAddonSourceRequiresCatalogMetadataAndPersists() throws {
+        let backend = MemoryStorage()
+        let store = IPTVSourceStore(storage: backend)
+        let source = IPTVSource(
+            id: UUID(),
+            name: "Pengu Play",
+            playlistURL: "https://pengu.example/manifest.json",
+            kind: .addon,
+            addonCatalogID: "pengu_tv",
+            addonCatalogType: "tv",
+            addonName: "Pengu Play",
+            transportPreference: .hls
+        )
+        try store.save([source], profileID: "one")
+        let loaded = try XCTUnwrap(try store.load(profileID: "one").first)
+        XCTAssertEqual(loaded, source)
+
+        var missingCatalog = source
+        missingCatalog.addonCatalogID = nil
+        XCTAssertThrowsError(try store.save([missingCatalog], profileID: "one"))
+
+        var missingType = source
+        missingType.addonCatalogType = "  "
+        XCTAssertThrowsError(try store.save([missingType], profileID: "one"))
+        XCTAssertEqual(try store.load(profileID: "one"), [source])
+    }
+
+    func testIsEnabledDefaultsTrueForLegacyPayloadsAndPersistsToggle() throws {
+        let backend = MemoryStorage()
+        let store = IPTVSourceStore(storage: backend)
+        let legacyID = UUID()
+        backend.data["legacy"] = Data("""
+        [{"id":"\(legacyID.uuidString)","name":"Legacy","playlistURL":"https://example.test/list.m3u"}]
+        """.utf8)
+        let decodedLegacy = try XCTUnwrap(try store.load(profileID: "legacy").first)
+        XCTAssertTrue(decodedLegacy.isEnabled)
+
+        var disabled = IPTVSource(
+            id: UUID(),
+            name: "Pengu Play",
+            playlistURL: "https://pengu.example/manifest.json",
+            kind: .addon,
+            addonCatalogID: "tv",
+            addonCatalogType: "tv",
+            isEnabled: false
+        )
+        let enabled = IPTVSource(
+            id: UUID(),
+            name: "USA TV",
+            playlistURL: "https://usatv.example/manifest.json",
+            kind: .addon,
+            addonCatalogID: "usatv",
+            addonCatalogType: "tv",
+            isEnabled: true
+        )
+        try store.save([disabled, enabled], profileID: "multi")
+        let loaded = try store.load(profileID: "multi")
+        XCTAssertEqual(loaded.map(\.isEnabled), [false, true])
+
+        disabled.isEnabled = true
+        try store.save([disabled, enabled], profileID: "multi")
+        XCTAssertEqual(try store.load(profileID: "multi").map(\.isEnabled), [true, true])
+    }
+
     func testEditingSourceKeepsIdentityAndFailedWriteKeepsOldValue() throws {
         let backend = MemoryStorage()
         let store = IPTVSourceStore(storage: backend)

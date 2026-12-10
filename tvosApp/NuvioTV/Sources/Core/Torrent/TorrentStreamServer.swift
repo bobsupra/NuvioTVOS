@@ -2,6 +2,419 @@ import Foundation
 import Network
 import OSLog
 
+struct TorrentPieceSchedule: Equatable, Sendable {
+    let priority: Int
+    let deadlineMs: Int?
+}
+
+struct TorrentPiecePriorityUpdate: Equatable, Sendable {
+    let piece: Int
+    let priority: Int
+}
+
+struct TorrentPieceDeadlineUpdate: Equatable, Sendable {
+    let piece: Int
+    let deadlineMs: Int
+}
+
+struct TorrentPiecePriorityDiff: Equatable, Sendable {
+    var clearedDeadlines: [Int] = []
+    var clearedPriorities: [Int] = []
+    var updatedPriorities: [TorrentPiecePriorityUpdate] = []
+    var updatedDeadlines: [TorrentPieceDeadlineUpdate] = []
+}
+
+struct TorrentPiecePriorityPlanner: Sendable {
+    struct ReaderState: Sendable {
+        let id: UUID
+        let order: UInt64
+        var currentOffset: Int64
+        let rangeEndOffset: Int64
+        let isOpenEnded: Bool
+        let isTailRead: Bool
+    }
+
+    static let urgentBytes: Int64 = 8 * 1024 * 1024
+    static let readaheadBytes: Int64 = 96 * 1024 * 1024
+    static let minCorePieces = 2
+    static let minReadaheadPieces = 16
+    static let tailBytes: Int64 = 16 * 1024 * 1024
+
+    static let secondaryUrgentBytes: Int64 = 2 * 1024 * 1024
+    static let secondaryReadaheadBytes: Int64 = 8 * 1024 * 1024
+
+    static let topPriority = 7
+    static let secondaryUrgentPriority = 6
+    static let readaheadPriority = 5
+    static let secondaryReadaheadPriority = 4
+    static let backgroundPriority = 0
+
+    let fileOffset: Int64
+    let fileLength: Int64
+    let pieceLength: Int64
+    let fileEnd: Int64
+    let firstPiece: Int
+    let lastPiece: Int
+    let headEndPiece: Int
+    let tailStartOffset: Int64
+    let tailStartPiece: Int
+
+    var headAndTailPrimingActive: Bool = true
+    private(set) var lastPlayheadOffset: Int64?
+    private var nextOrder: UInt64 = 0
+    private(set) var activeReaders: [UUID: ReaderState] = [:]
+    private(set) var appliedSchedule: [Int: TorrentPieceSchedule] = [:]
+
+    init(fileOffset: Int64, fileLength: Int64, pieceLength: Int64) {
+        let safePieceLength = max(1, pieceLength)
+        let safeLength = max(0, fileLength)
+        let computedEnd = safeLength > 0 ? fileOffset + safeLength - 1 : fileOffset
+        self.fileOffset = fileOffset
+        self.fileLength = safeLength
+        self.pieceLength = safePieceLength
+        self.fileEnd = computedEnd
+        self.firstPiece = Int(fileOffset / safePieceLength)
+        self.lastPiece = Int(computedEnd / safePieceLength)
+        let headBytes = min(2 * 1024 * 1024, safeLength)
+        let headEndOffset = headBytes > 0 ? min(fileOffset + headBytes - 1, computedEnd) : fileOffset
+        self.headEndPiece = Int(headEndOffset / safePieceLength)
+        self.tailStartOffset = safeLength > 0 ? max(fileOffset, computedEnd + 1 - Self.tailBytes) : fileOffset
+        self.tailStartPiece = Int(self.tailStartOffset / safePieceLength)
+    }
+
+    func isTailOffset(_ absoluteOffset: Int64) -> Bool {
+        guard fileLength > Self.tailBytes else { return false }
+        return absoluteOffset >= tailStartOffset && absoluteOffset <= fileEnd
+    }
+
+    var primaryReaderID: UUID? {
+        if let openEnded = activeReaders.values
+            .filter({ !$0.isTailRead && $0.isOpenEnded })
+            .max(by: { $0.order < $1.order }) {
+            return openEnded.id
+        }
+        return activeReaders.values
+            .filter { !$0.isTailRead }
+            .max(by: { $0.order < $1.order })?
+            .id
+    }
+
+    @discardableResult
+    mutating func registerReader(rangeStart: Int64, rangeEnd: Int64) -> UUID {
+        guard fileLength > 0 else {
+            let id = UUID()
+            nextOrder &+= 1
+            activeReaders[id] = ReaderState(
+                id: id,
+                order: nextOrder,
+                currentOffset: fileOffset,
+                rangeEndOffset: fileOffset,
+                isOpenEnded: true,
+                isTailRead: false
+            )
+            return id
+        }
+        let clampedStart = max(0, min(rangeStart, fileLength - 1))
+        let clampedEnd = max(clampedStart, min(rangeEnd, fileLength - 1))
+        let absoluteStart = fileOffset + clampedStart
+        let absoluteEnd = fileOffset + clampedEnd
+        let isOpenEnded = clampedEnd >= fileLength - 1
+        let isTailRead = isTailOffset(absoluteStart)
+
+        let id = UUID()
+        nextOrder &+= 1
+        activeReaders[id] = ReaderState(
+            id: id,
+            order: nextOrder,
+            currentOffset: absoluteStart,
+            rangeEndOffset: absoluteEnd,
+            isOpenEnded: isOpenEnded,
+            isTailRead: isTailRead
+        )
+        if primaryReaderID == id {
+            lastPlayheadOffset = absoluteStart
+        }
+        return id
+    }
+
+    mutating func advanceReader(_ id: UUID, rangePosition: Int64) -> Bool {
+        guard var reader = activeReaders[id] else { return false }
+        let previousPiece = Int(min(reader.currentOffset, fileEnd) / pieceLength)
+        let newOffset = fileOffset + max(0, rangePosition)
+        reader.currentOffset = newOffset
+        activeReaders[id] = reader
+        if primaryReaderID == id {
+            lastPlayheadOffset = min(newOffset, fileEnd)
+        }
+        let newPiece = Int(min(newOffset, fileEnd) / pieceLength)
+        return newPiece != previousPiece || appliedSchedule[newPiece] == nil
+    }
+
+    mutating func unregisterReader(_ id: UUID) {
+        activeReaders.removeValue(forKey: id)
+    }
+
+    @discardableResult
+    mutating func setPlayhead(absoluteOffset: Int64) -> Bool {
+        guard fileLength > 0 else { return false }
+        if isTailOffset(absoluteOffset) { return false }
+        lastPlayheadOffset = min(max(absoluteOffset, fileOffset), fileEnd)
+        return true
+    }
+
+    func desiredSchedule(hasPiece: (Int) -> Bool) -> [Int: TorrentPieceSchedule] {
+        guard fileLength > 0 else { return [:] }
+        var desired: [Int: TorrentPieceSchedule] = [:]
+
+        func merge(piece: Int, priority: Int, deadlineMs: Int?) {
+            guard piece >= firstPiece, piece <= lastPiece, !hasPiece(piece) else { return }
+            if let existing = desired[piece] {
+                let mergedPriority = max(existing.priority, priority)
+                let mergedDeadline: Int?
+                switch (existing.deadlineMs, deadlineMs) {
+                case let (.some(a), .some(b)): mergedDeadline = min(a, b)
+                case let (.some(a), .none): mergedDeadline = a
+                case let (.none, .some(b)): mergedDeadline = b
+                case (.none, .none): mergedDeadline = nil
+                }
+                desired[piece] = TorrentPieceSchedule(priority: mergedPriority, deadlineMs: mergedDeadline)
+            } else {
+                desired[piece] = TorrentPieceSchedule(priority: priority, deadlineMs: deadlineMs)
+            }
+        }
+
+        let primaryID = primaryReaderID
+        let primaryAnchor = primaryID.flatMap { activeReaders[$0]?.currentOffset } ?? lastPlayheadOffset
+        if let anchor = primaryAnchor {
+            let clamped = min(max(anchor, fileOffset), fileEnd)
+            let playPiece = Int(clamped / pieceLength)
+            var coreEnd = min(
+                lastPiece,
+                max(Int(min(clamped + Self.urgentBytes, fileEnd) / pieceLength), playPiece + Self.minCorePieces)
+            )
+            var readaheadEnd = min(
+                lastPiece,
+                max(Int(min(clamped + Self.readaheadBytes, fileEnd) / pieceLength), playPiece + Self.minReadaheadPieces)
+            )
+            if lastPiece - playPiece <= Self.minReadaheadPieces {
+                coreEnd = lastPiece
+                readaheadEnd = lastPiece
+            }
+            if readaheadEnd >= playPiece {
+                for (step, p) in (playPiece...readaheadEnd).enumerated() {
+                    let isCore = p <= coreEnd
+                    merge(
+                        piece: p,
+                        priority: isCore ? Self.topPriority : Self.readaheadPriority,
+                        deadlineMs: isCore ? step * 80 : nil
+                    )
+                }
+            }
+        }
+
+        for reader in activeReaders.values where reader.id != primaryID {
+            guard reader.currentOffset <= reader.rangeEndOffset else { continue }
+            let clampedStart = min(max(reader.currentOffset, fileOffset), reader.rangeEndOffset)
+            let startPiece = Int(clampedStart / pieceLength)
+            let rangeEndPiece = min(lastPiece, Int(reader.rangeEndOffset / pieceLength))
+            guard startPiece <= rangeEndPiece else { continue }
+            let secCoreEnd = min(
+                rangeEndPiece,
+                Int(min(clampedStart + Self.secondaryUrgentBytes, reader.rangeEndOffset) / pieceLength)
+            )
+            let secReadaheadEnd = min(
+                rangeEndPiece,
+                Int(min(clampedStart + Self.secondaryReadaheadBytes, reader.rangeEndOffset) / pieceLength)
+            )
+            for p in startPiece...secReadaheadEnd {
+                let isCore = p <= secCoreEnd
+                let deadline = isCore ? 600 + (p - startPiece) * 150 : nil
+                merge(
+                    piece: p,
+                    priority: isCore ? Self.secondaryUrgentPriority : Self.secondaryReadaheadPriority,
+                    deadlineMs: deadline
+                )
+            }
+        }
+
+        if headAndTailPrimingActive {
+            if firstPiece <= headEndPiece {
+                for p in firstPiece...headEndPiece {
+                    merge(piece: p, priority: Self.topPriority, deadlineMs: 0)
+                }
+            }
+            if tailStartPiece <= lastPiece {
+                for p in tailStartPiece...lastPiece {
+                    merge(piece: p, priority: Self.topPriority, deadlineMs: 500)
+                }
+            }
+        }
+
+        return desired
+    }
+
+    mutating func reconcile(hasPiece: (Int) -> Bool, force: Bool = false) -> TorrentPiecePriorityDiff {
+        let desired = desiredSchedule(hasPiece: hasPiece)
+        var diff = TorrentPiecePriorityDiff()
+
+        for piece in appliedSchedule.keys.sorted() where desired[piece] == nil {
+            if let old = appliedSchedule[piece], old.deadlineMs != nil {
+                diff.clearedDeadlines.append(piece)
+            }
+            if !hasPiece(piece) {
+                diff.clearedPriorities.append(piece)
+            }
+        }
+
+        for piece in desired.keys.sorted() {
+            guard let new = desired[piece] else { continue }
+            let old = appliedSchedule[piece]
+            if force || old != new {
+                if force || old?.priority != new.priority {
+                    diff.updatedPriorities.append(TorrentPiecePriorityUpdate(piece: piece, priority: new.priority))
+                }
+                if force || old?.deadlineMs != new.deadlineMs {
+                    if let ms = new.deadlineMs {
+                        diff.updatedDeadlines.append(TorrentPieceDeadlineUpdate(piece: piece, deadlineMs: ms))
+                    } else if old?.deadlineMs != nil {
+                        diff.clearedDeadlines.append(piece)
+                    }
+                }
+            }
+        }
+
+        appliedSchedule = desired
+        return diff
+    }
+}
+
+private final class DisconnectLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var closed = false
+    private var activeTask: Task<Void, Error>?
+
+    var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return closed
+    }
+
+    func setActiveTask(_ task: Task<Void, Error>) {
+        lock.lock()
+        if closed {
+            lock.unlock()
+            task.cancel()
+            return
+        }
+        activeTask = task
+        lock.unlock()
+    }
+
+    func clearActiveTask() {
+        lock.lock()
+        activeTask = nil
+        lock.unlock()
+    }
+
+    func markClosed() {
+        lock.lock()
+        guard !closed else {
+            lock.unlock()
+            return
+        }
+        closed = true
+        let task = activeTask
+        activeTask = nil
+        lock.unlock()
+        task?.cancel()
+    }
+}
+
+private actor BufferedConnectionReader {
+    private let connection: NWConnection
+    private var buffer = Data()
+    private var inFlightReceive: Task<Result<Data, Error>, Never>?
+    private var closed = false
+
+    init(connection: NWConnection) {
+        self.connection = connection
+    }
+
+    func readRequestHead() async throws -> String {
+        let terminator = Data("\r\n\r\n".utf8)
+        while true {
+            if let end = buffer.range(of: terminator) {
+                let head = String(data: buffer[..<end.lowerBound], encoding: .utf8) ?? ""
+                buffer.removeSubrange(..<end.upperBound)
+                return head
+            }
+            if closed { throw NetworkIO.Failure.closed }
+            guard buffer.count < 64 * 1024 else { throw NetworkIO.Failure.closed }
+            let task = ensureReceiveTask()
+            let result = await task.value
+            switch result {
+            case .success(let chunk):
+                consumeReceive(task, chunk: chunk)
+            case .failure(let error):
+                markReceiveFailed(task)
+                throw error
+            }
+        }
+    }
+
+    func armDisconnectWatch(latch: DisconnectLatch) {
+        if closed {
+            latch.markClosed()
+            return
+        }
+        let task = ensureReceiveTask()
+        Task {
+            let result = await task.value
+            switch result {
+            case .success(let chunk):
+                await self.consumeReceive(task, chunk: chunk)
+            case .failure:
+                await self.markReceiveFailed(task)
+                latch.markClosed()
+            }
+        }
+    }
+
+    func cancel() {
+        closed = true
+        inFlightReceive?.cancel()
+        inFlightReceive = nil
+    }
+
+    private func ensureReceiveTask() -> Task<Result<Data, Error>, Never> {
+        if let existing = inFlightReceive { return existing }
+        let conn = connection
+        let task = Task<Result<Data, Error>, Never> {
+            do {
+                let data = try await NetworkIO.receive(conn, atMost: 8192)
+                return .success(data)
+            } catch {
+                return .failure(error)
+            }
+        }
+        inFlightReceive = task
+        return task
+    }
+
+    private func consumeReceive(_ task: Task<Result<Data, Error>, Never>, chunk: Data) {
+        guard inFlightReceive == task else { return }
+        inFlightReceive = nil
+        buffer.append(chunk)
+    }
+
+    private func markReceiveFailed(_ task: Task<Result<Data, Error>, Never>) {
+        if inFlightReceive == task {
+            inFlightReceive = nil
+        }
+        closed = true
+    }
+}
+
 actor TorrentStreamServer {
     private let engine: TorrentEngine
     private let filePath: String
@@ -16,25 +429,19 @@ actor TorrentStreamServer {
     private var task: Task<Void, Never>?
     private var reprimeTask: Task<Void, Never>?
 
-    private let urgentBytes: Int64 = 8 * 1024 * 1024
-    private let readaheadBytes: Int64 = 96 * 1024 * 1024
-    private let minCorePieces = 2
-    private let minReadaheadPieces = 16
-    private let tailBytes: Int64 = 16 * 1024 * 1024
-
-    private let topPriority = 7
-    private let readaheadPriority = 5
-    private let backgroundPriority = 0
-
-    private var playbackConnection: NWConnection?
-    private var playbackGeneration = 0
-    private var lastPlayhead: Int64 = -1
-    private var deadlineWindow: ClosedRange<Int>?
+    private var planner: TorrentPiecePriorityPlanner
+    private static let streamChunkBytes = 256 * 1024
 
     private(set) var port: UInt16 = 0
     nonisolated let token = UUID().uuidString
-    nonisolated var path: String { "/stream/\(token)" }
+    nonisolated var path: String { "/torrent/\(token)" }
     var url: URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
+
+    nonisolated static func isStreamURL(_ url: URL?) -> Bool {
+        guard let url, let host = url.host?.lowercased(),
+              ["127.0.0.1", "localhost", "::1"].contains(host) else { return false }
+        return url.path.hasPrefix("/torrent/")
+    }
 
     init(
         engine: TorrentEngine,
@@ -52,6 +459,11 @@ actor TorrentStreamServer {
         self.pieceLength = Int64(pieceLength)
         self.waiters = waiters
         self.preferredPort = port
+        self.planner = TorrentPiecePriorityPlanner(
+            fileOffset: fileOffset,
+            fileLength: fileLength,
+            pieceLength: Int64(pieceLength)
+        )
     }
 
     func start() async throws -> URL {
@@ -125,85 +537,65 @@ actor TorrentStreamServer {
         listener = nil
     }
 
+    private func reconcilePriorities(force: Bool) {
+        let diff = planner.reconcile(hasPiece: { [engine] in engine.hasPiece($0) }, force: force)
+        applyDiff(diff)
+    }
+
+    private func applyDiff(_ diff: TorrentPiecePriorityDiff) {
+        for p in diff.clearedDeadlines {
+            engine.clearPieceDeadline(p)
+        }
+        for p in diff.clearedPriorities {
+            engine.setPiecePriority(p, priority: TorrentPiecePriorityPlanner.backgroundPriority)
+        }
+        for update in diff.updatedPriorities {
+            engine.setPiecePriority(update.piece, priority: update.priority)
+        }
+        for update in diff.updatedDeadlines {
+            engine.setPieceDeadline(update.piece, milliseconds: update.deadlineMs)
+        }
+    }
+
+    private func registerReader(rangeStart: Int64, rangeEnd: Int64) -> UUID {
+        let readerID = planner.registerReader(rangeStart: rangeStart, rangeEnd: rangeEnd)
+        reconcilePriorities(force: false)
+        return readerID
+    }
+
+    private func unregisterReader(_ readerID: UUID) {
+        planner.unregisterReader(readerID)
+        reconcilePriorities(force: false)
+    }
+
     @discardableResult
     func updatePlayhead(absoluteOffset: Int64) -> Bool {
-        let fileEnd = fileOffset + fileLength - 1
-        let tailStart = max(fileOffset, fileEnd + 1 - tailBytes)
-        if absoluteOffset >= tailStart && absoluteOffset <= fileEnd { return false }
-
-        let lastPiece = Int(fileEnd / pieceLength)
-        let playPiece = Int(absoluteOffset / pieceLength)
-
-        var coreEnd = min(lastPiece, max(Int(min(absoluteOffset + urgentBytes, fileEnd) / pieceLength),
-                                         playPiece + minCorePieces))
-        var readaheadEnd = min(lastPiece, max(Int(min(absoluteOffset + readaheadBytes, fileEnd) / pieceLength),
-                                              playPiece + minReadaheadPieces))
-        if lastPiece - playPiece <= minReadaheadPieces {
-            coreEnd = lastPiece
-            readaheadEnd = lastPiece
-        }
-        guard readaheadEnd >= playPiece else { lastPlayhead = absoluteOffset; return true }
-
-        let newWindow = playPiece...readaheadEnd
-        if let old = deadlineWindow {
-            for p in old where !newWindow.contains(p) {
-                engine.setPiecePriority(p, priority: backgroundPriority)
-                engine.clearPieceDeadline(p)
-            }
-        }
-        var step = 0
-        for p in newWindow {
-            let isCore = p <= coreEnd
-            engine.setPiecePriority(p, priority: isCore ? topPriority : readaheadPriority)
-            if isCore {
-                engine.setPieceDeadline(p, milliseconds: step * 80)
-            } else {
-                engine.clearPieceDeadline(p)
-            }
-            step += 1
-        }
-        deadlineWindow = newWindow
-        lastPlayhead = absoluteOffset
+        guard planner.setPlayhead(absoluteOffset: absoluteOffset) else { return false }
+        reconcilePriorities(force: false)
         return true
     }
 
     private func reprimeUntilHeadLands() -> Bool {
-        let fileEnd = fileOffset + fileLength - 1
-        let headEnd = Int(min(fileOffset + min(2 * 1024 * 1024, fileLength) - 1, fileEnd) / pieceLength)
-        let firstPiece = Int(fileOffset / pieceLength)
-        let lastPiece = Int(fileEnd / pieceLength)
-        let tailStartPiece = Int(max(fileOffset, fileEnd + 1 - tailBytes) / pieceLength)
-        let headDone = (firstPiece...max(firstPiece, headEnd)).allSatisfy { engine.hasPiece($0) }
-        let tailDone = (min(tailStartPiece, lastPiece)...lastPiece).allSatisfy { engine.hasPiece($0) }
+        let headDone = (planner.firstPiece...max(planner.firstPiece, planner.headEndPiece))
+            .allSatisfy { engine.hasPiece($0) }
+        let tailDone = (min(planner.tailStartPiece, planner.lastPiece)...planner.lastPiece)
+            .allSatisfy { engine.hasPiece($0) }
         if headDone && tailDone {
+            planner.headAndTailPrimingActive = false
+            reconcilePriorities(force: false)
             torrentLog.notice("[Watchdog:Prebuffer:Ready] Head and tail pieces verified on disk.")
             return true
         }
         let stats = engine.stats()
         torrentLog.notice("[Watchdog:Prebuffer] Head done: \(headDone), Tail done: \(tailDone) | Swarm: \(stats.numSeeds) seeds, \(stats.numPeers) peers, \(String(format: "%.1f", stats.downloadRate / 1024)) KB/s")
-        primeHeadAndTail()
-        if lastPlayhead >= 0 { updatePlayhead(absoluteOffset: lastPlayhead) }
+        planner.headAndTailPrimingActive = true
+        reconcilePriorities(force: true)
         return false
     }
 
     func primeHeadAndTail() {
-        let fileEnd = fileOffset + fileLength - 1
-        let headEnd = Int(min(fileOffset + min(2 * 1024 * 1024, fileLength) - 1, fileEnd) / pieceLength)
-        let firstPiece = Int(fileOffset / pieceLength)
-        let lastPiece = Int(fileEnd / pieceLength)
-        let tailStartPiece = Int(max(fileOffset, fileEnd + 1 - tailBytes) / pieceLength)
-        if firstPiece <= headEnd {
-            for p in firstPiece...headEnd {
-                engine.setPiecePriority(p, priority: topPriority)
-                engine.setPieceDeadline(p, milliseconds: 0)
-            }
-        }
-        if tailStartPiece <= lastPiece {
-            for p in tailStartPiece...lastPiece {
-                engine.setPiecePriority(p, priority: topPriority)
-                engine.setPieceDeadline(p, milliseconds: 500)
-            }
-        }
+        planner.headAndTailPrimingActive = true
+        reconcilePriorities(force: true)
     }
 
     private func acceptLoop(_ incoming: AsyncStream<NWConnection>) async {
@@ -215,33 +607,37 @@ actor TorrentStreamServer {
     }
 
     private func serve(_ connection: NWConnection) async {
-        defer { connection.cancel() }
-        var buffer = Data()
+        let latch = DisconnectLatch()
+        let reader = BufferedConnectionReader(connection: connection)
+        defer {
+            connection.stateUpdateHandler = nil
+            Task { await reader.cancel() }
+            connection.cancel()
+        }
         do {
             try await NetworkIO.start(connection, on: queue)
-            while !Task.isCancelled {
-                let (head, rest) = try await readRequestHead(connection, buffer: buffer)
-                buffer = rest
-                guard try await respond(to: head, on: connection) else { return }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .failed, .cancelled:
+                    latch.markClosed()
+                default:
+                    break
+                }
+            }
+            while !Task.isCancelled && !latch.isClosed {
+                let head = try await reader.readRequestHead()
+                guard try await respond(to: head, on: connection, reader: reader, latch: latch) else { return }
             }
         } catch {
         }
     }
 
-    private func readRequestHead(_ connection: NWConnection, buffer: Data) async throws -> (head: String, rest: Data) {
-        var buffer = buffer
-        let terminator = Data("\r\n\r\n".utf8)
-        while true {
-            if let end = buffer.range(of: terminator) {
-                let head = String(data: buffer[..<end.lowerBound], encoding: .utf8) ?? ""
-                return (head, Data(buffer[end.upperBound...]))
-            }
-            guard buffer.count < 64 * 1024 else { throw NetworkIO.Failure.closed }
-            buffer.append(try await NetworkIO.receive(connection, atMost: 8192))
-        }
-    }
-
-    private func respond(to request: String, on connection: NWConnection) async throws -> Bool {
+    private func respond(
+        to request: String,
+        on connection: NWConnection,
+        reader: BufferedConnectionReader,
+        latch: DisconnectLatch
+    ) async throws -> Bool {
         let lines = request.components(separatedBy: "\r\n")
         guard let first = lines.first else { return false }
         let requestParts = first.components(separatedBy: " ")
@@ -297,32 +693,29 @@ actor TorrentStreamServer {
         try await sendHead(connection, status, headers)
         guard method != "HEAD" else { return true }
 
-        let absoluteStart = fileOffset + rangeStart
-        let previousPlayhead = lastPlayhead
-        let isPlaybackRead = updatePlayhead(absoluteOffset: absoluteStart)
-        var generation: Int? = nil
-        if isPlaybackRead {
-            let isSeek = previousPlayhead < 0 || abs(absoluteStart - previousPlayhead) > pieceLength
-            if isSeek {
-                if let stale = playbackConnection, stale !== connection {
-                    stale.cancel()
-                }
-                playbackConnection = connection
-                playbackGeneration &+= 1
-            }
-            generation = playbackGeneration
+        let bodyTask = Task<Void, Error> {
+            try await self.streamBody(connection, from: rangeStart, to: rangeEnd)
         }
-        try await streamBody(connection, from: rangeStart, to: rangeEnd, generation: generation)
+        latch.setActiveTask(bodyTask)
+        await reader.armDisconnectWatch(latch: latch)
+        defer { latch.clearActiveTask() }
+        try await withTaskCancellationHandler {
+            try await bodyTask.value
+        } onCancel: {
+            bodyTask.cancel()
+        }
         return true
     }
 
-    private func streamBody(_ connection: NWConnection, from start: Int64, to end: Int64, generation: Int?) async throws {
+    private func streamBody(_ connection: NWConnection, from start: Int64, to end: Int64) async throws {
+        let readerID = registerReader(rangeStart: start, rangeEnd: end)
+        defer { unregisterReader(readerID) }
+
         var position = start
         let requestStart = Date()
         torrentLog.notice("[Watchdog:HTTP:StreamStart] Player reading range \(start)-\(end) (\((end - start + 1) / 1024) KB)")
         while position <= end {
             try Task.checkCancellation()
-            if let generation, generation != playbackGeneration { return }
             let absolute = fileOffset + position
             let pieceIndex = Int(absolute / pieceLength)
 
@@ -345,6 +738,7 @@ actor TorrentStreamServer {
 
             await waiters.wait(pieceIndex) { [engine] piece in engine.hasPiece(piece) }
             stallWatchdog.cancel()
+            try Task.checkCancellation()
             guard engine.hasPiece(pieceIndex) else { throw CancellationError() }
 
             let waitDuration = Date().timeIntervalSince(waitStart)
@@ -356,13 +750,20 @@ actor TorrentStreamServer {
             let pieceEnd = pieceStart + pieceLength
             let offsetInPiece = Int(absolute - pieceStart)
             let chunkLength = Int(min(pieceEnd - absolute, end - position + 1))
-            let chunk = try await readChunk(piece: pieceIndex, offsetInPiece: offsetInPiece,
-                                            length: chunkLength, absoluteOffset: absolute)
+            let pieceSlice = try await readChunk(piece: pieceIndex, offsetInPiece: offsetInPiece,
+                                                 length: chunkLength, absoluteOffset: absolute)
 
-            try await NetworkIO.send(connection, chunk)
-            position += Int64(chunk.count)
-            if generation == nil || generation == playbackGeneration {
-                updatePlayhead(absoluteOffset: fileOffset + position)
+            var sent = 0
+            while sent < pieceSlice.count {
+                try Task.checkCancellation()
+                let sliceEnd = min(sent + Self.streamChunkBytes, pieceSlice.count)
+                let slice = pieceSlice.subdata(in: sent..<sliceEnd)
+                try await NetworkIO.send(connection, slice)
+                sent = sliceEnd
+                position += Int64(slice.count)
+            }
+            if planner.advanceReader(readerID, rangePosition: position) {
+                reconcilePriorities(force: false)
             }
         }
         let totalTime = Date().timeIntervalSince(requestStart)

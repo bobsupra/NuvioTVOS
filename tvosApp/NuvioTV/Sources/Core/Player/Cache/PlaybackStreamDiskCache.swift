@@ -265,6 +265,7 @@ actor PlaybackStreamDiskCache {
                 freeSpaceReserve: freeSpaceReserveBytes, freeSpaceProvider: resolvedProvider
             )
         }
+        PlaybackStreamDiskBudget.cleanupLeftoverPrunedDirectories(in: root)
     }
 
     nonisolated static func manifestURL(for directory: URL) -> URL {
@@ -647,6 +648,17 @@ final class PlaybackStreamDiskBudget: @unchecked Sendable {
     let lock = NSLock()
     private var sizes: [URL: (date: Date?, bytes: Int64)] = [:]
 
+    static func cleanupLeftoverPrunedDirectories(in root: URL) {
+        DispatchQueue.global(qos: .utility).async {
+            guard let entries = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil, options: []
+            ) else { return }
+            for entry in entries where entry.lastPathComponent.hasPrefix(".pruning-") {
+                try? FileManager.default.removeItem(at: entry)
+            }
+        }
+    }
+
     func record(_ directory: URL, bytes: Int64) {
         let date = try? directory.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         sizes[directory] = (date, bytes)
@@ -713,6 +725,17 @@ final class PlaybackStreamDiskBudget: @unchecked Sendable {
             let isOverBudget = totalCached.overflow || totalCached.partialValue > limit
             let isUnderReserve = volumeFree >= 0 && volumeFree < freeSpaceReserve
             guard isOverBudget || isUnderReserve else { break }
+            if !isUnderReserve {
+                let trashURL = root.appendingPathComponent(".pruning-\(UUID().uuidString)", isDirectory: true)
+                if (try? FileManager.default.moveItem(at: session.url, to: trashURL)) != nil {
+                    otherBytes -= session.bytes
+                    sizes.removeValue(forKey: session.url)
+                    DispatchQueue.global(qos: .utility).async {
+                        try? FileManager.default.removeItem(at: trashURL)
+                    }
+                    continue
+                }
+            }
             do {
                 try FileManager.default.removeItem(at: session.url)
                 otherBytes -= session.bytes

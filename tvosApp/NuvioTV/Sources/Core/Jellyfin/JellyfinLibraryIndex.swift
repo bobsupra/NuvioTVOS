@@ -8,6 +8,7 @@ struct JellyfinIndexedItem: Codable, Equatable, Sendable {
     let itemId: String
     let container: String?
     let size: Int64?
+    var mediaSourceId: String? = nil
     var season: Int?
     var episode: Int?
     var episodeName: String?
@@ -15,15 +16,44 @@ struct JellyfinIndexedItem: Codable, Equatable, Sendable {
     var episodePremiereDate: String?
     var episodeImageTag: String?
 
-    /// `{baseURL}/Videos/{itemId}/stream?static=true&api_key=...` — what
-    /// playback opens directly, no `AetherEngine` transport needed since
-    /// Jellyfin already serves plain HTTP(S).
-    func streamURL(baseURL: URL, accessToken: String) -> URL? {
-        var components = URLComponents(url: baseURL.appendingPathComponent("Videos/\(itemId)/stream"), resolvingAgainstBaseURL: false)
-        var query = [URLQueryItem(name: "static", value: "true"), URLQueryItem(name: "api_key", value: accessToken)]
-        if let container { query.append(URLQueryItem(name: "container", value: container)) }
-        components?.queryItems = query
-        return components?.url
+    /// Direct-play stream URL for Jellyfin or Emby — plain HTTP(S), no
+    /// `AetherEngine` transport needed.
+    func streamURL(
+        baseURL: URL,
+        accessToken: String,
+        serverKind: JellyfinServerKind = .jellyfin
+    ) -> URL? {
+        switch serverKind {
+        case .jellyfin:
+            var components = URLComponents(url: baseURL.appendingPathComponent("Videos/\(itemId)/stream"), resolvingAgainstBaseURL: false)
+            var query = [URLQueryItem(name: "static", value: "true"), URLQueryItem(name: "api_key", value: accessToken)]
+            if let container { query.append(URLQueryItem(name: "container", value: container)) }
+            components?.queryItems = query
+            return components?.url
+        case .emby:
+            let ext = Self.cleanContainerExtension(container)
+            let path = ext.map { "Videos/\(itemId)/stream.\($0)" } ?? "Videos/\(itemId)/stream"
+            var components = URLComponents(url: baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)
+            var query = [
+                URLQueryItem(name: "Static", value: "true"),
+                URLQueryItem(name: "MediaSourceId", value: mediaSourceId ?? itemId),
+                URLQueryItem(name: "api_key", value: accessToken)
+            ]
+            if let ext {
+                query.append(URLQueryItem(name: "container", value: ext))
+            }
+            components?.queryItems = query
+            return components?.url
+        }
+    }
+
+    private static func cleanContainerExtension(_ container: String?) -> String? {
+        guard let trimmed = container?.trimmingCharacters(in: .whitespacesAndNewlines),
+              (2...5).contains(trimmed.count),
+              trimmed.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+            return nil
+        }
+        return trimmed.lowercased()
     }
 }
 
@@ -222,7 +252,7 @@ final class JellyfinLibraryIndex: ObservableObject {
             if title.contentId == trimmed || title.contentId == contentId {
                 return true
             }
-            if title.itemId == trimmed || trimmed == "jellyfin:\(title.itemId)" {
+            if title.itemId == trimmed || trimmed == "jellyfin:\(title.itemId)" || trimmed == "emby:\(title.itemId)" {
                 return true
             }
             if let targetImdb, let rawImdb = title.imdbId {
@@ -424,7 +454,7 @@ final class JellyfinLibraryIndex: ObservableObject {
 
         let fetched: [JellyfinMediaItem]
         do {
-            fetched = try await JellyfinClient(baseURL: baseURL, accessToken: token)
+            fetched = try await JellyfinClient(baseURL: baseURL, accessToken: token, serverKind: server.serverKind)
                 .episodes(seriesId: title.itemId, userId: server.userId)
         } catch {
             guard !Task.isCancelled,
@@ -446,6 +476,7 @@ final class JellyfinLibraryIndex: ObservableObject {
                 itemId: episode.id,
                 container: episode.container,
                 size: episode.sizeBytes,
+                mediaSourceId: episode.mediaSourceId,
                 season: season,
                 episode: episodeNumber,
                 episodeName: episode.name,

@@ -444,6 +444,7 @@ final class PlayerControlsSettingsTests: XCTestCase {
         XCTAssertEqual(SettingsKey.playerShowSubtitles, "nuvio.tv.settings.playback.showSubtitles")
         XCTAssertEqual(SettingsKey.playerShowAudio, "nuvio.tv.settings.playback.showAudio")
         XCTAssertEqual(SettingsKey.playerShowSpeed, "nuvio.tv.settings.playback.showSpeed")
+        XCTAssertEqual(SettingsKey.playerShowEngineSwitch, "nuvio.tv.settings.playback.showEngineSwitch")
         XCTAssertEqual(SettingsKey.seekPreviewEnabled, "nuvio.tv.settings.playback.seekPreviewEnabled")
         XCTAssertEqual(SettingsKey.showLoadingStatus, "nuvio.tv.settings.playback.showLoadingStatus")
         XCTAssertEqual(SettingsKey.sceneFeatureEnabled, "nuvio.tv.settings.playback.sceneFeatureEnabled")
@@ -456,6 +457,7 @@ final class PlayerControlsSettingsTests: XCTestCase {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.playerShowSubtitles))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.playerShowAudio))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.playerShowSpeed))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.playerShowEngineSwitch))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.seekPreviewEnabled))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.showLoadingStatus))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.sceneFeatureEnabled))
@@ -958,6 +960,7 @@ final class PlayerControlsSettingsTests: XCTestCase {
         XCTAssertEqual(localMappings[SettingsKey.playerShowSubtitles], "player_show_subtitles")
         XCTAssertEqual(localMappings[SettingsKey.playerShowAudio], "player_show_audio")
         XCTAssertEqual(localMappings[SettingsKey.playerShowSpeed], "player_show_speed")
+        XCTAssertEqual(localMappings[SettingsKey.playerShowEngineSwitch], "player_show_engine_switch")
         XCTAssertEqual(localMappings[SettingsKey.seekPreviewEnabled], "seek_preview_enabled")
         XCTAssertEqual(localMappings[SettingsKey.showLoadingStatus], "show_player_loading_status")
 
@@ -968,6 +971,7 @@ final class PlayerControlsSettingsTests: XCTestCase {
         XCTAssertEqual(remoteMappings["player_show_subtitles"], SettingsKey.playerShowSubtitles)
         XCTAssertEqual(remoteMappings["player_show_audio"], SettingsKey.playerShowAudio)
         XCTAssertEqual(remoteMappings["player_show_speed"], SettingsKey.playerShowSpeed)
+        XCTAssertEqual(remoteMappings["player_show_engine_switch"], SettingsKey.playerShowEngineSwitch)
         XCTAssertEqual(remoteMappings["seek_preview_enabled"], SettingsKey.seekPreviewEnabled)
         XCTAssertEqual(remoteMappings["show_player_loading_status"], SettingsKey.showLoadingStatus)
         XCTAssertEqual(remoteMappings["player_show_loading_status"], SettingsKey.showLoadingStatus)
@@ -984,6 +988,7 @@ final class PlayerControlsSettingsTests: XCTestCase {
         let subtitlesEnabled = defaults.object(forKey: SettingsKey.playerShowSubtitles) as? Bool ?? true
         let audioEnabled = defaults.object(forKey: SettingsKey.playerShowAudio) as? Bool ?? true
         let speedEnabled = defaults.object(forKey: SettingsKey.playerShowSpeed) as? Bool ?? true
+        let engineSwitchEnabled = defaults.object(forKey: SettingsKey.playerShowEngineSwitch) as? Bool ?? false
         let seekPreviewEnabled = defaults.object(forKey: SettingsKey.seekPreviewEnabled) as? Bool ?? true
         let showLoadingStatus = defaults.object(forKey: SettingsKey.showLoadingStatus) as? Bool ?? true
         let sceneEnabled = defaults.object(forKey: SettingsKey.sceneFeatureEnabled) as? Bool ?? true
@@ -994,6 +999,7 @@ final class PlayerControlsSettingsTests: XCTestCase {
         XCTAssertTrue(subtitlesEnabled)
         XCTAssertTrue(audioEnabled)
         XCTAssertTrue(speedEnabled)
+        XCTAssertFalse(engineSwitchEnabled)
         XCTAssertTrue(seekPreviewEnabled)
         XCTAssertTrue(showLoadingStatus)
         XCTAssertTrue(sceneEnabled)
@@ -2857,6 +2863,63 @@ extension PlayerControlsSettingsTests {
     }
 
     @MainActor
+    func testUpButtonClickWhilePausedDoesNotOpenSeekPreview() async {
+        let provider = ControlledScrubThumbnailProvider()
+        let model = PlayerViewModel(
+            sessionCoordinator: PlaybackSessionCoordinator(aetherControllerFactory: { nil }),
+            scrubThumbnailProvider: provider
+        )
+        model.time = PlayerTime(current: 120, duration: 3600)
+        model.status = .paused
+        model.showControls = true
+        model.isTimelineFocused = true
+
+        // 1. Pre-click horizontal wobble before the mechanical upArrow click closes the switch.
+        model.remoteTouchBegan()
+        model.remoteTouchMoved(dx: 50, dy: -10)
+        model.remotePressBegan(.upArrow)
+        XCTAssertFalse(model.isScrubbing, "Clicking Up while paused must cancel nascent same-touch scrub")
+        XCTAssertFalse(model.moveSuppressed, "Clicking Up while paused must not leave move suppressed")
+        XCTAssertTrue(model.showControls)
+        XCTAssertTrue(model.isTimelineFocused)
+        model.remotePressEnded(.upArrow)
+        model.remoteTouchMoved(dx: 60, dy: -5)
+        model.remoteTouchEnded(dx: 60, dy: -5)
+        XCTAssertFalse(model.isScrubbing)
+
+        // 2. Up press already active before thumb lifts laterally across the pad.
+        model.remoteTouchBegan()
+        model.remotePressBegan(.upArrow)
+        model.remoteTouchMoved(dx: 55, dy: -5)
+        XCTAssertFalse(model.isScrubbing, "Thumb release motion after an Up click must not open seek preview")
+        XCTAssertFalse(model.moveSuppressed)
+        model.remotePressEnded(.upArrow)
+        model.remoteTouchEnded(dx: 55, dy: -5)
+
+        // 3. Touch landing on the top edge of the D-pad ring with tap-sized lateral wobble.
+        model.dpadSample(x: 0.0, y: 0.8)
+        model.remoteTouchBegan()
+        model.remoteTouchMoved(dx: 55, dy: -15)
+        XCTAssertFalse(model.isScrubbing, "Tap wobble on the top edge of the pad must not open seek preview")
+        model.remoteTouchEnded(dx: 55, dy: -15)
+        model.dpadSample(x: 0.0, y: 0.0)
+
+        // 4. After the click guard clears, an intentional horizontal swipe enters scrub
+        //    and a subsequent touch + Up press does not tear down that active scrub session.
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        model.remoteTouchBegan()
+        model.remoteTouchMoved(dx: 60, dy: 0)
+        XCTAssertTrue(model.isScrubbing)
+        model.remoteTouchEnded(dx: 60, dy: 0)
+
+        model.remoteTouchBegan()
+        model.remotePressBegan(.upArrow)
+        XCTAssertTrue(model.isScrubbing, "An intentional scrub session from a prior stroke must remain active")
+        model.remotePressEnded(.upArrow)
+        model.remoteTouchEnded(dx: 0, dy: 0)
+    }
+
+    @MainActor
     func testUndispatchedCachedLoadRejectsOldReadyPlaybackSample() {
         let defaults = ProfileSettings.current
         let previousCacheSetting = defaults.object(forKey: SettingsKey.hybridDiskCacheEnabled)
@@ -3080,15 +3143,16 @@ extension PlayerControlsSettingsTests {
     }
 
     func testPlayerAspectModePropertiesAndScaling() {
-        XCTAssertEqual(PlayerAspectMode.allCases, [.fit, .fill, .zoom, .stretch])
+        XCTAssertEqual(PlayerAspectMode.allCases, [.fit, .autoCrop, .fill, .zoom, .stretch])
 
         let container = CGSize(width: 1920, height: 1080)
         let wideVideo = CGSize(width: 2350, height: 1000) // 2.35:1
         let tallVideo = CGSize(width: 1440, height: 1080) // 4:3
 
-        // Fit
+        // Fit / Auto Crop (engine sublayer transform handles Auto Crop)
         XCTAssertEqual(PlayerAspectMode.fit.scale(video: wideVideo, container: container), CGSize(width: 1, height: 1))
         XCTAssertEqual(PlayerAspectMode.fit.scale(video: tallVideo, container: container), CGSize(width: 1, height: 1))
+        XCTAssertEqual(PlayerAspectMode.autoCrop.scale(video: wideVideo, container: container), CGSize(width: 1, height: 1))
 
         // Fill
         let fillScaleWide = PlayerAspectMode.fill.scale(video: wideVideo, container: container)
@@ -3323,6 +3387,10 @@ extension PlayerControlsSettingsTests {
             scrubThumbnailProvider: nil
         )
 
+        model.setAspectMode(.autoCrop)
+        XCTAssertEqual(model.aspectMode, .autoCrop)
+        XCTAssertEqual(PlayerAspectMode.current, .autoCrop)
+
         model.setAspectMode(.fill)
         XCTAssertEqual(model.aspectMode, .fill)
         XCTAssertEqual(PlayerAspectMode.current, .fill)
@@ -3338,6 +3406,153 @@ extension PlayerControlsSettingsTests {
         model.setAspectMode(.fit)
         XCTAssertEqual(model.aspectMode, .fit)
         XCTAssertEqual(PlayerAspectMode.current, .fit)
+    }
+
+    func testAetherPlaybackControllerHighValueDiagnosticsAndSubtitleStateHelpers() {
+        XCTAssertNil(AetherPlaybackController.formattedReaderRunway(nil))
+        XCTAssertNil(AetherPlaybackController.formattedReaderRunway(-1))
+        XCTAssertEqual(AetherPlaybackController.formattedReaderRunway(0), "0 KB ahead")
+        let nonZeroRunway = AetherPlaybackController.formattedReaderRunway(4 * 1024 * 1024)
+        XCTAssertNotNil(nonZeroRunway)
+        XCTAssertTrue(nonZeroRunway?.hasSuffix(" ahead") == true)
+
+        XCTAssertEqual(
+            AetherPlaybackController.formattedPictureAreaCrop(nil, isScanning: true, isSupported: true),
+            "Scanning…"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.formattedPictureAreaCrop(nil, isScanning: false, isSupported: false),
+            "Unavailable"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.formattedPictureAreaCrop(.fullFrame, isScanning: false, isSupported: true),
+            "Full frame"
+        )
+        let cropped = PictureArea(rect: CGRect(x: 0, y: 0.125, width: 1, height: 0.75), snappedRatio: 2.39)
+        XCTAssertEqual(
+            AetherPlaybackController.formattedPictureAreaCrop(cropped, isScanning: false, isSupported: true),
+            "2.39:1"
+        )
+
+        XCTAssertFalse(
+            AetherPlaybackController.subtitleLoadingState(isLoadingSubtitles: false, nativeSelectionState: .idle)
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.subtitleLoadingState(isLoadingSubtitles: true, nativeSelectionState: .idle)
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.subtitleLoadingState(
+                isLoadingSubtitles: false,
+                nativeSelectionState: .preparing(ordinal: 0)
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.subtitleLoadingState(
+                isLoadingSubtitles: false,
+                nativeSelectionState: .selected(ordinal: 0)
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.subtitleLoadingState(
+                isLoadingSubtitles: false,
+                nativeSelectionState: .refused(ordinal: 0)
+            )
+        )
+
+        let tracks = [
+            PlaybackTrackInfo(
+                index: 0,
+                id: 1,
+                type: "sub",
+                title: "English (SDH)",
+                lang: "en",
+                selected: false,
+                externalFilename: "",
+                isNativelyRenderedSubtitle: true,
+                detail: "WebVTT"
+            )
+        ]
+        XCTAssertEqual(
+            AetherPlaybackController.nativeRefusedTrackTitle(ordinal: 0, nativeTracks: [], subtitleTracks: tracks),
+            "English (SDH)"
+        )
+
+        XCTAssertTrue(
+            AetherPlaybackController.readsContainerAttachmentsAtFirstFrame(skipsContainerAttachments: false)
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.readsContainerAttachmentsAtFirstFrame(skipsContainerAttachments: true)
+        )
+
+        XCTAssertNil(AetherPlaybackController.mapRebufferProgress(nil))
+        let mappedRebuffer = AetherPlaybackController.mapRebufferProgress(
+            RebufferProgress(bufferedSeconds: 1.5, targetSeconds: 2.0)
+        )
+        XCTAssertEqual(mappedRebuffer, PlaybackRebufferProgress(bufferedSeconds: 1.5, targetSeconds: 2.0))
+        XCTAssertEqual(mappedRebuffer?.fraction ?? -1, 0.75, accuracy: 0.001)
+
+        XCTAssertGreaterThan(AetherPlaybackController.defaultLiveRebufferResumeSeconds, 0)
+
+        XCTAssertNil(AetherPlaybackController.formattedStereoLayout(nil))
+        XCTAssertNil(AetherPlaybackController.formattedStereoLayout(.mono))
+        XCTAssertEqual(AetherPlaybackController.formattedStereoLayout(.multiview), "3D (MV-HEVC)")
+        XCTAssertEqual(
+            AetherPlaybackController.formattedStereoLayout(.sideBySide(rightViewFirst: false)),
+            "3D (Side-by-Side)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.formattedStereoLayout(.overUnder(rightViewFirst: true)),
+            "3D (Over-Under · B/T)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.formattedStereoLayout(.frameSequence(rightViewFirst: false)),
+            "3D (MVC Frame-Seq)"
+        )
+
+        let captionTracks = [
+            PlaybackTrackInfo(
+                index: 0,
+                id: 10,
+                type: "sub",
+                title: "English (Forced)",
+                lang: "en",
+                selected: false,
+                externalFilename: "",
+                isForced: true,
+                detail: "SRT"
+            ),
+            PlaybackTrackInfo(
+                index: 1,
+                id: 11,
+                type: "sub",
+                title: "English",
+                lang: "en-US",
+                selected: false,
+                externalFilename: "",
+                isForced: false,
+                detail: "SRT"
+            )
+        ]
+        XCTAssertEqual(
+            AetherPlaybackController.matchingSubtitleTrackID(
+                for: SystemCaptionRequest(language: "en", trackID: 11),
+                tracks: captionTracks
+            ),
+            11
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.matchingSubtitleTrackID(
+                for: SystemCaptionRequest(language: "en", trackID: nil),
+                tracks: captionTracks
+            ),
+            10
+        )
+        XCTAssertNil(
+            AetherPlaybackController.matchingSubtitleTrackID(
+                for: SystemCaptionRequest(language: "ja", trackID: 99),
+                tracks: captionTracks
+            )
+        )
     }
 
     func testPreferredAudioLanguageOriginal() {
@@ -3530,6 +3745,10 @@ extension PlayerControlsSettingsTests {
         TVPlayerButtonOrder.saveOrder([.speed, .pip], in: defaults)
         let custom = TVPlayerButtonOrder.currentOrder(in: defaults)
         XCTAssertEqual(custom.first, .speed)
+
+        XCTAssertEqual(TVPlayerButton(caseInsensitive: "engine"), .engine)
+        XCTAssertEqual(TVPlayerButton.engine.title, "Engine Switch Button")
+        XCTAssertTrue(TVPlayerButtonOrder.defaultOrder.contains(.engine))
     }
 
     @MainActor
@@ -4612,9 +4831,347 @@ final class PlayerQuickMenuPanelTests: XCTestCase {
         let subtitles = controls.buildQuickMenuSnapshot(for: .subtitles)
         let audio = controls.buildQuickMenuSnapshot(for: .audio)
         let speed = controls.buildQuickMenuSnapshot(for: .speed)
+        let engine = controls.buildQuickMenuSnapshot(for: .engine)
 
         XCTAssertFalse(subtitles.content.items.isEmpty)
         XCTAssertFalse(audio.content.items.isEmpty)
         XCTAssertEqual(speed.content.items.count, PlaybackSpeed.allCases.count)
+        XCTAssertEqual(engine.content.items.count, 2)
+    }
+
+    @MainActor
+    func testSwitchPlaybackEngineSupportsBidirectionalSwitchAndGuardsUnsupportedStreams() {
+        var dispatched: [(PlayerBackendKind, Double?)] = []
+        let coordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { AetherPlaybackController() },
+            engineSettingProvider: { "AetherEngine" },
+            loadDispatcher: { request, backend, _ in
+                dispatched.append((backend, request.resumePositionSeconds))
+            }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer { model.shutdown() }
+
+        model.load(
+            url: URL(string: "https://example.test/movie.mkv")!,
+            meta: NuvioMeta(id: "tt1234567", name: "Test Movie", type: "movie"),
+            subtitle: "",
+            resumeFrom: nil
+        )
+        XCTAssertEqual(model.activeEngineKind, .aether)
+        XCTAssertEqual(dispatched.count, 1)
+        XCTAssertEqual(dispatched[0].0, .aether)
+
+        model.time = PlayerTime(current: 120, duration: 3600)
+        XCTAssertTrue(model.switchPlaybackEngine(to: .mpv))
+        XCTAssertEqual(model.activeEngineKind, .mpv)
+        XCTAssertEqual(dispatched.count, 2)
+        XCTAssertEqual(dispatched[1].0, .mpv)
+        XCTAssertEqual(dispatched[1].1 ?? 0, 120, accuracy: 0.1)
+
+        model.time = PlayerTime(current: 245, duration: 3600)
+        XCTAssertTrue(model.switchPlaybackEngine(to: .aether))
+        XCTAssertEqual(model.activeEngineKind, .aether)
+        XCTAssertEqual(dispatched.count, 3)
+        XCTAssertEqual(dispatched[2].0, .aether)
+        XCTAssertEqual(dispatched[2].1 ?? 0, 245, accuracy: 0.1)
+
+        // Disc image (.iso) cannot switch to MPVKit
+        let discCoordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { AetherPlaybackController() },
+            engineSettingProvider: { "AetherEngine" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let discModel = PlayerViewModel(sessionCoordinator: discCoordinator)
+        defer { discModel.shutdown() }
+        discModel.load(
+            url: URL(string: "https://example.test/bluray.iso")!,
+            meta: NuvioMeta(id: "tt7654321", name: "Disc Movie", type: "movie"),
+            subtitle: "",
+            resumeFrom: nil
+        )
+        XCTAssertEqual(discModel.activeEngineKind, .aether)
+        XCTAssertNotNil(discModel.engineSwitchUnavailabilityReason(for: .mpv))
+        XCTAssertFalse(discModel.switchPlaybackEngine(to: .mpv))
+        XCTAssertEqual(discModel.activeEngineKind, .aether)
+    }
+}
+
+// MARK: - Live TV Channel Surfing (Left / Right while controls are hidden)
+
+@MainActor
+final class LiveChannelSurfingTests: XCTestCase {
+    private func makeLivePlayerModel(initialChannel: IPTVBaseChannel) -> PlayerViewModel {
+        let model = PlayerViewModel(
+            sessionCoordinator: PlaybackSessionCoordinator(
+                engineSettingProvider: { "MPVKit" },
+                loadDispatcher: { _, _, _ in }
+            )
+        )
+        model.load(
+            url: initialChannel.streamURL ?? URL(string: "https://example.test/live/\(initialChannel.id).m3u8")!,
+            meta: NuvioMeta(id: "iptv:\(initialChannel.id)", name: initialChannel.name, type: "channel"),
+            subtitle: "",
+            resumeFrom: nil
+        )
+        model.status = .playing
+        model.showControls = false
+        return model
+    }
+
+    private func makeTestLiveChannel(id: String, name: String) -> IPTVBaseChannel {
+        IPTVBaseChannel(
+            id: id,
+            sourceID: UUID(),
+            sourceName: "TestIPTV",
+            rawChannelID: id,
+            name: name,
+            logoURL: nil,
+            group: "Sports",
+            category: "Sports",
+            guideID: nil,
+            brandColorIndex: 0,
+            logoText: id.uppercased(),
+            streamURL: URL(string: "https://example.test/live/\(id).m3u8")
+        )
+    }
+
+    private func configureLiveBridgeForSurfTests(
+        channels: [IPTVBaseChannel],
+        currentChannelID: String,
+        tunedLog: @escaping (String) -> Void
+    ) {
+        IPTVLivePlaybackBridge.shared.configure(
+            channels: channels,
+            favoriteChannelIDs: [],
+            recentChannelIDs: [],
+            currentChannelID: currentChannelID,
+            guideProvider: { _ in [] },
+            resolveStream: { channel, backupIndex, addonAttempt in
+                IPTVResolvedLiveStream(
+                    url: channel.streamURL ?? URL(string: "https://example.test/live/\(channel.id).m3u8")!,
+                    headers: [:],
+                    channel: channel,
+                    backupIndex: backupIndex,
+                    addonAttempt: addonAttempt,
+                    backupLabel: nil,
+                    programmes: []
+                )
+            },
+            onChannelTuned: { channel in
+                tunedLog(channel.id)
+            }
+        )
+    }
+
+    @MainActor
+    func testCanSurfLiveChannelsWithDirectionRequiresHiddenControlsAndMultipleChannels() {
+        XCTAssertTrue(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Buffering during consecutive channel zaps must stay eligible.
+        XCTAssertTrue(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .buffering,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Must NOT zap when on-screen controls are visible.
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: true,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        // Must NOT zap when paused, a panel is open, or only 1 channel exists.
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .paused,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 3,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: true,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+        XCTAssertFalse(
+            PlayerViewModel.canSurfLiveChannelsWithDirection(
+                canShowLiveChannelsPanel: true,
+                liveChannelCount: 1,
+                status: .playing,
+                showControls: false,
+                showPauseOverlay: false,
+                isScrubbing: false,
+                showSettingsPanel: false,
+                showScenePanel: false,
+                isSceneDetailVisible: false,
+                hasSidePanel: false,
+                isPostPlayVisible: false,
+                showNextEpisodeCard: false,
+                showSkipSegmentCard: false,
+                hasErrorDiagnostic: false
+            )
+        )
+    }
+
+    @MainActor
+    func test3rdGenRemoteLeftRightSurfsLiveChannelsOnlyWhenControlsAreHidden() async throws {
+        defer { IPTVLivePlaybackBridge.shared.clear() }
+        let ch1 = makeTestLiveChannel(id: "c1", name: "ESPN")
+        let ch2 = makeTestLiveChannel(id: "c2", name: "CNN")
+        let ch3 = makeTestLiveChannel(id: "c3", name: "BBC")
+        var tunedIDs: [String] = []
+        configureLiveBridgeForSurfTests(channels: [ch1, ch2, ch3], currentChannelID: "c1") { tunedIDs.append($0) }
+
+        let model = makeLivePlayerModel(initialChannel: ch1)
+        defer { model.shutdown() }
+        XCTAssertTrue(model.isLiveStream)
+
+        // Press Right on 3rd Gen D-pad while controls hidden -> channel 2
+        model.handleMoveSeek(direction: .right)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertFalse(model.showControls, "Zapping must keep on-screen controls hidden")
+
+        // Rapid second Right press while still buffering/resolving -> steps sequentially to channel 3
+        model.handleMoveSeek(direction: .right)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c3")
+
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+        XCTAssertEqual(tunedIDs.last, "c3")
+
+        // Press Left -> goes back to channel 2
+        model.handleMoveSeek(direction: .left)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+
+        // Wrap Left twice from c2 -> c1 -> c3
+        model.handleMoveSeek(direction: .left)
+        model.handleMoveSeek(direction: .left)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c3")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+
+        // While controls ARE shown, pressing Left/Right must NOT zap channels
+        model.showControls = true
+        model.handleMoveSeek(direction: .right)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(IPTVLivePlaybackBridge.shared.currentChannelID, "c3")
+
+        // Holding Left/Right briefly when controls hidden zaps once without entering hold-seek
+        model.showControls = false
+        model.beginRepeatingSkipBackward()
+        model.stopRepeatingSkip()
+        XCTAssertFalse(model.isHoldingSeek)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertFalse(model.showControls)
+    }
+
+    @MainActor
+    func test1stGenRemoteEdgeClickAndTapSurfLiveChannelsWhenControlsHidden() async throws {
+        defer { IPTVLivePlaybackBridge.shared.clear() }
+        let ch1 = makeTestLiveChannel(id: "c1", name: "Channel One")
+        let ch2 = makeTestLiveChannel(id: "c2", name: "Channel Two")
+        let ch3 = makeTestLiveChannel(id: "c3", name: "Channel Three")
+        configureLiveBridgeForSurfTests(channels: [ch1, ch2, ch3], currentChannelID: "c1") { _ in }
+
+        let model = makeLivePlayerModel(initialChannel: ch1)
+        defer { model.shutdown() }
+        XCTAssertTrue(model.isLiveStream)
+
+        // 1. Default mode (isGestureCaptureActive == false): right edge click zaps +1 without pausing
+        model.handleGCButtonA(isPressed: true, touchX: 0.8)
+        model.handleGCButtonA(isPressed: false, touchX: 0.8)
+        model.handleSelectTap()
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+        XCTAssertEqual(model.status, .playing, "Edge click must surf channels, not toggle pause")
+
+        // 2. Gesture capture active mode (isGestureCaptureActive == true): dpad touch + select click zaps -1 (wrap to c1)
+        model.isGestureCaptureActive = true
+        model.dpadSample(x: -0.8, y: 0.0)
+        model.handleGCButtonA(isPressed: true, touchX: -0.8)
+        model.handleGCButtonA(isPressed: false, touchX: -0.8)
+        model.handleSelectTap()
+        model.dpadSample(x: 0.0, y: 0.0)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c1")
+        XCTAssertFalse(model.peekVisible)
+
+        // 3. Light edge tap without click (isGestureCaptureActive == false) zaps +1
+        model.isGestureCaptureActive = false
+        try await Task.sleep(nanoseconds: 380_000_000)
+        model.dpadSample(x: 0.8, y: 0.0)
+        model.dpadSample(x: 0.0, y: 0.0)
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
+
+        // 4. Center click does NOT zap channels (leaves liveZapBannerChannel unchanged / toggles play/pause)
+        model.dpadSample(x: 0.0, y: 0.0)
+        model.handleGCButtonA(isPressed: true, touchX: 0.0)
+        model.handleGCButtonA(isPressed: false, touchX: 0.0)
+        model.handleSelectTap()
+        XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
     }
 }

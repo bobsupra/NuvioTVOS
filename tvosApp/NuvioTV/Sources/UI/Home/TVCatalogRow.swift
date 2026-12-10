@@ -322,6 +322,54 @@ enum TVHomeOverlayFocusRestore {
             && acknowledgedNativeCardID == cardKey
             && isTarget(cardKey, restoringCardID: restoringCardID, lockedCardID: lockedCardID)
     }
+
+    /// A visible (non-fullscreen) `isEnabled: false -> true` edge should only start
+    /// an overlay focus lock if a visible overlay was actually presented while Home
+    /// was active (or a restore target was explicitly captured), never on a tab switch.
+    static func shouldRestoreVisibleOverlayDismissal(
+        visiblePresentationID: Int,
+        restoredPresentationID: Int?,
+        hasCapturedRestoreCard: Bool
+    ) -> Bool {
+        if hasCapturedRestoreCard { return true }
+        guard visiblePresentationID > 0 else { return false }
+        return restoredPresentationID != visiblePresentationID
+    }
+}
+
+/// Where focus goes on Home when Details or the player closes.
+enum TVHomeOverlayReturn: Equatable {
+    /// The hero's Play button, on the slide that was showing.
+    case gridHero
+    case card(String)
+    /// Nothing saved: focus goes where tvOS puts it.
+    case none
+
+    /// The card to give focus back to when Details or the player closes: the card passed in,
+    /// else the focused card, else the last card used. Nil when the grid hero opened it, since
+    /// the hero has no card.
+    static func savedCardID(
+        openedFromGridHero: Bool,
+        restoreCardID: String?,
+        focusedCardID: String?,
+        lastFocusedCardID: String?
+    ) -> String? {
+        guard !openedFromGridHero else { return nil }
+        return restoreCardID ?? focusedCardID ?? lastFocusedCardID
+    }
+
+    static func target(
+        openedFromGridHero: Bool,
+        overlayRestoreCardID: String?,
+        pendingCardID: String?,
+        lastFocusedCardID: String?
+    ) -> TVHomeOverlayReturn {
+        if openedFromGridHero { return .gridHero }
+        if let cardID = overlayRestoreCardID ?? pendingCardID ?? lastFocusedCardID {
+            return .card(cardID)
+        }
+        return .none
+    }
 }
 
 enum TVHomeBackAction: Equatable {
@@ -862,15 +910,18 @@ struct TVCatalogRow: View {
 
     private func applyFocusRequest(_ request: TVHomeRowFocusRequest?) {
         guard ownsCardFocus, let key = request?.cardKey else { return }
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
         if ownCardFocus == key {
-            ownCardFocus = nil
+            withTransaction(transaction) { ownCardFocus = nil }
             DispatchQueue.main.async {
                 if ownCardFocus == nil {
-                    ownCardFocus = key
+                    withTransaction(transaction) { ownCardFocus = key }
                 }
             }
         } else {
-            ownCardFocus = key
+            withTransaction(transaction) { ownCardFocus = key }
         }
     }
 
@@ -1239,6 +1290,7 @@ enum TVContinueWatchingCardLabels {
             String(item.lastWatchedAt.timeIntervalSinceReferenceDate),
             item.isUpNext == true ? "u" : "",
             item.upNextSeedSeason.map(String.init) ?? "",
+            String(AppLocaleManager.shared.revision),
         ].joined(separator: "\u{1f}")
         let now = ProcessInfo.processInfo.systemUptime
         if let cached = cache[key], now - cached.at < lifetime {
@@ -1707,7 +1759,7 @@ struct TVHomeCatalogBrowseView: View {
                         .font(.system(size: 42, weight: .bold))
                         .foregroundColor(.white)
                         .lineLimit(1)
-                    Text("1 catalog")
+                    Text(L10n.string("collection_catalog_count_one", fallback: "1 catalog"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.55))
                 }
@@ -1973,15 +2025,18 @@ struct TVCollectionFolderRow: View {
 
     private func applyFocusRequest(_ request: TVHomeRowFocusRequest?) {
         guard ownsCardFocus, let key = request?.cardKey else { return }
+        var transaction = Transaction()
+        transaction.animation = nil
+        transaction.disablesAnimations = true
         if ownCardFocus == key {
-            ownCardFocus = nil
+            withTransaction(transaction) { ownCardFocus = nil }
             DispatchQueue.main.async {
                 if ownCardFocus == nil {
-                    ownCardFocus = key
+                    withTransaction(transaction) { ownCardFocus = key }
                 }
             }
         } else {
-            ownCardFocus = key
+            withTransaction(transaction) { ownCardFocus = key }
         }
     }
 
@@ -2297,12 +2352,14 @@ struct TVCollectionFolderCard: View {
 
     private var displayTitle: String {
         let t = folder.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? "Folder" : t
+        return t.isEmpty ? L10n.string("tvos_collection_folder_fallback", fallback: "Folder") : t
     }
 
     private var subtitle: String {
         let count = folder.sources.count
-        return count == 1 ? "1 catalog" : "\(count) catalogs"
+        return count == 1
+            ? L10n.string("collection_catalog_count_one", fallback: "1 catalog")
+            : L10n.format("collection_catalog_count_other", fallback: "%d catalogs", count)
     }
 
     private var cardCornerRadius: CGFloat {
@@ -2454,32 +2511,35 @@ struct TVCollectionFolderCard: View {
                         )
                     )
             }
-            if isCoverGifURL(url) {
-                AnimatedRemoteGIFView(urlString: url.absoluteString, isActive: showFocus)
-                    .frame(width: cardWidth, height: cardHeight)
-                    .clipped()
-            } else {
-                CachedRemoteImage(url: url, displayLength: max(cardWidth, cardHeight)) { image in
-                    if usesLogoCoverPresentation {
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .padding(.horizontal, cardWidth * 0.10)
-                            .padding(.vertical, cardHeight * 0.10)
-                    } else {
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
+            ZStack {
+                if isCoverGifURL(url) {
+                    AnimatedRemoteGIFView(urlString: url.absoluteString, isActive: showFocus)
+                        .frame(width: cardWidth, height: cardHeight)
+                        .clipped()
+                } else {
+                    CachedRemoteImage(url: url, displayLength: max(cardWidth, cardHeight)) { image in
+                        if usesLogoCoverPresentation {
+                            image
+                                .resizable()
+                                .scaledToFit()
+                                .padding(.horizontal, cardWidth * 0.10)
+                                .padding(.vertical, cardHeight * 0.10)
+                        } else {
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        }
+                    } placeholder: {
+                        emptyCoverFill
                     }
-                } placeholder: {
-                    emptyCoverFill
                 }
+                focusGifOverlay
             }
-            focusGifOverlay
+            .frame(width: cardWidth, height: cardHeight)
+            .clipped()
+            .clipShape(cardShape)
         }
         .frame(width: cardWidth, height: cardHeight)
-        .clipped()
-        .clipShape(cardShape)
         .overlay(cardShape.stroke(focusedBorderColor, lineWidth: focusedBorderWidth))
         .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius)
     }

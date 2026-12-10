@@ -1,5 +1,7 @@
 import XCTest
 import Foundation
+import SwiftUI
+import UIKit
 @testable import NuvioTV
 
 final class SearchHistoryTests: XCTestCase {
@@ -149,6 +151,7 @@ final class SearchHistoryTests: XCTestCase {
 private final class ControllableLifecycleRepository: MockCatalogRepository {
     var searchHandler: ((String) async throws -> [NuvioMeta])?
     var searchOutcomeHandler: ((String) async throws -> CatalogSearchOutcome)?
+    var searchProgressivelyHandler: ((String) -> AsyncThrowingStream<CatalogSearchProgress, Error>)?
     var refreshMetadataHandler: ((String, String) async throws -> NuvioMeta)?
     var browseDiscoverHandler: ((DiscoverCatalogOption, Int, String?) async throws -> CatalogPage)?
 
@@ -176,6 +179,13 @@ private final class ControllableLifecycleRepository: MockCatalogRepository {
             return try await searchOutcomeHandler(query)
         }
         return try await super.searchWithOutcome(query: query)
+    }
+
+    override func searchProgressively(query: String) -> AsyncThrowingStream<CatalogSearchProgress, Error> {
+        if let searchProgressivelyHandler {
+            return searchProgressivelyHandler(query)
+        }
+        return super.searchProgressively(query: query)
     }
 
     override func refreshMetadata(id: String, type: String) async throws -> NuvioMeta {
@@ -1349,6 +1359,290 @@ final class SearchAndDiscoverLifecycleTests: XCTestCase {
         XCTAssertTrue(viewModel.results.isEmpty)
     }
 
+    func testProgressiveSearchYieldsFastSourceBeforeSlowSourceCompletes() async throws {
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousProfileIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        let testProfileID = "search-progressive-\(UUID().uuidString)"
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        let defaults = ProfileSettings.store(for: testProfileID)
+        let fastManifestURL = URL(string: "https://fast-progressive.invalid/manifest.json")!
+        let slowManifestURL = URL(string: "https://slow-progressive.invalid/manifest.json")!
+        let sessionConfiguration = URLSessionConfiguration.ephemeral
+        sessionConfiguration.protocolClasses = [SearchManifestFixtureURLProtocol.self]
+        let fixtureSession = URLSession(configuration: sessionConfiguration)
+        await StremioManifestDataCache.shared.clear()
+        await StremioManifestDataCache.shared.setSessionForTesting(fixtureSession)
+        CinemetaCatalogRepository.setNetworkSessionForTesting(fixtureSession)
+        CinemetaCatalogRepository.setConfiguredStreamAddonPreferences(
+            [
+                StreamAddonPreference(url: fastManifestURL.absoluteString, enabled: true),
+                StreamAddonPreference(url: slowManifestURL.absoluteString, enabled: true)
+            ],
+            in: defaults,
+            isLocalEdit: false
+        )
+        CinemetaCatalogRepository.setCinemetaDisabled(true, in: defaults)
+        func resetFixtureSession() async {
+            await StremioManifestDataCache.shared.setSessionForTesting(nil)
+            await StremioManifestDataCache.shared.clear()
+            CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
+            fixtureSession.invalidateAndCancel()
+        }
+        defer {
+            SearchManifestFixtureURLProtocol.reset()
+            CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
+            fixtureSession.invalidateAndCancel()
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(testProfileID)")
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousProfileIsPrimary)
+            } else {
+                ProfileSettings.clearActiveProfile()
+            }
+        }
+
+        let fastManifest = Data(#"{"id":"fast.progressive","name":"Fast","types":["movie"],"catalogs":[{"type":"movie","id":"search","extra":[{"name":"search","isRequired":true}]}]}"#.utf8)
+        let slowManifest = Data(#"{"id":"slow.progressive","name":"Slow","types":["movie"],"catalogs":[{"type":"movie","id":"search","extra":[{"name":"search","isRequired":true}]}]}"#.utf8)
+        let fastCatalog = Data(#"{"metas":[{"id":"tt0000001","name":"Fast Title","type":"movie"}]}"#.utf8)
+        let slowCatalog = Data(#"{"metas":[{"id":"tt0000002","name":"Slow Title","type":"movie"}]}"#.utf8)
+        SearchManifestFixtureURLProtocol.install { request in
+            guard let url = request.url else { return nil }
+            switch (url.host, url.path) {
+            case ("fast-progressive.invalid", "/manifest.json"):
+                return .init(statusCode: 200, data: fastManifest)
+            case ("slow-progressive.invalid", "/manifest.json"):
+                return .init(statusCode: 200, data: slowManifest)
+            case ("fast-progressive.invalid", "/catalog/movie/search/search=Matrix.json"):
+                return .init(statusCode: 200, data: fastCatalog)
+            case ("slow-progressive.invalid", "/catalog/movie/search/search=Matrix.json"):
+                return .init(statusCode: 200, data: slowCatalog, delay: 0.7)
+            default:
+                return .init(statusCode: 404, data: Data())
+            }
+        }
+
+        let startedAt = Date()
+        var firstPartialDuration: TimeInterval?
+        var events: [CatalogSearchProgress] = []
+        do {
+            for try await progress in CinemetaCatalogRepository().searchProgressively(query: "Matrix") {
+                if !progress.isFinal && firstPartialDuration == nil {
+                    firstPartialDuration = Date().timeIntervalSince(startedAt)
+                }
+                events.append(progress)
+            }
+        } catch {
+            await resetFixtureSession()
+            throw error
+        }
+        await resetFixtureSession()
+
+        XCTAssertNotNil(firstPartialDuration)
+        XCTAssertLessThan(firstPartialDuration ?? 99, 0.4)
+        XCTAssertGreaterThanOrEqual(events.count, 2)
+        XCTAssertFalse(events[0].isFinal)
+        XCTAssertEqual(events[0].results.map(\.id), ["tt0000001"])
+        let final = try XCTUnwrap(events.last)
+        XCTAssertTrue(final.isFinal)
+        XCTAssertTrue(final.isComplete)
+        XCTAssertEqual(final.results.map(\.id), ["tt0000001", "tt0000002"])
+    }
+
+    @MainActor
+    func testSearchViewModelsSurfaceProgressiveResultsWhileStillLoading() async throws {
+        let previousRecentSearches = UserDefaults.standard.object(forKey: SearchHistoryStore.storageKey)
+        defer { restoreRecentSearches(previousRecentSearches) }
+
+        let searchRepo = ControllableLifecycleRepository()
+        try await assertProgressiveResultsSurfaceWhileLoading(
+            SearchViewModel(repository: searchRepo, searchTimeout: 3),
+            repository: searchRepo
+        )
+
+        let netflixRepo = ControllableLifecycleRepository()
+        try await assertProgressiveResultsSurfaceWhileLoading(
+            NetflixSearchViewModel(repository: netflixRepo, searchTimeout: 3),
+            repository: netflixRepo
+        )
+    }
+
+    @MainActor
+    private func assertProgressiveResultsSurfaceWhileLoading(
+        _ viewModel: any SearchLifecycleModel,
+        repository: ControllableLifecycleRepository
+    ) async throws {
+        let streamStarted = expectation(description: "progressive stream started")
+        let allowFinal = expectation(description: "allow final yield")
+        repository.searchProgressivelyHandler = { _ in
+            AsyncThrowingStream { continuation in
+                let task = Task {
+                    streamStarted.fulfill()
+                    continuation.yield(CatalogSearchProgress(
+                        results: [self.completeSearchMeta(id: "fast_1", name: "Fast One", type: "movie")],
+                        isFinal: false,
+                        isComplete: false
+                    ))
+                    await self.fulfillment(of: [allowFinal], timeout: 3)
+                    continuation.yield(CatalogSearchProgress(
+                        results: [
+                            self.completeSearchMeta(id: "fast_1", name: "Fast One", type: "movie"),
+                            self.completeSearchMeta(id: "slow_2", name: "Slow Two", type: "movie")
+                        ],
+                        isFinal: true,
+                        isComplete: true
+                    ))
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+
+        viewModel.searchText = "Matrix"
+        await fulfillment(of: [streamStarted], timeout: 2)
+
+        let partialDeadline = Date().addingTimeInterval(2)
+        while viewModel.results.map(\.id) != ["fast_1"] && Date() < partialDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(viewModel.results.map(\.id), ["fast_1"])
+        XCTAssertTrue(viewModel.isLoading)
+
+        allowFinal.fulfill()
+        try await waitForSearchToFinish(viewModel)
+        XCTAssertEqual(viewModel.results.map(\.id), ["fast_1", "slow_2"])
+        XCTAssertFalse(viewModel.isLoading)
+    }
+
+    @MainActor
+    func testSearchViewModelsKeepPreviousResultsVisibleWhileTypingForwardAndClearOnUnrelatedQuery() async throws {
+        let previousRecentSearches = UserDefaults.standard.object(forKey: SearchHistoryStore.storageKey)
+        defer { restoreRecentSearches(previousRecentSearches) }
+
+        let searchRepo = ControllableLifecycleRepository()
+        try await assertPrefixResultsRetainedWhileTypingForward(
+            SearchViewModel(repository: searchRepo, searchTimeout: 3),
+            repository: searchRepo
+        )
+
+        let netflixRepo = ControllableLifecycleRepository()
+        try await assertPrefixResultsRetainedWhileTypingForward(
+            NetflixSearchViewModel(repository: netflixRepo, searchTimeout: 3),
+            repository: netflixRepo
+        )
+    }
+
+    @MainActor
+    private func assertPrefixResultsRetainedWhileTypingForward(
+        _ viewModel: any SearchLifecycleModel,
+        repository: ControllableLifecycleRepository
+    ) async throws {
+        let matStarted = expectation(description: "Mat search started")
+        let matrixStarted = expectation(description: "Matrix search started")
+        let allowMatrixFinish = expectation(description: "allow Matrix finish")
+
+        repository.searchProgressivelyHandler = { query in
+            AsyncThrowingStream { continuation in
+                let task = Task {
+                    if query == "Mat" {
+                        matStarted.fulfill()
+                        continuation.yield(CatalogSearchProgress(
+                            results: [self.completeSearchMeta(id: "mat_1", name: "Matilda", type: "movie")],
+                            isFinal: true,
+                            isComplete: true
+                        ))
+                        continuation.finish()
+                    } else if query == "Matrix" {
+                        matrixStarted.fulfill()
+                        await self.fulfillment(of: [allowMatrixFinish], timeout: 3)
+                        continuation.yield(CatalogSearchProgress(
+                            results: [self.completeSearchMeta(id: "matrix_1", name: "The Matrix", type: "movie")],
+                            isFinal: true,
+                            isComplete: true
+                        ))
+                        continuation.finish()
+                    } else {
+                        continuation.yield(CatalogSearchProgress(results: [], isFinal: true, isComplete: true))
+                        continuation.finish()
+                    }
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+
+        viewModel.searchText = "Mat"
+        await fulfillment(of: [matStarted], timeout: 2)
+        try await waitForSearchToFinish(viewModel)
+        XCTAssertEqual(viewModel.results.map(\.id), ["mat_1"])
+
+        viewModel.searchText = "Matrix"
+        XCTAssertEqual(viewModel.results.map(\.id), ["mat_1"], "prefix results stay visible while debouncing")
+        XCTAssertTrue(viewModel.isLoading)
+
+        await fulfillment(of: [matrixStarted], timeout: 2)
+        XCTAssertEqual(viewModel.results.map(\.id), ["mat_1"], "prefix results stay visible while loading")
+        allowMatrixFinish.fulfill()
+        try await waitForSearchToFinish(viewModel)
+        XCTAssertEqual(viewModel.results.map(\.id), ["matrix_1"])
+
+        // Switching to an unrelated query clears previous results immediately.
+        viewModel.searchText = "Dune"
+        XCTAssertTrue(viewModel.results.isEmpty)
+        XCTAssertTrue(viewModel.isLoading)
+        try await waitForSearchToFinish(viewModel)
+    }
+
+    @MainActor
+    func testSearchViewModelsPreserveProgressiveResultsOnTimeout() async throws {
+        let previousRecentSearches = UserDefaults.standard.object(forKey: SearchHistoryStore.storageKey)
+        defer { restoreRecentSearches(previousRecentSearches) }
+
+        let searchRepo = ControllableLifecycleRepository()
+        try await assertProgressiveResultsSurviveTimeout(
+            SearchViewModel(repository: searchRepo, searchTimeout: 0.15),
+            repository: searchRepo
+        )
+
+        let netflixRepo = ControllableLifecycleRepository()
+        try await assertProgressiveResultsSurviveTimeout(
+            NetflixSearchViewModel(repository: netflixRepo, searchTimeout: 0.15),
+            repository: netflixRepo
+        )
+    }
+
+    @MainActor
+    private func assertProgressiveResultsSurviveTimeout(
+        _ viewModel: any SearchLifecycleModel,
+        repository: ControllableLifecycleRepository
+    ) async throws {
+        let streamStarted = expectation(description: "timeout stream started")
+        repository.searchProgressivelyHandler = { _ in
+            AsyncThrowingStream { continuation in
+                let task = Task {
+                    streamStarted.fulfill()
+                    continuation.yield(CatalogSearchProgress(
+                        results: [self.completeSearchMeta(id: "fast_timeout_1", name: "Fast Result", type: "movie")],
+                        isFinal: false,
+                        isComplete: false
+                    ))
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+
+        viewModel.performSearch(query: "TimeoutPartial")
+        await fulfillment(of: [streamStarted], timeout: 2)
+
+        let partialDeadline = Date().addingTimeInterval(1)
+        while viewModel.results.map(\.id) != ["fast_timeout_1"] && Date() < partialDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await waitForSearchToFinish(viewModel)
+        XCTAssertEqual(viewModel.results.map(\.id), ["fast_timeout_1"])
+        XCTAssertNil(viewModel.error)
+        XCTAssertFalse(viewModel.isLoading)
+    }
+
     @MainActor
     func testDiscoverReloadCancelsInFlightPaginationAndGuardsState() async throws {
         let repo = ControllableLifecycleRepository()
@@ -2001,6 +2295,43 @@ final class SearchProfileSwitchTests: XCTestCase {
         XCTAssertEqual(posts, 0)
         ProfileSettings.setActiveProfile(profileB, isPrimary: false)
         XCTAssertEqual(posts, 1)
+    }
+}
+
+final class NativeSearchKeyboardHostTests: XCTestCase {
+    func testCollapsedSearchBarRetainsTypedQueryAndNonZeroHeightWhenKeyboardDismissed() {
+        let withQuery = NativeSearchKeyboardHost.collapsedBarContent(
+            text: "Inception",
+            prompt: "Search movies & series"
+        )
+        XCTAssertEqual(withQuery.displayText, "Inception")
+        XCTAssertFalse(withQuery.isPlaceholder)
+
+        let emptyQuery = NativeSearchKeyboardHost.collapsedBarContent(
+            text: "   ",
+            prompt: "Rechercher des films et séries"
+        )
+        XCTAssertEqual(emptyQuery.displayText, "Rechercher des films et séries")
+        XCTAssertTrue(emptyQuery.isPlaceholder)
+    }
+
+    @MainActor
+    func testCollapsedSearchHostRendersVisibleContainerHeightInUIHostingController() {
+        var text = "Inception"
+        var isPresented = false
+        let hostView = NativeSearchKeyboardHost(
+            text: Binding(get: { text }, set: { text = $0 }),
+            prompt: "Search movies & series",
+            isPresented: Binding(get: { isPresented }, set: { isPresented = $0 }),
+            isDisabled: false
+        )
+        XCTAssertGreaterThan(hostView.bodyHeight, 100)
+
+        let controller = UIHostingController(rootView: hostView)
+        controller.view.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let measured = controller.sizeThatFits(in: CGSize(width: 1920, height: 1080))
+        XCTAssertGreaterThanOrEqual(measured.height, hostView.bodyHeight)
+        XCTAssertEqual(measured.width, 1920, accuracy: 1.0)
     }
 }
 

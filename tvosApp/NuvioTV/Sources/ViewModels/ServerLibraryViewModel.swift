@@ -7,7 +7,7 @@ import Combine
 @MainActor
 final class ServerLibraryViewModel: ObservableObject {
     enum Source: String, CaseIterable, Identifiable {
-        case plex, jellyfin, smb
+        case plex, jellyfin, emby, smb
 
         var id: String { rawValue }
 
@@ -15,6 +15,7 @@ final class ServerLibraryViewModel: ObservableObject {
             switch self {
             case .plex: return "Plex"
             case .jellyfin: return "Jellyfin"
+            case .emby: return "Emby"
             case .smb: return "SMB"
             }
         }
@@ -138,26 +139,34 @@ final class ServerLibraryViewModel: ObservableObject {
 
     private static func jellyfinGroups() -> [Group] {
         let index = JellyfinLibraryIndex.shared
-        let fallbackTitle = L10n.string("home_jellyfin_titles", fallback: "Jellyfin")
+        let jellyfinFallbackTitle = L10n.string("home_jellyfin_titles", fallback: "Jellyfin")
+        let embyFallbackTitle = L10n.string("home_emby_titles", fallback: "Emby")
         let titles = index.titles()
         let grouped = Dictionary(grouping: titles) { "\($0.serverID):\($0.libraryID ?? "")" }
-        let serverOrder = Dictionary(uniqueKeysWithValues: JellyfinServerStore.shared.servers.enumerated().map {
+        let servers = JellyfinServerStore.shared.servers
+        let serverOrder = Dictionary(uniqueKeysWithValues: servers.enumerated().map {
             ($0.element.id, $0.offset)
         })
+        let serverKindByID = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0.serverKind) })
         return grouped.keys
             .sorted { lhs, rhs in
                 let l = grouped[lhs]!.first!, r = grouped[rhs]!.first!
                 let lo = serverOrder[l.serverID] ?? Int.max, ro = serverOrder[r.serverID] ?? Int.max
                 if lo != ro { return lo < ro }
-                return (l.libraryName ?? fallbackTitle, lhs) < (r.libraryName ?? fallbackTitle, rhs)
+                let lFallback = serverKindByID[l.serverID] == .emby ? embyFallbackTitle : jellyfinFallbackTitle
+                let rFallback = serverKindByID[r.serverID] == .emby ? embyFallbackTitle : jellyfinFallbackTitle
+                return (l.libraryName ?? lFallback, lhs) < (r.libraryName ?? rFallback, rhs)
             }
             .compactMap { key -> Group? in
                 guard let titles = grouped[key], let first = titles.first else { return nil }
                 let metas = titles.compactMap { index.meta(for: $0) }
                 guard !metas.isEmpty else { return nil }
+                let kind = serverKindByID[first.serverID] ?? .jellyfin
+                let source: Source = kind == .emby ? .emby : .jellyfin
+                let fallbackTitle = kind == .emby ? embyFallbackTitle : jellyfinFallbackTitle
                 return Group(
-                    id: "jellyfin:\(key)",
-                    source: .jellyfin,
+                    id: "\(kind.rawValue):\(key)",
+                    source: source,
                     title: first.libraryName ?? fallbackTitle,
                     items: metas
                 )

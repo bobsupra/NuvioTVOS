@@ -1,4 +1,7 @@
 import Foundation
+import AetherLibavformat
+import AetherLibavcodec
+import AetherLibavutil
 
 extension HLSVideoEngine {
 
@@ -83,7 +86,7 @@ extension HLSVideoEngine {
         sourceReopenable: Bool
     ) -> Bool {
         switch reason {
-        case .segmentStall:
+        case .segmentStall, .decryptionRefused:
             return true
         case .sourceReplay, .eof, .readError, .keyframeStarvation:
             return !sourceReopenable
@@ -111,6 +114,15 @@ extension HLSVideoEngine {
         if sourceReopenableByURL { return .url }
         if hasCustomSourceReopenFactory { return .customFactory }
         return .none
+    }
+
+    var activeLiveReopenTransport: LiveReopenTransport {
+        restartLock.withLock {
+            Self.liveReopenTransport(
+                sourceReopenableByURL: sourceReopenableByURL,
+                hasCustomSourceReopenFactory: customSourceReopenFactory != nil && sideAudioDemuxer == nil
+            )
+        }
     }
 
     /// Shared budget for both live recovery arms (in-place muxer rebuild, reopen): bounded by PROGRESS,
@@ -171,9 +183,7 @@ extension HLSVideoEngine {
     /// AE#627: the engine's answer to `onLiveJoinWithoutEntryPoint` when the software path is not on
     /// offer. The reopens this skipped would have ended here too, a minute later.
     func giveUpLiveJoinWithoutEntryPoint() {
-        escalateLiveReopenExhaustion(transport: Self.liveReopenTransport(
-            sourceReopenableByURL: sourceReopenableByURL,
-            hasCustomSourceReopenFactory: customSourceReopenFactory != nil))
+        escalateLiveReopenExhaustion(transport: activeLiveReopenTransport)
     }
 
     /// The whole escalation, so the two exhaustion sites (barren-cycle cap, reopen attempt cap)
@@ -202,8 +212,9 @@ extension HLSVideoEngine {
     /// consumer item or cache; the host owns the delay between exhausted recovery rounds.
     func retryLiveSourceRecovery() -> Bool {
         restartLock.lock()
-        let transport = Self.liveReopenTransport(sourceReopenableByURL: sourceReopenableByURL,
-            hasCustomSourceReopenFactory: customSourceReopenFactory != nil)
+        let transport = Self.liveReopenTransport(
+            sourceReopenableByURL: sourceReopenableByURL,
+            hasCustomSourceReopenFactory: customSourceReopenFactory != nil && sideAudioDemuxer == nil)
         guard isLiveSession, !liveSourceRequiresNegotiation, let current = producer,
               liveRecoveryHasVerifiedReplay || (provider?.liveContinuationPoint().nextIndex ?? 0) > 0,
               transport != .none else {
@@ -325,6 +336,16 @@ extension HLSVideoEngine {
         // request within the forward-wait window of the dead producer's front: the wedge detector
         // died with the pump and the provider's restart escalation judged by index distance alone,
         // so the tail request parked 30 s at a time into -12889 (rrgomes' seg719 trace).
+        if case .decryptionRefused(let kind) = reason, !isLiveSession {
+            EngineLog.emit(
+                "[HLSVideoEngine] AE#1180 the pump met a sample the keys do not cover (\(kind.rawValue)); "
+                + "a revive would read it again, surfacing it",
+                category: .session
+            )
+            let error: AetherEngineError = kind == .encryptedWithoutKey ? .encryptedWithoutKey : .decryptionFailed
+            surfaceVODSourceFailure(-1, error.errorDescription ?? kind.rawValue, kind: kind)
+            return
+        }
         if case .readError(let code) = reason, !isLiveSession {
             // A sequential origin admits no revive: the fresh demuxer can only reopen from byte 0
             // and then fails its anchor seek on the non-seekable pb, burning a connection slot on
@@ -390,15 +411,15 @@ extension HLSVideoEngine {
             return
         }
         guard isLiveSession else { return }
-        let reopenTransport = Self.liveReopenTransport(
-            sourceReopenableByURL: sourceReopenableByURL,
-            hasCustomSourceReopenFactory: customSourceReopenFactory != nil)
+        let reopenTransport = activeLiveReopenTransport
         if Self.shouldHaltLiveProduction(reason: reason, sourceReopenable: reopenTransport != .none) {
             provider?.markLiveProductionHalted()
         }
         switch reason {
-        case .stopRequested, .muxerFailed, .backpressureWedge, .needsAudioSampleEntryPrime, .videoConfigurationChanged:
-            // muxerFailed and needsAudioSampleEntryPrime never reach here (their arms above return first).
+        case .stopRequested, .muxerFailed, .backpressureWedge, .needsAudioSampleEntryPrime, .videoConfigurationChanged,
+             .decryptionRefused:
+            // muxerFailed, needsAudioSampleEntryPrime and decryptionRefused never reach here (their arms
+            // above return first).
             return
         case .sourceReplay:
             if reopenTransport == .none {
@@ -1247,9 +1268,7 @@ extension HLSVideoEngine {
 
     private func performLiveReopen(failedProducer: HLSSegmentProducer) async {
         guard retireLiveSourceConnection(failedProducer: failedProducer) else { return }
-        let transport = Self.liveReopenTransport(
-            sourceReopenableByURL: sourceReopenableByURL,
-            hasCustomSourceReopenFactory: customSourceReopenFactory != nil)
+        let transport = activeLiveReopenTransport
         for attempt in 1...Self.liveReopenMaxAttempts {
             guard currentProducerIs(failedProducer) else { return }
 
@@ -1287,6 +1306,8 @@ extension HLSVideoEngine {
                     }
                     freshReader = vend.reader
                     try dem.open(reader: vend.reader, formatHint: vend.formatHint, profile: openProfile, isLive: true)
+                    // Live reopen reuses the muxed producer layout and never attaches a companion side demuxer.
+                    (vend.reader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
                 case .none:
                     return  // handlePumpFinished already delegated this exit to host retune
                 }
@@ -1296,6 +1317,7 @@ extension HLSVideoEngine {
                     category: .session
                 )
                 dem.close()
+                (freshReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
                 freshReader?.close()
                 continue
             }
@@ -1307,11 +1329,16 @@ extension HLSVideoEngine {
                     category: .session
                 )
                 dem.close()
+                (freshReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
                 freshReader?.close()
                 continue
             }
+            if let audio = savedAudioConfig, sideAudioDemuxer == nil {
+                applyLiveEmptyAACDefaultIfNeeded(dem, streamIndex: audio.sourceStreamIndex)
+            }
             guard reopenedTrackLayoutMatches(dem, failedProducer: failedProducer) else {
                 dem.close()
+                (freshReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
                 freshReader?.close()
                 // Saved muxer parameters and packet timestamps cannot describe a new layout.
                 if currentProducerIs(failedProducer) {
@@ -1353,6 +1380,33 @@ extension HLSVideoEngine {
         return true
     }
 
+    /// Live MPEG-TS probe (KiKA repro): `find_stream_info` (especially under `fpsProbeSize = 6`) can
+    /// finish before decoding an audio frame, leaving `sample_rate == 0`. Fill 48 kHz stereo AAC-LC
+    /// on both initial `prepare()` and `performLiveReopen` so ASC synthesis, stream-copy, and
+    /// `reopenedTrackLayoutMatches` agree across reopens.
+    func applyLiveEmptyAACDefaultIfNeeded(_ demuxer: Demuxer, streamIndex: Int32) {
+        guard isLiveSession, streamIndex >= 0 else { return }
+        let repaired = demuxer.withStream(at: streamIndex) { audioStream -> Bool in
+            guard audioStream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_AAC,
+                  audioStream.pointee.codecpar.pointee.sample_rate == 0 else { return false }
+            audioStream.pointee.codecpar.pointee.sample_rate = 48000
+            if audioStream.pointee.codecpar.pointee.ch_layout.nb_channels <= 0 {
+                av_channel_layout_default(&audioStream.pointee.codecpar.pointee.ch_layout, 2)
+            }
+            if audioStream.pointee.codecpar.pointee.profile < 0 {
+                audioStream.pointee.codecpar.pointee.profile = 1 // FF_PROFILE_AAC_LOW
+            }
+            return true
+        }
+        if repaired == true {
+            EngineLog.emit(
+                "[HLSVideoEngine] audio: AAC stream had no codec parameters from the live "
+                + "probe; assuming 48 kHz stereo AAC-LC (Jellyfin live transcode default)",
+                category: .session
+            )
+        }
+    }
+
     func reopenedTrackLayoutMatches(_ dem: Demuxer, failedProducer: HLSSegmentProducer) -> Bool {
         restartLock.lock()
         defer { restartLock.unlock() }
@@ -1370,19 +1424,52 @@ extension HLSVideoEngine {
                     codec.width, codec.height)
         }
         guard let priorVideo, let nextVideo, priorVideo == nextVideo else { return false }
+        // fMP4 carries the parameter sets only in the init section, never in band, and the reopen keeps
+        // the saved ones. A live ingest reopen onto a changed init (the ingest ends its stream there)
+        // is a new layout unless the video configuration record is the same.
+        if customSourceReopenFactory != nil, previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
+            let priorRecord = previous.withStream(at: videoStreamIndex) { Self.codecConfigurationRecord($0) }
+            let nextRecord = dem.withStream(at: videoStreamIndex) { Self.codecConfigurationRecord($0) }
+            guard priorRecord == nextRecord else {
+                EngineLog.emit("[HLSVideoEngine] live reopen: fMP4 video configuration record changed", category: .session)
+                return false
+            }
+        }
         guard let audio = savedAudioConfig, sideAudioDemuxer == nil else { return true }
-        let priorAudio = previous.withStream(at: audio.sourceStreamIndex) { stream in
-            let codec = stream.pointee.codecpar.pointee
-            return (codec.codec_id, stream.pointee.time_base.num, stream.pointee.time_base.den,
-                    codec.sample_rate, codec.ch_layout.nb_channels)
+        let liveSession = isLiveSession
+        func audioSignature(_ source: Demuxer) -> (AVCodecID, Int32, Int32, Int32, Int32)? {
+            source.withStream(at: audio.sourceStreamIndex) { stream in
+                let codec = stream.pointee.codecpar.pointee
+                var sr = codec.sample_rate
+                var ch = codec.ch_layout.nb_channels
+                if liveSession, codec.codec_id == AV_CODEC_ID_AAC, sr == 0 {
+                    sr = 48000
+                    if ch <= 0 { ch = 2 }
+                }
+                return (codec.codec_id, stream.pointee.time_base.num, stream.pointee.time_base.den, sr, ch)
+            }
         }
-        let nextAudio = dem.withStream(at: audio.sourceStreamIndex) { stream in
-            let codec = stream.pointee.codecpar.pointee
-            return (codec.codec_id, stream.pointee.time_base.num, stream.pointee.time_base.den,
-                    codec.sample_rate, codec.ch_layout.nb_channels)
+        guard let priorAudio = audioSignature(previous),
+              let nextAudio = audioSignature(dem), priorAudio == nextAudio else { return false }
+        // The AAC AudioSpecificConfig of fMP4 also lives only in the init section: AAC-LC to HE-AAC at
+        // the same rate and channel count would otherwise be stream-copied under the saved config.
+        if customSourceReopenFactory != nil, previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
+            let priorRecord = previous.withStream(at: audio.sourceStreamIndex) { Self.codecConfigurationRecord($0) }
+            let nextRecord = dem.withStream(at: audio.sourceStreamIndex) { Self.codecConfigurationRecord($0) }
+            guard priorRecord == nextRecord else {
+                EngineLog.emit("[HLSVideoEngine] live reopen: fMP4 audio configuration changed", category: .session)
+                return false
+            }
         }
-        guard let priorAudio, let nextAudio else { return false }
-        return priorAudio == nextAudio
+        return true
+    }
+
+    /// The stream's codec extradata (avcC / hvcC record, or an audio codec's config) as bytes, empty
+    /// when it has none.
+    nonisolated static func codecConfigurationRecord(_ stream: UnsafeMutablePointer<AVStream>) -> Data {
+        guard let codec = stream.pointee.codecpar, let extradata = codec.pointee.extradata,
+              codec.pointee.extradata_size > 0 else { return Data() }
+        return Data(bytes: extradata, count: Int(codec.pointee.extradata_size))
     }
 
     /// NSLock unavailable from async contexts; this synchronous helper wraps the check.

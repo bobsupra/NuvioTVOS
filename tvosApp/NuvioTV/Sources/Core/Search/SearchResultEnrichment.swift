@@ -27,9 +27,13 @@ enum SearchResultEnrichment {
 
     static func hasIncompleteLeadingResults(_ results: [NuvioMeta]) -> Bool {
         results
-            .filter { !isAniListCard($0) }
+            .filter { !isAniListCard($0) && !isPortalVODCard($0) }
             .prefix(maxResultsToEnrich)
             .contains { $0.needsSearchMetadataEnrichment }
+    }
+
+    static func isPortalVODCard(_ meta: NuvioMeta) -> Bool {
+        IPTVVODItem.isPortalVODContentID(meta.id)
     }
 
     /// Settings → Integrations → AniList: AniList's cards come complete from AniList and keep
@@ -55,7 +59,7 @@ enum SearchResultEnrichment {
         let aniListCards = results.filter(isAniListCard)
         let deduplicatedResults = CinemetaCatalogRepository.deduplicatedSearchResults(results.filter { !isAniListCard($0) })
         let candidateIndices = Array(deduplicatedResults.indices.prefix(maxResultsToEnrich))
-            .filter { deduplicatedResults[$0].needsSearchMetadataEnrichment }
+            .filter { !isPortalVODCard(deduplicatedResults[$0]) && deduplicatedResults[$0].needsSearchMetadataEnrichment }
         guard !candidateIndices.isEmpty else { return aniListCards + deduplicatedResults }
 
         var enriched = deduplicatedResults

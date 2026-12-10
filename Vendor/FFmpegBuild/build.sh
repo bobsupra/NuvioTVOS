@@ -12,7 +12,7 @@
 #
 set -eo pipefail  # pipefail so `... | tail -N` doesn't swallow configure/make errors
 
-FFMPEG_VERSION="n8.1.3"
+FFMPEG_VERSION="n9.1"
 FFMPEG_REPO="https://github.com/FFmpeg/FFmpeg.git"
 DAV1D_VERSION="1.5.5"
 DAV1D_REPO="https://code.videolan.org/videolan/dav1d.git"
@@ -110,20 +110,17 @@ patch_ffmpeg_yadif_videotoolbox() {
     # AetherEngine #1101. vf_yadif_videotoolbox.m committed a command buffer and waited for it
     # once per plane, so an NV12 or P010 frame went to the GPU twice and the decode thread
     # waited twice. The patch puts both planes into one command buffer with one wait (output
-    # unchanged, framemd5-identical; 2.34 -> 1.86 ms per 1080p field on an M1). It also carries
-    # the older autorelease fix: commandBuffer / computeCommandEncoder are +0 under FFmpeg's
-    # non-ARC build and upstream released them by hand, which crashed host apps whose GCD
-    # queues pop their pool at session teardown (EXC_BAD_ACCESS in
-    # AutoreleasePoolPage::releaseUntil). Since 3.19.2 the patch is FFmpeg PR 26244 as
-    # reviewed upstream, ported to n8.1.3, which also clears a reused output buffer's
-    # attachments and drops the field attachments.
+    # unchanged, framemd5-identical; 2.34 -> 1.86 ms per 1080p field on an M1). Two fixes it
+    # carried on n8.1.3 are upstream in n9.1: the autorelease fix (7f2e5cdd7c; commandBuffer /
+    # computeCommandEncoder are +0 under FFmpeg's non-ARC build and were released by hand,
+    # EXC_BAD_ACCESS in AutoreleasePoolPage::releaseUntil at session teardown) and the stop on a
+    # failed texture creation (6dcbe26a7a). The patch
+    # is FFmpeg PR 26244 as reviewed upstream, its commits applied to n9.1 unchanged, which
+    # also clears a reused output buffer's attachments and drops the field attachments, plus
+    # a range fallback for the output pool that upstream gets with a later factoring patch.
     local F="${FFMPEG_SRC}/libavfilter/vf_yadif_videotoolbox.m"
     local P="${SCRIPT_DIR}/patches/yadif-videotoolbox-one-submission.patch"
-    grep -q "filter_planes" "${F}" && return
-    # A tree patched by an older build carries the inline perl edit that came before this patch.
-    if grep -q "See FFmpegBuild build.sh patch_ffmpeg\." "${F}"; then
-        git -C "${FFMPEG_SRC}" checkout -- libavfilter/vf_yadif_videotoolbox.m
-    fi
+    grep -q "out_vt->color_range = ctx->inputs\[0\]->color_range" "${F}" && return
     echo "→ Patching FFmpeg: yadif_videotoolbox sends each frame to the GPU once (AetherEngine #1101)"
     git -C "${FFMPEG_SRC}" apply "${P}" || {
         echo "ERROR: yadif_videotoolbox patch did not apply (upstream source changed?)"
@@ -156,94 +153,6 @@ s#               ctx->presentation\.palette_id\);\n        avsubtitle_free\(sub\
 ' "${F}"
     if ! grep -q "pgs-missing-palette" "${F}"; then
         echo "ERROR: pgssubdec missing-palette patch did not apply (upstream source changed?)"
-        exit 1
-    fi
-}
-
-patch_ffmpeg_vc1_parser() {
-    # AetherEngine #490 (FFmpeg PR 24458). libavformat closes and reopens the parser on
-    # every reposition (ff_read_frame_flush), and vc1_parser.c never seeds its VC1Context
-    # from avctx->extradata the way vc1_decode_init does. So after a seek the context has
-    # profile 0 and max_coded_width/height 0 until an in-stream sequence header happens to
-    # pass, and an entry point landing there is read at the wrong bit offset: hrd_full[]
-    # precedes coded_size_flag only when the sequence header set hrd_param_flag, which a
-    # zeroed context cannot know. The bit taken for coded_size_flag is then the top bit of
-    # hrd_full[0], the leaky bucket fullness at that entry point, so a bucket below half
-    # full falls back to the zero pair ("Picture size 0x0 is invalid") and one above half
-    # takes a coded size out of the following payload, silently. The same context also
-    # sends an advanced profile frame header through the simple/main reader, so pict_type
-    # and repeat_pict, which libavformat turns into the packet key flag and the packet
-    # duration, come out of the wrong reader after every seek.
-    local F="${FFMPEG_SRC}/libavcodec/vc1_parser.c"
-    grep -q "vc1_parse_extradata" "${F}" && return
-    echo "→ Patching FFmpeg: seed the VC-1 parse context from extradata (AetherEngine #490)"
-    local SEED
-    SEED=$(cat <<'VC1SEEDEOF'
-/**
- * Seed the parse context from extradata, the way the decoder does at init.
- *
- * libavformat closes and reopens the parser on every reposition
- * (ff_read_frame_flush()), so each seek starts from a zeroed VC1Context: profile
- * reads as simple, and max_coded_width/max_coded_height as zero, until an
- * in-stream sequence header happens to pass. An entry point reaching a context in
- * that state is read at the wrong bit offset, because whether hrd_full[] precedes
- * coded_size_flag is a property of the sequence header, and the size it then
- * falls back to is the zero pair.
- */
-static void vc1_parse_extradata(AVCodecParserContext *s, AVCodecContext *avctx)
-{
-    VC1ParseContext *vpc = s->priv_data;
-    const uint8_t *start, *end, *next;
-    uint8_t *buf2;
-    GetBitContext gb;
-
-    if (!avctx->extradata || avctx->extradata_size < 16)
-        return;
-
-    buf2 = av_mallocz(avctx->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
-    if (!buf2)
-        return;
-
-    vpc->v.s.avctx = avctx;
-    end   = avctx->extradata + avctx->extradata_size;
-    start = find_next_marker(avctx->extradata, end);
-    for (next = start; next < end; start = next) {
-        int size, buf2_size;
-
-        next = find_next_marker(start + 4, end);
-        size = next - start - 4;
-        if (size <= 0)
-            continue;
-        buf2_size = vpc->v.vc1dsp.vc1_unescape_buffer(start + 4, size, buf2);
-        if (init_get_bits8(&gb, buf2, buf2_size) < 0)
-            break;
-        switch (AV_RB32(start)) {
-        case VC1_CODE_SEQHDR:
-            if (ff_vc1_decode_sequence_header(avctx, &vpc->v, &gb) < 0)
-                goto done;
-            break;
-        case VC1_CODE_ENTRYPOINT:
-            if (ff_vc1_decode_entry_point(avctx, &vpc->v, &gb) < 0)
-                goto done;
-            break;
-        }
-    }
-
-done:
-    av_free(buf2);
-}
-
-VC1SEEDEOF
-)
-    VC1_SEED="${SEED}" perl -0777 -pi -e '
-s!\Q#include "libavutil/avassert.h"\E!#include "libavutil/avassert.h"\n#include "libavutil/mem.h"!;
-s!\Q    uint8_t prev_start_code;\E!    uint8_t prev_start_code;\n    uint8_t extradata_parsed;!;
-s!\Qstatic int vc1_parse(AVCodecParserContext *s,\E!$ENV{VC1_SEED} . qq{\n\n} . q{static int vc1_parse(AVCodecParserContext *s,}!e;
-s#\Q    int i = vpc->bytes_to_skip;\E\n#    int i = vpc->bytes_to_skip;\n\n    if (!vpc->extradata_parsed) {\n        vpc->extradata_parsed = 1;\n        vc1_parse_extradata(s, avctx);\n    }\n#;
-s!\Q    vpc->prev_start_code = 0;\E!    vpc->prev_start_code = 0;\n    vpc->extradata_parsed = 0;!;
-' "${F}"
-    if ! grep -q "vc1_parse_extradata" "${F}"; then
-        echo "ERROR: vc1_parser extradata seeding patch did not apply (upstream source changed?)"
         exit 1
     fi
 }
@@ -291,40 +200,6 @@ s#        if \(track->time_scale < 0\.01\) \{\n            av_log\(matroska->ctx
 ' "${F}"
     if ! grep -q "AetherEngine issue 145" "${F}"; then
         echo "ERROR: matroska TrackTimestampScale patch did not apply (upstream source changed?)"
-        exit 1
-    fi
-}
-
-patch_ffmpeg_dav1_tag() {
-    # AetherEngine #547. MP4RA registers 'dav1' as the AV1 sample entry that signals
-    # Dolby Vision, and Apple's HLS authoring spec requires it for Dolby Vision
-    # Profile 10.0, the AV1 analogue of HEVC Profile 5: an IPT-PQ-c2 signal with no
-    # compatible base layer, so 'av01' is not an alternative there. FFmpeg knows the
-    # tag in neither direction (checked against master, 2026-09-18). Two tables, and
-    # both are needed: isom_tags.c maps the sample entry back to a codec id, so
-    # without it a 'dav1' MP4 probes as "unknown codec"; movenc.c's codec_mp4_tags is
-    # what validate_codec_tag() checks a requested tag against, so without it
-    # avformat_write_header fails with EINVAL and our remux never starts. 'dvh1' sits
-    # in that second table for the HEVC side already, which is why Profile 5 works.
-    # The cross-compatible profiles (10.1 / 10.4) ride an 'av01' sample entry with
-    # SUPPLEMENTAL-CODECS and are unaffected.
-    # Upstream as 4c6d67fe0f (PR 24556, merged 2026-09-18), master only, no release/8.1
-    # backport. The early return below makes this a no-op once FFMPEG_VERSION carries
-    # it, so drop this function on the FFmpeg 9.x bump.
-    local T="${FFMPEG_SRC}/libavformat/isom_tags.c"
-    local M="${FFMPEG_SRC}/libavformat/movenc.c"
-    if grep -q "'d', 'a', 'v', '1'" "${T}" && grep -q "'d', 'a', 'v', '1'" "${M}"; then
-        return
-    fi
-    echo "→ Patching FFmpeg: accept the dav1 sample entry for AV1 Dolby Vision (AetherEngine #547)"
-    perl -0777 -pi -e '
-s#(\{ AV_CODEC_ID_AV1,  MKTAG\('"'"'a'"'"', '"'"'v'"'"', '"'"'0'"'"', '"'"'1'"'"'\) \}, /\* AV1 \*/\n)#$1    { AV_CODEC_ID_AV1,  MKTAG('"'"'d'"'"', '"'"'a'"'"', '"'"'v'"'"', '"'"'1'"'"') }, /* AV1-related Dolby Vision */\n#;
-' "${T}"
-    perl -0777 -pi -e '
-s#(\{ AV_CODEC_ID_AV1,             MKTAG\('"'"'a'"'"', '"'"'v'"'"', '"'"'0'"'"', '"'"'1'"'"'\) \},\n)#$1    { AV_CODEC_ID_AV1,             MKTAG('"'"'d'"'"', '"'"'a'"'"', '"'"'v'"'"', '"'"'1'"'"') },\n#;
-' "${M}"
-    if ! grep -q "'d', 'a', 'v', '1'" "${T}" || ! grep -q "'d', 'a', 'v', '1'" "${M}"; then
-        echo "ERROR: dav1 codec tag patch did not apply (upstream source changed?)"
         exit 1
     fi
 }
@@ -652,6 +527,10 @@ COMMON_FLAGS=(
     # it explicitly. The .metal kernel compiles at build time via
     # --metalcc / --metallib, overridden per slice in build_one.
     --enable-filter=bwdif_videotoolbox --enable-filter=yadif_videotoolbox --enable-filter=hwupload
+    # bwdecomb_videotoolbox (patch_ffmpeg_bwdecomb_videotoolbox, AetherEngine #1230) is an opt-in
+    # replacement for bwdif_videotoolbox that weaves blocks whose fields belong to one picture.
+    # It links bwdif_videotoolbox's metallib, so it needs that filter's patches.
+    --enable-filter=bwdecomb_videotoolbox
     --enable-metal
     --enable-videotoolbox --enable-audiotoolbox
     --enable-libdav1d
@@ -1469,44 +1348,15 @@ patch_ffmpeg_eac3_dec3() {
     #
     # 1. chan_loc was derived from chanmap with a plain shift and a five-bit mask,
     #    but chanmap is read MSB-first and chan_loc spans nine bits, so 5.1.2
-    #    (chanmap 0x0010 / 0xA010) came out as 0 instead of Lvh/Rvh (0x040). This is
-    #    upstream f10fdd6310, master only; the block is skipped once the pinned tag
-    #    carries it.
+    #    (chanmap 0x0010 / 0xA010) came out as 0 instead of Lvh/Rvh (0x040). Fixed
+    #    upstream in f10fdd6310, which n9.1 carries, so this function no longer
+    #    touches it.
     # 2. complexity_index_type_a (the ETSI TS 103 420 JOC extension) was taken from
     #    the independent substream only, and re-read on every packet. With the
     #    objects in the dependent frame it is 0 there, so the box lost the extension.
     #    It is now taken from every substream of the access unit and kept at its
     #    maximum, like data_rate. Proposed upstream as FFmpeg PR 24963.
     local F="${FFMPEG_SRC}/libavformat/movenc.c"
-    if ! grep -q "(hdr->channel_map >> (10 - j)) & 1" "${F}"; then
-        echo "→ Patching FFmpeg: dec3 chan_loc from a dependent substream's chanmap (upstream f10fdd6310, AetherEngine #728)"
-        perl -0777 -pi -e '
-s#\Q                if (hdr->channel_map_present)
-                    info->substream[parent].chan_loc |= (hdr->channel_map >> 5) & 0x1f;
-                else
-                    info->substream[parent].chan_loc |= hdr->channel_mode;
-\E#                if (hdr->channel_map_present) {
-                    /* chanmap is a 16-bit field read MSB-first, so flag index
-                     * i sits at bit (15 - i). chan_loc bits 0-7 carry flag
-                     * indices 5-12, i.e. chanmap bit (10 - j); index 13
-                     * (Lts/Rts) has no chan_loc bit, and chan_loc bit 8 carries
-                     * LFE2, index 14, chanmap bit 1. */
-                    for (int j = 0; j < 8; j++) {
-                        if ((hdr->channel_map >> (10 - j)) & 1)
-                            info->substream[parent].chan_loc |= 1 << j;
-                    }
-                    if ((hdr->channel_map >> 1) & 1)
-                        info->substream[parent].chan_loc |= 1 << 8;
-                } else {
-                    info->substream[parent].chan_loc |= hdr->channel_mode;
-                }
-#;
-' "${F}"
-        if ! grep -q "(hdr->channel_map >> (10 - j)) & 1" "${F}"; then
-            echo "ERROR: dec3 chan_loc patch did not apply (upstream source changed?)"
-            exit 1
-        fi
-    fi
     if grep -q "carried by a dependent substream" "${F}"; then
         return
     fi
@@ -1690,8 +1540,8 @@ patch_ffmpeg_bwdif_videotoolbox() {
     # bwdif's options and a Metal kernel doing bwdifdsp.c's integer arithmetic on integer samples
     # held in floats (exact up to 10 bits; deeper formats are refused). Its output equals CPU bwdif
     # frame for frame (framemd5, NV12 and P010, both modes, both parities). It submits each
-    # frame once, like the yadif_videotoolbox patch. Since 3.19.2 the patch is FFmpeg PR 26276
-    # as reviewed upstream, ported to n8.1.3 (without its docs and FATE tests).
+    # frame once, like the yadif_videotoolbox patch. The patch is FFmpeg PR 26276 as reviewed
+    # upstream, applied to n9.1 unchanged (without its docs, Changelog entry and FATE tests).
     local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox.patch"
     if [[ -f "${FFMPEG_SRC}/libavfilter/vf_bwdif_videotoolbox.m" ]]; then
         return
@@ -1699,6 +1549,44 @@ patch_ffmpeg_bwdif_videotoolbox() {
     echo "→ Patching FFmpeg: bwdif_videotoolbox, bwdif as a Metal kernel (AetherEngine #1102)"
     git -C "${FFMPEG_SRC}" apply "${P}" || {
         echo "ERROR: bwdif_videotoolbox patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_bwdif_videotoolbox_speed() {
+    # AetherEngine #1193, on top of patch_ffmpeg_bwdif_videotoolbox. The kernel reads its sources
+    # through integer views (R8Uint to RG16Uint) instead of unorm ones, and luma runs a one-lane
+    # kernel instead of a two-lane one whose second lane was thrown away. The math is unchanged,
+    # so the output still equals CPU bwdif frame for frame. GPU time per 1080i NV12 field went
+    # from 0.38 to 0.17 ms on an M1 Max. Waits for FFmpeg PR 26276 before it goes upstream. It is a
+    # diff on top of bwdif-videotoolbox.patch: when that patch goes, rebase this one onto upstream.
+    local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox-speed.patch"
+    if grep -q "deint_uv" "${FFMPEG_SRC}/libavfilter/metal/vf_bwdif_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdif_videotoolbox integer reads, one lane for luma (AetherEngine #1193)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdif_videotoolbox speed patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_bwdecomb_videotoolbox() {
+    # AetherEngine #1230, on top of patch_ffmpeg_bwdif_videotoolbox_speed. Adds bwdecomb and
+    # bwdecomb_videotoolbox, which are bwdif plus a per-block check that weaves a block's own two
+    # fields back together where they come from one picture (30p shows and progressive series sent
+    # as fields, film with offset field pairs). Every other block keeps bwdif's output. The GPU
+    # filter loads bwdif_videotoolbox's metallib, looks up its deint / deint_uv kernels by name and
+    # carries a copy of bwdif's deintParams struct. A change to either in the bwdif patches has to
+    # be made here too, and only the equality check in Tests/bwdecomb-videotoolbox/ catches it.
+    # The kernels sum with simd_sum, so the filter runs only on Apple7 (A14+) and Mac2 GPUs.
+    local P="${SCRIPT_DIR}/patches/bwdecomb-videotoolbox.patch"
+    if [[ -f "${FFMPEG_SRC}/libavfilter/vf_bwdecomb_videotoolbox.m" ]]; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdecomb_videotoolbox, bwdif that weaves fields from one picture (AetherEngine #1230)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdecomb_videotoolbox patch did not apply (upstream source changed?)"
         exit 1
     }
 }
@@ -1712,7 +1600,7 @@ patch_ffmpeg_vc1_frame_threads() {
     # reference picture waits for the rows it touches. Output equals single-threaded decoding
     # (FATE vc1 / wmv3-drm / mss2 at 1 to 16 threads, frame hashes across seeks). The patch is FFmpeg
     # PR 26273 after its fifth review round, ported to n8.1.3 (without its LoongArch fix and FATE
-    # tests).
+    # tests); the same patch applies to n9.1 unchanged.
     local P="${SCRIPT_DIR}/patches/vc1-frame-threads.patch"
     if grep -q "vc1_update_thread_context" "${FFMPEG_SRC}/libavcodec/vc1dec.c"; then
         return
@@ -1756,8 +1644,6 @@ patch_ffmpeg_yadif_videotoolbox
 patch_ffmpeg_pgssub
 patch_ffmpeg_visionos
 patch_ffmpeg_matroska_tts
-patch_ffmpeg_vc1_parser
-patch_ffmpeg_dav1_tag
 patch_ffmpeg_mpegts_mpeg1_probe
 patch_ffmpeg_eac3_dec3
 patch_ffmpeg_movenc_fragment_end
@@ -1768,6 +1654,8 @@ patch_ffmpeg_matroska_byte_seek_done
 patch_ffmpeg_mpegts_dovi_descriptor
 patch_ffmpeg_mov_lazy_frag_index
 patch_ffmpeg_bwdif_videotoolbox
+patch_ffmpeg_bwdif_videotoolbox_speed
+patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"

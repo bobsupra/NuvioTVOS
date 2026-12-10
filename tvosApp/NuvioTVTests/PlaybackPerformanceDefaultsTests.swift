@@ -24,6 +24,120 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
         )
         XCTAssertFalse(disabled.upscalesLowResolutionVideo)
         XCTAssertFalse(disabled.upscalesFullHDVideo)
+
+        let autoConfig = AetherPlaybackController.resolvedUpscaleConfiguration(
+            choice: "smart", lowResEnabled: true, isAnime: false
+        )
+        let metalOnlyConfig = AetherPlaybackController.resolvedUpscaleConfiguration(
+            choice: "automatic", lowResEnabled: true, isAnime: false
+        )
+        let lineArtConfig = AetherPlaybackController.resolvedUpscaleConfiguration(
+            choice: "lineArt", lowResEnabled: true, isAnime: true
+        )
+
+        // Eligible live SDR preview streams bypass zero-reconnect handoff so fullscreen builds the upscale stage.
+        XCTAssertTrue(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: autoConfig,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: nil,
+                sourceWidth: 1920,
+                sourceHeight: 1080
+            )
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: metalOnlyConfig,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: nil,
+                sourceWidth: 1280,
+                sourceHeight: 720
+            )
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: lineArtConfig,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: nil,
+                sourceWidth: 1920,
+                sourceHeight: 1080
+            )
+        )
+
+        // Non-upscalable or disabled cases keep the zero-reconnect live preview handoff.
+        XCTAssertFalse(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: disabled,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: nil,
+                sourceWidth: 1280,
+                sourceHeight: 720
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: autoConfig,
+                hasActiveUpscale: true,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: nil,
+                sourceWidth: 1280,
+                sourceHeight: 720
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: autoConfig,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .hdr10,
+                sourceDVProfile: nil,
+                sourceWidth: 1920,
+                sourceHeight: 1080
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: autoConfig,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: 8,
+                sourceWidth: 1920,
+                sourceHeight: 1080
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: autoConfig,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: nil,
+                sourceWidth: 3840,
+                sourceHeight: 2160
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: metalOnlyConfig,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: nil,
+                sourceWidth: 1920,
+                sourceHeight: 1080
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                config: autoConfig,
+                hasActiveUpscale: false,
+                sourceVideoFormat: .sdr,
+                sourceDVProfile: nil,
+                sourceWidth: 0,
+                sourceHeight: 0
+            )
+        )
     }
 
     func testSessionCacheBudgetFollowsTheForwardWindow() {
@@ -36,6 +150,34 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
         XCTAssertEqual(AetherPlaybackController.resolvedSessionCacheByteBudget(forwardBufferSegments: 2700), 1024 * mib)
         // Below this much free space the engine fails segment writes, so it stays small.
         XCTAssertEqual(AetherPlaybackController.sessionCacheFreeReserveBytes, 512 * mib)
+    }
+
+    func testLocalPlaybackCacheDisablesHeldSourceConnection() {
+        XCTAssertFalse(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: true, isRemote: false, isUsenetStream: false
+            )
+        )
+        XCTAssertFalse(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: true, isRemote: true, isUsenetStream: false
+            )
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: false, isRemote: true, isUsenetStream: false
+            )
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: false, isRemote: false, isUsenetStream: true
+            )
+        )
+        XCTAssertTrue(
+            AetherPlaybackController.usesHeldSourceConnection(
+                isLocalPlaybackCache: false, isRemote: false, isUsenetStream: false, isTorrentStream: true
+            )
+        )
     }
 
     @MainActor

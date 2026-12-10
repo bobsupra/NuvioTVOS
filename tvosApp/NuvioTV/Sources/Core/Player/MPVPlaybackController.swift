@@ -663,8 +663,9 @@ enum PlaybackThumbnailSourceFallback {
         guard let scheme = url.scheme?.lowercased(),
               ["file", "http", "https"].contains(scheme),
               !isCacheProxyURL(url), !isKnownHLSURL(url),
-              // Usenet: every read downloads articles and moves the read-ahead.
-              !UsenetStreamServer.isStreamURL(url) else { return false }
+              // Usenet and torrent: reads fetch articles/pieces and contend with playback.
+              !UsenetStreamServer.isStreamURL(url),
+              !TorrentStreamServer.isStreamURL(url) else { return false }
         return !["iso", "img", "udf"].contains(url.pathExtension.lowercased())
     }
 }
@@ -695,6 +696,45 @@ final class MPVLoadfileOpenWitness {
     func finishOpening(entryID: Int64?, redirectTo nextEntryID: Int64? = nil) {
         guard openingEntryID == entryID else { return }
         openingEntryID = nextEntryID
+    }
+}
+
+/// Extends MPV's startup display-sync timeout while a P2P torrent is actively
+/// downloading pieces at the resume offset, matching `PlayerViewModel`'s load watchdog.
+struct MPVStartupResyncTimeoutBudget: Equatable, Sendable {
+    private var tracker: TorrentStartupWatchdogTracker?
+    let maxTotalTimeoutSeconds: UInt64
+
+    init(maxTotalTimeoutSeconds: UInt64 = TorrentStartupWatchdogTracker.defaultMaxTotalTimeoutSeconds) {
+        self.maxTotalTimeoutSeconds = maxTotalTimeoutSeconds
+    }
+
+    var elapsedSeconds: UInt64 { tracker?.elapsedSeconds ?? 0 }
+
+    mutating func reset() {
+        tracker = nil
+    }
+
+    mutating func armIfNeeded(stats: SwarmStats?) {
+        guard tracker == nil, let stats else { return }
+        tracker = TorrentStartupWatchdogTracker(
+            initialDownloadedBytes: stats.downloadedBytes,
+            maxTotalTimeoutSeconds: maxTotalTimeoutSeconds
+        )
+    }
+
+    mutating func evaluateTimeout(
+        windowSeconds: UInt64,
+        torrentStats: SwarmStats?
+    ) -> TorrentStartupWatchdogTracker.Decision {
+        guard let torrentStats else { return .timeOut }
+        if tracker == nil {
+            tracker = TorrentStartupWatchdogTracker(
+                initialDownloadedBytes: torrentStats.downloadedBytes,
+                maxTotalTimeoutSeconds: maxTotalTimeoutSeconds
+            )
+        }
+        return tracker!.evaluateWindow(windowSeconds: windowSeconds, stats: torrentStats)
     }
 }
 
@@ -1121,11 +1161,15 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         let anchorPositionMs: Int64
         var receivedSeekEvent = false
     }
+    static let startupVideoResyncErrorMessage = "Video could not synchronize after the display change. Retry playback."
     private static let startupVideoResyncTimeout: TimeInterval = 12
     private static let startupResyncPreparationRetryLimit = 40
+    private static let startupResyncPreparationWindowSeconds: UInt64 = 8
     private var startupGateGeneration: UInt64 = 0
     private var startupGateCompletionScheduled = false
     private var startupResyncPreparationAttempts = 0
+    private var startupResyncTorrentBudget = MPVStartupResyncTimeoutBudget()
+    var activeTorrentStatsProvider: (@MainActor (String?) -> SwarmStats?)?
     private var startupResyncTimeoutWorkItem: DispatchWorkItem?
     private var startupAnchorPositionMs: Int64 = 0
     private var startupVideoWasDetached = false
@@ -1474,6 +1518,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         // moment a selection actually changes. See `refreshTracks`.
         mpv_observe_property(mpv, 0, "aid", MPV_FORMAT_STRING)
         mpv_observe_property(mpv, 0, "sid", MPV_FORMAT_STRING)
+        mpv_observe_property(mpv, 0, "secondary-sid", MPV_FORMAT_STRING)
         // Available for text tracks even when `sub-visibility` is off, which
         // lets the host overlay replace MPV's renderer without losing cues.
         mpv_observe_property(mpv, 0, "sub-text", MPV_FORMAT_STRING)
@@ -1777,6 +1822,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         pendingStartupVideoResync = nil
         startupDeferredFirstFrameFence = nil
         startupResyncPreparationAttempts = 0
+        startupResyncTorrentBudget.reset()
         if clearAnchor {
             startupAnchorPositionMs = 0
             startupVideoWasDetached = false
@@ -1815,6 +1861,12 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         pendingIsLiveStream = false
         pendingCacheProfile = .fromSettings(ProfileSettings.current.string(forKey: SettingsKey.networkCache))
         pendingURL = urlString
+        hasCoherentTimeSample = false
+        isAtEndOfFile = false
+        isPlayerLoading = true
+        isPlayerEnded = false
+        durationMs = 0
+        positionMs = 0
         resetScrubThumbnailSource(
             playbackURL: URL(string: urlString), headers: [:], isLive: false,
             streamKey: TrickplayDiskCache.streamKey(for: urlString), canonicalMediaKey: nil)
@@ -1844,6 +1896,12 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         pendingIsLiveStream = request.isLiveStream
         pendingCacheProfile = request.cacheProfile
         pendingURL = request.videoURL.absoluteString
+        hasCoherentTimeSample = false
+        isAtEndOfFile = false
+        isPlayerLoading = true
+        isPlayerEnded = false
+        durationMs = 0
+        positionMs = 0
         currentMediaTitle = request.nowPlayingTitle ?? request.streamName
         currentMediaArtist = request.nowPlayingTitle != nil ? request.nowPlayingSubtitle : request.streamDescription
         currentAspectMode = request.aspectMode
@@ -1882,10 +1940,16 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     }
 
     private func attemptStartPendingLoad() {
-        guard let url = pendingURL, mpv != nil else { return }
+        guard let url = pendingURL else { return }
         // The active display wait will start the latest queued load once safe.
         guard !isDisplaySwitchInFlight else { return }
         guard isViewLoaded, view.bounds.width > 1, view.bounds.height > 1 else { return }
+        if mpv == nil {
+            NotificationCenter.default.removeObserver(self)
+            setupMpv()
+            setupNotifications()
+        }
+        guard mpv != nil else { return }
 #if NUVIO_MPV_MEMORY_WATCHDOG && os(tvOS)
         memoryDiagnosticSessionID = UUID().uuidString
         memoryDiagnosticCacheMode = "pending"
@@ -2445,7 +2509,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         setStringProperty("video-unscaled", "no")
         metalLayer.contentsGravity = .resize
         switch mode {
-        case .fit:
+        case .fit, .autoCrop:
             setFlag("keepaspect", true)
             setDoubleProperty("panscan", 0.0)
         case .fill:
@@ -2603,6 +2667,16 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         applySubtitleSelection(trackId)
     }
 
+    func selectSecondarySubtitle(_ trackId: Int) {
+        guard mpv != nil else { return }
+        if trackId < 0 {
+            setStringProperty("secondary-sid", "no")
+        } else {
+            var id = Int64(trackId)
+            mpv_set_property(mpv, "secondary-sid", MPV_FORMAT_INT64, &id)
+        }
+    }
+
     private func applySubtitleSelection(_ trackId: Int) {
         guard mpv != nil else { return }
         if trackId < 0 {
@@ -2625,6 +2699,22 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             subtitle.label ?? "",
             subtitle.language
         ], url: subtitle.url, selectionGeneration: subtitleSelectionGeneration, selectsWhenReady: select)
+    }
+
+    func addSecondarySubtitle(_ subtitle: NuvioSubtitle, select: Bool) {
+        guard mpv != nil else { return }
+        if let existing = subtitleTracks.first(where: { $0.externalFilename == subtitle.url }) {
+            if select {
+                selectSecondarySubtitle(existing.id)
+            }
+            return
+        }
+        commandAsyncTrack("sub-add", args: [
+            subtitle.url,
+            "auto",
+            subtitle.label ?? "",
+            subtitle.language
+        ], url: subtitle.url, selectionGeneration: subtitleSelectionGeneration, selectsWhenReady: false)
     }
 
     func addAudioUrl(_ url: String) {
@@ -2812,6 +2902,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
     /// Lightweight state refresh — called by the view model poll (every 250ms).
     func refreshPlaybackState() {
         guard mpv != nil else { return }
+        if pendingURL != nil {
+            return
+        }
         if isApplicationBackgrounded || lifecycleRestorePending {
             publishLifecycleSnapshot()
             return
@@ -3017,6 +3110,8 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         var audio = [PlaybackTrackInfo]()
         var subs = [PlaybackTrackInfo]()
         let count = getInt("track-list/count")
+        let primarySid = Int(getString("sid") ?? "")
+        let secondarySid = Int(getString("secondary-sid") ?? "")
         var audioIdx = 0
         var subIdx = 0
 
@@ -3045,8 +3140,11 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             } else if type == "sub" {
                 let display = trackTitle(title: title, lang: lang, codec: codec,
                                          channelCount: 0, fallback: "Subtitle \(subIdx + 1)")
+                let isPrimarySelected = primarySid.map { $0 == id } ?? selected
+                let isSecondarySelected = secondarySid == id
                 subs.append(PlaybackTrackInfo(index: subIdx, id: id, type: type, title: display, lang: lang,
-                                      selected: selected, externalFilename: externalFilename,
+                                      selected: isPrimarySelected, secondarySelected: isSecondarySelected,
+                                      externalFilename: externalFilename,
                                       isForced: isForced, detail: codec))
                 subIdx += 1
             }
@@ -3359,7 +3457,26 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         issueStartupVideoResyncSeek(fence: fence, anchorPositionMs: anchorMs)
     }
 
+    private var currentPlaybackURLString: String? {
+        thumbnailSourceContext?.playbackURL?.absoluteString
+            ?? lastSubmittedLoadRequest?.videoURL.absoluteString
+    }
+
+    private func activeTorrentStatsForCurrentLoad() -> SwarmStats? {
+        let urlString = currentPlaybackURLString
+        if let provider = activeTorrentStatsProvider {
+            return provider(urlString)
+        }
+        guard TorrentEngineManager.shared.isActiveStreamURL(urlString) else {
+            return nil
+        }
+        return TorrentEngineManager.shared.activeStats
+    }
+
     private func retryStartupVideoResyncPreparation(reason: String) {
+        if startupResyncPreparationAttempts == 0 {
+            startupResyncTorrentBudget.armIfNeeded(stats: activeTorrentStatsForCurrentLoad())
+        }
         startupResyncPreparationAttempts += 1
         if startupResyncPreparationAttempts == 1 || startupResyncPreparationAttempts.isMultiple(of: 10) {
             recordPlaybackSystemDiagnostic(
@@ -3367,6 +3484,21 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             )
         }
         guard startupResyncPreparationAttempts < Self.startupResyncPreparationRetryLimit else {
+            if firstFrameReadiness.isReady {
+                releaseStartupDisplayGate(reason: "already_rendered_\(reason)")
+                return
+            }
+            if case .waitAnotherWindow(let progressReason) = startupResyncTorrentBudget.evaluateTimeout(
+                windowSeconds: Self.startupResyncPreparationWindowSeconds,
+                torrentStats: activeTorrentStatsForCurrentLoad()
+            ) {
+                startupResyncPreparationAttempts = 0
+                recordPlaybackSystemDiagnostic(
+                    "startup_resync_wait_extended reason=\(reason) elapsed_s=\(startupResyncTorrentBudget.elapsedSeconds) torrent=\(progressReason)"
+                )
+                finishStartupDisplayGate(after: 0.2)
+                return
+            }
             failStartupVideoResync(reason: "preparation_timeout_\(reason)")
             return
         }
@@ -3381,12 +3513,25 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         releaseStartupDisplayGate(reason: "fallback_\(reason)", allowDeferredFirstFrame: true)
     }
 
-    private func issueStartupVideoResyncSeek(fence: StartupResyncFence, anchorPositionMs: Int64) {
-        guard let context = mpv else { return }
+    private func scheduleStartupVideoResyncSeekTimeout(fence: StartupResyncFence) {
         let timeout = DispatchWorkItem { [weak self] in
             guard let self,
                   self.pendingStartupVideoResync?.fence == fence,
                   self.startupDisplayGateActive else { return }
+            if self.firstFrameReadiness.isReady {
+                self.releaseStartupDisplayGate(reason: "seek_timeout_after_first_frame")
+                return
+            }
+            if case .waitAnotherWindow(let progressReason) = self.startupResyncTorrentBudget.evaluateTimeout(
+                windowSeconds: UInt64(Self.startupVideoResyncTimeout),
+                torrentStats: self.activeTorrentStatsForCurrentLoad()
+            ) {
+                self.recordPlaybackSystemDiagnostic(
+                    "startup_resync_seek_extended elapsed_s=\(self.startupResyncTorrentBudget.elapsedSeconds) torrent=\(progressReason)"
+                )
+                self.scheduleStartupVideoResyncSeekTimeout(fence: fence)
+                return
+            }
             self.failStartupVideoResync(reason: "seek_or_restart_timeout")
         }
         startupResyncTimeoutWorkItem?.cancel()
@@ -3395,6 +3540,12 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
             deadline: .now() + Self.startupVideoResyncTimeout,
             execute: timeout
         )
+    }
+
+    private func issueStartupVideoResyncSeek(fence: StartupResyncFence, anchorPositionMs: Int64) {
+        guard let context = mpv else { return }
+        startupResyncTorrentBudget.armIfNeeded(stats: activeTorrentStatsForCurrentLoad())
+        scheduleStartupVideoResyncSeekTimeout(fence: fence)
 
         let timestamp = String(format: "%.3f", Double(anchorPositionMs) / 1_000.0)
         var commandStatus: CInt?
@@ -3483,6 +3634,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         recordPlaybackSystemDiagnostic(
             "startup_resync_restart anchor_ms=\(pending.anchorPositionMs) time_pos=\(timePosition) audio_pts=\(audioPTS) avsync=\(avsync) video=\(Int(size.width))x\(Int(size.height)) entry=\(fence.playlistEntryID)"
         )
+        if currentErrorMessage == Self.startupVideoResyncErrorMessage {
+            clearPlaybackError()
+        }
         onFirstFrameReady?()
         releaseStartupDisplayGate(reason: "resync_restart")
     }
@@ -3494,12 +3648,22 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
 
     private func failStartupVideoResync(reason: String) {
         guard startupDisplayGateActive else { return }
+        if firstFrameReadiness.isReady {
+            recordPlaybackSystemDiagnostic("startup_resync_skipped_already_rendered reason=\(reason)")
+            releaseStartupDisplayGate(reason: "already_rendered_\(reason)")
+            return
+        }
+        startupGateGeneration &+= 1
+        startupGateCompletionScheduled = false
+        startupDisplayGateActive = false
+        pendingAutoplayAfterDisplayGate = false
+        clearStartupVideoResyncState(clearAnchor: true)
         pausePlayback()
         recordPlaybackSystemDiagnostic(
             "startup_resync_failed reason=\(reason)",
             level: .error
         )
-        setPlaybackError("Video could not synchronize after the display change. Retry playback.")
+        setPlaybackError(Self.startupVideoResyncErrorMessage)
         updateState()
     }
 
@@ -3519,6 +3683,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
                 hasVideoFrame: true
                ) {
                 recordMPVRenderContext(event: "startup_fallback_frame_ready")
+                if currentErrorMessage == Self.startupVideoResyncErrorMessage {
+                    clearPlaybackError()
+                }
                 onFirstFrameReady?()
             }
         }
@@ -4061,7 +4228,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
                     let name = eventPtr.pointee.data.map {
                         String(cString: UnsafePointer<mpv_event_property>(OpaquePointer($0)).pointee.name)
                     } ?? ""
-                    let tracksChanged = name == "track-list/count" || name == "aid" || name == "sid" || name.isEmpty
+                    let tracksChanged = name == "track-list/count" || name == "aid" || name == "sid" || name == "secondary-sid" || name.isEmpty
                     DispatchQueue.main.async {
                         if tracksChanged {
                             self.updateState()
@@ -4153,6 +4320,9 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
                             hasVideoFrame: size.width > 1 && size.height > 1 && !isSeeking
                         ) {
                             self.recordMPVRenderContext(event: "first_frame_ready")
+                            if self.currentErrorMessage == Self.startupVideoResyncErrorMessage {
+                                self.clearPlaybackError()
+                            }
                             self.onFirstFrameReady?()
                         }
                     }

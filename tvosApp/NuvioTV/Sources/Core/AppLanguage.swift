@@ -288,11 +288,20 @@ final class AppLocaleManager: ObservableObject {
 enum L10n {
     private static var catalog: [String: [String: String]] = loadCatalog()
     private static var activeTag: String?
+    private static var explicitLanguageTag: String?
     private static var activeTable: [String: String] = [:]
+
+    static var activeLocale: Locale {
+        if let explicitLanguageTag {
+            return Locale(identifier: explicitLanguageTag)
+        }
+        return AppLocaleManager.shared.locale
+    }
 
     static func reload(languageTag: String?) {
         formatTemplates.removeAllObjects()
         activeTag = languageTag
+        explicitLanguageTag = languageTag
         let english = catalog["en"] ?? [:]
         let selected: [String: String]
         if let tag = languageTag, let table = catalog[tag] {
@@ -328,7 +337,7 @@ enum L10n {
 
     /// Formats Android-style templates (`%1$s`, `%d`) with the active locale.
     static func format(_ key: String, fallback: String, _ args: CVarArg...) -> String {
-        String(format: formatTemplate(key, fallback: fallback), locale: AppLocaleManager.shared.locale, arguments: args)
+        String(format: formatTemplate(key, fallback: fallback), locale: activeLocale, arguments: args)
     }
 
     /// Returns a resolved Objective-C/Foundation format string suitable for formatting off the main thread.
@@ -458,6 +467,18 @@ enum L10n {
             return string("tvos_settings_option_tight", fallback: "Tight")
         case "Loose":
             return string("tvos_settings_option_loose", fallback: "Loose")
+        case "Regular":
+            return string("tvos_settings_option_regular", fallback: "Regular")
+        case "Semibold":
+            return string("tvos_settings_option_semibold", fallback: "Semibold")
+        case "Match Details":
+            return string("tvos_settings_option_match_details", fallback: "Match Details")
+        case "Classic":
+            return string("tvos_settings_search_style_classic", fallback: "Classic")
+        case "Native":
+            return string("tvos_settings_search_style_native", fallback: "Native")
+        case "Grid":
+            return string("tvos_settings_search_style_grid", fallback: "Grid")
         case "All":
             return string("action_all", fallback: "All")
         case "Software Host":
@@ -603,8 +624,8 @@ enum AppFont: String, CaseIterable, Identifiable, Hashable {
     var displayName: String {
         switch self {
         case .inter: return "Inter"
-        case .system: return "System (San Francisco)"
-        case .rounded: return "System (Rounded)"
+        case .system: return L10n.string("tvos_settings_font_system_sf", fallback: "System (San Francisco)")
+        case .rounded: return L10n.string("tvos_settings_font_system_rounded", fallback: "System (Rounded)")
         }
     }
 

@@ -34,6 +34,9 @@ final class SceneCoordinator: ObservableObject {
     private var isFetchingCast: Bool = false
     private var isFetchingSoundtrack: Bool = false
     private var pendingPausedFrameGeneration: UInt64?
+    private var pausedRetryTask: Task<Void, Never>?
+    private var pausedTransientRetriesRemaining: Int = 2
+    private var consecutiveTransientCaptureFailures: Int = 0
     private var needsFrameAnalysisAfterCastLoad: Bool = false
     private var lastAnalyzedFrameSourceTime: Double?
     private var currentGeneration: UInt64 = 0
@@ -154,6 +157,7 @@ final class SceneCoordinator: ObservableObject {
         guard !isPanelOpen else { return }
         isPanelOpen = true
         currentGeneration &+= 1
+        resetCaptureRetryState()
         
         if isAnime, !castCandidates.isEmpty {
             updateActorStatus(.recognized(candidateActors(from: castCandidates)))
@@ -185,6 +189,7 @@ final class SceneCoordinator: ObservableObject {
         currentGeneration &+= 1
         analysisTask?.cancel()
         pendingPausedFrameGeneration = nil
+        resetCaptureRetryState()
         needsFrameAnalysisAfterCastLoad = false
         lastAnalyzedFrameSourceTime = nil
         stopSampling()
@@ -199,6 +204,7 @@ final class SceneCoordinator: ObservableObject {
         stopSampling()
         analysisTask?.cancel()
         pendingPausedFrameGeneration = nil
+        resetCaptureRetryState()
         needsFrameAnalysisAfterCastLoad = false
         lastAnalyzedFrameSourceTime = nil
         let currentTime = sourceTimeProvider()
@@ -234,6 +240,7 @@ final class SceneCoordinator: ObservableObject {
     
     func handlePlaybackPaused(captureFrame: Bool = true) {
         stopSampling()
+        resetCaptureRetryState()
         Task {
             await musicRecognition.reportPlaybackPaused()
         }
@@ -268,6 +275,7 @@ final class SceneCoordinator: ObservableObject {
 
     func handlePlaybackResumed() {
         pendingPausedFrameGeneration = nil
+        resetCaptureRetryState()
         let isPlaying = isPlayingProvider()
         let currentTime = sourceTimeProvider()
         evaluateActiveSong(at: currentTime)
@@ -282,6 +290,7 @@ final class SceneCoordinator: ObservableObject {
         isPanelOpen = false
         analysisTask?.cancel()
         pendingPausedFrameGeneration = nil
+        resetCaptureRetryState()
         needsFrameAnalysisAfterCastLoad = false
         isFetchingCast = false
         isFetchingSoundtrack = false
@@ -516,7 +525,7 @@ final class SceneCoordinator: ObservableObject {
                 providerWasSupported: providerWasSupported
             ) == true else { return }
 
-            let frame = await frameProvider.captureCurrentFrame(maxWidth: 960, context: context)
+            let captureResult = await frameProvider.captureCurrentFrameWithDiagnostics(maxWidth: 1920, context: context)
             guard self?.frameAnalysisIsCurrent(
                 id: analysisID,
                 generation: gen,
@@ -524,19 +533,8 @@ final class SceneCoordinator: ObservableObject {
                 providerWasSupported: providerWasSupported
             ) == true else { return }
 
-            guard let frame else {
-                print("[Scene] ⚠️ Frame capture returned nil (isSupported=\(frameProvider.isSupported), message=\(frameProvider.capabilityMessage ?? "none"))")
-                if !providerWasSupported {
-                    guard let self,
-                          self.frameAnalysisIsCurrent(
-                            id: analysisID,
-                            generation: gen,
-                            context: context,
-                            providerWasSupported: providerWasSupported
-                          ) else { return }
-                    let msg = frameProvider.capabilityMessage ?? "Frame capture unsupported"
-                    self.updateActorStatus(.unavailable(reason: msg))
-                }
+            guard let frame = captureResult.frame else {
+                print("[Scene] ⚠️ Frame capture returned nil (isSupported=\(frameProvider.isSupported), message=\(frameProvider.capabilityMessage ?? captureResult.unavailabilityReason ?? "none"))")
                 guard let timelineMatch = await resultCache.findTimelineInterval(
                     for: context,
                     sourceTime: requestedTime
@@ -553,8 +551,25 @@ final class SceneCoordinator: ObservableObject {
                         providerWasSupported: providerWasSupported
                     ) {
                         let activeTracked = await self.actorRecognition.currentTrackedActors(at: requestedTime)
+                        guard self.frameAnalysisIsCurrent(
+                            id: analysisID,
+                            generation: gen,
+                            context: context,
+                            providerWasSupported: providerWasSupported
+                        ) else { return }
                         if !activeTracked.isEmpty {
                             self.updateActorStatus(.recognized(activeTracked))
+                        } else if !providerWasSupported {
+                            let msg = frameProvider.capabilityMessage ?? "Frame capture unsupported"
+                            self.updateActorStatus(.unavailable(reason: msg))
+                        } else if captureResult.isTransientFailure {
+                            self.handleTransientCaptureFailure(
+                                reason: captureResult.unavailabilityReason,
+                                isPaused: isPaused,
+                                generation: gen
+                            )
+                        } else if let reason = captureResult.unavailabilityReason, !reason.isEmpty {
+                            self.updateActorStatus(.unavailable(reason: reason))
                         } else if case .analyzing = self.currentSnapshot.actorStatus {
                             self.updateActorStatus(.noMatch)
                         }
@@ -580,6 +595,7 @@ final class SceneCoordinator: ObservableObject {
                 self.updateActorStatus(.recognized(timelineMatch.actors))
                 return
             }
+            self?.resetCaptureRetryState()
             guard frame.sessionID == context.sessionID,
                   frame.generation == context.timelineGeneration,
                   frame.sourceTime.isFinite else { return }
@@ -736,6 +752,41 @@ final class SceneCoordinator: ObservableObject {
             captureAndAnalyzeCurrentFrame()
         } else {
             capturePendingPausedFrameIfNeeded()
+        }
+    }
+
+    private func resetCaptureRetryState() {
+        pausedRetryTask?.cancel()
+        pausedRetryTask = nil
+        pausedTransientRetriesRemaining = 2
+        consecutiveTransientCaptureFailures = 0
+    }
+
+    private func handleTransientCaptureFailure(
+        reason: String?,
+        isPaused: Bool,
+        generation: UInt64
+    ) {
+        consecutiveTransientCaptureFailures += 1
+        if isPaused, pausedTransientRetriesRemaining > 0 {
+            pausedTransientRetriesRemaining -= 1
+            pausedRetryTask?.cancel()
+            pausedRetryTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard let self,
+                      !Task.isCancelled,
+                      self.isPanelOpen,
+                      self.currentGeneration == generation,
+                      !self.isPlayingProvider() else { return }
+                self.captureAndAnalyzeCurrentFrame(forGeneration: generation)
+            }
+            return
+        }
+        if !isPaused, consecutiveTransientCaptureFailures < 3 {
+            return
+        }
+        if currentSnapshot.actors.isEmpty {
+            updateActorStatus(.unavailable(reason: reason ?? "Unable to capture the current video frame."))
         }
     }
 

@@ -94,7 +94,13 @@ struct PlaybackCompletionTracker {
     }
 }
 
-/// Owns backend selection, generation-safe loads, and one-way Aether → MPV handoff.
+enum PlaybackEngineSwitchResult: Equatable {
+    case switched(PlayerBackendKind)
+    case alreadyActive(PlayerBackendKind)
+    case unavailable(String)
+}
+
+/// Owns backend selection, generation-safe loads, and engine handoff/switching.
 @MainActor
 final class PlaybackSessionCoordinator: ObservableObject {
     /// Stable across fullscreen view recreation and PiP adoption.
@@ -116,6 +122,9 @@ final class PlaybackSessionCoordinator: ObservableObject {
     /// Generation whose request has reached its selected backend dispatcher.
     /// Old frames cannot start a new load while cache preparation is pending.
     private(set) var dispatchedLoadGeneration: UInt64?
+    /// True when the latest load adopted an already-playing live preview AetherEngine.
+    private(set) var didAdoptRunningLiveSession = false
+    private(set) var adoptedLiveSessionStartedAt: Date?
     private var allowAutomaticFallback = true
     private var didFallbackForCurrentURL = false
     private var currentURLString: String?
@@ -295,6 +304,8 @@ final class PlaybackSessionCoordinator: ObservableObject {
         statusToast = nil
         loadGeneration &+= 1
         dispatchedLoadGeneration = nil
+        didAdoptRunningLiveSession = false
+        adoptedLiveSessionStartedAt = nil
         bindAetherCallbacks()
 
         let storedEngine = engineSettingProvider()
@@ -321,6 +332,50 @@ final class PlaybackSessionCoordinator: ObservableObject {
         print("[PlaybackCoordinator] \(policy.reason)")
 
         var selectedBackend = policy.backend
+        if selectedBackend == .aether,
+           request.isLiveStream,
+           loadDispatcher == nil,
+           let handoff = IPTVLivePreviewHandoffStore.shared.consume(matching: request.videoURL) {
+            if AetherPlaybackController.shouldBypassLivePreviewHandoffForUpscale(
+                engine: handoff.engine,
+                request: request
+            ) {
+                handoff.engine.stop(resetDisplayCriteria: false)
+                PlaybackDiagnosticLogStore.shared.append(
+                    source: "Player",
+                    message: "backend=aether aetherVersion=\(AetherEngine.version) handoff=skipped-for-upscale"
+                )
+            } else {
+                if let existing = aetherController {
+                    existing.onTerminalError = nil
+                    existing.destroyPlayer()
+                    aetherController = nil
+                }
+                if let adoptedController = AetherPlaybackController(engine: handoff.engine) {
+                    aetherController = adoptedController
+                    bindAetherCallbacks()
+                    _ = adoptedController.view
+                    let generation = loadGeneration
+                    PlaybackDiagnosticLogStore.shared.append(
+                        source: "Player",
+                        message: "backend=aether aetherVersion=\(AetherEngine.version) handoff=live-preview-adopted"
+                    )
+                    selectBackend(.aether, toast: policy.statusMessage ?? statusToast, pauseOutgoing: true)
+                    onAetherControllerChanged?(adoptedController)
+                    dispatchedLoadGeneration = generation
+                    adoptedController.adoptRunningLiveSession(
+                        request,
+                        probe: handoff.probe,
+                        generation: generation
+                    )
+                    didAdoptRunningLiveSession = true
+                    adoptedLiveSessionStartedAt = handoff.startedAt
+                    return
+                } else {
+                    handoff.engine.stop(resetDisplayCriteria: false)
+                }
+            }
+        }
         if selectedBackend == .aether {
             if aetherController == nil {
                 aetherController = aetherControllerFactory()
@@ -408,7 +463,9 @@ final class PlaybackSessionCoordinator: ObservableObject {
             dispatchedLoadGeneration: dispatchedLoadGeneration,
             progress: aetherController?.startupLoadCheckpointWitness,
             graceAlreadyGranted: graceAlreadyGranted,
-            localStreamSourceURL: torrentStreamSourceURL
+            localStreamSourceURL: torrentStreamSourceURL,
+            isPlayerEnded: aetherController?.isPlayerEnded ?? false,
+            currentErrorMessage: aetherController?.currentErrorMessage ?? ""
         )
     }
 
@@ -429,16 +486,12 @@ final class PlaybackSessionCoordinator: ObservableObject {
             return false
         }
         if activeBackend == .aether {
-            guard let progress = aetherController?.startupLoadCheckpointWitness,
-                  progress.ownerLoadGeneration == generation,
-                  let floor = progress.engineGenerationFloor,
-                  let pGen = progress.progressGeneration,
-                  pGen >= floor,
-                  let cp = progress.checkpoint,
-                  cp >= .containerOpened else {
-                return false
-            }
-            return true
+            return AetherRemoteStartupWatchdogGracePolicy.shouldGrantGrace(
+                progress: aetherController?.startupLoadCheckpointWitness,
+                loadGeneration: generation,
+                isPlayerEnded: aetherController?.isPlayerEnded ?? false,
+                currentErrorMessage: aetherController?.currentErrorMessage ?? ""
+            )
         } else if activeBackend == .mpv {
             return mpvController.hasPendingLoadfileOpen
         }
@@ -506,6 +559,130 @@ final class PlaybackSessionCoordinator: ObservableObject {
         startLoad(mpvRequest, on: .mpv, generation: generation)
     }
 
+    func engineUnavailabilityReason(for targetBackend: PlayerBackendKind) -> String? {
+        guard let request = lastRequest else {
+            return "Playback hasn't loaded yet"
+        }
+        switch targetBackend {
+        case .mpv:
+            if PlaybackBackendPolicy.isDiscImage(request.videoURL.absoluteString, filename: request.filename) {
+                return L10n.string("player_engine_mpv_no_disc", fallback: "Disc images require AetherEngine")
+            }
+            if request.streamDescription == PlaybackMarkers.trailerSubtitle
+                || request.videoURL.absoluteString.contains("googlevideo.com") {
+                return L10n.string("player_engine_mpv_no_trailer", fallback: "Trailers require AetherEngine")
+            }
+            if !mpvSupportsRequest(request) {
+                return L10n.string("player_engine_mpv_unsupported", fallback: "MPVKit does not support this stream")
+            }
+            return nil
+        case .aether:
+            if let audio = request.audioURL?.absoluteString, !audio.isEmpty {
+                return L10n.string("player_engine_aether_no_separate_audio", fallback: "Separate audio requires MPVKit")
+            }
+            return nil
+        }
+    }
+
+    /// User-initiated bidirectional switch between AetherEngine and MPVKit at the current position.
+    @discardableResult
+    func switchEngine(to targetBackend: PlayerBackendKind, resumeSeconds: Double? = nil) -> PlaybackEngineSwitchResult {
+        guard !userStopped else {
+            return .unavailable("Playback stopped")
+        }
+        guard let request = lastRequest else {
+            return .unavailable("Playback hasn't loaded yet")
+        }
+        if activeBackend == targetBackend {
+            return .alreadyActive(targetBackend)
+        }
+        if let reason = engineUnavailabilityReason(for: targetBackend) {
+            return .unavailable(reason)
+        }
+
+        let hasLiveTimeline = request.isLiveStream || request.isSports
+        let capturedTime: Double = {
+            if hasLiveTimeline { return 0 }
+            if let resumeSeconds, resumeSeconds > 1 { return resumeSeconds }
+            switch activeBackend {
+            case .aether:
+                return aetherController?.coherentSourceTimeSeconds() ?? 0
+            case .mpv:
+                return mpvController.coherentSourceTimeSeconds()
+            }
+        }()
+
+        // Construct Aether before tearing down MPV so a construction failure keeps MPV alive.
+        var preparedAether: AetherPlaybackController?
+        if targetBackend == .aether {
+            let controller = aetherController ?? aetherControllerFactory()
+            guard let controller else {
+                return .unavailable("AetherEngine is unavailable on this device.")
+            }
+            preparedAether = controller
+        }
+
+        switch activeBackend {
+        case .aether:
+            aetherController?.onTerminalError = nil
+            aetherController?.pausePlayback()
+            aetherController?.destroyPlayer()
+            aetherController = nil
+        case .mpv:
+            mpvController.pausePlayback()
+            mpvController.destroyPlayer()
+        }
+
+        if targetBackend == .aether, let preparedAether {
+            aetherController = preparedAether
+            bindAetherCallbacks()
+            _ = preparedAether.view
+        }
+
+        isHandoffInProgress = true
+        isProgressSaveSuspended = true
+        didFallbackForCurrentURL = false
+        allowAutomaticFallback = false
+        lastLoadError = nil
+
+        var targetRequest = request
+        if hasLiveTimeline {
+            targetRequest.resumePositionSeconds = nil
+        } else if capturedTime > 1 {
+            targetRequest.resumePositionSeconds = capturedTime
+        }
+        if targetBackend == .aether {
+            targetRequest.audioGainDB = 0
+        }
+        prepareForHandoff?(&targetRequest)
+        lastRequest = targetRequest
+        handoffTargetSeconds = targetRequest.resumePositionSeconds
+        handoffStartedAtUptime = ProcessInfo.processInfo.systemUptime
+
+        let outgoingCacheToken = currentCacheSessionToken
+        currentCacheSessionToken = nil
+        if let outgoingCacheToken {
+            Task {
+                await PlaybackStreamCacheManager.shared.stopSession(token: outgoingCacheToken)
+            }
+        }
+
+        let engineName = targetBackend == .aether ? "AetherEngine" : "MPVKit"
+        let toast = L10n.format("player_switched_engine", fallback: "Switched to %@", engineName)
+        lastPolicyReason = "Manual engine switch → \(engineName) @ \(String(format: "%.2f", capturedTime))s"
+        print("[PlaybackCoordinator] \(lastPolicyReason)")
+
+        loadGeneration += 1
+        dispatchedLoadGeneration = nil
+        let generation = loadGeneration
+        selectBackend(targetBackend, toast: toast, pauseOutgoing: false)
+        onAetherControllerChanged?(aetherController)
+        onHandoffToast?(toast)
+        onBackendHandoff?(targetRequest)
+        startLoad(targetRequest, on: targetBackend, generation: generation)
+        return .switched(targetBackend)
+    }
+
     /// Startup-only fallback for live and sports requests selected for Aether
     /// by Auto. The generation and dispatch guards reject callbacks from older
     /// loads; the ordinary handoff guard still enforces one fallback per URL.
@@ -538,16 +715,17 @@ final class PlaybackSessionCoordinator: ObservableObject {
 
     /// Wait for the resume target, or a coherent clock after the seek settle window.
     func refreshHandoffState() {
-        guard isHandoffInProgress, activeBackend == .mpv else { return }
-        guard !mpvController.isPlayerLoading, mpvController.durationMs > 0 else { return }
-        let position = Double(mpvController.positionMs) / 1_000
+        guard isHandoffInProgress else { return }
+        let engine = activeEngine
+        guard !engine.isPlayerLoading, engine.durationMs > 0 else { return }
+        let position = Double(engine.positionMs) / 1_000
         if let target = handoffTargetSeconds, target > 1,
            abs(position - target) > 12 {
             // A failed/imprecise seek must not suppress saves for the whole session.
-            // After the settle window, use MPV's actual coherent clock.
+            // After the settle window, use the active backend's actual coherent clock.
             guard let startedAt = handoffStartedAtUptime,
                   ProcessInfo.processInfo.systemUptime - startedAt >= 15,
-                  mpvController.hasCoherentTimeSample else { return }
+                  engine.hasCoherentTimeSample else { return }
         }
         isHandoffInProgress = false
         isProgressSaveSuspended = false
@@ -573,6 +751,59 @@ final class PlaybackSessionCoordinator: ObservableObject {
 
     func updateAudioGain(_ decibels: Double) {
         lastRequest?.audioGainDB = decibels
+    }
+
+    /// Hands a healthy running live `AetherEngine` back to `IPTVLivePreviewHandoffStore`
+    /// without stopping its transport so `IPTVLiveView` continues playing seamlessly.
+    @discardableResult
+    func detachLiveSessionForPreviewReturn(channelID: String) -> Bool {
+        guard activeBackend == .aether,
+              let controller = aetherController,
+              let detached = controller.detachForLivePreviewReturn() else {
+            return false
+        }
+        aetherController = nil
+        onAetherControllerChanged?(nil)
+        let startedAt = adoptedLiveSessionStartedAt ?? Date()
+        IPTVLivePreviewHandoffStore.shared.stageReturn(
+            IPTVLivePreviewHandoffStore.ReturnSession(
+                channelID: channelID,
+                engine: detached.engine,
+                url: detached.url,
+                headers: detached.headers,
+                probe: detached.probe,
+                startedAt: startedAt
+            )
+        )
+        PlaybackDiagnosticLogStore.shared.append(
+            source: "Player",
+            message: "backend=aether aetherVersion=\(AetherEngine.version) handoff=live-preview-returned"
+        )
+        return true
+    }
+
+    /// Hands a healthy running live `AetherEngine` to Multiview without stopping its
+    /// transport or staging a preview return.
+    func detachLiveSessionForMultiview() -> (
+        engine: AetherEngine,
+        url: URL,
+        headers: [String: String],
+        probe: SourceProbe?,
+        startedAt: Date
+    )? {
+        guard activeBackend == .aether,
+              let controller = aetherController,
+              let detached = controller.detachForLivePreviewReturn() else {
+            return nil
+        }
+        aetherController = nil
+        onAetherControllerChanged?(nil)
+        let startedAt = adoptedLiveSessionStartedAt ?? Date()
+        PlaybackDiagnosticLogStore.shared.append(
+            source: "Player",
+            message: "backend=aether aetherVersion=\(AetherEngine.version) handoff=live-multiview"
+        )
+        return (detached.engine, detached.url, detached.headers, detached.probe, startedAt)
     }
 
     func stopAll() {

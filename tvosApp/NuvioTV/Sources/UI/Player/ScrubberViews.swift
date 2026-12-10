@@ -277,7 +277,7 @@ struct SeekHUD: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 4)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .modifier(GlassOrMaterialBackground(shape: Capsule()))
                             .overlay(
                                 Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
                             )
@@ -468,7 +468,7 @@ struct InfuseScrubHUD: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
-                            .background(.ultraThinMaterial, in: Capsule())
+                            .modifier(GlassOrMaterialBackground(shape: Capsule()))
                             .frame(width: 200, alignment: .center)
                             .offset(x: x - 100, y: previewHeight)
                     }

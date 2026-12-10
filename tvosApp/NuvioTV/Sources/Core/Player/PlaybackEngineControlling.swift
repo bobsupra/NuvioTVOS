@@ -31,6 +31,16 @@ struct PlaybackDiscTitleInfo: Equatable, Identifiable, Hashable {
     let chapterCount: Int
 }
 
+struct PlaybackRebufferProgress: Equatable, Sendable {
+    let bufferedSeconds: Double?
+    let targetSeconds: Double?
+
+    var fraction: Double? {
+        guard let bufferedSeconds, let targetSeconds, targetSeconds > 0 else { return nil }
+        return min(1, max(0, bufferedSeconds / targetSeconds))
+    }
+}
+
 struct PlaybackDebugInfo: Equatable {
     // Engine / Backend identification
     var player: String = ""
@@ -41,6 +51,8 @@ struct PlaybackDebugInfo: Equatable {
     var frameRate: String = ""
     var videoUpscaling: String? = nil
     var videoToneMapping: String? = nil
+    var videoCrop: String? = nil
+    var videoStereo: String? = nil
     var audio: String = ""
     var audioSourceCodec: String? = nil
     var audioSourceChannels: Int? = nil
@@ -78,6 +90,7 @@ struct PlaybackDebugInfo: Equatable {
     // NETWORK section
     var buffer: String = "0.0 s ahead"
     var bufferSeconds: Double = 0
+    var readerRunway: String? = nil
     var diskBuffer: String = ""
     var diskBufferSeconds: Double = 0
     /// True when disk writes are paused (free-space reserve reached); drives a red HUD indicator.
@@ -110,6 +123,8 @@ struct PlaybackDebugInfo: Equatable {
         frameRate: String = "",
         videoUpscaling: String? = nil,
         videoToneMapping: String? = nil,
+        videoCrop: String? = nil,
+        videoStereo: String? = nil,
         audio: String = "",
         audioSourceCodec: String? = nil,
         audioSourceChannels: Int? = nil,
@@ -139,6 +154,7 @@ struct PlaybackDebugInfo: Equatable {
         aJitter: String = "drift avg 0 ms/s · max 0 · 0 ev",
         buffer: String = "0.0 s ahead",
         bufferSeconds: Double = 0,
+        readerRunway: String? = nil,
         diskBuffer: String = "",
         diskBufferSeconds: Double = 0,
         concurrency: String = "",
@@ -164,6 +180,8 @@ struct PlaybackDebugInfo: Equatable {
         self.frameRate = frameRate
         self.videoUpscaling = videoUpscaling
         self.videoToneMapping = videoToneMapping
+        self.videoCrop = videoCrop
+        self.videoStereo = videoStereo
         self.audio = audio
         self.audioSourceCodec = audioSourceCodec
         self.audioSourceChannels = audioSourceChannels
@@ -193,6 +211,7 @@ struct PlaybackDebugInfo: Equatable {
         self.aJitter = aJitter
         self.buffer = buffer
         self.bufferSeconds = bufferSeconds
+        self.readerRunway = readerRunway
         self.diskBuffer = diskBuffer
         self.diskBufferSeconds = diskBufferSeconds
         self.concurrency = concurrency
@@ -230,9 +249,13 @@ protocol PlaybackEngineControlling: AnyObject {
     var onFirstFrameReady: (() -> Void)? { get set }
     var onAwaitingDisplaySwitchChanged: ((Bool) -> Void)? { get set }
     var onExternalSubtitleLoadFailed: ((String) -> Void)? { get set }
+    var onSubtitleSelectionRefused: ((String) -> Void)? { get set }
 
     var audioTracks: [PlaybackTrackInfo] { get }
     var subtitleTracks: [PlaybackTrackInfo] { get }
+    var isSubtitleLoading: Bool { get }
+    var rebufferProgress: PlaybackRebufferProgress? { get }
+    var onRebufferProgressChanged: ((PlaybackRebufferProgress?) -> Void)? { get set }
     /// Container chapters of the playing file, empty when it has none.
     var chapters: [PlaybackChapter] { get }
 
@@ -271,8 +294,10 @@ protocol PlaybackEngineControlling: AnyObject {
     func setAudioProcessing(dialogue: EnhanceDialogueMode, reduceLoud: Bool)
     func selectAudio(_ trackId: Int)
     func selectSubtitle(_ trackId: Int)
+    func selectSecondarySubtitle(_ trackId: Int)
     func selectDiscTitle(_ id: Int)
     func addSubtitle(_ subtitle: NuvioSubtitle, select: Bool)
+    func addSecondarySubtitle(_ subtitle: NuvioSubtitle, select: Bool)
     func addAudioUrl(_ url: String)
     func applySubtitleStyle()
     func destroyPlayer()
@@ -288,6 +313,12 @@ extension PlaybackEngineControlling {
     var discTitles: [PlaybackDiscTitleInfo] { [] }
     var selectedDiscTitleId: Int? { nil }
     var isAwaitingDisplaySwitch: Bool { false }
+    var isSubtitleLoading: Bool { false }
+    var rebufferProgress: PlaybackRebufferProgress? { nil }
+    var onRebufferProgressChanged: ((PlaybackRebufferProgress?) -> Void)? {
+        get { nil }
+        set {}
+    }
     var onAwaitingDisplaySwitchChanged: ((Bool) -> Void)? {
         get { nil }
         set {}
@@ -296,8 +327,14 @@ extension PlaybackEngineControlling {
         get { nil }
         set {}
     }
+    var onSubtitleSelectionRefused: ((String) -> Void)? {
+        get { nil }
+        set {}
+    }
     func seekToMs(_ ms: Int64, exact: Bool) { seekToMs(ms) }
     func setAudioProcessing(dialogue: EnhanceDialogueMode, reduceLoud: Bool) {}
+    func selectSecondarySubtitle(_ trackId: Int) {}
+    func addSecondarySubtitle(_ subtitle: NuvioSubtitle, select: Bool) {}
     func selectDiscTitle(_ id: Int) {}
 }
 
@@ -556,9 +593,23 @@ enum PlaybackSystemMonitor {
         return "HDMI · 0 changes"
     }
 
-    /// Returns true when the active AVAudioSession output route is wired or Bluetooth headphones.
+    /// Returns true when the active AVAudioSession output route is standard wired or Bluetooth
+    /// headphones without native Apple Spatial Audio enabled (so AirPods Pro/Max keep native
+    /// Spatial Audio and E-AC-3 Atmos passthrough).
     static var isHeadphoneAudioRouteActive: Bool {
-        AVAudioSession.sharedInstance().currentRoute.outputs.contains { output in
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map {
+            (portType: $0.portType, isSpatialAudioEnabled: $0.isSpatialAudioEnabled)
+        }
+        return isBinauralHeadphoneRoute(outputs: outputs)
+    }
+
+    static func isBinauralHeadphoneRoute(
+        outputs: [(portType: AVAudioSession.Port, isSpatialAudioEnabled: Bool)]
+    ) -> Bool {
+        guard !outputs.contains(where: \.isSpatialAudioEnabled) else {
+            return false
+        }
+        return outputs.contains { output in
             let portType = output.portType
             return portType == .headphones
                 || portType == .bluetoothA2DP
