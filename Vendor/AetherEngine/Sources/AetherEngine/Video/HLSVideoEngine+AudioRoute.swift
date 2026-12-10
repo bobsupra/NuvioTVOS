@@ -229,10 +229,12 @@ extension HLSVideoEngine {
             )
         }
         let forcedDrop = forcedForTesting || knownUndecodable
+        jocObjectsProbe = nil
         // AE#923: shaping needs PCM, so it takes the session past stream copy and object rendering.
         let shapes = audioShaping.isActive(
             forSourceChannels: sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? 0)
         audioShapingApplied = false
+        audioIsWidePCM = false
         if shapes, sourceAudioStream != nil, audioShaping.isBinauralOnly {
             EngineLog.emit(
                 "[HLSVideoEngine] AE#923 audio shaping (binaural): TrueHD Atmos and DTS:X try the object render first, "
@@ -297,6 +299,11 @@ extension HLSVideoEngine {
                 }
             } else {
                 self.savedAudioConfig = cfg
+                // A fresh check per load and per audio track: it decides on this track's frames.
+                self.jocObjectsProbe = sourceIsAtmos ? EAC3JOCObjectsProbe() : nil
+                self.jocObjectsProbe?.onServesCoreOnly = { [weak self] in
+                    self?.onAudioPipelineDescriptionChanged?(Self.jocCoreOnlyPipelineDescription)
+                }
                 do {
                     let prod = try makeProducer(baseIndex: initialProducerBaseIndex)
                     if sourceIsAtmos {
@@ -313,6 +320,7 @@ extension HLSVideoEngine {
                     self.audioDelivery = .streamCopy
                     return prod
                 } catch {
+                    self.jocObjectsProbe = nil
                     EngineLog.emit(
                         "[HLSVideoEngine] makeProducer failed after stream-copy probe succeeded (\(error)), retrying with FLAC bridge",
                         category: .session
@@ -353,7 +361,10 @@ extension HLSVideoEngine {
                 for: audioBridgeMode,
                 sourceChannels: shapes ? audioShaping.outputChannels(forSource: sourceChannels) : sourceChannels,
                 flacCarriesLayout: shapes || FLACChannelLabels.carries(&audioStream.pointee.codecpar.pointee.ch_layout),
-                sourceIsFLAC: audioStream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_FLAC)
+                sourceIsFLAC: audioStream.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_FLAC,
+                widePCM: !shapes && WidePCMLayout.carries(codecID: audioStream.pointee.codecpar.pointee.codec_id,
+                                               layout: &audioStream.pointee.codecpar.pointee.ch_layout,
+                                               mode: audioBridgeMode))
             let cascade = Self.bridgeEncoderCascade(firstAttempt: firstAttempt)
             attempts: for (attemptIndex, encoderAttempt) in cascade.enumerated() {
                 let isLastAttempt = attemptIndex == cascade.count - 1
@@ -426,6 +437,7 @@ extension HLSVideoEngine {
                     self.audioPipelineDescription = shapes ? pipelineLabel + " (shaped)" : pipelineLabel
                     self.audioDelivery = .bridged
                     self.audioShapingApplied = shapes
+                    self.audioIsWidePCM = isPCMOut && cp.pointee.ch_layout.nb_channels > 8
                     if attemptIndex > 0 {
                         EngineLog.emit(
                             "[HLSVideoEngine] audio bridge cascaded \(Self.encoderLabel(firstAttempt)) → "

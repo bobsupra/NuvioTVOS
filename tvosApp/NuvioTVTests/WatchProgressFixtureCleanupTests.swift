@@ -26,6 +26,21 @@ private final class SuccessfulMetadataRepository: MockCatalogRepository {
     }
 }
 
+private final class ArtworkFallbackRepository: MockCatalogRepository {
+    private let resultsByID: [String: NuvioMeta]
+
+    init(resultsByID: [String: NuvioMeta]) {
+        self.resultsByID = resultsByID
+    }
+
+    override func getMetadata(id: String, type: String) async throws -> NuvioMeta {
+        if let meta = resultsByID[id] {
+            return meta
+        }
+        throw NSError(domain: "ArtworkFallbackTest", code: 404)
+    }
+}
+
 @MainActor
 final class WatchProgressFixtureCleanupTests: XCTestCase {
     func testFixtureClassifierMatchesOnlyKnownIDsAndCanonicalDismissUUIDs() {
@@ -329,5 +344,117 @@ final class WatchProgressFixtureCleanupTests: XCTestCase {
             duration: 1_000,
             lastWatchedAt: Date(timeIntervalSince1970: 1_700_000_000)
         )
+    }
+
+    func testContinueWatchingStoreEnrichArtworkUpgradesCloudItemWithoutLosingStream() {
+        let profileId = "cw-artwork-\(UUID().uuidString)"
+        let previousProfileId = ContinueWatchingStore.activeProfileId
+        let previousLedgerProfileId = WatchProgressLedger.activeProfileId
+        ContinueWatchingStore.setActiveProfile(profileId)
+        defer {
+            ContinueWatchingStore.eraseProfile(profileId)
+            ContinueWatchingStore.setActiveProfile(previousProfileId)
+            WatchProgressLedger.setActiveProfile(previousLedgerProfileId)
+        }
+
+        let placeholder = NuvioMeta(id: "cloud:file-1", name: "Breaking Bad", type: "series")
+        ContinueWatchingStore.save(
+            meta: placeholder,
+            streamUrl: "https://cdn.example/bb-s01e02.mkv",
+            position: 320,
+            duration: 2800,
+            season: 1,
+            episode: 2
+        )
+        XCTAssertNil(ContinueWatchingStore.item(for: "cloud:file-1")?.meta.posterUrl)
+
+        let ep2 = NuvioVideo(
+            id: "tt0903747:1:2",
+            title: "Cat's in the Bag...",
+            season: 1,
+            episode: 2,
+            thumbnail: "https://images.example/bb-s01e02.jpg",
+            overview: "Walt and Jesse clean up."
+        )
+        let resolved = NuvioMeta(
+            id: "cloud:file-1",
+            name: "Breaking Bad",
+            posterUrl: "https://images.example/bb-poster.jpg",
+            backgroundUrl: "https://images.example/bb-bg.jpg",
+            imdbId: "tt0903747",
+            tmdbId: 1396,
+            type: "series",
+            year: 2008,
+            videos: [ep2]
+        )
+
+        XCTAssertTrue(ContinueWatchingStore.enrichArtwork(with: resolved))
+        let updated = ContinueWatchingStore.item(for: "cloud:file-1")
+        XCTAssertEqual(updated?.meta.id, "cloud:file-1")
+        XCTAssertEqual(updated?.meta.posterUrl, "https://images.example/bb-poster.jpg")
+        XCTAssertEqual(updated?.meta.backgroundUrl, "https://images.example/bb-bg.jpg")
+        XCTAssertEqual(updated?.meta.imdbId, "tt0903747")
+        XCTAssertEqual(updated?.streamUrl, "https://cdn.example/bb-s01e02.mkv")
+        XCTAssertEqual(updated?.episodeArtworkURL, "https://images.example/bb-s01e02.jpg")
+        XCTAssertEqual(updated?.episodeDisplayTitle, "Cat's in the Bag...")
+    }
+
+    func testContinueWatchingBuilderRepairsMissingPostersForCloudAndLibraryItems() async {
+        ContinueWatchingBuilder.resetArtworkRepairAttempts()
+        let cloudStub = NuvioMeta(id: "cloud:file-99", name: "Inception", type: "movie", year: 2010)
+        XCTAssertTrue(ContinueWatchingBuilder.needsArtwork(cloudStub))
+
+        let fullInception = NuvioMeta(
+            id: "tt1375666",
+            name: "Inception",
+            posterUrl: "https://images.example/inception.jpg",
+            backgroundUrl: "https://images.example/inception-bg.jpg",
+            imdbId: "tt1375666",
+            tmdbId: 27205,
+            type: "movie",
+            year: 2010
+        )
+        let repo = ArtworkFallbackRepository(resultsByID: [
+            "tt1375666": fullInception,
+            "plex-srv-1": NuvioMeta(id: "plex-srv-1", name: "The Matrix", imdbId: "tt0133093", type: "movie"),
+            "tt0133093": NuvioMeta(
+                id: "tt0133093",
+                name: "The Matrix",
+                posterUrl: "https://images.example/matrix.jpg",
+                imdbId: "tt0133093",
+                type: "movie"
+            )
+        ])
+
+        // Stored cloud item whose own ID fails /meta resolves via title/year fallback while keeping its ID.
+        let cloudResult = await ContinueWatchingBuilder.lookupMetadata(
+            id: "cloud:file-99",
+            type: "movie",
+            needsVideos: false,
+            repository: repo,
+            fallbackMeta: cloudStub,
+            resolveTitleToImdb: { title, year, isSeries in
+                XCTAssertEqual(title, "Inception")
+                XCTAssertEqual(year, 2010)
+                XCTAssertFalse(isSeries)
+                return "tt1375666"
+            }
+        )
+        XCTAssertEqual(cloudResult.meta?.id, "cloud:file-99")
+        XCTAssertEqual(cloudResult.meta?.posterUrl, "https://images.example/inception.jpg")
+        XCTAssertEqual(cloudResult.meta?.backgroundUrl, "https://images.example/inception-bg.jpg")
+        XCTAssertEqual(cloudResult.meta?.imdbId, "tt1375666")
+        XCTAssertFalse(ContinueWatchingBuilder.needsArtwork(cloudResult.meta))
+
+        // Plex item lacking a server thumb falls back to IMDb metadata while preserving plex- ID.
+        let plexResult = await ContinueWatchingBuilder.lookupMetadata(
+            id: "plex-srv-1",
+            type: "movie",
+            needsVideos: false,
+            repository: repo,
+            resolveTitleToImdb: { _, _, _ in nil }
+        )
+        XCTAssertEqual(plexResult.meta?.id, "plex-srv-1")
+        XCTAssertEqual(plexResult.meta?.posterUrl, "https://images.example/matrix.jpg")
     }
 }

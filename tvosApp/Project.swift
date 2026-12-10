@@ -49,8 +49,8 @@ let signingXCConfig: Path = .relativeToManifest("Configurations/Signing.xcconfig
 // MARK: - Shared values
 
 let bundleID = "com.pyksel.nuviotvos"
-let marketingVersion = "3.5.6"
-let projectVersion = "87"
+let marketingVersion = "3.5.7"
+let projectVersion = "88"
 // LibTrueHD 3.0.0 requires tvOS 18; APAC rendering itself is gated to tvOS 26+.
 let tvOSDeployment = "18.0"
 
@@ -173,16 +173,22 @@ let appTarget: Target = .target(
             name: "Thin Aether Simulator Frameworks",
             basedOnDependencyAnalysis: false
         ),
+        .post(
+            script: "/bin/sh \"${SRCROOT}/Scripts/embed_mpvkit_framework.sh\"",
+            name: "Embed MPVKit Framework",
+            basedOnDependencyAnalysis: false
+        ),
     ],
     dependencies: [
         .target(name: "TopShelf"),
         .package(product: "AetherEngine"),
         .package(product: "AetherEngineSMB"),
         .package(product: "LibTorrent"),
-        .package(product: "MPVKit"),
         .package(product: "SwiftAssRenderer"),
+        .package(product: "MPVKitDynamic"),
         .package(product: "Realtime"),
         .package(product: "SwiftSoup"),
+        .package(product: "FluidAudio"),
         // Node.js 24 for tvOS (nodejs-mobile), for AIOStreams: Vendor/NodeMobile.
         .package(product: "NodeMobile"),
         // The OpenJDK Zero VM for CloudStream plugins (Core/CS3): Vendor/OpenJDKRuntime.
@@ -277,6 +283,7 @@ let unitTestsTarget: Target = .target(
                 "@executable_path/Frameworks",
                 "@loader_path/Frameworks",
             ],
+            "OTHER_LDFLAGS": ["$(inherited)", "-framework", "MPVKitDynamic"],
             // PRODUCT_NAME is intentionally left to Tuist. The original set it
             // to $(TARGET_NAME), which resolves to the same "NuvioTVTests" but
             // trips Tuist's build-time-variable lint.
@@ -323,6 +330,8 @@ let project = Project(
         .package(url: "https://github.com/supabase/supabase-swift.git", .exact("2.55.4")),
         // HTML parsing for plugins' cheerio (jsoup on Android; SwiftSoup is its port).
         .package(url: "https://github.com/scinfu/SwiftSoup.git", .exact("2.14.3")),
+        // On-device Parakeet TDT-CTC speech recognition for live English subtitles.
+        .package(url: "https://github.com/FluidInference/FluidAudio", .revision("1b0ed50d686873128a4129b3510ce3914c849bab")),
     ],
     settings: .settings(
         base: projectBaseSettings,

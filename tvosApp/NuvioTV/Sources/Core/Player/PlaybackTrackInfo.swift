@@ -9,6 +9,7 @@ struct PlaybackTrackInfo: Equatable {
     let title: String
     let lang: String
     let selected: Bool
+    var secondarySelected: Bool = false
     /// mpv `external-filename` — the URL a `sub-add`ed track was loaded from,
     /// empty for tracks embedded in the container.
     let externalFilename: String

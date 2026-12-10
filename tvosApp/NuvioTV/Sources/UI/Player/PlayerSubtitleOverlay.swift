@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(AetherEngine)
+import AetherEngine
+#endif
 import AetherEngine
 
 enum PlayerSubtitleLayoutMetrics {
@@ -15,12 +18,16 @@ struct PlayerSubtitleOverlay: View {
     let videoNaturalSize: CGSize
     let aspectMode: PlayerAspectMode
     let style: SubtitleStyle
+    var secondaryPosition: DualSubtitlePosition = .auto
     let controlsVisible: Bool
     /// Settings → Subtitles → Strip SDH Subtitles.
     private let stripsSDH = ProfileSettings.current.object(forKey: SettingsKey.subtitleStripSDH) as? Bool ?? false
 
     private var textSize: CGFloat {
         min(max(CGFloat(style.textSize) / 100 * 55, 2), 125)
+    }
+    private var secondaryTextSize: CGFloat {
+        max(2, textSize * 0.92)
     }
     private var outlineWidth: CGFloat {
         guard style.outlineEnabled else { return 0 }
@@ -34,17 +41,31 @@ struct PlayerSubtitleOverlay: View {
     private var verticalOffset: CGFloat { CGFloat(style.subMarginY) }
     private var horizontalMargin: CGFloat { CGFloat(min(max(style.horizontalMargin, 0), 200)) }
 
-    private func textAppearance(alignment: TextAlignment) -> SubtitleTextAppearance {
-        subtitleTextAppearance(style: style, textSize: textSize, outlineWidth: outlineWidth, alignment: alignment)
+    private func textAppearance(alignment: TextAlignment, scale: CGFloat = 1.0) -> SubtitleTextAppearance {
+        let scaledSize = max(2, textSize * scale)
+        let scaledOutline = outlineWidth > 0 ? min(outlineWidth, max(0.5, scaledSize * 0.3)) : 0
+        return subtitleTextAppearance(style: style, textSize: scaledSize, outlineWidth: scaledOutline, alignment: alignment)
     }
 
-    private var evaluationTime: Double {
-        playback.sourceTime - subtitleDelaySeconds
+    private var primaryEvaluationTime: Double {
+        playback.primaryAppliesDelay ? playback.sourceTime - subtitleDelaySeconds : playback.sourceTime
+    }
+
+    private var secondaryEvaluationTime: Double {
+        playback.secondaryAppliesDelay ? playback.sourceTime - subtitleDelaySeconds : playback.sourceTime
     }
 
     private var activeCues: [SubtitleCue] {
-        playback.cues.filter { cue in
-            evaluationTime >= cue.startTime && evaluationTime <= cue.endTime
+        let time = primaryEvaluationTime
+        return playback.cues.filter { cue in
+            time >= cue.startTime && time <= cue.endTime
+        }
+    }
+
+    private var secondaryActiveCues: [SubtitleCue] {
+        let time = secondaryEvaluationTime
+        return playback.secondaryCues.filter { cue in
+            time >= cue.startTime && time <= cue.endTime
         }
     }
 
@@ -69,8 +90,30 @@ struct PlayerSubtitleOverlay: View {
         }
     }
 
+    private var secondaryActiveTextCues: [SubtitleCue] {
+        secondaryActiveCues.filter {
+            if case .image = $0.body { return false }
+            return $0.placement == nil
+        }
+    }
+
+    private var secondaryPlacedTextCues: [SubtitleCue] {
+        secondaryActiveCues.filter {
+            if case .image = $0.body { return false }
+            return $0.placement != nil
+        }
+    }
+
+    private var secondaryActiveBitmapCues: [SubtitleCue] {
+        secondaryActiveCues.filter {
+            if case .image = $0.body { return true }
+            return false
+        }
+    }
+
     /// The file stores its right-to-left punctuation on the wrong side (`PreFlippedSubtitles`).
     private var cuesArePreFlipped: Bool { PreFlippedSubtitles.detect(in: playback.cues) }
+    private var secondaryCuesArePreFlipped: Bool { PreFlippedSubtitles.detect(in: playback.secondaryCues) }
 
     var body: some View {
         GeometryReader { geo in
@@ -79,97 +122,190 @@ struct PlayerSubtitleOverlay: View {
                 video: videoNaturalSize,
                 mode: aspectMode
             )
+            let primaryHasPlainBottomText = !playback.isASSActive && !activeTextCues.isEmpty
+            let resolvedSecondary = secondaryPosition.resolvedPlacement(
+                primaryHasPlainBottomText: primaryHasPlainBottomText,
+                primaryIsTopAligned: isTopAligned
+            )
+            let shouldRenderSecondaryPlainText = playback.secondaryASSRenderer == nil
+            let secondaryPlainTextIsTop = resolvedSecondary == .top
+
             ZStack {
-                ForEach(activeBitmapCues) { cue in
-                    if case .image(let image) = cue.body {
-                        bitmapCue(image, videoRect: videoRect)
+                // Bottom-lifted group: bitmaps, ASS renderers, placed cues, and bottom-aligned text.
+                ZStack {
+                    ForEach(activeBitmapCues) { cue in
+                        if case .image(let image) = cue.body {
+                            bitmapCue(image, videoRect: videoRect)
+                        }
+                    }
+
+                    ForEach(secondaryActiveBitmapCues) { cue in
+                        if case .image(let image) = cue.body {
+                            bitmapCue(image, videoRect: videoRect)
+                        }
+                    }
+
+                    if let renderer = playback.assRenderer {
+                        ASSRenderedSubtitles(
+                            renderer: renderer,
+                            reloadSignal: playback.assReloadSignal,
+                            onCanvasSizeChanged: playback.onASSCanvasSizeChanged
+                        )
+                        .id(ObjectIdentifier(renderer))
+                        .frame(width: videoRect.width, height: videoRect.height)
+                        .position(x: videoRect.midX, y: videoRect.midY)
+                    } else if playback.isASSActive {
+                        VStack(spacing: 10) {
+                            ForEach(activeTextCues) { cue in
+                                if let raw = cue.text,
+                                   let plain = ASSPlainTextFallback.text(from: raw),
+                                   let shown = stripsSDH ? SubtitleSDHFilter.stripped(plain) : plain {
+                                    outlinedText(shown, alignment: .center)
+                                }
+                            }
+                        }
+                        .frame(
+                            width: max(videoRect.width - horizontalMargin * 2, 1),
+                            height: max(geo.size.height - verticalOffset, 1),
+                            alignment: isTopAligned ? .top : .bottom
+                        )
+                        .position(
+                            x: videoRect.midX,
+                            y: isTopAligned
+                                ? verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
+                                : max(geo.size.height - verticalOffset, 1) / 2
+                        )
+                    } else {
+                        ForEach(placedTextCues) { cue in
+                            if let placement = cue.placement {
+                                SubtitleCuePlacementLayout(
+                                    placement: placement,
+                                    horizontalMargin: horizontalMargin,
+                                    verticalMargin: verticalOffset
+                                ) {
+                                    textBody(cue, alignment: textAlignment(for: placement))
+                                }
+                                .frame(width: videoRect.width, height: videoRect.height)
+                                .position(x: videoRect.midX, y: videoRect.midY)
+                            }
+                        }
+
+                        // Multiple simultaneous dialogue cues stack above the video
+                        // bottom instead of being painted on the same baseline.
+                        VStack(spacing: 10) {
+                            if shouldRenderSecondaryPlainText,
+                               resolvedSecondary == .stackedAbovePrimary,
+                               !secondaryActiveTextCues.isEmpty {
+                                secondaryPlainTextStack(cues: secondaryActiveTextCues, scale: 0.92)
+                            }
+
+                            ForEach(activeTextCues) { cue in
+                                textBody(cue)
+                            }
+                            if translation.isTranslating(cueIDs: (activeTextCues + placedTextCues).map(\.id)) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "sparkles")
+                                    Text("AI")
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                }
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.72))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.36), in: Capsule())
+                            }
+                        }
+                        .frame(
+                            width: max(videoRect.width - horizontalMargin * 2, 1),
+                            height: max(geo.size.height - verticalOffset, 1),
+                            alignment: isTopAligned ? .top : .bottom
+                        )
+                        .position(
+                            x: videoRect.midX,
+                            y: isTopAligned
+                                ? verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
+                                : max(geo.size.height - verticalOffset, 1) / 2
+                        )
+                    }
+
+                    if let secondaryRenderer = playback.secondaryASSRenderer {
+                        ASSRenderedSubtitles(
+                            renderer: secondaryRenderer,
+                            reloadSignal: playback.secondaryASSReloadSignal,
+                            onCanvasSizeChanged: playback.onSecondaryASSCanvasSizeChanged
+                        )
+                        .id(ObjectIdentifier(secondaryRenderer))
+                        .frame(width: videoRect.width, height: videoRect.height)
+                        .position(x: videoRect.midX, y: videoRect.midY)
+                    } else {
+                        if !playback.isSecondaryASSActive {
+                            ForEach(secondaryPlacedTextCues) { cue in
+                                if let placement = cue.placement {
+                                    SubtitleCuePlacementLayout(
+                                        placement: placement,
+                                        horizontalMargin: horizontalMargin,
+                                        verticalMargin: verticalOffset
+                                    ) {
+                                        secondaryTextBody(cue, alignment: textAlignment(for: placement))
+                                    }
+                                    .frame(width: videoRect.width, height: videoRect.height)
+                                    .position(x: videoRect.midX, y: videoRect.midY)
+                                }
+                            }
+                        }
+
+                        if !secondaryPlainTextIsTop,
+                           resolvedSecondary != .stackedAbovePrimary,
+                           !secondaryActiveTextCues.isEmpty {
+                            secondaryPlainTextStack(cues: secondaryActiveTextCues, scale: primaryHasPlainBottomText ? 0.92 : 1.0)
+                                .frame(
+                                    width: max(videoRect.width - horizontalMargin * 2, 1),
+                                    height: max(geo.size.height - verticalOffset, 1),
+                                    alignment: .bottom
+                                )
+                                .position(
+                                    x: videoRect.midX,
+                                    y: max(geo.size.height - verticalOffset, 1) / 2
+                                )
+                        }
                     }
                 }
+                .offset(y: controlsVisibleOffset)
+                .animation(.easeInOut(duration: 0.22), value: controlsVisible)
 
-                if let renderer = playback.assRenderer {
-                    ASSRenderedSubtitles(
-                        renderer: renderer,
-                        reloadSignal: playback.assReloadSignal,
-                        onCanvasSizeChanged: playback.onASSCanvasSizeChanged
+                // Top-pinned secondary plain text stays anchored to the top regardless of controls.
+                if shouldRenderSecondaryPlainText,
+                   secondaryPlainTextIsTop,
+                   !secondaryActiveTextCues.isEmpty {
+                    secondaryPlainTextStack(
+                        cues: secondaryActiveTextCues,
+                        scale: primaryHasPlainBottomText ? 0.92 : 1.0
                     )
-                    .id(ObjectIdentifier(renderer))
-                    .frame(width: videoRect.width, height: videoRect.height)
-                    .position(x: videoRect.midX, y: videoRect.midY)
-                } else if playback.isASSActive {
-                    VStack(spacing: 10) {
-                        ForEach(activeTextCues) { cue in
-                            if let raw = cue.text,
-                               let plain = ASSPlainTextFallback.text(from: raw),
-                               let shown = stripsSDH ? SubtitleSDHFilter.stripped(plain) : plain {
-                                outlinedText(shown, alignment: .center)
-                            }
-                        }
-                    }
                     .frame(
                         width: max(videoRect.width - horizontalMargin * 2, 1),
                         height: max(geo.size.height - verticalOffset, 1),
-                        alignment: isTopAligned ? .top : .bottom
+                        alignment: .top
                     )
                     .position(
                         x: videoRect.midX,
-                        y: isTopAligned
-                            ? verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
-                            : max(geo.size.height - verticalOffset, 1) / 2
-                    )
-                } else {
-                    ForEach(placedTextCues) { cue in
-                        if let placement = cue.placement {
-                            SubtitleCuePlacementLayout(
-                                placement: placement,
-                                horizontalMargin: horizontalMargin,
-                                verticalMargin: verticalOffset
-                            ) {
-                                textBody(cue, alignment: textAlignment(for: placement))
-                            }
-                            .frame(width: videoRect.width, height: videoRect.height)
-                            .position(x: videoRect.midX, y: videoRect.midY)
-                        }
-                    }
-
-                    // Multiple simultaneous dialogue cues stack above the video
-                    // bottom instead of being painted on the same baseline.
-                    VStack(spacing: 10) {
-                        ForEach(activeTextCues) { cue in
-                            textBody(cue)
-                        }
-                        if translation.isTranslating(cueIDs: (activeTextCues + placedTextCues).map(\.id)) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "sparkles")
-                                Text("AI")
-                                ProgressView()
-                                    .controlSize(.mini)
-                            }
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.72))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(.black.opacity(0.36), in: Capsule())
-                        }
-                    }
-                    .frame(
-                        width: max(videoRect.width - horizontalMargin * 2, 1),
-                        height: max(geo.size.height - verticalOffset, 1),
-                        alignment: isTopAligned ? .top : .bottom
-                    )
-                    .position(
-                        x: videoRect.midX,
-                        y: isTopAligned
-                            ? verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
-                            : max(geo.size.height - verticalOffset, 1) / 2
+                        y: verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
                     )
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        .offset(y: controlsVisibleOffset)
-        .animation(.easeInOut(duration: 0.22), value: controlsVisible)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func secondaryPlainTextStack(cues: [SubtitleCue], scale: CGFloat) -> some View {
+        VStack(spacing: 8) {
+            ForEach(cues) { cue in
+                secondaryTextBody(cue, scale: scale)
+            }
+        }
     }
 
     @ViewBuilder
@@ -206,15 +342,57 @@ struct PlayerSubtitleOverlay: View {
         }
     }
 
-    private func outlinedText(_ string: String, alignment: TextAlignment, preFlipped: Bool = false) -> some View {
-        let appearance = textAppearance(alignment: alignment)
+    @ViewBuilder
+    private func secondaryTextBody(
+        _ cue: SubtitleCue,
+        alignment: TextAlignment = .center,
+        scale: CGFloat = 1.0
+    ) -> some View {
+        switch cue.body {
+        case .text(let string):
+            let plain = playback.isSecondaryASSActive ? (ASSPlainTextFallback.text(from: string) ?? string) : string
+            // A cue that was only a description draws nothing.
+            if let shown = stripsSDH ? SubtitleSDHFilter.stripped(plain) : plain {
+                outlinedText(shown, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+            }
+        case .richText(let runs):
+            if !stripsSDH {
+                outlinedRichText(runs, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+            } else {
+                // As in textBody: a styled cue with nothing to remove keeps
+                // its styling, and one that loses a description is plain text.
+                let whole = runs.map(\.text).joined()
+                let shown = SubtitleSDHFilter.stripped(whole)
+                if shown == whole {
+                    outlinedRichText(runs, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+                } else if let shown {
+                    outlinedText(shown, alignment: alignment, preFlipped: secondaryCuesArePreFlipped, scale: scale)
+                }
+            }
+        case .image:
+            EmptyView()
+        }
+    }
+
+    private func outlinedText(
+        _ string: String,
+        alignment: TextAlignment,
+        preFlipped: Bool = false,
+        scale: CGFloat = 1.0
+    ) -> some View {
+        let appearance = textAppearance(alignment: alignment, scale: scale)
         let text = SubtitleAttributedText.make(plain: string, appearance: appearance, preFlipped: preFlipped)
         return OutlinedSubtitleText(text, appearance: appearance)
             .subtitleBackground(style: style)
     }
 
-    private func outlinedRichText(_ runs: [SubtitleTextRun], alignment: TextAlignment, preFlipped: Bool) -> some View {
-        let appearance = textAppearance(alignment: alignment)
+    private func outlinedRichText(
+        _ runs: [SubtitleTextRun],
+        alignment: TextAlignment,
+        preFlipped: Bool,
+        scale: CGFloat = 1.0
+    ) -> some View {
+        let appearance = textAppearance(alignment: alignment, scale: scale)
         let text = SubtitleAttributedText.make(runs: runs, appearance: appearance, preFlipped: preFlipped)
         return OutlinedSubtitleText(text, appearance: appearance)
             .subtitleBackground(style: style)
@@ -259,6 +437,23 @@ struct PlayerSubtitleOverlay: View {
         case .stretch:
             return CGRect(origin: .zero, size: container)
         case .fit:
+            if videoAspect > containerAspect {
+                let h = container.width / videoAspect
+                return CGRect(x: 0, y: (container.height - h) / 2, width: container.width, height: h)
+            } else {
+                let w = container.height * videoAspect
+                return CGRect(x: (container.width - w) / 2, y: 0, width: w, height: container.height)
+            }
+        case .autoCrop:
+            #if canImport(AetherEngine)
+            if let fillArea = playback.fillPictureArea {
+                return PictureFillGeometry.planeRect(
+                    presentationSize: video,
+                    area: fillArea,
+                    bounds: container
+                )
+            }
+            #endif
             if videoAspect > containerAspect {
                 let h = container.width / videoAspect
                 return CGRect(x: 0, y: (container.height - h) / 2, width: container.width, height: h)
@@ -407,7 +602,7 @@ struct MPVSubtitleOverlay: View {
         switch mode {
         case .stretch:
             return CGRect(origin: .zero, size: container)
-        case .fit:
+        case .fit, .autoCrop:
             if videoAspect > containerAspect {
                 let h = container.width / videoAspect
                 return CGRect(x: 0, y: (container.height - h) / 2, width: container.width, height: h)

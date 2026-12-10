@@ -99,7 +99,8 @@ struct EAC3Dec3Tests {
     @Test("an AC-3 core with a JOC dependent substream gets Lvh/Rvh and the JOC extension",
           arguments: [true, false])
     func dependentSubstreamJOC(engineFlags: Bool) {
-        // Stock n8.1.3 writes 14 00 0C 0F 02 00: chan_loc 0x000, no TS 103 420 bytes.
+        // Stock n8.1.3 writes 14 00 0C 0F 02 00: chan_loc 0x000, no TS 103 420 bytes. n9.1
+        // fixes chan_loc (f10fdd6310) but still writes no TS 103 420 bytes.
         // chan_loc 0x040 is Lvh/Rvh; 01 10 is flag_ec3_extension_type_a + 16 objects.
         let payload = Self.dec3Payload(packet: Self.corePlusDependent, count: 8, engineFlags: engineFlags)
         #expect(payload == [0x14, 0x00, 0x0C, 0x0F, 0x02, 0x40, 0x01, 0x10])

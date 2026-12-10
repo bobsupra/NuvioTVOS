@@ -24,8 +24,9 @@ extension AetherEngine {
     /// `syncPublishedAudioStateFromNativeSession()`, and a disc title switch re-applies the probe-derived
     /// lists, so a confirmation set once at load would silently vanish on the next audio switch.
     func applyConfirmedAtmos() {
-        guard !confirmedAtmosStreamIndices.isEmpty, loadedURL == confirmedAtmosSource else { return }
-        audioTracks = Self.applyingConfirmedAtmos(to: audioTracks, confirmed: confirmedAtmosStreamIndices)
+        let confirmed = atmosLedger.confirmed(source: trackLedgerSource, title: ledgerDiscTitleID)
+        guard !confirmed.isEmpty else { return }
+        audioTracks = Self.applyingConfirmedAtmos(to: audioTracks, confirmed: confirmed)
     }
 
     /// Pure half of `applyConfirmedAtmos`, so the ledger-to-track-list mapping is testable without a
@@ -51,7 +52,7 @@ extension AetherEngine {
     /// Skipped where the origin rations requests (`atmosConfirmationDeclineReason`).
     func startAtmosConfirmation() {
         cancelAtmosConfirmation()
-        guard loadedOptions.confirmAtmos, !isLive, let url = loadedURL else { return }
+        guard loadedOptions.confirmAtmos, !isLive, let url = loadedURL, let source = trackLedgerSource else { return }
         if let reason = Self.atmosConfirmationDeclineReason(
             originSerial: !isCustomSource && OriginRequestBudget.shared.requiresSerialRequests(url),
             sequentialOrigin: loadedOptions.sequentialOrigin,
@@ -64,10 +65,7 @@ extension AetherEngine {
         }
         // A session-preserving reload of the same item keeps what the previous pass already learned and
         // only chases what is still open; a new item starts from scratch.
-        if confirmedAtmosSource != url {
-            confirmedAtmosSource = url
-            confirmedAtmosStreamIndices = []
-        }
+        atmosLedger.adopt(source: source)
         applyConfirmedTrackFlags()
         let candidates = Self.atmosConfirmationCandidates(in: audioTracks)
         guard !candidates.isEmpty else { return }
@@ -78,12 +76,16 @@ extension AetherEngine {
         let probesize = loadedOptions.probesize
         let maxAnalyzeDuration = loadedOptions.maxAnalyzeDuration
         let discImageHint = loadedOptions.discImageHint
+        let decryption = loadedOptions.decryption
         let budgetURL = isCustomSource ? nil : url
+        // The pass reads the title that plays: stream indices are per disc title (AE#1170 follow-up).
+        let titleID = ledgerDiscTitleID
         atmosConfirmationTask = BlockingWork.detached(priority: .utility) { [weak self] in
             await self?.runAtmosConfirmation(
-                url: url, budgetURL: budgetURL, formatHint: formatHint, headers: headers,
+                url: url, budgetURL: budgetURL, source: source, selectTitleID: titleID,
+                formatHint: formatHint, headers: headers,
                 callerProbesize: probesize, callerMaxAnalyzeDuration: maxAnalyzeDuration,
-                discImageHint: discImageHint, candidates: candidates)
+                discImageHint: discImageHint, decryption: decryption, candidates: candidates)
         }
     }
 
@@ -130,9 +132,10 @@ extension AetherEngine {
     /// `budgetURL` is re-checked before every track: an uncapped origin that answers 429/503/509 is lowered
     /// to one request by the budget mid-session, and the remaining passes would then compete with the pump.
     nonisolated private func runAtmosConfirmation(
-        url: URL, budgetURL: URL?, formatHint: String?, headers: [String: String],
+        url: URL, budgetURL: URL?, source: String, selectTitleID: Int?,
+        formatHint: String?, headers: [String: String],
         callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
-        discImageHint: Bool, candidates: [Int32]
+        discImageHint: Bool, decryption: ClearKeyDecryption?, candidates: [Int32]
     ) async {
         var confirmed: [Int32] = []
         var scanned = 0
@@ -144,14 +147,14 @@ extension AetherEngine {
                 break
             }
             if await confirmAtmosForOneTrack(
-                url: url, formatHint: formatHint, headers: headers,
+                url: url, selectTitleID: selectTitleID, formatHint: formatHint, headers: headers,
                 callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration,
-                discImageHint: discImageHint, targetIndex: index
+                discImageHint: discImageHint, decryption: decryption, targetIndex: index
             ) {
                 confirmed.append(index)
                 await MainActor.run { [weak self] in
-                    guard let self, self.loadedURL == self.confirmedAtmosSource else { return }
-                    self.confirmedAtmosStreamIndices.insert(index)
+                    guard let self, self.trackLedgerSource == source, self.ledgerDiscTitleID == selectTitleID else { return }
+                    self.atmosLedger.insert(index, source: source, title: selectTitleID)
                     self.applyConfirmedTrackFlags()
                 }
             }
@@ -180,9 +183,9 @@ extension AetherEngine {
 
     /// Open, detect, close. Returns whether this track is authoritatively JOC.
     nonisolated private func confirmAtmosForOneTrack(
-        url: URL, formatHint: String?, headers: [String: String],
+        url: URL, selectTitleID: Int?, formatHint: String?, headers: [String: String],
         callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
-        discImageHint: Bool, targetIndex: Int32
+        discImageHint: Bool, decryption: ClearKeyDecryption?, targetIndex: Int32
     ) async -> Bool {
         // A fresh clone per pass: a demuxer owns its reader's cursor, so the passes cannot share one.
         let reader: IOReader? = await MainActor.run { [weak self] in
@@ -212,7 +215,9 @@ extension AetherEngine {
         guard AetherEngine.openAtmosConfirmationDemuxer(
             demuxer, url: url, reader: reader, formatHint: formatHint, headers: headers,
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration,
-            discImageHint: discImageHint
+            selectTitleID: selectTitleID,
+            discImageHint: discImageHint,
+            decryption: decryption
         ) else { return false }
         guard !Task.isCancelled else { return false }
         return AetherEngine.detectAtmos(
@@ -227,16 +232,21 @@ extension AetherEngine {
     nonisolated static func openAtmosConfirmationDemuxer(
         _ demuxer: Demuxer, url: URL, reader: IOReader?, formatHint: String?,
         headers: [String: String], callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
-        discImageHint: Bool = false
+        selectTitleID: Int? = nil,
+        discImageHint: Bool = false,
+        decryption: ClearKeyDecryption? = nil
     ) -> Bool {
+        // AE#1180: the pass reads audio samples, so an encrypted track needs the session's keys.
         let profile = DemuxerOpenProfile.atmosConfirmationDemuxer(
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration)
             .withDiscImageHint(discImageHint)
+            .withDecryption(decryption)
         do {
             if let reader {
-                try demuxer.open(reader: reader, formatHint: formatHint, profile: profile)
+                try demuxer.open(reader: reader, formatHint: formatHint, profile: profile,
+                                 selectTitleID: selectTitleID)
             } else {
-                try demuxer.open(url: url, extraHeaders: headers, profile: profile)
+                try demuxer.open(url: url, extraHeaders: headers, profile: profile, selectTitleID: selectTitleID)
             }
             return true
         } catch {

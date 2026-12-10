@@ -185,4 +185,41 @@ final class PlexClientTests: XCTestCase {
         XCTAssertEqual(titles.first?.items.first?.ratingKey, "101")
         XCTAssertEqual(titles.first?.libraryName, "TV")
     }
+
+    func testItemsReadsLegacyGuidUppercaseImdbAndStripsTmdbQueryParameters() async throws {
+        PlexMockURLProtocol.requestHandler = { request in
+            return self.respond(request, json: """
+            {"MediaContainer":{"totalSize":3,"Metadata":[
+              {
+                "ratingKey":"1",
+                "type":"movie",
+                "title":"The Matrix",
+                "Guid":[{"id":"IMDB://tt0133093?lang=en"},{"id":"tmdb://603?language=en-US"}]
+              },
+              {
+                "ratingKey":"2",
+                "type":"show",
+                "title":"Breaking Bad",
+                "guid":"com.plexapp.agents.imdb://tt0903747?lang=en"
+              },
+              {
+                "ratingKey":"3",
+                "type":"show",
+                "title":"Severance",
+                "guid":"com.plexapp.agents.themoviedb://95396?lang=en"
+              }
+            ]}}
+            """)
+        }
+
+        let client = PlexClient(baseURL: baseURL, token: "token", session: session)
+        let items = try await client.items(libraryID: "1", type: .movie)
+
+        XCTAssertEqual(items.count, 3)
+        XCTAssertEqual(items[0].imdbId, "tt0133093")
+        XCTAssertEqual(items[0].tmdbId, 603)
+        XCTAssertEqual(items[1].imdbId, "tt0903747")
+        XCTAssertNil(items[2].imdbId)
+        XCTAssertEqual(items[2].tmdbId, 95396)
+    }
 }

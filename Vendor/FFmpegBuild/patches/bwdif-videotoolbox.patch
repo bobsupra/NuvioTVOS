@@ -1,11 +1,7 @@
 avfilter: add bwdif_videotoolbox, bwdif as a Metal compute kernel
 
-This is FFmpeg PR 26276 as reviewed upstream (head 6efb91b844), ported to
-n8.1.3, without its docs and FATE tests. The only port change: n8.1.3's
-YADIFContext.filter returns void, where master returns the error since
-2b99c068db, so filter() wraps the upstream body (filter_planes). A failed
-frame still goes out, so the wrapper gives it the attachments and field
-state a successful one gets.
+This is FFmpeg PR 26276 as reviewed upstream (head 6efb91b844), applied
+to n9.1 unchanged, without its docs, Changelog entry and FATE tests.
 
 Upstream has bwdif for CUDA and Vulkan, not for Metal, so on Apple
 platforms a GPU deinterlace runs yadif while a CPU one runs bwdif, and
@@ -29,7 +25,7 @@ attachments are dropped from the progressive output. The output pool
 takes the input frames context's range, or the negotiated one when that
 is unspecified, so full-range NV12 gets a full-range pool.
 
-Checked on n8.1.3 with framemd5 against CPU bwdif: NV12 and P010,
+Checked on n8.1.3 (the previous FFmpegBuild port) with framemd5 against CPU bwdif: NV12 and P010,
 send_field and send_frame, TFF and BFF, at 160x120, 1920x1080 and 38x10,
 every frame identical. On an M1 a 1080p59.94 field costs 2.19 ms against
 1.90 ms for yadif_videotoolbox in the same run.
@@ -37,44 +33,44 @@ every frame identical. On an M1 a 1080p59.94 field costs 2.19 ms against
 Written by classicjazz for AetherEngine issue 1102.
 ---
 diff --git a/configure b/configure
-index 86a2437265..6be807a9f7 100755
+index f5e1fbb71b..7635398549 100755
 --- a/configure
 +++ b/configure
-@@ -4099,6 +4099,7 @@ bs2b_filter_deps="libbs2b"
+@@ -4136,6 +4136,7 @@ boxblur_opencl_filter_deps="opencl gpl"
+ bs2b_filter_deps="libbs2b"
  bwdif_cuda_filter_deps="ffnvcodec"
  bwdif_cuda_filter_deps_any="cuda_nvcc cuda_llvm"
- bwdif_vulkan_filter_deps="vulkan spirv_compiler"
 +bwdif_videotoolbox_filter_deps="metal corevideo videotoolbox"
- chromaber_vulkan_filter_deps="vulkan spirv_library"
- color_vulkan_filter_deps="vulkan spirv_library"
- colorkey_opencl_filter_deps="opencl"
+ bwdif_vulkan_filter_deps="vulkan spirv_compiler"
+ chromaber_vulkan_filter_deps="vulkan spirv_compiler"
+ color_vulkan_filter_deps="vulkan spirv_compiler"
 diff --git a/libavfilter/Makefile b/libavfilter/Makefile
-index 750632709e..0b6e4c32e0 100644
+index e00652e456..09cbf2d98c 100644
 --- a/libavfilter/Makefile
 +++ b/libavfilter/Makefile
-@@ -224,6 +224,10 @@ OBJS-$(CONFIG_BWDIF_FILTER)                  += vf_bwdif.o bwdifdsp.o yadif_comm
+@@ -223,6 +223,10 @@ OBJS-$(CONFIG_BOXBLUR_OPENCL_FILTER)         += vf_avgblur_opencl.o opencl.o \
+ OBJS-$(CONFIG_BWDIF_FILTER)                  += vf_bwdif.o bwdifdsp.o yadif_common.o
  OBJS-$(CONFIG_BWDIF_CUDA_FILTER)             += vf_bwdif_cuda.o vf_bwdif_cuda.ptx.o \
-                                                 yadif_common.o
- OBJS-$(CONFIG_BWDIF_VULKAN_FILTER)           += vf_bwdif_vulkan.o yadif_common.o vulkan.o vulkan_filter.o
+                                                 yadif_common.o cuda/load_helper.o
 +OBJS-$(CONFIG_BWDIF_VIDEOTOOLBOX_FILTER)     += vf_bwdif_videotoolbox.o \
 +                                                metal/vf_bwdif_videotoolbox.metallib.o \
 +                                                metal/utils.o \
 +                                                yadif_common.o
+ OBJS-$(CONFIG_BWDIF_VULKAN_FILTER)           += vf_bwdif_vulkan.o yadif_common.o vulkan.o vulkan_filter.o
  OBJS-$(CONFIG_CAS_FILTER)                    += vf_cas.o
  OBJS-$(CONFIG_CCREPACK_FILTER)               += vf_ccrepack.o
- OBJS-$(CONFIG_CHROMABER_VULKAN_FILTER)       += vf_chromaber_vulkan.o vulkan.o vulkan_filter.o
 diff --git a/libavfilter/allfilters.c b/libavfilter/allfilters.c
-index e26859e159..1f62658d1f 100644
+index 931ac8481e..d2b5615c98 100644
 --- a/libavfilter/allfilters.c
 +++ b/libavfilter/allfilters.c
-@@ -205,6 +205,7 @@ extern const FFFilter ff_vf_boxblur_opencl;
+@@ -204,6 +204,7 @@ extern const FFFilter ff_vf_boxblur;
+ extern const FFFilter ff_vf_boxblur_opencl;
  extern const FFFilter ff_vf_bwdif;
  extern const FFFilter ff_vf_bwdif_cuda;
- extern const FFFilter ff_vf_bwdif_vulkan;
 +extern const FFFilter ff_vf_bwdif_videotoolbox;
+ extern const FFFilter ff_vf_bwdif_vulkan;
  extern const FFFilter ff_vf_cas;
  extern const FFFilter ff_vf_ccrepack;
- extern const FFFilter ff_vf_chromaber_vulkan;
 diff --git a/libavfilter/metal/vf_bwdif_videotoolbox.metal b/libavfilter/metal/vf_bwdif_videotoolbox.metal
 new file mode 100644
 index 0000000000..74ffa43a98
@@ -279,10 +275,10 @@ index 0000000000..74ffa43a98
 +}
 diff --git a/libavfilter/vf_bwdif_videotoolbox.m b/libavfilter/vf_bwdif_videotoolbox.m
 new file mode 100644
-index 0000000000..1a5110f32f
+index 0000000000..1518239e14
 --- /dev/null
 +++ b/libavfilter/vf_bwdif_videotoolbox.m
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,499 @@
 +/*
 + * Copyright (C) 2018 Philip Langdale <philipl@overt.org>
 + *               2020 Aman Karmani <aman@tmm1.net>
@@ -387,8 +383,8 @@ index 0000000000..1a5110f32f
 +    ff_metal_compute_encoder_dispatch(s->mtlDevice, s->mtlPipeline, encoder, dst.width, dst.height);
 +}
 +
-+static int filter_planes(AVFilterContext *ctx, AVFrame *dst,
-+                         int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.3))
++static int filter(AVFilterContext *ctx, AVFrame *dst,
++                  int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.3))
 +{
 +    BWDIFVTContext *s = ctx->priv;
 +    YADIFContext *y = &s->yadif;
@@ -472,29 +468,6 @@ index 0000000000..1a5110f32f
 +    }
 +
 +    return 0;
-+}
-+
-+// n8.1.3's YADIFContext.filter returns void (master propagates the error since
-+// 2b99c068db), so a failed frame still goes out; filter_planes() has logged it.
-+// It gets the attachments and field state a successful frame would have.
-+static void filter(AVFilterContext *ctx, AVFrame *dst,
-+                   int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.3))
-+{
-+    BWDIFVTContext *s = ctx->priv;
-+    YADIFContext *y = &s->yadif;
-+
-+    CVPixelBufferRef dst_buf = (CVPixelBufferRef)dst->data[3];
-+
-+    if (filter_planes(ctx, dst, parity, tff) >= 0)
-+        return;
-+
-+    CVBufferRemoveAllAttachments(dst_buf);
-+    CVBufferPropagateAttachments((CVPixelBufferRef)y->cur->data[3], dst_buf);
-+    CVBufferRemoveAttachment(dst_buf, kCVImageBufferFieldCountKey);
-+    CVBufferRemoveAttachment(dst_buf, kCVImageBufferFieldDetailKey);
-+    CVBufferRemoveAttachment(dst_buf, kCVImageBufferChromaLocationBottomFieldKey);
-+    if (y->current_field == YADIF_FIELD_END)
-+        y->current_field = YADIF_FIELD_NORMAL;
 +}
 +
 +static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios(8.3))

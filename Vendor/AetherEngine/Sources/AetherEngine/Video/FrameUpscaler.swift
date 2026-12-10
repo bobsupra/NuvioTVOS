@@ -202,7 +202,7 @@ final class FrameUpscaler: @unchecked Sendable {
         self.scaler = plan.scaler
         self.configuredInterval = frameInterval
         self.frameInterval = frameInterval
-        // Without MetalFX (tvOS before 27.1, or a GPU without it) the ML pass alone is the next best:
+        // Without MetalFX (tvOS before 27.2, or a GPU without it) the ML pass alone is the next best:
         // its output goes out at its own size and the display scales the rest.
         let mlOnly = Self.startsMLOnly(plan, metalFXAvailable: gpu.metalFXAvailable)
         if plan.scaler == .lineArt,
@@ -966,7 +966,7 @@ private final class GPU {
         self.toRGBA = kernels.toRGBA
         self.toNV12 = kernels.toNV12
         self.io = io
-        if #available(tvOS 27.1, *) {
+        if #available(tvOS 27.2, *) {
             metalFXAvailable = MTLFXSpatialScalerDescriptor.supportsDevice(device)
         } else {
             metalFXAvailable = false
@@ -1003,7 +1003,7 @@ private final class Stage {
     private let chain: FrameChain?
     /// The `.lanczos` plan's whole processing; nil otherwise.
     private let lanczos: LanczosPlaneScaler?
-    /// The MetalFX spatial scaler, held untyped because the tvOS SDK has it only from 27.1.
+    /// The MetalFX spatial scaler, held untyped because the tvOS SDK has it only from 27.2.
     private var scaler: AnyObject?
     private var rgba: MTLTexture?
     private var scaled: MTLTexture?
@@ -1052,7 +1052,7 @@ private final class Stage {
             scaler = nil; rgba = nil; scaled = nil
             return
         }
-        guard #available(tvOS 27.1, *), MTLFXSpatialScalerDescriptor.supportsDevice(gpu.device) else {
+        guard #available(tvOS 27.2, *), MTLFXSpatialScalerDescriptor.supportsDevice(gpu.device) else {
             throw UpscaleError("MetalFX spatial scaling unsupported")
         }
         let d = MTLFXSpatialScalerDescriptor()
@@ -1191,7 +1191,7 @@ private final class Stage {
         let format = CVPixelBufferGetPixelFormatType(original)
         let color = UpscaleColorParams(videoRange: format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                                        matrix: UpscaleMatrix.of(original), siting: ChromaSiting.of(original))
-        if #available(tvOS 27.1, *), let scaler = scaler as? any MTLFXSpatialScaler, let rgba, let scaled {
+        if #available(tvOS 27.2, *), let scaler = scaler as? any MTLFXSpatialScaler, let rgba, let scaled {
             let t0 = DispatchTime.now().uptimeNanoseconds
             // On the encoding thread only; a texture an earlier frame still uses stays alive in its work.
             gpu.io.flush()
@@ -1405,6 +1405,8 @@ private final class MLScaler: @unchecked Sendable {
             done(.failure(error), times)
             return
         }
+        // The callbacks below run on other queues, so they get a constant copy of the copy stage's timing.
+        let launchTimes = times
         let pass = AsyncPass()
         let retrySubmit = UncheckedSendable(submit)
         let buffers = UncheckedSendable((source, destination))
@@ -1419,7 +1421,7 @@ private final class MLScaler: @unchecked Sendable {
                 return
             }
             Self.finishQueue.async { [self] in
-                var times = times
+                var times = launchTimes
                 times.ml += elapsedMs(since: t0)
                 if let error {
                     if direct, !EncodedGPUWork.isBackgroundRefusal(error) {
@@ -1456,7 +1458,7 @@ private final class MLScaler: @unchecked Sendable {
             // VT may still write these later: keep them out of the pools until it calls back.
             guard pass.timeOut({ abandoned.insert(buffers.value.0, buffers.value.1) }) else { return }
             gate.signal()
-            done(.failure(MLTimeout(seconds: timeout, outstanding: abandoned.count)), times)
+            done(.failure(MLTimeout(seconds: timeout, outstanding: abandoned.count)), launchTimes)
         }
     }
 

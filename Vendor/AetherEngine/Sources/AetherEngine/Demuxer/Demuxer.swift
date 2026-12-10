@@ -26,6 +26,10 @@ enum DemuxerOpenStage: Sendable {
 struct DemuxerOpenProfile: Sendable {
     var probesize: Int64
     var maxAnalyzeDuration: Int64
+    /// Cap on the frames `avformat_find_stream_info` reads to estimate frame rate on containers
+    /// with unreliable time bases (such as MPEG-TS, where FFmpeg's default `-1` reads 20 video
+    /// frames). `nil` keeps FFmpeg's default.
+    var fpsProbeSize: Int32? = nil
     var avioPrefetch: Bool
     var avioChunkSize: Int
     /// Per-chunk Range-request budget for the seekable (still-extraction) AVIO path.
@@ -88,6 +92,10 @@ struct DemuxerOpenProfile: Sendable {
     /// distinguished them. Defaults to the pump, since every other path builds its profile explicitly.
     var readerLabel: String = "pump"
     var sourceOpenPolicy: SourceOpenPolicy = .init()
+
+    /// `LoadOptions.detourBlockBudgetSeconds`: the load's cap on one detour block fetch, for every reader
+    /// of the session that reads the origin itself, reopens included. nil keeps the reader's own cap.
+    var avioDetourBlockCap: TimeInterval? = nil
     /// Captured by the load before detached opens; retained by each fresh session reader.
     var diagnosticContext: SourceNetworkDiagnostics.Context? = nil
     /// AE#792: the session's live header set. A reader opened with one reads its headers from it per
@@ -112,6 +120,27 @@ struct DemuxerOpenProfile: Sendable {
         return copy
     }
 
+    /// `LoadOptions.decryption` (AE#1180). In the profile for the same reason as the colour above: the
+    /// probe, the session's own open, every reopen and rebuild, the scrub readers and
+    /// `probe(url:options:)` all have to read clear samples, or all refuse the source alike.
+    var decryption: ClearKeyDecryption? = nil
+
+    /// AE#1180: whether an open with keys decodes its first samples to prove the key. Off for the
+    /// readers that reopen a source the load already checked, where it would only repeat the decode.
+    var checksDecryptionKey = true
+
+    func withDecryption(_ keys: ClearKeyDecryption?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.decryption = keys
+        return copy
+    }
+
+    func withoutDecryptionKeyCheck() -> DemuxerOpenProfile {
+        var copy = self
+        copy.checksDecryptionKey = false
+        return copy
+    }
+
     func withLiveReopenURL(_ provider: (@Sendable (URL) -> URL?)?) -> DemuxerOpenProfile {
         var copy = self
         copy.liveReopenURL = provider
@@ -121,6 +150,12 @@ struct DemuxerOpenProfile: Sendable {
     func withSourceOpenPolicy(_ policy: SourceOpenPolicy) -> DemuxerOpenProfile {
         var copy = self
         copy.sourceOpenPolicy = policy
+        return copy
+    }
+
+    func withDetourBlockCap(_ seconds: TimeInterval?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.avioDetourBlockCap = seconds
         return copy
     }
 
@@ -165,6 +200,32 @@ struct DemuxerOpenProfile: Sendable {
         skipStreamInfo: false
     )
 
+    /// Live playback open profile for sources that may join mid-GOP. This includes raw streams,
+    /// custom readers, and HLS ingest: joining at a segment boundary does not guarantee an IDR.
+    ///
+    /// `fpsProbeSize` (6) cuts FFmpeg's default 20-frame MPEG-TS `tb_unreliable` wait to 6 frames
+    /// on healthy streams while preserving frame-rate and interlaced `field_order` probing.
+    /// Keep playback's byte allowance: a 36 Mb/s HEVC join can need over 32 MiB before the
+    /// next parameter sets supply the dimensions required by the segment muxer.
+    static let livePlayback: DemuxerOpenProfile = {
+        var profile = playback
+        profile.maxAnalyzeDuration = 15 * 1_000_000
+        profile.fpsProbeSize = 6
+        return profile
+    }()
+
+    /// Tighter live HLS probe for an explicit audio-only load or a companion audio rendition,
+    /// where routing does not depend on finding video parameters at the next keyframe.
+    /// The 5 s analysis ceiling stays above the 2.5 s missing-PMT release window.
+    static let liveHLSAudioIngest: DemuxerOpenProfile = {
+        var profile = playback.withProbeBudget(
+            probesize: 8 * 1024 * 1024,
+            maxAnalyzeDuration: 5 * 1_000_000
+        )
+        profile.fpsProbeSize = 6
+        return profile
+    }()
+
     static let stillExtraction = DemuxerOpenProfile(
         probesize: 2 * 1024 * 1024,
         maxAnalyzeDuration: 2 * 1_000_000,
@@ -176,7 +237,7 @@ struct DemuxerOpenProfile: Sendable {
         skipsAttachments: true,
         readerLabel: "extract",
         auditsRecordlessDolbyVision: false
-    )
+    ).withoutDecryptionKeyCheck()
 
     /// AE#682: the I-frame rendition's side reader. Reads one keyframe per request, so it takes the
     /// still extractor's tuning under a name of its own (#240: a connection line without a name
@@ -249,6 +310,7 @@ struct DemuxerOpenProfile: Sendable {
         // open-ended at the seek target immediately after, so sustained reads are untouched.
         profile.boundedInitialFetch = 8 * 1024 * 1024
         profile.skipsAttachments = true
+        profile.checksDecryptionKey = false
         return profile
     }()
 
@@ -330,6 +392,14 @@ public final class Demuxer: @unchecked Sendable {
     /// for a live start's give-up to name as its cause; nil when the open succeeded, failed for
     /// another reason, or the source is not an HTTP reader.
     private(set) var openTransportFailureCode: Int?
+    /// Test seam: invoked with `Thread.isMainThread` whenever this `Demuxer` tears down a live
+    /// `formatContext` or `avioProvider` (either in `close()` or when `probeStreams` unwinds).
+    var onResourceTeardownForTesting: (@Sendable (_ onMainThread: Bool) -> Void)?
+    /// An fMP4 source that says where its segments end, set at open when the `mp4` demuxer reads it.
+    /// Read on the demux thread under `accessLock`; see `FragmentedLiveIndexTrim`.
+    private weak var fragmentedSegmentSource: FragmentedSegmentBoundarySource?
+    /// How many times the `mp4` demuxer's index was dropped at a segment boundary. Diagnostics and tests.
+    private(set) var fragmentIndexTrimCount = 0
     private var _avioProvider: AVIOProvider?
     private var avioProvider: AVIOProvider? {
         get {
@@ -434,6 +504,9 @@ public final class Demuxer: @unchecked Sendable {
     /// that is not the exact defect shape, which is decided once, on the first read.
     private var compositionRepair: (any H264TimestampRepairSession)?
     private var compositionRepairEvaluated = false
+    /// Set by the probe on MPEG-TS: unnamed data streams stay at `AVDISCARD_ALL` for the whole session,
+    /// including ones a later PMT version adds. (#1087)
+    private var keepsUnnamedDataDiscarded = false
 
     /// Audit HLS-103: packets `peekPackets` read ahead of the cursor on a source that cannot rewind.
     /// They are already through everything `readPacket` does to a packet (the #409 repair, the
@@ -801,9 +874,10 @@ public final class Demuxer: @unchecked Sendable {
 
     /// Open a media URL and probe its streams.
     /// - Parameters:
-    ///   - extraHeaders: Attached to every HTTP request (ignored for file:// URLs).
+    ///   - extraHeaders: Attached to every HTTP request (ignored for file:// URLs, except a `.mpd`
+    ///     file's representation requests).
     ///   - isLive: Suppresses EOF synthesis and surfaces terminal error on reconnect cap.
-    func open(url: URL, extraHeaders: [String: String] = [:], profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil) throws {
+    func open(url: URL, extraHeaders: [String: String] = [:], profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil, selectPlaylist: String? = nil) throws {
         if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
         self.openProfile = profile
         beginOpenTiming()
@@ -811,12 +885,17 @@ public final class Demuxer: @unchecked Sendable {
         let isHTTP = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
 
         if isHTTP {
-            try openHTTP(url: url, extraHeaders: extraHeaders, isLive: isLive, selectTitleID: selectTitleID)
+            try openHTTP(url: url, extraHeaders: extraHeaders, isLive: isLive, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
+        } else if !isLive, Self.isLocalDASHManifest(url) {
+            // AE#1181: a manifest the host wrote to a file. FFmpeg has no DASH demuxer, so it takes
+            // the same opener as a remote one; only the manifest read differs.
+            try openDASH(manifestURL: url, extraHeaders: extraHeaders)
         } else {
             // Route a local DVD ISO through the disc adapter (FileIOReader keeps it
             // out of RAM). Falls back to the normal local open when not a disc.
             if url.isFileURL, let fileReader = FileIOReader(url: url),
-               let discInfo = try DiscReader.wrap(fileReader, selectTitleID: selectTitleID, cacheKey: url.absoluteString) {
+               let discInfo = try DiscReader.wrap(fileReader, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist,
+                                                  cacheKey: url.absoluteString) {
                 adoptDiscInfo(discInfo)
                 auditSource = nil
                 let bridge = CustomIOReaderBridge(reader: discInfo.reader)
@@ -839,7 +918,8 @@ public final class Demuxer: @unchecked Sendable {
 
         let urlString = url.isFileURL ? url.path : url.absoluteString
         var opts: OpaquePointer? = nil
-        Self.applyDemuxerOptions(&opts, skipAttachments: openProfile.skipsAttachments)
+        Self.applyDemuxerOptions(&opts, skipAttachments: openProfile.skipsAttachments,
+                                 decryption: openProfile.decryption)
         let ret = avformat_open_input(&ctx, urlString, nil, &opts)
         av_dict_free(&opts)
         guard ret == 0, let openedCtx = ctx else {
@@ -850,13 +930,24 @@ public final class Demuxer: @unchecked Sendable {
         // one rather than reported separately.
         reportOpenStage(.containerOpened)
 
-        try probeStreams(openedCtx)
+        do {
+            try probeStreams(openedCtx)
+            try refuseEncryptedSamplesWithoutKey(openedCtx)
+            try refuseKeysThatDoNotDecrypt(openedCtx)
+        } catch {
+            var closingCtx: UnsafeMutablePointer<AVFormatContext>? = openedCtx
+            avformat_close_input(&closingCtx)
+            formatContext = nil
+            onResourceTeardownForTesting?(Thread.isMainThread)
+            throw error
+        }
         accessLock.lock()
         refreshStreamTableLocked()
         accessLock.unlock()
         reportOpenStage(.streamsProbed)
         promoteAlternativeTransferHLG()
         applyUntaggedVideoColor()
+        applyStandardDefinitionColor()
     }
 
     /// Open a custom `IOReader` source. `formatHint` disambiguates probing when
@@ -865,7 +956,7 @@ public final class Demuxer: @unchecked Sendable {
     /// DVD/BD ISOs to VOB/MPEGTS concat streams unless the reader opts out via
     /// `discImageProbeEnabled`. A `DiscDirectoryReader` is a disc whatever that flag
     /// says (AE#1028): the flag gates signature reads, and a folder has no bytes to read.
-    func open(reader: IOReader, formatHint: String? = nil, profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil, discCacheKey: String? = nil) throws {
+    func open(reader: IOReader, formatHint: String? = nil, profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil, selectPlaylist: String? = nil, discCacheKey: String? = nil) throws {
         if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
         self.openProfile = profile
         beginOpenTiming()
@@ -875,7 +966,7 @@ public final class Demuxer: @unchecked Sendable {
         let scan = counted.flatMap { probe in probe.discDirectory.map { probe.countingScan(of: $0) } }
         let folder: DiscDirectoryReader? = scan ?? reader as? DiscDirectoryReader
         let wrapped = try (folder ?? (reader.discImageProbeEnabled ? reader : nil)).flatMap {
-            try DiscReader.wrap($0, selectTitleID: selectTitleID, cacheKey: discCacheKey)
+            try DiscReader.wrap($0, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist, cacheKey: discCacheKey)
         }
         scan?.endScan()
         if let discInfo = wrapped {
@@ -897,9 +988,32 @@ public final class Demuxer: @unchecked Sendable {
             }
             return
         }
-        let bridge = CustomIOReaderBridge(reader: reader, preservesSourcePosition: isLive)
-        let inputFormat: UnsafePointer<AVInputFormat>? = formatHint.flatMap { av_find_input_format($0) }
+        // A live HLS ingest knows its own carriage (MPEG-TS, packed audio or fMP4) once its first
+        // segment is in, before the first byte reaches this open; its answer wins over the caller's
+        // hint, which the engine's own reroutes and existing hosts pass as "mpegts".
+        let source = (reader as? ProbeIOReader)?.wrappedReader ?? reader
+        var hint = formatHint
+        if let ingest = source as? LiveIngestSourceInfo,
+           let resolved = ingest.resolveSegmentFormatHint(abortingWhen: { self.isCloseRequested }) {
+            if resolved != formatHint {
+                EngineLog.emit("[Demuxer] live ingest names its own demuxer: \(resolved) (hint was \(formatHint ?? "nil"))",
+                               category: .demux)
+            }
+            hint = resolved
+        }
+        // The `mp4` demuxer treats a source FFmpeg thinks is seekable as a file: it skips every `mdat`
+        // to read the next `moof` and so reads a live stream to its end before the first packet.
+        let declaresForwardOnly = hint == "mp4" && source is FragmentedSegmentBoundarySource
+        let bridge = CustomIOReaderBridge(reader: reader, preservesSourcePosition: isLive,
+                                          declaresForwardOnly: declaresForwardOnly)
+        let inputFormat: UnsafePointer<AVInputFormat>? = hint.flatMap { av_find_input_format($0) }
+        // A close during that wait had no provider to cancel; it ends the open here, as it would have
+        // ended a read.
+        if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
         try openWithProvider(bridge, inputFormat: inputFormat, isLive: isLive)
+        if let fragmented = source as? FragmentedSegmentBoundarySource, isFragmentedMP4Container {
+            fragmentedSegmentSource = fragmented
+        }
     }
 
     /// A remote disc image (ISO 9660 / UDF / BDMV) by URL extension or path, or an extensionless URL
@@ -926,7 +1040,8 @@ public final class Demuxer: @unchecked Sendable {
         return DiscImageMediaType.isKnownDiscImage(url)
     }
 
-    private func openHTTP(url: URL, extraHeaders: [String: String], isLive: Bool = false, selectTitleID: Int? = nil) throws {
+    private func openHTTP(url: URL, extraHeaders: [String: String], isLive: Bool = false, selectTitleID: Int? = nil,
+                          selectPlaylist: String? = nil) throws {
         // A remote disc image goes through the same disc adapter as a local ISO (a raw .iso handed
         // straight to libavformat fails to probe; it is a filesystem, not a media container, #64).
         // Gated on the disc-image extension so normal media URLs skip the range-probe entirely; if
@@ -937,7 +1052,7 @@ public final class Demuxer: @unchecked Sendable {
         }
         let triedDisc = !isLive && (openProfile.discImageHint || Self.isDiscImageURL(url))
         if triedDisc {
-            if try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID) { return }
+            if try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist) { return }
             DiscImageMediaType.forgetDiscImage(url)
         }
         do {
@@ -952,7 +1067,7 @@ public final class Demuxer: @unchecked Sendable {
             // same way as none at all, where an `.iso` URL reports it.
             let openedDisc: Bool
             do {
-                openedDisc = try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID)
+                openedDisc = try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
             } catch let error as DiscError {
                 EngineLog.emit("[Demuxer] AE#860: \(error) behind the hint", category: .demux)
                 openedDisc = false
@@ -968,7 +1083,8 @@ public final class Demuxer: @unchecked Sendable {
 
     /// Opens `url` through the disc adapter. False when the source is unreachable or is not a
     /// recognizable disc, in which case any warm is back in the store for the streaming reader.
-    private func openHTTPDiscImage(url: URL, extraHeaders: [String: String], selectTitleID: Int?) throws -> Bool {
+    private func openHTTPDiscImage(url: URL, extraHeaders: [String: String], selectTitleID: Int?,
+                                   selectPlaylist: String?) throws -> Bool {
         let warm = HTTPDiscIOReader.takePrewarm(for: url, extraHeaders: extraHeaders)
         // Registered before the probe, and the close flag read after it: markClosed() sets the flag and
         // then cancels, so whichever side runs second still stops the open (audit DMX-201).
@@ -1005,7 +1121,8 @@ public final class Demuxer: @unchecked Sendable {
             }
             let discInfo: DiscInfo?
             do {
-                discInfo = try DiscReader.wrap(discReader, selectTitleID: selectTitleID, cacheKey: url.absoluteString)
+                discInfo = try DiscReader.wrap(discReader, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist,
+                                               cacheKey: url.absoluteString)
             } catch {
                 releaseOwnedSourceReader()
                 if let warm { SourcePrewarmStore.shared.store(warm, for: url) }
@@ -1043,6 +1160,7 @@ public final class Demuxer: @unchecked Sendable {
             chunkMaxRetries: openProfile.avioMaxRetries,
             boundedInitialFetch: openProfile.boundedInitialFetch,
             sequentialOnly: openProfile.avioSequentialOnly,
+            detourBlockCap: openProfile.avioDetourBlockCap,
             heldConnection: openProfile.avioHeldConnection,
             sourceOpenPolicy: openProfile.sourceOpenPolicy,
             requestHeaderStore: openProfile.requestHeaders,
@@ -1060,8 +1178,15 @@ public final class Demuxer: @unchecked Sendable {
     }
 
     /// AE#859: an MPEG-DASH manifest by URL extension, opened as DASH without a first look at the body.
+    /// Remote, or a local file the host wrote (AE#1181).
     static func isDASHManifestURL(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == "mpd"
+    }
+
+    /// AE#1181: an MPD the host wrote to a local file. Its media is remote, so it is no local media
+    /// file: it never goes to `FileIOReader` and counts as a remote source for stills.
+    static func isLocalDASHManifest(_ url: URL) -> Bool {
+        url.isFileURL && isDASHManifestURL(url)
     }
 
     /// AE#859: opens an on-demand DASH manifest as the fragmented MP4 `DASHSourceOpener` lays it out.
@@ -1069,7 +1194,8 @@ public final class Demuxer: @unchecked Sendable {
     /// is adopted here and closed with the demuxer.
     private func openDASH(manifestURL url: URL, extraHeaders: [String: String]) throws {
         let opener = DASHSourceOpener(manifestURL: url, headers: extraHeaders,
-                                      requestTimeout: max(openProfile.avioRequestTimeout, 10))
+                                      requestTimeout: max(openProfile.avioRequestTimeout, 10),
+                                      fetchesAhead: openProfile.avioPrefetch)
         providerLock.lock()
         pendingDASHOpener = opener
         providerLock.unlock()
@@ -1226,9 +1352,21 @@ public final class Demuxer: @unchecked Sendable {
         var opts: OpaquePointer? = nil
         Self.applyDemuxerOptions(&opts, isLive: isLive,
                                  skipDurationEstimate: openProfile.avioSequentialOnly,
-                                 skipAttachments: openProfile.skipsAttachments)
+                                 skipAttachments: openProfile.skipsAttachments,
+                                 decryption: openProfile.decryption)
         if fragmentRandomAccess != nil { av_dict_set(&opts, "lazy_frag_index", "1", 0) }
-        let ret = avformat_open_input(&ctxPtr, nil, inputFormat, &opts)
+        // URL is nil because pb is already bound. When a live HTTP open verified aligned MPEG-TS
+        // or M2TS sync bytes in its initial prefix, pass an explicit mpegts input format so
+        // avformat_open_input skips av_probe_input_buffer2's multi-kilobyte probe read.
+        let resolvedInputFormat: UnsafePointer<AVInputFormat>?
+        if let inputFormat {
+            resolvedInputFormat = inputFormat
+        } else if isLive, (provider as? AVIOReader)?.openedLiveMPEGTSPrefix == true {
+            resolvedInputFormat = av_find_input_format("mpegts")
+        } else {
+            resolvedInputFormat = nil
+        }
+        let ret = avformat_open_input(&ctxPtr, nil, resolvedInputFormat, &opts)
         av_dict_free(&opts)
         guard ret == 0 else {
             formatContext = nil
@@ -1239,9 +1377,24 @@ public final class Demuxer: @unchecked Sendable {
         }
         formatContext = ctxPtr  // avformat_open_input may reallocate
         reportOpenStage(.containerOpened)   // #361
-        declareDiscSubpictureStreams(ctxPtr!)
-
-        try probeStreams(ctxPtr!)
+        do {
+            declareDiscSubpictureStreams(ctxPtr!)
+            try probeStreams(ctxPtr!)
+            try refuseEncryptedSamplesWithoutKey(ctxPtr!)
+            try refuseKeysThatDoNotDecrypt(ctxPtr!)
+        } catch {
+            var closingCtx = formatContext
+            if closingCtx != nil {
+                avformat_close_input(&closingCtx)
+            }
+            formatContext = nil
+            openTransportFailureCode = (avioProvider as? AVIOReader)?.lastTransportFailureCode
+            avioProvider?.close()
+            avioProvider = nil
+            releaseOwnedSourceReader()
+            onResourceTeardownForTesting?(Thread.isMainThread)
+            throw error
+        }
         accessLock.lock()
         refreshStreamTableLocked()
         accessLock.unlock()
@@ -1252,6 +1405,7 @@ public final class Demuxer: @unchecked Sendable {
         avioProvider?.markOpenPhaseFinished()
         promoteAlternativeTransferHLG()
         applyUntaggedVideoColor()
+        applyStandardDefinitionColor()
     }
 
     /// AE#585: bracket the host's bounded index pass (the cue prewarm and the cursor reset that
@@ -1274,6 +1428,9 @@ public final class Demuxer: @unchecked Sendable {
     private func applyProbeBudget(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
         ctx.pointee.probesize = openProfile.probesize
         ctx.pointee.max_analyze_duration = openProfile.maxAnalyzeDuration
+        if let fpsProbeSize = openProfile.fpsProbeSize {
+            ctx.pointee.fps_probe_size = fpsProbeSize
+        }
         // Installed unconditionally: a local input's URLContext copies the callback at open, so the
         // input byte budget could not reach it later.
         ctx.pointee.interrupt_callback = AVIOInterruptCB(
@@ -1341,8 +1498,21 @@ public final class Demuxer: @unchecked Sendable {
     /// (3.24 MB/s -> ~1.7 MB/s). Tried+reverted: +sortdts (worse RSS), +discardcorrupt
     /// (worse RSS), +igndts (AetherEngine#5: matroska still emits dts=0 on HEVC open-GOP
     /// CRA B-frames, NOPTS repair stack stayed load-bearing).
-    private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false, skipAttachments: Bool = false) {
+    private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false, skipAttachments: Bool = false, decryption: ClearKeyDecryption? = nil) {
         av_dict_set(&opts, "fflags", "+genpts", 0)
+        if let decryption {
+            // AE#1180: movdec's clear-key CENC options, both hex. `decryption_keys` is parsed as
+            // `kid=key:kid=key`, and movdec looks a sample's key ID up in lowercase hex.
+            // Other demuxers ignore both. Never logged: the dictionary is freed after the open.
+            func hex(_ bytes: Data) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
+            if let key = decryption.defaultKey {
+                av_dict_set(&opts, "decryption_key", hex(key), 0)
+            }
+            if !decryption.keysByKeyID.isEmpty {
+                let pairs = decryption.keysByKeyID.map { "\(hex($0.key))=\(hex($0.value))" }.joined(separator: ":")
+                av_dict_set(&opts, "decryption_keys", pairs, 0)
+            }
+        }
         // movdec's lazy_frag_index (FFmpegBuild patch) is set by `openWithProvider` only, and only
         // when the file's mfra gives the plan its keyframes (`FragmentedMP4RandomAccess`): the lazy
         // index holds only the fragments read so far.
@@ -1413,7 +1583,10 @@ public final class Demuxer: @unchecked Sendable {
         let callReturn = DispatchTime.now().uptimeNanoseconds
         unparkUnresolvableAudio(ctx, parked)
         unparkPGSSubtitles(ctx, parkedPGS)
-        unparkUnnamedDataStreams(ctx, parkedData)
+        keepsUnnamedDataDiscarded = Demuxer.isMPEGTS(ctx)
+        if !keepsUnnamedDataDiscarded {
+            unparkUnnamedDataStreams(ctx, parkedData)
+        }
         unparkUnnamedAttachments(ctx, parkedAttachments)
         probeReport = makeProbeReport(ctx, parkedAudio: parked, bytesBefore: bytesBefore,
                                       callStart: callStart, callReturn: callReturn,
@@ -1435,7 +1608,8 @@ public final class Demuxer: @unchecked Sendable {
             let idx = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
             if idx >= 0, let codecpar = ctx.pointee.streams[Int(idx)]?.pointee.codecpar {
                 DolbyVisionRecordAudit.addRecordIfProfile5(
-                    codecpar: codecpar, url: source.url, extraHeaders: source.headers)
+                    codecpar: codecpar, url: source.url, extraHeaders: source.headers,
+                    decryption: openProfile.decryption)
             }
         }
     }
@@ -1450,7 +1624,7 @@ public final class Demuxer: @unchecked Sendable {
     private func makeProbeReport(_ ctx: UnsafeMutablePointer<AVFormatContext>, parkedAudio: [Int],
                                  bytesBefore: Int64, callStart: UInt64, callReturn: UInt64,
                                  headerWaitReleasedAfter: UInt64?, attachmentsParked: Int) -> ProbeReport {
-        let isMPEGTS = ctx.pointee.iformat.map { String(cString: $0.pointee.name) == "mpegts" } ?? false
+        let isMPEGTS = Demuxer.isMPEGTS(ctx)
         var programs = 0
         var pmtMissing = 0
         for i in 0..<Int(ctx.pointee.nb_programs) {
@@ -1627,16 +1801,19 @@ public final class Demuxer: @unchecked Sendable {
     /// Keep unnamed data streams out of the probe with `AVDISCARD_ALL`, which `mpegts.c` checks at
     /// every PES start, so none of their packets enters the queue the sniff would hold. Reclassifying
     /// them like the audio and PGS parks would not help: the hold is keyed on the pending sniff, not
-    /// on the media type. The previous discard comes back after the probe; playback silences these
-    /// streams through `discardAllStreamsExcept` as before. (#1087)
+    /// on the media type. MPEG-TS keeps these streams discarded after the probe, since the
+    /// software playback host does not prune them and their first packet can stall audio and video
+    /// during playback. Other containers restore the previous discard after the probe. (#1087)
     ///
     /// The cost is the sniff itself: a private stream no descriptor names is never identified from
     /// its content, so an undescribed audio track in such a mux stays `bin_data` instead of turning
     /// into, say, DTS. FFmpeg names every descriptor-carrying form (AC-3, E-AC-3, DTS, AC-4, Opus,
     /// teletext, DVB subtitles), so what is left is a broken mux.
-    private func parkUnnamedDataStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> [(Int, AVDiscard)] {
+    private func parkUnnamedDataStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>,
+                                        from first: Int = 0) -> [(Int, AVDiscard)] {
         var parked: [(Int, AVDiscard)] = []
-        for i in 0..<Int(ctx.pointee.nb_streams) {
+        let count = Int(ctx.pointee.nb_streams)
+        for i in min(max(0, first), count)..<count {
             guard let stream = ctx.pointee.streams[i], let codecpar = stream.pointee.codecpar,
                   Self.dataNeedsNoProbe(codecID: codecpar.pointee.codec_id,
                                         codecType: codecpar.pointee.codec_type)
@@ -1984,6 +2161,138 @@ public final class Demuxer: @unchecked Sendable {
     /// The same scan's cap on packets of any stream, so interleaved audio cannot stretch it.
     static let alternativeTransferPacketBudget = 64
 
+    /// AE#1180: how far the open-time encryption check reads for a packet of every audio and video
+    /// stream. The packets come out of the stream analysis' buffer, so this costs no extra bytes on an
+    /// interleaved file. A stream that has not shown up by then is caught on its first read instead.
+    static let encryptionCheckPacketBudget = 64
+
+    /// AE#1180: the streams both open-time checks look at. nil when the checks do not apply to this
+    /// open: not an MP4 (only movdec takes the keys), no stream analysis (the side readers read no
+    /// picture or sound, or meet the read guard on their first read), or a `ProbeControl`, whose base
+    /// pass reads no packets by contract.
+    private func encryptionCheckStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Set<Int32>? {
+        guard !openProfile.skipStreamInfo, probeControl == nil,
+              let name = ctx.pointee.iformat?.pointee.name,
+              String(cString: name).split(separator: ",").contains("mov") else { return nil }
+        let streams = Set((0..<Int(ctx.pointee.nb_streams)).compactMap { index -> Int32? in
+            guard let stream = ctx.pointee.streams[index], stream.pointee.discard != AVDISCARD_ALL,
+                  let par = stream.pointee.codecpar,
+                  par.pointee.codec_type == AVMEDIA_TYPE_VIDEO || par.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
+                  !Self.isAttachedPicture(disposition: stream.pointee.disposition) else { return nil }
+            return Int32(index)
+        })
+        return streams.isEmpty ? nil : streams
+    }
+
+    /// AE#1180: ends an open-time check with a refusal. The peeked packets go, since the open fails.
+    private func refuseEncryptedOpen(_ error: DemuxerError, log line: String) -> DemuxerError {
+        accessLock.lock()
+        dropPeekedPacketsLocked()
+        accessLock.unlock()
+        EngineLog.emit("[Demuxer] AE#1180 " + line, category: .demux)
+        return error
+    }
+
+    /// AE#1180: refuse an encrypted MP4 opened without keys while it opens, so the load fails with a
+    /// typed error instead of the session failing later on its first read. The verdict comes from the
+    /// read guard in `readDemuxedPacketLocked`. movdec gives no stream-level sign of encryption
+    /// (`frma` rewrites `codec_tag` back to the clear format), only the per-sample encryption info.
+    /// Peeks, so playback still gets every packet looked at. A file whose first samples are clear (a
+    /// packager's clear lead) passes here and fails on the first encrypted read.
+    private func refuseEncryptedSamplesWithoutKey(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
+        guard openProfile.decryption == nil, var waiting = encryptionCheckStreams(ctx) else { return }
+        do {
+            try peekPackets(maxPackets: Self.encryptionCheckPacketBudget) { packet in
+                waiting.remove(packet.pointee.stream_index)
+                return waiting.isEmpty
+            }
+        } catch DemuxerError.encryptedWithoutKey {
+            throw refuseEncryptedOpen(
+                .encryptedWithoutKey,
+                log: "the source's samples are encrypted (CENC) and no decryption key was given "
+                    + "(LoadOptions.decryption); refusing it")
+        } catch {
+            // Not this check's verdict: playback meets a read failure where it reads.
+        }
+    }
+
+    /// AE#1180: movdec answers a sample whose key ID has no key, with no default key to fall back on,
+    /// with -1 ("unable to find KID"). The readers return -1 too, on a deadline, a spent byte budget or
+    /// a close, and avio records that in `pb->error`, which the KID miss leaves alone. So it counts only
+    /// with a clean `pb`, on an open that has keys by key ID and no default key. A network stall stays a
+    /// read failure with its revive, never a wrong key.
+    static func isMissingKeyID(code: Int32, ioError: Int32, decryption: ClearKeyDecryption?) -> Bool {
+        guard code == -1, ioError == 0, let decryption else { return false }
+        return decryption.defaultKey == nil && !decryption.keysByKeyID.isEmpty
+    }
+
+    /// AE#1180: how far the open-time key check reads for the samples it decodes, across all streams.
+    static let keyCheckPacketBudget = 256
+
+    /// AE#1180: refuse keys that do not decrypt the source while it opens. A wrong key of the right
+    /// length decrypts to noise without any error from movdec, so the samples are decoded
+    /// (`DecryptionKeyCheck`) from each audio and video stream's first sync sample. Peeks, so playback
+    /// still gets every packet.
+    ///
+    /// The load fails when a video stream does not decode, or when no stream decodes. An audio track
+    /// FFmpeg cannot decode (a damaged commentary, an xHE-AAC feature it lacks) beside tracks that play
+    /// does not refuse the source, so a key that is wrong for one audio KID only is not caught here.
+    /// Neither is a wrong key on a file whose first samples are clear.
+    ///
+    /// Runs once per load: the readers that reopen the same source with the same keys
+    /// (`checksDecryptionKey` off: scrub restarts, stills, the I-frame reader) would only decode the
+    /// same samples again.
+    private func refuseKeysThatDoNotDecrypt(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
+        guard openProfile.decryption != nil, openProfile.checksDecryptionKey,
+              let streams = encryptionCheckStreams(ctx) else { return }
+        var samples: [Int32: [UnsafeMutablePointer<AVPacket>]] = Dictionary(
+            uniqueKeysWithValues: streams.map { ($0, []) })
+        defer {
+            for packets in samples.values {
+                for packet in packets {
+                    var owned: UnsafeMutablePointer<AVPacket>? = packet
+                    av_packet_free(&owned)
+                }
+            }
+        }
+        let wanted = DecryptionKeyCheck.samplesPerStream
+        do {
+            try peekPackets(maxPackets: Self.keyCheckPacketBudget) { packet in
+                let index = packet.pointee.stream_index
+                if let taken = samples[index], taken.count < wanted,
+                   !taken.isEmpty || (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
+                   let copy = av_packet_clone(packet) {
+                    samples[index]?.append(copy)
+                }
+                return samples.values.allSatisfy { $0.count >= wanted }
+            }
+        } catch DemuxerError.decryptionFailed {
+            // A sample whose key ID has no key (`isMissingKeyID`). Measured: before this check the
+            // session failed on its first read.
+            throw refuseEncryptedOpen(.decryptionFailed,
+                                      log: "a sample's key ID has no key in LoadOptions.decryption")
+        } catch {
+            // Any other read failure is not this check's verdict; whatever was sampled is still judged.
+        }
+        var refusals: [String] = []
+        var videoRefused = false, anyDecrypts = false
+        for (index, packets) in samples.sorted(by: { $0.key < $1.key }) {
+            guard let par = ctx.pointee.streams[Int(index)]?.pointee.codecpar else { continue }
+            switch DecryptionKeyCheck.verdict(codecpar: par, packets: packets) {
+            case .decrypts: anyDecrypts = true
+            case .wrongKey(let failures):
+                refusals.append("stream \(index) \(failures)/\(packets.count)")
+                if par.pointee.codec_type == AVMEDIA_TYPE_VIDEO { videoRefused = true }
+            case .inconclusive: continue
+            }
+        }
+        guard !refusals.isEmpty, videoRefused || !anyDecrypts else { return }
+        throw refuseEncryptedOpen(
+            .decryptionFailed,
+            log: "the decrypted samples do not decode (failed: \(refusals.joined(separator: ", "))); "
+                + "the decryption key does not fit the source")
+    }
+
     /// AE#839: a stream that declares a backward-compatible transfer and names HLG in an
     /// `alternative_transfer_characteristics` SEI is HLG, and its `codecpar` says so from here on.
     /// Done in the demuxer rather than at a probe site so every reader of `color_trc` agrees: format
@@ -2094,6 +2403,59 @@ public final class Demuxer: @unchecked Sendable {
         EngineLog.emit(
             "[Demuxer] AE#1103 stream=\(index): untagged \(reading.depth)-bit video shown as \(name) "
             + "(untaggedVideoColor)", category: .demux)
+    }
+
+    /// An untagged standard-definition stream is BT.601 (`ColorDescription.standardDefinitionGuess`).
+    /// Written into `codecpar` after `applyUntaggedVideoColor`, for the same reason: the muxer's `colr`,
+    /// the VideoToolbox format description, the libavcodec frame backfill and stills all read it from
+    /// there, so every route that demuxes the stream shows one untagged file the same way (AE#654).
+    /// An RGB picture has no YCbCr matrix to guess, and a Dolby Vision stream is described by its
+    /// record or its RPU (a Profile 5 VUI says nothing by design), so both keep what they declare.
+    private func applyStandardDefinitionColor() {
+        guard !openProfile.skipStreamInfo else { return }
+        let index = videoStreamIndex
+        typealias Candidate = (guess: ColorDescription, hevcFraming: VideoNALFraming?)
+        guard let candidate = withStream(at: index, { stream -> Candidate? in
+            guard stream.pointee.discard != AVDISCARD_ALL, let par = stream.pointee.codecpar,
+                  !Self.isRGBPixelFormat(par.pointee.format),
+                  AetherEngine.dvConfig(stream: stream) == nil,
+                  let guess = ColorDescription.standardDefinitionGuess(
+                      for: ColorDescription(codecpar: par), width: par.pointee.width, height: par.pointee.height)
+            else { return nil }
+            // Profile 5 is 10-bit HEVC; an 8-bit stream cannot be one, so only a deeper one pays for the peek.
+            let depth = ColorDescription.bitDepth(
+                pixelFormat: par.pointee.format, bitsPerRawSample: par.pointee.bits_per_raw_sample)
+            let framing = par.pointee.codec_id == AV_CODEC_ID_HEVC && depth >= 10
+                ? A53SEIParser.nalFraming(codec: .hevc, extradata: par.pointee.extradata,
+                                          size: Int(par.pointee.extradata_size))
+                : nil
+            return (guess, framing)
+        }) ?? nil else { return }
+        if let framing = candidate.hevcFraming, firstVideoPacketsCarryRPU(index: index, framing: framing) {
+            EngineLog.emit("[Demuxer] stream=\(index): untagged standard-definition video carries a Dolby Vision "
+                           + "RPU, not read as BT.601", category: .demux)
+            return
+        }
+        let guessed = candidate.guess
+        _ = withStream(at: index) { stream in
+            guard let par = stream.pointee.codecpar else { return }
+            par.pointee.color_primaries = guessed.primaries
+            par.pointee.color_trc = guessed.transfer
+            par.pointee.color_space = guessed.matrix
+        }
+        let name = switch guessed.primaries {
+        case AVCOL_PRI_BT470BG: "EBU"
+        case AVCOL_PRI_SMPTE170M: "SMPTE-C"
+        default: "BT.709"
+        }
+        EngineLog.emit("[Demuxer] stream=\(index): untagged standard-definition video read as BT.601 (\(name) primaries)",
+                       category: .demux)
+    }
+
+    /// Packed or planar RGB, where a YCbCr matrix means nothing. An unknown format is not RGB.
+    static func isRGBPixelFormat(_ format: Int32) -> Bool {
+        guard format >= 0, let desc = av_pix_fmt_desc_get(AVPixelFormat(rawValue: format)) else { return false }
+        return desc.pointee.flags & UInt64(AV_PIX_FMT_FLAG_RGB) != 0
     }
 
     /// Whether one of the first video packets holds an unspec62 NAL, the Dolby Vision RPU. Same budget
@@ -2397,6 +2759,10 @@ public final class Demuxer: @unchecked Sendable {
         return audioFallback
     }
 
+    static func isMPEGTS(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Bool {
+        ctx.pointee.iformat.map { String(cString: $0.pointee.name) == "mpegts" } ?? false
+    }
+
     /// Name libavformat gave the container it opened ("matroska,webm", "mpegts", "mov,mp4,m4a,3gp,3g2,mj2"),
     /// nil before open. This is what the demuxer is actually reading, which on a remux or transcode session
     /// is the delivered container and not the one the library holds; the two differ exactly when a host's
@@ -2404,6 +2770,11 @@ public final class Demuxer: @unchecked Sendable {
     var containerFormatName: String? {
         guard let ctx = formatContext, let name = ctx.pointee.iformat?.pointee.name else { return nil }
         return String(cString: name)
+    }
+
+    /// The `mp4` demuxer reads this source (the libavformat name "mov,mp4,m4a,3gp,3g2,mj2").
+    var isFragmentedMP4Container: Bool {
+        containerFormatName?.split(separator: ",").contains("mp4") == true
     }
 
     func splitDisplaySetSubtitleStreamIndices() -> Set<Int32> {
@@ -2671,7 +3042,8 @@ public final class Demuxer: @unchecked Sendable {
 
     static func channelLayoutDescription(_ layout: UnsafePointer<AVChannelLayout>) -> String? {
         guard layout.pointee.nb_channels > 0 else { return nil }
-        var buffer = [CChar](repeating: 0, count: 64)
+        // 512, not 64: a 16-channel custom layout names every speaker and ran past 64 (AE#1199).
+        var buffer = [CChar](repeating: 0, count: 512)
         guard av_channel_layout_describe(layout, &buffer, buffer.count) > 0 else { return nil }
         return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
@@ -3189,8 +3561,21 @@ public final class Demuxer: @unchecked Sendable {
         try probeControl?.willReadPacket()
         var packet: UnsafeMutablePointer<AVPacket>? = trackedPacketAlloc()
         guard packet != nil else { return nil }
+        if let source = fragmentedSegmentSource, let pb = ctx.pointee.pb,
+           FragmentedLiveIndexTrim.trimIfAtSegmentBoundary(pb, source: source) {
+            fragmentIndexTrimCount += 1
+            if fragmentIndexTrimCount == 1 {
+                EngineLog.emit("[Demuxer] fMP4 live: dropping the mp4 demuxer's index at each segment end",
+                               category: .demux)
+            }
+        }
         let ret = av_read_frame(ctx, packet)
-        if Int(ctx.pointee.nb_streams) != streamTableSize { refreshStreamTableLocked() }
+        if Int(ctx.pointee.nb_streams) != streamTableSize {
+            // A PMT update can add an undescribed private PID mid-playback. Discard it before its first
+            // PES, or that PES starts the same content sniff the probe kept out. (#1087)
+            if keepsUnnamedDataDiscarded { _ = parkUnnamedDataStreams(ctx, from: streamTableSize) }
+            refreshStreamTableLocked()
+        }
         do {
             try probeControl?.check()
             if ret >= 0, let packet { try probeControl?.receivedPacket(packet) }
@@ -3201,7 +3586,18 @@ public final class Demuxer: @unchecked Sendable {
         if ret < 0 {
             trackedPacketFree(&packet)
             guard let code = Self.readFailureCode(ret, closeRequested: isCloseRequested) else { return nil }
+            if Self.isMissingKeyID(code: code, ioError: ctx.pointee.pb?.pointee.error ?? 0,
+                                   decryption: openProfile.decryption) {
+                throw DemuxerError.decryptionFailed
+            }
             throw DemuxerError.readFailed(code: code)
+        }
+        // AE#1180: movdec attaches the sample's encryption info only when it had no key to decrypt
+        // with, so this payload is ciphertext. No consumer may see it: a decoder turns it into a stream
+        // of errors and the native route would serve it as media.
+        if let pkt = packet, av_packet_get_side_data(pkt, AV_PKT_DATA_ENCRYPTION_INFO, nil) != nil {
+            trackedPacketFree(&packet)
+            throw DemuxerError.encryptedWithoutKey
         }
         if let pkt = packet { boundTimestampsLocked(pkt) }
         // #407: before anything reads a timestamp off this packet. The PTS on these streams was
@@ -3306,6 +3702,27 @@ public final class Demuxer: @unchecked Sendable {
         }
         finishByteSpaceRepositionLocked(ctx)
         return ret >= 0
+    }
+
+    /// How far below its target the transcode route aims a seek. A keyframe index stamped on the
+    /// decode axis names a keyframe that is presented a few frames later than its entry says; aiming
+    /// this far below keeps the keyframe the seek lands on at or before the frame the route starts at.
+    static let keyframeBeforeMarginSeconds = 0.5
+
+    /// Seek one stream to the last keyframe before `timestamp`, for a reader that decodes its way up
+    /// to the target (the transcode route). False where only a forward landing exists: a segmented
+    /// reader and a disc reposition by their own maps, so the caller falls back to those.
+    func seek(toKeyframeBefore timestamp: Int64, streamIndex: Int32, timeBase: AVRational) -> Bool {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext, timeSeekableReader == nil, !isDiscSource,
+              streamIndex >= 0, streamIndex < Int32(ctx.pointee.nb_streams),
+              timeBase.num > 0, timeBase.den > 0 else { return false }
+        let margin = Int64(Self.keyframeBeforeMarginSeconds * Double(timeBase.den) / Double(timeBase.num))
+        let aim = timestamp &- margin
+        noteCompositionRepairSeekLocked()
+        guard beginByteSpaceRepositionLocked(ctx) else { return false }
+        return avformat_seek_file(ctx, streamIndex, Int64.min, aim, aim, 0) >= 0
     }
 
     /// Seek on one stream's native timestamp axis, never before `timestamp`.
@@ -3565,6 +3982,55 @@ public final class Demuxer: @unchecked Sendable {
         return av_find_default_stream_index(ctx)
     }
 
+    /// The stream a side reader should measure a seek to `seconds` against, chosen from the subtitle
+    /// streams it reads (`candidates`). -1 hands the choice to libavformat (video in practice).
+    ///
+    /// AE#1142: an anchor is only usable where its own index reaches. `matroska_read_seek` clamps
+    /// the target up to the anchor's FIRST entry, so a forced track whose first cue is at 900 s
+    /// sent a seek to 6 s to 900 s and nothing in between was read; at or past its LAST entry it
+    /// parses clusters forward until a new one appears, which for a track with no later cue is a
+    /// read to EOF. `mov_seek_stream` clamps to sample 0 the same way. And a usable sparse anchor
+    /// still lands on ITS last cue before the target, which can be minutes back.
+    ///
+    /// The rule is therefore this. Among the streams whose index brackets the target, the earliest
+    /// landing inside `landingWindowSeconds` wins, which keeps a line that is still on screen
+    /// (#234). Without one it is -1: a landing further back is a line that has ended, and video
+    /// lands next to the target. Streams with no index entries (nothing parsed yet, or a container
+    /// that builds it while reading) keep the old rule, the lowest index, but only when no
+    /// candidate has an index.
+    func sideReaderSeekAnchor(among candidates: some Sequence<Int32>, forSeconds seconds: Double,
+                              landingWindowSeconds: Double = AetherEngine.subtitleDrainBackscanSeconds)
+        -> Int32 {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext else { return -1 }
+        var unindexed: Int32?
+        var anyIndexed = false
+        var earliestInWindow: (index: Int32, landing: Double)?
+        for index in candidates.sorted() {
+            guard index >= 0, index < Int32(ctx.pointee.nb_streams),
+                  let stream = ctx.pointee.streams[Int(index)] else { continue }
+            let count = avformat_index_get_entries_count(stream)
+            guard count > 0 else {
+                if unindexed == nil { unindexed = index }
+                continue
+            }
+            anyIndexed = true
+            let tb = stream.pointee.time_base
+            guard let target = Self.ticks(forSeconds: seconds, timeBase: tb) else { continue }
+            let found = av_index_search_timestamp(stream, target, AVSEEK_FLAG_BACKWARD)
+            guard found >= 0, found < count - 1,
+                  let entry = avformat_index_get_entry(stream, found) else { continue }
+            let landing = Double(entry.pointee.timestamp) * Double(tb.num) / Double(tb.den)
+            if seconds - landing <= landingWindowSeconds,
+               earliestInWindow.map({ landing < $0.landing }) ?? true {
+                earliestInWindow = (index, landing)
+            }
+        }
+        if let pick = earliestInWindow { return pick.index }
+        return anyIndexed ? -1 : (unindexed ?? -1)
+    }
+
     /// Seek with AVIO read deadline. Returns true if completed; false if aborted.
     /// Needed for VOD cue prewarm: missing/truncated MKV Cues causes matroska to
     /// degrade from "1-2 byte-range reads" into a linear half-file scan on a remote
@@ -3580,6 +4046,8 @@ public final class Demuxer: @unchecked Sendable {
     @discardableResult
     func seekBounded(to seconds: Double, anchorStreamIndex: Int32 = -1,
                      timeout: TimeInterval) -> Bool {
+        // AE#1249: a read parked at a growing recording's edge holds `accessLock` until the next segment.
+        timeSeekableReader?.wakeForReposition()
         accessLock.lock()
         defer { accessLock.unlock() }
         guard let ctx = formatContext else { return false }
@@ -4069,18 +4537,24 @@ public final class Demuxer: @unchecked Sendable {
         doviJoinsEnhancement = false
         doviOriginalBaseExtradata = nil
         foldsBluRayDolbyVisionLayers = false
+        let hadFormatContext = formatContext != nil
         if formatContext != nil {
             avformat_close_input(&formatContext)
         }
         formatContext = nil
         compositionRepair = nil
         compositionRepairEvaluated = false
+        keepsUnnamedDataDiscarded = false
         refreshStreamTableLocked()
         accessLock.unlock()
 
-        avioProvider?.close()
+        let providerToClose = avioProvider
         avioProvider = nil
+        providerToClose?.close()
         releaseOwnedSourceReader()
+        if hadFormatContext || providerToClose != nil {
+            onResourceTeardownForTesting?(Thread.isMainThread)
+        }
     }
 
     deinit {
@@ -4092,15 +4566,21 @@ enum DemuxerError: Error, CustomNSError, CustomStringConvertible, LocalizedError
     case openFailed(code: Int32)
     case streamInfoFailed(code: Int32)
     case readFailed(code: Int32)
+    /// AE#1180: the demuxer handed out an encrypted sample, which it does only when no key was given
+    /// for it. The packet is dropped, never passed on.
+    case encryptedWithoutKey
+    /// AE#1180: keys were given, but the samples they decrypt do not decode: the key is wrong.
+    case decryptionFailed
 
     static var errorDomain: String { "AetherEngine.DemuxerError" }
     static let ffmpegErrorCodeKey = "AetherFFmpegErrorCode"
     var errorUserInfo: [String: Any] {
-        let code: Int32
         switch self {
-        case .openFailed(let value), .streamInfoFailed(let value), .readFailed(let value): code = value
+        case .openFailed(let code), .streamInfoFailed(let code), .readFailed(let code):
+            return [NSLocalizedDescriptionKey: description, Self.ffmpegErrorCodeKey: Int(code)]
+        case .encryptedWithoutKey, .decryptionFailed:
+            return [NSLocalizedDescriptionKey: description]
         }
-        return [NSLocalizedDescriptionKey: description, Self.ffmpegErrorCodeKey: Int(code)]
     }
     // Preserve Swift's implicit NSError codes from before CustomNSError conformance.
     var errorCode: Int {
@@ -4108,6 +4588,8 @@ enum DemuxerError: Error, CustomNSError, CustomStringConvertible, LocalizedError
         case .openFailed: 0
         case .streamInfoFailed: 1
         case .readFailed: 2
+        case .encryptedWithoutKey: 3
+        case .decryptionFailed: 4
         }
     }
 
@@ -4131,6 +4613,8 @@ enum DemuxerError: Error, CustomNSError, CustomStringConvertible, LocalizedError
         case .openFailed(let code): "Demuxer: open failed (\(FFmpegErr.text(for: code)))"
         case .streamInfoFailed(let code): "Demuxer: stream info failed (\(FFmpegErr.text(for: code)))"
         case .readFailed(let code): "Demuxer: read failed (\(FFmpegErr.text(for: code)))"
+        case .encryptedWithoutKey: "Demuxer: the source is encrypted and no decryption key was given"
+        case .decryptionFailed: "Demuxer: the decryption key does not decrypt the source"
         }
     }
 
@@ -4173,7 +4657,7 @@ private final class DemuxInterrupt: @unchecked Sendable {
 
     func armHeaderWait(_ ctx: UnsafeMutablePointer<AVFormatContext>, startedAt: UInt64) {
         headerWaitContext = ctx
-        headerWaitIsMPEGTS = ctx.pointee.iformat.map { String(cString: $0.pointee.name) == "mpegts" } ?? false
+        headerWaitIsMPEGTS = Demuxer.isMPEGTS(ctx)
         headerWaitStart = startedAt
         headerWaitCounted = 0
         headerWaitLastProgress = startedAt

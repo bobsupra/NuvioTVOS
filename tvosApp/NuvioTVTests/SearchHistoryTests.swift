@@ -1,5 +1,7 @@
 import XCTest
 import Foundation
+import SwiftUI
+import UIKit
 @testable import NuvioTV
 
 final class SearchHistoryTests: XCTestCase {
@@ -2293,6 +2295,43 @@ final class SearchProfileSwitchTests: XCTestCase {
         XCTAssertEqual(posts, 0)
         ProfileSettings.setActiveProfile(profileB, isPrimary: false)
         XCTAssertEqual(posts, 1)
+    }
+}
+
+final class NativeSearchKeyboardHostTests: XCTestCase {
+    func testCollapsedSearchBarRetainsTypedQueryAndNonZeroHeightWhenKeyboardDismissed() {
+        let withQuery = NativeSearchKeyboardHost.collapsedBarContent(
+            text: "Inception",
+            prompt: "Search movies & series"
+        )
+        XCTAssertEqual(withQuery.displayText, "Inception")
+        XCTAssertFalse(withQuery.isPlaceholder)
+
+        let emptyQuery = NativeSearchKeyboardHost.collapsedBarContent(
+            text: "   ",
+            prompt: "Rechercher des films et séries"
+        )
+        XCTAssertEqual(emptyQuery.displayText, "Rechercher des films et séries")
+        XCTAssertTrue(emptyQuery.isPlaceholder)
+    }
+
+    @MainActor
+    func testCollapsedSearchHostRendersVisibleContainerHeightInUIHostingController() {
+        var text = "Inception"
+        var isPresented = false
+        let hostView = NativeSearchKeyboardHost(
+            text: Binding(get: { text }, set: { text = $0 }),
+            prompt: "Search movies & series",
+            isPresented: Binding(get: { isPresented }, set: { isPresented = $0 }),
+            isDisabled: false
+        )
+        XCTAssertGreaterThan(hostView.bodyHeight, 100)
+
+        let controller = UIHostingController(rootView: hostView)
+        controller.view.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let measured = controller.sizeThatFits(in: CGSize(width: 1920, height: 1080))
+        XCTAssertGreaterThanOrEqual(measured.height, hostView.bodyHeight)
+        XCTAssertEqual(measured.width, 1920, accuracy: 1.0)
     }
 }
 

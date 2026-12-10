@@ -50,7 +50,7 @@ enum Library: String, CaseIterable {
         case .libmpv:
             return "v0.41.0"
         case .FFmpeg:
-            return "n8.1.2"
+            return "n9.0.2"
         case .openssl:
             return "3.3.5"
         case .gnutls:
@@ -72,7 +72,7 @@ enum Library: String, CaseIterable {
         case .libsmbclient:
             return "4.15.13-2512"
         case .libdav1d:    // AV1 decoding
-            return "1.5.2-xcode"
+            return "1.5.3"
         case .lcms2:
             return "2.17.0"
         case .libplacebo:
@@ -80,17 +80,17 @@ enum Library: String, CaseIterable {
         case .libdovi:
             return "3.3.2"
         case .vulkan:
-            return "1.4.1"
+            return "1.4.2"
         case .libshaderc:  // compiling GLSL (OpenGL Shading Language) shaders into SPIR-V (Standard Portable Intermediate Representation - Vulkan) code
             return "2025.5.0"
         case .libuchardet:
-            return "0.0.8-xcode"
+            return "0.0.8"
         case .libbluray:
             return "1.4.0"
         case .libluajit:
-            return "2.1.0-xcode"
+            return "2.1.0-fix"
         case .libuavs3d:
-            return "1.2.1-xcode"
+            return "1.2.1-fix"
         }
     }
 
@@ -458,6 +458,11 @@ private class BuildFFMPEG: BaseBuild {
         if Utility.shell("which sdl2-config") == nil {
             Utility.shell("brew install sdl2")
         }
+        // FFmpeg n9.0+ compiles Vulkan shaders at build time via glslc (spirv_compiler).
+        // Previously spirv_compiler came from runtime libshaderc/libglslang, now removed.
+        if Utility.shell("which glslc") == nil, Utility.shell("which glslangValidator") == nil, Utility.shell("which glslang") == nil {
+            Utility.shell("brew install glslang")
+        }
 
         let lldbFile = URL.currentDirectory + "LLDBInitFile"
         try? FileManager.default.removeItem(at: lldbFile)
@@ -609,7 +614,10 @@ private class BuildFFMPEG: BaseBuild {
         //        if platform == .isimulator || platform == .tvsimulator {
         //            arguments.append("--assert-level=1")
         //        }
-        var dependencyLibrary = [Library.gmp, .gnutls, .libfreetype, .libharfbuzz, .libfribidi, .libass, .vulkan, .libshaderc, .lcms2, .libplacebo, .libdav1d, .libuavs3d]
+        // FFmpeg n9.0 removed --enable-libshaderc/--enable-libglslang (commit 062de19).
+        // Vulkan shaders are now compiled at build time via glslc (spirv_compiler),
+        // so don't pass libshaderc to FFmpeg. libshaderc is still built for libplacebo/mpv.
+        var dependencyLibrary = [Library.gmp, .gnutls, .libfreetype, .libharfbuzz, .libfribidi, .libass, .vulkan, .lcms2, .libplacebo, .libdav1d, .libuavs3d]
         if BaseBuild.options.enableGPL {
             dependencyLibrary += [.libsmbclient]
         }
@@ -649,7 +657,7 @@ private class BuildFFMPEG: BaseBuild {
         "--disable-armv5te", "--disable-armv6", "--disable-armv6t2",
         "--disable-bzlib", "--disable-gray", "--disable-iconv", "--disable-linux-perf",
         "--disable-shared", "--disable-small", "--disable-symver", "--disable-xlib",
-        "--enable-cross-compile", "--enable-libxml2", "--enable-nonfree",
+        "--enable-cross-compile", "--enable-libxml2",
         "--enable-optimizations", "--enable-pic", "--enable-runtime-cpudetect", "--enable-static", "--enable-thumb", "--enable-version3",
         "--pkg-config-flags=--static",
         // Documentation options:
@@ -723,7 +731,7 @@ private class BuildFFMPEG: BaseBuild {
         "--enable-decoder=amr*", "--enable-decoder=ape", "--enable-decoder=cook",
         "--enable-decoder=dca", "--enable-decoder=dolby_e", "--enable-decoder=eac3*", "--enable-decoder=flac",
         "--enable-decoder=mp1*", "--enable-decoder=mp2*", "--enable-decoder=mp3*", "--enable-decoder=opus",
-        "--enable-decoder=pcm*", "--enable-decoder=sonic",
+        "--enable-decoder=pcm*",
         "--enable-decoder=truehd", "--enable-decoder=tta", "--enable-decoder=vorbis", "--enable-decoder=wma*",
         // 字幕
         "--enable-decoder=ass", "--enable-decoder=ccaption", "--enable-decoder=dvbsub", "--enable-decoder=dvdsub",
@@ -889,6 +897,10 @@ private class BuildShaderc: ZipBaseBuild {
 private class BuildVulkan: ZipBaseBuild {
     init() {
         super.init(library: .vulkan)
+    }
+
+    override func frameworks() throws -> [String] {
+        ["MoltenVK"]
     }
 
     override func buildALL() throws {

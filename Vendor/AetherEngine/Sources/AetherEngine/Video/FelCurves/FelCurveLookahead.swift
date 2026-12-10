@@ -19,12 +19,20 @@ import Foundation
 ///
 /// A scene's luma residual comes from one picture pair: the base and enhancement layers are decoded from
 /// the GOP's keyframe up to the scene's first frame, sampled (`FelCurveSampler`) and fitted (`FelCurveFit`).
-/// It is then added to every frame's own luma polynomial for the whole scene, also across GOPs. A scene
+/// It is then added to every frame's own luma polynomial for the whole scene, also across GOPs. At each later
+/// keyframe of the scene that keyframe's pair is decoded too, and a curve that has drifted from it by more
+/// than `refitDrift` is replaced by one fitted there (AE#1156). A scene
 /// without a usable residual (`disable_residual_flag`, an MEL RPU), or whose picture could not be decoded,
 /// keeps the stream's mapping as it is.
 final class FelCurveLookahead {
     /// A GOP longer than this many packets is released without a fit for the scenes that start in it.
     static let maxBufferedPackets = 1_200
+    /// The drift (`FelCurveFit.drift`) past which a carried scene curve is fitted again at a keyframe, in
+    /// 12-bit VDR codes. Four is one 10-bit code.
+    static let refitDrift = 8.0
+    /// Base-decoder reopens that may fail in a row before the fold reports `.failed` for the rest of the
+    /// load (AE#1209: the sessions reopen for every fit).
+    static let maxReopenFailures = 3
 
     private let videoStreamIndex: Int32
     private let stream: UnsafeMutablePointer<AVStream>
@@ -46,6 +54,14 @@ final class FelCurveLookahead {
     private var baseDecoder: HardwareVideoDecoder?
     private var enhancementDecoder: HardwareVideoDecoder?
     private var baseDecoderFailed = false
+    /// The enhancement layer's VPS, SPS and PPS, kept for the next open in case a later keyframe does
+    /// not repeat them.
+    private var enhancementParameterSets: [[UInt8]]?
+    /// The decoders write their open lines the first time only, since they open again for every fit.
+    private var baseDecoderOpened = false
+    private var enhancementDecoderOpened = false
+    /// Opens of the base decoder that failed in a row.
+    private var reopenFailures = 0
     private let pictures = PictureStore()
 
     /// Decided on the first video packet: true for a FEL source, which is then folded; false for anything
@@ -55,6 +71,10 @@ final class FelCurveLookahead {
     private(set) var scenesFitted = 0
     private(set) var scenesWithoutResidual = 0
     private(set) var scenesFailed = 0
+    /// Keyframes where a carried scene curve was replaced by one fitted there; a scene can count more than once.
+    private(set) var keyframeRefits = 0
+    /// Scenes counted in `scenesFailed` whose curve was fitted at a later keyframe instead.
+    private(set) var scenesRecovered = 0
     private(set) var conversionFailures = 0
 
     /// True while the folded curves cannot reach the picture (AE#1018: a tvOS panel presenting HDR10 without
@@ -64,9 +84,23 @@ final class FelCurveLookahead {
     /// Pass-through while `foldIsUnseen` held at the last GOP boundary; folding resumes at a keyframe.
     private(set) var bypassing = false
 
+    /// AE#1158: told the fold's state whenever it changes, once the first video packet has said MEL or FEL.
+    private let onState: ((DolbyVisionFoldState) -> Void)?
+    private var reportedState: DolbyVisionFoldState?
+
+    /// What the fold does now; nil before the first video packet.
+    var state: DolbyVisionFoldState? {
+        guard let isFolding else { return nil }
+        if !isFolding { return .notApplicable }
+        if bypassing { return .paused(.displayWithoutDolbyVision) }
+        return baseDecoderFailed ? .failed : .active
+    }
+
     init(videoStreamIndex: Int32, stream: UnsafeMutablePointer<AVStream>, framing: VideoNALFraming,
-         foldIsUnseen: @escaping () -> Bool = { false }) {
+         foldIsUnseen: @escaping () -> Bool = { false },
+         onState: ((DolbyVisionFoldState) -> Void)? = nil) {
         self.foldIsUnseen = foldIsUnseen
+        self.onState = onState
         self.videoStreamIndex = videoStreamIndex
         self.stream = stream
         self.framing = framing
@@ -75,8 +109,7 @@ final class FelCurveLookahead {
 
     deinit {
         reset()
-        baseDecoder?.close()
-        enhancementDecoder?.close()
+        closeDecoders()
     }
 
     /// The next packet in read order, or nil at the end of the source. `read` is the demuxer's own read.
@@ -102,7 +135,13 @@ final class FelCurveLookahead {
                 if isFolding == true {
                     EngineLog.emit("[FelCurves] FEL source: mapping kept in the Profile 8.1 RPU, enhancement-layer "
                                    + "luma residual folded into its luma curve per scene", category: .session)
+                    // Decided before the first report: a source opening on an unseen panel reports paused, and a
+                    // base decoder that cannot open reports failed, never active first. Nothing is held yet,
+                    // so the gate may start here even off a keyframe.
+                    updateBypass()
+                    if !bypassing { _ = openBaseDecoder() }
                 }
+                reportState()
             }
             if isFolding == false || (!isVideo && buffered.isEmpty) {
                 return packet
@@ -139,6 +178,13 @@ final class FelCurveLookahead {
             ? "[FelCurves] fold paused: the panel presents HDR without Dolby Vision, so the RPU does not reach "
               + "the picture; packets pass through with the stream's mapping, no GOP held back"
             : "[FelCurves] fold resumed at a keyframe", category: .session)
+        reportState()
+    }
+
+    private func reportState() {
+        guard let state, state != reportedState else { return }
+        reportedState = state
+        onState?(state)
     }
 
     private func convert(_ packet: UnsafeMutablePointer<AVPacket>, luma: FelCurve?) {
@@ -230,7 +276,18 @@ final class FelCurveLookahead {
         }
 
         var fitted: [Int: SceneFold?] = [:]
+        // A scene carried in from an earlier GOP is checked at this GOP's keyframe: its curve was fitted on
+        // the scene's first picture, and a scene that brightens or darkens later drifts away from it. Only a
+        // real keyframe (a GOP cut short by `maxBufferedPackets` starts mid-GOP), and only when no scene
+        // starts before it in display order (an open GOP's leading pictures), since then the curve in force
+        // there is that scene's fresh fit, not the carried one.
+        let keyframe = frames[0]
+        let check: Int? = carriedValid && !starts.contains(0)
+            && keyframe.packet.pointee.flags & AV_PKT_FLAG_KEY != 0
+            && !starts.contains { frames[$0].pts < keyframe.pts }
+            && keyframe.info?.carriesResidual == true && keyframe.info?.luma != nil ? 0 : nil
         let needPictures = starts.filter { frames[$0].info?.carriesResidual == true && frames[$0].info?.luma != nil }
+            + (check.map { [$0] } ?? [])
         let decoded = needPictures.isEmpty ? [:] : decode(frames, wanted: Set(needPictures.map { frames[$0].pts }), spacing: spacing)
         for index in starts {
             guard let info = frames[index].info else {
@@ -238,16 +295,13 @@ final class FelCurveLookahead {
                 scenesFailed += 1
                 continue
             }
-            guard let nlq = info.nlq?.first, let luma = info.luma else {
+            guard info.nlq?.first != nil, info.luma != nil else {
                 fitted[index] = .some(nil)
                 scenesWithoutResidual += 1
                 continue
             }
-            if let pair = decoded[frames[index].pts],
-               let samples = FelCurveSampler.samples(base: pair.base, enhancement: pair.enhancement,
-                                                     nlq: nlq, elBits: info.elBits) {
-                let residual = FelCurveFit.lumaResidual(samples, pivots: luma.pivots, vdrBits: info.vdrBits)
-                fitted[index] = luma.adding(residual).map { SceneFold(residual: residual, fallbackLuma: $0) }
+            if let fit = fitScene(info, picture: decoded[frames[index].pts]) {
+                fitted[index] = fit.fold
                 scenesFitted += 1
             } else {
                 fitted[index] = .some(nil)
@@ -255,9 +309,14 @@ final class FelCurveLookahead {
             }
         }
 
+        var startSet = Set(starts)
+        if let check, let refit = recheck(carried, at: frames[check], picture: decoded[frames[check].pts]) {
+            fitted[check] = .some(refit)
+            startSet.insert(check)
+        }
+
         var result = [SceneFold?](repeating: nil, count: frames.count)
         var current = carried
-        let startSet = Set(starts)
         for index in display {
             if startSet.contains(index), let curves = fitted[index] { current = curves }
             result[index] = current
@@ -265,6 +324,36 @@ final class FelCurveLookahead {
         carried = current
         carriedValid = true
         return result
+    }
+
+    /// One picture's luma residual on that frame's pivots, its samples, and the fold built from both; nil when
+    /// the picture is missing or cannot be sampled. `fold` is nil when libdovi's pivots do not add up.
+    private func fitScene(_ info: FelRpuInfo, picture: PicturePair?)
+        -> (fold: SceneFold?, residual: FelCurve, samples: FelCurveSamples)? {
+        guard let nlq = info.nlq?.first, let luma = info.luma, let picture,
+              let samples = FelCurveSampler.samples(base: picture.base, enhancement: picture.enhancement,
+                                                    nlq: nlq, elBits: info.elBits) else { return nil }
+        let residual = FelCurveFit.lumaResidual(samples, pivots: luma.pivots, vdrBits: info.vdrBits)
+        return (luma.adding(residual).map { SceneFold(residual: residual, fallbackLuma: $0) }, residual, samples)
+    }
+
+    /// The carried curve checked on `frame`: kept (nil) while it drifts at most `refitDrift` VDR codes from a
+    /// curve fitted to this picture; past that, or when this frame's luma pivots differ from the scene's
+    /// first frame (whose whole mapping would otherwise stand in for every later frame), the scene goes on
+    /// from the new curve. A scene whose first picture could not be fitted gets that curve here as well.
+    private func recheck(_ carried: SceneFold?, at frame: Frame, picture: PicturePair?) -> SceneFold? {
+        guard let info = frame.info, let fit = fitScene(info, picture: picture), let fold = fit.fold else { return nil }
+        if let carried {
+            if carried.residual.pivots == fit.residual.pivots {
+                let drift = FelCurveFit.drift(of: carried.residual, against: fit.residual, on: fit.samples,
+                                              vdrBits: info.vdrBits)
+                guard drift > Self.refitDrift else { return nil }
+            }
+            keyframeRefits += 1
+        } else {
+            scenesRecovered += 1
+        }
+        return fold
     }
 
     // MARK: - Decoding
@@ -287,8 +376,17 @@ final class FelCurveLookahead {
     }
 
     /// Decodes both layers in decode order until every wanted picture has come out of both decoders.
+    ///
+    /// Both sessions close again once the pictures are out (AE#1209). Every decode starts at the GOP's
+    /// keyframe, so nothing carries over from one fit to the next, and between fits (about one a second
+    /// with the AE#1156 check) a 4K and a 1080p session would otherwise sit next to the player's own
+    /// decoder for the whole film. Reopening per fit cost no measurable time on an M3 Max
+    /// (dolby-vision-fel.md, "What it holds in memory").
     private func decode(_ frames: [Frame], wanted: Set<Int64>, spacing: Int64) -> [Int64: PicturePair] {
         guard let base = openBaseDecoder() else { return [:] }
+        defer { closeDecoders() }
+        // One failed open per fit, not one per enhancement packet.
+        var enhancementOpenFailed = false
         pictures.begin(wanted: wanted, timeBase: timeBase, frameSpacing: spacing)
         defer { pictures.end() }
         let lastNeeded = frames.lastIndex { wanted.contains($0.pts) } ?? (frames.count - 1)
@@ -300,8 +398,16 @@ final class FelCurveLookahead {
             var el = layers.elPacket
             defer { if el != nil { trackedPacketFree(&el) } }
             base.decode(packet: copy)
-            if let el, let decoder = enhancementDecoder ?? openEnhancementDecoder(from: el) {
-                decoder.decode(packet: el)
+            if let el {
+                if enhancementDecoder == nil, !enhancementOpenFailed {
+                    // The stored sets only at a keyframe, where the enhancement layer starts an IRAP too.
+                    let isKey = frame.packet.pointee.flags & AV_PKT_FLAG_KEY != 0
+                    if let sets = Self.parameterSets(in: el) ?? (isKey ? enhancementParameterSets : nil),
+                       openEnhancementDecoder(parameterSets: sets) == nil {
+                        enhancementOpenFailed = true
+                    }
+                }
+                enhancementDecoder?.decode(packet: el)
             }
         }
         base.flushKeepingEpoch()
@@ -313,21 +419,69 @@ final class FelCurveLookahead {
         if let baseDecoder { return baseDecoder }
         guard !baseDecoderFailed else { return nil }
         let decoder = HardwareVideoDecoder()
+        decoder.appliesOutputMetadata = false
+        decoder.logsOpen = !baseDecoderOpened
         let store = pictures
         do {
             try decoder.open(stream: stream) { buffer, time, _ in store.put(buffer, at: time, layer: 0) }
         } catch {
+            // A reopen that fails mid-film costs only this fit. Its scenes keep the stream's mapping and the
+            // next fit tries again, until `maxReopenFailures` in a row say the session is not coming back.
+            reopenFailures += 1
+            if baseDecoderOpened, reopenFailures < Self.maxReopenFailures {
+                if reopenFailures == 1 {
+                    EngineLog.emit("[FelCurves] base-layer decoder failed to reopen: \(error); this fit keeps "
+                                   + "the stream's mapping", category: .session)
+                }
+                return nil
+            }
             baseDecoderFailed = true
             EngineLog.emit("[FelCurves] base-layer decoder failed to open: \(error); scenes keep the mode 2 mapping",
                            category: .session)
+            reportState()
             return nil
         }
         baseDecoder = decoder
+        baseDecoderOpened = true
+        reopenFailures = 0
         return decoder
     }
 
-    /// The enhancement-layer decoder opens on the in-band parameter sets of its first keyframe.
-    private func openEnhancementDecoder(from el: UnsafeMutablePointer<AVPacket>) -> HardwareVideoDecoder? {
+    /// True while either lookahead decoder holds a VideoToolbox session; false between fits (AE#1209).
+    var holdsDecoders: Bool { baseDecoder != nil || enhancementDecoder != nil }
+
+    private func closeDecoders() {
+        baseDecoder?.close()
+        baseDecoder = nil
+        enhancementDecoder?.close()
+        enhancementDecoder = nil
+    }
+
+    /// The enhancement-layer decoder opens on the in-band parameter sets of the fit's first enhancement
+    /// packet that carries them, or at a keyframe on the last ones seen.
+    private func openEnhancementDecoder(parameterSets sets: [[UInt8]]) -> HardwareVideoDecoder? {
+        enhancementParameterSets = sets
+        let store = pictures
+        guard let decoder = Self.enhancementDecoder(parameterSets: sets, timeBase: timeBase,
+                                                    logsOpen: !enhancementDecoderOpened,
+                                                    onFrame: { buffer, time, _ in
+            store.put(buffer, at: time, layer: 1)
+        }) else { return nil }
+        enhancementDecoder = decoder
+        enhancementDecoderOpened = true
+        return decoder
+    }
+
+    /// A decoder for the enhancement layer, opened on the VPS, SPS and PPS of `el` (an enhancement-layer
+    /// keyframe with 4-byte length-prefixed NALs, as `separateDualLayers` hands it out); nil without them.
+    static func enhancementDecoder(from el: UnsafeMutablePointer<AVPacket>, timeBase: AVRational,
+                                   onFrame: @escaping DecodedFrameHandler) -> HardwareVideoDecoder? {
+        guard let sets = parameterSets(in: el) else { return nil }
+        return enhancementDecoder(parameterSets: sets, timeBase: timeBase, logsOpen: true, onFrame: onFrame)
+    }
+
+    /// The VPS, SPS and PPS of an enhancement-layer packet, nil unless it carries all three.
+    static func parameterSets(in el: UnsafeMutablePointer<AVPacket>) -> [[UInt8]]? {
         guard let data = el.pointee.data else { return nil }
         var vps: [UInt8]?, sps: [UInt8]?, pps: [UInt8]?
         A53SEIParser.forEachNAL(data, Int(el.pointee.size), .lengthPrefixed(size: 4)) { nal, len in
@@ -340,16 +494,19 @@ final class FelCurveLookahead {
             }
         }
         guard let vps, let sps, let pps else { return nil }
+        return [vps, sps, pps]
+    }
+
+    private static func enhancementDecoder(parameterSets: [[UInt8]], timeBase: AVRational, logsOpen: Bool,
+                                           onFrame: @escaping DecodedFrameHandler) -> HardwareVideoDecoder? {
         let decoder = HardwareVideoDecoder()
-        let store = pictures
+        decoder.appliesOutputMetadata = false
+        decoder.logsOpen = logsOpen
         do {
-            try decoder.open(parameterSets: [vps, sps, pps], timeBase: timeBase) { buffer, time, _ in
-                store.put(buffer, at: time, layer: 1)
-            }
+            try decoder.open(parameterSets: parameterSets, timeBase: timeBase, onFrame: onFrame)
         } catch {
             return nil
         }
-        enhancementDecoder = decoder
         return decoder
     }
 

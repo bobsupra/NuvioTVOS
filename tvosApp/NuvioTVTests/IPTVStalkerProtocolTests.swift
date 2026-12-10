@@ -209,4 +209,162 @@ final class IPTVStalkerProtocolTests: XCTestCase {
         XCTAssertEqual(episodes.first?.episode, 1)
         XCTAssertEqual(episodes.first?.stalkerCommand, "/media/ep1.mpg")
     }
+
+    func testSanitizedJSONAndFlexibleChannelDecoding() throws {
+        var bomAndWarning = Data([0xEF, 0xBB, 0xBF])
+        bomAndWarning.append(Data("<br/><b>Warning</b>: undefined index<br/>{\"js\":{\"token\":987654}}".utf8))
+        XCTAssertEqual(try IPTVStalkerProtocol.handshakeToken(from: bomAndWarning), "987654")
+
+        // Object-keyed PHP map with logo:false and cmds[0].url fallback
+        let objectDataPayload = Data(#"""
+        {"js":{"total_items":"0","data":{"0":{"id":10,"name":"One","cmd":"","cmds":[{"url":"ffmpeg http://stream.test/1"}],"logo":false,"tv_genre_id":"3"},"1":{"id":"11","name":404,"cmd":"ffmpeg http://stream.test/2","logo":0,"category_id":8}}}}
+        """#.utf8)
+        let parsed = try IPTVStalkerProtocol.page(from: objectDataPayload)
+        XCTAssertEqual(parsed.channels.count, 2)
+        XCTAssertEqual(parsed.channels[0].command, "ffmpeg http://stream.test/1")
+        XCTAssertNil(parsed.channels[0].logo)
+        XCTAssertEqual(parsed.channels[0].categoryID, "3")
+        XCTAssertEqual(parsed.channels[1].name, "404")
+        XCTAssertNil(parsed.channels[1].logo)
+        XCTAssertEqual(parsed.channels[1].categoryID, "8")
+
+        // Direct js array of channels
+        let directArrayPayload = Data(#"{"js":[{"id":"7","name":"Seven","cmd":"ffmpeg http://stream.test/7"}]}"#.utf8)
+        let directPage = try IPTVStalkerProtocol.page(from: directArrayPayload)
+        XCTAssertEqual(directPage.channels.map(\.id), ["7"])
+    }
+
+    func testRootURLFallbackAndBroadenedHandshakeRetry() throws {
+        let rootPortal = try XCTUnwrap(URL(string: "http://vpn.mlgtext.xyz:80/"))
+        XCTAssertEqual(IPTVStalkerProtocol.portalEndpoints(for: rootPortal).map(\.path), [
+            "/server/load.php", "/c/portal.php", "/portal.php"
+        ])
+        XCTAssertTrue(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: IPTVStalkerError.httpStatus(302)))
+        XCTAssertTrue(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: IPTVStalkerError.httpStatus(405)))
+        XCTAssertTrue(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: IPTVStalkerError.httpStatus(500)))
+        XCTAssertTrue(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: URLError(.timedOut)))
+        XCTAssertFalse(IPTVStalkerProtocol.shouldTryHandshakeFallback(after: URLError(.cancelled)))
+    }
+
+    func testVODPageZeroTotalItemsMovieWithoutCmdAndOrderedCategories() throws {
+        let sourceID = UUID()
+        let categoriesPayload = Data(#"{"js":[{"id":"*","title":"All"},{"id":"12","title":"FR | Action"},{"id":"15","title":"EN | Comedy"}]}"#.utf8)
+        let ordered = try IPTVStalkerProtocol.orderedCategories(from: categoriesPayload)
+        XCTAssertEqual(ordered.map(\.id), ["12", "15"])
+        XCTAssertEqual(ordered.map(\.title), ["FR | Action", "EN | Comedy"])
+
+        let vodPayload = Data(#"""
+        {
+          "js": {
+            "total_items": "0",
+            "data": [
+              { "id": "501", "name": "No Command Movie (2025)", "cat_genre_id_1": "12", "is_series": 0 }
+            ]
+          }
+        }
+        """#.utf8)
+        let page = try IPTVStalkerProtocol.vodPage(
+            from: vodPayload,
+            sourceID: sourceID,
+            sourceName: "Portal",
+            kind: .movie,
+            categoryNames: ["12": "FR | Action"]
+        )
+        XCTAssertNil(page.totalItems)
+        let movie = try XCTUnwrap(page.items.first)
+        XCTAssertEqual(movie.category, "FR | Action")
+        XCTAssertNil(movie.stalkerCommand)
+        let stream = try XCTUnwrap(IPTVVODLibraryIndex.makeMovieStream(for: movie))
+        let streamURLString = try XCTUnwrap(stream.url)
+        let deferredURL = try XCTUnwrap(URL(string: streamURLString))
+        let parsed = try XCTUnwrap(IPTVVODLibraryIndex.parseStalkerDeferredURL(deferredURL))
+        XCTAssertEqual(parsed.command, "movie_id:501")
+    }
+
+    func testRejectsEmptyStreamQueryAndResolvesXUIPlayTokenChannelsCleanly() async throws {
+        // Empty stream= query parameter returned by XUI when create_link receives a full URL must be rejected.
+        let brokenPayload = Data(#"{"js":{"id":null,"cmd":"ffmpeg http://portal.example.test:80/play/live.php?mac=00:1A:79:00:00:01&stream=&extension=ts&play_token=bad"}}"#.utf8)
+        XCTAssertThrowsError(try IPTVStalkerProtocol.playbackURL(from: brokenPayload))
+
+        let localhostPayload = Data(#"{"js":{"cmd":"ffrt http://localhost/ch/978705"}}"#.utf8)
+        XCTAssertThrowsError(try IPTVStalkerProtocol.playbackURL(from: localhostPayload))
+
+        let validDirectCmd = "ffmpeg http://portal.example.test:80/play/live.php?mac=00:1A:79:00:00:01&stream=978705&extension=ts&play_token=old"
+        XCTAssertEqual(
+            IPTVStalkerProtocol.directCommandURL(from: validDirectCmd)?.absoluteString,
+            "http://portal.example.test:80/play/live.php?mac=00:1A:79:00:00:01&stream=978705&extension=ts&play_token=old"
+        )
+        XCTAssertNil(IPTVStalkerProtocol.directCommandURL(from: "ffrt http://localhost/ch/978705"))
+
+        final class MockStalkerProtocol: URLProtocol, @unchecked Sendable {
+            static let lock = NSLock()
+            nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let fn = Self.lock.withLock { Self.handler }
+                let (status, data) = fn?(request) ?? (404, Data())
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: nil
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        let lock = NSLock()
+        var createLinkCommands: [String] = []
+        MockStalkerProtocol.lock.withLock {
+            MockStalkerProtocol.handler = { req in
+                let components = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)
+                let action = components?.queryItems?.first(where: { $0.name == "action" })?.value
+                if action == "handshake" {
+                    return (200, Data(#"{"js":{"token":"tok-1"}}"#.utf8))
+                }
+                if action == "get_profile" {
+                    return (200, Data(#"{"js":{"id":1}}"#.utf8))
+                }
+                if action == "create_link" {
+                    let cmd = components?.queryItems?.first(where: { $0.name == "cmd" })?.value ?? ""
+                    lock.withLock { createLinkCommands.append(cmd) }
+                    if cmd == "ffrt http://localhost/ch/978705" {
+                        return (200, Data(#"{"js":{"id":"978705","cmd":"ffmpeg http://portal.example.test:80/play/live.php?mac=00:1A:79:00:00:01&stream=978705&extension=ts&play_token=fresh"}}"#.utf8))
+                    }
+                    return (200, brokenPayload)
+                }
+                return (404, Data())
+            }
+        }
+        defer { MockStalkerProtocol.lock.withLock { MockStalkerProtocol.handler = nil } }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockStalkerProtocol.self]
+        let session = URLSession(configuration: config)
+        let client = try IPTVStalkerClient(
+            portal: URL(string: "http://portal.example.test/c/")!,
+            mac: "00:1A:79:00:00:01",
+            session: session
+        )
+        let channel = IPTVStalkerChannel(
+            id: "978705",
+            name: "Test 4K",
+            command: validDirectCmd,
+            logo: nil,
+            categoryID: "1"
+        )
+        let playback = try await client.resolve(channel)
+        XCTAssertEqual(
+            playback.url.absoluteString,
+            "http://portal.example.test:80/play/live.php?mac=00:1A:79:00:00:01&stream=978705&extension=ts&play_token=fresh"
+        )
+        XCTAssertEqual(lock.withLock { createLinkCommands }, ["ffrt http://localhost/ch/978705"])
+    }
 }

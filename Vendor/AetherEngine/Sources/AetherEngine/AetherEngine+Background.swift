@@ -27,6 +27,7 @@ extension AetherEngine {
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
+            DeinterlaceFilter.appInBackground = true
             Task { @MainActor in
                 guard let self = self else { return }
                 self.noteDidEnterBackground()
@@ -52,9 +53,25 @@ extension AetherEngine {
                 if returnedFromBackground { Self.clearPanelRefusalOnForegroundReturn() }
                 self.backgroundActionOwed = false
                 self.noteVideoPresentationToHost()
+                // tvOS has no willEnterForeground observer here; this clears it there (AE#1217).
+                DeinterlaceFilter.appInBackground = false
             }
         }
         retainLifecycleObserver(fgObserver)
+
+        #if os(iOS)
+        // AE#1217: iOS reclaims the sockets of an app it suspends. The loopback server's listener then
+        // dies without a stop, and AVPlayer or an AirPlay receiver would be pointed at a dead port the
+        // moment the app is back. willEnterForeground comes before the external-playback edge.
+        let resumeObserver = nc.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            DeinterlaceFilter.appInBackground = false
+            Task { @MainActor in self?.restoreServerAfterSuspension() }
+        }
+        retainLifecycleObserver(resumeObserver)
+        #endif
 
         // AE#597: mediaserverd can reset or be lost underneath a running process, and the platform
         // contract is that every audio and video object the process holds is invalid afterwards and
@@ -235,8 +252,20 @@ extension AetherEngine {
     func endLoadInFlight(_ generation: UInt64) {
         guard loadInFlightGeneration == generation else { return }
         loadInFlightGeneration = nil
+        settlePlayRequestedDuringLoad()
         settleOwedBackgroundAction()
         settleOwedUpscaleNativeReturn()
+    }
+
+    /// AE#1117: the one place a play press held during a load is acted on. Runs before the owed
+    /// background decision, so that decision judges the state the press left (LIF-201).
+    func settlePlayRequestedDuringLoad() {
+        guard playRequestedDuringLoad else { return }
+        playRequestedDuringLoad = false
+        guard Self.heldPlayIsOwedAtLoadExit(autostarted: Self.loadPerformsAutostart(loadedOptions),
+                                            state: state) else { return }
+        EngineLog.emit("[AetherEngine] play() held during the load is given at its exit (AE#1117)", category: .engine)
+        play()
     }
 
     /// didEnterBackground's bookkeeping. Audit CORE-2: a load or seek in flight has a pipeline
@@ -456,6 +485,7 @@ extension AetherEngine {
             category: .engine)
         let teardownStart = DispatchTime.now()
         stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
+        closeLiveIngestForBackground()
         releaseSubtitleProxyForBackground()
         // Session torn down; host will reload + repause on foreground return.
         state = .paused
@@ -468,6 +498,13 @@ extension AetherEngine {
             category: .engine)
     }
 
+    /// Closes forward-only live ingest readers on background teardown while keeping `customReader`
+    /// attached so `isCustomSource`, `loadedURL`, and `customSourceIsSeekable` stay preserved (AE#526).
+    private func closeLiveIngestForBackground() {
+        (customReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
+        (customReader as? HLSLiveIngestReader)?.invalidateTransport()
+    }
+
     /// AE#597: `stopInternal` does not touch the proxy, so without this its loopback socket rides
     /// the suspension. Both background teardowns call it, the awaited one and the synchronous
     /// backstop the system takes when it reclaims the grace assertion early.
@@ -478,6 +515,7 @@ extension AetherEngine {
         remoteHLSSubtitleProxy = nil
         injectedSubtitleRenditionNames = [:]
         detachRemoteHLSCueClock()   // AE#616
+        detachTimelineGapObserver()
         EngineLog.emit(
             "[AetherEngine] #597 background teardown: remote-HLS subtitle proxy released",
             category: .engine)
@@ -585,6 +623,7 @@ extension AetherEngine {
             EngineLog.emit("[AetherEngine] background grace assertion expired early, synchronous teardown (#127)", category: .engine)
             captureBackgroundTeardownSelection()   // #357, as in teardownVideoForBackground
             stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
+            closeLiveIngestForBackground()
             releaseSubtitleProxyForBackground()
             state = .paused
         }
@@ -606,4 +645,15 @@ extension AetherEngine {
     }
     #endif
     #endif
+
+    /// AE#1217: bind the native session's port again if the suspension took it, or rebuild the session
+    /// when the port is gone for good. A live listener costs one getsockname.
+    @MainActor
+    func restoreServerAfterSuspension() {
+        guard playbackBackend == .native, let session = nativeVideoSession, loadedURL != nil else { return }
+        guard !session.ensureServerListening() else { return }
+        EngineLog.emit("[AetherEngine] the session's server lost its port in the suspension; reloading",
+                       category: .engine)
+        Task { try? await reloadAtCurrentPosition() }
+    }
 }

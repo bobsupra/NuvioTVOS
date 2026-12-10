@@ -35,6 +35,9 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// Wall-clock budget of one resident or bounded decode. Tests that hold the source on an I/O
     /// gate widen it, so a slow runner cannot turn a deliberate wait into a deadline miss.
     private let residentBudget: Duration
+    /// `LoadOptions.decryption` of the session this extractor reads for (AE#1180). Nil for a host's
+    /// own extractor, which then refuses an encrypted source rather than decode ciphertext.
+    private let decryption: ClearKeyDecryption?
     /// Owned only during a controlled one-shot extraction. The ordinary URL and
     /// custom-reader paths retain their existing ownership rules.
     private var boundedReader: IOReader?
@@ -127,6 +130,8 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// chunk returns far sooner; this only bounds a genuinely stalled remote source so
     /// a frozen read cannot pin the FrameExtractor's serial decode queue (issue #27).
     static let stillReadDeadlineSeconds: TimeInterval = 8
+    /// The deadline this context arms. Decode-queue only, like every other field the decode reads.
+    var readDeadlineSeconds = stillReadDeadlineSeconds
 
     /// A still requested more than this many seconds past the demuxer's known duration is treated as
     /// out of range and clamped (see `clampSeekSeconds`). The grace absorbs rounding on a last-frame scrub.
@@ -187,7 +192,8 @@ final class FrameDecodeContext: @unchecked Sendable {
 
     init(url: URL, httpHeaders: [String: String], selectTitleID: Int? = nil,
          discImageHint: Bool = false,
-         allowsHardwareDecode: Bool = true, requestHeaderStore: RequestHeaderStore? = nil) {
+         allowsHardwareDecode: Bool = true, requestHeaderStore: RequestHeaderStore? = nil,
+         decryption: ClearKeyDecryption? = nil) {
         self.url = url
         self.openedHTTPHeaders = httpHeaders
         self.requestHeaderStore = requestHeaderStore
@@ -197,17 +203,19 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.discImageHint = discImageHint
         self.allowsHardwareDecode = allowsHardwareDecode
         self.residentBudget = .milliseconds(750)
+        self.decryption = decryption
     }
 
-    init(reader: IOReader, formatHint: String?, allowsHardwareDecode: Bool = false,
-         residentBudget: Duration = .milliseconds(750)) {
+    init(reader: IOReader, formatHint: String?, selectTitleID: Int? = nil,
+         allowsHardwareDecode: Bool = false, residentBudget: Duration = .milliseconds(750),
+         decryption: ClearKeyDecryption? = nil) {
         // Placeholder; unused when reader != nil (openInternal opens the reader).
         self.url = URL(string: "aether-custom://frame-extractor")!
         self.openedHTTPHeaders = [:]
         self.requestHeaderStore = nil
         self.reader = reader
         self.formatHint = formatHint
-        self.selectTitleID = nil
+        self.selectTitleID = selectTitleID
         self.discImageHint = false
         // DataIOReader is internal and exists for the native segment-cache still path. Recognizing
         // it here keeps both VOD and live FrameExtractor call sites byte-identical and leaves every
@@ -215,6 +223,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         // device trace measured 30 software context opens in 20 seconds over resident H.264 bytes.
         self.allowsHardwareDecode = allowsHardwareDecode || reader is DataIOReader
         self.residentBudget = residentBudget
+        self.decryption = decryption
     }
 
     deinit {
@@ -302,6 +311,7 @@ final class FrameDecodeContext: @unchecked Sendable {
 
     private func openInternal(control: ProbeControl?) throws {
         let demuxer = Demuxer()
+        let profile = DemuxerOpenProfile.stillExtraction.withDecryption(decryption)
         demuxer.probeControl = control
         if let control {
             let source: IOReader
@@ -328,14 +338,15 @@ final class FrameDecodeContext: @unchecked Sendable {
             if let http = source as? ProbeHTTPReader { try http.open() }
             try control.check()
             try demuxer.open(reader: counted,
-                             formatHint: formatHint, profile: .stillExtraction,
+                             formatHint: formatHint, profile: profile,
                              selectTitleID: selectTitleID)
             try control.check()
         } else if let reader = reader {
-            try demuxer.open(reader: reader, formatHint: formatHint, profile: .stillExtraction)
+            try demuxer.open(reader: reader, formatHint: formatHint, profile: profile,
+                             selectTitleID: selectTitleID)
         } else {
             try demuxer.open(url: url, extraHeaders: httpHeaders,
-                             profile: DemuxerOpenProfile.stillExtraction
+                             profile: profile
                                 .withRequestHeaders(requestHeaderStore)
                                 .withDiscImageHint(discImageHint),
                              selectTitleID: selectTitleID)
@@ -551,10 +562,10 @@ final class FrameDecodeContext: @unchecked Sendable {
             ctx.pointee.flags2 |= codecFastFlag
         }
 
-        // Bound this decode's HTTP reads so a stalled remote source can't park the
-        // serial decode queue and freeze the scrub preview (issue #27). No-op for
-        // file:// / custom sources. Disarmed on every exit path.
-        demuxer.beginReadDeadline(secondsFromNow: Self.stillReadDeadlineSeconds)
+        // Bound this decode's reads so a stalled source can't park the serial decode queue and
+        // freeze the scrub preview (issue #27). Covers HTTP sources and custom readers
+        // (`CustomIOReaderBridge`), not file:// inputs. Disarmed on every exit path.
+        demuxer.beginReadDeadline(secondsFromNow: readDeadlineSeconds)
         defer { demuxer.endReadDeadline() }
 
         avcodec_flush_buffers(ctx)

@@ -18,6 +18,22 @@ enum AddonCatalogRemovalStore {
 
     static func hasPendingRemoval(in settings: UserDefaults) -> Bool { !pending(in: settings).isEmpty }
 
+    /// Clears profile-local removal receipts and pending server-removal filters
+    /// (used by Clear Cache and Reset Settings so a fresh account pull is not
+    /// blocked by stale local receipts).
+    static func clear(in settings: UserDefaults = ProfileSettings.current) {
+        lock.lock()
+        defer { lock.unlock() }
+        var removedAny = false
+        for storageKey in [key, identityKey, pendingKey] where settings.object(forKey: storageKey) != nil {
+            settings.removeObject(forKey: storageKey)
+            removedAny = true
+        }
+        if removedAny {
+            settings.set(generation(in: settings) &+ 1, forKey: generationKey)
+        }
+    }
+
     /// Until a pull observes the removal on the server, an older addon list
     /// cannot undo local intent. A later remote reinstall is accepted after
     /// that acknowledgement; local reinstall clears the pending receipt too.

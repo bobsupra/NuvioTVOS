@@ -280,11 +280,11 @@ struct PlayerView: View {
     }
 
     var subtitleContentId: String {
-        if let currentEpisode { return currentEpisode.id }
-        if meta.isSeries, let numbers = EpisodeTagResolver.episodeNumbers(in: subtitle) {
-            return "\(meta.id):\(numbers.season):\(numbers.episode)"
-        }
-        return meta.id
+        meta.subtitleContentId(
+            currentEpisode: currentEpisode,
+            subtitle: subtitle,
+            streamURL: url.absoluteString
+        )
     }
 
     func syncPlaybackWakeLock() {

@@ -61,33 +61,58 @@ struct AetherSceneFrameAnalysisIdentity: Equatable, @unchecked Sendable {
 @MainActor
 final class AetherSubtitleOverlayState: ObservableObject {
     @Published private(set) var cues: [SubtitleCue] = []
+    @Published private(set) var secondaryCues: [SubtitleCue] = []
     /// The newest presentation time. Deliberately not `@Published`: the clock ticks ten times
     /// a second, and publishing each tick rebuilt the full-screen overlay (and re-laid-out the
     /// outlined cue text) ten times a second for a picture that changes once every few seconds.
     /// `updateSourceTime` announces a change itself, and only when the cues on screen change.
     private(set) var sourceTime: Double = 0
     @Published private(set) var nativeVideoRect: CGRect?
+    @Published private(set) var fillPictureArea: CGRect?
     @Published private(set) var assRenderer: AssSubtitlesRenderer?
     @Published private(set) var isASSActive = false
+    @Published private(set) var secondaryASSRenderer: AssSubtitlesRenderer?
+    @Published private(set) var isSecondaryASSActive = false
     let assReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
+    let secondaryASSReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
     var onASSCanvasSizeChanged: ((AssSubtitlesRenderer) -> Void)?
+    var onSecondaryASSCanvasSizeChanged: ((AssSubtitlesRenderer) -> Void)?
+
+    /// Whether each channel's cues shift by `subtitleDelaySeconds`.
+    /// On-device generated captions are already aligned to decoded audio and ignore manual offset.
+    private(set) var primaryAppliesDelay = true
+    private(set) var secondaryAppliesDelay = true
 
     /// The overlay evaluates cues at `sourceTime - delay`; this is the same delay it is given.
     private var subtitleDelaySeconds: Double = 0
     /// Ids of the cues the overlay shows at `sourceTime`, in cue order.
     private var visibleCueIDs: [Int] = []
+    private var visibleSecondaryCueIDs: [Int] = []
 
-    func updateCues(_ cues: [SubtitleCue]) {
+    func updateCues(_ cues: [SubtitleCue], appliesDelay: Bool = true) {
         self.cues = cues
-        visibleCueIDs = Self.visibleCueIDs(in: cues, at: sourceTime - subtitleDelaySeconds)
+        self.primaryAppliesDelay = appliesDelay
+        let evalTime = appliesDelay ? sourceTime - subtitleDelaySeconds : sourceTime
+        visibleCueIDs = Self.visibleCueIDs(in: cues, at: evalTime)
+    }
+
+    func updateSecondaryCues(_ cues: [SubtitleCue], appliesDelay: Bool = true) {
+        self.secondaryCues = cues
+        self.secondaryAppliesDelay = appliesDelay
+        let evalTime = appliesDelay ? sourceTime - subtitleDelaySeconds : sourceTime
+        visibleSecondaryCueIDs = Self.visibleCueIDs(in: cues, at: evalTime)
     }
 
     func updateSourceTime(_ seconds: Double) {
         let time = seconds.isFinite ? max(0, seconds) : 0
-        let visible = Self.visibleCueIDs(in: cues, at: time - subtitleDelaySeconds)
-        if visible != visibleCueIDs {
+        let primaryTime = primaryAppliesDelay ? time - subtitleDelaySeconds : time
+        let secondaryTime = secondaryAppliesDelay ? time - subtitleDelaySeconds : time
+        let visible = Self.visibleCueIDs(in: cues, at: primaryTime)
+        let visibleSecondary = Self.visibleCueIDs(in: secondaryCues, at: secondaryTime)
+        if visible != visibleCueIDs || visibleSecondary != visibleSecondaryCueIDs {
             objectWillChange.send()
             visibleCueIDs = visible
+            visibleSecondaryCueIDs = visibleSecondary
         }
         sourceTime = time
     }
@@ -97,7 +122,8 @@ final class AetherSubtitleOverlayState: ObservableObject {
         guard delay != subtitleDelaySeconds else { return }
         objectWillChange.send()
         subtitleDelaySeconds = delay
-        visibleCueIDs = Self.visibleCueIDs(in: cues, at: sourceTime - delay)
+        visibleCueIDs = Self.visibleCueIDs(in: cues, at: primaryAppliesDelay ? sourceTime - delay : sourceTime)
+        visibleSecondaryCueIDs = Self.visibleCueIDs(in: secondaryCues, at: secondaryAppliesDelay ? sourceTime - delay : sourceTime)
     }
 
     /// Same test as `PlayerSubtitleOverlay.activeCues`, so the two never disagree on a boundary.
@@ -115,18 +141,35 @@ final class AetherSubtitleOverlayState: ObservableObject {
         nativeVideoRect = validRect
     }
 
+    func updateFillPictureArea(_ area: CGRect?) {
+        guard fillPictureArea != area else { return }
+        fillPictureArea = area
+    }
+
     func updateASS(renderer: AssSubtitlesRenderer?, isActive: Bool) {
         assRenderer = renderer
         isASSActive = isActive
     }
 
+    func updateSecondaryASS(renderer: AssSubtitlesRenderer?, isActive: Bool) {
+        secondaryASSRenderer = renderer
+        isSecondaryASSActive = isActive
+    }
+
     func reset() {
         cues = []
+        secondaryCues = []
         sourceTime = 0
         visibleCueIDs = []
+        visibleSecondaryCueIDs = []
+        primaryAppliesDelay = true
+        secondaryAppliesDelay = true
         nativeVideoRect = nil
+        fillPictureArea = nil
         assRenderer = nil
         isASSActive = false
+        secondaryASSRenderer = nil
+        isSecondaryASSActive = false
     }
 }
 
@@ -2799,9 +2842,13 @@ enum AetherDiscStartupWatchdogGracePolicy {
         dispatchedLoadGeneration: UInt64?,
         progress: AetherStartupLoadCheckpointWitness?,
         graceAlreadyGranted: Bool,
-        localStreamSourceURL: URL? = nil
+        localStreamSourceURL: URL? = nil,
+        isPlayerEnded: Bool = false,
+        currentErrorMessage: String = ""
     ) -> Bool {
         guard !graceAlreadyGranted,
+              !isPlayerEnded,
+              currentErrorMessage.isEmpty,
               backend == .aether,
               dispatchedLoadGeneration == loadGeneration,
               let request,
@@ -2819,6 +2866,28 @@ enum AetherDiscStartupWatchdogGracePolicy {
               progressGeneration >= generationFloor,
               let checkpoint = progress.checkpoint,
               checkpoint >= .sourceOpened else {
+            return false
+        }
+        return true
+    }
+}
+
+enum AetherRemoteStartupWatchdogGracePolicy {
+    static func shouldGrantGrace(
+        progress: AetherStartupLoadCheckpointWitness?,
+        loadGeneration: UInt64,
+        isPlayerEnded: Bool,
+        currentErrorMessage: String
+    ) -> Bool {
+        guard !isPlayerEnded,
+              currentErrorMessage.isEmpty,
+              let progress,
+              progress.ownerLoadGeneration == loadGeneration,
+              let floor = progress.engineGenerationFloor,
+              let pGen = progress.progressGeneration,
+              pGen >= floor,
+              let cp = progress.checkpoint,
+              cp >= .containerOpened else {
             return false
         }
         return true
@@ -2927,11 +2996,12 @@ final class IPTVLivePreviewHandoffStore: ObservableObject {
     func discardReturn(notify: Bool = false) {
         returnExpirationTask?.cancel()
         returnExpirationTask = nil
+        let hadPendingReturn = pendingReturn != nil
         if let old = pendingReturn {
             old.engine.stop(resetDisplayCriteria: true)
             pendingReturn = nil
         }
-        if notify {
+        if notify && hadPendingReturn {
             returnGeneration &+= 1
         }
     }
@@ -2959,9 +3029,21 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     let playerView = AetherPlayerView()
     let subtitleOverlayState = AetherSubtitleOverlayState()
     let subtitleTranslationState = AISubtitleTranslationState()
-    private lazy var assCoordinator = ASSRenderCoordinator(player: engine)
+    enum GeneratedSubtitleChannel: Equatable {
+        case none
+        case primary
+        case secondary
+    }
+
+    private lazy var assCoordinator = ASSRenderCoordinator(player: engine, channel: .primary)
+    private lazy var secondaryASSCoordinator = ASSRenderCoordinator(player: engine, channel: .secondary)
     private var activeASSTrackID: Int?
     private var activeASSHeader: String?
+    private var activeSecondaryASSTrackID: Int?
+    private var activeSecondaryASSHeader: String?
+    private var secondarySubtitleCues: [SubtitleCue] = []
+    private var generatedSubtitleChannel: GeneratedSubtitleChannel = .none
+    private var generatedSubtitleCues: [SubtitleCue] = []
 
     private var cancellables = Set<AnyCancellable>()
     private var loadGeneration: UInt64 = 0
@@ -3030,6 +3112,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var isLocalPlaybackCache = false
     private var activePlaybackRequest: PlaybackLoadRequest?
     private var didRecoverWithSequentialOrigin = false
+    private var pictureAreaTask: Task<Void, Never>?
+    private var pictureAreaExtractor: FrameExtractor?
+    private var pictureAreaScanner: PictureAreaScanner?
+    private var pictureAreaAdvanceInFlight = false
+    private var activePictureArea: PictureArea?
+    private var pictureAreaScanAttempted = false
+    private var lastPictureAreaAdvanceSourceTime: Double = -.infinity
+    private var pictureAreaCache: [String: PictureArea] = [:]
 
     // MARK: PlaybackEngineControlling surface
 
@@ -3041,6 +3131,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     var onFirstFrameReady: (() -> Void)?
     var onExternalSubtitleLoadFailed: ((String) -> Void)?
+    var onSubtitleSelectionRefused: ((String) -> Void)?
+    var onRebufferProgressChanged: ((PlaybackRebufferProgress?) -> Void)?
+    private(set) var isSubtitleLoading: Bool = false
+    private(set) var rebufferProgress: PlaybackRebufferProgress?
+    private var lastRefusedNativeSubtitleOrdinal: Int?
     var hasFirstFrameReadyForDisplay: Bool {
         guard !isAwaitingEngineLoad else { return false }
         return engine.hasFirstFrameReadyForDisplay
@@ -3878,10 +3973,18 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                                              cancellation: cancellation),
               let extractor = getOrCreateFrameExtractor() else { return nil }
         let image: CGImage?
+        let outcomeUnavailable: Bool
         if precise {
             image = await extractor.preciseThumbnail(at: seconds, maxWidth: maxWidth)
+            outcomeUnavailable = image == nil
         } else {
-            image = await extractor.thumbnail(at: seconds, maxWidth: maxWidth)
+            let outcome = await extractor.thumbnailOutcome(at: seconds, maxWidth: maxWidth)
+            image = outcome.image
+            if case .unavailable = outcome {
+                outcomeUnavailable = true
+            } else {
+                outcomeUnavailable = false
+            }
         }
         SeekPreviewOriginTags.shared.tag(
             image, precise ? "extractor-exact" : "extractor-keyframe", seconds: precise ? seconds : nil)
@@ -3889,7 +3992,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                                              providerGeneration: providerGeneration,
                                              cancellation: cancellation),
               softwareFrameExtractor != nil else { return nil }
-        if image == nil, !didLogSoftwareThumbnailResult {
+        if outcomeUnavailable, !didLogSoftwareThumbnailResult {
             print("[Aether] Scrub thumbnail fallback extraction produced nil at \(seconds)s")
             didLogSoftwareThumbnailResult = true
         }
@@ -4236,7 +4339,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         if engine.sourceVideoBitrate > 0 {
             vBitrateParts.append(String(format: "avg mux %.1f Mbit/s", Double(engine.sourceVideoBitrate) / 1_000_000.0))
         } else if let avgBitrate = telemetry?.averageBitrateMbps, avgBitrate > 0 {
-            vBitrateParts.append(String(format: "avg mux %.1f Mbit/s", avgBitrate))
+            vBitrateParts.append(String(format: "avg %.1f Mbit/s", avgBitrate))
         }
         if let instBitrate = telemetry?.instantBitrateMbps, instBitrate > 0 {
             vBitrateParts.append(String(format: "now %.1f Mbit/s", instBitrate))
@@ -4248,13 +4351,19 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // Dolby Vision line
         let dvProfile = engine.sourceDVProfile ?? sourceProbe?.dvProfile
         let dvCompatID = engine.sourceDVBLCompatID
+        let effectiveFELState = Self.resolvedDolbyVisionFELStateLabel(
+            isDualLayerActive: engine.isDualLayerOutputRouteActive,
+            felComposedFrameCount: engine.dolbyVisionFELComposedFrameCount,
+            foldState: engine.dolbyVisionFoldState,
+            fallbackLabel: engine.activeDolbyVisionFELStateLabel
+        )
         let dvStr = Self.dolbyVisionRouteDescription(
             sourceProfile: dvProfile,
             compatID: dvCompatID,
             conversion: engine.dolbyVisionConversion,
             felComposedFrameCount: engine.dolbyVisionFELComposedFrameCount,
             elType: engine.sourceElType,
-            felStateLabel: engine.activeDolbyVisionFELStateLabel,
+            felStateLabel: effectiveFELState,
             deliveryLabel: engine.activeDolbyVisionDeliveryLabel
         ) ?? (isDV ? "Dolby Vision" : "None")
 
@@ -4305,7 +4414,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // Frame lead / Cushion
         let frameLeadStr: String
         if let cushion = telemetry?.displayCushionSeconds {
-            frameLeadStr = String(format: "+%.1f ms", cushion * 1000.0)
+            let base = String(format: "+%.1f ms", cushion * 1000.0)
+            if let delay = telemetry?.accumulatedFrameDelaySeconds, delay > 0.0005 {
+                frameLeadStr = "\(base) · late \(String(format: "%.0f ms", delay * 1000.0))"
+            } else {
+                frameLeadStr = base
+            }
         } else if let avSyncGapMs {
             frameLeadStr = formattedAVSyncGap(avSyncGapMs)
         } else {
@@ -4427,6 +4541,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 )?.targetPeakNits,
                 isPlainHDR10Source: engine.sourceVideoFormat == .hdr10 && !isDV
             ),
+            videoCrop: currentAspectMode == .autoCrop
+                ? Self.formattedPictureAreaCrop(
+                    activePictureArea,
+                    isScanning: pictureAreaTask != nil,
+                    isSupported: !isLivePlayback && (!pictureAreaScanAttempted || pictureAreaScanner != nil)
+                )
+                : nil,
+            videoStereo: Self.formattedStereoLayout(engine.sourceVideoStereoLayout),
             audio: audioFormatted,
             audioSourceCodec: audioSource.codec,
             audioSourceChannels: audioSource.channels,
@@ -4450,6 +4572,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             aJitter: aJitterStr,
             buffer: bufferStr,
             bufferSeconds: bufferSec,
+            readerRunway: Self.formattedReaderRunway(telemetry?.readerWindowAheadBytes),
             speed: speedStr,
             speedMbps: max(0, telemetry?.networkThroughputMbps ?? 0),
             ping: "--",
@@ -4474,7 +4597,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             if engine.isDualLayerOutputRouteActive {
                 lines.append("DV ROUTE  Profile 7 FEL · Composed (Metal)")
             } else if engine.sourceElType == "FEL" {
-                let felState = engine.activeDolbyVisionFELStateLabel ?? "FEL Curve Fold"
+                let felState = Self.resolvedDolbyVisionFELStateLabel(
+                    isDualLayerActive: engine.isDualLayerOutputRouteActive,
+                    felComposedFrameCount: engine.dolbyVisionFELComposedFrameCount,
+                    foldState: engine.dolbyVisionFoldState,
+                    fallbackLabel: engine.activeDolbyVisionFELStateLabel
+                ) ?? "FEL Curve Fold"
                 let deliverySuffix = engine.activeDolbyVisionDeliveryLabel.map { " · \($0)" } ?? ""
                 lines.append("DV ROUTE  Profile 7 FEL · \(felState)\(deliverySuffix)")
             }
@@ -4499,12 +4627,25 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         subtitleOverlayState.onASSCanvasSizeChanged = { [weak self] renderer in
             self?.assCoordinator.canvasDidChange(for: renderer)
         }
+        subtitleOverlayState.onSecondaryASSCanvasSizeChanged = { [weak self] renderer in
+            self?.secondaryASSCoordinator.canvasDidChange(for: renderer)
+        }
         assCoordinator.onRendererChanged = { [weak self] renderer in
             guard let self else { return }
             self.subtitleOverlayState.updateASS(renderer: renderer, isActive: self.activeASSTrackID != nil)
         }
+        secondaryASSCoordinator.onRendererChanged = { [weak self] renderer in
+            guard let self else { return }
+            self.subtitleOverlayState.updateSecondaryASS(
+                renderer: renderer,
+                isActive: self.activeSecondaryASSTrackID != nil
+            )
+        }
         assCoordinator.reloadSignal
             .sink { [weak self] event in self?.subtitleOverlayState.assReloadSignal.send(event) }
+            .store(in: &cancellables)
+        secondaryASSCoordinator.reloadSignal
+            .sink { [weak self] event in self?.subtitleOverlayState.secondaryASSReloadSignal.send(event) }
             .store(in: &cancellables)
         #if os(tvOS) || os(iOS)
         self.engine.ownsVideoNowPlayingSession = true
@@ -4896,6 +5037,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$rebufferProgress
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] progress in
+                guard let self, !self.isAwaitingEngineLoad else { return }
+                self.updateRebufferProgress(Self.mapRebufferProgress(progress))
+            }
+            .store(in: &cancellables)
+
         engine.$hasFirstFrameReadyForDisplay
             .receive(on: DispatchQueue.main)
             .sink { [weak self] isReady in
@@ -4905,6 +5054,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                         self.isPlayerLoading = false
                         self.isPlayerPlaying = true
                     }
+                    self.startPictureAreaScanIfNeeded()
                     self.onFirstFrameReady?()
                 }
             }
@@ -4946,7 +5096,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 guard let self else { return }
                 self.subtitleOverlayState.updateSourceTime(sourceTime)
                 self.subtitleOverlayState.updateNativeVideoRect(self.engine.nativePlayerLayer?.videoRect)
-                if self.activeASSTrackID == nil {
+                if self.activeASSTrackID == nil && self.generatedSubtitleChannel != .primary {
                     self.subtitleTranslationState.update(
                         cues: self.subtitleCues,
                         at: sourceTime - self.subtitleDelaySeconds
@@ -5005,6 +5155,38 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$activeSecondarySubtitleTrackIndex
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.mapSubtitleTracks(self.engine.subtitleTracks)
+            }
+            .store(in: &cancellables)
+
+        Publishers.CombineLatest(engine.$isLoadingSubtitles, engine.$nativeSubtitleSelectionState)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] isLoading, selectionState in
+                guard let self else { return }
+                self.isSubtitleLoading = Self.subtitleLoadingState(
+                    isLoadingSubtitles: isLoading,
+                    nativeSelectionState: selectionState
+                )
+                if case .refused(let ordinal) = selectionState {
+                    if self.lastRefusedNativeSubtitleOrdinal != ordinal {
+                        self.lastRefusedNativeSubtitleOrdinal = ordinal
+                        let title = Self.nativeRefusedTrackTitle(
+                            ordinal: ordinal,
+                            nativeTracks: self.engine.nativeSubtitleTracks,
+                            subtitleTracks: self.subtitleTracks
+                        )
+                        self.onSubtitleSelectionRefused?(title)
+                    }
+                } else {
+                    self.lastRefusedNativeSubtitleOrdinal = nil
+                }
+            }
+            .store(in: &cancellables)
+
         engine.$sidecarASSHeader
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -5013,12 +5195,21 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$secondarySidecarASSHeader
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.refreshSecondaryASSRenderer(for: self.engine.subtitleTracks)
+            }
+            .store(in: &cancellables)
+
         engine.$subtitleCues
             .receive(on: DispatchQueue.main)
             .sink { [weak self] cues in
                 guard let self else { return }
                 self.subtitleCues = cues
-                self.subtitleOverlayState.updateCues(cues)
+                guard self.generatedSubtitleChannel != .primary else { return }
+                self.subtitleOverlayState.updateCues(cues, appliesDelay: true)
                 if self.activeASSTrackID == nil {
                     self.subtitleTranslationState.update(
                         cues: cues,
@@ -5032,12 +5223,35 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$secondarySubtitleCues
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] cues in
+                guard let self else { return }
+                self.secondarySubtitleCues = cues
+                guard self.generatedSubtitleChannel != .secondary else { return }
+                self.subtitleOverlayState.updateSecondaryCues(cues, appliesDelay: true)
+            }
+            .store(in: &cancellables)
+
         engine.$duration
             .receive(on: DispatchQueue.main)
             .sink { [weak self] duration in
                 guard let self else { return }
                 self.durationMs = Int64((max(0, duration) * 1000).rounded())
                 self.lastKnownDurationMs = self.durationMs
+                if duration > 0 {
+                    self.startPictureAreaScanIfNeeded()
+                }
+            }
+            .store(in: &cancellables)
+
+        engine.systemCaptionRequest
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] request in
+                guard let self, !self.isAwaitingEngineLoad else { return }
+                if let trackID = Self.matchingSubtitleTrackID(for: request, tracks: self.subtitleTracks) {
+                    self.selectSubtitle(trackID)
+                }
             }
             .store(in: &cancellables)
     }
@@ -5206,6 +5420,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 pixelAspectRatio: engine.sourceVideoPixelAspectRatio
             )
         }
+        advancePictureAreaIfNeeded(sourceTime: source)
     }
 
     private func beginAISubtitleStartupHoldIfNeeded(
@@ -5304,6 +5519,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     private func mapSubtitleTracks(_ tracks: [TrackInfo]) {
         let active = engine.activeSubtitleTrackIndex
+        let activeSecondary = engine.activeSecondarySubtitleTrackIndex
         subtitleTracks = tracks.enumerated().map { offset, t in
             PlaybackTrackInfo(
                 index: offset,
@@ -5311,7 +5527,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 type: "sub",
                 title: t.name,
                 lang: t.language ?? "",
-                selected: active == t.id,
+                selected: generatedSubtitleChannel != .primary && active == t.id,
+                secondarySelected: generatedSubtitleChannel != .secondary && activeSecondary == t.id,
                 externalFilename: t.isExternal ? (externalSubtitleURLsByTrackID[t.id] ?? "") : "",
                 isForced: t.isForced,
                 isNativelyRenderedSubtitle: t.isNativelyRenderedSubtitle,
@@ -5320,10 +5537,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             )
         }
         refreshASSRenderer(for: tracks)
+        refreshSecondaryASSRenderer(for: tracks)
     }
 
     private func refreshASSRenderer(for tracks: [TrackInfo]) {
-        let selected = tracks.first { $0.id == engine.activeSubtitleTrackIndex }
+        let selected = generatedSubtitleChannel == .primary
+            ? nil
+            : tracks.first { $0.id == engine.activeSubtitleTrackIndex }
         let codec = selected?.codec.lowercased() ?? ""
         let isASS = codec.hasPrefix("ass") || codec.hasPrefix("ssa")
             || selected?.assHeader != nil
@@ -5350,6 +5570,36 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             assCoordinator.activate(header: header, itemID: currentStreamKey)
         }
         subtitleOverlayState.updateASS(renderer: assCoordinator.renderer, isActive: true)
+    }
+
+    private func refreshSecondaryASSRenderer(for tracks: [TrackInfo]) {
+        let selected = generatedSubtitleChannel == .secondary
+            ? nil
+            : tracks.first { $0.id == engine.activeSecondarySubtitleTrackIndex }
+        let codec = selected?.codec.lowercased() ?? ""
+        let isASS = codec.hasPrefix("ass") || codec.hasPrefix("ssa")
+            || selected?.assHeader != nil
+            || (selected?.isExternal == true && engine.secondarySidecarASSHeader != nil)
+        guard let selected,
+              !selected.isNativelyRenderedSubtitle,
+              isASS else {
+            if activeSecondaryASSTrackID != nil {
+                activeSecondaryASSTrackID = nil
+                activeSecondaryASSHeader = nil
+                secondaryASSCoordinator.deactivate()
+                subtitleOverlayState.updateSecondaryASS(renderer: nil, isActive: false)
+            }
+            return
+        }
+        let rawHeader = selected.isExternal ? engine.secondarySidecarASSHeader : selected.assHeader
+        let header = resolvedASSHeader(rawHeader)
+        if activeSecondaryASSTrackID != selected.id || activeSecondaryASSHeader != header {
+            secondaryASSCoordinator.deactivate()
+            activeSecondaryASSTrackID = selected.id
+            activeSecondaryASSHeader = header
+            secondaryASSCoordinator.activate(header: header, itemID: currentStreamKey)
+        }
+        subtitleOverlayState.updateSecondaryASS(renderer: secondaryASSCoordinator.renderer, isActive: true)
     }
 
     /// CodecPrivate occasionally omits PlayRes, which leaves libass on its
@@ -5584,11 +5834,16 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
         subtitleDelaySeconds = request.subtitleDelaySeconds
         assCoordinator.setSubtitleDelay(subtitleDelaySeconds)
+        secondaryASSCoordinator.setSubtitleDelay(subtitleDelaySeconds)
         subtitleOverlayState.updateSubtitleDelay(subtitleDelaySeconds)
-        setAspectMode(request.aspectMode)
         didReportTerminalError = false
         isAwaitingEngineLoad = false
         engineLoadInitialPhase = nil
+        resetPictureAreaScanner(clearFill: true, animated: false)
+        isSubtitleLoading = false
+        lastRefusedNativeSubtitleOrdinal = nil
+        updateRebufferProgress(nil)
+        setAspectMode(request.aspectMode)
         isPlayerLoading = false
         isPlayerPlaying = true
         isPlayerEnded = false
@@ -5715,7 +5970,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         subtitleDelaySeconds = request.subtitleDelaySeconds
         assCoordinator.setSubtitleDelay(subtitleDelaySeconds)
+        secondaryASSCoordinator.setSubtitleDelay(subtitleDelaySeconds)
         subtitleOverlayState.updateSubtitleDelay(subtitleDelaySeconds)
+        resetPictureAreaScanner(clearFill: true, animated: false)
+        isSubtitleLoading = false
+        lastRefusedNativeSubtitleOrdinal = nil
+        updateRebufferProgress(nil)
         setAspectMode(request.aspectMode)
         didReportTerminalError = false
         isAwaitingEngineLoad = true
@@ -5781,9 +6041,15 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         externalAudioTracks = []
         subtitleTracks = []
         subtitleCues = []
+        secondarySubtitleCues = []
+        generatedSubtitleChannel = .none
+        generatedSubtitleCues = []
         activeASSTrackID = nil
         activeASSHeader = nil
+        activeSecondaryASSTrackID = nil
+        activeSecondaryASSHeader = nil
         assCoordinator.deactivate()
+        secondaryASSCoordinator.deactivate()
         subtitleOverlayState.reset()
         subtitleTranslationState.reset()
         videoFrameSize = .zero
@@ -5816,21 +6082,23 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let sourceSupportsHDR10PlusPreflight = ["file", "http", "https"].contains(
             request.videoURL.scheme?.lowercased() ?? "")
         let dvOnHDR10Mode = ProfileSettings.current.string(forKey: SettingsKey.dolbyVisionOnHDR10Mode)
+        let profile7HDR10BaseLayer = ProfileSettings.current.bool(forKey: SettingsKey.profile7HDR10BaseLayer)
         let dvOnHDR10Config = Self.resolvedDolbyVisionOnHDR10Configuration(
             mode: dvOnHDR10Mode,
             panelPresentsDolbyVision: panelPresentsDV,
             isLive: isLive,
             isRemoteHLS: isRemoteHLS,
-            sourceSupportsHDR10PlusPreflight: sourceSupportsHDR10PlusPreflight
+            sourceSupportsHDR10PlusPreflight: sourceSupportsHDR10PlusPreflight,
+            profile7HDR10BaseLayer: profile7HDR10BaseLayer
         )
+        let softwarePathHardwareDecode = ProfileSettings.current.bool(forKey: SettingsKey.softwarePathHardwareDecode)
         let upscaleScalerChoice = ProfileSettings.current.string(forKey: SettingsKey.upscaleScaler)
         let lowResUpscalingSetting = ProfileSettings.current.object(forKey: SettingsKey.lowResUpscaling) as? Bool
             ?? Self.defaultUpscalingEnabled
         let upscaleConfig = Self.resolvedUpscaleConfiguration(
             choice: upscaleScalerChoice,
             lowResEnabled: lowResUpscalingSetting,
-            isAnime: request.isAnime,
-            isLive: isLive
+            isAnime: request.isAnime
         )
         let upscalesLowResolutionVideo = upscaleConfig.upscalesLowResolutionVideo
         let upscaleScaler = upscaleConfig.scaler
@@ -5850,6 +6118,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // Skip embedded container font attachments on non-anime streams (and on anime when ASS styling is stripped),
         // preventing multi-megabyte font downloads during container open over remote connections.
         let skipsContainerAttachments = !request.isAnime || request.assMode == .strip
+        let readsContainerAttachmentsAtFirstFrame = Self.readsContainerAttachmentsAtFirstFrame(
+            skipsContainerAttachments: skipsContainerAttachments
+        )
         let seekPreviewEnabled = ProfileSettings.current.object(forKey: SettingsKey.seekPreviewEnabled) as? Bool ?? true
         let generatesBackgroundScrubPreviews = seekPreviewEnabled && request.trickplayURL == nil
 
@@ -5860,7 +6131,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         )
         let forwardBufferSegments = request.cacheProfile.aetherForwardBufferSegments(
             isBackedByHybridDiskCache: isLocalPlaybackCache)
-        let options = LoadOptions(
+        var builtOptions = LoadOptions(
             httpHeaders: request.httpHeaders,
             discImageHint: PlaybackBackendPolicy.isDiscImage(
                 request.videoURL.absoluteString, filename: request.filename),
@@ -5886,11 +6157,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             liveStartupSingleSegmentMinimumSeconds: isLive ? 1.5 : nil,
             liveEdgeCushionSeconds: isLive ? 3.0 : nil,
             liveJoinStartsImmediately: true,
+            liveRebufferResumeSeconds: isLive ? Self.defaultLiveRebufferResumeSeconds : nil,
             nativeRemoteHLS: useNativeRemoteHLS,
             // AetherEngine honors this for ASS/SSA codec tracks only; other text
             // subtitle decoders keep their normal styled/plain cue path.
             preserveASSMarkup: true,
-            prepareNativeSubtitles: false,
+            prepareNativeSubtitles: !isLive,
             nativeAudioTrackMenu: true,
             generatesBackgroundScrubPreviews: generatesBackgroundScrubPreviews,
             confirmAtmos: !isLive,
@@ -5908,6 +6180,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             probesize: probeBudgetBytes,
             maxAnalyzeDuration: maxAnalyzeDurationMicroseconds,
             skipsContainerAttachments: skipsContainerAttachments,
+            readsContainerAttachmentsAtFirstFrame: readsContainerAttachmentsAtFirstFrame,
             preferredAudioLanguages: SubtitleLanguagePreferences.aetherLanguageTags(for: request.preferredAudioLanguages),
             preferredSubtitleLanguages: SubtitleLanguagePreferences.aetherLanguageTags(for: request.preferredSubtitleLanguages),
             externalSubtitles: externalRegistration.tracks,
@@ -5933,6 +6206,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             // nudge/reload hitch whenever the sampler misreads a healthy picture.
             nativeVideoFrameRecovery: isLive
         )
+        builtOptions.softwarePathHardwareDecode = softwarePathHardwareDecode
+        let options = builtOptions
 
         let start = request.resumePositionSeconds
         let gen = generation
@@ -6200,10 +6475,23 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     func setAspectMode(_ mode: PlayerAspectMode) {
         currentAspectMode = mode
+        if mode != .autoCrop {
+            resetPictureAreaScanner(clearFill: true, animated: true)
+        }
         switch mode {
         case .fit:
             playerView.transform = .identity
             engine.videoGravity = .resizeAspect
+        case .autoCrop:
+            playerView.transform = .identity
+            engine.videoGravity = .resizeAspect
+            if let area = activePictureArea {
+                let rect = area.isFullFrame ? nil : area.rect
+                engine.setFillPictureArea(rect, animated: true)
+                subtitleOverlayState.updateFillPictureArea(rect)
+            } else {
+                startPictureAreaScanIfNeeded()
+            }
         case .fill:
             playerView.transform = .identity
             engine.videoGravity = .resizeAspectFill
@@ -6221,8 +6509,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // for prefetching so negative subtitle delays do not miss their cue.
         subtitleDelaySeconds = seconds
         assCoordinator.setSubtitleDelay(seconds)
+        secondaryASSCoordinator.setSubtitleDelay(seconds)
         subtitleOverlayState.updateSubtitleDelay(seconds)
-        if activeASSTrackID == nil {
+        if activeASSTrackID == nil && generatedSubtitleChannel != .primary {
             subtitleTranslationState.update(
                 cues: subtitleCues,
                 at: engine.clock.sourceTime - subtitleDelaySeconds
@@ -6380,6 +6669,15 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         mapSubtitleTracks(engine.subtitleTracks)
     }
 
+    func selectSecondarySubtitle(_ trackId: Int) {
+        if trackId < 0 {
+            engine.clearSecondarySubtitle()
+        } else {
+            engine.selectSecondarySubtitleTrack(index: trackId)
+        }
+        mapSubtitleTracks(engine.subtitleTracks)
+    }
+
     func selectDiscTitle(_ id: Int) {
         engine.selectTitle(id: id)
     }
@@ -6406,6 +6704,74 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             engine.selectSubtitleTrack(index: info.id)
         }
         mapSubtitleTracks(engine.subtitleTracks)
+    }
+
+    func addSecondarySubtitle(_ subtitle: NuvioSubtitle, select: Bool) {
+        if let existingID = externalSubtitleURLsByTrackID.first(where: { $0.value == subtitle.url })?.key {
+            if select, engine.activeSecondarySubtitleTrackIndex != existingID {
+                engine.selectSecondarySubtitleTrack(index: existingID)
+            }
+            mapSubtitleTracks(engine.subtitleTracks)
+            return
+        }
+        guard let url = URL(string: subtitle.url) else {
+            onExternalSubtitleLoadFailed?(subtitle.url)
+            return
+        }
+        let lang = subtitle.language
+        let track = ExternalSubtitleTrack(
+            url: url,
+            name: subtitle.label ?? (lang.isEmpty ? nil : lang),
+            language: lang.isEmpty ? nil : lang,
+            httpHeaders: AetherExternalSubtitleRegistration.headers(
+                for: url,
+                matching: currentHTTPHeaderSourceURL,
+                from: currentHTTPHeaders
+            )
+        )
+        let info = engine.addExternalSubtitleTrack(track)
+        externalSubtitleURLsByTrackID[info.id] = subtitle.url
+        if select, engine.activeSecondarySubtitleTrackIndex != info.id {
+            engine.selectSecondarySubtitleTrack(index: info.id)
+        }
+        mapSubtitleTracks(engine.subtitleTracks)
+    }
+
+    func setGeneratedSubtitleChannel(_ channel: GeneratedSubtitleChannel, cues: [SubtitleCue]) {
+        let previous = generatedSubtitleChannel
+        generatedSubtitleChannel = channel
+        generatedSubtitleCues = cues
+        switch channel {
+        case .primary:
+            subtitleOverlayState.updateCues(cues, appliesDelay: false)
+            if previous == .secondary {
+                subtitleOverlayState.updateSecondaryCues(secondarySubtitleCues, appliesDelay: true)
+            }
+        case .secondary:
+            subtitleOverlayState.updateSecondaryCues(cues, appliesDelay: false)
+            if previous == .primary {
+                subtitleOverlayState.updateCues(subtitleCues, appliesDelay: true)
+            }
+        case .none:
+            if previous == .primary {
+                subtitleOverlayState.updateCues(subtitleCues, appliesDelay: true)
+            } else if previous == .secondary {
+                subtitleOverlayState.updateSecondaryCues(secondarySubtitleCues, appliesDelay: true)
+            }
+        }
+        mapSubtitleTracks(engine.subtitleTracks)
+    }
+
+    func updateGeneratedSubtitleCues(_ cues: [SubtitleCue]) {
+        generatedSubtitleCues = cues
+        switch generatedSubtitleChannel {
+        case .primary:
+            subtitleOverlayState.updateCues(cues, appliesDelay: false)
+        case .secondary:
+            subtitleOverlayState.updateSecondaryCues(cues, appliesDelay: false)
+        case .none:
+            break
+        }
     }
 
     func addAudioUrl(_ url: String) {
@@ -6447,6 +6813,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         externalTrickplayProvider = nil
         contentCanonicalKey = nil
         resetSoftwareFrameExtractor()
+        resetPictureAreaScanner(clearFill: true, animated: false)
+        isSubtitleLoading = false
+        lastRefusedNativeSubtitleOrdinal = nil
+        updateRebufferProgress(nil)
         lifecycleReloadToken &+= 1
         needsForegroundReload = false
         playbackWasPlayingBeforeBackground = false
@@ -6465,8 +6835,17 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         adoptedLiveGeneration = nil
         loadGeneration += 1
         resetHybridThumbnailState(generation: loadGeneration)
+        engine.setNativeSubtitleRendering(false)
         engine.pictureInPictureActive = false
+        secondarySubtitleCues = []
+        generatedSubtitleChannel = .none
+        generatedSubtitleCues = []
+        activeASSTrackID = nil
+        activeASSHeader = nil
+        activeSecondaryASSTrackID = nil
+        activeSecondaryASSHeader = nil
         assCoordinator.deactivate()
+        secondaryASSCoordinator.deactivate()
         subtitleOverlayState.reset()
         subtitleTranslationState.reset()
         engine.ownsVideoNowPlayingSession = false
@@ -6497,6 +6876,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         contentCanonicalKey = nil
         resetSoftwareFrameExtractor()
+        resetPictureAreaScanner(clearFill: true, animated: false)
+        isSubtitleLoading = false
+        lastRefusedNativeSubtitleOrdinal = nil
+        updateRebufferProgress(nil)
         lifecycleReloadToken &+= 1
         needsForegroundReload = false
         playbackWasPlayingBeforeBackground = false
@@ -6513,6 +6896,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         adoptedLiveGeneration = nil
         loadGeneration += 1
         resetHybridThumbnailState(generation: loadGeneration)
+        engine.setNativeSubtitleRendering(false)
         engine.pictureInPictureActive = false
         // Stop audio/video transport immediately without blocking view dismissal for synchronous display criteria handshake
         engine.stop(resetDisplayCriteria: false)
@@ -6521,9 +6905,15 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             retainedEngine.stop(resetDisplayCriteria: true)
         }
         subtitleCues = []
+        secondarySubtitleCues = []
+        generatedSubtitleChannel = .none
+        generatedSubtitleCues = []
         activeASSTrackID = nil
         activeASSHeader = nil
+        activeSecondaryASSTrackID = nil
+        activeSecondaryASSHeader = nil
         assCoordinator.deactivate()
+        secondaryASSCoordinator.deactivate()
         subtitleOverlayState.reset()
         subtitleTranslationState.reset()
         audioTracks = []
@@ -6883,11 +7273,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     nonisolated static func resolvedUpscaleConfiguration(
         choice: String?,
         lowResEnabled: Bool,
-        isAnime: Bool,
-        isLive: Bool = false
+        isAnime: Bool
     ) -> (upscalesLowResolutionVideo: Bool, scaler: UpscaleScaler, upscalesFullHDVideo: Bool) {
         let normalized = choice ?? "smart"
-        let upscalesLowRes = !isLive && lowResEnabled && normalized != "off"
+        let upscalesLowRes = lowResEnabled && normalized != "off"
         let scaler: UpscaleScaler
         switch normalized {
         case "lineArt":
@@ -6899,6 +7288,51 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         let upscalesFullHD = upscalesLowRes && normalized == "smart"
         return (upscalesLowRes, scaler, upscalesFullHD)
+    }
+
+    /// Inline live previews and multiview tiles keep upscaling off; skip zero-reconnect
+    /// handoff when entering fullscreen on a stream that configured upscaling can process
+    /// so `load()` can build the upscale stage.
+    static func shouldBypassLivePreviewHandoffForUpscale(
+        engine: AetherEngine,
+        request: PlaybackLoadRequest,
+        choice: String? = ProfileSettings.current.string(forKey: SettingsKey.upscaleScaler),
+        lowResEnabled: Bool = (ProfileSettings.current.object(forKey: SettingsKey.lowResUpscaling) as? Bool)
+            ?? defaultUpscalingEnabled
+    ) -> Bool {
+        let config = resolvedUpscaleConfiguration(
+            choice: choice,
+            lowResEnabled: lowResEnabled,
+            isAnime: request.isAnime
+        )
+        return shouldBypassLivePreviewHandoffForUpscale(
+            config: config,
+            hasActiveUpscale: engine.activeUpscale != nil,
+            sourceVideoFormat: engine.sourceVideoFormat,
+            sourceDVProfile: engine.sourceDVProfile,
+            sourceWidth: Int(engine.sourceVideoWidth),
+            sourceHeight: Int(engine.sourceVideoHeight)
+        )
+    }
+
+    nonisolated static func shouldBypassLivePreviewHandoffForUpscale(
+        config: (upscalesLowResolutionVideo: Bool, scaler: UpscaleScaler, upscalesFullHDVideo: Bool),
+        hasActiveUpscale: Bool,
+        sourceVideoFormat: VideoFormat,
+        sourceDVProfile: Int?,
+        sourceWidth: Int,
+        sourceHeight: Int
+    ) -> Bool {
+        guard config.upscalesLowResolutionVideo || config.upscalesFullHDVideo else { return false }
+        guard !hasActiveUpscale else { return false }
+        guard sourceVideoFormat == .sdr, sourceDVProfile == nil else { return false }
+        guard sourceWidth > 0, sourceHeight > 0 else { return false }
+        if sourceWidth > 1920 || sourceHeight > 1080 { return false }
+        if config.scaler == .automatic && !config.upscalesFullHDVideo
+            && (sourceWidth >= 1920 || sourceHeight >= 1080) {
+            return false
+        }
+        return true
     }
 
     nonisolated static func upscaleSummary(_ status: UpscaleStatus?) -> String? {
@@ -7051,11 +7485,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         panelPresentsDolbyVision: Bool,
         isLive: Bool,
         isRemoteHLS: Bool,
-        sourceSupportsHDR10PlusPreflight: Bool
+        sourceSupportsHDR10PlusPreflight: Bool,
+        profile7HDR10BaseLayer: Bool = false
     ) -> DolbyVisionOnHDR10Configuration {
+        let profile7Handling: DolbyVisionHandling = profile7HDR10BaseLayer ? .baseLayerOnlyForProfile7 : .automatic
         guard !panelPresentsDolbyVision else {
             return DolbyVisionOnHDR10Configuration(
-                dolbyVisionHandling: .automatic,
+                dolbyVisionHandling: profile7Handling,
                 forceDolbyVisionOnNonDVDisplay: false,
                 preferHDR10PlusOverForcedDolbyVision: false
             )
@@ -7064,20 +7500,20 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         switch normalized {
         case "on":
             return DolbyVisionOnHDR10Configuration(
-                dolbyVisionHandling: .automatic,
+                dolbyVisionHandling: profile7Handling,
                 forceDolbyVisionOnNonDVDisplay: true,
                 preferHDR10PlusOverForcedDolbyVision: false
             )
         case "off":
             let prefersHDR10PlusBaseLayer = !isLive && !isRemoteHLS && sourceSupportsHDR10PlusPreflight
             return DolbyVisionOnHDR10Configuration(
-                dolbyVisionHandling: prefersHDR10PlusBaseLayer ? .hdr10BaseLayerOnly : .automatic,
+                dolbyVisionHandling: prefersHDR10PlusBaseLayer ? .hdr10BaseLayerOnly : profile7Handling,
                 forceDolbyVisionOnNonDVDisplay: false,
                 preferHDR10PlusOverForcedDolbyVision: false
             )
         default:
             return DolbyVisionOnHDR10Configuration(
-                dolbyVisionHandling: .automatic,
+                dolbyVisionHandling: profile7Handling,
                 forceDolbyVisionOnNonDVDisplay: true,
                 preferHDR10PlusOverForcedDolbyVision: true
             )
@@ -7096,5 +7532,259 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         guard isRemoteHLS else { return false }
         if isTrailer { return true }
         return !isLive
+    }
+
+    // MARK: - Auto Crop (PictureAreaScanner)
+
+    private func resetPictureAreaScanner(clearFill: Bool, animated: Bool) {
+        pictureAreaTask?.cancel()
+        pictureAreaTask = nil
+        let extractor = pictureAreaExtractor
+        pictureAreaExtractor = nil
+        pictureAreaScanner = nil
+        pictureAreaAdvanceInFlight = false
+        activePictureArea = nil
+        pictureAreaScanAttempted = false
+        lastPictureAreaAdvanceSourceTime = -.infinity
+        if let extractor {
+            Task.detached(priority: .utility) {
+                await extractor.shutdown()
+            }
+        }
+        if clearFill {
+            engine.setFillPictureArea(nil, animated: animated)
+            subtitleOverlayState.updateFillPictureArea(nil)
+        }
+    }
+
+    private var isLivePlayback: Bool {
+        engine.isLive || activePlaybackRequest?.isLiveStream == true
+    }
+
+    private func startPictureAreaScanIfNeeded() {
+        guard currentAspectMode == .autoCrop,
+              !isAwaitingEngineLoad,
+              !isLivePlayback,
+              engine.hasFirstFrameReadyForDisplay,
+              engine.duration > 0,
+              pictureAreaScanner == nil,
+              pictureAreaTask == nil,
+              !pictureAreaScanAttempted else { return }
+
+        pictureAreaScanAttempted = true
+        guard let extractor = engine.makeFrameExtractor() else { return }
+        pictureAreaExtractor = extractor
+
+        let duration = engine.duration
+        let bounds = playerView.bounds.size
+        let displayAspect = (bounds.width > 1 && bounds.height > 1)
+            ? Double(bounds.width / bounds.height)
+            : (16.0 / 9.0)
+        let cacheKey = contentCanonicalKey ?? activePlaybackRequest?.videoURL.absoluteString
+        let seed = cacheKey.flatMap { pictureAreaCache[$0] }
+        let scanner = PictureAreaScanner(
+            source: extractor,
+            duration: duration,
+            displayAspect: displayAspect,
+            seed: seed
+        )
+        pictureAreaScanner = scanner
+        let generation = loadGeneration
+
+        pictureAreaTask = Task { @MainActor [weak self] in
+            let area = await scanner.firstPass()
+            guard let self,
+                  !Task.isCancelled,
+                  self.loadGeneration == generation,
+                  self.currentAspectMode == .autoCrop else { return }
+            self.pictureAreaTask = nil
+            guard let area else { return }
+            self.applyScannedPictureArea(area, cacheKey: cacheKey)
+        }
+    }
+
+    private func advancePictureAreaIfNeeded(sourceTime: Double) {
+        guard currentAspectMode == .autoCrop,
+              !isAwaitingEngineLoad,
+              !isLivePlayback,
+              isTransportPlaying,
+              sourceTime.isFinite,
+              sourceTime >= 0,
+              activePictureArea?.isFullFrame != true,
+              !pictureAreaAdvanceInFlight,
+              abs(sourceTime - lastPictureAreaAdvanceSourceTime) >= 10.0,
+              let scanner = pictureAreaScanner else { return }
+
+        pictureAreaAdvanceInFlight = true
+        lastPictureAreaAdvanceSourceTime = sourceTime
+        let generation = loadGeneration
+        let cacheKey = contentCanonicalKey ?? activePlaybackRequest?.videoURL.absoluteString
+
+        Task { @MainActor [weak self] in
+            let wider = await scanner.advance(playhead: sourceTime)
+            guard let self else { return }
+            self.pictureAreaAdvanceInFlight = false
+            guard self.loadGeneration == generation,
+                  self.currentAspectMode == .autoCrop,
+                  let wider else { return }
+            self.applyScannedPictureArea(wider, cacheKey: cacheKey)
+        }
+    }
+
+    private func applyScannedPictureArea(_ area: PictureArea, cacheKey: String?) {
+        activePictureArea = area
+        if let cacheKey {
+            pictureAreaCache[cacheKey] = area
+        }
+        let rect = area.isFullFrame ? nil : area.rect
+        engine.setFillPictureArea(rect, animated: true)
+        subtitleOverlayState.updateFillPictureArea(rect)
+    }
+
+    nonisolated static func formattedReaderRunway(_ aheadBytes: Int?) -> String? {
+        guard let aheadBytes, aheadBytes >= 0 else { return nil }
+        if aheadBytes == 0 { return "0 KB ahead" }
+        let formatted = ByteCountFormatter.string(fromByteCount: Int64(aheadBytes), countStyle: .file)
+        return "\(formatted) ahead"
+    }
+
+    nonisolated static func formattedPictureAreaCrop(
+        _ area: PictureArea?,
+        isScanning: Bool,
+        isSupported: Bool
+    ) -> String {
+        if let area {
+            if area.isFullFrame { return "Full frame" }
+            if let ratio = area.snappedRatio {
+                return String(format: "%.2f:1", ratio)
+            }
+            return "Cropped"
+        }
+        if isScanning { return "Scanning…" }
+        return isSupported ? "Pending" : "Unavailable"
+    }
+
+    nonisolated static func subtitleLoadingState(
+        isLoadingSubtitles: Bool,
+        nativeSelectionState: NativeSubtitleSelectionState
+    ) -> Bool {
+        if isLoadingSubtitles {
+            return true
+        }
+        if case .preparing = nativeSelectionState {
+            return true
+        }
+        return false
+    }
+
+    nonisolated static func nativeRefusedTrackTitle(
+        ordinal: Int,
+        nativeTracks: [NativeSubtitleTrack],
+        subtitleTracks: [PlaybackTrackInfo]
+    ) -> String {
+        if let match = nativeTracks.first(where: { $0.ordinal == ordinal }) {
+            let trimmed = match.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        let nativeOverlayTracks = subtitleTracks.filter(\.isNativelyRenderedSubtitle)
+        if ordinal >= 0, ordinal < nativeOverlayTracks.count {
+            return nativeOverlayTracks[ordinal].title
+        }
+        return L10n.string("player_subtitles_title", fallback: "Subtitles")
+    }
+
+    private func updateRebufferProgress(_ next: PlaybackRebufferProgress?) {
+        if rebufferProgress != next {
+            rebufferProgress = next
+            onRebufferProgressChanged?(next)
+        }
+    }
+
+    nonisolated static func readsContainerAttachmentsAtFirstFrame(skipsContainerAttachments: Bool) -> Bool {
+        !skipsContainerAttachments
+    }
+
+    nonisolated static func mapRebufferProgress(_ progress: RebufferProgress?) -> PlaybackRebufferProgress? {
+        guard let progress else { return nil }
+        return PlaybackRebufferProgress(
+            bufferedSeconds: progress.bufferedSeconds,
+            targetSeconds: progress.targetSeconds
+        )
+    }
+
+    nonisolated static func resolvedDolbyVisionFELStateLabel(
+        isDualLayerActive: Bool,
+        felComposedFrameCount: Int?,
+        foldState: DolbyVisionFoldState?,
+        fallbackLabel: String?
+    ) -> String? {
+        if isDualLayerActive || felComposedFrameCount != nil {
+            return fallbackLabel
+        }
+        if let foldState {
+            switch foldState {
+            case .active:
+                return "FEL Curve Fold"
+            case .paused(.displayWithoutDolbyVision):
+                return "Fold Paused · No DV Display"
+            case .off(.loadOption):
+                return "Fold Off · Mode 2"
+            case .off(.liveSource):
+                return "Fold Off · Live Stream"
+            case .off(.enhancementRouteTap):
+                return "Fold Off · EL Tap"
+            case .off(.separateAudioSource):
+                return "Fold Off · External Audio"
+            case .failed:
+                return "Fold Failed · Stream Mapping"
+            case .notApplicable:
+                return "No FEL Layer"
+            case .notBuilt:
+                return "Fold Not Built"
+            }
+        }
+        return fallbackLabel
+    }
+
+    nonisolated static let defaultLiveRebufferResumeSeconds: Double = 2.5
+
+    nonisolated static func formattedStereoLayout(_ layout: VideoStereoLayout?) -> String? {
+        switch layout {
+        case .none, .mono:
+            return nil
+        case .multiview:
+            return "3D (MV-HEVC)"
+        case .sideBySide(let rightViewFirst):
+            return rightViewFirst ? "3D (Side-by-Side · R/L)" : "3D (Side-by-Side)"
+        case .overUnder(let rightViewFirst):
+            return rightViewFirst ? "3D (Over-Under · B/T)" : "3D (Over-Under)"
+        case .frameSequence(let rightViewFirst):
+            return rightViewFirst ? "3D (MVC · R/L)" : "3D (MVC Frame-Seq)"
+        case .other:
+            return "3D"
+        }
+    }
+
+    nonisolated static func matchingSubtitleTrackID(
+        for request: SystemCaptionRequest,
+        tracks: [PlaybackTrackInfo]
+    ) -> Int? {
+        if let trackID = request.trackID,
+           tracks.contains(where: { $0.id == trackID }) {
+            return trackID
+        }
+        guard let rawLanguage = request.language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !rawLanguage.isEmpty else {
+            return nil
+        }
+        let requestedPrimary = rawLanguage.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? rawLanguage
+        if let exact = tracks.first(where: { $0.lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == rawLanguage }) {
+            return exact.id
+        }
+        return tracks.first(where: { track in
+            let candidate = track.lang.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let candidatePrimary = candidate.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? candidate
+            return !candidatePrimary.isEmpty && candidatePrimary == requestedPrimary
+        })?.id
     }
 }

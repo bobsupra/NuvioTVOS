@@ -56,13 +56,23 @@ struct IPTVCategoryPreferences: Codable {
     static let empty = IPTVCategoryPreferences()
 }
 
+enum IPTVCategoryScope: String, CaseIterable, Sendable {
+    case live
+    case vodMovies
+    case vodSeries
+}
+
 /// Category labels and visibility are local settings, namespaced by the
 /// profile's defaults store and the source's stable UUID.
 enum IPTVCategoryPreferencesStore {
     private static let keyPrefix = "iptv.categoryPreferences.v1."
 
-    static func load(defaults: UserDefaults, sourceID: UUID) -> IPTVCategoryPreferences {
-        guard let data = defaults.data(forKey: key(for: sourceID)),
+    static func load(
+        defaults: UserDefaults,
+        sourceID: UUID,
+        scope: IPTVCategoryScope = .live
+    ) -> IPTVCategoryPreferences {
+        guard let data = defaults.data(forKey: key(for: sourceID, scope: scope)),
               let preferences = try? JSONDecoder().decode(IPTVCategoryPreferences.self, from: data) else {
             return .empty
         }
@@ -97,9 +107,10 @@ enum IPTVCategoryPreferencesStore {
         among groupIDs: [String],
         visibleGroupIDs: [String]? = nil,
         defaults: UserDefaults,
-        sourceID: UUID
+        sourceID: UUID,
+        scope: IPTVCategoryScope = .live
     ) {
-        var preferences = load(defaults: defaults, sourceID: sourceID)
+        var preferences = load(defaults: defaults, sourceID: sourceID, scope: scope)
         let available = Set(groupIDs.filter { $0 != "Alle" })
         var ordered: [String] = []
         var seen = Set<String>()
@@ -119,22 +130,23 @@ enum IPTVCategoryPreferencesStore {
               let destinationIndex = ordered.firstIndex(of: movementOrder[destination]) else { return }
         ordered.swapAt(sourceIndex, destinationIndex)
         preferences.order = ordered
-        save(preferences, defaults: defaults, sourceID: sourceID)
+        save(preferences, defaults: defaults, sourceID: sourceID, scope: scope)
     }
 
     static func setHidden(
         _ hidden: Bool,
         for groupID: String,
         defaults: UserDefaults,
-        sourceID: UUID
+        sourceID: UUID,
+        scope: IPTVCategoryScope = .live
     ) {
-        var preferences = load(defaults: defaults, sourceID: sourceID)
+        var preferences = load(defaults: defaults, sourceID: sourceID, scope: scope)
         if hidden {
             preferences.hiddenGroupIDs.insert(groupID)
         } else {
             preferences.hiddenGroupIDs.remove(groupID)
         }
-        save(preferences, defaults: defaults, sourceID: sourceID)
+        save(preferences, defaults: defaults, sourceID: sourceID, scope: scope)
     }
 
     @discardableResult
@@ -142,22 +154,43 @@ enum IPTVCategoryPreferencesStore {
         _ name: String,
         for groupID: String,
         defaults: UserDefaults,
-        sourceID: UUID
+        sourceID: UUID,
+        scope: IPTVCategoryScope = .live
     ) -> Bool {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return false }
-        var preferences = load(defaults: defaults, sourceID: sourceID)
+        var preferences = load(defaults: defaults, sourceID: sourceID, scope: scope)
         if name == groupID {
             preferences.customNames.removeValue(forKey: groupID)
         } else {
             preferences.customNames[groupID] = name
         }
-        save(preferences, defaults: defaults, sourceID: sourceID)
+        save(preferences, defaults: defaults, sourceID: sourceID, scope: scope)
         return true
     }
 
+    static func setAllHidden(
+        _ hidden: Bool,
+        groupIDs: [String],
+        defaults: UserDefaults,
+        sourceID: UUID,
+        scope: IPTVCategoryScope = .live
+    ) {
+        var preferences = load(defaults: defaults, sourceID: sourceID, scope: scope)
+        if hidden {
+            for groupID in groupIDs where groupID != "Alle" {
+                preferences.hiddenGroupIDs.insert(groupID)
+            }
+        } else {
+            preferences.hiddenGroupIDs.removeAll()
+        }
+        save(preferences, defaults: defaults, sourceID: sourceID, scope: scope)
+    }
+
     static func remove(sourceID: UUID, defaults: UserDefaults) {
-        defaults.removeObject(forKey: key(for: sourceID))
+        for scope in IPTVCategoryScope.allCases {
+            defaults.removeObject(forKey: key(for: sourceID, scope: scope))
+        }
     }
 
     static func removeAll(defaults: UserDefaults) {
@@ -166,13 +199,25 @@ enum IPTVCategoryPreferencesStore {
         }
     }
 
-    private static func save(_ preferences: IPTVCategoryPreferences, defaults: UserDefaults, sourceID: UUID) {
+    private static func save(
+        _ preferences: IPTVCategoryPreferences,
+        defaults: UserDefaults,
+        sourceID: UUID,
+        scope: IPTVCategoryScope
+    ) {
         guard let data = try? JSONEncoder().encode(preferences) else { return }
-        defaults.set(data, forKey: key(for: sourceID))
+        defaults.set(data, forKey: key(for: sourceID, scope: scope))
     }
 
-    private static func key(for sourceID: UUID) -> String {
-        keyPrefix + sourceID.uuidString
+    private static func key(for sourceID: UUID, scope: IPTVCategoryScope) -> String {
+        switch scope {
+        case .live:
+            return keyPrefix + sourceID.uuidString
+        case .vodMovies:
+            return keyPrefix + "vod.movie." + sourceID.uuidString
+        case .vodSeries:
+            return keyPrefix + "vod.series." + sourceID.uuidString
+        }
     }
 }
 

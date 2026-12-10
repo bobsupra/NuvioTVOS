@@ -337,6 +337,68 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         ), "One load can receive only one coordinator grace window")
     }
 
+    @MainActor
+    func testAetherStartupWatchdogGraceIsDeniedOncePlayerHasEndedOrErrored() throws {
+        let progress = AetherStartupLoadCheckpointWitness(
+            ownerLoadGeneration: 4,
+            engineGenerationFloor: 9,
+            progressGeneration: 9,
+            checkpoint: .containerOpened
+        )
+        XCTAssertTrue(AetherRemoteStartupWatchdogGracePolicy.shouldGrantGrace(
+            progress: progress,
+            loadGeneration: 4,
+            isPlayerEnded: false,
+            currentErrorMessage: ""
+        ))
+        XCTAssertFalse(AetherRemoteStartupWatchdogGracePolicy.shouldGrantGrace(
+            progress: progress,
+            loadGeneration: 4,
+            isPlayerEnded: true,
+            currentErrorMessage: ""
+        ), "An Aether session that already reached .ended must not be granted startup watchdog grace")
+        XCTAssertFalse(AetherRemoteStartupWatchdogGracePolicy.shouldGrantGrace(
+            progress: progress,
+            loadGeneration: 4,
+            isPlayerEnded: false,
+            currentErrorMessage: "Source failed"
+        ), "An Aether session that already errored must not be granted startup watchdog grace")
+
+        let discRequest = PlaybackLoadRequest(videoURL: URL(string: "https://example.test/movie.iso")!)
+        XCTAssertFalse(AetherDiscStartupWatchdogGracePolicy.shouldGrantGrace(
+            request: discRequest,
+            backend: .aether,
+            loadGeneration: 4,
+            dispatchedLoadGeneration: 4,
+            progress: progress,
+            graceAlreadyGranted: false,
+            isPlayerEnded: true
+        ), "Disc grace must also be denied once playback reached .ended")
+
+        let aether = try XCTUnwrap(AetherPlaybackController())
+        let coordinator = PlaybackSessionCoordinator(
+            aetherController: aether,
+            engineSettingProvider: { "AetherEngine" },
+            loadDispatcher: { request, _, generation in
+                aether.load(request, generation: generation)
+            }
+        )
+        defer { coordinator.stopAll() }
+
+        coordinator.load(PlaybackLoadRequest(videoURL: URL(string: "https://example.test/movie.mp4")!))
+        let generation = coordinator.loadGeneration
+        aether.applyPhase(.ended, engineIsBuffering: false)
+        XCTAssertFalse(coordinator.shouldGrantStartupWatchdogGrace(
+            generation: generation,
+            graceAlreadyGranted: false
+        ))
+        aether.applyPhase(.error("Source failed"), engineIsBuffering: false)
+        XCTAssertFalse(coordinator.shouldGrantStartupWatchdogGrace(
+            generation: generation,
+            graceAlreadyGranted: false
+        ))
+    }
+
     func testDebridAndTorrentAcceptISOExtensions() {
         XCTAssertTrue(DebridVideo.isPlayable("Movie.1080p.BluRay.iso"))
         XCTAssertTrue(DebridVideo.isPlayable("Disc.IMG"))

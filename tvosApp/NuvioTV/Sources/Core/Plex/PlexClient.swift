@@ -802,6 +802,7 @@ struct PlexClient {
             let duration: Int64?
             let thumb: String?
             let art: String?
+            let guid: String?
             let grandparentRatingKey: String?
             let parentIndex: Int?
             let index: Int?
@@ -818,9 +819,9 @@ struct PlexClient {
     }
 
     private static func mapItem(_ item: ItemsPayload.Item) -> PlexMediaItem {
-        let guids = (item.Guid ?? []).map(\.id)
-        let imdb = guids.first { $0.hasPrefix("imdb://") }.map { String($0.dropFirst("imdb://".count)) }
-        let tmdb = guids.first { $0.hasPrefix("tmdb://") }.flatMap { Int($0.dropFirst("tmdb://".count)) }
+        let guids = (item.Guid ?? []).map(\.id) + [item.guid].compactMap { $0 }
+        let imdb = extractedImdbID(from: guids)
+        let tmdb = extractedTmdbID(from: guids)
         let media = item.Media?.first
         let part = media?.Part?.first
         var files: [PlexFile] = []
@@ -882,6 +883,38 @@ struct PlexClient {
             lastViewedAt: item.lastViewedAt,
             files: files
         )
+    }
+
+    private static func extractedImdbID(from guids: [String]) -> String? {
+        for guid in guids {
+            guard let raw = guidSuffix(in: guid, schemes: ["imdb://", "com.plexapp.agents.imdb://"]),
+                  let canonical = NuvioMeta.canonicalImdbID(from: raw) else { continue }
+            return canonical
+        }
+        return nil
+    }
+
+    private static func extractedTmdbID(from guids: [String]) -> Int? {
+        for guid in guids {
+            guard let raw = guidSuffix(in: guid, schemes: ["tmdb://", "com.plexapp.agents.themoviedb://"]),
+                  let id = Int(raw) else { continue }
+            return id
+        }
+        return nil
+    }
+
+    private static func guidSuffix(in guid: String, schemes: [String]) -> String? {
+        let trimmed = guid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        for scheme in schemes where lower.hasPrefix(scheme) {
+            var value = String(trimmed.dropFirst(scheme.count))
+            if let queryIndex = value.firstIndex(of: "?") {
+                value = String(value[..<queryIndex])
+            }
+            value = value.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            if !value.isEmpty { return value }
+        }
+        return nil
     }
 
     // MARK: - Plumbing

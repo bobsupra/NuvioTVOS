@@ -226,6 +226,23 @@ struct PlaybackDebugHUDView: View {
                         dotColor: upscaling.hasPrefix("Disabled") ? .yellow : .green
                     )
                 }
+                if let crop = info.videoCrop, !crop.isEmpty {
+                    let cropDot: Color = crop.contains("Scanning") ? .yellow : (crop.hasPrefix("Full") || crop == "Unavailable" ? .gray : .green)
+                    hudRow(
+                        label: "Crop",
+                        value: crop,
+                        hasDot: true,
+                        dotColor: cropDot
+                    )
+                }
+                if let stereo = info.videoStereo, !stereo.isEmpty {
+                    hudRow(
+                        label: "3D",
+                        value: stereo,
+                        hasDot: true,
+                        dotColor: .green
+                    )
+                }
                 hudRow(label: "HDR", value: info.hdr.isEmpty ? "Unavailable" : info.hdr)
                 if let toneMapping = info.videoToneMapping, !toneMapping.isEmpty {
                     let toneMapDot: Color = toneMapping.hasPrefix("Disabled")
@@ -294,6 +311,14 @@ struct PlaybackDebugHUDView: View {
                     hasDot: true,
                     dotColor: (info.buffer.contains("cushion") || info.bufferSeconds >= 1.0) ? .green : (info.bufferSeconds > 0 ? .yellow : .red)
                 )
+                if let runway = info.readerRunway, !runway.isEmpty {
+                    hudRow(
+                        label: "Runway",
+                        value: runway,
+                        hasDot: true,
+                        dotColor: runway.hasPrefix("0 ") ? .yellow : .green
+                    )
+                }
                 hudRow(
                     label: "Disk cache",
                     value: info.diskBuffer.isEmpty ? "--" : info.diskBuffer,

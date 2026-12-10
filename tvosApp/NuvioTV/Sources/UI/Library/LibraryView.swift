@@ -264,7 +264,7 @@ public struct LibraryView: View {
     var onLongPress: ((NuvioMeta) -> Void)? = nil
     /// Opens the debrid Cloud Library screen; kept for external callers.
     var onOpenCloudLibrary: (() -> Void)? = nil
-    var onPlayCloudFile: ((URL, NuvioMeta) -> Void)? = nil
+    var onPlayCloudFile: ((CloudPlaybackSelection) -> Void)? = nil
 
     @State private var sourceMode: LibrarySourceMode = .saved
     @State private var openCloudItem: CloudItem? = nil
@@ -303,7 +303,7 @@ public struct LibraryView: View {
         onLibraryContentClick: ((String, String, LibraryWatchedContext) -> Void)? = nil,
         onLongPress: ((NuvioMeta) -> Void)? = nil,
         onOpenCloudLibrary: (() -> Void)? = nil,
-        onPlayCloudFile: ((URL, NuvioMeta) -> Void)? = nil
+        onPlayCloudFile: ((CloudPlaybackSelection) -> Void)? = nil
     ) {
         _viewModel = StateObject(wrappedValue: viewModel)
         _cloudViewModel = StateObject(wrappedValue: CloudLibraryViewModel(store: store))
@@ -956,8 +956,8 @@ public struct LibraryView: View {
                     ) {
                         overlayRestoreCloudItemID = key
                         lastFocusedCloudItemID = key
-                        cloudViewModel.play(item: item, file: file) { url, meta in
-                            onPlayCloudFile?(url, meta)
+                        cloudViewModel.playSelection(item: item, file: file) { selection in
+                            onPlayCloudFile?(selection)
                         }
                     }
                     .disabled(overlayRestoreCloudItemID != nil && overlayRestoreCloudItemID != key)
@@ -990,8 +990,8 @@ public struct LibraryView: View {
     private func openCloudItemEntry(_ item: CloudItem) {
         let playable = item.playableFiles
         if playable.count == 1 {
-            cloudViewModel.play(item: item, file: playable[0]) { url, meta in
-                onPlayCloudFile?(url, meta)
+            cloudViewModel.playSelection(item: item, file: playable[0]) { selection in
+                onPlayCloudFile?(selection)
             }
         } else if !playable.isEmpty {
             openCloudItem = item

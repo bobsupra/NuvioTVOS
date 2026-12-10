@@ -70,10 +70,10 @@ index 68a98285ef..b7aa1220d9 100644
          /* Extract SAR from render_height_minus_1 & render_width_minus_1 */
          av_reduce(&avctx->sample_aspect_ratio.num,
 diff --git a/libavformat/Makefile b/libavformat/Makefile
-index 125a6bd79c..cd3b2cd382 100644
+index 6c3fa879e7..89e9de552a 100644
 --- a/libavformat/Makefile
 +++ b/libavformat/Makefile
-@@ -361,7 +361,8 @@ OBJS-$(CONFIG_M4V_MUXER)                 += rawenc.o
+@@ -371,7 +371,8 @@ OBJS-$(CONFIG_M4V_MUXER)                 += rawenc.o
  OBJS-$(CONFIG_MATROSKA_DEMUXER)          += matroskadec.o matroska.o  \
                                              flac_picture.o rmsipr.o \
                                              oggparsevorbis.o vorbiscomment.o \
@@ -81,8 +81,8 @@ index 125a6bd79c..cd3b2cd382 100644
 +                                            qtpalette.o replaygain.o dovi_isom.o \
 +                                            av1.o
  OBJS-$(CONFIG_MATROSKA_MUXER)            += matroskaenc.o matroska.o \
-                                             flacenc_header.o avlanguage.o \
-                                             vorbiscomment.o wv.o dovi_isom.o
+                                             flacenc_header.o vorbiscomment.o \
+                                             wv.o dovi_isom.o
 diff --git a/libavformat/av1.c b/libavformat/av1.c
 index 1a8a0a2651..b0191167c8 100644
 --- a/libavformat/av1.c
@@ -341,18 +341,18 @@ index c67a485246..9e0e33442a 100644
   * Writes AV1 extradata (Sequence Header and Metadata OBUs) to the provided
   * AVIOContext.
 diff --git a/libavformat/matroskadec.c b/libavformat/matroskadec.c
-index 344e610e18..518a0980ce 100644
+index 5207cb78ee..c5c04e53c4 100644
 --- a/libavformat/matroskadec.c
 +++ b/libavformat/matroskadec.c
-@@ -58,6 +58,7 @@
+@@ -59,6 +59,7 @@
  #include "libavcodec/mpeg4audio.h"
- #include "libavcodec/packet_internal.h"
+ #include "packet_internal.h"
  
 +#include "av1.h"
  #include "avformat.h"
  #include "avio_internal.h"
  #include "demux.h"
-@@ -4157,8 +4158,20 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
+@@ -4344,8 +4345,20 @@ static int matroska_parse_block(MatroskaDemuxContext *matroska, AVBufferRef *buf
      data      += 2;
      flags      = *data++;
      size      -= 3;

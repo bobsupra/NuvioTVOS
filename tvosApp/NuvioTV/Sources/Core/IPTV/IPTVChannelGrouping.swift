@@ -24,7 +24,7 @@ enum IPTVChannelNameNormalizer {
         "hevc", "h265", "h264", "60fps", "50fps", "raw", "vip", "backup", "bk"
     ]
 
-    static func canonicalKey(for rawName: String) -> String {
+    static func canonicalTokens(for rawName: String) -> [String] {
         var working = rawName
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -41,7 +41,11 @@ enum IPTVChannelNameNormalizer {
         while tokens.count > 1, let last = tokens.last, suffixTokenSet.contains(last) {
             tokens.removeLast()
         }
-        return tokens.joined()
+        return tokens
+    }
+
+    static func canonicalKey(for rawName: String) -> String {
+        canonicalTokens(for: rawName).joined()
     }
 
     static func qualityScore(for rawName: String) -> Int {
@@ -298,6 +302,7 @@ struct IPTVPreparedLineup: Sendable {
     let baseChannels: [IPTVBaseChannel]
     let baseChannelsByID: [String: IPTVBaseChannel]
     let baseCategoryGroups: [String]
+    let baseCategoryGroupsBySourceID: [UUID: [String]]
     let favoriteKeys: [String: String]
     let orderedFavoriteKeys: [String]
     let hasGuideIDs: Bool
@@ -306,6 +311,7 @@ struct IPTVPreparedLineup: Sendable {
         baseChannels: [],
         baseChannelsByID: [:],
         baseCategoryGroups: [],
+        baseCategoryGroupsBySourceID: [:],
         favoriteKeys: [:],
         orderedFavoriteKeys: [],
         hasGuideIDs: false
@@ -490,19 +496,30 @@ struct IPTVPreparedLineup: Sendable {
         var orderedKeys: [String] = []
         orderedKeys.reserveCapacity(finalChannels.count)
 
+        var groupsBySource: [UUID: Set<String>] = [:]
         for channel in finalChannels {
             baseChannelsByID[channel.id] = channel
             let key = rawFavoriteKeys[channel.id] ?? IPTVFavoritesStore.key(sourceID: channel.sourceID, channelID: channel.rawChannelID)
             favoriteKeys[channel.id] = key
             orderedKeys.append(key)
+            if !channel.group.isEmpty, channel.group != Self.allCategoriesID {
+                groupsBySource[channel.sourceID, default: []].insert(channel.group)
+                for memberSourceID in channel.memberSourceIDs {
+                    groupsBySource[memberSourceID, default: []].insert(channel.group)
+                }
+            }
         }
 
         let sortedGroups = groupSet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let sortedGroupsBySource = groupsBySource.mapValues {
+            $0.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        }
 
         return IPTVPreparedLineup(
             baseChannels: finalChannels,
             baseChannelsByID: baseChannelsByID,
             baseCategoryGroups: sortedGroups,
+            baseCategoryGroupsBySourceID: sortedGroupsBySource,
             favoriteKeys: favoriteKeys,
             orderedFavoriteKeys: orderedKeys,
             hasGuideIDs: hasGuideIDs

@@ -50,21 +50,20 @@ Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.5.6** is the latest tvOS release.
+**Beta 3.5.7** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.6/NuvioTV-3.5.6-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.6) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.7/NuvioTV-3.5.7-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.7) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.5.6
+### New in Beta 3.5.7
 
-- **CloudStream Extensions on Apple TV (CS3Bridge):** Add CloudStream repositories in **Settings → Plugins**; extensions convert on-device and run via OpenJDK Zero VM + `cs3_engine` with catalogs, search, streams, `WKWebView` resolver support, and per-extension settings.
-- **Synchronized External Audio Tracks:** Play separate VOD dub/audio streams alongside your primary Dolby Vision/HDR10+ video in AetherEngine with automatic acoustic sync, manual offset tuning, and **Preferred Secondary Audio** settings.
-- **IPTV Multiview, Sports Hub, Catch-Up & VOD:** Added multi-channel **Multiview**, **Sports Hub** with per-profile league preferences, Stalker/MAC portal support, TV archive catch-up, Movies/Series VOD indexing, and Phone Setup onboarding.
-- **Usenet Disc Folders, Subtitles & Priorities:** Stream Blu-ray `BDMV` folders as full discs, auto-load `.srt`/`.ass`/`.sub` subtitle files from NZBs, start big stored RAR sets in 3 volumes, and configure priority tiers (1–5) for shared/backup servers.
-- **Playback, Subtitles & Sources Panel:** Keeps movies full screen until playback ends with a corner post-play preview, adds Debug HUD speed & cache readouts, renders rich stream cards in the in-player Sources panel, and restores reading-order punctuation on pre-flipped Hebrew/Arabic subtitles.
-- **Sidebar Collections, Progressive Search & Accessibility:** Added Collections to the sidebar, progressive non-blocking search with persistent history, **Show Poster** & **Show current time** toggles, conditional HTTP add-on caching, and **Reduce Transparency** / **Increase Contrast** support.
+- **AetherEngine 7.79.0, FFmpeg n9 & MPVKitDynamic:** Upgraded AetherEngine and FFmpegBuild to FFmpeg n9 (adding live HLS fMP4/`EXT-X-MAP` ingest, AirPlay video transcoding for software-decoded codecs, and Blu-ray `discPlaylist` switching) alongside a dynamically linked `MPVKitDynamic.framework`.
+- **AutoCrop Subtitles & HUD Polish:** Added `AutoCrop` picture-fill geometry support for subtitle overlays, Debug HUD `Runway` readouts, improved `SeekPreviewLane` thumbnail handling, and smoother PiP surface rebinding.
+- **IPTV Sports, Multiview & Channel Sorting:** Expanded Sports Hub, VOD, and multiview player flows, added per-profile channel sorting (**Default**, **A–Z**, **Z–A**), locked sidebar focus return to the active tab, and fixed Stalker XUI `/play/live.php` token resolution.
+- **Cloud & Server Subtitle Resolution:** Added canonical IMDb + episode ID resolution for Cloud Library files, Plex legacy GUIDs, Jellyfin provider IDs, and local/SMB playback, plus 60s/75s add-on stream timeouts.
+- **Collections, Source Focus & Plugin Stability:** Streamlined collection folder browsing with skeleton placeholder rows, waited for higher-ranked add-ons before initial stream focus (#887), fixed Details movie rewatch resume (#884), and aborted oversized plugin fetches early (#881).
 
 ### Built-in Player
 

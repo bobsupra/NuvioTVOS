@@ -336,6 +336,69 @@ final class IPTVPanelFocusPolicyTests: XCTestCase {
         XCTAssertTrue(both.contains(.series))
     }
 
+    func testInlinePreviewPolicyDisablesPreviewOnSportsHubGuideAndVOD() {
+        XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .sportsNow))
+        XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .guide))
+        XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .movies))
+        XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .series))
+        XCTAssertFalse(IPTVLiveFocusPolicy.showsInlinePreview(for: .settings))
+        XCTAssertTrue(IPTVLiveFocusPolicy.showsInlinePreview(for: .liveTV))
+        XCTAssertTrue(IPTVLiveFocusPolicy.showsInlinePreview(for: .channels))
+        XCTAssertTrue(IPTVLiveFocusPolicy.showsInlinePreview(for: .favorites))
+        XCTAssertTrue(IPTVLiveFocusPolicy.showsInlinePreview(for: .categories))
+        XCTAssertTrue(IPTVLiveFocusPolicy.showsInlinePreview(for: .recent))
+        XCTAssertTrue(IPTVLiveFocusPolicy.showsInlinePreview(for: .search))
+    }
+
+    func testSidebarSettingsSelectionPreservesActiveTab() {
+        XCTAssertEqual(
+            IPTVLiveFocusPolicy.activeTabAfterSidebarSelection(current: .sportsNow, selected: .settings),
+            .sportsNow
+        )
+        XCTAssertEqual(
+            IPTVLiveFocusPolicy.activeTabAfterSidebarSelection(current: .guide, selected: .settings),
+            .guide
+        )
+        XCTAssertEqual(
+            IPTVLiveFocusPolicy.activeTabAfterSidebarSelection(current: .movies, selected: .settings),
+            .movies
+        )
+        XCTAssertEqual(
+            IPTVLiveFocusPolicy.activeTabAfterSidebarSelection(current: .series, selected: .settings),
+            .series
+        )
+        XCTAssertEqual(
+            IPTVLiveFocusPolicy.activeTabAfterSidebarSelection(current: .favorites, selected: .settings),
+            .favorites
+        )
+        XCTAssertEqual(
+            IPTVLiveFocusPolicy.activeTabAfterSidebarSelection(current: .sportsNow, selected: .guide),
+            .guide
+        )
+    }
+
+    func testSidebarReturnPolicyLocksFocusToEnteredTabWhenLeavingContent() {
+        // When focus is outside the sidebar (focusedTab == nil), only the active tab stays focusable
+        // so pressing Left or Back from content lands directly on that section's tab.
+        for active in [IPTVLiveView.IPTVNavTab.sportsNow, .guide, .movies, .series, .channels, .favorites] {
+            for candidate in IPTVLiveView.IPTVNavTab.allCases {
+                let expected = (candidate == active)
+                XCTAssertEqual(
+                    IPTVLiveFocusPolicy.isSidebarTabFocusable(candidate, activeTab: active, focusedTab: nil),
+                    expected
+                )
+            }
+        }
+
+        // Once focus is inside the sidebar (focusedTab != nil), all sidebar tabs are focusable for up/down travel.
+        for candidate in IPTVLiveView.IPTVNavTab.allCases {
+            XCTAssertTrue(
+                IPTVLiveFocusPolicy.isSidebarTabFocusable(candidate, activeTab: .sportsNow, focusedTab: .sportsNow)
+            )
+        }
+    }
+
+    @MainActor
     func testVODLibraryIndexAvailabilityAndFirstSourceSelection() {
         let index = IPTVVODLibraryIndex()
         let profile = "vod-test-profile"
@@ -404,5 +467,53 @@ final class IPTVPanelFocusPolicyTests: XCTestCase {
         XCTAssertEqual(index.firstSourceID(with: .movie, among: [emptySource.id, moviesSource.id, seriesSource.id], profileID: profile), moviesSource.id)
         XCTAssertEqual(index.firstSourceID(with: .series, among: [emptySource.id, moviesSource.id, seriesSource.id], profileID: profile), seriesSource.id)
         XCTAssertFalse(index.availability(for: [moviesSource.id], profileID: "other-profile").hasMovies)
+
+        let seriesMeta = IPTVVODLibraryIndex.meta(for: seriesItem, details: nil)
+        XCTAssertTrue(SearchResultEnrichment.isPortalVODCard(seriesMeta))
+        XCTAssertFalse(SearchResultEnrichment.hasIncompleteLeadingResults([seriesMeta]))
+    }
+
+    func testPreparedLineupCategoryGroupsScopedByPortalSource() {
+        let sourceA = IPTVSource(id: UUID(), name: "Portal A", playlistURL: "https://a.example.test/live", kind: .xtream)
+        let sourceB = IPTVSource(id: UUID(), name: "Portal B", playlistURL: "https://b.example.test/live", kind: .xtream)
+        let chA1 = IPTVChannel(id: "1", sourceID: sourceA.id.uuidString, name: "ESPN", streamURL: URL(string: "https://a.example.test/1")!, guideID: nil, logoURL: nil, group: "Sports")
+        let chA2 = IPTVChannel(id: "2", sourceID: sourceA.id.uuidString, name: "CNN", streamURL: URL(string: "https://a.example.test/2")!, guideID: nil, logoURL: nil, group: "News")
+        let chB1 = IPTVChannel(id: "3", sourceID: sourceB.id.uuidString, name: "Nickelodeon", streamURL: URL(string: "https://b.example.test/3")!, guideID: nil, logoURL: nil, group: "Kids")
+        let chB2 = IPTVChannel(id: "4", sourceID: sourceB.id.uuidString, name: "CNN", streamURL: URL(string: "https://b.example.test/4")!, guideID: nil, logoURL: nil, group: "Other")
+
+        let lineup = IPTVPreparedLineup.build(
+            sources: [
+                IPTVPreparedSourceInput(source: sourceA, channels: [chA1, chA2], stalkerChannels: [], addonChannels: []),
+                IPTVPreparedSourceInput(source: sourceB, channels: [chB1, chB2], stalkerChannels: [], addonChannels: [])
+            ],
+            liveBadge: "Live",
+            miscCategory: "Misc",
+            groupDuplicates: true
+        )
+
+        XCTAssertEqual(lineup.baseCategoryGroups, ["Kids", "News", "Other", "Sports"])
+        XCTAssertEqual(lineup.baseCategoryGroupsBySourceID[sourceA.id], ["News", "Sports"])
+        XCTAssertEqual(lineup.baseCategoryGroupsBySourceID[sourceB.id], ["Kids", "News"])
+    }
+
+    func testVODCategoryPreferencesScopesRemainIsolatedAndCleanUp() throws {
+        let suite = "iptv-vod-cat-prefs-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let sourceID = UUID()
+        IPTVCategoryPreferencesStore.setHidden(true, for: "Sports", defaults: defaults, sourceID: sourceID, scope: .live)
+        IPTVCategoryPreferencesStore.setHidden(true, for: "4K Movies", defaults: defaults, sourceID: sourceID, scope: .vodMovies)
+        IPTVCategoryPreferencesStore.rename("Anime Series", for: "Animation", defaults: defaults, sourceID: sourceID, scope: .vodSeries)
+
+        XCTAssertEqual(IPTVCategoryPreferencesStore.load(defaults: defaults, sourceID: sourceID, scope: .live).hiddenGroupIDs, ["Sports"])
+        XCTAssertEqual(IPTVCategoryPreferencesStore.load(defaults: defaults, sourceID: sourceID, scope: .vodMovies).hiddenGroupIDs, ["4K Movies"])
+        XCTAssertEqual(IPTVCategoryPreferencesStore.load(defaults: defaults, sourceID: sourceID, scope: .vodSeries).customNames["Animation"], "Anime Series")
+        XCTAssertTrue(IPTVCategoryPreferencesStore.load(defaults: defaults, sourceID: sourceID, scope: .vodMovies).customNames.isEmpty)
+
+        IPTVCategoryPreferencesStore.remove(sourceID: sourceID, defaults: defaults)
+        XCTAssertTrue(IPTVCategoryPreferencesStore.load(defaults: defaults, sourceID: sourceID, scope: .live).hiddenGroupIDs.isEmpty)
+        XCTAssertTrue(IPTVCategoryPreferencesStore.load(defaults: defaults, sourceID: sourceID, scope: .vodMovies).hiddenGroupIDs.isEmpty)
+        XCTAssertTrue(IPTVCategoryPreferencesStore.load(defaults: defaults, sourceID: sourceID, scope: .vodSeries).customNames.isEmpty)
     }
 }

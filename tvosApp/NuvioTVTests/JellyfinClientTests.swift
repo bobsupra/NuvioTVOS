@@ -910,4 +910,54 @@ final class JellyfinClientTests: XCTestCase {
         XCTAssertEqual(IntegrationLogo.emby.assetName, "integration_emby")
         XCTAssertEqual(JellyfinServerKind.emby.addonID, "local.emby")
     }
+
+    func testItemsNormalizeNumericPrefixedAndUppercaseImdbProviderIds() async throws {
+        JellyfinMockURLProtocol.requestHandler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            let json = """
+            {
+                "Items": [
+                    {
+                        "Id": "1",
+                        "Name": "Breaking Bad",
+                        "Type": "Series",
+                        "ProviderIds": { "Imdb": "0903747", "Tmdb": "1396" }
+                    },
+                    {
+                        "Id": "2",
+                        "Name": "The Matrix",
+                        "Type": "Movie",
+                        "ProviderIds": { "imdb": "imdb://tt0133093", "tmdb": "603" }
+                    },
+                    {
+                        "Id": "3",
+                        "Name": "Inception",
+                        "Type": "Movie",
+                        "ProviderIds": { "Imdb": "TT1375666" }
+                    },
+                    {
+                        "Id": "4",
+                        "Name": "Home Video",
+                        "Type": "Movie",
+                        "ProviderIds": { "Imdb": "not-an-imdb-id" }
+                    }
+                ],
+                "TotalRecordCount": 4,
+                "StartIndex": 0
+            }
+            """
+            return (response, Data(json.utf8))
+        }
+
+        let client = JellyfinClient(baseURL: baseURL, accessToken: "secret", session: session)
+        let items = try await client.items(userId: "u1", libraryId: "lib1")
+
+        XCTAssertEqual(items.count, 4)
+        XCTAssertEqual(items[0].imdbId, "tt0903747")
+        XCTAssertEqual(items[0].tmdbId, 1396)
+        XCTAssertEqual(items[1].imdbId, "tt0133093")
+        XCTAssertEqual(items[1].tmdbId, 603)
+        XCTAssertEqual(items[2].imdbId, "tt1375666")
+        XCTAssertNil(items[3].imdbId)
+    }
 }

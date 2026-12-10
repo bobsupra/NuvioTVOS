@@ -53,3 +53,15 @@ func waitFor(upTo budget: Duration,
     }
     return true
 }
+
+/// A resident still budget no test outlives: past every `.timeLimit(.minutes(3))`, so the budget never
+/// decides what a test reports. 60 s did, on a CI runner that left a test unscheduled for most of a
+/// minute between parking a decode and releasing it ("Rejected resident requests leave another
+/// caller's valid refinement alone" failed after 59.49 s, its refinement timed out).
+let stillBudgetBeyondTimeLimit: Duration = .seconds(600)
+
+/// The still read deadline for a test that parks a read on an I/O gate, past every time limit for the
+/// same reason. The 8 s production deadline counts the time a read sits at the gate, so a runner that
+/// froze for a minute while the test held it failed the read (CI, main 6f91c05a: "Rejected resident
+/// requests leave another caller's valid refinement alone" after 69 s, reproduced with SIGSTOP).
+let stillReadDeadlineBeyondTimeLimit: TimeInterval = 600

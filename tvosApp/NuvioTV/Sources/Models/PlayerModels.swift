@@ -13,10 +13,13 @@ enum PlayerStatus: Equatable {
 }
 
 struct SubtitleTrack: Identifiable, Equatable {
+    static let generatedEnglishID = "generated-en"
+
     let id: String
     let name: String
     let language: String
     var isSelected: Bool
+    var isSecondarySelected: Bool = false
     /// URL/path mpv loaded this track from, empty for tracks embedded in the
     /// stream. Lets the subtitle panel tell external tracks apart and map them
     /// back to the `NuvioSubtitle` they were added from.
@@ -27,6 +30,72 @@ struct SubtitleTrack: Identifiable, Equatable {
     var isNativelyRenderedSubtitle: Bool = false
     /// Container/backend codec name (e.g. "subrip", "hdmv_pgs_subtitle", "ass").
     var codec: String = ""
+
+    var isGenerated: Bool {
+        id == Self.generatedEnglishID
+    }
+}
+
+enum SubtitleSelectionSlot: String, Hashable, CaseIterable {
+    case primary
+    case secondary
+}
+
+enum DualSubtitlePosition: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case auto = "auto"
+    case top = "top"
+    case abovePrimary = "abovePrimary"
+
+    enum ResolvedSecondaryPlacement: Equatable {
+        case bottom
+        case top
+        case stackedAbovePrimary
+    }
+
+    var id: String { rawValue }
+
+    var displayTitle: String {
+        switch self {
+        case .auto:
+            return L10n.string("tvos_settings_option_auto", fallback: "Auto")
+        case .top:
+            return L10n.string("player_dual_sub_position_top", fallback: "Top of Screen")
+        case .abovePrimary:
+            return L10n.string("player_dual_sub_position_above", fallback: "Above Primary")
+        }
+    }
+
+    static func fromStored(_ raw: String?) -> DualSubtitlePosition {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return DualSubtitlePosition(rawValue: trimmed) ?? .auto
+    }
+
+    static var current: DualSubtitlePosition {
+        fromStored(ProfileSettings.current.string(forKey: SettingsKey.secondarySubtitlePosition))
+    }
+
+    /// Resolves where secondary plain-text cues render given whether primary already occupies
+    /// the bottom dialogue area with plain text. When primary is ASS (e.g. Signs & Songs) or Off,
+    /// `.auto` places secondary dialogue cleanly at the bottom.
+    func resolvedPlacement(
+        primaryHasPlainBottomText: Bool,
+        primaryIsTopAligned: Bool
+    ) -> ResolvedSecondaryPlacement {
+        switch self {
+        case .abovePrimary:
+            if primaryHasPlainBottomText {
+                return .stackedAbovePrimary
+            }
+            return primaryIsTopAligned ? .top : .bottom
+        case .top:
+            return primaryIsTopAligned ? .bottom : .top
+        case .auto:
+            if primaryHasPlainBottomText {
+                return primaryIsTopAligned ? .bottom : .top
+            }
+            return .bottom
+        }
+    }
 }
 
 enum SubtitleFormatPreference: String, CaseIterable, Identifiable, Equatable {
@@ -251,6 +320,7 @@ enum PlayerSeekSettings {
 /// How the video fills the screen across AetherEngine and MPV.
 enum PlayerAspectMode: String, CaseIterable, Identifiable {
     case fit
+    case autoCrop
     case fill
     case zoom
     case stretch
@@ -260,6 +330,7 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable {
     var label: String {
         switch self {
         case .fit: return L10n.string("player_aspect_fit", fallback: "Fit")
+        case .autoCrop: return L10n.string("player_aspect_auto_crop", fallback: "Auto Crop")
         case .fill: return L10n.string("player_aspect_crop", fallback: "Fill")
         case .zoom: return L10n.string("player_aspect_mode_slight_zoom", fallback: "Zoom")
         case .stretch: return L10n.string("player_aspect_stretch", fallback: "Stretch")
@@ -269,6 +340,7 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .fit: return "Letterbox — show entire frame"
+        case .autoCrop: return "Automatically zoom past painted black bars"
         case .fill: return "Crop edges to fill the screen"
         case .zoom: return "Zoom to reduce black bars"
         case .stretch: return "Stretch to fill (may distort)"
@@ -296,7 +368,7 @@ enum PlayerAspectMode: String, CaseIterable, Identifiable {
         let videoAspect = video.width / video.height
         let containerAspect = container.width / container.height
         switch self {
-        case .fit:
+        case .fit, .autoCrop:
             return CGSize(width: 1, height: 1)
         case .fill:
             let factor = max(containerAspect / videoAspect, videoAspect / containerAspect)

@@ -92,13 +92,13 @@ final class AppLanguageTests: XCTestCase {
         XCTAssertEqual(L10n.string("calendar_home_today_badge", fallback: "AIRING TODAY"), "Diffusion Aujourd'hui")
         XCTAssertEqual(
             L10n.string("profile_background_title", fallback: "Profile Background"),
-            "Fond d'écran d'arrière plan de l'écran de sélection de profil"
+            "Arrière-plan de l'écran des profils"
         )
         XCTAssertEqual(
             L10n.string("profile_background_subtitle", fallback: ""),
-            "Personnalisez le fond d'écran qui apparaît a l'arrière du sélecteur de profil avec l'un des arrières plan préconfigurés ou via un URL personnalisé"
+            "Personnalisez l’arrière-plan de l’écran des profils avec des préréglages animés ou une URL personnalisée"
         )
-        XCTAssertEqual(L10n.string("settings_sidebar_tabs", fallback: "Sidebar"), "Sidebar")
+        XCTAssertEqual(L10n.string("settings_sidebar_tabs", fallback: "Sidebar"), "Barre latérale")
         XCTAssertEqual(
             L10n.string("settings_sidebar_tabs_subtitle", fallback: ""),
             "Choisissez les sections disponibles dans la sidebar"
@@ -286,6 +286,56 @@ final class AppLanguageTests: XCTestCase {
                 L10n.format("iptv_now_and_next_for_channel", fallback: "", "CNN").contains("CNN"),
                 "\(language.tag) should include formatted channel name"
             )
+        }
+    }
+
+    func testFrenchMenusHomeSettingsAndLocaleFormatting() throws {
+        defer { L10n.reload(languageTag: nil) }
+
+        L10n.reload(languageTag: "fr")
+        XCTAssertEqual(L10n.string("nav_addons", fallback: "Addons"), "Extensions")
+        XCTAssertEqual(L10n.string("tvos_common_on", fallback: "On"), "Activé")
+        XCTAssertEqual(L10n.string("tvos_status_released", fallback: "RELEASED"), "SORTI")
+        XCTAssertEqual(L10n.string("tvos_settings_where_to_apply", fallback: "Where to Apply"), "Où appliquer")
+        XCTAssertEqual(L10n.string("tvos_settings_option_match_details", fallback: "Match Details"), "Identique aux détails")
+        XCTAssertEqual(L10n.string("tvos_settings_stream_list_summary_text", fallback: "Text %@"), "Texte %@")
+        XCTAssertEqual(L10n.string("tvos_settings_watch_progress_sync", fallback: "Watch Progress Sync"), "Synchronisation de la progression")
+        XCTAssertEqual(L10n.string("tvos_settings_home_catalogs", fallback: "Home Catalogs"), "Catalogues de l’Accueil")
+        XCTAssertEqual(L10n.string("details_mark_as_unwatched", fallback: "Mark as unwatched"), "Marquer comme non vu")
+        XCTAssertEqual(L10n.optionLabel("Regular"), "Régulier")
+        XCTAssertEqual(L10n.optionLabel("Semibold"), "Semi-gras")
+        XCTAssertEqual(L10n.optionLabel("Match Details"), "Identique aux détails")
+        XCTAssertEqual(L10n.optionLabel("On"), "Activé")
+
+        let movie = NuvioMeta(id: "tt1", name: "Test", type: "movie", status: "released")
+        XCTAssertEqual(movie.localizedTypeLabel, "Film")
+        XCTAssertEqual(movie.statusBadgeLabel, "SORTI")
+
+        let frDate = try XCTUnwrap(NuvioDateDisplay.formattedDate("2026-10-16"))
+        XCTAssertTrue(frDate.lowercased().contains("octobre"), "Expected French month in '\(frDate)'")
+        XCTAssertFalse(frDate.contains("October"), "Unexpected English month in '\(frDate)'")
+
+        L10n.reload(languageTag: "en")
+        XCTAssertEqual(NuvioMeta(id: "tt1", name: "Test", type: "movie").localizedTypeLabel, "Movie")
+        XCTAssertEqual(NuvioDateDisplay.formattedDate("2026-10-16"), "October 16, 2026")
+    }
+
+    func testDisambiguatedTranslationsAcrossMajorLanguages() {
+        defer { L10n.reload(languageTag: nil) }
+
+        let expected: [(String, String, String)] = [
+            ("de", "tvos_status_released", "VERÖFFENTLICHT"),
+            ("de", "tvos_settings_where_to_apply", "Anwendungsbereich"),
+            ("es", "tvos_status_released", "ESTRENADO"),
+            ("es", "tvos_settings_where_to_apply", "Dónde aplicar"),
+            ("it", "tvos_status_released", "USCITO"),
+            ("it", "tvos_settings_stream_list_summary_text", "Testo %@"),
+            ("pt-BR", "tvos_status_released", "LANÇADO"),
+            ("nl", "tvos_status_released", "UITGEBRACHT"),
+        ]
+        for (tag, key, expectedValue) in expected {
+            L10n.reload(languageTag: tag)
+            XCTAssertEqual(L10n.string(key, fallback: ""), expectedValue, "\(tag).\(key)")
         }
     }
 }
