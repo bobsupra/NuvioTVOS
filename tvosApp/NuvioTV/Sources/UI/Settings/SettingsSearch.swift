@@ -305,11 +305,18 @@ final class SettingsSearchNavigator: ObservableObject {
     @Published private(set) var notice: String?
     /// The last jump came from the results, so Back goes to them.
     @Published var returnsToResults = false
+    /// A page the jump opened, asked to close: Back closed the one it opened inside it.
+    @Published private(set) var closingPage: SettingsSearchPage?
+    /// Counts up when Back closed the pages the jump opened: Settings shows the results.
+    @Published private(set) var resultsRequest = 0
 
     private var shown: [Row] = []
+    /// The pages the jump opened, outermost first.
+    private var openPages: [SettingsSearchPage] = []
     private var fallbackTask: Task<Void, Never>?
     private var highlightTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
+    private var pageCloseTask: Task<Void, Never>?
 
     var isNavigating: Bool { target != nil || standIn != nil }
 
@@ -320,6 +327,7 @@ final class SettingsSearchNavigator: ObservableObject {
         shown = []
         standIn = nil
         notice = nil
+        forgetPages()
         returnsToResults = true
         target = Target(entry: entry, row: row, group: group)
         // A group has no row of its own: its first row takes the focus sooner.
@@ -356,7 +364,39 @@ final class SettingsSearchNavigator: ObservableObject {
         fallbackTask?.cancel()
         target = nil
         standIn = nil
+        forgetPages()
         returnsToResults = false
+    }
+
+    /// The jump opened `page`.
+    func pageOpened(_ page: SettingsSearchPage) {
+        if !openPages.contains(page) { openPages.append(page) }
+    }
+
+    /// A page closed. When the jump opened it, Back goes on: the page the jump opened
+    /// around it closes too, then the results show. Each step waits for the closing
+    /// page to be gone, as a page can't close while another one is still closing.
+    func pageClosed(_ page: SettingsSearchPage) {
+        guard let index = openPages.firstIndex(of: page) else { return }
+        openPages.remove(at: index)
+        if closingPage == page { closingPage = nil }
+        guard returnsToResults else { return }
+        pageCloseTask?.cancel()
+        pageCloseTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled, let self, self.returnsToResults else { return }
+            if let outer = self.openPages.last {
+                self.closingPage = outer
+            } else {
+                self.resultsRequest &+= 1
+            }
+        }
+    }
+
+    private func forgetPages() {
+        pageCloseTask?.cancel()
+        openPages = []
+        closingPage = nil
     }
 
     private func reached(_ row: Row) {
@@ -507,6 +547,13 @@ private struct SettingsSearchPagePresenter: ViewModifier {
         content
             .onAppear { open() }
             .onChange(of: navigator.target?.id) { _, _ in open() }
+            // Back from a page the search opened goes on to the results.
+            .onChange(of: isPresented) { _, presented in
+                if !presented { navigator.pageClosed(page) }
+            }
+            .onChange(of: navigator.closingPage) { _, closing in
+                if closing == page, isPresented { isPresented = false }
+            }
     }
 
     private func open() {
@@ -517,6 +564,7 @@ private struct SettingsSearchPagePresenter: ViewModifier {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             guard navigator.target?.id == target.id else { return }
+            navigator.pageOpened(page)
             isPresented = true
         }
     }
