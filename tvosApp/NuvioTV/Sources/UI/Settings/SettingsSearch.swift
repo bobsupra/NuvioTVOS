@@ -6,9 +6,6 @@ import SwiftUI
 /// open. The presenting view carries `.settingsSearchPage(_:isPresented:)` for it.
 enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
     case customPosters
-    case homeCatalogOrder
-    case collections
-    case detailsSections
     case streamList
     case streamBadges
     case trakt
@@ -21,13 +18,6 @@ enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
     case mal
     case kitsu
     case mdbList
-    case aiSubtitles
-    case surpriseMe
-    case addons
-    case plugins
-    case playerButtons
-    case inSightSections
-    case audioVideoProcessing
     case customFonts
     case subtitlePresets
     case sideloadUpdates
@@ -372,10 +362,14 @@ final class SettingsSearchNavigator: ObservableObject {
 
     /// A page the target is on can't be opened (its account isn't connected).
     func pageUnavailable(_ page: SettingsSearchPage) {
+        pageUnavailable(named: SettingsSearchIndex.shared.pageInfo(page)?.localizedTitle ?? "")
+    }
+
+    /// The same for a page that isn't listed now, named by the account's page above it.
+    func pageUnavailable(named name: String) {
         guard target != nil else { return }
         fallbackTask?.cancel()
         target = nil
-        let name = SettingsSearchIndex.shared.pageInfo(page)?.localizedTitle ?? ""
         show(notice: L10n.format("tvos_settings_search_page_unavailable", fallback: "Connect %@ first to see this setting", name))
     }
 

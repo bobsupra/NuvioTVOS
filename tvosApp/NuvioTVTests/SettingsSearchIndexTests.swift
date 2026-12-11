@@ -26,7 +26,7 @@ final class SettingsSearchIndexTests: XCTestCase {
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
             .joined(separator: "\n")
         let string = #""(?:[^"\\\n]|\\.)*""#
-        let rows = "SettingsToggleRow|SettingsOptionRow|SettingsChoiceRow|SettingsStepperRow|SettingsTextFieldRow|SettingsNativeTextFieldRow|SettingsActionRow|SettingsGroup"
+        let rows = "SettingsToggleRow|SettingsOptionRow|SettingsChoiceRow|SettingsStepperRow|SettingsTextFieldRow|SettingsNativeTextFieldRow|SettingsActionRow|SettingsGroupPageRow|SettingsGroup"
         let patterns = [
             #"(?<![A-Za-z0-9_.])(?:"# + rows + #")\(\s*title:\s*L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*"# + string + #"\s*\)\s*[,)]"#,
             #"(?<![A-Za-z0-9_.])SettingsFeatureSummaryCard\(\s*featureName:\s*L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*"# + string + #"\s*\)\s*[,)]"#,

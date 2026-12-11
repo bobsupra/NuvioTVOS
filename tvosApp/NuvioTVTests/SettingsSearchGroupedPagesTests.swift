@@ -8,13 +8,8 @@ final class SettingsSearchGroupedPagesTests: XCTestCase {
         try XCTUnwrap(SettingsSearchIndex.load(from: Bundle(for: SettingsSearchNavigator.self)))
     }
 
-    func testEverySettingOutsideTheSubtitleEditorIsOnAPageThatOpens() throws {
+    func testEverySettingIsOnAPageThatOpens() throws {
         for entry in try bundledIndex().entries {
-            if entry.settingsCategory == .subtitles {
-                // The subtitle editor draws whole on its own page, so its rows carry no tag.
-                XCTAssertNil(entry.settingsLeaf, entry.titleText)
-                continue
-            }
             let leaf = try XCTUnwrap(entry.settingsLeaf, "\(entry.titleText): placed on no page")
             XCTAssertNotNil(SettingsPageGroup.route(to: leaf), "\(entry.titleText): \(leaf) is in no group")
         }
@@ -27,6 +22,33 @@ final class SettingsSearchGroupedPagesTests: XCTestCase {
         XCTAssertEqual(SettingsPageGroup.route(to: .pbSubStyle)?.group, .media)
         XCTAssertEqual(SettingsPageGroup.route(to: .pbSubStyle)?.pages, [.pb, .pbSubs, .pbSubStyle])
         XCTAssertEqual(SettingsPageGroup.route(to: .acc)?.pages, [.acc])
+        // Pages listed under a section heading of the page above them.
+        XCTAssertEqual(SettingsPageGroup.route(to: .addons)?.group, .media)
+        XCTAssertEqual(SettingsPageGroup.route(to: .addons)?.pages, [.cd, .addons])
+        XCTAssertEqual(SettingsPageGroup.route(to: .traktManage)?.pages, [.trk, .trakt, .traktManage])
+    }
+
+    func testASettingIsOnThePageThatDrawsItsView() throws {
+        let entries = try bundledIndex().entries
+        func entry(_ title: String, in group: String? = nil) throws -> SettingsSearchEntry {
+            try XCTUnwrap(entries.first { $0.titleText == title && (group == nil || $0.groupText == group) }, title)
+        }
+        // A former sheet that its page draws whole: the page, not the sheet.
+        let catalogOrder = try entry("Catalog Order", in: "Home Catalogs")
+        XCTAssertEqual(catalogOrder.settingsLeaf, .homeCatalogs)
+        XCTAssertEqual(catalogOrder.pages, [])
+        // A view drawn on one page only, with SettingsPageOnly.
+        XCTAssertEqual(try entry("Sync Now", in: "Watch Stats").settingsLeaf, .traktManage)
+        // A section the view names with its own constant.
+        let depth = try entry("Enable depth effect")
+        XCTAssertEqual(depth.settingsLeaf, .poster)
+        XCTAssertEqual(depth.section, "CARD DEPTH EFFECT")
+        // A page row that opens a sheet is a result, and the sheet's settings open from its place.
+        XCTAssertEqual(try entry("TMDB Enrichment").settingsLeaf, .int)
+        let tmdbSetting = try XCTUnwrap(entries.first { $0.pages == [.tmdb] }, "no TMDB setting")
+        XCTAssertEqual(tmdbSetting.settingsLeaf, .int)
+        // A row a view draws only as a sheet isn't listed: it's on no page.
+        XCTAssertNil(entries.first { $0.titleText == "Done" })
     }
 
     func testAPlacedSettingsPathIsTheOneThePagesShow() throws {

@@ -948,8 +948,10 @@
    "group": "tvos_settings_card_depth_title",
    "groupText": "Card Depth Effect",
    "kind": "toggle",
+   "leaf": "poster",
    "pages": [],
    "quickToggle": true,
+   "section": "CARD DEPTH EFFECT",
    "subtitle": "settings_card_depth_description",
    "subtitleText": "Adds a lit top edge and a soft sheen to image cards for a subtle sense of depth.",
    "title": "settings_card_depth_enabled",
@@ -962,7 +964,9 @@
    "group": "tvos_settings_card_depth_title",
    "groupText": "Card Depth Effect",
    "kind": "action",
+   "leaf": "poster",
    "pages": [],
+   "section": "CARD DEPTH EFFECT",
    "subtitle": "tvos_settings_card_depth_reset_subtitle",
    "subtitleText": "Turn the depth effect off and restore its glow, sheen, coverage and Apply to options",
    "title": "action_reset",
@@ -971,7 +975,9 @@
   {
    "category": "Appearance",
    "kind": "option",
+   "leaf": "poster",
    "pages": [],
+   "section": "CARD DEPTH EFFECT",
    "subtitle": "tvos_settings_card_depth_edge_subtitle",
    "subtitleText": "How bright the lit edge of the card is",
    "title": "settings_card_depth_edge",
@@ -980,7 +986,9 @@
   {
    "category": "Appearance",
    "kind": "option",
+   "leaf": "poster",
    "pages": [],
+   "section": "CARD DEPTH EFFECT",
    "subtitle": "tvos_settings_card_depth_sheen_subtitle",
    "subtitleText": "How strong the sheen over the top of the card is",
    "title": "settings_card_depth_sheen",
@@ -989,7 +997,9 @@
   {
    "category": "Appearance",
    "kind": "option",
+   "leaf": "poster",
    "pages": [],
+   "section": "CARD DEPTH EFFECT",
    "subtitle": "tvos_settings_card_depth_coverage_subtitle",
    "subtitleText": "How far the lit edge runs around the card",
    "title": "settings_card_depth_edge_coverage",
@@ -1932,6 +1942,45 @@
    "subtitleText": "Must exactly match this app's registered Trakt redirect URI; used when refreshing tokens",
    "title": "tvos_settings_trakt_redirect_uri",
    "titleText": "Trakt Redirect URI"
+  },
+  {
+   "category": "Integrations",
+   "group": "tvos_integrations_metadata",
+   "groupText": "Metadata Providers",
+   "kind": "action",
+   "leaf": "int",
+   "pages": [],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_tmdb_enrichment_subtitle",
+   "subtitleText": "Metadata enrichment controls",
+   "title": "settings_tmdb_enrichment_title",
+   "titleText": "TMDB Enrichment"
+  },
+  {
+   "category": "Integrations",
+   "group": "tvos_integrations_metadata",
+   "groupText": "Metadata Providers",
+   "kind": "action",
+   "leaf": "int",
+   "pages": [],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_mdblist_ratings_page_subtitle",
+   "subtitleText": "External ratings providers",
+   "title": "settings_mdblist_ratings_page_title",
+   "titleText": "MDBList Ratings"
+  },
+  {
+   "category": "Integrations",
+   "group": "tvos_integrations_metadata",
+   "groupText": "Metadata Providers",
+   "kind": "action",
+   "leaf": "int",
+   "pages": [],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_anime_integrations_subtitle",
+   "subtitleText": "AniList and MyAnimeList: catalogs, lists, ratings, and anime ids for add-ons",
+   "title": "settings_anime_integrations",
+   "titleText": "Anime Integrations"
   },
   {
    "category": "Integrations",
@@ -3440,6 +3489,7 @@
    "group": "subtitle_custom_fonts_add",
    "groupText": "Add Fonts",
    "kind": "toggle",
+   "leaf": "pbSubStyle",
    "pages": [
     "customFonts"
    ],
@@ -3453,6 +3503,7 @@
    "group": "subtitle_custom_fonts_add",
    "groupText": "Add Fonts",
    "kind": "action",
+   "leaf": "pbSubStyle",
    "pages": [
     "customFonts"
    ],
@@ -3466,6 +3517,7 @@
    "group": "subtitle_custom_fonts_add",
    "groupText": "Add Fonts",
    "kind": "text",
+   "leaf": "pbSubStyle",
    "pages": [
     "customFonts"
    ],
@@ -3476,51 +3528,177 @@
   },
   {
    "category": "Integrations",
+   "group": "surprise_me_group_sources",
+   "groupText": "Where suggestions come from",
+   "kind": "option",
+   "leaf": "surprise",
+   "pages": [],
+   "subtitle": "surprise_me_content_subtitle",
+   "subtitleText": "With both, you get more of what you watch most",
+   "title": "surprise_me_content",
+   "titleText": "Suggest"
+  },
+  {
+   "category": "Integrations",
+   "group": "surprise_me_group_sources",
+   "groupText": "Where suggestions come from",
+   "kind": "toggle",
+   "leaf": "surprise",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "surprise_me_use_trackers_subtitle",
+   "subtitleText": "Refresh Trakt, Simkl, MDBList and WeTrakr history when the tab opens, at most every 30 minutes",
+   "title": "surprise_me_use_trackers",
+   "titleText": "Learn from connected trackers",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.integrations.surpriseMeUseTrackers"
+  },
+  {
+   "category": "Integrations",
+   "group": "surprise_me_group_sources",
+   "groupText": "Where suggestions come from",
+   "kind": "toggle",
+   "leaf": "surprise",
+   "pages": [],
+   "quickToggle": false,
+   "title": "surprise_me_use_tmdb",
+   "titleText": "Find titles on TMDB",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.integrations.surpriseMeUseTMDB"
+  },
+  {
+   "category": "Integrations",
+   "group": "surprise_me_group_ai",
+   "groupText": "AI (optional)",
+   "kind": "option",
+   "leaf": "surprise",
+   "pages": [],
+   "title": "surprise_me_ai_provider",
+   "titleText": "AI Provider"
+  },
+  {
+   "category": "Integrations",
+   "group": "surprise_me_group_ai",
+   "groupText": "AI (optional)",
+   "kind": "option",
+   "leaf": "surprise",
+   "pages": [],
+   "title": "surprise_me_ai_model",
+   "titleText": "Model"
+  },
+  {
+   "category": "Integrations",
+   "group": "ai_catalog_group",
+   "groupText": "For You rows",
+   "kind": "toggle",
+   "leaf": "surprise",
+   "pages": [],
+   "quickToggle": false,
+   "subtitle": "ai_catalog_movies_toggle_subtitle",
+   "subtitleText": "A row of movies picked for you",
+   "title": "ai_catalog_movies_toggle",
+   "titleText": "Movies for you",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.integrations.aiCatalogMovies"
+  },
+  {
+   "category": "Integrations",
+   "group": "ai_catalog_group",
+   "groupText": "For You rows",
+   "kind": "toggle",
+   "leaf": "surprise",
+   "pages": [],
+   "quickToggle": false,
+   "subtitle": "ai_catalog_series_toggle_subtitle",
+   "subtitleText": "A row of series picked for you",
+   "title": "ai_catalog_series_toggle",
+   "titleText": "Series for you",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.integrations.aiCatalogSeries"
+  },
+  {
+   "category": "Integrations",
+   "group": "ai_catalog_group",
+   "groupText": "For You rows",
+   "kind": "toggle",
+   "leaf": "surprise",
+   "pages": [],
+   "quickToggle": false,
+   "subtitle": "ai_catalog_anime_movies_toggle_subtitle",
+   "subtitleText": "A row of anime films picked for you",
+   "title": "ai_catalog_anime_movies_toggle",
+   "titleText": "Anime movies for you",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.integrations.aiCatalogAnimeMovies"
+  },
+  {
+   "category": "Integrations",
+   "group": "ai_catalog_group",
+   "groupText": "For You rows",
+   "kind": "toggle",
+   "leaf": "surprise",
+   "pages": [],
+   "quickToggle": false,
+   "subtitle": "ai_catalog_anime_series_toggle_subtitle",
+   "subtitleText": "A row of anime series picked for you",
+   "title": "ai_catalog_anime_series_toggle",
+   "titleText": "Anime series for you",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.integrations.aiCatalogAnimeSeries"
+  },
+  {
+   "category": "Integrations",
+   "group": "ai_catalog_group",
+   "groupText": "For You rows",
+   "kind": "action",
+   "leaf": "surprise",
+   "pages": [],
+   "title": "ai_catalog_refresh",
+   "titleText": "Refresh now"
+  },
+  {
+   "category": "Playback",
    "group": "settings_ai_subtitles_group_provider",
    "groupText": "AI Provider",
    "kind": "option",
-   "pages": [
-    "aiSubtitles"
-   ],
+   "leaf": "aiSubtitles",
+   "pages": [],
    "subtitle": "settings_ai_subtitles_provider_subtitle",
    "subtitleText": "Choose where subtitle text is translated",
    "title": "settings_ai_subtitles_provider",
    "titleText": "Provider"
   },
   {
-   "category": "Integrations",
+   "category": "Playback",
    "group": "settings_ai_subtitles_group_provider",
    "groupText": "AI Provider",
    "kind": "option",
-   "pages": [
-    "aiSubtitles"
-   ],
+   "leaf": "aiSubtitles",
+   "pages": [],
    "subtitle": "settings_ai_subtitles_gemini_model_subtitle",
    "subtitleText": "Compact Gemini and Gemma models keep translations fast and affordable",
    "title": "settings_ai_subtitles_gemini_model",
    "titleText": "Gemini Model"
   },
   {
-   "category": "Integrations",
+   "category": "Playback",
    "group": "settings_ai_subtitles_group_provider",
    "groupText": "AI Provider",
    "kind": "option",
-   "pages": [
-    "aiSubtitles"
-   ],
+   "leaf": "aiSubtitles",
+   "pages": [],
    "subtitle": "settings_ai_subtitles_openrouter_model_choose",
    "subtitleText": "Choose which model translates subtitles",
    "title": "settings_ai_subtitles_openrouter_model",
    "titleText": "OpenRouter Model"
   },
   {
-   "category": "Integrations",
+   "category": "Playback",
    "group": "settings_ai_subtitles_group_provider",
    "groupText": "AI Provider",
    "kind": "toggle",
-   "pages": [
-    "aiSubtitles"
-   ],
+   "leaf": "aiSubtitles",
+   "pages": [],
    "quickToggle": false,
    "subtitle": "settings_ai_subtitles_enable_subtitle",
    "subtitleText": "Off by default. When off, no subtitle text leaves this Apple TV.",
@@ -3530,13 +3708,12 @@
    "valueKey": "nuvio.tv.settings.integrations.aiSubtitlesEnabled"
   },
   {
-   "category": "Integrations",
+   "category": "Playback",
    "group": "settings_ai_subtitles_group_translation",
    "groupText": "Translation",
    "kind": "option",
-   "pages": [
-    "aiSubtitles"
-   ],
+   "leaf": "aiSubtitles",
+   "pages": [],
    "subtitle": "settings_ai_subtitles_translate_to_subtitle",
    "subtitleText": "Preferred Subtitle follows the first preferred subtitle language",
    "title": "settings_ai_subtitles_translate_to",
@@ -3545,13 +3722,12 @@
    "valueKey": "nuvio.tv.settings.integrations.aiSubtitlesTargetLanguage"
   },
   {
-   "category": "Integrations",
+   "category": "Playback",
    "group": "settings_ai_subtitles_group_translation",
    "groupText": "Translation",
    "kind": "toggle",
-   "pages": [
-    "aiSubtitles"
-   ],
+   "leaf": "aiSubtitles",
+   "pages": [],
    "quickToggle": false,
    "subtitle": "settings_ai_subtitles_auto_select_subtitle",
    "subtitleText": "Start translating automatically on compatible playback",
@@ -3561,13 +3737,12 @@
    "valueKey": "nuvio.tv.settings.integrations.aiSubtitlesAutoSelect"
   },
   {
-   "category": "Integrations",
+   "category": "Playback",
    "group": "settings_ai_subtitles_group_translation",
    "groupText": "Translation",
    "kind": "toggle",
-   "pages": [
-    "aiSubtitles"
-   ],
+   "leaf": "aiSubtitles",
+   "pages": [],
    "quickToggle": false,
    "subtitle": "settings_ai_subtitles_strip_annotations_subtitle",
    "subtitleText": "Remove sound and music annotations from translated text",
@@ -3581,6 +3756,7 @@
    "group": "tvos_settings_watch_stats",
    "groupText": "Watch Stats",
    "kind": "action",
+   "leaf": "traktManage",
    "pages": [],
    "subtitle": "tvos_settings_refresh_trakt_user_info_and_cached_stats",
    "subtitleText": "Refresh Trakt watch progress, account information, and watch stats",
@@ -3592,6 +3768,7 @@
    "group": "account_login",
    "groupText": "Account Login",
    "kind": "action",
+   "leaf": "traktManage",
    "pages": [],
    "subtitle": "tvos_settings_remove_this_profile_s_trakt_tokens_from__60ff1f28",
    "subtitleText": "Remove this profile's Trakt tokens from this Apple TV",
@@ -3614,6 +3791,7 @@
    "group": "tvos_settings_simkl_features",
    "groupText": "Simkl Features",
    "kind": "toggle",
+   "leaf": "simklManage",
    "pages": [],
    "quickToggle": false,
    "subtitle": "tvos_settings_simkl_plan_to_watch_home_subtitle",
@@ -3628,6 +3806,7 @@
    "group": "tvos_settings_simkl_transfer_watch_history",
    "groupText": "Transfer Watch History",
    "kind": "action",
+   "leaf": "simklManage",
    "pages": [],
    "subtitle": "tvos_settings_simkl_transfer_source_subtitle",
    "subtitleText": "Choose Nuvio Sync or a connected Trakt account as the source",
@@ -3639,6 +3818,7 @@
    "group": "tvos_settings_simkl_transfer_library",
    "groupText": "Transfer Library",
    "kind": "action",
+   "leaf": "simklManage",
    "pages": [],
    "subtitle": "tvos_settings_simkl_transfer_library_source_subtitle",
    "subtitleText": "Choose Nuvio Library or a connected Trakt account as the source",
@@ -3650,6 +3830,7 @@
    "group": "tvos_settings_simkl_transfer_continue_watching",
    "groupText": "Transfer Continue Watching",
    "kind": "action",
+   "leaf": "simklManage",
    "pages": [],
    "subtitle": "tvos_settings_simkl_transfer_source_subtitle",
    "subtitleText": "Choose Nuvio Sync or a connected Trakt account as the source",
@@ -3661,6 +3842,7 @@
    "group": "account_login",
    "groupText": "Account Login",
    "kind": "action",
+   "leaf": "simklManage",
    "pages": [],
    "subtitle": null,
    "subtitleText": "Reconnect your Simkl account using the new QR device flow",
@@ -5208,6 +5390,7 @@
    "group": "tvos_settings_player_transport_controls",
    "groupText": "Transport Controls",
    "kind": "action",
+   "leaf": "playerButtons",
    "pages": [],
    "subtitle": "tvos_settings_reset_player_buttons_subtitle",
    "subtitleText": "Restore the default button order and visibility",
@@ -5219,6 +5402,7 @@
    "group": "tvos_settings_insight_sections",
    "groupText": "InSight Sections",
    "kind": "toggle",
+   "leaf": "insightSections",
    "pages": [],
    "subtitle": "tvos_settings_enable_insight_subtitle",
    "subtitleText": "Allow opening the InSight panel during playback",
@@ -5230,6 +5414,7 @@
    "group": "tvos_settings_insight_sections",
    "groupText": "InSight Sections",
    "kind": "action",
+   "leaf": "insightSections",
    "pages": [],
    "subtitle": "tvos_settings_reset_insight_sections_subtitle",
    "subtitleText": "Restore the default section order and visibility, and enable InSight",
@@ -5241,6 +5426,7 @@
    "group": "subtitle_style_presets",
    "groupText": "Presets",
    "kind": "text",
+   "leaf": "pbSubStyle",
    "pages": [
     "subtitlePresets"
    ],
@@ -5254,6 +5440,7 @@
    "group": "subtitle_style_presets",
    "groupText": "Presets",
    "kind": "action",
+   "leaf": "pbSubStyle",
    "pages": [
     "subtitlePresets"
    ],
@@ -5267,6 +5454,7 @@
    "group": "subtitle_style_presets",
    "groupText": "Presets",
    "kind": "text",
+   "leaf": "pbSubStyle",
    "pages": [
     "subtitlePresets"
    ],
@@ -5280,6 +5468,7 @@
    "group": "subtitle_style_presets",
    "groupText": "Presets",
    "kind": "action",
+   "leaf": "pbSubStyle",
    "pages": [
     "subtitlePresets"
    ],
@@ -5291,6 +5480,7 @@
   {
    "category": "Subtitle Style",
    "kind": "feature",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "subtitle_style_presets_subtitle",
    "subtitleText": "Create, reorder, rename, or delete preset styles",
@@ -5302,6 +5492,7 @@
    "group": "tvos_settings_text",
    "groupText": "Text",
    "kind": "option",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "subtitle_font_desc",
    "subtitleText": "Typeface used for subtitles",
@@ -5313,6 +5504,7 @@
    "group": "tvos_settings_text",
    "groupText": "Text",
    "kind": "action",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "subtitle_custom_fonts_desc",
    "subtitleText": "Your own fonts, sent from a phone or computer or downloaded from a link",
@@ -5324,6 +5516,7 @@
    "group": "tvos_settings_text",
    "groupText": "Text",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_relative_subtitle_text_size",
    "subtitleText": "Relative subtitle text size",
@@ -5335,6 +5528,7 @@
    "group": "tvos_settings_text",
    "groupText": "Text",
    "kind": "toggle",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_use_a_heavier_caption_weight",
    "subtitleText": "Use a heavier caption weight",
@@ -5346,6 +5540,7 @@
    "group": "tvos_settings_text",
    "groupText": "Text",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_squeeze_the_text_together_or_open_it_up",
    "subtitleText": "Squeeze the text together or open it up",
@@ -5357,6 +5552,7 @@
    "group": "tvos_settings_text",
    "groupText": "Text",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_caption_transparency",
    "subtitleText": "Caption transparency",
@@ -5368,6 +5564,7 @@
    "group": "tvos_settings_position",
    "groupText": "Position",
    "kind": "option",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "subtitle_position_desc",
    "subtitleText": "Place captions at the bottom or top of the screen",
@@ -5379,6 +5576,7 @@
    "group": "tvos_settings_position",
    "groupText": "Position",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "subtitle_vertical_position_adjustment_desc",
    "subtitleText": "Increase to move captions away from the screen edge; decrease to move them closer",
@@ -5390,6 +5588,7 @@
    "group": "tvos_settings_position",
    "groupText": "Position",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_inset_captions_in_from_the_left_and_right_edges",
    "subtitleText": "Inset captions in from the left and right edges",
@@ -5401,6 +5600,7 @@
    "group": "subtitle_outline",
    "groupText": "Outline",
    "kind": "toggle",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_draw_a_border_around_the_text_for_readability",
    "subtitleText": "Draw a border around the text for readability",
@@ -5412,6 +5612,7 @@
    "group": "subtitle_outline",
    "groupText": "Outline",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "subtitle_outline_width_desc",
    "subtitleText": "Width of the text stroke border",
@@ -5423,6 +5624,7 @@
    "group": "subtitle_background",
    "groupText": "Background",
    "kind": "toggle",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_subtitle_background_toggle",
    "subtitleText": "Draw a padded box behind subtitle text",
@@ -5434,6 +5636,7 @@
    "group": "subtitle_background",
    "groupText": "Background",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_subtitle_background_opacity_subtitle",
    "subtitleText": "Transparency of the subtitle backdrop",
@@ -5445,6 +5648,7 @@
    "group": "subtitle_background",
    "groupText": "Background",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_subtitle_background_roundness_subtitle",
    "subtitleText": "Roundness of the backdrop's corners. Subtitles drawn by MPVKit keep square corners.",
@@ -5456,6 +5660,7 @@
    "group": "subtitle_shadow",
    "groupText": "Drop shadow",
    "kind": "toggle",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_subtitle_shadow_subtitle",
    "subtitleText": "A soft black shadow behind the text. With MPVKit the shadow has a hard edge and is not drawn while the backdrop is on.",
@@ -5467,6 +5672,7 @@
    "group": "subtitle_shadow",
    "groupText": "Drop shadow",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_subtitle_shadow_opacity_subtitle",
    "subtitleText": "How dark the shadow is",
@@ -5478,6 +5684,7 @@
    "group": "subtitle_shadow",
    "groupText": "Drop shadow",
    "kind": "stepper",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_subtitle_shadow_size_subtitle",
    "subtitleText": "How far the shadow reaches down and to the right",
@@ -5489,6 +5696,7 @@
    "group": "subtitle_style_reset",
    "groupText": "Reset",
    "kind": "action",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_clears_every_value_on_this_screen",
    "subtitleText": "Clears every value on this screen",
@@ -5889,9 +6097,8 @@
   {
    "category": "Integrations",
    "kind": "text",
-   "pages": [
-    "addons"
-   ],
+   "leaf": "addons",
+   "pages": [],
    "subtitle": "tvos_settings_paste_a_stremio_manifest_link_or_stremio_2968c517",
    "subtitleText": "Paste a Stremio manifest link or stremio:// install URL",
    "title": "tvos_settings_add_on_url",
@@ -5900,9 +6107,8 @@
   {
    "category": "Integrations",
    "kind": "text",
-   "pages": [
-    "addons"
-   ],
+   "leaf": "addons",
+   "pages": [],
    "subtitle": "tvos_settings_add_on_name_optional_subtitle",
    "subtitleText": "Custom title for this add-on (e.g. AIOStreams 4K)",
    "title": "tvos_settings_add_on_name_optional",
@@ -5911,9 +6117,8 @@
   {
    "category": "Integrations",
    "kind": "action",
-   "pages": [
-    "addons"
-   ],
+   "leaf": "addons",
+   "pages": [],
    "subtitle": "tvos_settings_refresh_addons_subtitle",
    "subtitleText": "Sync add-ons from your account and reload manifests without clearing caches",
    "title": "tvos_settings_refresh_addons",
@@ -5922,9 +6127,8 @@
   {
    "category": "Integrations",
    "kind": "text",
-   "pages": [
-    "addons"
-   ],
+   "leaf": "addons",
+   "pages": [],
    "subtitle": "tvos_settings_rename_addon_subtitle",
    "subtitleText": "Custom title for this add-on",
    "title": "tvos_settings_rename_addon",
@@ -5933,18 +6137,16 @@
   {
    "category": "Integrations",
    "kind": "text",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "title": "tvos_settings_plugin_repository_url",
    "titleText": "Repository URL"
   },
   {
    "category": "Integrations",
    "kind": "toggle",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "subtitle": "tvos_settings_plugins_enabled_subtitle",
    "subtitleText": "Ask the enabled providers for streams and subtitles next to your add-ons",
    "title": "tvos_settings_plugins_enabled",
@@ -5953,9 +6155,8 @@
   {
    "category": "Integrations",
    "kind": "toggle",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "subtitle": "tvos_settings_plugins_auto_update_subtitle",
    "subtitleText": "Download new versions of the repositories at most once a day, when Nuvio starts",
    "title": "tvos_settings_plugins_auto_update",
@@ -5964,9 +6165,8 @@
   {
    "category": "Integrations",
    "kind": "toggle",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "subtitle": "tvos_settings_plugins_sync_subtitle",
    "subtitleText": "Keep the providers' settings, API keys and passwords included, in this profile of your Nuvio account, so a reinstall or another Apple TV gets them back. Stored like debrid keys. Turning it off removes them from the account.",
    "title": "tvos_settings_plugins_sync",
@@ -5975,9 +6175,8 @@
   {
    "category": "Integrations",
    "kind": "toggle",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "quickToggle": true,
    "subtitle": "plugins_group_by_repo_desc",
    "subtitleText": "In Streams, show one provider per repository instead of one per source.",
@@ -5989,9 +6188,8 @@
   {
    "category": "Integrations",
    "kind": "action",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "subtitle": "tvos_settings_plugins_web_setup_subtitle",
    "subtitleText": "Add repositories, enter API keys, test providers and read their logs in a browser on the same network",
    "title": "tvos_settings_plugins_web_setup",
@@ -6000,18 +6198,16 @@
   {
    "category": "Integrations",
    "kind": "action",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "title": "tvos_settings_plugin_update",
    "titleText": "Update Repository"
   },
   {
    "category": "Integrations",
    "kind": "toggle",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "subtitle": "tvos_settings_plugin_developer_mode_subtitle",
    "subtitleText": "Download the providers' code again before every search, so changes show without updating the repository",
    "title": "tvos_settings_plugin_developer_mode",
@@ -6020,9 +6216,8 @@
   {
    "category": "Integrations",
    "kind": "action",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "title": "tvos_settings_plugin_providers",
    "titleText": "Providers"
   },
@@ -6031,9 +6226,8 @@
    "group": "cs3_settings_title",
    "groupText": "CloudStream Plugins",
    "kind": "action",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "title": "cs3_settings_runtime",
    "titleText": "CloudStream Support"
   },
@@ -6042,22 +6236,50 @@
    "group": "cs3_settings_title",
    "groupText": "CloudStream Plugins",
    "kind": "action",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "subtitle": "cs3_settings_log_subtitle",
    "subtitleText": "What the extensions, the engine and its browser did; also at /cs3 of the setup page on a computer",
    "title": "cs3_settings_log",
    "titleText": "CloudStream Log"
   },
   {
+   "category": "Integrations",
+   "kind": "toggle",
+   "leaf": "pluginsWeb",
+   "pages": [],
+   "subtitle": "tvos_settings_plugins_web_setup_keep_subtitle",
+   "subtitleText": "The address stays the same after restarts, so you can bookmark it. Give the Apple TV a fixed IP address in your router so that part doesn't change either.",
+   "title": "tvos_settings_plugins_web_setup_keep",
+   "titleText": "Keep the Same Address"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "pluginsWeb",
+   "pages": [],
+   "subtitle": "tvos_settings_plugins_web_setup_new_address_subtitle",
+   "subtitleText": "Make a new code in the address, for example when someone else knows this one",
+   "title": "tvos_settings_plugins_web_setup_new_address",
+   "titleText": "New Address"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "pluginsWeb",
+   "pages": [],
+   "subtitle": "tvos_settings_plugins_web_setup_retry_subtitle",
+   "subtitleText": "Start the page again",
+   "title": "tvos_settings_plugins_web_setup_retry",
+   "titleText": "Try Again"
+  },
+  {
    "category": "Layout & Discovery",
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
    "kind": "action",
-   "pages": [
-    "homeCatalogOrder"
-   ],
+   "leaf": "homeCatalogs",
+   "pages": [],
    "subtitle": "settings_refresh_all_catalogs_subtitle",
    "subtitleText": "Reload fresh items from all add-ons now",
    "title": "settings_refresh_all_catalogs_now",
@@ -6068,9 +6290,8 @@
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
    "kind": "option",
-   "pages": [
-    "homeCatalogOrder"
-   ],
+   "leaf": "homeCatalogs",
+   "pages": [],
    "subtitle": "settings_catalog_auto_refresh_subtitle",
    "subtitleText": "Reload catalogs after inactivity when returning to Home",
    "title": "settings_catalog_auto_refresh",
@@ -6083,9 +6304,8 @@
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
    "kind": "option",
-   "pages": [
-    "homeCatalogOrder"
-   ],
+   "leaf": "homeCatalogs",
+   "pages": [],
    "subtitle": "tvos_settings_catalog_order_mode_subtitle",
    "subtitleText": "Addon Order follows each add-on's manifest order; Custom Order restores your saved arrangement",
    "title": "tvos_settings_catalog_order_mode",
@@ -6096,9 +6316,8 @@
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
    "kind": "action",
-   "pages": [
-    "homeCatalogOrder"
-   ],
+   "leaf": "homeCatalogs",
+   "pages": [],
    "subtitle": "tvos_settings_home_catalogs_reset_subtitle",
    "subtitleText": "Show hidden rows again, bring back deleted rows and drop the row order saved on this Apple TV. Add-ons, collections and custom names are kept.",
    "title": "action_reset",
@@ -6109,9 +6328,8 @@
    "group": "tvos_settings_details_sections",
    "groupText": "Details Sections",
    "kind": "action",
-   "pages": [
-    "detailsSections"
-   ],
+   "leaf": "detailSections",
+   "pages": [],
    "subtitle": "tvos_settings_reset_details_sections_subtitle",
    "subtitleText": "Restore the default Details page section order and visibility",
    "title": "action_reset",
@@ -6120,18 +6338,16 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
-   "pages": [
-    "collections"
-   ],
+   "leaf": "coll",
+   "pages": [],
    "title": "nav_home",
    "titleText": "Home"
   },
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
-   "pages": [
-    "collections"
-   ],
+   "leaf": "coll",
+   "pages": [],
    "subtitle": "collection_home_sidebar_subtitle",
    "subtitleText": "Browse each collection folder with your Home layout. Your Home stays customizable.",
    "title": "collection_home_sidebar_title",
@@ -6275,6 +6491,132 @@
    "titleText": "Save to Nuvio Account"
   },
   {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "aiostreams",
+   "pages": [],
+   "subtitle": "tvos_settings_aiostreams_start_subtitle",
+   "subtitleText": "The first start unpacks AIOStreams, which takes a while. It then runs until Nuvio is closed.",
+   "title": "tvos_settings_aiostreams_start_title",
+   "titleText": "Start AIOStreams"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "aiostreams",
+   "pages": [],
+   "subtitle": "tvos_settings_aiostreams_test_node_subtitle",
+   "subtitleText": "Runs only Node.js with a short test, without AIOStreams. Close and reopen Nuvio afterwards to start AIOStreams.",
+   "title": "tvos_settings_aiostreams_test_node_title",
+   "titleText": "Test Node.js only"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "leaf": "aiostreams",
+   "pages": [],
+   "subtitle": "tvos_settings_aiostreams_auto_start_subtitle",
+   "subtitleText": "Run AIOStreams whenever Nuvio runs",
+   "title": "tvos_settings_aiostreams_auto_start_title",
+   "titleText": "Start with Nuvio"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "leaf": "aiostreams",
+   "pages": [],
+   "subtitle": "tvos_settings_aiostreams_keep_address_subtitle",
+   "subtitleText": "The address and QR code stay the same while the Apple TV keeps its network address, so a bookmark on your computer keeps working (a fixed address for the Apple TV in your router keeps it so). The page still opens only while this window is open. Turning it off makes a new address.",
+   "title": "tvos_settings_aiostreams_keep_address_title",
+   "titleText": "Keep the configuration page address"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "aiostreams",
+   "pages": [],
+   "title": "tvos_settings_check_updates",
+   "titleText": "Check for updates"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "aiostreams",
+   "pages": [],
+   "title": "tvos_settings_aiostreams_update_title",
+   "titleText": "Update AIOStreams"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "aiostreams",
+   "pages": [],
+   "title": "tvos_settings_aiostreams_previous_version_title",
+   "titleText": "Use the previous version"
+  },
+  {
+   "category": "Integrations",
+   "kind": "text",
+   "leaf": "aiostreams",
+   "pages": [],
+   "subtitle": "tvos_settings_aiostreams_source_subtitle",
+   "subtitleText": "AIOStreams' official image, another image or the address of a package (aio.tar.gz) — from the next start",
+   "title": "tvos_settings_aiostreams_source_title",
+   "titleText": "Source"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "aiostreams",
+   "pages": [],
+   "title": "tvos_settings_aiostreams_restore_source_title",
+   "titleText": "Restore the default source"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "leaf": "aiostreams",
+   "pages": [],
+   "subtitle": "tvos_settings_aiostreams_detailed_log_subtitle",
+   "subtitleText": "Every request in the log, not only warnings and errors (from the next start)",
+   "title": "tvos_settings_aiostreams_detailed_log_title",
+   "titleText": "Detailed AIOStreams log"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "leaf": "aiostreams",
+   "pages": [],
+   "title": "tvos_settings_aiostreams_use_addon_title",
+   "titleText": "Use the AIOStreams Addon"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "leaf": "aiostreams",
+   "pages": [],
+   "subtitle": "tvos_settings_aiostreams_save_account_subtitle",
+   "subtitleText": "Keep these settings and your configuration with its password in this profile of your Nuvio account, so a reinstall or another Apple TV gets them back (each runs its own AIOStreams). Stored like debrid keys. Turning it off removes them from the account.",
+   "title": "tvos_settings_aiostreams_save_account_title",
+   "titleText": "Save to Nuvio Account"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "aiostreams",
+   "pages": [],
+   "title": "tvos_settings_aiostreams_anime_searches_title",
+   "titleText": "Anime searches"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "aiostreams",
+   "pages": [],
+   "title": "tvos_settings_aiostreams_memory_limit_title",
+   "titleText": "Node.js memory limit"
+  },
+  {
    "category": "Account & Profiles",
    "kind": "group",
    "leaf": "acc",
@@ -6391,7 +6733,9 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "poster",
    "pages": [],
+   "section": "CARD DEPTH EFFECT",
    "subtitle": "settings_card_depth_description",
    "subtitleText": "Adds a lit top edge and a soft sheen to image cards for a subtle sense of depth.",
    "title": "tvos_settings_card_depth_title",
@@ -6938,6 +7282,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [
     "customFonts"
    ],
@@ -6949,6 +7294,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [
     "customFonts"
    ],
@@ -6958,18 +7304,44 @@
   {
    "category": "Integrations",
    "kind": "group",
-   "pages": [
-    "aiSubtitles"
-   ],
-   "title": "settings_ai_subtitles_group_provider",
-   "titleText": "AI Provider"
+   "leaf": "surprise",
+   "pages": [],
+   "subtitle": "surprise_me_group_sources_subtitle",
+   "subtitleText": "Anything you already watched is always left out",
+   "title": "surprise_me_group_sources",
+   "titleText": "Where suggestions come from"
   },
   {
    "category": "Integrations",
    "kind": "group",
-   "pages": [
-    "aiSubtitles"
-   ],
+   "leaf": "surprise",
+   "pages": [],
+   "subtitle": "surprise_me_group_ai_subtitle",
+   "subtitleText": "With your own key, an AI learns your taste from your whole history, chooses among the titles found and suggests others, and says why. Its own suggestions are checked on TMDB, so it never shows something that doesn't exist or that you've already watched.",
+   "title": "surprise_me_group_ai",
+   "titleText": "AI (optional)"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "leaf": "surprise",
+   "pages": [],
+   "title": "ai_catalog_group",
+   "titleText": "For You rows"
+  },
+  {
+   "category": "Playback",
+   "kind": "group",
+   "leaf": "aiSubtitles",
+   "pages": [],
+   "title": "settings_ai_subtitles_group_provider",
+   "titleText": "AI Provider"
+  },
+  {
+   "category": "Playback",
+   "kind": "group",
+   "leaf": "aiSubtitles",
+   "pages": [],
    "subtitle": "settings_ai_subtitles_group_translation_subtitle",
    "subtitleText": "Choose how live translated subtitles behave",
    "title": "settings_ai_subtitles_group_translation",
@@ -6978,6 +7350,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "traktManage",
    "pages": [],
    "subtitle": "tvos_settings_trakt_account_info_subtitle",
    "subtitleText": "Account information returned by Trakt",
@@ -6987,6 +7360,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "traktManage",
    "pages": [],
    "subtitle": "tvos_settings_trakt_watch_stats_subtitle",
    "subtitleText": "Watched activity returned from your Trakt account",
@@ -6996,6 +7370,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "traktManage",
    "pages": [],
    "subtitle": "tvos_settings_trakt_account_login_subtitle",
    "subtitleText": "Manage the Trakt connection for this Nuvio profile",
@@ -7005,6 +7380,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "simklManage",
    "pages": [],
    "subtitle": "tvos_settings_simkl_features_subtitle",
    "subtitleText": "Choose how Simkl is used throughout Nuvio",
@@ -7014,6 +7390,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "simklManage",
    "pages": [],
    "subtitle": "tvos_settings_simkl_transfer_watch_history_subtitle",
    "subtitleText": "Copy watched movies and episodes into Simkl without deleting existing Simkl history",
@@ -7023,6 +7400,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "simklManage",
    "pages": [],
    "subtitle": "tvos_settings_simkl_transfer_library_subtitle",
    "subtitleText": "Copy library items into Simkl Plan to Watch without removing existing Simkl items",
@@ -7032,6 +7410,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "simklManage",
    "pages": [],
    "subtitle": "tvos_settings_simkl_transfer_continue_watching_subtitle",
    "subtitleText": "Copy unfinished playback positions into Simkl for cross-device resume",
@@ -7195,6 +7574,7 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "playerButtons",
    "pages": [],
    "subtitle": "tvos_settings_player_transport_controls_subtitle",
    "subtitleText": "Enable and order the PiP, Episodes, Sources, Subtitles, Audio, Speed, and Engine Switch buttons.",
@@ -7204,6 +7584,7 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "insightSections",
    "pages": [],
    "subtitle": "tvos_settings_insight_sections_subtitle",
    "subtitleText": "Choose which InSight panel tabs appear and set their order",
@@ -7213,6 +7594,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [
     "subtitlePresets"
    ],
@@ -7224,6 +7606,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_size_weight_spacing_color_and_opacity_of_4755001d",
    "subtitleText": "Size, weight, spacing, color, and opacity of the caption text",
@@ -7233,6 +7616,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_where_captions_sit_on_screen",
    "subtitleText": "Where captions sit on screen",
@@ -7242,6 +7626,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_border_drawn_around_the_text_for_readability",
    "subtitleText": "Border drawn around the text for readability",
@@ -7251,6 +7636,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_subtitle_background_subtitle",
    "subtitleText": "A backdrop behind captions for improved readability",
@@ -7260,6 +7646,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "subtitle_shadow_description",
    "subtitleText": "Separate the text from bright scenes.",
@@ -7269,6 +7656,7 @@
   {
    "category": "Subtitle Style",
    "kind": "group",
+   "leaf": "pbSubStyle",
    "pages": [],
    "subtitle": "tvos_settings_restore_the_default_subtitle_appearance",
    "subtitleText": "Restore the default subtitle appearance",
@@ -7390,9 +7778,8 @@
   {
    "category": "Integrations",
    "kind": "group",
-   "pages": [
-    "addons"
-   ],
+   "leaf": "trackingAddons",
+   "pages": [],
    "subtitle": "tvos_settings_tracking_addons_others_subtitle",
    "subtitleText": "These don't support tracking. Shown with the resources their manifest declares.",
    "title": "tvos_settings_tracking_addons_others",
@@ -7401,9 +7788,8 @@
   {
    "category": "Integrations",
    "kind": "group",
-   "pages": [
-    "addons"
-   ],
+   "leaf": "trackingAddons",
+   "pages": [],
    "subtitle": "tvos_settings_tracking_addons_unknown_subtitle",
    "subtitleText": "Their manifest couldn't be read, so it isn't known whether they support tracking. Select one to check again.",
    "title": "tvos_settings_tracking_addons_unknown",
@@ -7412,9 +7798,8 @@
   {
    "category": "Integrations",
    "kind": "group",
-   "pages": [
-    "addons"
-   ],
+   "leaf": "trackingAddons",
+   "pages": [],
    "subtitle": "tvos_settings_tracking_addons_subtitle",
    "subtitleText": "These add-ons can follow what you watch for a tracking service. Turning one on shares your playback and library activity (what you watch, when and how far) with it.",
    "title": "tvos_settings_tracking_addons",
@@ -7423,9 +7808,8 @@
   {
    "category": "Integrations",
    "kind": "group",
-   "pages": [
-    "addons"
-   ],
+   "leaf": "addons",
+   "pages": [],
    "subtitle": "tvos_settings_stremio_compatible_catalogs_streams_and__cd03738a",
    "subtitleText": "Stremio-compatible catalogs, streams, and subtitles",
    "title": "tvos_settings_add_ons",
@@ -7434,9 +7818,8 @@
   {
    "category": "Integrations",
    "kind": "group",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "subtitle": "tvos_settings_plugins_group_subtitle",
    "subtitleText": "Providers written in JavaScript that run on this Apple TV. The repository list syncs with your Nuvio account; provider settings stay on this device.",
    "title": "tvos_settings_plugins",
@@ -7445,9 +7828,8 @@
   {
    "category": "Integrations",
    "kind": "group",
-   "pages": [
-    "plugins"
-   ],
+   "leaf": "plugins",
+   "pages": [],
    "subtitle": "cs3_settings_subtitle",
    "subtitleText": "CloudStream extensions run on this Apple TV. Turning one on downloads it and converts it for Apple TV once (up to a few minutes for big ones); they need CloudStream support, a one-time download of about 40 MB. They give streams for any title, and their own catalogs, search and details.",
    "title": "cs3_settings_title",
@@ -7456,9 +7838,8 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
-   "pages": [
-    "homeCatalogOrder"
-   ],
+   "leaf": "homeCatalogs",
+   "pages": [],
    "subtitle": "tvos_settings_controls_catalog_and_collection_row_orde_b7069193",
    "subtitleText": "Controls catalog and collection row order on Home",
    "title": "tvos_settings_home_catalogs",
@@ -7467,9 +7848,8 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
-   "pages": [
-    "detailsSections"
-   ],
+   "leaf": "detailSections",
+   "pages": [],
    "subtitle": "tvos_settings_details_sections_sheet_subtitle",
    "subtitleText": "Reorder and toggle sections on Details screens",
    "title": "tvos_settings_details_sections",
@@ -7478,9 +7858,8 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
-   "pages": [
-    "collections"
-   ],
+   "leaf": "coll",
+   "pages": [],
    "subtitle": "tvos_settings_group_catalogs_into_folders_on_your_home_screen",
    "subtitleText": "Group catalogs into folders on your home screen",
    "title": "tmdb_collections_title",
@@ -7500,12 +7879,6 @@
  ],
  "excluded": [
   "action_done",
-  "ai_catalog_anime_movies_toggle",
-  "ai_catalog_anime_series_toggle",
-  "ai_catalog_group",
-  "ai_catalog_movies_toggle",
-  "ai_catalog_refresh",
-  "ai_catalog_series_toggle",
   "jellyfin_api_key",
   "jellyfin_libraries",
   "jellyfin_server_url",
@@ -7513,6 +7886,7 @@
   "jellyfin_sync_group_title",
   "jellyfin_sync_options",
   "jellyfin_syncing_items",
+  "party_title",
   "plex_home_pin",
   "plex_home_users",
   "plex_sync_failed_libraries_title",
@@ -7534,27 +7908,6 @@
   "smb_scanning",
   "smb_shares",
   "smb_username",
-  "surprise_me_ai_model",
-  "surprise_me_ai_provider",
-  "surprise_me_content",
-  "surprise_me_group_ai",
-  "surprise_me_group_sources",
-  "surprise_me_use_tmdb",
-  "surprise_me_use_trackers",
-  "tvos_settings_aiostreams_anime_searches_title",
-  "tvos_settings_aiostreams_auto_start_title",
-  "tvos_settings_aiostreams_detailed_log_title",
-  "tvos_settings_aiostreams_keep_address_title",
-  "tvos_settings_aiostreams_memory_limit_title",
-  "tvos_settings_aiostreams_previous_version_title",
-  "tvos_settings_aiostreams_restore_source_title",
-  "tvos_settings_aiostreams_save_account_title",
-  "tvos_settings_aiostreams_source_title",
-  "tvos_settings_aiostreams_start_title",
-  "tvos_settings_aiostreams_test_node_title",
-  "tvos_settings_aiostreams_update_title",
-  "tvos_settings_aiostreams_use_addon_title",
-  "tvos_settings_check_updates",
   "tvos_settings_debrid_rules_clear",
   "tvos_settings_debrid_rules_release_groups",
   "tvos_settings_focus_glow",
@@ -7567,11 +7920,9 @@
   "tvos_settings_plugin_settings_save",
   "tvos_settings_plugin_settings_verify",
   "tvos_settings_plugins_web_setup_done",
-  "tvos_settings_plugins_web_setup_keep",
-  "tvos_settings_plugins_web_setup_new_address",
-  "tvos_settings_plugins_web_setup_retry",
   "tvos_settings_show_all_tab",
   "tvos_settings_show_focused_hero",
+  "tvos_settings_switch_profile",
   "usenet_connections",
   "usenet_enabled",
   "usenet_priority",
@@ -7582,6 +7933,11 @@
    "kind": "action",
    "title": null,
    "titleText": "AniList"
+  },
+  "animeIntegrations": {
+   "kind": "action",
+   "title": "settings_anime_integrations",
+   "titleText": "Anime Integrations"
   },
   "customFonts": {
    "kind": "action",
@@ -7602,6 +7958,11 @@
    "kind": "action",
    "title": null,
    "titleText": "MyAnimeList"
+  },
+  "mdbList": {
+   "kind": "action",
+   "title": "settings_mdblist_ratings_page_title",
+   "titleText": "MDBList Ratings"
   },
   "mdbListAccount": {
    "kind": "card",
@@ -7632,6 +7993,11 @@
    "kind": "feature",
    "title": "subtitle_style_presets",
    "titleText": "Presets"
+  },
+  "tmdb": {
+   "kind": "action",
+   "title": "settings_tmdb_enrichment_title",
+   "titleText": "TMDB Enrichment"
   },
   "trakt": {
    "kind": "card",

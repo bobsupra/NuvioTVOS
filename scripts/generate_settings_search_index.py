@@ -18,7 +18,9 @@ What it reads, from the source alone:
   default, so results can show it On or Off. A switch can be flipped from the results only
   when nothing in its view reacts to it (`.onChange`) and nothing else enables it;
 - the grouped Settings page (`SettingsLeaf`) and section the row is placed on, from the
-  `.settingsLeaf` tag on the row or the `.settingsPlaces` tag on its group. A row on a page
+  `.settingsLeaf` tag on the row or the `.settingsPlaces` tag on its group, from
+  `SettingsPageOnly(leaf:)` on a view drawn on one page only, or from the page that draws the
+  row's view whole (`if leaf == .addons` in `SettingsView.groupedPane`). A row on a page
   Settings opens takes the page and section of what opens that page.
 """
 from __future__ import annotations
@@ -49,12 +51,10 @@ CATEGORIES = {
 # Pages a search can open: (view that presents it, its presenting flag) -> page id.
 # The page id must be a case of `SettingsSearchPage`, and the presenter must carry
 # `.settingsSearchPage(.<id>, isPresented: $<flag>)`. Pages left out (sign-in flows,
-# one server's or one plugin's editor) aren't searched.
+# one server's or one plugin's editor) aren't searched. Former sheets that grouped Settings
+# draws as pages of their own, such as Add-ons, are found on those pages instead.
 PAGES = {
     ("AppearanceSettingsView", "showingCustomPosterSettings"): "customPosters",
-    ("LayoutDiscoverySettingsView", "showingHomeCatalogOrderSettings"): "homeCatalogOrder",
-    ("LayoutDiscoverySettingsView", "showingCollectionsSettings"): "collections",
-    ("LayoutDiscoverySettingsView", "showingDetailsSectionsSettings"): "detailsSections",
     ("LayoutDiscoverySettingsView", "showingStreamListEditor"): "streamList",
     ("StreamListStyleEditor", "showingBadgeManager"): "streamBadges",
     ("IntegrationSettingsView", "showingTraktSettings"): "trakt",
@@ -67,13 +67,6 @@ PAGES = {
     ("AnimeIntegrationsSheet", "showingMAL"): "mal",
     ("AnimeIntegrationsSheet", "showingKitsu"): "kitsu",
     ("IntegrationSettingsView", "showingMdbListOptions"): "mdbList",
-    ("IntegrationSettingsView", "showingAISubtitleOptions"): "aiSubtitles",
-    ("IntegrationSettingsView", "showingSurpriseMeOptions"): "surpriseMe",
-    ("IntegrationSettingsView", "showingAddonsSettings"): "addons",
-    ("IntegrationSettingsView", "showingPluginsSettings"): "plugins",
-    ("PlaybackSettingsView", "showingPlayerButtonSettings"): "playerButtons",
-    ("PlaybackSettingsView", "showingInSightSectionsSettings"): "inSightSections",
-    ("PlaybackSettingsView", "showingAudioVideoProcessingSettings"): "audioVideoProcessing",
     ("SubtitleStyleEditor", "showingCustomFonts"): "customFonts",
     ("SubtitleStyleEditor", "showingPresetsSheet"): "subtitlePresets",
     ("AboutSettingsView", "showingSideloadUpdates"): "sideloadUpdates",
@@ -97,6 +90,7 @@ ROWS = {
     "SettingsTextFieldRow": "text",
     "SettingsNativeTextFieldRow": "text",
     "SettingsActionRow": "action",
+    "SettingsGroupPageRow": "action",
     "SettingsFeatureSummaryCard": "feature",
 }
 GROUP = "SettingsGroup"
@@ -231,8 +225,11 @@ def calls_of(masked: str, names: set[str], lo: int = 0, hi: int | None = None, m
     return found
 
 
-LEAF_TAG = re.compile(r'\(\s*\.([A-Za-z0-9_]+)\s*,\s*section:\s*(nil|' + STRING + r')\s*\)')
-PLACE = re.compile(r'SettingsPlace\(\s*\.([A-Za-z0-9_]+)\s*,\s*(nil|' + STRING + r')\s*\)')
+# A section is a literal, nil, or a `static let` of the view (`Self.section`).
+SECTION = r'(nil|' + STRING + r'|Self\.[A-Za-z0-9_]+)'
+LEAF_TAG = re.compile(r'\(\s*\.([A-Za-z0-9_]+)\s*,\s*section:\s*' + SECTION + r'\s*\)')
+PLACE = re.compile(r'SettingsPlace\(\s*\.([A-Za-z0-9_]+)\s*,\s*' + SECTION + r'\s*\)')
+PAGE_ONLY = re.compile(r'\(\s*SettingsPageOnly\(\s*leaf:\s*\.([A-Za-z0-9_]+)\s*\)\s*\)')
 
 
 def match_open(masked: str, close: int) -> int:
@@ -252,16 +249,30 @@ def match_open(masked: str, close: int) -> int:
     return -1
 
 
-def tagged_views(source: str, masked: str) -> list[tuple[int, int, list[tuple[str, str | None]]]]:
-    """Views a `.settingsLeaf` or `.settingsPlaces` modifier places in grouped Settings:
-    (start, end, [(`SettingsLeaf` case, section)]). The view is a row, a group or any other
-    view the modifier chain ends on."""
+def tagged_views(source: str, masked: str, structs: dict[str, Struct]) -> list[tuple[int, int, list[tuple[str, str | None]]]]:
+    """Views a `.settingsLeaf`, `.settingsPlaces` or `.modifier(SettingsPageOnly(leaf:))`
+    places in grouped Settings: (start, end, [(`SettingsLeaf` case, section)]). The view is a
+    row, a group or any other view the modifier chain ends on."""
     views = []
-    for m in re.finditer(r'\.(settingsLeaf|settingsPlaces)\(', masked):
+    for m in re.finditer(r'\.(settingsLeaf|settingsPlaces|modifier)\(', masked):
         open_ = m.end() - 1
         text = source[open_: match_close(masked, open_) + 1]
-        found = [LEAF_TAG.match(text)] if m.group(1) == "settingsLeaf" else list(PLACE.finditer(text))
-        places = [(x.group(1), None if x.group(2) == "nil" else unquote(x.group(2))) for x in found if x]
+        if m.group(1) == "modifier":
+            page = PAGE_ONLY.match(text)
+            places = [(page.group(1), None)] if page else []
+        else:
+            found = [LEAF_TAG.match(text)] if m.group(1) == "settingsLeaf" else list(PLACE.finditer(text))
+            places = []
+            for x in filter(None, found):
+                section = x.group(2)
+                if section.startswith("Self."):
+                    owner = innermost(structs, m.start())
+                    value = owner and re.search(r'\bstatic let ' + section[5:] + r'\s*=\s*(' + STRING + ')',
+                                                source[owner.body[0]: owner.body[1]])
+                    if not value:
+                        continue
+                    section = value.group(1)
+                places.append((x.group(1), None if section == "nil" else unquote(section)))
         # Back along the modifier chain to the start of the view it modifies.
         k, start = m.start() - 1, None
         while k >= 0:
@@ -314,6 +325,62 @@ def innermost(structs: dict[str, Struct], pos: int) -> Struct | None:
         if a < pos < b and (best is None or a > best.body[0]):
             best = s
     return best
+
+
+def whole_page_views(masked: str, structs: dict[str, Struct]) -> list[tuple[int, int, str]]:
+    """Pages grouped Settings fills with one view drawn whole, as `if leaf == .addons {
+    AddonsSettingsSection(...) }` in `SettingsView.groupedPane`: (start, end, page) of each
+    branch."""
+    view = structs.get("SettingsView")
+    pane = view and re.compile(r'\bvar groupedPane: some View \{').search(masked, *view.body)
+    if not pane:
+        return []
+    lo, hi = pane.end() - 1, match_close(masked, pane.end() - 1)
+    branches = []
+    for m in re.compile(r'\bif leaf == \.([A-Za-z0-9_]+)\s*\{').finditer(masked, lo, hi):
+        brace = m.end() - 1
+        branches.append((brace, match_close(masked, brace), m.group(1)))
+    return branches
+
+
+def page_categories(source: str, masked: str) -> dict[str, str]:
+    """The category of each grouped Settings page (`SettingsLeaf`): the first of the category
+    views it draws (`sources`), or, for a page that draws none, that of the page it's listed on
+    (`children`, `children(in:)`)."""
+    def body(pattern: str, within: tuple | None = None) -> tuple | None:
+        m = re.compile(pattern, re.M).search(masked, *(within or (0, len(masked))))
+        return (m.end() - 1, match_close(masked, m.end() - 1)) if m else None
+
+    def cases(braces: tuple | None) -> list[tuple[list[str], list[str]]]:
+        """`case .a, .b: return [.c, .d]` in a switch: ([a, b], [c, d])."""
+        if braces is None:
+            return []
+        dots = re.compile(r'\.([A-Za-z0-9_]+)')
+        return [(dots.findall(pattern), dots.findall(items)) for pattern, items in
+                re.findall(r'\bcase ([^:\n]+):\s*return \[([^\]\n]*)\]', source[braces[0]: braces[1]])]
+
+    enum = body(r'^enum SettingsCategory\b[^{\n]*\{')
+    titles = dict(re.findall(r'\bcase ([A-Za-z0-9_]+) = (' + STRING + ')', source[enum[0]: enum[1]])) if enum else {}
+    leaf = body(r'^enum SettingsLeaf\b[^{\n]*\{')
+    if leaf is None:
+        return {}
+    sources = {page: items for pages, items in cases(body(r'\bvar sources: \[SettingsCategory\] \{', leaf))
+               for page in pages}
+    above: dict[str, str] = {}
+    for pages, items in cases(body(r'\bvar children: \[SettingsLeaf\] \{', leaf)) + \
+            cases(body(r'\bfunc children\(in section: String\?\) -> \[SettingsLeaf\] \{', leaf)):
+        for child in items:
+            above.setdefault(child, pages[0])
+
+    def category(page: str, seen: frozenset = frozenset()) -> str | None:
+        if sources.get(page):
+            first = sources[page][0]
+            return unquote(titles[first]) if first in titles else None
+        if page in above and page not in seen:
+            return category(above[page], seen | {page})
+        return None
+
+    return {page: found for page in set(sources) | set(above) if (found := category(page))}
 
 
 def settings_keys(source: str) -> dict[str, str]:
@@ -372,6 +439,13 @@ def build(source: str) -> dict:
 
     # Where each view lives: (category, [page ids]), shortest path wins.
     location: dict[str, tuple[str, list[str]]] = {name: (cat, []) for name, cat in CATEGORIES.items()}
+    # A view a grouped Settings page draws whole lives on that page, in the page's category.
+    whole_pages = whole_page_views(masked, structs)
+    categories = page_categories(source, masked)
+    for lo, hi, page in whole_pages:
+        for c in calls_of(masked, names, lo, hi):
+            if page in categories:
+                location.setdefault(c.name, (categories[page], []))
     changed = True
     while changed:
         changed = False
@@ -393,7 +467,9 @@ def build(source: str) -> dict:
     entries, excluded, seen = [], [], set()
     groups = calls_of(masked, {GROUP})
     rows = calls_of(masked, set(ROWS))
-    tagged = tagged_views(source, masked)
+    tagged = tagged_views(source, masked, structs) + [(lo, hi, [(page, None)]) for lo, hi, page in whole_pages]
+    # Rows a view draws only while it's a sheet (`if !asPage`), never on its page.
+    sheet_only = [(m.end() - 1, match_close(masked, m.end() - 1)) for m in re.finditer(r'\bif !asPage\s*\{', masked)]
     # Where each view is drawn in another one, not presented: (where it's called, that view).
     drawn_in: dict[str, list[tuple[int, Struct]]] = {}
     for c in calls_of(masked, names):
@@ -427,7 +503,7 @@ def build(source: str) -> dict:
             continue
         owner = innermost(structs, c.start)
         where = location.get(owner.name) if owner else None
-        if where is None:
+        if where is None or any(a < c.start < b for a, b in sheet_only):
             if title[0]:
                 excluded.append(title[0])
             continue

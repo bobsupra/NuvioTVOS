@@ -493,11 +493,16 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         }
     }
 
+    /// The pages this page lists: its sub-pages, then those under its section headings.
+    var subpages: [SettingsLeaf] {
+        children + sections.flatMap { children(in: $0) }
+    }
+
     /// This page and its sub-pages down to `leaf`, outermost first; nil when `leaf` isn't
     /// this page or under it.
     func pages(to leaf: SettingsLeaf) -> [SettingsLeaf]? {
         if self == leaf { return [self] }
-        for child in children {
+        for child in subpages {
             if let rest = child.pages(to: leaf) { return [self] + rest }
         }
         return nil
@@ -509,7 +514,7 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         func first(in pages: [SettingsLeaf]) -> SettingsLeaf? {
             for page in pages {
                 if page.sources.contains(category) { return page }
-                if let found = first(in: page.children) { return found }
+                if let found = first(in: page.subpages) { return found }
             }
             return nil
         }
@@ -3171,13 +3176,30 @@ struct SettingsView: View {
         searchNavigator.go(to: entry)
         guard let leaf = entry.settingsLeaf ?? entry.settingsCategory.flatMap(SettingsLeaf.firstPage(showing:)),
               let route = SettingsPageGroup.route(to: leaf) else { return }
+        // An account's settings page is listed only while the account is connected. Until
+        // then the result stops at the account's page and says so, as for a sheet.
+        var pages = route.pages
+        var stopped = false
+        if let hidden = pages.firstIndex(where: { !$0.isListed }), hidden > 0 {
+            searchNavigator.pageUnavailable(named: pages[hidden - 1].title)
+            pages = Array(pages[..<hidden])
+            stopped = true
+        }
         groupSelection = route.group
         selectedCategory = route.group.anchorCategory
-        // Unlike openLeaf, nothing sends the focus to the page's back button.
+        // The row's search anchor takes the focus. A result that stopped short has no row to
+        // reach, so the page's back button takes it, as in openLeaf, and Back still returns
+        // to the results.
         pageTransitionGeneration &+= 1
         let generation = pageTransitionGeneration
         pageOpening = true
-        leafPath = route.pages
+        leafPath = pages
+        if stopped {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                guard generation == pageTransitionGeneration else { return }
+                pageBackFocused = true
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             guard generation == pageTransitionGeneration else { return }
             pageOpening = false
@@ -4096,6 +4118,7 @@ private struct SettingsGroupPageRow: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focused($isFocused)
+        .settingsSearchAnchor(title: title, focus: $isFocused)
         .focusEffectDisabledIfAvailable()
     }
 }
@@ -9249,7 +9272,6 @@ private struct LayoutDiscoverySettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: TVDetailsSectionOrder.changedNotification).receive(on: RunLoop.main)) { _ in
             refreshDetailsSectionsSummary()
         }
-        .settingsSearchPage(.homeCatalogOrder, isPresented: $showingHomeCatalogOrderSettings)
         .fullScreenCover(isPresented: $showingHomeCatalogOrderSettings, onDismiss: refreshHomeCatalogSummaryCount) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_home_catalogs", fallback: "Home Catalogs"),
@@ -9260,7 +9282,6 @@ private struct LayoutDiscoverySettingsView: View {
             )
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .settingsSearchPage(.collections, isPresented: $showingCollectionsSettings)
         .fullScreenCover(isPresented: $showingCollectionsSettings, onDismiss: refreshCollectionsSummaryCount) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tmdb_collections_title", fallback: "Collections"),
@@ -9270,7 +9291,6 @@ private struct LayoutDiscoverySettingsView: View {
             }
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .settingsSearchPage(.detailsSections, isPresented: $showingDetailsSectionsSettings)
         .fullScreenCover(isPresented: $showingDetailsSectionsSettings, onDismiss: refreshDetailsSectionsSummary) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_details_sections", fallback: "Details Sections"),
@@ -11130,7 +11150,6 @@ private struct IntegrationSettingsView: View {
             MdbListOptionsSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .settingsSearchPage(.aiSubtitles, isPresented: $showingAISubtitleOptions)
         .sheet(isPresented: $showingAISubtitleOptions) {
             AISubtitleOptionsSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
@@ -11139,7 +11158,6 @@ private struct IntegrationSettingsView: View {
             TrackingAddonsManageSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .settingsSearchPage(.addons, isPresented: $showingAddonsSettings)
         .fullScreenCover(isPresented: $showingAddonsSettings, onDismiss: refreshAddonSummaryCount) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_add_ons", fallback: "Add-ons"),
@@ -11150,7 +11168,6 @@ private struct IntegrationSettingsView: View {
             .defaultAppStorage(profileStore)
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .settingsSearchPage(.plugins, isPresented: $showingPluginsSettings)
         .fullScreenCover(isPresented: $showingPluginsSettings, onDismiss: {
             pluginSummaryCount = PluginStore.shared.repositories.count
         }) {
@@ -18463,7 +18480,6 @@ private struct PlaybackSettingsView: View {
                 playerEngine = canonical
             }
         }
-        .settingsSearchPage(.playerButtons, isPresented: $showingPlayerButtonSettings)
         .fullScreenCover(isPresented: $showingPlayerButtonSettings) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_playback_player_buttons", fallback: "Player Buttons"),
@@ -18485,7 +18501,6 @@ private struct PlaybackSettingsView: View {
             }
             .modifier(ClearPresentationBackgroundIfAvailable())
         }
-        .settingsSearchPage(.inSightSections, isPresented: $showingInSightSectionsSettings)
         .fullScreenCover(isPresented: $showingInSightSectionsSettings) {
             SettingsFeatureSettingsSheet(
                 title: L10n.string("tvos_settings_insight_sections", fallback: "InSight Sections"),
