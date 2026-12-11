@@ -577,6 +577,10 @@ private struct SettingsDimmedByContainerKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct PageIsCoveredKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 /// Whether a page section drew any row. Rows report true; the section turns
 /// nil into false, so a section whose rows are all hidden reports false.
 private struct SettingsSectionHasRowsKey: PreferenceKey {
@@ -621,6 +625,16 @@ extension EnvironmentValues {
         get { self[SettingsDimmedByContainerKey.self] }
         set { self[SettingsDimmedByContainerKey.self] = newValue }
     }
+
+    /// Something covers the page: tvOS's own sidebar, a notice over the app, or a window over
+    /// Settings. The page is disabled under it, which says nothing about whether a setting
+    /// applies, so its switches keep the enabled state they had before the cover and take the
+    /// live state again when it lifts. Set by `coversPage(_:)` and, for anything that disables
+    /// Settings from outside, by `SettingsCoveredFromOutside`.
+    var pageIsCovered: Bool {
+        get { self[PageIsCoveredKey.self] }
+        set { self[PageIsCoveredKey.self] = newValue }
+    }
 }
 
 /// The one disabled look of a settings row: 0.46, taken from `.disabled(...)`
@@ -631,6 +645,31 @@ private struct SettingsDisabledDimming: ViewModifier {
 
     func body(content: Content) -> some View {
         content.opacity(isEnabled || dimmedByContainer ? 1 : 0.46)
+    }
+}
+
+/// Anything that disables Settings from outside covers it: tvOS's own sidebar, which disables
+/// a tab's content while it is open, or a notice over the app. Inside, Settings disables rows
+/// only for settings that do not apply. The flag changes in the same update as the disabling.
+private struct SettingsCoveredFromOutside: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        content.transformEnvironment(\.pageIsCovered) { [isEnabled] isCovered in
+            isCovered = isCovered || !isEnabled
+        }
+    }
+}
+
+private extension View {
+    /// Covers the page: nothing under it takes focus, and its switches keep showing their
+    /// state. The disabling and the flag change together, so no row takes the cover for a
+    /// setting that does not apply.
+    func coversPage(_ covers: Bool) -> some View {
+        disabled(covers)
+            .transformEnvironment(\.pageIsCovered) { isCovered in
+                isCovered = isCovered || covers
+            }
     }
 }
 
@@ -2796,6 +2835,11 @@ struct SettingsView: View {
         SettingsAccent.color(for: theme)
     }
 
+    /// A language picker or the PIN window covers the page.
+    private var windowCoversPage: Bool {
+        presentedLanguagePicker != nil || presentedProfilePinMode != nil
+    }
+
     var body: some View {
         ZStack {
             HStack(spacing: 0) {
@@ -2829,8 +2873,8 @@ struct SettingsView: View {
                 }
             }
             .onAppear(perform: alignGroupSelection)
-            .disabled(presentedLanguagePicker != nil || presentedProfilePinMode != nil)
-            .allowsHitTesting(presentedLanguagePicker == nil && presentedProfilePinMode == nil)
+            .coversPage(windowCoversPage)
+            .allowsHitTesting(!windowCoversPage)
 
             if let picker = presentedLanguagePicker {
                 LanguagePickerWindow(
@@ -2883,6 +2927,8 @@ struct SettingsView: View {
             TVHomeDebugTrace.log("settings.disappear")
             NuvioSyncManager.current?.flushPendingPushes()
         }
+        // Outermost, so that it sees only what disables Settings from outside.
+        .modifier(SettingsCoveredFromOutside())
     }
 
     private var audioLanguageSelection: Binding<[String]> {
@@ -30258,6 +30304,35 @@ private struct SettingsGroup<Content: View>: View {
     }
 }
 
+/// What a Settings switch shows. A switch whose setting cannot be used shows off, whatever is
+/// stored: its row is unavailable, disabled by the row itself, or disabled through the
+/// environment, as the rows under a setting that is off are. A cover over the page (tvOS's own
+/// sidebar, a notice over the app, or a window over Settings) disables it through the same
+/// environment, which says nothing about whether a setting applies. Under a cover a switch keeps
+/// the enabled state it had just before, and takes the live state again when the cover lifts. A
+/// row created under a cover has no state from before it, and shows what is stored until then.
+struct SettingsSwitchDisplay {
+    /// Whether the environment enabled the row the last time nothing covered the page.
+    private(set) var enabledBeforeCover = true
+
+    /// Takes every change of either input: the row's `isEnabled` or the cover. It keeps the
+    /// environment's state only while nothing covers the page, so the cover's own disabling is
+    /// never kept, and each time the cover lifts the live state replaces what was kept.
+    mutating func update(environmentEnabled: Bool, isCovered: Bool) {
+        if !isCovered { enabledBeforeCover = environmentEnabled }
+    }
+
+    func showsOn(
+        isOn: Bool,
+        isAvailable: Bool,
+        enabled: Bool,
+        environmentEnabled: Bool,
+        isCovered: Bool
+    ) -> Bool {
+        isOn && isAvailable && enabled && (isCovered ? enabledBeforeCover : environmentEnabled)
+    }
+}
+
 private struct SettingsToggleRow: View {
     let title: String
     let subtitle: String
@@ -30268,9 +30343,19 @@ private struct SettingsToggleRow: View {
 
     @FocusState private var isFocused: Bool
     @Environment(\.isEnabled) private var isEnvironmentEnabled
+    @Environment(\.pageIsCovered) private var isPageCovered
+    @State private var display = SettingsSwitchDisplay()
 
-    // A disabled toggle shows off, whatever is stored.
-    private var displayedIsOn: Bool { isOn && isAvailable && enabled && isEnvironmentEnabled }
+    // A disabled toggle shows off, whatever is stored. A cover over the page does not count.
+    private var displayedIsOn: Bool {
+        display.showsOn(
+            isOn: isOn,
+            isAvailable: isAvailable,
+            enabled: enabled,
+            environmentEnabled: isEnvironmentEnabled,
+            isCovered: isPageCovered
+        )
+    }
     private var canInteract: Bool { enabled && isAvailable }
 
     var body: some View {
@@ -30304,6 +30389,14 @@ private struct SettingsToggleRow: View {
         .disabled(!canInteract)
         .modifier(SettingsDisabledDimming())
         .accessibilityValue(displayedIsOn ? L10n.string("subtitle_on", fallback: "On") : L10n.string("playback_afr_off", fallback: "Off"))
+        // Every change of either input, so that the live state replaces the kept one each time
+        // the cover lifts, also when the row's isEnabled does not change with it.
+        .onChange(of: isEnvironmentEnabled, initial: true) { updateDisplay() }
+        .onChange(of: isPageCovered) { updateDisplay() }
+    }
+
+    private func updateDisplay() {
+        display.update(environmentEnabled: isEnvironmentEnabled, isCovered: isPageCovered)
     }
 }
 
