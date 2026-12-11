@@ -7,7 +7,8 @@ they are. What differs:
 
 - the SDKs (appletvos / appletvsimulator) and the minimum-version flags,
 - APIs that tvOS forbids outright (fork / exec*), which iOS only fails at run
-  time: libuv already returns ENOSYS from uv_spawn on tvOS, Node's
+  time: libuv already returns ENOSYS from uv_spawn on tvOS, but before it
+  sets up the process handle, which Node then can't close; Node's
   process.execve() needs the same guard,
 - the framework project (device family 3, tvOS deployment target),
 - ICU's break-iterator data, which small-icu leaves out and Intl.Segmenter
@@ -110,6 +111,29 @@ def process_methods(text):
 
 
 edit("src/node_process_methods.cc", process_methods)
+
+
+# 3b. libuv: uv_spawn returns ENOSYS on tvOS before it sets up the process
+# handle. Node then closes that handle (child_process.spawn, ENOSYS isn't one of
+# its run-time errors) and uv_close aborts on a handle of no type ("Assertion
+# failed: (0)", core.c): any spawn() closed the whole app (AIOStreams 2.39.0
+# starts impersonate and its engine program). Set the handle up first, as on
+# other systems: Node's spawn() then throws ENOSYS, which JavaScript can catch.
+def uv_spawn(text):
+    return replace_once(
+        "  /* fork is marked __WATCHOS_PROHIBITED __TVOS_PROHIBITED. */\n"
+        "  return UV_ENOSYS;\n",
+        "  /* fork is marked __WATCHOS_PROHIBITED __TVOS_PROHIBITED. Set the\n"
+        "   * handle up all the same: the caller closes it (tvOS, Nuvio). */\n"
+        "  uv__handle_init(loop, (uv_handle_t*)process, UV_PROCESS);\n"
+        "  uv__queue_init(&process->queue);\n"
+        "  process->status = 0;\n"
+        "  process->pid = 0;\n"
+        "  return UV_ENOSYS;\n",
+    )(text)
+
+
+edit("deps/uv/src/unix/process.c", uv_spawn)
 
 
 # 4. The framework project and its build script.
