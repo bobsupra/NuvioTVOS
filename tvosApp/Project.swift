@@ -147,6 +147,8 @@ let appTarget: Target = .target(
     resources: [
         "NuvioTV/Images.xcassets",
         "NuvioTV/Resources/AppLanguageCatalog.json",
+        // Search in Settings: built from SettingsView.swift by scripts/generate_settings_search_index.py.
+        "NuvioTV/Resources/SettingsSearchIndex.json",
         "NuvioTV/Resources/AppIcon.png",
         "NuvioTV/Resources/AudioLicenses/*.txt",
         "NuvioTV/Fonts/inter_variable.ttf",

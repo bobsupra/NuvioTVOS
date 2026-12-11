@@ -335,6 +335,14 @@ enum L10n {
         return fallback
     }
 
+    /// The English text of `key`, whatever the app's language (Search in Settings matches both).
+    static func englishString(_ key: String, fallback: String) -> String {
+        if let value = catalog["en"]?[key], !value.isEmpty {
+            return value
+        }
+        return fallback
+    }
+
     /// Formats Android-style templates (`%1$s`, `%d`) with the active locale.
     static func format(_ key: String, fallback: String, _ args: CVarArg...) -> String {
         String(format: formatTemplate(key, fallback: fallback), locale: activeLocale, arguments: args)
