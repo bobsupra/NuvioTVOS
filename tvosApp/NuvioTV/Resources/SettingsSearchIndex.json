@@ -5,7 +5,9 @@
    "group": "settings_profiles",
    "groupText": "Profiles",
    "kind": "action",
+   "leaf": "acc",
    "pages": [],
+   "section": "Profiles",
    "subtitle": "profile_change_subtitle",
    "subtitleText": "Switch to another profile on this account",
    "title": "profile_change",
@@ -16,7 +18,9 @@
    "group": "settings_profiles",
    "groupText": "Profiles",
    "kind": "text",
+   "leaf": "acc",
    "pages": [],
+   "section": "Profiles",
    "subtitle": "tvos_profile_name_subtitle",
    "subtitleText": "Change the name shown for this profile",
    "title": "profile_name_placeholder",
@@ -27,7 +31,9 @@
    "group": "settings_profiles",
    "groupText": "Profiles",
    "kind": "action",
+   "leaf": "acc",
    "pages": [],
+   "section": "Profiles",
    "subtitle": "tvos_profile_avatar_subtitle",
    "subtitleText": "Choose the avatar shown across Nuvio",
    "title": "profile_choose_avatar",
@@ -38,7 +44,9 @@
    "group": "settings_profiles",
    "groupText": "Profiles",
    "kind": "action",
+   "leaf": "acc",
    "pages": [],
+   "section": "Profiles",
    "subtitle": "profile_background_subtitle",
    "subtitleText": "Personalize profile selection with supporter animated backgrounds or custom URLs",
    "title": "profile_background_title",
@@ -49,7 +57,9 @@
    "group": "settings_profiles",
    "groupText": "Profiles",
    "kind": "toggle",
+   "leaf": "acc",
    "pages": [],
+   "section": "Profiles",
    "subtitle": "profile_pin_enabled_subtitle",
    "subtitleText": "This profile requires a 4-digit PIN before switching.",
    "title": "profile_pin_title",
@@ -60,7 +70,9 @@
    "group": "settings_profiles",
    "groupText": "Profiles",
    "kind": "toggle",
+   "leaf": "adv",
    "pages": [],
+   "section": "STARTUP",
    "subtitle": "advanced_remember_last_profile_subtitle",
    "subtitleText": "Remember last selected profile at startup",
    "title": "advanced_remember_last_profile",
@@ -71,7 +83,9 @@
    "group": "settings_profiles",
    "groupText": "Profiles",
    "kind": "toggle",
+   "leaf": "adv",
    "pages": [],
+   "section": "STARTUP",
    "subtitle": "profile_select_on_return_subtitle",
    "subtitleText": "Ask who's watching whenever Nuvio returns from the background",
    "title": "profile_select_on_return",
@@ -82,8 +96,10 @@
    "group": "settings_account",
    "groupText": "Account",
    "kind": "toggle",
+   "leaf": "acc",
    "pages": [],
    "quickToggle": true,
+   "section": "Account",
    "subtitle": "tvos_account_sync_watched_subtitle",
    "subtitleText": "Keep watched history, resume points, and library state eligible for sync",
    "title": "tvos_account_sync_watched",
@@ -96,7 +112,9 @@
    "group": "settings_account",
    "groupText": "Account",
    "kind": "toggle",
+   "leaf": "acc",
    "pages": [],
+   "section": "Account",
    "subtitle": "tvos_account_icloud_sync_subtitle",
    "subtitleText": "Sync themes, layout, player preferences, and integration keys across Apple TVs on this iCloud account",
    "title": "tvos_account_icloud_sync",
@@ -107,7 +125,9 @@
    "group": "settings_account",
    "groupText": "Account",
    "kind": "action",
+   "leaf": "acc",
    "pages": [],
+   "section": "Account",
    "subtitle": "tvos_settings_icloud_sync_now_subtitle",
    "subtitleText": "Push and pull the latest settings to and from iCloud",
    "title": "tvos_settings_icloud_sync_now",
@@ -118,7 +138,9 @@
    "group": "settings_account",
    "groupText": "Account",
    "kind": "action",
+   "leaf": "acc",
    "pages": [],
+   "section": "Account",
    "subtitle": "reauth_action_subtitle",
    "subtitleText": "Your session expired. Scan QR or sign in to resume sync",
    "title": "reauth_action_title",
@@ -129,7 +151,9 @@
    "group": "settings_account",
    "groupText": "Account",
    "kind": "action",
+   "leaf": "acc",
    "pages": [],
+   "section": "Account",
    "subtitle": "tvos_account_sign_out_subtitle",
    "subtitleText": "Remove this Nuvio account from this Apple TV",
    "title": "tvos_account_sign_out",
@@ -140,7 +164,9 @@
    "group": "settings_account",
    "groupText": "Account",
    "kind": "action",
+   "leaf": "acc",
    "pages": [],
+   "section": "Account",
    "subtitle": "tvos_account_sign_in_subtitle",
    "subtitleText": "Connect a Nuvio account to sync profiles, add-ons, and progress",
    "title": "tvos_account_sign_in",
@@ -151,7 +177,9 @@
    "group": "settings_poster_card_style",
    "groupText": "Card & Poster Style",
    "kind": "option",
+   "leaf": "poster",
    "pages": [],
+   "section": "POSTER CARD STYLE",
    "subtitle": "tvos_card_size_subtitle",
    "subtitleText": "Scale posters and cards across Home, Search, Library, and Discover",
    "title": "settings_poster_card_size",
@@ -162,7 +190,9 @@
    "group": "settings_poster_card_style",
    "groupText": "Card & Poster Style",
    "kind": "option",
+   "leaf": "poster",
    "pages": [],
+   "section": "POSTER CARD STYLE",
    "subtitle": "tvos_card_radius_subtitle",
    "subtitleText": "Choose sharp, subtle, classic, rounded, or pill card corners",
    "title": "settings_poster_card_radius",
@@ -173,8 +203,10 @@
    "group": "settings_poster_card_style",
    "groupText": "Card & Poster Style",
    "kind": "toggle",
+   "leaf": "poster",
    "pages": [],
    "quickToggle": false,
+   "section": "POSTER CARD STYLE",
    "subtitle": "tvos_liquid_glass_cards_subtitle",
    "subtitleText": "Apply Apple TV frosted liquid glass effect, specular reflections, and translucent materials to portrait, landscape, and episode cards",
    "title": "tvos_liquid_glass_cards",
@@ -185,7 +217,9 @@
   {
    "category": "Appearance",
    "kind": "feature",
+   "leaf": "poster",
    "pages": [],
+   "section": "CUSTOM POSTER SOURCE",
    "subtitle": "tvos_settings_custom_poster_open_subtitle",
    "subtitleText": "Paste a custom poster URL and choose which screens use it",
    "title": "tvos_settings_custom_poster_url",
@@ -196,8 +230,10 @@
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [],
    "quickToggle": true,
+   "section": "Navigation Bar",
    "subtitle": "settings_top_navigation_subtitle",
    "subtitleText": "Use the Apple TV top tab bar instead of the sidebar",
    "title": "settings_top_navigation",
@@ -210,8 +246,10 @@
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [],
    "quickToggle": true,
+   "section": "Navigation Bar",
    "subtitle": "settings_show_calendar_tab_subtitle",
    "subtitleText": "Upcoming episodes and releases from your library",
    "title": "nav_calendar",
@@ -224,8 +262,10 @@
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [],
    "quickToggle": true,
+   "section": "Navigation Bar",
    "subtitle": "settings_show_watch_party_tab_subtitle",
    "subtitleText": "Show Watch Party in the sidebar",
    "title": "nav_watch_party",
@@ -238,8 +278,10 @@
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [],
    "quickToggle": true,
+   "section": "Navigation Bar",
    "subtitle": "iptv_enable_subtitle",
    "subtitleText": "Show Live TV in navigation",
    "title": "nav_live_tv",
@@ -252,8 +294,10 @@
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [],
    "quickToggle": true,
+   "section": "Navigation Bar",
    "subtitle": "iptv_show_home_row_subtitle",
    "subtitleText": "Pin your favorite and recent Live TV channels on the Home screen",
    "title": "iptv_show_home_row",
@@ -266,8 +310,10 @@
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [],
    "quickToggle": true,
+   "section": "Navigation Bar",
    "subtitle": "tvos_settings_double_back_to_exit_subtitle",
    "subtitleText": "When Back would leave Nuvio, the first press shows a reminder. Press Back again within 3 seconds to leave.",
    "title": "tvos_settings_double_back_to_exit",
@@ -280,8 +326,10 @@
    "group": "appearance_nuvio_android_tv_styling",
    "groupText": "Nuvio Android TV Styling",
    "kind": "toggle",
+   "leaf": "app",
    "pages": [],
    "quickToggle": true,
+   "section": "NUVIO ANDROID TV STYLING",
    "subtitle": "settings_nuvio_rail_subtitle",
    "subtitleText": "A slim icon rail like Nuvio on Android TV, desktop, and mobile, in place of the Apple TV sidebar. Collection pages aren't listed in it.",
    "title": "settings_nuvio_rail",
@@ -294,8 +342,10 @@
    "group": "appearance_nuvio_android_tv_styling",
    "groupText": "Nuvio Android TV Styling",
    "kind": "toggle",
+   "leaf": "app",
    "pages": [],
    "quickToggle": true,
+   "section": "NUVIO ANDROID TV STYLING",
    "subtitle": "appearance_cw_perish_animation_subtitle",
    "subtitleText": "Dissolve a card into drifting particles when removing it from Continue Watching",
    "title": "appearance_cw_perish_animation",
@@ -308,7 +358,9 @@
    "group": "appearance_nuvio_android_tv_styling",
    "groupText": "Nuvio Android TV Styling",
    "kind": "toggle",
+   "leaf": "app",
    "pages": [],
+   "section": "NUVIO ANDROID TV STYLING",
    "subtitle": "tvos_settings_nuvio_branding_subtitle",
    "subtitleText": "The Nuvio app icon, launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV.",
    "title": "tvos_settings_nuvio_branding",
@@ -319,8 +371,10 @@
    "group": "tvos_appearance_app_background",
    "groupText": "App Background",
    "kind": "toggle",
+   "leaf": "app",
    "pages": [],
    "quickToggle": false,
+   "section": "DISPLAY",
    "subtitle": "appearance_amoled_mode_subtitle",
    "subtitleText": "Force a pure black background, overriding the choice above",
    "title": "appearance_amoled_mode",
@@ -333,8 +387,10 @@
    "group": "tvos_appearance_app_background",
    "groupText": "App Background",
    "kind": "toggle",
+   "leaf": "app",
    "pages": [],
    "quickToggle": true,
+   "section": "DISPLAY",
    "subtitle": "appearance_amoled_surfaces_mode_subtitle",
    "subtitleText": "Flatten card and row surfaces when AMOLED mode is enabled",
    "title": "appearance_amoled_surfaces_mode",
@@ -347,7 +403,9 @@
    "group": "appearance_font_and_language",
    "groupText": "Font and Language",
    "kind": "choice",
+   "leaf": "app",
    "pages": [],
+   "section": "DISPLAY",
    "subtitle": "appearance_font_subtitle",
    "subtitleText": "Choose your preferred font",
    "title": "appearance_font",
@@ -358,7 +416,9 @@
    "group": "appearance_font_and_language",
    "groupText": "Font and Language",
    "kind": "action",
+   "leaf": "app",
    "pages": [],
+   "section": "DISPLAY",
    "subtitle": "appearance_language_subtitle",
    "subtitleText": "Override system language for the entire app",
    "title": "appearance_language",
@@ -369,9 +429,11 @@
    "group": "tvos_settings_poster_url_title",
    "groupText": "Poster URL",
    "kind": "text",
+   "leaf": "poster",
    "pages": [
     "customPosters"
    ],
+   "section": "CUSTOM POSTER SOURCE",
    "subtitle": "tvos_settings_custom_poster_template_subtitle",
    "subtitleText": "Paste a custom poster URL template (e.g. RPDB, Top Posters, or Pictorium)",
    "title": "tvos_settings_custom_poster_url",
@@ -382,9 +444,11 @@
    "group": "tvos_settings_poster_url_title",
    "groupText": "Poster URL",
    "kind": "action",
+   "leaf": "poster",
    "pages": [
     "customPosters"
    ],
+   "section": "CUSTOM POSTER SOURCE",
    "subtitle": "tvos_settings_clear_custom_poster_url_subtitle",
    "subtitleText": "Remove the custom poster URL and return to provider artwork",
    "title": "tvos_settings_clear_custom_poster_url",
@@ -393,9 +457,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_text_size_subtitle",
    "subtitleText": "Everything in the list, 50 % to 150 %",
    "title": "tvos_settings_stream_list_text_size",
@@ -404,9 +470,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_title_size_subtitle",
    "subtitleText": "Size of the stream title, or match details",
    "title": "tvos_settings_stream_list_title_size",
@@ -415,9 +483,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_title_weight_subtitle",
    "subtitleText": "Font weight of the stream title",
    "title": "tvos_settings_stream_list_title_weight",
@@ -426,9 +496,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_card_size_subtitle",
    "subtitleText": "Compact fits more streams on screen",
    "title": "tvos_settings_stream_list_card_size",
@@ -437,9 +509,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_spacing_subtitle",
    "subtitleText": "Space between the lines of a card",
    "title": "tvos_settings_stream_list_spacing",
@@ -448,9 +522,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_width_subtitle",
    "subtitleText": "Wide narrows the summary, Full leaves it out",
    "title": "tvos_settings_stream_list_width",
@@ -459,9 +535,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_height_subtitle",
    "subtitleText": "Tall and Full use more of the screen",
    "title": "tvos_settings_stream_list_height",
@@ -470,10 +548,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
    "quickToggle": false,
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_episode_header_subtitle",
    "subtitleText": "With Full width: the logo and the episode between the add-ons and the first stream",
    "title": "tvos_settings_stream_list_episode_header",
@@ -484,9 +564,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_name_lines_subtitle",
    "subtitleText": "Lines of the stream name before it is cut",
    "title": "tvos_settings_stream_list_name_lines",
@@ -495,9 +577,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_description_lines_subtitle",
    "subtitleText": "The file name and details under it",
    "title": "tvos_settings_stream_list_description_lines",
@@ -506,10 +590,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
    "quickToggle": true,
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_hide_file_size_subtitle",
    "subtitleText": "Remove file sizes from stream names and descriptions",
    "title": "tvos_settings_stream_list_hide_file_size",
@@ -520,10 +606,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
    "quickToggle": true,
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_hide_addon_name_subtitle",
    "subtitleText": "Remove add-on names from stream titles and cards",
    "title": "tvos_settings_stream_list_hide_addon_name",
@@ -534,10 +622,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
    "quickToggle": true,
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_hide_title_subtitle",
    "subtitleText": "Hide the stream title when details or badges are shown",
    "title": "tvos_settings_stream_list_hide_title",
@@ -548,10 +638,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
    "quickToggle": true,
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_hide_description_subtitle",
    "subtitleText": "Hide the file name and description details",
    "title": "tvos_settings_stream_list_hide_description",
@@ -562,10 +654,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
    "quickToggle": true,
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_symbol_icons_subtitle",
    "subtitleText": "Show system symbols in place of the emoji add-ons put in stream details",
    "title": "tvos_settings_stream_list_symbol_icons",
@@ -576,10 +670,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
    "quickToggle": true,
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_expand_focused_subtitle",
    "subtitleText": "The selected stream shows its whole name and description",
    "title": "tvos_settings_stream_list_expand_focused",
@@ -590,18 +686,22 @@
   {
    "category": "Layout & Discovery",
    "kind": "action",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "title": "tvos_settings_manage_badges",
    "titleText": "Manage Badges"
   },
   {
    "category": "Layout & Discovery",
    "kind": "action",
+   "leaf": "lay",
    "pages": [
     "streamList"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_reset_subtitle",
    "subtitleText": "The list as it was, add-on logo off",
    "title": "tvos_settings_stream_list_reset",
@@ -610,20 +710,24 @@
   {
    "category": "Layout & Discovery",
    "kind": "text",
+   "leaf": "lay",
    "pages": [
     "streamList",
     "streamBadges"
    ],
+   "section": "STREAMS",
    "title": "tvos_settings_manage_badges_add_pack",
    "titleText": "Add Badge Pack"
   },
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList",
     "streamBadges"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_nuvio_badges_subtitle",
    "subtitleText": "Draw quality badges with the official Dolby, DTS, HDR10+ and Blu-ray marks and streaming service logos instead of the badge pack's images",
    "title": "tvos_settings_nuvio_badges",
@@ -632,10 +736,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList",
     "streamBadges"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_badge_placement_subtitle",
    "subtitleText": "Place imported badges and file sizes above or below the stream details",
    "title": "tvos_settings_badge_placement",
@@ -644,10 +750,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList",
     "streamBadges"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_badge_size_subtitle",
    "subtitleText": "Imported badges and the file size",
    "title": "tvos_settings_stream_list_badge_size",
@@ -656,10 +764,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList",
     "streamBadges"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_manage_badges_spacing_subtitle",
    "subtitleText": "The space between two badges on a card",
    "title": "tvos_settings_manage_badges_spacing",
@@ -668,10 +778,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "option",
+   "leaf": "lay",
    "pages": [
     "streamList",
     "streamBadges"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_manage_badges_per_card_subtitle",
    "subtitleText": "At most; the last groups' badges give way first",
    "title": "tvos_settings_manage_badges_per_card",
@@ -680,10 +792,12 @@
   {
    "category": "Layout & Discovery",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "streamList",
     "streamBadges"
    ],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_addon_logo_subtitle",
    "subtitleText": "Show the source add-on logo beside each stream",
    "title": "tvos_settings_addon_logo",
@@ -694,7 +808,9 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "option",
+   "leaf": "home",
    "pages": [],
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_layout_subtitle",
    "subtitleText": "Modern and Compact use rows; Grid View shows each catalog in a poster grid",
    "title": "tvos_layout_layout",
@@ -707,8 +823,10 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_hero_subtitle",
    "subtitleText": "Show featured artwork above catalog rows",
    "title": "tvos_layout_hero",
@@ -721,7 +839,9 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "stepper",
+   "leaf": "home",
    "pages": [],
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_grid_rows_subtitle",
    "subtitleText": "Number of movie and TV show rows displayed per catalog (1–10)",
    "title": "tvos_layout_grid_rows",
@@ -732,7 +852,9 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "stepper",
+   "leaf": "home",
    "pages": [],
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_grid_items_per_row_subtitle",
    "subtitleText": "Choose 4–20 items per row, or See All to show and page through the full catalog.",
    "title": "tvos_layout_grid_items_per_row",
@@ -743,8 +865,10 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "layout_fullscreen_hero_backdrop_sub",
    "subtitleText": "Expand the hero backdrop to fill the entire screen.",
    "title": "layout_fullscreen_hero_backdrop",
@@ -757,8 +881,10 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "layout_ambient_mode_sub",
    "subtitleText": "After a minute without using the remote on Home, show a slideshow of backdrops from your catalogs. The Apple TV screensaver still starts at its usual time.",
    "title": "layout_ambient_mode",
@@ -771,8 +897,10 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_hero_ratings_subtitle",
    "subtitleText": "Show enabled rating providers in the order set in Rating Providers & Order",
    "title": "tvos_layout_hero_ratings",
@@ -785,7 +913,9 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "option",
+   "leaf": "cw",
    "pages": [],
+   "section": "NEXT UP BEHAVIOR",
    "subtitle": "tvos_layout_continue_labels_subtitle",
    "subtitleText": "When episode, time-left, and next-up labels appear on cards",
    "title": "tvos_layout_continue_labels",
@@ -796,8 +926,10 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "toggle",
+   "leaf": "poster",
    "pages": [],
    "quickToggle": true,
+   "section": "POSTER CARD STYLE",
    "subtitle": "tvos_layout_poster_labels_subtitle",
    "subtitleText": "Show titles below poster cards",
    "title": "tvos_layout_poster_labels",
@@ -810,8 +942,10 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_catalog_addon_names_subtitle",
    "subtitleText": "Show source add-on names beside catalog titles",
    "title": "tvos_layout_catalog_addon_names",
@@ -824,8 +958,10 @@
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
    "kind": "toggle",
+   "leaf": "poster",
    "pages": [],
    "quickToggle": true,
+   "section": "POSTER CARD STYLE",
    "subtitle": "layout_landscape_posters_sub",
    "subtitleText": "Switch between portrait and landscape cards for Modern view.",
    "title": "layout_landscape_posters",
@@ -838,8 +974,10 @@
    "group": "tvos_settings_focused_poster",
    "groupText": "Focused Poster",
    "kind": "toggle",
+   "leaf": "hover",
    "pages": [],
    "quickToggle": true,
+   "section": "BEHAVIOR",
    "subtitle": "tvos_settings_expand_focused_poster_after_idle_delay",
    "subtitleText": "Expand focused poster after idle delay",
    "title": "tvos_settings_expand_focused_poster_to_backdrop",
@@ -852,7 +990,9 @@
    "group": "tvos_settings_focused_poster",
    "groupText": "Focused Poster",
    "kind": "stepper",
+   "leaf": "hover",
    "pages": [],
+   "section": "BEHAVIOR",
    "subtitle": "tvos_settings_how_long_before_expanding_focused_cards",
    "subtitleText": "How long to wait before expanding focused cards",
    "title": "tvos_settings_backdrop_expand_delay",
@@ -861,7 +1001,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "feature",
+   "leaf": "home",
    "pages": [],
+   "section": "CATALOGS",
    "subtitle": "tvos_settings_home_catalogs_open_subtitle",
    "subtitleText": "Reorder, refresh, and manage Home catalog rows",
    "title": "tvos_settings_home_catalogs",
@@ -870,7 +1012,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "feature",
+   "leaf": "lay",
    "pages": [],
+   "section": "HOME",
    "subtitle": "tvos_settings_collections_open_subtitle",
    "subtitleText": "Create, organize, import, and export collections",
    "title": "tmdb_collections_title",
@@ -881,8 +1025,10 @@
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
    "kind": "toggle",
+   "leaf": "cw",
    "pages": [],
    "quickToggle": false,
+   "section": "VISIBILITY",
    "subtitle": "tvos_layout_continue_watching_subtitle",
    "subtitleText": "Show or hide the Continue Watching row on the Home screen",
    "title": "tvos_settings_continue_watching_row",
@@ -895,8 +1041,10 @@
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
    "kind": "toggle",
+   "leaf": "cw",
    "pages": [],
    "quickToggle": false,
+   "section": "POSTER CARD STYLE",
    "subtitle": "layout_cw_landscape_sub",
    "subtitleText": "Show Continue Watching cards in wide landscape format",
    "title": "layout_cw_landscape",
@@ -909,7 +1057,9 @@
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
    "kind": "option",
+   "leaf": "cw",
    "pages": [],
+   "section": "SORT ORDER",
    "subtitle": "layout_cw_sort_mode_sub",
    "subtitleText": "How Continue Watching items are arranged",
    "title": "layout_cw_sort_mode",
@@ -922,8 +1072,10 @@
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
    "kind": "toggle",
+   "leaf": "cw",
    "pages": [],
    "quickToggle": true,
+   "section": "NEXT UP BEHAVIOR",
    "subtitle": "tvos_layout_up_next_furthest_subtitle",
    "subtitleText": "Show the next episode after the furthest one watched. Turn off for rewatches to follow the most recently watched episode.",
    "title": "tvos_layout_up_next_furthest",
@@ -936,8 +1088,10 @@
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
    "kind": "toggle",
+   "leaf": "cw",
    "pages": [],
    "quickToggle": true,
+   "section": "NEXT UP BEHAVIOR",
    "subtitle": "tvos_layout_show_unaired_subtitle",
    "subtitleText": "Keep upcoming episodes in Continue Watching with their air date",
    "title": "tvos_layout_show_unaired",
@@ -950,7 +1104,9 @@
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
    "kind": "option",
+   "leaf": "cw",
    "pages": [],
+   "section": "NEXT UP BEHAVIOR",
    "subtitle": "tvos_layout_episode_ratings_subtitle",
    "subtitleText": "Show individual episode ratings instead of series ratings for in-progress and upcoming titles",
    "title": "tvos_layout_episode_ratings",
@@ -961,8 +1117,10 @@
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
    "kind": "toggle",
+   "leaf": "cw",
    "pages": [],
    "quickToggle": true,
+   "section": "NEXT UP BEHAVIOR",
    "subtitle": "settings_continue_watching_blur_next_up_description",
    "subtitleText": "Blur episode thumbnails in Continue Watching for episodes you haven't started yet",
    "title": "settings_continue_watching_blur_next_up_title",
@@ -975,8 +1133,10 @@
    "group": "nav_calendar",
    "groupText": "Calendar",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "settings_calendar_today_row_subtitle",
    "subtitleText": "Episodes, anime and movies from your library that come out today. Uses TMDB.",
    "title": "settings_calendar_today_row",
@@ -989,8 +1149,10 @@
    "group": "nav_live_tv",
    "groupText": "Live TV",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "iptv_show_home_row_subtitle",
    "subtitleText": "Pin your favorite and recent Live TV channels and portal VOD rows on the Home screen",
    "title": "iptv_show_home_row",
@@ -1003,7 +1165,9 @@
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
    "kind": "option",
+   "leaf": "cd",
    "pages": [],
+   "section": "SEARCH",
    "subtitle": "tvos_layout_search_style_subtitle",
    "subtitleText": "Netflix uses the built-in tvOS keyboard with a title list beside the posters; Classic uses the system keyboard over a full-width grid; Native uses the single-row linear keyboard; Grid uses the native side-by-side multi-row grid keyboard",
    "title": "tvos_layout_search_style",
@@ -1016,8 +1180,10 @@
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [],
    "quickToggle": true,
+   "section": "SEARCH",
    "subtitle": "layout_prefer_addon_artwork_in_search_sub",
    "subtitleText": "Keep custom artwork provided by add-ons instead of replacing with Cinemeta or TMDB posters in search.",
    "title": "layout_prefer_addon_artwork_in_search",
@@ -1030,7 +1196,9 @@
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
    "kind": "option",
+   "leaf": "cd",
    "pages": [],
+   "section": "SEARCH",
    "subtitle": "tvos_layout_discover_entry_subtitle",
    "subtitleText": "Where the discover surface appears",
    "title": "tvos_layout_discover_entry",
@@ -1043,8 +1211,10 @@
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_hide_unreleased_subtitle",
    "subtitleText": "Filter titles before their known release date",
    "title": "tvos_layout_hide_unreleased",
@@ -1057,8 +1227,10 @@
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
    "kind": "toggle",
+   "leaf": "home",
    "pages": [],
    "quickToggle": true,
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_full_dates_subtitle",
    "subtitleText": "Prefer exact dates when metadata provides them",
    "title": "tvos_layout_full_dates",
@@ -1071,8 +1243,10 @@
    "group": "tvos_settings_details_page",
    "groupText": "Details Page",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_details_actions_below_info_subtitle",
    "subtitleText": "Place the Play and action button row below the movie information and synopsis",
    "title": "tvos_settings_details_actions_below_info",
@@ -1085,7 +1259,9 @@
    "group": "tvos_settings_details_page",
    "groupText": "Details Page",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_details_focused_button_title_subtitle",
    "subtitleText": "Only the focused action button is white and shows its title. The others show their icon.",
    "title": "tvos_settings_details_focused_button_title",
@@ -1096,8 +1272,10 @@
    "group": "tvos_settings_details_page",
    "groupText": "Details Page",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_details_poster_subtitle",
    "subtitleText": "Show the title's poster beside the movie information on Details screens",
    "title": "tvos_settings_details_poster",
@@ -1110,8 +1288,10 @@
    "group": "tvos_settings_details_page",
    "groupText": "Details Page",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_details_parental_guide_subtitle",
    "subtitleText": "Show IMDb content advisories (violence, profanity, nudity, alcohol & drugs) on Details screens",
    "title": "tvos_settings_details_parental_guide",
@@ -1122,7 +1302,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "feature",
+   "leaf": "detail",
    "pages": [],
+   "section": "SECTIONS",
    "subtitle": "tvos_settings_details_sections_subtitle",
    "subtitleText": "Reorder and toggle Cast, More Like This, Episodes, etc.",
    "title": "tvos_settings_details_sections",
@@ -1131,7 +1313,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "feature",
+   "leaf": "lay",
    "pages": [],
+   "section": "STREAMS",
    "subtitle": "tvos_settings_stream_list_subtitle",
    "subtitleText": "How the sources look when you open an episode or a film, with a live preview",
    "title": "tvos_settings_stream_list",
@@ -1142,8 +1326,10 @@
    "group": "tvos_settings_episode_spoilers",
    "groupText": "Episode Spoilers",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "settings_meta_blur_unwatched_episodes_description",
    "subtitleText": "Blur episode thumbnails until watched to avoid spoilers",
    "title": "settings_meta_blur_unwatched_episodes",
@@ -1156,8 +1342,10 @@
    "group": "tvos_settings_episode_spoilers",
    "groupText": "Episode Spoilers",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_hide_unwatched_descriptions_subtitle",
    "subtitleText": "Hide episode descriptions until watched to prevent plot spoilers",
    "title": "tvos_settings_hide_unwatched_descriptions",
@@ -1170,8 +1358,10 @@
    "group": "tvos_settings_episode_spoilers",
    "groupText": "Episode Spoilers",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_hide_unwatched_titles_subtitle",
    "subtitleText": "Replace unwatched episode titles with Episode numbers to avoid spoilers",
    "title": "tvos_settings_hide_unwatched_titles",
@@ -1184,8 +1374,10 @@
    "group": "tvos_settings_episode_spoilers",
    "groupText": "Episode Spoilers",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_reveal_next_episode_subtitle",
    "subtitleText": "Show spoilers for only the next episode after its predecessor is watched",
    "title": "tvos_settings_reveal_next_episode",
@@ -1198,6 +1390,7 @@
    "group": "tvos_settings_topshelf_group",
    "groupText": "Top Shelf",
    "kind": "toggle",
+   "leaf": "topshelf",
    "pages": [],
    "subtitle": "tvos_settings_topshelf_enabled_subtitle",
    "subtitleText": "Show dynamic cards above Nuvio on the Apple TV Home Screen",
@@ -1209,6 +1402,7 @@
    "group": "tvos_settings_topshelf_group",
    "groupText": "Top Shelf",
    "kind": "toggle",
+   "leaf": "topshelf",
    "pages": [],
    "subtitle": "tvos_settings_topshelf_episode_labels_subtitle",
    "subtitleText": "Show episode and time-left labels on Home Screen artwork",
@@ -1220,6 +1414,7 @@
    "group": "tvos_settings_topshelf_group",
    "groupText": "Top Shelf",
    "kind": "option",
+   "leaf": "topshelf",
    "pages": [],
    "subtitle": "tvos_settings_topshelf_style_subtitle",
    "subtitleText": "A full-screen carousel, or rows of cards or posters",
@@ -1231,6 +1426,7 @@
    "group": "tvos_settings_topshelf_group",
    "groupText": "Top Shelf",
    "kind": "toggle",
+   "leaf": "topshelf",
    "pages": [],
    "subtitle": "tvos_settings_topshelf_trailers_subtitle",
    "subtitleText": "Stay on a title and the carousel plays its trailer, in the best quality available",
@@ -1242,6 +1438,7 @@
    "group": "tvos_settings_topshelf_group",
    "groupText": "Top Shelf",
    "kind": "toggle",
+   "leaf": "topshelf",
    "pages": [],
    "subtitle": "tvos_settings_topshelf_merge_up_next_subtitle",
    "subtitleText": "One row, in the order Home shows them",
@@ -1253,6 +1450,7 @@
    "group": "tvos_settings_topshelf_group",
    "groupText": "Top Shelf",
    "kind": "toggle",
+   "leaf": "topshelf",
    "pages": [],
    "subtitle": "tvos_settings_topshelf_shuffle_up_next_subtitle",
    "subtitleText": "Randomize the order of Up Next titles to surface different content",
@@ -1262,7 +1460,9 @@
   {
    "category": "Integrations",
    "kind": "feature",
+   "leaf": "cd",
    "pages": [],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_addons_open_subtitle",
    "subtitleText": "Manage Stremio-compatible catalogs, streams, and subtitles",
    "title": "tvos_settings_add_ons",
@@ -1271,7 +1471,9 @@
   {
    "category": "Integrations",
    "kind": "feature",
+   "leaf": "cd",
    "pages": [],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_plugins_open_subtitle",
    "subtitleText": "JavaScript providers that run on this Apple TV, added from a manifest link",
    "title": "tvos_settings_plugins",
@@ -1282,7 +1484,9 @@
    "group": "tvos_settings_watch_progress_title",
    "groupText": "Continue Watching & Scrobbling",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [],
+   "section": "Sources",
    "subtitle": "tvos_settings_choose_the_source_for_resume_and_continu_53af657c",
    "subtitleText": "Choose the service for Resume and Continue Watching on Home",
    "title": "trakt_continue_watching_source_title",
@@ -1293,7 +1497,9 @@
    "group": "tvos_settings_watch_progress_title",
    "groupText": "Continue Watching & Scrobbling",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [],
+   "section": "Sources",
    "subtitle": "tvos_settings_nuvio_sync_scrobble_subtitle",
    "subtitleText": "Also save playback progress and watched episodes when another source is selected.",
    "title": "tvos_settings_nuvio_sync_scrobble",
@@ -1304,7 +1510,9 @@
    "group": "tvos_settings_watch_progress_title",
    "groupText": "Continue Watching & Scrobbling",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [],
+   "section": "Trakt features",
    "subtitle": "tvos_settings_trakt_scrobble_subtitle",
    "subtitleText": "Broadcast playback progress and watched updates to Trakt",
    "title": "tvos_settings_trakt_scrobble",
@@ -1315,7 +1523,9 @@
    "group": "tvos_settings_watch_progress_title",
    "groupText": "Continue Watching & Scrobbling",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [],
+   "section": "Simkl features",
    "subtitle": "tvos_settings_simkl_scrobble_subtitle",
    "subtitleText": "Broadcast playback progress and watched updates to Simkl",
    "title": "tvos_settings_simkl_scrobble",
@@ -1326,7 +1536,9 @@
    "group": "tvos_settings_watch_progress_title",
    "groupText": "Continue Watching & Scrobbling",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [],
+   "section": "MDBList features",
    "subtitle": "tvos_settings_mdblist_scrobble_subtitle",
    "subtitleText": "Broadcast playback progress and watched updates to MDBList",
    "title": "tvos_settings_mdblist_scrobble",
@@ -1337,7 +1549,9 @@
    "group": "tvos_settings_watch_progress_title",
    "groupText": "Continue Watching & Scrobbling",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [],
+   "section": "WeTrakr features",
    "subtitle": "tvos_settings_wetrakr_scrobble_subtitle",
    "subtitleText": "Broadcast playback progress and watched updates to WeTrakr",
    "title": "tvos_settings_wetrakr_scrobble",
@@ -1348,7 +1562,9 @@
    "group": "tvos_settings_watch_progress_title",
    "groupText": "Continue Watching & Scrobbling",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [],
+   "section": "Sources",
    "subtitle": "tvos_settings_trakt_library_source_subtitle",
    "subtitleText": "Choose which library to use for saving and viewing your collection",
    "title": "trakt_library_source_dialog_title",
@@ -1359,7 +1575,9 @@
    "group": "settings_simkl_title",
    "groupText": "Simkl",
    "kind": "text",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_client_id_subtitle",
    "subtitleText": "Create an API app at simkl.com/settings/developer — stored only on this Apple TV",
    "title": "tvos_settings_simkl_client_id_title",
@@ -1370,7 +1588,9 @@
    "group": "mdblist_trakt_title",
    "groupText": "Trakt",
    "kind": "text",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_client_id_subtitle",
    "subtitleText": "Create an API app at trakt.tv/oauth/applications",
    "title": "tvos_settings_trakt_client_id",
@@ -1381,7 +1601,9 @@
    "group": "mdblist_trakt_title",
    "groupText": "Trakt",
    "kind": "text",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_secret_optional",
    "subtitleText": "Leave blank for new (PKCE) Trakt apps — only legacy apps still use a secret",
    "title": "tvos_settings_trakt_client_secret_optional",
@@ -1392,7 +1614,9 @@
    "group": "mdblist_trakt_title",
    "groupText": "Trakt",
    "kind": "text",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_redirect_uri_subtitle",
    "subtitleText": "Must exactly match this app's registered Trakt redirect URI; used when refreshing tokens",
    "title": "tvos_settings_trakt_redirect_uri",
@@ -1403,7 +1627,9 @@
    "group": "tvos_settings_tracking_addons",
    "groupText": "Tracking Add-ons",
    "kind": "action",
+   "leaf": "trk",
    "pages": [],
+   "section": "Tracking Add-ons",
    "subtitle": "tvos_settings_manage_tracking_addons_subtitle",
    "subtitleText": "Choose which add-ons receive your watch activity, and see why an add-on isn't listed",
    "title": "tvos_settings_manage_tracking_addons",
@@ -1414,7 +1640,9 @@
    "group": "nav_surprise_me",
    "groupText": "Surprise Me",
    "kind": "action",
+   "leaf": "cd",
    "pages": [],
+   "section": "DISCOVERY",
    "subtitle": "surprise_me_integration_action_subtitle",
    "subtitleText": "Learns from your history and trackers, finds titles on TMDB, and can use your own AI key",
    "title": "nav_surprise_me",
@@ -1425,7 +1653,9 @@
    "group": "settings_ai_subtitles_title",
    "groupText": "AI Subtitles",
    "kind": "action",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "Subtitles",
    "subtitle": "tvos_settings_ai_subtitles_action_subtitle",
    "subtitleText": "Uses your selected provider only while you watch; original subtitles stay visible until each translation is ready",
    "title": "settings_ai_subtitles_action_title",
@@ -1436,7 +1666,9 @@
    "group": "tvos_integrations_metadata",
    "groupText": "Metadata Providers",
    "kind": "action",
+   "leaf": "int",
    "pages": [],
+   "section": "INTEGRATIONS",
    "subtitle": "tvos_settings_tmdb_integration_subtitle",
    "subtitleText": "Get an API key at themoviedb.org/settings/api",
    "title": "settings_tmdb_title",
@@ -1447,7 +1679,9 @@
    "group": "tvos_integrations_metadata",
    "groupText": "Metadata Providers",
    "kind": "action",
+   "leaf": "int",
    "pages": [],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anime_integrations_subtitle",
    "subtitleText": "AniList and MyAnimeList: catalogs, lists, ratings, and anime ids for add-ons",
    "title": "settings_anime_integrations",
@@ -1458,7 +1692,9 @@
    "group": "tvos_integrations_metadata",
    "groupText": "Metadata Providers",
    "kind": "action",
+   "leaf": "int",
    "pages": [],
+   "section": "INTEGRATIONS",
    "subtitle": "tvos_settings_mdblist_integration_subtitle",
    "subtitleText": "Get a free API key at mdblist.com/preferences for ratings and artwork badges",
    "title": "settings_mdblist_ratings_title",
@@ -1469,8 +1705,10 @@
    "group": "tvos_integrations_debrid",
    "groupText": "Debrid",
    "kind": "toggle",
+   "leaf": "cs",
    "pages": [],
    "quickToggle": false,
+   "section": "CONNECTED SERVICES",
    "subtitle": "debrid_cloud_library_description",
    "subtitleText": "Browse and play files already in your connected accounts.",
    "title": "debrid_cloud_library",
@@ -1483,8 +1721,10 @@
    "group": "tvos_integrations_debrid",
    "groupText": "Debrid",
    "kind": "toggle",
+   "leaf": "cs",
    "pages": [],
    "quickToggle": false,
+   "section": "CONNECTED SERVICES",
    "subtitle": "debrid_enable_subtitle",
    "subtitleText": "Ask a connected service for playable links when a result needs it. This may add the item to that service.",
    "title": "debrid_enable_title",
@@ -1497,7 +1737,9 @@
    "group": "tvos_integrations_debrid",
    "groupText": "Debrid",
    "kind": "choice",
+   "leaf": "cs",
    "pages": [],
+   "section": "CONNECTED SERVICES",
    "subtitle": "debrid_resolve_with_description",
    "subtitleText": "Choose which connected account handles playable links.",
    "title": "debrid_resolve_with",
@@ -1510,7 +1752,9 @@
    "group": "tvos_integrations_debrid",
    "groupText": "Debrid",
    "kind": "action",
+   "leaf": "cs",
    "pages": [],
+   "section": "ACCOUNTS",
    "subtitle": "tvos_settings_real_debrid_qr_subtitle",
    "subtitleText": "Scan the QR and approve on real-debrid.com",
    "title": "tvos_settings_real_debrid",
@@ -1521,7 +1765,9 @@
    "group": "tvos_integrations_debrid",
    "groupText": "Debrid",
    "kind": "action",
+   "leaf": "cs",
    "pages": [],
+   "section": "ACCOUNTS",
    "subtitle": "tvos_settings_link_your_torbox_account_in_the_browser",
    "subtitleText": "Link your TorBox account in the browser",
    "title": "tvos_settings_torbox",
@@ -1532,7 +1778,9 @@
    "group": "tvos_integrations_debrid",
    "groupText": "Debrid",
    "kind": "action",
+   "leaf": "cs",
    "pages": [],
+   "section": "ACCOUNTS",
    "title": "tvos_settings_premiumize",
    "titleText": "Premiumize"
   },
@@ -1541,7 +1789,9 @@
    "group": "tvos_settings_p2p_title",
    "groupText": "P2P BitTorrent",
    "kind": "toggle",
+   "leaf": "pbP2p",
    "pages": [],
+   "section": "P2P STREAMING",
    "subtitle": "tvos_settings_p2p_enabled_subtitle",
    "subtitleText": "Stream raw torrents directly on Apple TV without an external server or Debrid.",
    "title": "tvos_settings_p2p_enabled_title",
@@ -1552,7 +1802,9 @@
    "group": "tvos_settings_p2p_title",
    "groupText": "P2P BitTorrent",
    "kind": "toggle",
+   "leaf": "pbP2p",
    "pages": [],
+   "section": "P2P STREAMING",
    "subtitle": "tvos_settings_p2p_hide_stats_subtitle",
    "subtitleText": "Hide live peer/seed count and download speeds during buffering and playback.",
    "title": "tvos_settings_p2p_hide_stats_title",
@@ -1563,7 +1815,9 @@
    "group": "tvos_settings_p2p_title",
    "groupText": "P2P BitTorrent",
    "kind": "stepper",
+   "leaf": "pbP2p",
    "pages": [],
+   "section": "P2P STREAMING",
    "subtitle": "tvos_settings_p2p_cache_limit_subtitle",
    "subtitleText": "Maximum disk storage allocated for buffering and cached torrent chunks.",
    "title": "tvos_settings_p2p_cache_limit_title",
@@ -1574,7 +1828,9 @@
    "group": "tvos_settings_p2p_title",
    "groupText": "P2P BitTorrent",
    "kind": "action",
+   "leaf": "pbP2p",
    "pages": [],
+   "section": "P2P STREAMING",
    "subtitle": "tvos_settings_p2p_clear_cache_subtitle",
    "subtitleText": "Delete cached torrent chunks from disk.",
    "title": "tvos_settings_p2p_clear_cache_title",
@@ -1585,9 +1841,11 @@
    "group": "settings_anime_integrations_services",
    "groupText": "Services",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_integration_subtitle",
    "subtitleText": "Anime catalogs, search and details straight from AniList, with AniList ids for add-ons",
    "title": null,
@@ -1598,10 +1856,12 @@
    "group": null,
    "groupText": "Kitsu",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_enable_subtitle",
    "subtitleText": "Kitsu catalogs, search and titles (kitsu:ID)",
    "title": "settings_kitsu_enable",
@@ -1612,10 +1872,12 @@
    "group": null,
    "groupText": "Kitsu",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_score_subtitle",
    "subtitleText": "Kitsu's average score beside the other ratings, for anime from Cinemeta, AniList and MyAnimeList too. Works with Kitsu off; order it in Rating Providers & Order",
    "title": "settings_kitsu_score",
@@ -1626,10 +1888,12 @@
    "group": "settings_kitsu_section_titles",
    "groupText": "Kitsu Titles",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_catalogs_subtitle",
    "subtitleText": "Trending, airing, popular, top rated, seasons, types, genres and your lists as Home rows",
    "title": "settings_kitsu_catalogs",
@@ -1640,10 +1904,12 @@
    "group": "settings_kitsu_section_titles",
    "groupText": "Kitsu Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_search_subtitle",
    "subtitleText": "Anime from Kitsu among the search results",
    "title": "settings_kitsu_search",
@@ -1654,10 +1920,12 @@
    "group": "settings_kitsu_section_titles",
    "groupText": "Kitsu Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_convert_ids_subtitle",
    "subtitleText": "Add-ons without kitsu ids get anilist:ID:episode, mal:ID:episode, or the IMDb id with TheTVDB's season and episode. Shared with AniList",
    "title": "settings_anilist_convert_ids",
@@ -1668,10 +1936,12 @@
    "group": "settings_kitsu_section_titles",
    "groupText": "Kitsu Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_find_in_menu_subtitle",
    "subtitleText": "In a card's long-press menu: an anime from Cinemeta or TMDB, or an AniList or MyAnimeList title, opens as the Kitsu title it maps to",
    "title": "settings_kitsu_find_in_menu",
@@ -1682,10 +1952,12 @@
    "group": "settings_kitsu_section_titles",
    "groupText": "Kitsu Titles",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_shared_subtitle",
    "subtitleText": "Shared with AniList",
    "title": "settings_anilist_title_language",
@@ -1696,10 +1968,12 @@
    "group": "settings_kitsu_section_titles",
    "groupText": "Kitsu Titles",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_seasons_subtitle",
    "subtitleText": "One Title: a series with a tab per Kitsu entry, joined by Kitsu's prequels and sequels. Each Entry: every season on its own. Shared with AniList",
    "title": "settings_anilist_seasons",
@@ -1710,10 +1984,12 @@
    "group": "settings_kitsu_section_titles",
    "groupText": "Kitsu Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_episode_details_subtitle",
    "subtitleText": "From api.ani.zip through the AniList entry it maps to. Shared with AniList",
    "title": "settings_anilist_episode_details",
@@ -1724,10 +2000,12 @@
    "group": "settings_kitsu_section_titles",
    "groupText": "Kitsu Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_adult_subtitle",
    "subtitleText": "Show titles Kitsu rates as adult",
    "title": "settings_anilist_adult",
@@ -1738,10 +2016,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_scrobble_subtitle",
    "subtitleText": "Watching, and Completed after the last episode",
    "title": "settings_kitsu_scrobble",
@@ -1752,10 +2032,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_details_button_subtitle",
    "subtitleText": "Your status and score of the title in your Kitsu library",
    "title": "settings_kitsu_details_button",
@@ -1766,10 +2048,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "text",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_user_subtitle",
    "subtitleText": "Your Kitsu account (kitsu.app)",
    "title": "settings_kitsu_user",
@@ -1780,10 +2064,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "text",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_password_subtitle",
    "subtitleText": "Used once to log in, never kept",
    "title": "settings_kitsu_password",
@@ -1794,10 +2080,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_kitsu_log_in",
    "titleText": "Log In"
   },
@@ -1806,10 +2094,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_mal_status_titles",
    "titleText": "Last Title or Search"
   },
@@ -1818,10 +2108,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_kitsu_status_service",
    "titleText": "Kitsu"
   },
@@ -1830,10 +2122,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_test",
    "titleText": "Test Connection"
   },
@@ -1842,10 +2136,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_clear_cache_subtitle",
    "subtitleText": "Ask Kitsu again for everything (AniList's and MAL's saved answers too)",
    "title": "settings_anilist_clear_cache",
@@ -1856,10 +2152,12 @@
    "group": null,
    "groupText": "MyAnimeList",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_enable_subtitle",
    "subtitleText": "MAL catalogs, lists and scores",
    "title": "settings_mal_enable",
@@ -1870,10 +2168,12 @@
    "group": "settings_mal_section_titles",
    "groupText": "MyAnimeList Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_titles_subtitle",
    "subtitleText": "MAL catalogs and search open MAL's titles (mal:ID): seasons, episodes, cast and recommendations from MyAnimeList; add-ons with the mal prefix are asked with mal:ID:episode. Off: they open as the AniList titles they map to",
    "title": "settings_mal_titles",
@@ -1884,10 +2184,12 @@
    "group": "settings_mal_section_titles",
    "groupText": "MyAnimeList Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_search_subtitle",
    "subtitleText": "Anime from MyAnimeList among the search results",
    "title": "settings_mal_search",
@@ -1898,10 +2200,12 @@
    "group": "settings_mal_section_titles",
    "groupText": "MyAnimeList Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_find_in_menu_subtitle",
    "subtitleText": "In a card's long-press menu: an anime from Cinemeta or TMDB, or an AniList title, opens as the MyAnimeList title it maps to",
    "title": "settings_mal_find_in_menu",
@@ -1912,10 +2216,12 @@
    "group": "settings_mal_section_titles",
    "groupText": "MyAnimeList Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_convert_ids_subtitle",
    "subtitleText": "Add-ons without mal ids get anilist:ID:episode, kitsu:ID:episode, or the IMDb id with TheTVDB's season and episode. An episode that can't be placed isn't asked by IMDb. Shared with AniList",
    "title": "settings_anilist_convert_ids",
@@ -1926,10 +2232,12 @@
    "group": "settings_mal_section_titles",
    "groupText": "MyAnimeList Titles",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_shared_subtitle",
    "subtitleText": "Shared with AniList",
    "title": "settings_anilist_title_language",
@@ -1940,10 +2248,12 @@
    "group": "settings_mal_section_titles",
    "groupText": "MyAnimeList Titles",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_seasons_subtitle",
    "subtitleText": "One Title: a series with a tab per MAL entry, joined by MAL's prequels and sequels. Each Entry: every season on its own. Shared with AniList",
    "title": "settings_anilist_seasons",
@@ -1954,10 +2264,12 @@
    "group": "settings_mal_section_titles",
    "groupText": "MyAnimeList Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_episode_details_subtitle",
    "subtitleText": "From api.ani.zip by MAL id, with backgrounds and logos from TheTVDB, TMDB or Metahub. Shared with AniList",
    "title": "settings_anilist_episode_details",
@@ -1968,10 +2280,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_mal_status_titles",
    "titleText": "Last Title or Search"
   },
@@ -1980,10 +2294,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_mal_status_service",
    "titleText": "Tenrai and MAL API"
   },
@@ -1992,10 +2308,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_test",
    "titleText": "Test Connection"
   },
@@ -2004,10 +2322,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_clear_cache_subtitle",
    "subtitleText": "Ask Tenrai again for everything (AniList's saved answers too)",
    "title": "settings_anilist_clear_cache",
@@ -2018,10 +2338,12 @@
    "group": "settings_mal_section_ratings",
    "groupText": "Ratings",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_series_score_subtitle",
    "subtitleText": "MAL's score straight from MAL instead of MDBList's copy (MDBList's when MAL has none). Works with MyAnimeList off",
    "title": "settings_mal_series_score",
@@ -2032,10 +2354,12 @@
    "group": "settings_mal_section_ratings",
    "groupText": "Ratings",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_episode_ratings_subtitle",
    "subtitleText": "Each episode's MyAnimeList score (1–5) on episode cards, for AniList anime and anime from Cinemeta. Works with MyAnimeList off",
    "title": "settings_mal_episode_ratings",
@@ -2046,10 +2370,12 @@
    "group": "settings_mal_section_ratings",
    "groupText": "Ratings",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_reviews_subtitle",
    "subtitleText": "MAL's reviews in an anime's details, whichever catalog it is from (AniList, MAL, Kitsu, Cinemeta). Works with MAL off",
    "title": "settings_mal_reviews",
@@ -2060,10 +2386,12 @@
    "group": "settings_mal_section_home",
    "groupText": "Home",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_catalogs_subtitle",
    "subtitleText": "Top lists, seasons, airing days, genres, themes, studios, sources, dubs, streaming services and your lists",
    "title": "settings_mal_catalogs",
@@ -2074,10 +2402,12 @@
    "group": "settings_mal_section_home",
    "groupText": "Home",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_adult_subtitle",
    "subtitleText": "Show titles MAL rates as adult",
    "title": "settings_anilist_adult",
@@ -2088,10 +2418,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_scrobble_subtitle",
    "subtitleText": "After an episode is watched to the end, or marked in details. Progress only goes forward",
    "title": "settings_anilist_scrobble",
@@ -2102,10 +2434,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_plus_status_subtitle",
    "subtitleText": "What the library \"+\" writes to your MAL list; taken off again only while it is still that",
    "title": "settings_mal_plus_status",
@@ -2116,10 +2450,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_details_button_subtitle",
    "subtitleText": "Your MAL status beside Play: change it, score or remove the title",
    "title": "settings_mal_details_button",
@@ -2130,10 +2466,12 @@
    "group": "settings_anilist_section_account",
    "groupText": "Account",
    "kind": "text",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_client_id_subtitle",
    "subtitleText": "myanimelist.net/apiconfig → Create ID, App Type \"other\", with the App Redirect URL below",
    "title": "settings_anilist_client_id",
@@ -2144,10 +2482,12 @@
    "group": "settings_anilist_setup_title",
    "groupText": "AniList",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_enable_subtitle",
    "subtitleText": "Catalogs, search and details of anime from AniList",
    "title": "settings_anilist_enable",
@@ -2158,10 +2498,12 @@
    "group": "settings_anilist_setup_title",
    "groupText": "AniList",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_score_subtitle",
    "subtitleText": "AniList's average score beside the other ratings, for anime from Cinemeta too. Works with AniList off; order it in Rating Providers & Order",
    "title": "settings_anilist_score",
@@ -2172,10 +2514,12 @@
    "group": "settings_anilist_setup_title",
    "groupText": "AniList",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_reviews_subtitle",
    "subtitleText": "AniList's reviews in an anime's details, whichever catalog it is from (AniList, MAL, Kitsu, Cinemeta). Works with AniList off",
    "title": "settings_anilist_reviews",
@@ -2186,10 +2530,12 @@
    "group": "settings_anilist_setup_title",
    "groupText": "AniList",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_other_addons_subtitle",
    "subtitleText": "Add-ons without anilist ids get kitsu:ID:episode, or the IMDb id with TheTVDB's season and episode. An episode that can't be placed isn't asked by IMDb",
    "title": "settings_anilist_convert_ids",
@@ -2200,10 +2546,12 @@
    "group": "settings_anilist_section_titles",
    "groupText": "Titles",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_title_language_subtitle",
    "subtitleText": "Romaji, English or the original Japanese title",
    "title": "settings_anilist_title_language",
@@ -2214,10 +2562,12 @@
    "group": "settings_anilist_section_titles",
    "groupText": "Titles",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_seasons_subtitle",
    "subtitleText": "One Title: a series with a tab per AniList entry. Each Entry: every season on its own, as on AniList. Progress is kept per choice.",
    "title": "settings_anilist_seasons",
@@ -2228,10 +2578,12 @@
    "group": "settings_anilist_section_titles",
    "groupText": "Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_episode_details_subtitle",
    "subtitleText": "From api.ani.zip, where AniList has none, with backgrounds and logos from TheTVDB, TMDB or Metahub",
    "title": "settings_anilist_episode_details",
@@ -2242,10 +2594,12 @@
    "group": "settings_anilist_section_titles",
    "groupText": "Titles",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_adult_subtitle",
    "subtitleText": "Show titles AniList marks as adult",
    "title": "settings_anilist_adult",
@@ -2256,10 +2610,12 @@
    "group": "settings_anilist_section_discover",
    "groupText": "Home and Search",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_catalogs_subtitle",
    "subtitleText": "Which AniList catalogs are on Home: overviews, formats, genres, tags, countries, sources, studios and your lists",
    "title": "settings_anilist_catalogs",
@@ -2270,10 +2626,12 @@
    "group": "settings_anilist_section_discover",
    "groupText": "Home and Search",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_search_subtitle",
    "subtitleText": "Anime from AniList among the search results",
    "title": "settings_anilist_search",
@@ -2284,10 +2642,12 @@
    "group": "settings_anilist_section_discover",
    "groupText": "Home and Search",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_hide_duplicates_subtitle",
    "subtitleText": "Leave out Cinemeta's copy of an anime that AniList found too",
    "title": "settings_anilist_hide_duplicates",
@@ -2298,10 +2658,12 @@
    "group": "settings_anilist_section_discover",
    "groupText": "Home and Search",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_find_in_menu_subtitle",
    "subtitleText": "In a card's long-press menu: an anime from Cinemeta or TMDB, or a MyAnimeList title, opens as the AniList title it maps to",
    "title": "settings_anilist_find_in_menu",
@@ -2312,20 +2674,24 @@
    "group": "settings_anilist_section_addons",
    "groupText": "Add-ons and Offline Tables",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_offline_tables",
    "titleText": "Offline Tables"
   },
   {
    "category": "Integrations",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_scrobble_subtitle",
    "subtitleText": "After an episode is watched to the end, or marked in details. Progress only goes forward",
    "title": "settings_anilist_scrobble",
@@ -2334,10 +2700,12 @@
   {
    "category": "Integrations",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_scrobble_cinemeta_subtitle",
    "subtitleText": "Found on AniList by TMDB/IMDb id and air date, never by name",
    "title": "settings_anilist_scrobble_cinemeta",
@@ -2346,10 +2714,12 @@
   {
    "category": "Integrations",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_plus_status_subtitle",
    "subtitleText": "What the library \"+\" writes to your AniList list; taken off again only while it is still that",
    "title": "settings_anilist_plus_status",
@@ -2358,10 +2728,12 @@
   {
    "category": "Integrations",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_details_button_subtitle",
    "subtitleText": "Your list status beside Play: change it, score, favourite or remove the title",
    "title": "settings_anilist_details_button",
@@ -2370,10 +2742,12 @@
   {
    "category": "Integrations",
    "kind": "text",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_client_id_subtitle_phone",
    "subtitleText": "anilist.co → Settings → Developer → Create New Client, with the Redirect URL below",
    "title": "settings_anilist_client_id",
@@ -2382,10 +2756,12 @@
   {
    "category": "Integrations",
    "kind": "text",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_token_paste_subtitle",
    "subtitleText": "From a client whose Redirect URL is https://anilist.co/api/v2/oauth/pin. The number after the dots is its length: about 1,000",
    "title": "settings_anilist_token_paste",
@@ -2394,10 +2770,12 @@
   {
    "category": "Integrations",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_log_in",
    "titleText": "Log In"
   },
@@ -2406,10 +2784,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_status",
    "titleText": "AniList"
   },
@@ -2418,10 +2798,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_status_home",
    "titleText": "Home Rows"
   },
@@ -2430,10 +2812,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_status_search",
    "titleText": "Search"
   },
@@ -2442,10 +2826,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_status_reviews",
    "titleText": "Reviews"
   },
@@ -2454,10 +2840,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_status_account",
    "titleText": "Your List"
   },
@@ -2466,10 +2854,12 @@
    "group": "settings_anilist_section_status",
    "groupText": "Status",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "title": "settings_anilist_test",
    "titleText": "Test Connection"
   },
@@ -2478,10 +2868,12 @@
    "group": "settings_anilist_section_cache",
    "groupText": "Saved Answers",
    "kind": "action",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_clear_cache_subtitle",
    "subtitleText": "Ask AniList again for everything. Done by itself after each app update",
    "title": "settings_anilist_clear_cache",
@@ -2492,9 +2884,11 @@
    "group": "settings_tmdb_setup_title",
    "groupText": "TMDB Setup",
    "kind": "text",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_api_key_subtitle",
    "subtitleText": "Paste the key from TMDB, or set it in Nuvio on another device: it syncs with your account",
    "title": "settings_tmdb_api_key",
@@ -2505,10 +2899,12 @@
    "group": "settings_tmdb_setup_title",
    "groupText": "TMDB Setup",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_enable_subtitle",
    "subtitleText": "Use TMDB to enrich add-on metadata",
    "title": "settings_tmdb_enable",
@@ -2521,9 +2917,11 @@
    "group": "settings_tmdb_section_localization",
    "groupText": "Localization",
    "kind": "choice",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "tmdb_language_subtitle",
    "subtitleText": "TMDB metadata language for titles and descriptions",
    "title": "settings_tmdb_preferred_language",
@@ -2534,10 +2932,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_home_enrichment_description",
    "subtitleText": "Apply TMDB metadata translations and artwork to Home catalogs",
    "title": "settings_tmdb_module_home_enrichment",
@@ -2550,10 +2950,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_trailers_description",
    "subtitleText": "Trailer candidates from TMDB videos",
    "title": "settings_tmdb_module_trailers",
@@ -2566,10 +2968,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_artwork_description",
    "subtitleText": "Artwork images from TMDB",
    "title": "settings_tmdb_module_artwork",
@@ -2582,10 +2986,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_basic_info_description",
    "subtitleText": "Description, genres, and rating from TMDB",
    "title": "settings_tmdb_module_basic_info",
@@ -2598,10 +3004,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_details_description",
    "subtitleText": "Runtime, status, country, and language from TMDB",
    "title": "settings_tmdb_module_details",
@@ -2614,10 +3022,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_credits_description",
    "subtitleText": "Cast, director, and writer from TMDB",
    "title": "settings_tmdb_module_credits",
@@ -2630,10 +3040,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_production_companies_description",
    "subtitleText": "Production companies from TMDB",
    "title": "settings_tmdb_module_production_companies",
@@ -2646,10 +3058,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_networks_description",
    "subtitleText": "Networks with logos from TMDB",
    "title": "settings_tmdb_module_networks",
@@ -2662,10 +3076,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_episodes_description",
    "subtitleText": "Episode titles, overviews, thumbnails, and runtime from TMDB",
    "title": "settings_tmdb_module_episodes",
@@ -2678,10 +3094,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_season_posters_description",
    "subtitleText": "Use TMDB season posters for series",
    "title": "settings_tmdb_module_season_posters",
@@ -2694,10 +3112,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_more_like_this_description",
    "subtitleText": "TMDB recommendations on the details page",
    "title": "settings_tmdb_module_more_like_this",
@@ -2710,10 +3130,12 @@
    "group": "settings_tmdb_section_modules",
    "groupText": "Modules",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_module_collections_description",
    "subtitleText": "TMDB movie collections in release order",
    "title": "settings_tmdb_module_collections",
@@ -2726,9 +3148,11 @@
    "group": "settings_mdblist_setup_title",
    "groupText": "MDBList Setup",
    "kind": "text",
+   "leaf": "int",
    "pages": [
     "mdbList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mdblist_api_key_subtitle",
    "subtitleText": "Optional with a connected account. Set here or in Nuvio on another device: it syncs with your account",
    "title": "settings_mdblist_api_key",
@@ -2739,10 +3163,12 @@
    "group": "settings_mdblist_setup_title",
    "groupText": "MDBList Setup",
    "kind": "toggle",
+   "leaf": "int",
    "pages": [
     "mdbList"
    ],
    "quickToggle": false,
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mdblist_enable_ratings_subtitle",
    "subtitleText": "Show ratings from IMDb, TMDB, Rotten Tomatoes, and more",
    "title": "settings_mdblist_enable_ratings",
@@ -2794,9 +3220,11 @@
    "group": "surprise_me_group_tab",
    "groupText": "Tab",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "subtitle": "surprise_me_show_tab_subtitle",
    "subtitleText": "Off by default. You are asked before it turns on.",
    "title": "surprise_me_show_tab",
@@ -2807,9 +3235,11 @@
    "group": "surprise_me_group_sources",
    "groupText": "Where suggestions come from",
    "kind": "option",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "subtitle": "surprise_me_content_subtitle",
    "subtitleText": "With both, you get more of what you watch most",
    "title": "surprise_me_content",
@@ -2820,10 +3250,12 @@
    "group": "surprise_me_group_sources",
    "groupText": "Where suggestions come from",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
    "quickToggle": true,
+   "section": "DISCOVERY",
    "subtitle": "surprise_me_use_trackers_subtitle",
    "subtitleText": "Refresh Trakt, Simkl, MDBList and WeTrakr history when the tab opens, at most every 30 minutes",
    "title": "surprise_me_use_trackers",
@@ -2836,10 +3268,12 @@
    "group": "surprise_me_group_sources",
    "groupText": "Where suggestions come from",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
    "quickToggle": false,
+   "section": "DISCOVERY",
    "title": "surprise_me_use_tmdb",
    "titleText": "Find titles on TMDB",
    "valueDefault": true,
@@ -2850,9 +3284,11 @@
    "group": "surprise_me_group_ai",
    "groupText": "AI (optional)",
    "kind": "option",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "title": "surprise_me_ai_provider",
    "titleText": "AI Provider"
   },
@@ -2861,9 +3297,11 @@
    "group": "surprise_me_group_ai",
    "groupText": "AI (optional)",
    "kind": "option",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "title": "surprise_me_ai_model",
    "titleText": "Model"
   },
@@ -2872,10 +3310,12 @@
    "group": "ai_catalog_group",
    "groupText": "For You rows",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
    "quickToggle": false,
+   "section": "DISCOVERY",
    "subtitle": "ai_catalog_movies_toggle_subtitle",
    "subtitleText": "A row of movies picked for you",
    "title": "ai_catalog_movies_toggle",
@@ -2888,10 +3328,12 @@
    "group": "ai_catalog_group",
    "groupText": "For You rows",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
    "quickToggle": false,
+   "section": "DISCOVERY",
    "subtitle": "ai_catalog_series_toggle_subtitle",
    "subtitleText": "A row of series picked for you",
    "title": "ai_catalog_series_toggle",
@@ -2904,10 +3346,12 @@
    "group": "ai_catalog_group",
    "groupText": "For You rows",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
    "quickToggle": false,
+   "section": "DISCOVERY",
    "subtitle": "ai_catalog_anime_movies_toggle_subtitle",
    "subtitleText": "A row of anime films picked for you",
    "title": "ai_catalog_anime_movies_toggle",
@@ -2920,10 +3364,12 @@
    "group": "ai_catalog_group",
    "groupText": "For You rows",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
    "quickToggle": false,
+   "section": "DISCOVERY",
    "subtitle": "ai_catalog_anime_series_toggle_subtitle",
    "subtitleText": "A row of anime series picked for you",
    "title": "ai_catalog_anime_series_toggle",
@@ -2936,9 +3382,11 @@
    "group": "ai_catalog_group",
    "groupText": "For You rows",
    "kind": "action",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "title": "ai_catalog_refresh",
    "titleText": "Refresh now"
   },
@@ -2947,9 +3395,11 @@
    "group": "settings_ai_subtitles_group_provider",
    "groupText": "AI Provider",
    "kind": "option",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
+   "section": "Subtitles",
    "subtitle": "settings_ai_subtitles_provider_subtitle",
    "subtitleText": "Choose where subtitle text is translated",
    "title": "settings_ai_subtitles_provider",
@@ -2960,9 +3410,11 @@
    "group": "settings_ai_subtitles_group_provider",
    "groupText": "AI Provider",
    "kind": "option",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
+   "section": "Subtitles",
    "subtitle": "settings_ai_subtitles_gemini_model_subtitle",
    "subtitleText": "Compact Gemini and Gemma models keep translations fast and affordable",
    "title": "settings_ai_subtitles_gemini_model",
@@ -2973,9 +3425,11 @@
    "group": "settings_ai_subtitles_group_provider",
    "groupText": "AI Provider",
    "kind": "option",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
+   "section": "Subtitles",
    "subtitle": "settings_ai_subtitles_openrouter_model_choose",
    "subtitleText": "Choose which model translates subtitles",
    "title": "settings_ai_subtitles_openrouter_model",
@@ -2986,10 +3440,12 @@
    "group": "settings_ai_subtitles_group_provider",
    "groupText": "AI Provider",
    "kind": "toggle",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
    "quickToggle": false,
+   "section": "Subtitles",
    "subtitle": "settings_ai_subtitles_enable_subtitle",
    "subtitleText": "Off by default. When off, no subtitle text leaves this Apple TV.",
    "title": "settings_ai_subtitles_enable",
@@ -3002,9 +3458,11 @@
    "group": "settings_ai_subtitles_group_translation",
    "groupText": "Translation",
    "kind": "option",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
+   "section": "Subtitles",
    "subtitle": "settings_ai_subtitles_translate_to_subtitle",
    "subtitleText": "Preferred Subtitle follows the first preferred subtitle language",
    "title": "settings_ai_subtitles_translate_to",
@@ -3017,10 +3475,12 @@
    "group": "settings_ai_subtitles_group_translation",
    "groupText": "Translation",
    "kind": "toggle",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
    "quickToggle": false,
+   "section": "Subtitles",
    "subtitle": "settings_ai_subtitles_auto_select_subtitle",
    "subtitleText": "Start translating automatically on compatible playback",
    "title": "settings_ai_subtitles_auto_select",
@@ -3033,10 +3493,12 @@
    "group": "settings_ai_subtitles_group_translation",
    "groupText": "Translation",
    "kind": "toggle",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
    "quickToggle": false,
+   "section": "Subtitles",
    "subtitle": "settings_ai_subtitles_strip_annotations_subtitle",
    "subtitleText": "Remove sound and music annotations from translated text",
    "title": "settings_ai_subtitles_strip_annotations",
@@ -3047,7 +3509,9 @@
   {
    "category": "Integrations",
    "kind": "action",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_settings_subtitle",
    "subtitleText": "Account status, watched statistics, library, progress, comments, and recommendations",
    "title": "tvos_settings_trakt_settings_title",
@@ -3058,9 +3522,11 @@
    "group": "tvos_settings_watch_stats",
    "groupText": "Watch Stats",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_refresh_trakt_user_info_and_cached_stats",
    "subtitleText": "Refresh Trakt watch progress, account information, and watch stats",
    "title": "tvos_settings_sync_now",
@@ -3071,9 +3537,11 @@
    "group": "tvos_settings_trakt_features",
    "groupText": "Trakt Features",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_scrobble_sheet_subtitle",
    "subtitleText": "Send playback progress and watched updates to your Trakt account",
    "title": "tvos_settings_trakt_scrobble",
@@ -3084,9 +3552,11 @@
    "group": "tvos_settings_trakt_features",
    "groupText": "Trakt Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_library_source_subtitle",
    "subtitleText": "Choose which library to use for saving and viewing your collection",
    "title": "trakt_library_source_dialog_title",
@@ -3097,9 +3567,11 @@
    "group": "tvos_settings_trakt_features",
    "groupText": "Trakt Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_choose_the_source_for_resume_and_continu_53af657c",
    "subtitleText": "Choose the source for Resume, Continue Watching, and watched updates",
    "title": "trakt_watch_progress_dialog_title",
@@ -3110,9 +3582,11 @@
    "group": "tvos_settings_trakt_features",
    "groupText": "Trakt Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_show_trakt_reviews_on_metadata_screens",
    "subtitleText": "Show Trakt reviews on metadata screens",
    "title": "trakt_comments_dialog_title",
@@ -3123,9 +3597,11 @@
    "group": "tvos_settings_trakt_features",
    "groupText": "Trakt Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_recommendation_source_for_related_titles",
    "subtitleText": "Choose where recommendations come from on detail pages",
    "title": "tmdb_more_like_this_title",
@@ -3136,9 +3612,11 @@
    "group": "account_login",
    "groupText": "Account Login",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_remove_this_profile_s_trakt_tokens_from__60ff1f28",
    "subtitleText": "Remove this profile's Trakt tokens from this Apple TV",
    "title": "debrid_disconnect",
@@ -3147,7 +3625,9 @@
   {
    "category": "Integrations",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [],
+   "section": "Sources",
    "subtitle": "tvos_settings_continue_watching_window_subtitle",
    "subtitleText": "Choose how much activity appears in Continue Watching",
    "title": "trakt_continue_watching_window",
@@ -3156,7 +3636,9 @@
   {
    "category": "Integrations",
    "kind": "action",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_account_subtitle",
    "subtitleText": "View the connected account or disconnect this profile",
    "title": "tvos_settings_simkl_account_title",
@@ -3165,7 +3647,9 @@
   {
    "category": "Integrations",
    "kind": "action",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_account_subtitle",
    "subtitleText": "Manage playback, watched history, and the connected account.",
    "title": "tvos_settings_mdblist_account",
@@ -3176,9 +3660,11 @@
    "group": "tvos_settings_watch_stats",
    "groupText": "Watch Stats",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_sync_watch_stats_subtitle",
    "subtitleText": "Refresh MDBList watch progress, account information, and watch stats",
    "title": "tvos_settings_sync_now",
@@ -3189,9 +3675,11 @@
    "group": "tvos_settings_mdblist_features",
    "groupText": "MDBList Features",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_scrobble_sheet_subtitle",
    "subtitleText": "Send playback progress and watched updates to your MDBList account",
    "title": "tvos_settings_mdblist_scrobble",
@@ -3202,9 +3690,11 @@
    "group": "tvos_settings_mdblist_features",
    "groupText": "MDBList Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_library_source_subtitle",
    "subtitleText": "Use MDBList collection and watchlist as your Nuvio library",
    "title": "trakt_library_source_dialog_title",
@@ -3215,9 +3705,11 @@
    "group": "tvos_settings_mdblist_features",
    "groupText": "MDBList Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_watch_progress_subtitle",
    "subtitleText": "Use MDBList for remote playback progress and watched updates",
    "title": "trakt_watch_progress_dialog_title",
@@ -3228,9 +3720,11 @@
    "group": "account_login",
    "groupText": "Account Login",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_disconnect_subtitle",
    "subtitleText": "Remove this profile's MDBList tokens from this Apple TV",
    "title": "debrid_disconnect",
@@ -3241,9 +3735,11 @@
    "group": "tvos_settings_watch_stats",
    "groupText": "Watch Stats",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_sync_watch_stats_subtitle",
    "subtitleText": "Refresh Simkl watch progress, account information, and watch stats",
    "title": "tvos_settings_sync_now",
@@ -3254,9 +3750,11 @@
    "group": "tvos_settings_simkl_features",
    "groupText": "Simkl Features",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_scrobble_sheet_subtitle",
    "subtitleText": "Send playback progress and watched updates to your Simkl account",
    "title": "tvos_settings_simkl_scrobble",
@@ -3267,9 +3765,11 @@
    "group": "tvos_settings_simkl_features",
    "groupText": "Simkl Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_library_source_subtitle",
    "subtitleText": "Use Simkl Plan to Watch as your Nuvio library",
    "title": "trakt_library_source_dialog_title",
@@ -3280,9 +3780,11 @@
    "group": "tvos_settings_simkl_features",
    "groupText": "Simkl Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_watch_progress_subtitle",
    "subtitleText": "Use Simkl for Resume, Continue Watching, and watched updates",
    "title": "trakt_watch_progress_dialog_title",
@@ -3293,9 +3795,11 @@
    "group": "tvos_settings_simkl_features",
    "groupText": "Simkl Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_more_like_this_subtitle",
    "subtitleText": "Choose where recommendations come from on detail pages",
    "title": "settings_tmdb_module_more_like_this",
@@ -3306,10 +3810,12 @@
    "group": "tvos_settings_simkl_features",
    "groupText": "Simkl Features",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
    "quickToggle": false,
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_plan_to_watch_home_subtitle",
    "subtitleText": "Add Plan to Watch Movies and Series as separate catalogs on Home",
    "title": "tvos_settings_simkl_plan_to_watch_home",
@@ -3322,9 +3828,11 @@
    "group": "tvos_settings_simkl_transfer_watch_history",
    "groupText": "Transfer Watch History",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_transfer_source_subtitle",
    "subtitleText": "Choose Nuvio Sync or a connected Trakt account as the source",
    "title": "tvos_settings_simkl_transfer_to_simkl",
@@ -3335,9 +3843,11 @@
    "group": "tvos_settings_simkl_transfer_library",
    "groupText": "Transfer Library",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_transfer_library_source_subtitle",
    "subtitleText": "Choose Nuvio Library or a connected Trakt account as the source",
    "title": "tvos_settings_simkl_transfer_to_plan_to_watch",
@@ -3348,9 +3858,11 @@
    "group": "tvos_settings_simkl_transfer_continue_watching",
    "groupText": "Transfer Continue Watching",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_transfer_source_subtitle",
    "subtitleText": "Choose Nuvio Sync or a connected Trakt account as the source",
    "title": "tvos_settings_simkl_transfer_progress_to_simkl",
@@ -3361,9 +3873,11 @@
    "group": "account_login",
    "groupText": "Account Login",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": null,
    "subtitleText": "Reconnect your Simkl account using the new QR device flow",
    "title": null,
@@ -3374,9 +3888,11 @@
    "group": "account_login",
    "groupText": "Account Login",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_disconnect_subtitle",
    "subtitleText": "Remove this profile's Simkl token from this Apple TV",
    "title": "debrid_disconnect",
@@ -3385,7 +3901,9 @@
   {
    "category": "Integrations",
    "kind": "action",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_account_subtitle",
    "subtitleText": "View the connected account or disconnect this profile",
    "title": "tvos_settings_wetrakr_account",
@@ -3396,9 +3914,11 @@
    "group": "tvos_settings_watch_stats",
    "groupText": "Watch Stats",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_sync_watch_stats_subtitle",
    "subtitleText": "Refresh WeTrakr watch progress, account information, and watch stats",
    "title": "tvos_settings_sync_now",
@@ -3409,9 +3929,11 @@
    "group": "tvos_settings_wetrakr_features",
    "groupText": "WeTrakr Features",
    "kind": "toggle",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_scrobble_sheet_subtitle",
    "subtitleText": "Send playback progress and watched updates to your WeTrakr account",
    "title": "tvos_settings_wetrakr_scrobble",
@@ -3422,9 +3944,11 @@
    "group": "tvos_settings_wetrakr_features",
    "groupText": "WeTrakr Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_library_source_subtitle",
    "subtitleText": "Use WeTrakr tracking lists as your Nuvio library",
    "title": "trakt_library_source_dialog_title",
@@ -3435,9 +3959,11 @@
    "group": "tvos_settings_wetrakr_features",
    "groupText": "WeTrakr Features",
    "kind": "choice",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_watch_progress_subtitle",
    "subtitleText": "Use WeTrakr for Resume, Continue Watching, and scrobbling",
    "title": "trakt_watch_progress_dialog_title",
@@ -3448,9 +3974,11 @@
    "group": "account_login",
    "groupText": "Account Login",
    "kind": "action",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_disconnect_subtitle",
    "subtitleText": "Remove this profile's WeTrakr token from this Apple TV",
    "title": "debrid_disconnect",
@@ -3461,7 +3989,9 @@
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
    "kind": "option",
+   "leaf": "pbPlayer",
    "pages": [],
+   "section": "PLAYER",
    "subtitle": "tvos_settings_player_engine_aether",
    "subtitleText": "Auto: AetherEngine with one-way MPVKit fallback. Force AetherEngine or MPVKit for playback.",
    "title": "tvos_settings_player_engine",
@@ -3474,7 +4004,9 @@
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
    "kind": "option",
+   "leaf": "pbPlayer",
    "pages": [],
+   "section": "PLAYER",
    "subtitle": "tvos_settings_external_player_handoff_description",
    "subtitleText": "Hand streams to an installed playback app. Native Player requires version 1.1.3 or later.",
    "title": "tvos_settings_external_player",
@@ -3485,8 +4017,10 @@
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
    "kind": "toggle",
+   "leaf": "pbPlayer",
    "pages": [],
    "quickToggle": true,
+   "section": "PLAYER",
    "subtitle": "tvos_settings_pass_preferred_subtitle_urls_to_infuse_v_c96faef0",
    "subtitleText": "Pass preferred subtitle URLs to Infuse/VLC when handing off",
    "title": "tvos_settings_forward_subtitles_externally",
@@ -3499,7 +4033,9 @@
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
    "kind": "option",
+   "leaf": "pbVideo",
    "pages": [],
+   "section": "VIDEO OUTPUT",
    "subtitle": "tvos_settings_match_display_refresh_to_video_apple_tv__eb667d81",
    "subtitleText": "Match display refresh to video; Apple TV Match Content must also be enabled",
    "title": "tvos_settings_frame_rate_matching",
@@ -3512,7 +4048,9 @@
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
    "kind": "option",
+   "leaf": "pbBuffer",
    "pages": [],
+   "section": "Buffer and cache",
    "subtitle": "tvos_settings_buffer_profile_aether",
    "subtitleText": "Aether stores stream segments on disk; MPV caches packet payloads on disk.",
    "title": "tvos_settings_buffer_profile",
@@ -3525,6 +4063,7 @@
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
    "kind": "action",
+   "leaf": "pb",
    "pages": [],
    "subtitle": "tvos_settings_audio_video_processing_subtitle",
    "subtitleText": "Audio & video processing (AetherEngine only; MPVKit unsupported): spatial audio, Dolby Vision FEL, upscaling, and disk cache",
@@ -3536,8 +4075,10 @@
    "group": "tvos_settings_seeking_previews",
    "groupText": "Seeking Previews",
    "kind": "toggle",
+   "leaf": "pbIface",
    "pages": [],
    "quickToggle": true,
+   "section": "Seeking Previews",
    "subtitle": "tvos_settings_seeking_preview_subtitle",
    "subtitleText": "Show thumbnail previews while scrubbing through video",
    "title": "tvos_settings_seeking_preview",
@@ -3550,8 +4091,10 @@
    "group": "tvos_settings_seeking_previews",
    "groupText": "Seeking Previews",
    "kind": "toggle",
+   "leaf": "pbIface",
    "pages": [],
    "quickToggle": true,
+   "section": "Seeking Previews",
    "subtitle": "tvos_settings_seeking_preview_beyond_buffer_subtitle",
    "subtitleText": "Also load previews from the server during playback, over a separate connection, while the buffer is healthy. Off: only while paused.",
    "title": "tvos_settings_seeking_preview_beyond_buffer",
@@ -3564,8 +4107,10 @@
    "group": "tvos_settings_seeking_previews",
    "groupText": "Seeking Previews",
    "kind": "toggle",
+   "leaf": "pbIface",
    "pages": [],
    "quickToggle": false,
+   "section": "Seeking Previews",
    "subtitle": "tvos_settings_seekr_enabled_subtitle",
    "subtitleText": "Seekr (seekr.tv) serves ready-made seek-preview thumbnails for movies and series.",
    "title": "tvos_settings_seekr_enabled",
@@ -3578,7 +4123,9 @@
    "group": "tvos_settings_seeking_previews",
    "groupText": "Seeking Previews",
    "kind": "text",
+   "leaf": "pbIface",
    "pages": [],
+   "section": "Seeking Previews",
    "subtitle": "tvos_settings_seekr_api_key_local_subtitle",
    "subtitleText": "Get your API key at seekr.tv/join. Stored on this Apple TV.",
    "title": "tvos_settings_seekr_api_key",
@@ -3589,8 +4136,10 @@
    "group": "tvos_settings_subtitle_autosync_title",
    "groupText": "AutoSubSync",
    "kind": "toggle",
+   "leaf": "pbSubs",
    "pages": [],
    "quickToggle": true,
+   "section": "Subtitles",
    "subtitle": "tvos_settings_subtitle_autosync_toggle_subtitle",
    "subtitleText": "Debrid, Usenet and media servers. The original timing stays available in the player's subtitle settings.",
    "title": "tvos_settings_subtitle_autosync",
@@ -3603,7 +4152,9 @@
    "group": "tvos_settings_subtitle_autosync_title",
    "groupText": "AutoSubSync",
    "kind": "option",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "Subtitles",
    "subtitle": "tvos_settings_subtitle_autosync_tolerance_subtitle",
    "subtitleText": "Keep the subtitle's own timing when the correction is this small or smaller.",
    "title": "tvos_settings_subtitle_autosync_tolerance",
@@ -3612,7 +4163,9 @@
   {
    "category": "Playback",
    "kind": "feature",
+   "leaf": "pbIface",
    "pages": [],
+   "section": "Player interface",
    "subtitle": "tvos_settings_player_buttons_manage_subtitle",
    "subtitleText": "Choose which player buttons appear and arrange their left-to-right order",
    "title": "tvos_playback_player_buttons",
@@ -3621,7 +4174,9 @@
   {
    "category": "Playback",
    "kind": "feature",
+   "leaf": "pbIface",
    "pages": [],
+   "section": "Player interface",
    "subtitle": "tvos_settings_insight_sections_manage_subtitle",
    "subtitleText": "Enable InSight, choose its tabs, and arrange them in the panel",
    "title": "tvos_settings_insight_sections",
@@ -3632,8 +4187,10 @@
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
    "kind": "toggle",
+   "leaf": "pbUpnext",
    "pages": [],
    "quickToggle": true,
+   "section": "NEXT EPISODE",
    "subtitle": "tvos_settings_auto_play_next_after_end_subtitle",
    "subtitleText": "Play the next episode after the current episode fully ends. You can cancel from the Next Episode prompt.",
    "title": "tvos_settings_auto_play_next_episode",
@@ -3646,8 +4203,10 @@
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
    "kind": "toggle",
+   "leaf": "pbUpnext",
    "pages": [],
    "quickToggle": true,
+   "section": "NEXT EPISODE",
    "subtitle": "tvos_settings_post_play_recommendations_subtitle",
    "subtitleText": "Show paged recommendations with trailer previews and quick play when reaching the end of movies or series.",
    "title": "tvos_settings_post_play_recommendations",
@@ -3660,8 +4219,10 @@
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
    "kind": "toggle",
+   "leaf": "pbIface",
    "pages": [],
    "quickToggle": true,
+   "section": "Player interface",
    "subtitle": "player_show_current_time_subtitle",
    "subtitleText": "Show the Apple TV's current time in the player while playback is paused.",
    "title": "player_show_current_time",
@@ -3674,8 +4235,10 @@
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
    "kind": "toggle",
+   "leaf": "pbIface",
    "pages": [],
    "quickToggle": true,
+   "section": "Player interface",
    "subtitle": "player_show_finish_time_subtitle",
    "subtitleText": "Show when the current video is expected to finish in the player controls.",
    "title": "player_show_finish_time",
@@ -3688,8 +4251,10 @@
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
    "kind": "toggle",
+   "leaf": "pbIface",
    "pages": [],
    "quickToggle": true,
+   "section": "Player interface",
    "subtitle": "playback_show_loading_status_sub",
    "subtitleText": "Display step-by-step progress while the player is initializing.",
    "title": "playback_show_loading_status",
@@ -3702,8 +4267,10 @@
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "details_shuffle_all_series_subtitle",
    "subtitleText": "The Shuffle button normally appears only on shows with stand-alone episodes, such as sitcoms. Turn this on to show it on every series.",
    "title": "details_shuffle_all_series",
@@ -3716,8 +4283,10 @@
    "group": "tvos_settings_chapters_skip",
    "groupText": "Chapters & Skip",
    "kind": "toggle",
+   "leaf": "pbSkip",
    "pages": [],
    "quickToggle": true,
+   "section": "SKIP SEGMENTS",
    "subtitle": "tvos_settings_timeline_segments_subtitle",
    "subtitleText": "Color the opening and the ending on the timeline",
    "title": "tvos_settings_timeline_segments",
@@ -3730,8 +4299,10 @@
    "group": "tvos_settings_chapters_skip",
    "groupText": "Chapters & Skip",
    "kind": "toggle",
+   "leaf": "pbSkip",
    "pages": [],
    "quickToggle": true,
+   "section": "SKIP SEGMENTS",
    "subtitle": "auto_skip_intro_sub",
    "subtitleText": "Skip intros and anime openings automatically",
    "title": "auto_skip_intro",
@@ -3744,8 +4315,10 @@
    "group": "tvos_settings_chapters_skip",
    "groupText": "Chapters & Skip",
    "kind": "toggle",
+   "leaf": "pbSkip",
    "pages": [],
    "quickToggle": true,
+   "section": "SKIP SEGMENTS",
    "subtitle": "auto_skip_recap_sub",
    "subtitleText": "Skip recap segments automatically",
    "title": "auto_skip_recap",
@@ -3758,8 +4331,10 @@
    "group": "tvos_settings_chapters_skip",
    "groupText": "Chapters & Skip",
    "kind": "toggle",
+   "leaf": "pbSkip",
    "pages": [],
    "quickToggle": true,
+   "section": "SKIP SEGMENTS",
    "subtitle": "auto_skip_outro_sub",
    "subtitleText": "Skip outros and anime endings automatically",
    "title": "auto_skip_outro",
@@ -3772,8 +4347,10 @@
    "group": "tvos_settings_chapters_skip",
    "groupText": "Chapters & Skip",
    "kind": "toggle",
+   "leaf": "pbSkip",
    "pages": [],
    "quickToggle": true,
+   "section": "SKIP SEGMENTS",
    "subtitle": "auto_skip_movie_credits_sub",
    "subtitleText": "Skip movie credits automatically, keeping post-credits scenes.",
    "title": "auto_skip_movie_credits",
@@ -3786,8 +4363,10 @@
    "group": "tvos_settings_trailers_previews",
    "groupText": "Trailers & Previews",
    "kind": "toggle",
+   "leaf": "hover",
    "pages": [],
    "quickToggle": true,
+   "section": "TRAILER",
    "subtitle": "tvos_settings_start_previews_after_focus_settles",
    "subtitleText": "Start previews after focus settles",
    "title": "tvos_settings_autoplay_trailers",
@@ -3800,8 +4379,10 @@
    "group": "tvos_settings_trailers_previews",
    "groupText": "Trailers & Previews",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
    "quickToggle": true,
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_background_trailers_subtitle",
    "subtitleText": "Play automatic trailers in the background on detail pages",
    "title": "tvos_settings_background_trailers",
@@ -3814,8 +4395,10 @@
    "group": "tvos_settings_trailers_previews",
    "groupText": "Trailers & Previews",
    "kind": "toggle",
+   "leaf": "hover",
    "pages": [],
    "quickToggle": true,
+   "section": "TRAILER",
    "subtitle": "tvos_settings_play_sound_for_focused_card_trailers",
    "subtitleText": "Play sound for focused-card trailers",
    "title": "tvos_settings_card_trailer_sound",
@@ -3828,7 +4411,9 @@
    "group": "tvos_settings_trailers_previews",
    "groupText": "Trailers & Previews",
    "kind": "toggle",
+   "leaf": "detail",
    "pages": [],
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_trailer_sound_description",
    "subtitleText": "Play sound for Details background trailers, post-play trailers, and the Grid hero carousel.",
    "title": "tvos_settings_trailer_sound",
@@ -3839,7 +4424,9 @@
    "group": "tvos_settings_trailers_previews",
    "groupText": "Trailers & Previews",
    "kind": "stepper",
+   "leaf": "hover",
    "pages": [],
+   "section": "TRAILER",
    "subtitle": "tvos_settings_seconds_before_autoplay_starts",
    "subtitleText": "Seconds before autoplay starts",
    "title": "tvos_settings_trailer_delay",
@@ -3850,7 +4437,9 @@
    "group": "tvos_settings_trailers_previews",
    "groupText": "Trailers & Previews",
    "kind": "choice",
+   "leaf": "hover",
    "pages": [],
+   "section": "TRAILER",
    "subtitle": "tvos_settings_trailer_source_subtitle",
    "subtitleText": "Auto prefers direct add-on trailerStreams, then Trailerio, IMDb, or YouTube by language. Trailerio Only disables IMDb and YouTube fallback.",
    "title": "tvos_settings_trailer_source",
@@ -3861,7 +4450,9 @@
    "group": "tvos_settings_trailers_previews",
    "groupText": "Trailers & Previews",
    "kind": "choice",
+   "leaf": "hover",
    "pages": [],
+   "section": "TRAILER",
    "subtitle": "tvos_settings_trailer_language_subtitle",
    "subtitleText": "Independent of TMDB metadata and artwork language. Auto uses English when TMDB trailers are inactive.",
    "title": "tvos_settings_trailer_language",
@@ -3872,8 +4463,10 @@
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "STREAM AUTO-PLAY",
    "subtitle": "tvos_settings_skip_the_stream_picker_and_choose_the_be_da51db1f",
    "subtitleText": "Skip the stream picker and choose the best link. Hold Play on details to pick manually.",
    "title": "tvos_settings_auto_select_stream",
@@ -3886,8 +4479,10 @@
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "STREAM AUTO-PLAY",
    "subtitle": "tvos_settings_use_top_result_shared_sort_subtitle",
    "subtitleText": "Use the source list order for auto-play. Turn this off to prefer a subtitle match when quality is tied.",
    "title": "tvos_settings_use_top_result",
@@ -3900,8 +4495,10 @@
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "STREAM SELECTION",
    "subtitle": "tvos_settings_reuse_last_link_subtitle",
    "subtitleText": "Auto-play your last working stream for this same movie/episode when cache is still valid",
    "title": "tvos_settings_reuse_last_link",
@@ -3914,7 +4511,9 @@
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
    "kind": "option",
+   "leaf": "pbStream",
    "pages": [],
+   "section": "STREAM SELECTION",
    "subtitle": "tvos_settings_last_link_cache_subtitle",
    "subtitleText": "How long to keep the last played link for a movie or episode before re-resolving",
    "title": "tvos_settings_last_link_cache",
@@ -3925,7 +4524,9 @@
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
    "kind": "toggle",
+   "leaf": "pbUpnext",
    "pages": [],
+   "section": "NEXT EPISODE",
    "subtitle": "tvos_settings_prefer_binge_group_subtitle",
    "subtitleText": "Automatically match and play streams from the same release group, add-on, and resolution across consecutive episodes and continue watching.",
    "title": "tvos_settings_prefer_binge_group",
@@ -3936,8 +4537,10 @@
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "STREAM SELECTION",
    "subtitle": "tvos_settings_remember_last_source_focus_subtitle",
    "subtitleText": "Focus the last-played source when picking manually for this movie or episode. Does not start playback. Off by default.",
    "title": "tvos_settings_remember_last_source_focus",
@@ -3950,8 +4553,10 @@
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "STREAM AUTO-PLAY",
    "subtitle": "tvos_settings_background_prefetch_subtitle",
    "subtitleText": "Pre-fetch sources and pre-resolve the best stream on details view for instant playback",
    "title": "tvos_settings_background_prefetch",
@@ -3964,8 +4569,10 @@
    "group": "tvos_settings_smart_stream_selection",
    "groupText": "Smart Stream Selection",
    "kind": "toggle",
+   "leaf": "pbSubs",
    "pages": [],
    "quickToggle": true,
+   "section": "Subtitles",
    "subtitle": "tvos_settings_match_subtitle_language_subtitle",
    "subtitleText": "Turn on the subtitle track matching Preferred Subtitle in the player. With Auto Select Stream, also prefer links that have it.",
    "title": "tvos_settings_match_subtitle_language",
@@ -3978,7 +4585,9 @@
    "group": "tvos_settings_stream_sources_sorting",
    "groupText": "Source Filters & Sorting",
    "kind": "option",
+   "leaf": "cs",
    "pages": [],
+   "section": "RESULT MANAGEMENT",
    "subtitle": "tvos_settings_stream_sort_subtitle",
    "subtitleText": "Default ordering when opening sources (Quality merges all add-ons and ranks by 4K/1080p)",
    "title": "tvos_settings_stream_sort",
@@ -3989,8 +4598,10 @@
    "group": "tvos_settings_stream_sources_sorting",
    "groupText": "Source Filters & Sorting",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "SOURCE FILTERS & SORTING",
    "subtitle": "stream_sort_recommended_setting_subtitle",
    "subtitleText": "Ranks available sources using information reported by add-ons. Metadata may be incomplete or inaccurate; playback quality is not guaranteed.",
    "title": "stream_sort_recommended",
@@ -4003,8 +4614,10 @@
    "group": "tvos_settings_stream_sources_sorting",
    "groupText": "Source Filters & Sorting",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "SOURCE FILTERS & SORTING",
    "subtitle": "tvos_settings_prefer_debrid_cached_links_in_auto_selec_57c11672",
    "subtitleText": "Prefer debrid-cached links in auto-select and the stream picker filter",
    "title": "tvos_settings_cached_only",
@@ -4017,8 +4630,10 @@
    "group": "tvos_settings_stream_sources_sorting",
    "groupText": "Source Filters & Sorting",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "SOURCE FILTERS & SORTING",
    "subtitle": "tvos_settings_prefer_hardware_codecs_subtitle",
    "subtitleText": "Prioritize HEVC and H.264 streams over AV1 for 4K content to prevent high CPU load (300%+), reduce heat, and ensure native Dolby Vision and HDR support on Apple TV",
    "title": "tvos_settings_prefer_hardware_codecs",
@@ -4031,7 +4646,9 @@
    "group": "tvos_settings_stream_sources_sorting",
    "groupText": "Source Filters & Sorting",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
+   "section": "SOURCE FILTERS & SORTING",
    "title": "tvos_settings_prefer_av1_sources",
    "titleText": "Prefer AV1 Sources"
   },
@@ -4040,8 +4657,10 @@
    "group": "tvos_settings_stream_sources_sorting",
    "groupText": "Source Filters & Sorting",
    "kind": "toggle",
+   "leaf": "pbStream",
    "pages": [],
    "quickToggle": true,
+   "section": "SOURCE FILTERS & SORTING",
    "subtitle": "tvos_settings_preserve_addon_order_subtitle",
    "subtitleText": "Use add-on stream results directly without quality-based filtering or reordering (ideal for AIOStreams and pre-filtered setups)",
    "title": "tvos_settings_preserve_addon_order",
@@ -4054,7 +4673,9 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "action",
+   "leaf": "pbAudio",
    "pages": [],
+   "section": "Audio",
    "subtitle": "tvos_playback_preferred_audio_subtitle",
    "subtitleText": "Default audio language",
    "title": "tvos_playback_preferred_audio",
@@ -4065,7 +4686,9 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "action",
+   "leaf": "pbAudio",
    "pages": [],
+   "section": "Audio",
    "subtitle": "tvos_playback_preferred_secondary_audio_subtitle",
    "subtitleText": "Language prioritized when picking a secondary audio source",
    "title": "tvos_playback_preferred_secondary_audio",
@@ -4076,8 +4699,10 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "toggle",
+   "leaf": "pbAudio",
    "pages": [],
    "quickToggle": true,
+   "section": "Audio",
    "subtitle": "tvos_playback_prioritize_secondary_audio_language_subtitle",
    "subtitleText": "Place sources matching your preferred secondary audio language at the top instead of sorting by video quality first",
    "title": "tvos_playback_prioritize_secondary_audio_language",
@@ -4090,7 +4715,9 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "action",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "Subtitles",
    "subtitle": "tvos_playback_preferred_subtitle_subtitle",
    "subtitleText": "Choose any number of languages in priority order",
    "title": "tvos_playback_preferred_subtitle",
@@ -4101,8 +4728,10 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "toggle",
+   "leaf": "pbSubs",
    "pages": [],
    "quickToggle": true,
+   "section": "Subtitles",
    "subtitle": "tvos_playback_forced_subtitles_subtitle",
    "subtitleText": "Use forced subtitles when a matching track exists",
    "title": "tvos_playback_forced_subtitles",
@@ -4115,8 +4744,10 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "toggle",
+   "leaf": "pbSubs",
    "pages": [],
    "quickToggle": true,
+   "section": "Subtitles",
    "subtitle": "tvos_playback_prefer_external_subtitles_subtitle",
    "subtitleText": "Prefer add-on subtitles over embedded file subtitles when matching your preferred language",
    "title": "tvos_playback_prefer_external_subtitles",
@@ -4129,7 +4760,9 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "choice",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "Subtitles",
    "subtitle": "tvos_playback_preferred_subtitle_format_subtitle",
    "subtitleText": "Prefer a subtitle format when multiple tracks match your language. Falls back if unavailable.",
    "title": "tvos_playback_preferred_subtitle_format",
@@ -4140,7 +4773,9 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "option",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "SUBTITLE RENDERING",
    "subtitle": "tvos_settings_ass_ssa_override_subtitle",
    "subtitleText": "Off preserves authored styling and positioning. Strip forces dialogue into app style. Scale keeps layout with size adjust. Force applies style aggressively.",
    "title": "tvos_settings_ass_ssa_override",
@@ -4153,7 +4788,9 @@
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
    "kind": "choice",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "SUBTITLE RENDERING",
    "subtitle": "tvos_settings_secondary_subtitle_position_subtitle",
    "subtitleText": "Where the secondary subtitle track appears when two tracks are active. Auto uses bottom when primary is ASS Signs & Songs and top when primary is dialogue.",
    "title": "tvos_settings_secondary_subtitle_position",
@@ -4162,7 +4799,9 @@
   {
    "category": "Playback",
    "kind": "toggle",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "Subtitles",
    "title": "tvos_settings_generated_subtitles",
    "titleText": "Generated Subtitles (English)"
   },
@@ -4171,6 +4810,7 @@
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
    "kind": "option",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4184,6 +4824,7 @@
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
    "kind": "toggle",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4200,6 +4841,7 @@
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
    "kind": "toggle",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4216,6 +4858,7 @@
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
    "kind": "toggle",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4232,6 +4875,7 @@
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
    "kind": "option",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4245,6 +4889,7 @@
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
    "kind": "option",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4258,6 +4903,7 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "kind": "toggle",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4271,6 +4917,7 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "kind": "option",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4284,6 +4931,7 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "kind": "toggle",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4300,6 +4948,7 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "kind": "toggle",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4316,6 +4965,7 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "kind": "option",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4327,6 +4977,7 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "kind": "option",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4340,6 +4991,7 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "kind": "option",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4353,6 +5005,7 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "kind": "toggle",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4369,6 +5022,7 @@
    "group": "tvos_settings_stream_disk_cache",
    "groupText": "Disk Cache",
    "kind": "toggle",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4385,6 +5039,7 @@
    "group": "tvos_settings_stream_disk_cache",
    "groupText": "Disk Cache",
    "kind": "option",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4398,6 +5053,7 @@
    "group": "tvos_settings_stream_disk_cache",
    "groupText": "Disk Cache",
    "kind": "action",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -4409,9 +5065,11 @@
    "group": "tvos_settings_player_transport_controls",
    "groupText": "Transport Controls",
    "kind": "action",
+   "leaf": "pbIface",
    "pages": [
     "playerButtons"
    ],
+   "section": "Player interface",
    "subtitle": "tvos_settings_reset_player_buttons_subtitle",
    "subtitleText": "Restore the default button order and visibility",
    "title": "action_reset",
@@ -4422,9 +5080,11 @@
    "group": "tvos_settings_insight_sections",
    "groupText": "InSight Sections",
    "kind": "toggle",
+   "leaf": "pbIface",
    "pages": [
     "inSightSections"
    ],
+   "section": "Player interface",
    "subtitle": "tvos_settings_enable_insight_subtitle",
    "subtitleText": "Allow opening the InSight panel during playback",
    "title": "tvos_settings_enable_insight",
@@ -4435,9 +5095,11 @@
    "group": "tvos_settings_insight_sections",
    "groupText": "InSight Sections",
    "kind": "action",
+   "leaf": "pbIface",
    "pages": [
     "inSightSections"
    ],
+   "section": "Player interface",
    "subtitle": "tvos_settings_reset_insight_sections_subtitle",
    "subtitleText": "Restore the default section order and visibility, and enable InSight",
    "title": "action_reset",
@@ -4663,8 +5325,10 @@
    "group": "advanced_section_performance",
    "groupText": "Navigation",
    "kind": "toggle",
+   "leaf": "adv",
    "pages": [],
    "quickToggle": true,
+   "section": "NAVIGATION",
    "subtitle": "tvos_settings_move_through_long_poster_rows_more_aggressively",
    "subtitleText": "Move through long poster rows more aggressively",
    "title": "advanced_fast_horizontal_navigation",
@@ -4677,8 +5341,10 @@
    "group": "advanced_section_diagnostics",
    "groupText": "Diagnostics",
    "kind": "toggle",
+   "leaf": "adv",
    "pages": [],
    "quickToggle": true,
+   "section": "DIAGNOSTICS",
    "subtitle": "tvos_settings_keep_diagnostic_snapshots_after_failed_p_cd841397",
    "subtitleText": "Keep diagnostic snapshots after failed playback attempts",
    "title": "tvos_settings_playback_issue_reports",
@@ -4691,7 +5357,9 @@
    "group": "advanced_section_diagnostics",
    "groupText": "Diagnostics",
    "kind": "toggle",
+   "leaf": "adv",
    "pages": [],
+   "section": "DIAGNOSTICS",
    "subtitle": "tvos_settings_persistent_playback_history_detail",
    "subtitleText": "Save recent playback actions on this Apple TV for troubleshooting. Off by default; no automatic upload.",
    "title": "tvos_settings_persistent_playback_history",
@@ -4702,7 +5370,9 @@
    "group": "advanced_section_diagnostics",
    "groupText": "Diagnostics",
    "kind": "action",
+   "leaf": "adv",
    "pages": [],
+   "section": "DIAGNOSTICS",
    "subtitle": "tvos_settings_view_playback_history_detail",
    "subtitleText": "Inspect, delete or download recent diagnostic history from this Apple TV",
    "title": "tvos_settings_view_playback_history",
@@ -4713,7 +5383,9 @@
    "group": "advanced_section_diagnostics",
    "groupText": "Diagnostics",
    "kind": "action",
+   "leaf": "adv",
    "pages": [],
+   "section": "DIAGNOSTICS",
    "title": "tvos_settings_topshelf_status",
    "titleText": "Top Shelf"
   },
@@ -4722,8 +5394,10 @@
    "group": "advanced_section_diagnostics",
    "groupText": "Diagnostics",
    "kind": "toggle",
+   "leaf": "adv",
    "pages": [],
    "quickToggle": true,
+   "section": "DIAGNOSTICS",
    "subtitle": "tvos_settings_show_live_playback_engine_details",
    "subtitleText": "Show live engine, pipeline, codec, HDR, resolution, frame-rate, audio and policy details while playing",
    "title": "tvos_settings_playback_debug_overlay",
@@ -4736,8 +5410,10 @@
    "group": "advanced_section_diagnostics",
    "groupText": "Diagnostics",
    "kind": "toggle",
+   "leaf": "adv",
    "pages": [],
    "quickToggle": true,
+   "section": "DIAGNOSTICS",
    "subtitle": "tvos_settings_draw_extra_focus_outlines_for_layout_debugging",
    "subtitleText": "Draw extra focus outlines for layout debugging",
    "title": "tvos_settings_focus_highlighter",
@@ -4750,7 +5426,9 @@
    "group": "settings_cache_title",
    "groupText": "Cache",
    "kind": "action",
+   "leaf": "adv",
    "pages": [],
+   "section": "CACHE",
    "subtitle": "settings_clear_cache_description",
    "subtitleText": "Keeps your settings and logins, but wipes cached posters, catalog order, and rows, then pulls fresh data from your account",
    "title": "settings_clear_cache",
@@ -4761,7 +5439,9 @@
    "group": "subtitle_style_reset",
    "groupText": "Reset",
    "kind": "action",
+   "leaf": "adv",
    "pages": [],
+   "section": "RESET",
    "subtitle": "tvos_settings_restore_the_core_settings_defaults",
    "subtitleText": "Restore the core settings defaults",
    "title": "tvos_settings_reset_settings",
@@ -4772,7 +5452,9 @@
    "group": "tvos_settings_nuviotv",
    "groupText": "NuvioTV",
    "kind": "action",
+   "leaf": "about",
    "pages": [],
+   "section": "ABOUT",
    "title": "release_update_check_now",
    "titleText": "Check Now"
   },
@@ -4781,7 +5463,9 @@
    "group": "tvos_settings_nuviotv",
    "groupText": "NuvioTV",
    "kind": "toggle",
+   "leaf": "about",
    "pages": [],
+   "section": "ABOUT",
    "subtitle": "release_update_check_toggle_subtitle",
    "subtitleText": "Check GitHub for a newer NuvioTV release",
    "title": "release_update_check_toggle",
@@ -4792,7 +5476,9 @@
    "group": "tvos_settings_nuviotv",
    "groupText": "NuvioTV",
    "kind": "action",
+   "leaf": "about",
    "pages": [],
+   "section": "ABOUT",
    "subtitle": "sideload_updates_row_subtitle",
    "subtitleText": "Install new versions with atvloadly on your network",
    "title": "sideload_updates_title",
@@ -4803,7 +5489,9 @@
    "group": "tvos_settings_nuviotv",
    "groupText": "NuvioTV",
    "kind": "action",
+   "leaf": "about",
    "pages": [],
+   "section": "ABOUT",
    "title": "release_update_details",
    "titleText": "Release Details"
   },
@@ -4812,7 +5500,9 @@
    "group": "announcements_title",
    "groupText": "Announcements",
    "kind": "toggle",
+   "leaf": "about",
    "pages": [],
+   "section": "ANNOUNCEMENTS",
    "subtitle": "announcements_check_toggle_subtitle",
    "subtitleText": "Check for notices from the NuvioTV maintainers",
    "title": "announcements_check_toggle",
@@ -4823,7 +5513,9 @@
    "group": "announcements_title",
    "groupText": "Announcements",
    "kind": "action",
+   "leaf": "about",
    "pages": [],
+   "section": "ANNOUNCEMENTS",
    "title": "announcement_read_message",
    "titleText": "Read Message"
   },
@@ -4832,7 +5524,9 @@
    "group": "about_licenses_attributions",
    "groupText": "Open Source",
    "kind": "action",
+   "leaf": "about",
    "pages": [],
+   "section": "ABOUT",
    "subtitle": "tvos_settings_open_source_components_and_data_providers",
    "subtitleText": "Open-source components and data providers",
    "title": "about_licenses_attributions",
@@ -4843,9 +5537,11 @@
    "group": null,
    "groupText": "atvloadly",
    "kind": "toggle",
+   "leaf": "about",
    "pages": [
     "sideloadUpdates"
    ],
+   "section": "ABOUT",
    "subtitle": "atvloadly_use_subtitle",
    "subtitleText": "Show Install on the update notice and install from Check Now",
    "title": "atvloadly_use",
@@ -4856,9 +5552,11 @@
    "group": null,
    "groupText": "atvloadly",
    "kind": "text",
+   "leaf": "about",
    "pages": [
     "sideloadUpdates"
    ],
+   "section": "ABOUT",
    "subtitle": "atvloadly_server_subtitle",
    "subtitleText": "The address of your atvloadly",
    "title": "atvloadly_server",
@@ -4869,9 +5567,11 @@
    "group": null,
    "groupText": "atvloadly",
    "kind": "toggle",
+   "leaf": "about",
    "pages": [
     "sideloadUpdates"
    ],
+   "section": "ABOUT",
    "subtitle": "atvloadly_auto_install_subtitle",
    "subtitleText": "Off by default. Installs a new version from the Home screen after a 10-second countdown, never during playback. NuvioTV closes while it updates.",
    "title": "atvloadly_auto_install",
@@ -4882,9 +5582,11 @@
    "group": null,
    "groupText": "atvloadly",
    "kind": "action",
+   "leaf": "about",
    "pages": [
     "sideloadUpdates"
    ],
+   "section": "ABOUT",
    "subtitle": "atvloadly_device_subtitle",
    "subtitleText": "atvloadly has NuvioTV for several Apple TVs",
    "title": "atvloadly_device",
@@ -4895,9 +5597,11 @@
    "group": null,
    "groupText": "atvloadly",
    "kind": "action",
+   "leaf": "about",
    "pages": [
     "sideloadUpdates"
    ],
+   "section": "ABOUT",
    "title": "atvloadly_status",
    "titleText": "Status"
   },
@@ -4906,6 +5610,7 @@
    "group": "smb_group_title",
    "groupText": "SMB",
    "kind": "action",
+   "leaf": "servers",
    "pages": [],
    "subtitle": "smb_add_server_subtitle",
    "subtitleText": "Connect a share by host or IP address",
@@ -4915,6 +5620,7 @@
   {
    "category": "Integrations",
    "kind": "action",
+   "leaf": "servers",
    "pages": [],
    "subtitle": "jellyfin_add_server_subtitle",
    "subtitleText": "Connect a server by URL",
@@ -4926,6 +5632,7 @@
    "group": "plex_group_title",
    "groupText": "Plex",
    "kind": "action",
+   "leaf": "servers",
    "pages": [],
    "subtitle": "plex_sign_in_again_subtitle",
    "subtitleText": "Plex no longer accepts this Apple TV's sign-in. Your servers and libraries are kept.",
@@ -4937,6 +5644,7 @@
    "group": "plex_group_title",
    "groupText": "Plex",
    "kind": "action",
+   "leaf": "servers",
    "pages": [],
    "subtitle": "plex_home_user_subtitle",
    "subtitleText": "Watch as another member of your Plex Home, with their own progress",
@@ -4948,6 +5656,7 @@
    "group": "plex_group_title",
    "groupText": "Plex",
    "kind": "action",
+   "leaf": "servers",
    "pages": [],
    "title": "plex_refresh_servers",
    "titleText": "Refresh Servers"
@@ -4957,6 +5666,7 @@
    "group": "plex_group_title",
    "groupText": "Plex",
    "kind": "toggle",
+   "leaf": "servers",
    "pages": [],
    "quickToggle": true,
    "subtitle": "plex_show_on_home_subtitle",
@@ -4971,6 +5681,7 @@
    "group": "plex_group_title",
    "groupText": "Plex",
    "kind": "action",
+   "leaf": "servers",
    "pages": [],
    "subtitle": "plex_sign_out_subtitle",
    "subtitleText": "Removes your Plex servers and their titles from this profile",
@@ -4982,6 +5693,7 @@
    "group": "plex_group_title",
    "groupText": "Plex",
    "kind": "action",
+   "leaf": "servers",
    "pages": [],
    "subtitle": "plex_sign_in_subtitle",
    "subtitleText": "Link this Apple TV at plex.tv/link with a code",
@@ -4993,9 +5705,11 @@
    "group": "tvos_settings_add_ons",
    "groupText": "Add-ons",
    "kind": "action",
+   "leaf": "cd",
    "pages": [
     "addons"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_refresh_addons_subtitle",
    "subtitleText": "Sync add-ons from your account and reload manifests without clearing caches",
    "title": "tvos_settings_refresh_addons",
@@ -5006,9 +5720,11 @@
    "group": "tvos_settings_add_ons",
    "groupText": "Add-ons",
    "kind": "text",
+   "leaf": "cd",
    "pages": [
     "addons"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_paste_a_stremio_manifest_link_or_stremio_2968c517",
    "subtitleText": "Paste a Stremio manifest link or stremio:// install URL",
    "title": "tvos_settings_add_on_url",
@@ -5019,9 +5735,11 @@
    "group": "tvos_settings_add_ons",
    "groupText": "Add-ons",
    "kind": "text",
+   "leaf": "cd",
    "pages": [
     "addons"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_add_on_name_optional_subtitle",
    "subtitleText": "Custom title for this add-on (e.g. AIOStreams 4K)",
    "title": "tvos_settings_add_on_name_optional",
@@ -5032,9 +5750,11 @@
    "group": "tvos_settings_add_ons",
    "groupText": "Add-ons",
    "kind": "text",
+   "leaf": "cd",
    "pages": [
     "addons"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_rename_addon_subtitle",
    "subtitleText": "Custom title for this add-on",
    "title": "tvos_settings_rename_addon",
@@ -5045,9 +5765,11 @@
    "group": "tvos_settings_plugins",
    "groupText": "Plugins",
    "kind": "text",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "title": "tvos_settings_plugin_repository_url",
    "titleText": "Repository URL"
   },
@@ -5056,9 +5778,11 @@
    "group": "tvos_settings_plugins",
    "groupText": "Plugins",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_plugins_enabled_subtitle",
    "subtitleText": "Ask the enabled providers for streams and subtitles next to your add-ons",
    "title": "tvos_settings_plugins_enabled",
@@ -5069,9 +5793,11 @@
    "group": "tvos_settings_plugins",
    "groupText": "Plugins",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_plugins_auto_update_subtitle",
    "subtitleText": "Download new versions of the repositories at most once a day, when Nuvio starts",
    "title": "tvos_settings_plugins_auto_update",
@@ -5082,9 +5808,11 @@
    "group": "tvos_settings_plugins",
    "groupText": "Plugins",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_plugins_sync_subtitle",
    "subtitleText": "Keep the providers' settings, API keys and passwords included, in this profile of your Nuvio account, so a reinstall or another Apple TV gets them back. Stored like debrid keys. Turning it off removes them from the account.",
    "title": "tvos_settings_plugins_sync",
@@ -5095,9 +5823,11 @@
    "group": "tvos_settings_plugins",
    "groupText": "Plugins",
    "kind": "action",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_plugins_web_setup_subtitle",
    "subtitleText": "Add repositories, enter API keys, test providers and read their logs in a browser on the same network",
    "title": "tvos_settings_plugins_web_setup",
@@ -5106,18 +5836,22 @@
   {
    "category": "Integrations",
    "kind": "action",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "title": "tvos_settings_plugin_update",
    "titleText": "Update Repository"
   },
   {
    "category": "Integrations",
    "kind": "toggle",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_plugin_developer_mode_subtitle",
    "subtitleText": "Download the providers' code again before every search, so changes show without updating the repository",
    "title": "tvos_settings_plugin_developer_mode",
@@ -5126,9 +5860,11 @@
   {
    "category": "Integrations",
    "kind": "action",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "title": "tvos_settings_plugin_providers",
    "titleText": "Providers"
   },
@@ -5137,9 +5873,11 @@
    "group": "cs3_settings_title",
    "groupText": "CloudStream Plugins",
    "kind": "action",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "title": "cs3_settings_runtime",
    "titleText": "CloudStream Support"
   },
@@ -5148,9 +5886,11 @@
    "group": "cs3_settings_title",
    "groupText": "CloudStream Plugins",
    "kind": "action",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "subtitle": "cs3_settings_log_subtitle",
    "subtitleText": "What the extensions, the engine and its browser did; also at /cs3 of the setup page on a computer",
    "title": "cs3_settings_log",
@@ -5161,9 +5901,11 @@
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
    "kind": "action",
+   "leaf": "home",
    "pages": [
     "homeCatalogOrder"
    ],
+   "section": "CATALOGS",
    "subtitle": "settings_refresh_all_catalogs_subtitle",
    "subtitleText": "Reload fresh items from all add-ons now",
    "title": "settings_refresh_all_catalogs_now",
@@ -5174,9 +5916,11 @@
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
    "kind": "option",
+   "leaf": "home",
    "pages": [
     "homeCatalogOrder"
    ],
+   "section": "CATALOGS",
    "subtitle": "settings_catalog_auto_refresh_subtitle",
    "subtitleText": "Reload catalogs after inactivity when returning to Home",
    "title": "settings_catalog_auto_refresh",
@@ -5189,9 +5933,11 @@
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
    "kind": "option",
+   "leaf": "home",
    "pages": [
     "homeCatalogOrder"
    ],
+   "section": "CATALOGS",
    "subtitle": "tvos_settings_catalog_order_mode_subtitle",
    "subtitleText": "Addon Order follows each add-on's manifest order; Custom Order restores your saved arrangement",
    "title": "tvos_settings_catalog_order_mode",
@@ -5202,9 +5948,11 @@
    "group": "tvos_settings_details_sections",
    "groupText": "Details Sections",
    "kind": "action",
+   "leaf": "detail",
    "pages": [
     "detailsSections"
    ],
+   "section": "SECTIONS",
    "subtitle": "tvos_settings_reset_details_sections_subtitle",
    "subtitleText": "Restore the default Details page section order and visibility",
    "title": "action_reset",
@@ -5215,9 +5963,11 @@
    "group": "tmdb_collections_title",
    "groupText": "Collections",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "collections"
    ],
+   "section": "HOME",
    "title": "nav_home",
    "titleText": "Home"
   },
@@ -5226,9 +5976,11 @@
    "group": "tmdb_collections_title",
    "groupText": "Collections",
    "kind": "toggle",
+   "leaf": "lay",
    "pages": [
     "collections"
    ],
+   "section": "HOME",
    "subtitle": "collection_home_sidebar_subtitle",
    "subtitleText": "Browse each collection folder with your Home layout. Your Home stays customizable.",
    "title": "collection_home_sidebar_title",
@@ -5237,6 +5989,7 @@
   {
    "category": "Integrations",
    "kind": "toggle",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_disk_read_ahead_subtitle",
    "subtitleText": "Download ahead of playback into the Apple TV's cache, so skipping forward into it doesn't wait and a slower connection can build up a buffer. What was downloaded stays until playback ends. When off, only memory is used.",
@@ -5246,6 +5999,7 @@
   {
    "category": "Integrations",
    "kind": "choice",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_disk_read_ahead_size_subtitle",
    "subtitleText": "Most of it reads ahead, the rest keeps what was played for skipping back. 2 GB is about 6 minutes of a 1080p Blu-ray remux. It only grows while more than 1 GB of the Apple TV is free.",
@@ -5255,6 +6009,7 @@
   {
    "category": "Integrations",
    "kind": "text",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_disk_read_ahead_custom_subtitle",
    "subtitleText": "From 0.25 to 64 GB, for example 3 or 2.5.",
@@ -5266,6 +6021,7 @@
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "kind": "action",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_add_server_subtitle",
    "subtitleText": "Host, port and login of your provider (e.g. Eweka, Newshosting)",
@@ -5277,6 +6033,7 @@
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "kind": "choice",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_profile_subtitle",
    "subtitleText": "Memory for buffered articles and how far ahead to read (32 / 64 / 128 MB)",
@@ -5288,6 +6045,7 @@
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "kind": "choice",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_speed_limit_subtitle",
    "subtitleText": "Cap downloads while playing so buffering doesn't saturate your connection. 1080p needs about 5–10 Mbit/s, 4K remux up to 80.",
@@ -5299,6 +6057,7 @@
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "kind": "choice",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_pipeline_subtitle",
    "subtitleText": "Read-ahead asks each connection for several articles at once instead of waiting for the server between them. Helps with few connections or a distant server; what the player waits for always comes first.",
@@ -5310,6 +6069,7 @@
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "kind": "choice",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_auto_check_subtitle",
    "subtitleText": "When the stream list opens, the first Usenet streams are checked on your servers and each card shows the result. Every check downloads the stream's NZB, which counts against your indexer's API and download limits, so a premium indexer account is recommended.",
@@ -5321,6 +6081,7 @@
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "kind": "toggle",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_played_first_subtitle",
    "subtitleText": "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last.",
@@ -5332,6 +6093,7 @@
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "kind": "toggle",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_prefer_own_subtitle",
    "subtitleText": "Ignore servers an add-on sends with its streams. When off, yours are the fallback.",
@@ -5343,6 +6105,7 @@
    "group": "usenet_group_title",
    "groupText": "Usenet",
    "kind": "toggle",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_sync_subtitle",
    "subtitleText": "Keep these servers and their passwords in this profile of your Nuvio account, so a reinstall or another Apple TV gets them back. Passwords are stored like debrid keys. Turning it off removes them from the account.",
@@ -5352,7 +6115,9 @@
   {
    "category": "Integrations",
    "kind": "feature",
+   "leaf": "cd",
    "pages": [],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_aiostreams_host_subtitle",
    "subtitleText": "The original AIOStreams in Node.js on this Apple TV: start it, open its configuration page, update it and see how it runs",
    "title": null,
@@ -5361,7 +6126,9 @@
   {
    "category": "Account & Profiles",
    "kind": "group",
+   "leaf": "acc",
    "pages": [],
+   "section": "Profiles",
    "subtitle": "profile_subtitle",
    "subtitleText": "Manage user profiles for this account",
    "title": "settings_profiles",
@@ -5370,7 +6137,9 @@
   {
    "category": "Account & Profiles",
    "kind": "group",
+   "leaf": "acc",
    "pages": [],
+   "section": "Account",
    "subtitle": "settings_account_section_subtitle",
    "subtitleText": "Account and sync status",
    "title": "settings_account",
@@ -5379,7 +6148,9 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "poster",
    "pages": [],
+   "section": "POSTER CARD STYLE",
    "subtitle": "settings_poster_description",
    "subtitleText": "Customize card corner radius and Apple TV liquid glass appearance",
    "title": "settings_poster_card_style",
@@ -5388,7 +6159,9 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "lay",
    "pages": [],
+   "section": "Navigation Bar",
    "subtitle": "settings_sidebar_tabs_subtitle",
    "subtitleText": "Choose which sections appear in the sidebar",
    "title": "settings_sidebar_tabs",
@@ -5397,7 +6170,9 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "app",
    "pages": [],
+   "section": "NUVIO ANDROID TV STYLING",
    "subtitle": "appearance_nuvio_android_tv_styling_subtitle",
    "subtitleText": "Android TV and desktop appearance options for navigation, animations, and layouts",
    "title": "appearance_nuvio_android_tv_styling",
@@ -5406,7 +6181,9 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "app",
    "pages": [],
+   "section": "THEME",
    "subtitle": "tvos_appearance_focus_outline_subtitle",
    "subtitleText": "Accent color used for focused cards and controls",
    "title": "tvos_appearance_focus_outline",
@@ -5415,7 +6192,9 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "app",
    "pages": [],
+   "section": "THEME",
    "subtitle": "tvos_appearance_app_background_subtitle",
    "subtitleText": "Body background color behind every screen",
    "title": "tvos_appearance_app_background",
@@ -5424,7 +6203,9 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "app",
    "pages": [],
+   "section": "DISPLAY",
    "subtitle": "appearance_font_and_language_subtitle",
    "subtitleText": "Choose the typeface and locale used throughout the app",
    "title": "appearance_font_and_language",
@@ -5433,9 +6214,11 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "poster",
    "pages": [
     "customPosters"
    ],
+   "section": "CUSTOM POSTER SOURCE",
    "subtitle": "tvos_settings_poster_url_subtitle",
    "subtitleText": "Leave blank to use provider artwork. Supports {id}, {id_type}, {typed_id}, {type}, {shape}, and ID types ({imdb_id}, {tmdb_id}, {tvdb_id}, etc.).",
    "title": "tvos_settings_poster_url_title",
@@ -5444,9 +6227,11 @@
   {
    "category": "Appearance",
    "kind": "group",
+   "leaf": "poster",
    "pages": [
     "customPosters"
    ],
+   "section": "CUSTOM POSTER SOURCE",
    "subtitle": "tvos_settings_where_to_apply_subtitle",
    "subtitleText": "Choose which screens use custom poster artwork",
    "title": "tvos_settings_where_to_apply",
@@ -5455,7 +6240,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "home",
    "pages": [],
+   "section": "HOME LAYOUT",
    "subtitle": "tvos_layout_home_subtitle",
    "subtitleText": "How the home screen presents rows and artwork",
    "title": "tvos_layout_home",
@@ -5464,7 +6251,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "hover",
    "pages": [],
+   "section": "BEHAVIOR",
    "subtitle": "tvos_settings_focused_poster_description",
    "subtitleText": "Expand focused posters into backdrop cards",
    "title": "tvos_settings_focused_poster",
@@ -5473,7 +6262,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "cw",
    "pages": [],
+   "section": "VISIBILITY",
    "subtitle": "layout_section_continue_watching_desc",
    "subtitleText": "Settings for the Continue Watching section.",
    "title": "layout_section_continue_watching",
@@ -5482,7 +6273,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "home",
    "pages": [],
+   "section": "HOME LAYOUT",
    "subtitle": "settings_calendar_home_subtitle",
    "subtitleText": "Rows on the Home screen from your calendar",
    "title": "nav_calendar",
@@ -5491,7 +6284,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "home",
    "pages": [],
+   "section": "HOME LAYOUT",
    "subtitle": "iptv_home_visibility_subtitle",
    "subtitleText": "Control Live TV and portal VOD rows pinned on the Home screen",
    "title": "nav_live_tv",
@@ -5500,7 +6295,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "cd",
    "pages": [],
+   "section": "SEARCH",
    "subtitle": "tvos_layout_discovery_subtitle",
    "subtitleText": "Visibility rules for discovery and continue watching",
    "title": "tvos_layout_discovery",
@@ -5509,7 +6306,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "detail",
    "pages": [],
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_details_page_subtitle",
    "subtitleText": "Layout and action button placement on title detail screens",
    "title": "tvos_settings_details_page",
@@ -5518,7 +6317,9 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "detail",
    "pages": [],
+   "section": "APPEARANCE",
    "subtitle": "tvos_settings_episode_spoilers_subtitle",
    "subtitleText": "Hide spoilers for unwatched episodes in Details and Player",
    "title": "tvos_settings_episode_spoilers",
@@ -5527,6 +6328,7 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "topshelf",
    "pages": [],
    "subtitle": "tvos_settings_topshelf_group_subtitle",
    "subtitleText": "What the Apple TV home screen shows when Nuvio is in the top row of the Dock",
@@ -5536,7 +6338,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [],
+   "section": "Sources",
    "subtitle": "tvos_settings_watch_progress_subtitle",
    "subtitleText": "Choose which service drives Continue Watching on Home, and manage multi-service scrobbling",
    "title": "tvos_settings_watch_progress_title",
@@ -5545,7 +6349,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_integration_subtitle",
    "subtitleText": "Connect a Simkl account with a Client ID and PIN login",
    "title": "settings_simkl_title",
@@ -5554,7 +6360,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_tracking_subtitle",
    "subtitleText": "Sync playback, watched history, and Continue Watching with your MDBList account",
    "title": "settings_mdblist_title",
@@ -5563,7 +6371,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_integrations_wetrakr_subtitle",
    "subtitleText": "Track movies, TV shows and anime with watch history and scrobbling",
    "title": null,
@@ -5572,7 +6382,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [],
+   "section": "Accounts",
    "subtitle": "tvos_integrations_trakt_subtitle",
    "subtitleText": "Watchlist, progress, history, comments, and recommendations",
    "title": "mdblist_trakt_title",
@@ -5581,7 +6393,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [],
+   "section": "Tracking Add-ons",
    "subtitle": "tvos_settings_tracking_addons_integration_subtitle",
    "subtitleText": "Stremio add-ons that follow what you watch for a tracking service",
    "title": "tvos_settings_tracking_addons",
@@ -5590,7 +6404,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [],
+   "section": "DISCOVERY",
    "subtitle": "surprise_me_integration_subtitle",
    "subtitleText": "Movie and series suggestions that learn from what you watch",
    "title": "nav_surprise_me",
@@ -5599,7 +6415,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "Subtitles",
    "subtitle": "tvos_settings_ai_subtitles_integration_subtitle",
    "subtitleText": "Translate active subtitle cues live with Gemini or OpenRouter",
    "title": "settings_ai_subtitles_title",
@@ -5608,7 +6426,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [],
+   "section": "INTEGRATIONS",
    "subtitle": "tvos_integrations_metadata_subtitle",
    "subtitleText": "Optional API keys for richer metadata and rating badges",
    "title": "tvos_integrations_metadata",
@@ -5617,7 +6437,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cs",
    "pages": [],
+   "section": "CONNECTED SERVICES",
    "subtitle": "tvos_integrations_debrid_subtitle",
    "subtitleText": "Link providers used to resolve torrent streams",
    "title": "tvos_integrations_debrid",
@@ -5626,7 +6448,9 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "pbP2p",
    "pages": [],
+   "section": "P2P STREAMING",
    "subtitle": "tvos_settings_p2p_subtitle",
    "subtitleText": "Embedded client for raw torrent streams (Torrentio, TPB+)",
    "title": "tvos_settings_p2p_title",
@@ -5635,9 +6459,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anime_integrations_services_subtitle",
    "subtitleText": "Open one to set it up",
    "title": "settings_anime_integrations_services",
@@ -5646,10 +6472,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_setup_subtitle",
    "subtitleText": "Asked from this Apple TV, with answers kept for a while",
    "title": null,
@@ -5658,10 +6486,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_section_titles_subtitle",
    "subtitleText": "Kitsu's titles with Kitsu's own data, as AniList's are with AniList's",
    "title": "settings_kitsu_section_titles",
@@ -5670,10 +6500,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_section_account_subtitle",
    "subtitleText": "Your Kitsu lists on Home, \"+\" in details, and what you watch written to Kitsu",
    "title": "settings_anilist_section_account",
@@ -5682,10 +6514,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "kitsu"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_kitsu_section_status_subtitle",
    "subtitleText": "Where Kitsu's titles came from: Kitsu or a saved answer",
    "title": "settings_anilist_section_status",
@@ -5694,10 +6528,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_setup_subtitle",
    "subtitleText": "Asked from this Apple TV, with answers kept for a while",
    "title": null,
@@ -5706,10 +6542,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_section_titles_subtitle",
    "subtitleText": "MAL's titles with MAL's own data, as AniList's are with AniList's",
    "title": "settings_mal_section_titles",
@@ -5718,10 +6556,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_section_status_subtitle",
    "subtitleText": "Where MAL's titles came from: Tenrai, a saved answer or MAL's own API",
    "title": "settings_anilist_section_status",
@@ -5730,10 +6570,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_section_ratings_subtitle",
    "subtitleText": "Shown where the MyAnimeList rating is on (Rating Providers & Order)",
    "title": "settings_mal_section_ratings",
@@ -5742,10 +6584,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_section_discover_subtitle",
    "subtitleText": "Order or hide each AniList row in Layout",
    "title": "settings_mal_section_home",
@@ -5754,10 +6598,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "mal"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mal_section_account_subtitle",
    "subtitleText": "Your MAL lists on Home, \"+\" in details, and what you watch written to MAL",
    "title": "settings_anilist_section_account",
@@ -5766,10 +6612,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_setup_subtitle",
    "subtitleText": "Asked from this Apple TV, with answers kept for a while",
    "title": "settings_anilist_setup_title",
@@ -5778,10 +6626,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_section_titles_subtitle",
    "subtitleText": "How AniList titles are named and grouped",
    "title": "settings_anilist_section_titles",
@@ -5790,10 +6640,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_section_discover_subtitle",
    "subtitleText": "Order or hide each AniList row in Layout",
    "title": "settings_anilist_section_discover",
@@ -5802,10 +6654,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_section_addons_subtitle",
    "subtitleText": "Which ids add-ons are asked by, converted on this Apple TV",
    "title": "settings_anilist_section_addons",
@@ -5814,10 +6668,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_section_account_subtitle",
    "subtitleText": "Your AniList lists on Home, and what you watch written to them",
    "title": "settings_anilist_section_account",
@@ -5826,10 +6682,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_section_status_subtitle",
    "subtitleText": "The last answer from AniList, and what Home and Search last did with it",
    "title": "settings_anilist_section_status",
@@ -5838,10 +6696,12 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "animeIntegrations",
     "aniList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_anilist_section_cache_subtitle",
    "subtitleText": "Rows keep 6 hours, airing titles an hour, finished ones a week",
    "title": "settings_anilist_section_cache",
@@ -5850,9 +6710,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_setup_subtitle",
    "subtitleText": "Create an API key at themoviedb.org/settings/api",
    "title": "settings_tmdb_setup_title",
@@ -5861,9 +6723,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_preferred_language_description",
    "subtitleText": "TMDB metadata language for titles, descriptions, and enabled fields",
    "title": "settings_tmdb_section_localization",
@@ -5872,9 +6736,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "tmdb"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_tmdb_modules_description",
    "subtitleText": "Choose which TMDB features are used",
    "title": "settings_tmdb_section_modules",
@@ -5883,9 +6749,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "mdbList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mdblist_setup_subtitle",
    "subtitleText": "Create a free API key at mdblist.com/preferences",
    "title": "settings_mdblist_setup_title",
@@ -5894,9 +6762,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "mdbList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_mdblist_rating_providers_order_subtitle",
    "subtitleText": "Reorder and choose rating badges shown on Details and episodes",
    "title": "settings_mdblist_rating_providers_title",
@@ -5905,9 +6775,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "int",
    "pages": [
     "mdbList"
    ],
+   "section": "INTEGRATIONS",
    "subtitle": "settings_addon_rating_custom_icons_subtitle",
    "subtitleText": "Optional image URL overrides for add-on badges",
    "title": "settings_addon_rating_custom_icons_title",
@@ -5936,9 +6808,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "subtitle": "surprise_me_group_tab_subtitle",
    "subtitleText": "Adds Surprise Me to the sidebar or top bar",
    "title": "surprise_me_group_tab",
@@ -5947,9 +6821,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "subtitle": "surprise_me_group_sources_subtitle",
    "subtitleText": "Anything you already watched is always left out",
    "title": "surprise_me_group_sources",
@@ -5958,9 +6834,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "subtitle": "surprise_me_group_ai_subtitle",
    "subtitleText": "With your own key, an AI learns your taste from your whole history, chooses among the titles found and suggests others, and says why. Its own suggestions are checked on TMDB, so it never shows something that doesn't exist or that you've already watched.",
    "title": "surprise_me_group_ai",
@@ -5969,27 +6847,33 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "surpriseMe"
    ],
+   "section": "DISCOVERY",
    "title": "ai_catalog_group",
    "titleText": "For You rows"
   },
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
+   "section": "Subtitles",
    "title": "settings_ai_subtitles_group_provider",
    "titleText": "AI Provider"
   },
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "pbSubs",
    "pages": [
     "aiSubtitles"
    ],
+   "section": "Subtitles",
    "subtitle": "settings_ai_subtitles_group_translation_subtitle",
    "subtitleText": "Choose how live translated subtitles behave",
    "title": "settings_ai_subtitles_group_translation",
@@ -5998,9 +6882,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_account_info_subtitle",
    "subtitleText": "Account information returned by Trakt",
    "title": "account_title",
@@ -6009,9 +6895,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_watch_stats_subtitle",
    "subtitleText": "Watched activity returned from your Trakt account",
    "title": "tvos_settings_watch_stats",
@@ -6020,9 +6908,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_features_subtitle",
    "subtitleText": "Choose how Trakt is used throughout Nuvio",
    "title": "tvos_settings_trakt_features",
@@ -6031,9 +6921,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "trakt"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_trakt_account_login_subtitle",
    "subtitleText": "Manage the Trakt connection for this Nuvio profile",
    "title": "account_login",
@@ -6042,9 +6934,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_account_info_subtitle",
    "subtitleText": "Account information returned by MDBList",
    "title": "account_title",
@@ -6053,9 +6947,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_watch_stats_subtitle",
    "subtitleText": "Watched activity returned from your MDBList account",
    "title": "tvos_settings_watch_stats",
@@ -6064,9 +6960,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_features_subtitle",
    "subtitleText": "Choose where playback, watched updates, and the Library are stored",
    "title": "tvos_settings_mdblist_features",
@@ -6075,9 +6973,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "mdbListAccount"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_mdblist_account_login_subtitle",
    "subtitleText": "Manage the MDBList connection for this Nuvio profile",
    "title": "account_login",
@@ -6086,9 +6986,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_account_info_subtitle",
    "subtitleText": "Account information returned by Simkl",
    "title": "account_title",
@@ -6097,9 +6999,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_watch_stats_subtitle",
    "subtitleText": "Watched activity returned from your Simkl account",
    "title": "tvos_settings_watch_stats",
@@ -6108,9 +7012,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_features_subtitle",
    "subtitleText": "Choose how Simkl is used throughout Nuvio",
    "title": "tvos_settings_simkl_features",
@@ -6119,9 +7025,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_transfer_watch_history_subtitle",
    "subtitleText": "Copy watched movies and episodes into Simkl without deleting existing Simkl history",
    "title": "tvos_settings_simkl_transfer_watch_history",
@@ -6130,9 +7038,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_transfer_library_subtitle",
    "subtitleText": "Copy library items into Simkl Plan to Watch without removing existing Simkl items",
    "title": "tvos_settings_simkl_transfer_library",
@@ -6141,9 +7051,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_transfer_continue_watching_subtitle",
    "subtitleText": "Copy unfinished playback positions into Simkl for cross-device resume",
    "title": "tvos_settings_simkl_transfer_continue_watching",
@@ -6152,9 +7064,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "simkl"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_simkl_account_login_subtitle",
    "subtitleText": "Manage the Simkl connection for this Nuvio profile",
    "title": "account_login",
@@ -6163,9 +7077,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_account_info_subtitle",
    "subtitleText": "Account information returned by WeTrakr",
    "title": "account_title",
@@ -6174,9 +7090,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_watch_stats_subtitle",
    "subtitleText": "Watched activity returned from your WeTrakr account",
    "title": "tvos_settings_watch_stats",
@@ -6185,9 +7103,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_features_subtitle",
    "subtitleText": "Choose how WeTrakr is used throughout Nuvio",
    "title": "tvos_settings_wetrakr_features",
@@ -6196,9 +7116,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "trk",
    "pages": [
     "weTrakr"
    ],
+   "section": "Accounts",
    "subtitle": "tvos_settings_wetrakr_account_login_subtitle",
    "subtitleText": "Manage the WeTrakr connection for this Nuvio profile",
    "title": "account_login",
@@ -6207,7 +7129,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbPlayer",
    "pages": [],
+   "section": "PLAYER",
    "subtitle": "tvos_settings_player_audio_video_subtitle",
    "subtitleText": "Engine, audio, and video output",
    "title": "tvos_settings_player_audio_video",
@@ -6216,7 +7140,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbIface",
    "pages": [],
+   "section": "Seeking Previews",
    "subtitle": "tvos_settings_seeking_previews_subtitle",
    "subtitleText": "Thumbnail previews and Seekr setup",
    "title": "tvos_settings_seeking_previews",
@@ -6225,7 +7151,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbSubs",
    "pages": [],
+   "section": "Subtitles",
    "subtitle": "tvos_settings_subtitle_autosync_subtitle",
    "subtitleText": "Lines add-on subtitles up with the timing of the subtitles embedded in the video (MKV). Only the subtitle you play is checked; it switches to the synced copy within seconds. A different intro or a cut scene gets a shift of its own.",
    "title": "tvos_settings_subtitle_autosync_title",
@@ -6234,7 +7162,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbUpnext",
    "pages": [],
+   "section": "NEXT EPISODE",
    "subtitle": "tvos_settings_playback_behavior_subtitle",
    "subtitleText": "Queue progression, recommendations, and player display",
    "title": "tvos_settings_playback_behavior",
@@ -6243,7 +7173,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbSkip",
    "pages": [],
+   "section": "SKIP SEGMENTS",
    "subtitle": "tvos_settings_chapters_skip_subtitle",
    "subtitleText": "Timeline chapter markers and automatic segment skipping",
    "title": "tvos_settings_chapters_skip",
@@ -6252,7 +7184,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "hover",
    "pages": [],
+   "section": "TRAILER",
    "subtitle": "tvos_settings_trailers_previews_subtitle",
    "subtitleText": "Automatic trailer previews on Home cards and Details view",
    "title": "tvos_settings_trailers_previews",
@@ -6261,7 +7195,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbStream",
    "pages": [],
+   "section": "STREAM AUTO-PLAY",
    "subtitle": "tvos_settings_smart_stream_selection_subtitle",
    "subtitleText": "Automatically resolve and launch the best link for instant playback",
    "title": "tvos_settings_smart_stream_selection",
@@ -6270,7 +7206,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "cs",
    "pages": [],
+   "section": "RESULT MANAGEMENT",
    "subtitle": "tvos_settings_stream_sources_sorting_subtitle",
    "subtitleText": "Stream ranking, debrid cache filters, and codec priorities",
    "title": "tvos_settings_stream_sources_sorting",
@@ -6279,7 +7217,9 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbAudio",
    "pages": [],
+   "section": "Audio",
    "subtitle": "tvos_playback_audio_subtitles_subtitle",
    "subtitleText": "Default language preferences for audio and subtitle tracks",
    "title": "tvos_playback_audio_subtitles",
@@ -6288,6 +7228,7 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -6299,6 +7240,7 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -6310,6 +7252,7 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pb",
    "pages": [
     "audioVideoProcessing"
    ],
@@ -6321,9 +7264,11 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbIface",
    "pages": [
     "playerButtons"
    ],
+   "section": "Player interface",
    "subtitle": "tvos_settings_player_transport_controls_subtitle",
    "subtitleText": "Enable and order the PiP, Episodes, Sources, Subtitles, Audio, Speed, and Engine Switch buttons.",
    "title": "tvos_settings_player_transport_controls",
@@ -6332,9 +7277,11 @@
   {
    "category": "Playback",
    "kind": "group",
+   "leaf": "pbIface",
    "pages": [
     "inSightSections"
    ],
+   "section": "Player interface",
    "subtitle": "tvos_settings_insight_sections_subtitle",
    "subtitleText": "Choose which InSight panel tabs appear and set their order",
    "title": "tvos_settings_insight_sections",
@@ -6399,7 +7346,9 @@
   {
    "category": "Advanced",
    "kind": "group",
+   "leaf": "adv",
    "pages": [],
+   "section": "NAVIGATION",
    "subtitle": "tvos_advanced_focus",
    "subtitleText": "Remote focus behavior for dense rows",
    "title": "advanced_section_performance",
@@ -6408,7 +7357,9 @@
   {
    "category": "Advanced",
    "kind": "group",
+   "leaf": "adv",
    "pages": [],
+   "section": "DIAGNOSTICS",
    "subtitle": "tvos_advanced_diagnostics",
    "subtitleText": "Local tools for debugging playback and focus",
    "title": "advanced_section_diagnostics",
@@ -6417,7 +7368,9 @@
   {
    "category": "Advanced",
    "kind": "group",
+   "leaf": "adv",
    "pages": [],
+   "section": "CACHE",
    "subtitle": "settings_cache_subtitle",
    "subtitleText": "Temporary poster artwork, catalog order, and row data",
    "title": "settings_cache_title",
@@ -6426,7 +7379,9 @@
   {
    "category": "Advanced",
    "kind": "group",
+   "leaf": "adv",
    "pages": [],
+   "section": "RESET",
    "subtitle": "tvos_settings_clear_local_tvos_settings_saved_by_this_screen",
    "subtitleText": "Clear local tvOS settings saved by this screen",
    "title": "subtitle_style_reset",
@@ -6435,6 +7390,7 @@
   {
    "category": "About",
    "kind": "group",
+   "leaf": "about",
    "pages": [],
    "subtitle": "tvos_settings_build_and_runtime_information",
    "subtitleText": "Build and runtime information",
@@ -6444,7 +7400,9 @@
   {
    "category": "About",
    "kind": "group",
+   "leaf": "about",
    "pages": [],
+   "section": "ANNOUNCEMENTS",
    "subtitle": "announcements_settings_subtitle",
    "subtitleText": "Messages from the NuvioTV maintainers",
    "title": "announcements_title",
@@ -6453,7 +7411,9 @@
   {
    "category": "About",
    "kind": "group",
+   "leaf": "about",
    "pages": [],
+   "section": "ABOUT",
    "subtitle": "about_licenses_attributions_subtitle",
    "subtitleText": "Data sources, acknowledgements, and open-source licenses",
    "title": "about_licenses_attributions",
@@ -6462,9 +7422,11 @@
   {
    "category": "About",
    "kind": "group",
+   "leaf": "about",
    "pages": [
     "sideloadUpdates"
    ],
+   "section": "ABOUT",
    "subtitle": "atvloadly_settings_subtitle",
    "subtitleText": "Your atvloadly server and how updates are installed",
    "title": null,
@@ -6473,6 +7435,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "servers",
    "pages": [],
    "subtitle": "smb_group_subtitle",
    "subtitleText": "Play files from a NAS or PC on your local network",
@@ -6482,6 +7445,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "servers",
    "pages": [],
    "subtitle": "plex_group_subtitle",
    "subtitleText": "Browse and play your Plex Media Server libraries, with resume position kept in sync with other Plex apps",
@@ -6491,9 +7455,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "addons"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_tracking_addons_others_subtitle",
    "subtitleText": "These don't support tracking. Shown with the resources their manifest declares.",
    "title": "tvos_settings_tracking_addons_others",
@@ -6502,9 +7468,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "addons"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_tracking_addons_unknown_subtitle",
    "subtitleText": "Their manifest couldn't be read, so it isn't known whether they support tracking. Select one to check again.",
    "title": "tvos_settings_tracking_addons_unknown",
@@ -6513,9 +7481,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "addons"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_tracking_addons_subtitle",
    "subtitleText": "These add-ons can follow what you watch for a tracking service. Turning one on shares your playback and library activity (what you watch, when and how far) with it.",
    "title": "tvos_settings_tracking_addons",
@@ -6524,9 +7494,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "addons"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_stremio_compatible_catalogs_streams_and__cd03738a",
    "subtitleText": "Stremio-compatible catalogs, streams, and subtitles",
    "title": "tvos_settings_add_ons",
@@ -6535,9 +7507,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "subtitle": "tvos_settings_plugins_group_subtitle",
    "subtitleText": "Providers written in JavaScript that run on this Apple TV. The repository list syncs with your Nuvio account; provider settings stay on this device.",
    "title": "tvos_settings_plugins",
@@ -6546,9 +7520,11 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "cd",
    "pages": [
     "plugins"
    ],
+   "section": "SOURCES",
    "subtitle": "cs3_settings_subtitle",
    "subtitleText": "CloudStream extensions run on this Apple TV. Turning one on downloads it and converts it for Apple TV once (up to a few minutes for big ones); they need CloudStream support, a one-time download of about 40 MB. They give streams for any title, and their own catalogs, search and details.",
    "title": "cs3_settings_title",
@@ -6557,9 +7533,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "home",
    "pages": [
     "homeCatalogOrder"
    ],
+   "section": "CATALOGS",
    "subtitle": "tvos_settings_controls_catalog_and_collection_row_orde_b7069193",
    "subtitleText": "Controls catalog and collection row order on Home",
    "title": "tvos_settings_home_catalogs",
@@ -6568,9 +7546,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "detail",
    "pages": [
     "detailsSections"
    ],
+   "section": "SECTIONS",
    "subtitle": "tvos_settings_details_sections_sheet_subtitle",
    "subtitleText": "Reorder and toggle sections on Details screens",
    "title": "tvos_settings_details_sections",
@@ -6579,9 +7559,11 @@
   {
    "category": "Layout & Discovery",
    "kind": "group",
+   "leaf": "lay",
    "pages": [
     "collections"
    ],
+   "section": "HOME",
    "subtitle": "tvos_settings_group_catalogs_into_folders_on_your_home_screen",
    "subtitleText": "Group catalogs into folders on your home screen",
    "title": "tmdb_collections_title",
@@ -6590,6 +7572,7 @@
   {
    "category": "Integrations",
    "kind": "group",
+   "leaf": "usenet",
    "pages": [],
    "subtitle": "usenet_group_subtitle",
    "subtitleText": "Stream NZB sources on this Apple TV with your own Usenet provider",

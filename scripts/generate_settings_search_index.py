@@ -16,7 +16,10 @@ What it reads, from the source alone:
   presents it);
 - for a switch bound to `@AppStorage(SettingsKey...)` with a literal default, its key and
   default, so results can show it On or Off. A switch can be flipped from the results only
-  when nothing in its view reacts to it (`.onChange`) and nothing else enables it.
+  when nothing in its view reacts to it (`.onChange`) and nothing else enables it;
+- the grouped Settings page (`SettingsLeaf`) and section the row is placed on, from the
+  `.settingsLeaf` tag on the row or the `.settingsPlaces` tag on its group. A row on a page
+  Settings opens takes the page and section of what opens that page.
 """
 from __future__ import annotations
 
@@ -228,6 +231,63 @@ def calls_of(masked: str, names: set[str], lo: int = 0, hi: int | None = None, m
     return found
 
 
+LEAF_TAG = re.compile(r'\(\s*\.([A-Za-z0-9_]+)\s*,\s*section:\s*(nil|' + STRING + r')\s*\)')
+PLACE = re.compile(r'SettingsPlace\(\s*\.([A-Za-z0-9_]+)\s*,\s*(nil|' + STRING + r')\s*\)')
+
+
+def match_open(masked: str, close: int) -> int:
+    """The bracket that opens the one at `close`, found going backwards; -1 if none."""
+    openers = {")": "(", "]": "[", "}": "{"}
+    expected = []
+    for k in range(close, -1, -1):
+        ch = masked[k]
+        if ch in openers:
+            expected.append(openers[ch])
+        elif ch in "([{":
+            if not expected or expected[-1] != ch:
+                return -1
+            expected.pop()
+            if not expected:
+                return k
+    return -1
+
+
+def tagged_views(source: str, masked: str) -> list[tuple[int, int, list[tuple[str, str | None]]]]:
+    """Views a `.settingsLeaf` or `.settingsPlaces` modifier places in grouped Settings:
+    (start, end, [(`SettingsLeaf` case, section)]). The view is a row, a group or any other
+    view the modifier chain ends on."""
+    views = []
+    for m in re.finditer(r'\.(settingsLeaf|settingsPlaces)\(', masked):
+        open_ = m.end() - 1
+        text = source[open_: match_close(masked, open_) + 1]
+        found = [LEAF_TAG.match(text)] if m.group(1) == "settingsLeaf" else list(PLACE.finditer(text))
+        places = [(x.group(1), None if x.group(2) == "nil" else unquote(x.group(2))) for x in found if x]
+        # Back along the modifier chain to the start of the view it modifies.
+        k, start = m.start() - 1, None
+        while k >= 0:
+            while k >= 0 and masked[k] in " \t\n":
+                k -= 1
+            if k >= 0 and masked[k] in ")]}":
+                k = match_open(masked, k) - 1
+                continue
+            j = k
+            while j >= 0 and (masked[j].isalnum() or masked[j] == "_"):
+                j -= 1
+            if j == k:
+                break
+            p = j
+            while p >= 0 and masked[p] in " \t\n":
+                p -= 1
+            if p >= 0 and masked[p] == ".":
+                k = p - 1
+                continue
+            start = j + 1
+            break
+        if places and start is not None:
+            views.append((start, m.start(), places))
+    return views
+
+
 @dataclass
 class Struct:
     name: str
@@ -332,7 +392,31 @@ def build(source: str) -> dict:
 
     entries, excluded, seen = [], [], set()
     groups = calls_of(masked, {GROUP})
-    for c in calls_of(masked, set(ROWS)):
+    rows = calls_of(masked, set(ROWS))
+    tagged = tagged_views(source, masked)
+    # Where each view is drawn in another one, not presented: (where it's called, that view).
+    drawn_in: dict[str, list[tuple[int, Struct]]] = {}
+    for c in calls_of(masked, names):
+        owner = innermost(structs, c.start)
+        if owner is None or owner.name == c.name:
+            continue
+        if not any(p[0] == owner.name and p[2][0] < c.start < p[2][1] for p in presentations):
+            drawn_in.setdefault(c.name, []).append((c.start, owner))
+
+    def place_at(pos: int, owner: Struct, seen: frozenset = frozenset()) -> tuple[str, str | None] | None:
+        """The page section of the innermost tagged view around `pos` in `owner`'s view, or, with
+        nothing tagged around it there, of where `owner` itself is drawn."""
+        around = [t for t in tagged if t[0] <= pos <= t[1] and innermost(structs, t[0]) is owner]
+        if around:
+            return max(around)[2][0]
+        for site, user in drawn_in.get(owner.name, []):
+            if user.name not in seen:
+                place = place_at(site, user, seen | {owner.name})
+                if place:
+                    return place
+        return None
+
+    for c in rows:
         text = source[c.args[0]: c.args[1] + 1]
         kind = ROWS[c.name]
         label = "featureName" if kind == "feature" else "title"
@@ -365,6 +449,7 @@ def build(source: str) -> dict:
             entry["subtitle"], entry["subtitleText"] = subtitle
         if group_title:
             entry["group"], entry["groupText"] = group_title
+        entry["_place"] = place_at(c.start, owner)
 
         call_text = source[c.args[0]: c.end + 1]
         for (presenter, flag), page in PAGES.items():
@@ -406,10 +491,32 @@ def build(source: str) -> dict:
         subtitle = arg(source[g.args[0]: g.args[1] + 1], "subtitle")
         if subtitle:
             entry["subtitle"], entry["subtitleText"] = subtitle
+        entry["_place"] = place_at(g.start, owner)
         ident = (entry["title"], "group", tuple(entry["pages"]), entry["category"])
         if ident not in seen:
             seen.add(ident)
             entries.append(entry)
+
+    # The page section of what opens each page (a row or a card that sets its flag): a row on
+    # that page is reached from there.
+    opener_places: dict[str, tuple[str, str | None]] = {}
+    for (presenter, flag), page in PAGES.items():
+        view = structs.get(presenter)
+        if view is None:
+            continue
+        for m in re.finditer(r'\b' + flag + r'\s*=\s*true\b', masked[view.body[0]: view.body[1]]):
+            place = place_at(view.body[0] + m.start(), view)
+            if place:
+                opener_places.setdefault(page, place)
+                break
+    for entry in entries:
+        place = entry.pop("_place")
+        if entry["pages"]:
+            place = opener_places.get(entry["pages"][0])
+        if place:
+            entry["leaf"] = place[0]
+            if place[1] is not None:
+                entry["section"] = place[1]
 
     missing_presenters = [f"{p}.{flag} -> {page}" for (p, flag), page in PAGES.items()
                           if not re.search(r'\.settingsSearchPage\(\s*\.' + page + r'\s*,\s*isPresented:\s*\$' + flag + r'\b', source)]

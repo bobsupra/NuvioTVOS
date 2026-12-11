@@ -55,6 +55,10 @@ struct SettingsSearchEntry: Decodable, Hashable, Sendable, Identifiable {
     let valueDefault: SettingsSearchValue?
     /// The switch can be flipped from the results: nothing else reacts to it or gates it.
     let quickToggle: Bool?
+    /// The grouped Settings page (a `SettingsLeaf` case) the setting is placed on, and its
+    /// section there. A setting on a page Settings opens has the place of what opens it.
+    let leaf: String?
+    let section: String?
 
     var id: String {
         [kind.rawValue, title ?? titleText, group ?? "", category, pages.map(\.rawValue).joined(separator: ">")]
@@ -62,6 +66,7 @@ struct SettingsSearchEntry: Decodable, Hashable, Sendable, Identifiable {
     }
 
     var settingsCategory: SettingsCategory? { SettingsCategory(rawValue: category) }
+    var settingsLeaf: SettingsLeaf? { leaf.flatMap(SettingsLeaf.init(rawValue:)) }
 
     /// The title as the row shows it, in the app's language.
     var localizedTitle: String { Self.text(title, titleText) }
@@ -133,14 +138,28 @@ struct SettingsSearchIndex: Decodable, Sendable {
         pages[page.rawValue]
     }
 
-    /// Category › page › group, as a result shows where its setting is.
+    /// Where a result's setting is. A setting placed on a grouped Settings page: group › pages ›
+    /// section, as the pages show them. Any other: its category. Then the pages a row opens and
+    /// the group the setting is in, which a grouped page shows only on those.
     func path(of entry: SettingsSearchEntry) -> [String] {
         var parts: [String] = []
-        if let category = entry.settingsCategory { parts.append(category.title) }
+        let route = entry.settingsLeaf.flatMap(SettingsPageGroup.route(to:))
+        if let route {
+            parts.append(route.group.title)
+            parts += route.pages.map(\.title)
+            if let section = entry.section {
+                // A page draws its section headings in capitals.
+                let heading = L10n.string(SettingsLeaf.sectionKey(section), fallback: section).uppercased()
+                if heading != parts.last?.uppercased() { parts.append(heading) }
+            }
+        } else if let category = entry.settingsCategory {
+            parts.append(category.title)
+        }
         for page in entry.pages {
             if let info = pageInfo(page) { parts.append(info.localizedTitle) }
         }
-        if entry.kind != .group, let group = entry.localizedGroup, parts.last != group {
+        if entry.kind != .group, route == nil || !entry.pages.isEmpty,
+           let group = entry.localizedGroup, parts.last != group {
             parts.append(group)
         }
         return parts
@@ -368,9 +387,13 @@ final class SettingsSearchNavigator: ObservableObject {
         returnsToResults = false
     }
 
-    /// The jump opened `page`.
-    func pageOpened(_ page: SettingsSearchPage) {
-        if !openPages.contains(page) { openPages.append(page) }
+    /// The jump opened `page`. False when it had opened it already: grouped Settings draws a
+    /// view once for each section of a page, and only one of them presents the page.
+    @discardableResult
+    func pageOpened(_ page: SettingsSearchPage) -> Bool {
+        guard !openPages.contains(page) else { return false }
+        openPages.append(page)
+        return true
     }
 
     /// A page closed. When the jump opened it, Back goes on: the page the jump opened
@@ -563,8 +586,7 @@ private struct SettingsSearchPagePresenter: ViewModifier {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            guard navigator.target?.id == target.id else { return }
-            navigator.pageOpened(page)
+            guard navigator.target?.id == target.id, navigator.pageOpened(page) else { return }
             isPresented = true
         }
     }

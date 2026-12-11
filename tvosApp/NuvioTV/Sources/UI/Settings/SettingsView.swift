@@ -2595,13 +2595,13 @@ struct SettingsView: View {
         }
     }
 
-    /// Goes to a setting a search found: the first page that draws its category, opened with the
-    /// pages above it, then the focus on its row, which the row's search anchor takes.
+    /// Goes to a setting a search found: the page it's placed on, opened with the pages above
+    /// it, then the focus on its row, which the row's search anchor takes.
     private func openSearchResult(_ entry: SettingsSearchEntry) {
         lastSearchResultID = entry.id
         searchOpen = false
         searchNavigator.go(to: entry)
-        guard let leaf = entry.settingsCategory.flatMap(SettingsLeaf.firstPage(showing:)),
+        guard let leaf = entry.settingsLeaf ?? entry.settingsCategory.flatMap(SettingsLeaf.firstPage(showing:)),
               let route = SettingsPageGroup.route(to: leaf) else { return }
         groupSelection = route.group
         selectedCategory = route.group.anchorCategory
