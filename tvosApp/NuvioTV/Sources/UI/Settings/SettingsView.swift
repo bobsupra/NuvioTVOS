@@ -2009,6 +2009,8 @@ struct SettingsView: View {
     @State private var searchOpen = false
     /// The result last opened, for the focus when Back returns to the results.
     @State private var lastSearchResultID: String?
+    /// The result to give the focus back to as the results show again.
+    @State private var refocusedSearchResult: String?
     @FocusState private var focusedSearchResult: String?
     /// The search field and its clear button in the categories column.
     @FocusState private var searchFieldFocus: SettingsSearchFieldFocus?
@@ -2087,6 +2089,7 @@ struct SettingsView: View {
                             query: $searchQuery,
                             accentColor: accentColor,
                             focusedResult: $focusedSearchResult,
+                            refocusedResult: $refocusedSearchResult,
                             keyboardFocusPending: $searchKeyboardFocusPending,
                             onOpen: openSearchResult
                         )
@@ -2184,6 +2187,11 @@ struct SettingsView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.2), value: searchNavigator.notice)
+                // Back closed the pages a search result opened: on to the results.
+                .onChange(of: searchNavigator.resultsRequest) { _, _ in
+                    guard searchNavigator.returnsToResults, !searchQuery.isEmpty else { return }
+                    returnToSearchResults()
+                }
                 .onChange(of: usesGroups) { _, isGrouped in
                     if !isGrouped {
                         groupPageOpen = false
@@ -2399,10 +2407,8 @@ struct SettingsView: View {
     private func returnToSearchResults() {
         searchNavigator.cancel()
         searchOpen = true
-        let id = lastSearchResultID
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            focusedSearchResult = id
-        }
+        // The results bring its row into view and give it the focus.
+        refocusedSearchResult = lastSearchResultID
     }
 
     /// The search field selected: the search fills the screen and the focus goes
@@ -2726,6 +2732,7 @@ private struct SettingsSearchPane: View {
     @Binding var query: String
     let accentColor: Color
     let focusedResult: FocusState<String?>.Binding
+    @Binding var refocusedResult: String?
     @Binding var keyboardFocusPending: Bool
     let onOpen: (SettingsSearchEntry) -> Void
 
@@ -2784,6 +2791,7 @@ private struct SettingsSearchPane: View {
             query: query,
             accentColor: accentColor,
             focusedResult: focusedResult,
+            refocusedResult: $refocusedResult,
             topPadding: topPadding,
             onOpen: onOpen
         )
@@ -2894,6 +2902,8 @@ private struct SettingsSearchResultsView: View {
     let query: String
     let accentColor: Color
     let focusedResult: FocusState<String?>.Binding
+    /// The result to give the focus back to (Back from it); nil once it has it.
+    @Binding var refocusedResult: String?
     var topPadding: CGFloat = 56
     let onOpen: (SettingsSearchEntry) -> Void
 
@@ -2903,24 +2913,61 @@ private struct SettingsSearchResultsView: View {
 
     private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
+    /// The waits between the tries to give a result the focus back.
+    private static let refocusDelays: [TimeInterval] = [0.05, 0.1, 0.15, 0.2, 0.25]
+
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if hasQuery {
-                    resultList
-                } else {
-                    Text(L10n.string("tvos_settings_search_hint", fallback: "Type or dictate what you're looking for"))
-                        .font(.appFont(size: 22, weight: .medium))
-                        .foregroundColor(.white.opacity(0.56))
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if hasQuery {
+                        resultList
+                    } else {
+                        Text(L10n.string("tvos_settings_search_hint", fallback: "Type or dictate what you're looking for"))
+                            .font(.appFont(size: 22, weight: .medium))
+                            .foregroundColor(.white.opacity(0.56))
+                    }
                 }
+                .padding(.leading, 44)
+                .padding(.trailing, 72)
+                .padding(.top, topPadding)
+                .padding(.bottom, 56)
             }
-            .padding(.leading, 44)
-            .padding(.trailing, 72)
-            .padding(.top, topPadding)
-            .padding(.bottom, 56)
+            .onAppear {
+                search()
+                refocus(proxy)
+            }
+            .onChange(of: query) { _, _ in search() }
+            .onChange(of: refocusedResult) { _, id in
+                if id != nil { refocus(proxy) }
+            }
         }
-        .onAppear { search() }
-        .onChange(of: query) { _, _ in search() }
+    }
+
+    /// Gives the focus back to the result Back came from. The list builds its rows
+    /// as they scroll in, and tvOS settles the focus on the list as it shows, so
+    /// the row is brought into view and the focus asked for until it holds.
+    private func refocus(_ proxy: ScrollViewProxy, attempt: Int = 0) {
+        guard let id = refocusedResult else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.refocusDelays[attempt]) {
+            guard refocusedResult == id else { return }
+            // Gone from the results: the focus stays where tvOS put it.
+            guard results.contains(where: { $0.id == id }) else {
+                refocusedResult = nil
+                return
+            }
+            if attempt > 0, focusedResult.wrappedValue == id {
+                refocusedResult = nil
+                return
+            }
+            proxy.scrollTo(id, anchor: .center)
+            focusedResult.wrappedValue = id
+            if attempt + 1 < Self.refocusDelays.count {
+                refocus(proxy, attempt: attempt + 1)
+            } else {
+                refocusedResult = nil
+            }
+        }
     }
 
     @ViewBuilder
@@ -2950,6 +2997,7 @@ private struct SettingsSearchResultsView: View {
                 onOpen: { onOpen(result.entry) },
                 onToggle: { toggle(result.entry) }
             )
+            .id(result.id)
         }
     }
 
