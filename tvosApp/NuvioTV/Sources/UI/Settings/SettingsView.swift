@@ -2780,8 +2780,52 @@ extension EnvironmentValues {
     }
 }
 
+/// The Settings search: whether it is open, its query, where its focus is
+/// going and the result last opened. `TVMainTabView` keeps it, as it keeps the
+/// selected category, because the Settings page can be built again while it
+/// is in use: tvOS 27.2's sidebar tab view does that while the system keyboard
+/// loads for the first time in the app, right after the search opens, and the
+/// Nuvio Icon Sidebar does it each time Settings is shown. Kept in the page,
+/// the search would start over closed.
+struct SettingsSearchState {
+    /// The search, keyboard and results, fills the screen.
+    var isOpen = false
+    var query = ""
+    /// The focus is on its way to the keyboard.
+    var keyboardFocusPending = false
+    /// The result last opened, for the focus when Back returns to the results.
+    var lastResultID: String?
+
+    /// The search field selected: the search opens and the focus goes to its keyboard.
+    mutating func open() {
+        isOpen = true
+        keyboardFocusPending = true
+    }
+
+    /// The search gives way and keeps its query. The keyboard focus is
+    /// dropped here rather than when the search's pane goes, so a page built
+    /// again while the search is open still sends the focus to the keyboard.
+    mutating func close() {
+        isOpen = false
+        keyboardFocusPending = false
+    }
+
+    /// A result opened: the search gives way to its page.
+    mutating func openResult(_ id: String) {
+        lastResultID = id
+        close()
+    }
+
+    /// Back from a result's page: the results again, where that result, not
+    /// the keyboard, takes the focus.
+    mutating func returnToResults() {
+        isOpen = true
+    }
+}
+
 struct SettingsView: View {
     @Binding var selectedCategory: SettingsCategory
+    @Binding var search: SettingsSearchState
     let activeProfile: Profile?
     let accountEmail: String?
     let isAuthenticated: Bool
@@ -2799,6 +2843,7 @@ struct SettingsView: View {
 
     init(
         selectedCategory: Binding<SettingsCategory>,
+        search: Binding<SettingsSearchState>,
         activeProfile: Profile? = nil,
         accountEmail: String? = nil,
         isAuthenticated: Bool = false,
@@ -2814,6 +2859,7 @@ struct SettingsView: View {
         onOpenWatchParty: (() -> Void)? = nil
     ) {
         self._selectedCategory = selectedCategory
+        self._search = search
         self.activeProfile = activeProfile
         self.accountEmail = accountEmail
         self.isAuthenticated = isAuthenticated
@@ -2850,19 +2896,11 @@ struct SettingsView: View {
     /// earlier timer clear `pageOpening` or move focus for a newer one.
     @State private var pageTransitionGeneration: UInt = 0
 
-    /// Search in Settings: the query, and whether the search (keyboard and
-    /// results) fills the detail pane.
-    @State private var searchQuery = ""
-    @State private var searchOpen = false
-    /// The result last opened, for the focus when Back returns to the results.
-    @State private var lastSearchResultID: String?
     /// The result to give the focus back to as the results show again.
     @State private var refocusedSearchResult: String?
     @FocusState private var focusedSearchResult: String?
     /// The search field and its clear button in the categories column.
     @FocusState private var searchFieldFocus: SettingsSearchFieldFocus?
-    /// The focus is on its way to the keyboard in the detail pane.
-    @State private var searchKeyboardFocusPending = false
     @ObservedObject private var searchNavigator = SettingsSearchNavigator.shared
     @FocusState private var focusedLanguagePreference: LanguagePickerKind?
     @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
@@ -2900,7 +2938,7 @@ struct SettingsView: View {
             HStack(spacing: 0) {
                 // The search takes the whole screen while it is open: tvOS lays
                 // its linear keyboard across the screen's width, as in Search.
-                if !searchOpen {
+                if !search.isOpen {
                     categoryGrid
                         .focusSection()
                         .defaultFocusIfAvailable($focusedCategory, selectedCategory)
@@ -2916,13 +2954,13 @@ struct SettingsView: View {
                 }
 
                 Group {
-                    if searchOpen {
+                    if search.isOpen {
                         SettingsSearchPane(
-                            query: $searchQuery,
+                            query: $search.query,
                             accentColor: accentColor,
                             focusedResult: $focusedSearchResult,
                             refocusedResult: $refocusedSearchResult,
-                            keyboardFocusPending: $searchKeyboardFocusPending,
+                            keyboardFocusPending: $search.keyboardFocusPending,
                             onOpen: openSearchResult
                         )
                     } else {
@@ -2937,12 +2975,12 @@ struct SettingsView: View {
                 // Back closes the open page. From a group's page list it
                 // returns focus to the group.
                 .onExitCommand {
-                    if searchOpen {
+                    if search.isOpen {
                         // Back from the search: to the search field, which keeps the query.
                         closeSearch()
                         return
                     }
-                    if searchNavigator.returnsToResults, !searchQuery.isEmpty {
+                    if searchNavigator.returnsToResults, !search.query.isEmpty {
                         returnToSearchResults()
                         return
                     }
@@ -2969,7 +3007,7 @@ struct SettingsView: View {
                 .animation(.easeInOut(duration: 0.2), value: searchNavigator.notice)
                 // Back closed the pages a search result opened: on to the results.
                 .onChange(of: searchNavigator.resultsRequest) { _, _ in
-                    guard searchNavigator.returnsToResults, !searchQuery.isEmpty else { return }
+                    guard searchNavigator.returnsToResults, !search.query.isEmpty else { return }
                     returnToSearchResults()
                 }
             }
@@ -3171,8 +3209,7 @@ struct SettingsView: View {
     /// Goes to a setting a search found: the page it's placed on, opened with the pages above
     /// it, then the focus on its row, which the row's search anchor takes.
     private func openSearchResult(_ entry: SettingsSearchEntry) {
-        lastSearchResultID = entry.id
-        searchOpen = false
+        search.openResult(entry.id)
         searchNavigator.go(to: entry)
         guard let leaf = entry.settingsLeaf ?? entry.settingsCategory.flatMap(SettingsLeaf.firstPage(showing:)),
               let route = SettingsPageGroup.route(to: leaf) else { return }
@@ -3208,21 +3245,20 @@ struct SettingsView: View {
 
     private func returnToSearchResults() {
         searchNavigator.cancel()
-        searchOpen = true
+        search.returnToResults()
         // The results bring its row into view and give it the focus.
-        refocusedSearchResult = lastSearchResultID
+        refocusedSearchResult = search.lastResultID
     }
 
     /// The search field selected: the search fills the screen and the focus goes
     /// to its keyboard, so typing and dictating happen there.
     private func openSearch() {
         searchNavigator.cancel()
-        searchOpen = true
-        searchKeyboardFocusPending = true
+        search.open()
     }
 
     private func closeSearch() {
-        searchOpen = false
+        search.close()
         searchNavigator.cancel()
         // Once the categories column, which holds the field, is back.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { searchFieldFocus = .field }
@@ -3230,35 +3266,42 @@ struct SettingsView: View {
 
     /// The clear button: the query goes, the focus to the field.
     private func clearSearch() {
-        searchQuery = ""
+        search.query = ""
         searchNavigator.cancel()
         DispatchQueue.main.async { searchFieldFocus = .field }
     }
 
     /// A category picked by hand: the search gives way to it.
     private func leaveSearch() {
-        searchOpen = false
+        search.close()
         searchNavigator.cancel()
     }
 
     private var categoryGrid: some View {
         VStack(alignment: .leading, spacing: 24) {
-            Text(L10n.string("nav_settings", fallback: "Settings"))
-                .font(.system(size: 42, weight: .bold))
-                .foregroundColor(.white)
-                .padding(.leading, 10)
-
+            // The title and the search share a row, so the category pills still
+            // fit the screen's height: the column doesn't scroll.
             HStack(spacing: 12) {
+                // A long title is made smaller rather than the field narrower.
+                Text(L10n.string("nav_settings", fallback: "Settings"))
+                    .font(.system(size: 42, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .padding(.leading, 10)
+                    .layoutPriority(1)
+
                 SettingsSearchFieldButton(
-                    query: searchQuery,
+                    query: search.query,
                     isFocused: searchFieldFocus == .field,
                     action: openSearch
                 )
+                .frame(minWidth: 180)
                 .focused($searchFieldFocus, equals: .field)
 
                 // Its own button beside the field: one inside the field's button
                 // can't take the focus.
-                if !searchQuery.isEmpty {
+                if !search.query.isEmpty {
                     SettingsSearchClearButton(
                         isFocused: searchFieldFocus == .clear,
                         action: clearSearch
@@ -3266,7 +3309,7 @@ struct SettingsView: View {
                     .focused($searchFieldFocus, equals: .clear)
                 }
             }
-            .onChange(of: searchQuery) { _, query in
+            .onChange(of: search.query) { _, query in
                 if query.isEmpty { searchNavigator.cancel() }
             }
 
@@ -3634,7 +3677,8 @@ private struct SettingsSearchFieldButton: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundColor(.white.opacity(0.7))
-                Text(query.isEmpty ? L10n.string("tvos_settings_search_placeholder", fallback: "Search settings") : query)
+                // Beside the Settings title, so just "Search".
+                Text(query.isEmpty ? L10n.string("nav_search", fallback: "Search") : query)
                     .font(.system(size: 22, weight: .regular))
                     .foregroundColor(query.isEmpty ? .white.opacity(0.45) : .white)
                     .lineLimit(1)
@@ -3648,6 +3692,7 @@ private struct SettingsSearchFieldButton: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focusEffectDisabledIfAvailable()
+        .accessibilityIdentifier("settings-search-field")
     }
 }
 
@@ -3730,7 +3775,6 @@ private struct SettingsSearchPane: View {
                 keyboardFocusPending = false
             }
         )
-        .onDisappear { keyboardFocusPending = false }
     }
 
     private func results(topPadding: CGFloat) -> some View {
@@ -10025,6 +10069,7 @@ private struct TopShelfChipButton: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focused($focused)
+        .settingsSearchAnchor(title: title, focus: $focused)
         .focusEffectDisabledIfAvailable()
         .scaleEffect(focused ? 1.05 : 1)
         .animation(.easeOut(duration: 0.12), value: focused)
@@ -20287,6 +20332,9 @@ private struct SubtitleColorRow: View {
     var colors: [String] = SubtitlePalette.colors
     @Environment(\.settingsInCard) private var inCard
 
+    /// The focused color, so a search can land on the chosen one.
+    @FocusState private var focusedHex: String?
+
     var body: some View {
         if inCard {
             // In a section card: a divider below, no plate of its own.
@@ -20317,7 +20365,8 @@ private struct SubtitleColorRow: View {
                     SubtitleColorSwatchButton(
                         hex: hex,
                         isSelected: selection.caseInsensitiveCompare(hex) == .orderedSame,
-                        accentColor: accentColor
+                        accentColor: accentColor,
+                        focus: $focusedHex
                     ) {
                         selection = hex
                     }
@@ -20328,6 +20377,9 @@ private struct SubtitleColorRow: View {
         .padding(.horizontal, 20)
         .frame(minHeight: 74)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .settingsSearchAnchor(title: title) {
+            focusedHex = colors.first { $0.caseInsensitiveCompare(selection) == .orderedSame } ?? colors.first
+        }
     }
 }
 
@@ -20335,9 +20387,11 @@ private struct SubtitleColorSwatchButton: View {
     let hex: String
     let isSelected: Bool
     let accentColor: Color
+    /// The row's focus: this swatch is focused when it holds `hex`.
+    let focus: FocusState<String?>.Binding
     let action: () -> Void
 
-    @FocusState private var isFocused: Bool
+    private var isFocused: Bool { focus.wrappedValue == hex }
 
     var body: some View {
         Button(action: action) {
@@ -20355,7 +20409,7 @@ private struct SubtitleColorSwatchButton: View {
                 )
         }
         .buttonStyle(PosterCardButtonStyle())
-        .focused($isFocused)
+        .focused(focus, equals: hex)
         .focusEffectDisabledIfAvailable()
         .entryLockable()
         .scaleEffect(isFocused ? 1.18 : 1.0)
@@ -20559,7 +20613,7 @@ private struct LanguagePickerListRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Text(language)
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(.white)
@@ -21679,6 +21733,7 @@ private struct SMBRowButton: View {
         .buttonStyle(PosterCardButtonStyle())
         .focusEffectDisabledIfAvailable()
         .focused($isFocused)
+        .settingsSearchAnchor(title: title, focus: $isFocused)
         .entryLockable()
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
@@ -27317,6 +27372,7 @@ private struct CollectionsGlassButton: View {
         .buttonStyle(PosterCardButtonStyle())
         .disabled(disabled)
         .focused($focused)
+        .settingsSearchAnchor(title: title, focus: $focused)
         .focusEffectDisabledIfAvailable()
         .animation(.easeOut(duration: 0.12), value: focused)
         .entryLockable()
@@ -31642,6 +31698,9 @@ private struct SettingsAppIconRow: View {
     let title: String
     let subtitle: String
 
+    /// The focused icon, so a search can land on the chosen one.
+    @FocusState private var focusedIcon: String?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsRowText(title: title, subtitle: subtitle)
@@ -31650,7 +31709,8 @@ private struct SettingsAppIconRow: View {
                     SettingsAppIconButton(
                         icon: icon,
                         isSelected: selection == icon.rawValue,
-                        accentColor: accentColor
+                        accentColor: accentColor,
+                        focus: $focusedIcon
                     ) {
                         selection = icon.rawValue
                     }
@@ -31667,6 +31727,10 @@ private struct SettingsAppIconRow: View {
                 .frame(height: 1)
                 .padding(.horizontal, 20)
         }
+        .settingsSearchAnchor(title: title) {
+            focusedIcon = NuvioAppIcon.allCases.contains { $0.rawValue == selection }
+                ? selection : NuvioAppIcon.allCases.first?.rawValue
+        }
     }
 }
 
@@ -31674,9 +31738,11 @@ private struct SettingsAppIconButton: View {
     let icon: NuvioAppIcon
     let isSelected: Bool
     let accentColor: Color
+    /// The row's focus: this icon is focused when it holds its raw value.
+    let focus: FocusState<String?>.Binding
     let action: () -> Void
 
-    @FocusState private var isFocused: Bool
+    private var isFocused: Bool { focus.wrappedValue == icon.rawValue }
 
     var body: some View {
         Button(action: action) {
@@ -31715,7 +31781,7 @@ private struct SettingsAppIconButton: View {
             }
         }
         .buttonStyle(PosterCardButtonStyle())
-        .focused($isFocused)
+        .focused(focus, equals: icon.rawValue)
         .focusEffectDisabledIfAvailable()
         .scaleEffect(isFocused ? 1.12 : 1.0)
         .zIndex(isFocused ? 1 : 0)
@@ -31985,9 +32051,10 @@ private struct SettingsSearchGlassBackground<S: InsettableShape>: ViewModifier {
 #if DEBUG
 private struct SettingsViewPreviewHost: View {
     @State private var selectedCategory: SettingsCategory = .account
+    @State private var search = SettingsSearchState()
 
     var body: some View {
-        SettingsView(selectedCategory: $selectedCategory)
+        SettingsView(selectedCategory: $selectedCategory, search: $search)
     }
 }
 

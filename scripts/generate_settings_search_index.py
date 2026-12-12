@@ -21,7 +21,13 @@ What it reads, from the source alone:
   `.settingsLeaf` tag on the row or the `.settingsPlaces` tag on its group, from
   `SettingsPageOnly(leaf:)` on a view drawn on one page only, or from the page that draws the
   row's view whole (`if leaf == .addons` in `SettingsView.groupedPane`). A row on a page
-  Settings opens takes the page and section of what opens that page.
+  Settings opens takes the page and section of what opens that page;
+- the settings of an editor opened for one item (a server, a collection; `EDITORS` below):
+  a search lands on the row that adds one (or on the list) and says to open one.
+
+A title chosen by a condition (`cond ? L10n.string(a) : L10n.string(b)`) is read as `b`, the
+one shown in the usual state (not signed in, the built-in key). Titles made with
+`L10n.format` (one per item) and items' own names aren't settings and stay out.
 """
 from __future__ import annotations
 
@@ -72,6 +78,18 @@ PAGES = {
     ("AboutSettingsView", "showingSideloadUpdates"): "sideloadUpdates",
 }
 
+# Editors of one item (a server, a collection, a badge group), opened from a list: their
+# settings are found, and the search lands on `opener` (the row that adds one, by title
+# key) or, without one, on the page, saying the setting is in each item's own editor.
+# `name` is the editor's title, for the result's path.
+EDITORS = {
+    "UsenetServerEditSheet": {"name": ("usenet_edit_server", "Edit Server"), "opener": "usenet_add_server"},
+    "SMBServerEditSheet": {"name": ("smb_edit_server", "Edit Server"), "opener": "smb_add_server"},
+    "JellyfinServerEditSheet": {"name": ("jellyfin_edit_server", "Edit Server"), "opener": "jellyfin_add_server"},
+    "CollectionEditorSheet": {"name": ("tvos_settings_edit_collection", "Edit Collection"), "opener": "tvos_settings_new_collection"},
+    "StreamBadgeGroupEditor": {"name": ("tvos_settings_manage_badges_groups_title", "Groups"), "opener": None},
+}
+
 # Titles of pages opened from a card of their own rather than a settings row.
 PAGE_TITLES = {
     "trakt": (None, "Trakt"),
@@ -81,7 +99,9 @@ PAGE_TITLES = {
 }
 
 # Row views searched, and their kind in the list. All take `title:` first, except the
-# feature card (`featureName:`), whose Manage row is the one that takes the focus.
+# feature card (`featureName:`), whose Manage row is the one that takes the focus, and the
+# rows in `ANY_LABEL_ROWS`. An info row (a version, a status) isn't focusable: a search lands
+# on its group.
 ROWS = {
     "SettingsToggleRow": "toggle",
     "SettingsOptionRow": "option",
@@ -92,7 +112,26 @@ ROWS = {
     "SettingsActionRow": "action",
     "SettingsGroupPageRow": "action",
     "SettingsFeatureSummaryCard": "feature",
+    "SettingsAppIconRow": "option",
+    "SubtitleColorRow": "option",
+    "TopShelfChipButton": "toggle",
+    "CollectionsGlassButton": "action",
+    "SMBRowButton": "action",
+    "SettingsInfoRow": "info",
+    # StreamListStyleEditor's helper for its size rows.
+    "stepRow": "option",
 }
+ANY_LABEL_ROWS = {"SettingsAppIconRow"}
+
+# A section shown more than once with a group title of its own each time: its rows are
+# listed once per group.
+SECTION_GROUPS = {
+    "JellyfinSettingsSection": [("jellyfin_group_title", "Jellyfin"), ("emby_group_title", "Emby")],
+}
+
+# A dialog's own buttons (Cancel, Save, Done…), not settings.
+IGNORED_TITLES = {"action_cancel", "action_save", "action_done", "tvos_settings_remove", "tvos_settings_edit",
+                  "tvos_settings_plugins_web_setup_done"}
 GROUP = "SettingsGroup"
 
 STRING = r'"(?:[^"\\\n]|\\.)*"'
@@ -397,6 +436,11 @@ def arg(text: str, label: str) -> tuple[str | None, str] | None:
     m = re.search(head + r'L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*(' + STRING + r')\s*\)' + tail, text, re.S)
     if m:
         return m.group(1), unquote(m.group(2))
+    # `cond ? L10n.string(a) : L10n.string(b)`: b, the usual state.
+    m = re.search(head + r'[^,()?\n]+\?\s*L10n\.string\(\s*"[^"]+"\s*,\s*fallback:\s*' + STRING + r'\s*\)\s*:\s*'
+                  r'L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*(' + STRING + r')\s*\)' + tail, text, re.S)
+    if m:
+        return m.group(1), unquote(m.group(2))
     m = re.search(head + '(' + STRING + ')' + tail, text, re.S)
     if m and "\\(" not in m.group(1):
         return None, unquote(m.group(1))
@@ -461,12 +505,29 @@ def build(source: str) -> dict:
                     location[view] = candidate
                     changed = True
 
+    # Editors of one item live where the view that presents them does; views shown inside
+    # an editor are part of it.
+    editor_of: dict[str, str] = {}
+    for editor in EDITORS:
+        for user, page, presented, _ in uses.get(editor, []):
+            if presented and user in location and editor not in location:
+                location[editor] = location[user]
+                editor_of[editor] = editor
+    changed = True
+    while changed:
+        changed = False
+        for view, users in uses.items():
+            for user, _, presented, _ in users:
+                if user in editor_of and not presented and view not in location:
+                    location[view] = location[user]
+                    editor_of[view] = editor_of[user]
+                    changed = True
+
     # The row that opens each page, for its title in a result's path.
     openers: dict[str, dict] = {}
 
     entries, excluded, seen = [], [], set()
     groups = calls_of(masked, {GROUP})
-    rows = calls_of(masked, set(ROWS))
     tagged = tagged_views(source, masked, structs) + [(lo, hi, [(page, None)]) for lo, hi, page in whole_pages]
     # Rows a view draws only while it's a sheet (`if !asPage`), never on its page.
     sheet_only = [(m.end() - 1, match_close(masked, m.end() - 1)) for m in re.finditer(r'\bif !asPage\s*\{', masked)]
@@ -492,29 +553,7 @@ def build(source: str) -> dict:
                     return place
         return None
 
-    for c in rows:
-        text = source[c.args[0]: c.args[1] + 1]
-        kind = ROWS[c.name]
-        label = "featureName" if kind == "feature" else "title"
-        if first_label(text) != label:
-            continue
-        title = arg(text, label)
-        if title is None:
-            continue
-        owner = innermost(structs, c.start)
-        where = location.get(owner.name) if owner else None
-        if where is None or any(a < c.start < b for a, b in sheet_only):
-            if title[0]:
-                excluded.append(title[0])
-            continue
-        subtitle = arg(text, "actionSubtitle" if kind == "feature" else "subtitle")
-        group = None
-        for g in groups:
-            if g.closure and g.closure[0] < c.start < g.closure[1] and innermost(structs, g.start) is owner:
-                if group is None or g.closure[0] > group.closure[0]:
-                    group = g
-        group_title = arg(source[group.args[0]: group.args[1] + 1], "title") if group else None
-
+    def add_row(c, kind, title, subtitle, group_title, owner, where, text):
         entry = {
             "kind": kind,
             "title": title[0], "titleText": title[1],
@@ -526,6 +565,10 @@ def build(source: str) -> dict:
         if group_title:
             entry["group"], entry["groupText"] = group_title
         entry["_place"] = place_at(c.start, owner)
+        if owner.name in editor_of:
+            name = EDITORS[editor_of[owner.name]]["name"]
+            entry["editor"] = {"title": name[0], "titleText": name[1]}
+            entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
 
         call_text = source[c.args[0]: c.end + 1]
         for (presenter, flag), page in PAGES.items():
@@ -545,18 +588,54 @@ def build(source: str) -> dict:
                     and not re.search(r'\boptionLabels?:', text):
                 entry["valueKey"], entry["valueDefault"] = key, unquote(default)
 
-        ident = (entry["title"], entry.get("group"), tuple(entry["pages"]), entry["category"])
+        ident = (entry["title"] or entry["titleText"], entry.get("group"), tuple(entry["pages"]), entry["category"],
+                 entry.get("editor", {}).get("title"))
         if ident in seen:
-            continue
+            return
         seen.add(ident)
         entries.append(entry)
 
+    for c in calls_of(masked, set(ROWS)):
+        text = source[c.args[0]: c.args[1] + 1]
+        kind = ROWS[c.name]
+        label = "featureName" if kind == "feature" else "title"
+        if first_label(text) != label and c.name not in ANY_LABEL_ROWS:
+            continue
+        title = arg(text, label)
+        if title is None:
+            continue
+        owner = innermost(structs, c.start)
+        where = location.get(owner.name) if owner else None
+        if where is None or title[0] in IGNORED_TITLES or any(a < c.start < b for a, b in sheet_only):
+            if title[0]:
+                excluded.append(title[0])
+            continue
+        subtitle = arg(text, "actionSubtitle" if kind == "feature" else "subtitle")
+        group = None
+        for g in groups:
+            if g.closure and g.closure[0] < c.start < g.closure[1] and innermost(structs, g.start) is owner:
+                if group is None or g.closure[0] > group.closure[0]:
+                    group = g
+        group_title = arg(source[group.args[0]: group.args[1] + 1], "title") if group else None
+        group_titles = [group_title]
+        if group and group_title is None and owner.name in SECTION_GROUPS:
+            group_titles = SECTION_GROUPS[owner.name]
+
+        for group_title in group_titles:
+            add_row(c, kind, title, subtitle, group_title, owner, where, text)
+
     # Groups themselves, so a search can land on a whole group.
+    group_entries = []
     for g in groups:
         owner = innermost(structs, g.start)
         title = arg(source[g.args[0]: g.args[1] + 1], "title")
-        if title is None or owner is None:
+        if owner is None:
             continue
+        if title is None:
+            group_entries += [(g, owner, t) for t in SECTION_GROUPS.get(owner.name, [])]
+        else:
+            group_entries.append((g, owner, title))
+    for g, owner, title in group_entries:
         where = location.get(owner.name)
         if where is None:
             if title[0]:
@@ -567,11 +646,29 @@ def build(source: str) -> dict:
         subtitle = arg(source[g.args[0]: g.args[1] + 1], "subtitle")
         if subtitle:
             entry["subtitle"], entry["subtitleText"] = subtitle
+        if owner.name in editor_of:
+            name = EDITORS[editor_of[owner.name]]["name"]
+            entry["editor"] = {"title": name[0], "titleText": name[1]}
+            entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
         entry["_place"] = place_at(g.start, owner)
-        ident = (entry["title"], "group", tuple(entry["pages"]), entry["category"])
+        ident = (entry["title"], "group", tuple(entry["pages"]), entry["category"], entry.get("editor", {}).get("title"))
         if ident not in seen:
             seen.add(ident)
             entries.append(entry)
+
+    # An editor's settings land on the row that adds an item, where there is one: once for
+    # each such row (a section shown twice has two). They take that row's page and section.
+    listed = []
+    for entry in entries:
+        opener = entry.pop("_opener", None)
+        found = [e for e in entries if opener and e.get("title") == opener and "editor" not in e
+                 and e["category"] == entry["category"] and e["pages"] == entry["pages"]]
+        if not found:
+            listed.append(entry)
+        for row in found:
+            listed.append(dict(entry, _place=row.get("_place"),
+                               focus={k: row[k] for k in ("title", "titleText", "group", "groupText") if k in row}))
+    entries[:] = listed
 
     # The page section of what opens each page (a row or a card that sets its flag): a row on
     # that page is reached from there.

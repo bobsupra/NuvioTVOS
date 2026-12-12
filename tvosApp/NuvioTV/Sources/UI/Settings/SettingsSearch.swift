@@ -27,7 +27,19 @@ enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
 /// read it from `SettingsView.swift`.
 struct SettingsSearchEntry: Decodable, Hashable, Sendable, Identifiable {
     enum Kind: String, Decodable, Sendable {
-        case toggle, option, choice, stepper, text, action, feature, group
+        /// `info` is a value shown (a version, a status), not focusable: a search lands on its group.
+        case toggle, option, choice, stepper, text, action, feature, group, info
+    }
+
+    /// The row a search lands on in an editor's place: the one that adds an item.
+    struct Focus: Decodable, Hashable, Sendable {
+        let title: String?
+        let titleText: String
+        let group: String?
+        let groupText: String?
+
+        var localizedTitle: String { SettingsSearchEntry.text(title, titleText) }
+        var localizedGroup: String? { groupText.map { SettingsSearchEntry.text(group, $0) } }
     }
 
     let kind: Kind
@@ -49,9 +61,14 @@ struct SettingsSearchEntry: Decodable, Hashable, Sendable, Identifiable {
     /// section there. A setting on a page Settings opens has the place of what opens it.
     let leaf: String?
     let section: String?
+    /// The editor of one item (a server, a collection) the setting is in, which a search
+    /// can't open: it lands on `focus` (or the page) and says so.
+    let editor: SettingsSearchPageInfo?
+    let focus: Focus?
 
     var id: String {
-        [kind.rawValue, title ?? titleText, group ?? "", category, pages.map(\.rawValue).joined(separator: ">")]
+        [kind.rawValue, title ?? titleText, group ?? "", category, pages.map(\.rawValue).joined(separator: ">"),
+         editor?.title ?? editor?.titleText ?? "", focus?.groupText ?? ""]
             .joined(separator: "|")
     }
 
@@ -63,13 +80,21 @@ struct SettingsSearchEntry: Decodable, Hashable, Sendable, Identifiable {
     var localizedSubtitle: String? { subtitleText.map { Self.text(subtitle, $0) } }
     var localizedGroup: String? { groupText.map { Self.text(group, $0) } }
 
-    /// The title of the row that takes the focus: a feature card's is its Manage row.
+    /// The title of the row that takes the focus: a feature card's is its Manage row, an
+    /// editor's setting's the row that adds an item. A group and an info row have none.
     var anchorTitle: String? {
+        if editor != nil { return focus?.localizedTitle }
         switch kind {
-        case .group: return nil
+        case .group, .info: return nil
         case .feature: return L10n.format("tvos_settings_manage_feature", fallback: "Manage %@", localizedTitle)
         default: return localizedTitle
         }
+    }
+
+    /// The group of the row that takes the focus.
+    var anchorGroup: String? {
+        if editor != nil { return focus?.localizedGroup }
+        return kind == .feature ? nil : localizedGroup
     }
 
     static func text(_ key: String?, _ fallback: String) -> String {
@@ -129,8 +154,9 @@ struct SettingsSearchIndex: Decodable, Sendable {
     }
 
     /// Where a result's setting is. A setting placed on a grouped Settings page: group › pages ›
-    /// section, as the pages show them. Any other: its category. Then the pages a row opens and
-    /// the group the setting is in, which a grouped page shows only on those.
+    /// section, as the pages show them. Any other: its category. Then the pages a row opens,
+    /// the editor of one item with the section it is opened from, and the group the setting is
+    /// in, which a grouped page shows only on pages a row opens.
     func path(of entry: SettingsSearchEntry) -> [String] {
         var parts: [String] = []
         let route = entry.settingsLeaf.flatMap(SettingsPageGroup.route(to:))
@@ -148,7 +174,14 @@ struct SettingsSearchIndex: Decodable, Sendable {
         for page in entry.pages {
             if let info = pageInfo(page) { parts.append(info.localizedTitle) }
         }
-        if entry.kind != .group, route == nil || !entry.pages.isEmpty,
+        if let editor = entry.editor {
+            // The page may already be named after the group the row is in.
+            if let section = entry.focus?.localizedGroup, !parts.contains(section) { parts.append(section) }
+            parts.append(editor.localizedTitle)
+        }
+        // A grouped page shows its groups as sections, so the group is named only for a setting
+        // on a page a row opens or in an editor.
+        if entry.kind != .group, route == nil || !entry.pages.isEmpty || entry.editor != nil,
            let group = entry.localizedGroup, parts.last != group {
             parts.append(group)
         }
@@ -185,8 +218,10 @@ enum SettingsSearchEngine {
         }
         found.sort {
             if $0.score != $1.score { return $0.score > $1.score }
-            // A setting before its group, then the shorter title.
-            if ($0.entry.kind == .group) != ($1.entry.kind == .group) { return $1.entry.kind == .group }
+            // A setting before its group or a value shown, then the shorter title.
+            let lhsAside = $0.entry.kind == .group || $0.entry.kind == .info
+            let rhsAside = $1.entry.kind == .group || $1.entry.kind == .info
+            if lhsAside != rhsAside { return rhsAside }
             return $0.entry.localizedTitle.count < $1.entry.localizedTitle.count
         }
         return Array(found.prefix(maxResults))
@@ -331,8 +366,9 @@ final class SettingsSearchNavigator: ObservableObject {
 
     func go(to entry: SettingsSearchEntry) {
         fallbackTask?.cancel()
-        let row = entry.anchorTitle.map { Row(title: $0, group: entry.kind == .feature ? nil : entry.localizedGroup) }
-        let group = entry.kind == .group ? entry.localizedTitle : entry.localizedGroup
+        let row = entry.anchorTitle.map { Row(title: $0, group: entry.anchorGroup) }
+        let group = entry.editor != nil ? entry.focus?.localizedGroup
+            : entry.kind == .group ? entry.localizedTitle : entry.localizedGroup
         shown = []
         standIn = nil
         notice = nil
@@ -340,7 +376,7 @@ final class SettingsSearchNavigator: ObservableObject {
         returnsToResults = true
         target = Target(entry: entry, row: row, group: group)
         // A group has no row of its own: its first row takes the focus sooner.
-        let wait = (entry.kind == .group ? 0.5 : 0.9) + 0.8 * Double(entry.pages.count)
+        let wait = (row == nil ? 0.5 : 0.9) + 0.8 * Double(entry.pages.count)
         fallbackTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             guard !Task.isCancelled else { return }
@@ -354,6 +390,7 @@ final class SettingsSearchNavigator: ObservableObject {
         let row = Row(title: title, group: group)
         if let wanted = target.row, wanted.matches(title: title, group: group) {
             reached(row)
+            if target.entry.editor != nil { showEditorNotice(for: target.entry) }
             return true
         }
         if !shown.contains(row) { shown.append(row) }
@@ -451,12 +488,23 @@ final class SettingsSearchNavigator: ObservableObject {
         self.target = nil
         if let first {
             standIn = first
-            if target.row != nil {
-                show(notice: L10n.string("tvos_settings_search_hidden", fallback: "This setting appears once the setting it depends on is on"))
-            }
-        } else if target.row != nil {
+        }
+        if target.entry.editor != nil {
+            showEditorNotice(for: target.entry)
+        } else if first != nil, target.row != nil {
+            show(notice: L10n.string("tvos_settings_search_hidden", fallback: "This setting appears once the setting it depends on is on"))
+        } else if first == nil, target.row != nil {
             show(notice: L10n.string("tvos_settings_search_not_shown", fallback: "This setting isn't shown right now"))
         }
+    }
+
+    /// A setting in each item's own editor: say where it is.
+    private func showEditorNotice(for entry: SettingsSearchEntry) {
+        show(notice: L10n.format(
+            "tvos_settings_search_in_editor",
+            fallback: "“%@” is set for each one on its own: open the one to change from this list",
+            entry.localizedTitle
+        ))
     }
 
     /// The stand-in row took the focus.
@@ -500,7 +548,12 @@ extension EnvironmentValues {
 extension View {
     /// A settings row a search can land on: it takes the focus when it's the one searched for.
     func settingsSearchAnchor(title: String, focus: FocusState<Bool>.Binding) -> some View {
-        modifier(SettingsSearchAnchor(title: title, focus: focus))
+        modifier(SettingsSearchAnchor(title: title, takeFocus: { focus.wrappedValue = true }))
+    }
+
+    /// A row of several buttons (colors, icons): `takeFocus` focuses the one to land on.
+    func settingsSearchAnchor(title: String, takeFocus: @escaping () -> Void) -> some View {
+        modifier(SettingsSearchAnchor(title: title, takeFocus: takeFocus))
     }
 
     /// Opens `page` (sets `isPresented`) when a search goes to a setting on it. A page that
@@ -512,7 +565,7 @@ extension View {
 
 private struct SettingsSearchAnchor: ViewModifier {
     let title: String
-    let focus: FocusState<Bool>.Binding
+    let takeFocus: () -> Void
 
     @Environment(\.settingsSearchGroup) private var group
     @ObservedObject private var navigator = SettingsSearchNavigator.shared
@@ -547,7 +600,7 @@ private struct SettingsSearchAnchor: ViewModifier {
     /// After the page has settled: its own focus handling runs first.
     private func focusSoon(_ then: @escaping () -> Void) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            focus.wrappedValue = true
+            takeFocus()
             then()
         }
     }
