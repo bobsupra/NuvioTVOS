@@ -367,4 +367,205 @@ final class IPTVStalkerProtocolTests: XCTestCase {
         )
         XCTAssertEqual(lock.withLock { createLinkCommands }, ["ffrt http://localhost/ch/978705"])
     }
+
+    func testBaselineProfileSkipsPoisoningDeviceQueryAndIsolatesInlineSeries() async throws {
+        XCTAssertTrue(IPTVStalkerProtocol.hasAcceptedProfile(from: Data(#"{"js":{"id":"7297","status":0}}"#.utf8)))
+        XCTAssertTrue(IPTVStalkerProtocol.hasAcceptedProfile(from: Data(#"{"js":{"id":0}}"#.utf8)))
+        XCTAssertFalse(IPTVStalkerProtocol.hasAcceptedProfile(from: Data(#"{"js":{"id":null,"status":1}}"#.utf8)))
+        XCTAssertFalse(IPTVStalkerProtocol.hasAcceptedProfile(from: Data()))
+
+        final class MockPortalProtocol: URLProtocol, @unchecked Sendable {
+            static let lock = NSLock()
+            nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let fn = Self.lock.withLock { Self.handler }
+                let (status, data) = fn?(request) ?? (404, Data())
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: nil
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        let lock = NSLock()
+        var sessionInvalidated = false
+        var profileQueries: [[URLQueryItem]] = []
+        MockPortalProtocol.lock.withLock {
+            MockPortalProtocol.handler = { req in
+                let components = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)
+                let items = components?.queryItems ?? []
+                let type = items.first(where: { $0.name == "type" })?.value
+                let action = items.first(where: { $0.name == "action" })?.value
+                if action == "handshake" {
+                    lock.withLock { sessionInvalidated = false }
+                    return (200, Data(#"{"js":{"token":"tok-clean"}}"#.utf8))
+                }
+                if action == "get_profile" {
+                    lock.withLock { profileQueries.append(items) }
+                    let forbiddenKeys = Set(["ver", "stb_type", "image_version"])
+                    if items.contains(where: { forbiddenKeys.contains($0.name) }) {
+                        lock.withLock { sessionInvalidated = true }
+                        return (200, Data(#"{"js":{"id":null,"status":1}}"#.utf8))
+                    }
+                    return (200, Data(#"{"js":{"id":"7297","status":0}}"#.utf8))
+                }
+                if lock.withLock({ sessionInvalidated }) {
+                    return (200, Data())
+                }
+                if type == "itv" && action == "get_all_channels" {
+                    return (200, Data(#"{"js":{"total_items":1,"data":[{"id":"95","name":"Channel 95","censored":"","cmd":"http://stream.example.test:8000/live/u/p/95.ts","tv_genre_id":"76"}]}}"#.utf8))
+                }
+                if type == "itv" && action == "get_genres" {
+                    return (200, Data(#"{"js":[{"id":"*","title":"All"},{"id":"76","title":"Greece"}]}"#.utf8))
+                }
+                if type == "itv" && action == "create_link" {
+                    return (200, Data())
+                }
+                if type == "series" {
+                    return (200, Data())
+                }
+                if type == "vod" && action == "get_ordered_list" {
+                    return (200, Data(#"""
+                    {
+                      "js": {
+                        "total_items": 500,
+                        "total_pages": 36,
+                        "data": [
+                          { "id": "60398", "name": "Target Show", "is_series": 1, "series": [1, 2, 3], "cmd": "eyJ0ZXN0IjoxfQ==" },
+                          { "id": "60406", "name": "Unrelated Show", "is_series": 1, "series": [1, 2], "cmd": "eyJ0ZXN0IjoyfQ==" }
+                        ]
+                      }
+                    }
+                    """#.utf8))
+                }
+                return (404, Data())
+            }
+        }
+        defer { MockPortalProtocol.lock.withLock { MockPortalProtocol.handler = nil } }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockPortalProtocol.self]
+        let client = try IPTVStalkerClient(
+            portal: URL(string: "http://portal.example.test:8000/c")!,
+            mac: "00:1A:79:00:00:01",
+            session: URLSession(configuration: config)
+        )
+
+        let channels = try await client.loadChannels()
+        XCTAssertEqual(channels.count, 1)
+        XCTAssertEqual(channels.first?.id, "95")
+        XCTAssertEqual(channels.first?.categoryName, "Greece")
+
+        let recordedProfiles = lock.withLock { profileQueries }
+        XCTAssertEqual(recordedProfiles.count, 1)
+        XCTAssertFalse(recordedProfiles[0].contains(where: { ["ver", "stb_type", "image_version"].contains($0.name) }))
+
+        let playback = try await client.resolve(channels[0])
+        XCTAssertEqual(playback.url.absoluteString, "http://stream.example.test:8000/live/u/p/95.ts")
+
+        let series = IPTVVODItem(
+            id: "stalker:test:series:60398",
+            sourceID: UUID(),
+            sourceName: "Portal",
+            sourceKind: .stalker,
+            kind: .series,
+            providerID: "60398",
+            name: "Target Show",
+            normalizedTitle: "target show",
+            year: nil,
+            tmdbID: nil,
+            posterURL: nil,
+            backdropURL: nil,
+            category: nil,
+            rating: nil,
+            plot: nil,
+            containerExtension: nil,
+            streamURL: nil,
+            stalkerCommand: "eyJ0ZXN0IjoxfQ=="
+        )
+        let details = try await client.loadSeriesDetails(series)
+        XCTAssertEqual(details.seasons, [1])
+        XCTAssertEqual(details.episodesBySeason[1]?.map(\.episode), [1, 2, 3])
+    }
+
+    func testFallsBackToLegacyMAGProfileWhenBaselineProfileRejected() async throws {
+        final class FallbackProfileProtocol: URLProtocol, @unchecked Sendable {
+            static let lock = NSLock()
+            nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, Data))?
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                let fn = Self.lock.withLock { Self.handler }
+                let (status, data) = fn?(request) ?? (404, Data())
+                let response = HTTPURLResponse(
+                    url: request.url!,
+                    statusCode: status,
+                    httpVersion: "HTTP/1.1",
+                    headerFields: nil
+                )!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: data)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        let lock = NSLock()
+        var profileAttempts: [[String: String]] = []
+        FallbackProfileProtocol.lock.withLock {
+            FallbackProfileProtocol.handler = { req in
+                let items = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let action = items.first(where: { $0.name == "action" })?.value
+                if action == "handshake" {
+                    return (200, Data(#"{"js":{"token":"tok-legacy"}}"#.utf8))
+                }
+                if action == "get_profile" {
+                    let map = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+                    lock.withLock { profileAttempts.append(map) }
+                    if map["stb_type"] == "MAG250" {
+                        return (200, Data(#"{"js":{"id":"88"}}"#.utf8))
+                    }
+                    return (200, Data(#"{"js":{"id":null}}"#.utf8))
+                }
+                if action == "get_all_channels" {
+                    let attempts = lock.withLock { profileAttempts.count }
+                    guard attempts == 2 else { return (200, Data()) }
+                    return (200, Data(#"{"js":{"data":[{"id":"1","name":"Legacy Channel","cmd":"http://stream.example.test/1.ts"}]}}"#.utf8))
+                }
+                if action == "get_genres" {
+                    return (200, Data(#"{"js":[]}"#.utf8))
+                }
+                return (404, Data())
+            }
+        }
+        defer { FallbackProfileProtocol.lock.withLock { FallbackProfileProtocol.handler = nil } }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FallbackProfileProtocol.self]
+        let client = try IPTVStalkerClient(
+            portal: URL(string: "http://legacy.example.test/c/")!,
+            mac: "00:1A:79:00:00:01",
+            session: URLSession(configuration: config)
+        )
+        let channels = try await client.loadChannels()
+        XCTAssertEqual(channels.map(\.name), ["Legacy Channel"])
+        let attempts = lock.withLock { profileAttempts }
+        XCTAssertEqual(attempts.count, 2)
+        XCTAssertNil(attempts[0]["stb_type"])
+        XCTAssertEqual(attempts[1]["stb_type"], "MAG250")
+    }
 }
