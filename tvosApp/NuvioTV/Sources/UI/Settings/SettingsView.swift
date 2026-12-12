@@ -1957,11 +1957,14 @@ struct SettingsSearchState {
     var keyboardFocusPending = false
     /// The result last opened, for the focus when Back returns to the results.
     var lastResultID: String?
+    /// A setting opened from a guide: Back returns to that guide's chapter.
+    var guideReturn: SettingsGuideReturn?
 
     /// The search field selected: the search opens and the focus goes to its keyboard.
     mutating func open() {
         isOpen = true
         keyboardFocusPending = true
+        guideReturn = nil
     }
 
     /// The search gives way and keeps its query. The keyboard focus is
@@ -1970,6 +1973,7 @@ struct SettingsSearchState {
     mutating func close() {
         isOpen = false
         keyboardFocusPending = false
+        guideReturn = nil
     }
 
     /// A result opened: the search gives way to its page.
@@ -2135,6 +2139,7 @@ struct SettingsView: View {
                             focusedResult: $focusedSearchResult,
                             refocusedResult: $refocusedSearchResult,
                             keyboardFocusPending: $search.keyboardFocusPending,
+                            guideReturn: $search.guideReturn,
                             onOpen: openSearchResult
                         )
                     } else if usesGroups && !groupPageOpen {
@@ -2785,6 +2790,7 @@ private struct SettingsSearchPane: View {
     let focusedResult: FocusState<String?>.Binding
     @Binding var refocusedResult: String?
     @Binding var keyboardFocusPending: Bool
+    @Binding var guideReturn: SettingsGuideReturn?
     let onOpen: (SettingsSearchEntry) -> Void
 
     @AppStorage("nuvio.keyboard.detectedLayout") private var keyboardMode: TVOSKeyboardLayoutMode = .linear
@@ -2842,6 +2848,7 @@ private struct SettingsSearchPane: View {
             accentColor: accentColor,
             focusedResult: focusedResult,
             refocusedResult: $refocusedResult,
+            guideReturn: $guideReturn,
             topPadding: topPadding,
             onOpen: onOpen
         )
@@ -2954,12 +2961,18 @@ private struct SettingsSearchResultsView: View {
     let focusedResult: FocusState<String?>.Binding
     /// The result to give the focus back to (Back from it); nil once it has it.
     @Binding var refocusedResult: String?
+    /// A setting opened from a guide: its chapter opens again when the results show.
+    @Binding var guideReturn: SettingsGuideReturn?
     var topPadding: CGFloat = 56
     let onOpen: (SettingsSearchEntry) -> Void
 
     @State private var results: [SettingsSearchResult] = []
     /// Bumped when a switch is flipped here, so the values are read again.
     @State private var valueRevision = 0
+    @ObservedObject private var guideLibrary = SettingsGuideLibrary.shared
+    @State private var guideHits: [SettingsGuideSearch.Hit] = []
+    /// The guide chapter open in the reader, and the block its focus starts on.
+    @State private var openGuide: SettingsGuideReaderTarget?
 
     private var hasQuery: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -2984,13 +2997,48 @@ private struct SettingsSearchResultsView: View {
                 .padding(.bottom, 56)
             }
             .onAppear {
+                guideLibrary.refreshIfDue()
                 search()
                 refocus(proxy)
+                reopenGuide()
             }
             .onChange(of: query) { _, _ in search() }
+            .onChange(of: guideLibrary.version) { _, _ in
+                search()
+                reopenGuide()
+            }
             .onChange(of: refocusedResult) { _, id in
                 if id != nil { refocus(proxy) }
             }
+        }
+        .fullScreenCover(item: $openGuide) { target in
+            SettingsGuideReader(
+                guide: guideLibrary.guide(id: target.chapter.guideID),
+                chapter: target.chapter,
+                startBlock: target.startBlock,
+                accentColor: accentColor,
+                onOpenSetting: openSetting
+            )
+        }
+    }
+
+    /// Back from a setting a guide opened: the guide again, where it was.
+    private func reopenGuide() {
+        guard let back = guideReturn, let chapter = guideLibrary.chapter(id: back.chapterID) else { return }
+        guideReturn = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            openGuide = SettingsGuideReaderTarget(chapter: chapter, startBlock: back.blockID)
+        }
+    }
+
+    /// A setting a guide links to: the reader closes and Settings goes to the setting.
+    private func openSetting(_ entry: SettingsSearchEntry, chapter: SettingsGuideChapter, blockID: Int) {
+        openGuide = nil
+        let back = SettingsGuideReturn(chapterID: chapter.id, blockID: blockID)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            onOpen(entry)
+            // After the result opened: opening it closes the search, which forgets the guide.
+            guideReturn = back
         }
     }
 
@@ -3002,7 +3050,7 @@ private struct SettingsSearchResultsView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.refocusDelays[attempt]) {
             guard refocusedResult == id else { return }
             // Gone from the results: the focus stays where tvOS put it.
-            guard results.contains(where: { $0.id == id }) else {
+            guard results.contains(where: { $0.id == id }) || guideHits.contains(where: { Self.guideFocusID($0) == id }) else {
                 refocusedResult = nil
                 return
             }
@@ -3020,8 +3068,43 @@ private struct SettingsSearchResultsView: View {
         }
     }
 
+    private static func guideFocusID(_ hit: SettingsGuideSearch.Hit) -> String { "guide:\(hit.id)" }
+
+    /// The guides' chapters about the search, above the settings.
+    @ViewBuilder
+    private var guideSection: some View {
+        if !guideHits.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.string("settings_guides_title", fallback: "Guides"))
+                    .font(.appFont(size: 30, weight: .bold))
+                    .foregroundColor(.white)
+                Text(L10n.format("settings_guides_count", fallback: "%@ in the guides for “%@”", "\(guideHits.count)", query))
+                    .font(.appFont(size: 20, weight: .medium))
+                    .foregroundColor(.white.opacity(0.56))
+            }
+            .padding(.bottom, 6)
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 24), GridItem(.flexible(), spacing: 24)], alignment: .leading, spacing: 24) {
+                ForEach(guideHits) { hit in
+                    SettingsGuideCard(
+                        chapter: hit.chapter,
+                        isFocused: focusedResult.wrappedValue == Self.guideFocusID(hit),
+                        accentColor: accentColor
+                    ) {
+                        openGuide = SettingsGuideReaderTarget(chapter: hit.chapter, startBlock: nil)
+                    }
+                    .focused(focusedResult, equals: Self.guideFocusID(hit))
+                    .id(Self.guideFocusID(hit))
+                }
+            }
+            .padding(.bottom, 28)
+        }
+    }
+
     @ViewBuilder
     private var resultList: some View {
+        guideSection
+
         VStack(alignment: .leading, spacing: 6) {
             Text(L10n.string("tvos_settings_search_results", fallback: "Search Results"))
                 .font(.appFont(size: 40, weight: .bold))
@@ -3053,6 +3136,7 @@ private struct SettingsSearchResultsView: View {
 
     private func search() {
         results = SettingsSearchEngine.results(for: query, in: .shared)
+        guideHits = SettingsGuideSearch.hits(for: query, in: guideLibrary.guides)
     }
 
     private func toggle(_ entry: SettingsSearchEntry) {
@@ -3156,6 +3240,316 @@ private struct SettingsSearchResultRow: View {
                 .accessibilityLabel(entry.localizedTitle)
                 .accessibilityValue(storedValue?.text ?? "")
             }
+        }
+    }
+}
+
+/// A guide's chapter in the search results.
+private struct SettingsGuideCard: View {
+    let chapter: SettingsGuideChapter
+    let isFocused: Bool
+    let accentColor: Color
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "book.closed")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text(chapter.guideTitle)
+                        .font(.appFont(size: 17, weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundColor(.white.opacity(0.6))
+                Text(chapter.title)
+                    .font(.appFont(size: 24, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !chapter.excerpt.isEmpty {
+                    Text(chapter.excerpt)
+                        .font(.appFont(size: 18, weight: .medium))
+                        .foregroundColor(.white.opacity(0.7))
+                        .lineLimit(2)
+                }
+                if let footer {
+                    Text(footer)
+                        .font(.appFont(size: 16, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.55))
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
+            .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 26, style: .continuous), isProminent: false)
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.10), lineWidth: isFocused ? AppFocusOutline.width : 1)
+            )
+            .animation(.easeOut(duration: 0.18), value: isFocused)
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focusEffectDisabledIfAvailable()
+    }
+
+    private var footer: String? {
+        var parts: [String] = []
+        if chapter.stepCount > 0 {
+            parts.append(L10n.format("settings_guides_steps", fallback: "%@ steps", "\(chapter.stepCount)"))
+        }
+        if !chapter.links.isEmpty {
+            parts.append(L10n.format("settings_guides_settings", fallback: "%@ settings to go to", "\(chapter.links.count)"))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+/// A guide, full screen: its chapters on the left, the chapter's text on the right, with a
+/// button under each step or paragraph for every setting it names, which goes to it.
+private struct SettingsGuideReader: View {
+    let guide: SettingsGuide?
+    let startBlock: Int?
+    let accentColor: Color
+    let onOpenSetting: (SettingsSearchEntry, SettingsGuideChapter, Int) -> Void
+
+    @State private var chapter: SettingsGuideChapter
+    @FocusState private var focus: String?
+
+    init(
+        guide: SettingsGuide?,
+        chapter: SettingsGuideChapter,
+        startBlock: Int?,
+        accentColor: Color,
+        onOpenSetting: @escaping (SettingsSearchEntry, SettingsGuideChapter, Int) -> Void
+    ) {
+        self.guide = guide
+        self.startBlock = startBlock
+        self.accentColor = accentColor
+        self.onOpenSetting = onOpenSetting
+        _chapter = State(initialValue: chapter)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 56) {
+            chapterList
+                .frame(width: 440)
+                .focusSection()
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text("\(chapter.guideTitle)  ›  \(chapter.title)")
+                            .font(.appFont(size: 18, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.55))
+                            .lineLimit(1)
+                        Text(chapter.title)
+                            .font(.appFont(size: 40, weight: .bold))
+                            .foregroundColor(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom, 6)
+                        ForEach(chapter.blocks) { block in
+                            blockView(block)
+                                .id(block.id)
+                        }
+                        Text(L10n.string("settings_guides_reader_hint", fallback: "Select a setting to go to it. Back returns to the search results."))
+                            .font(.appFont(size: 17, weight: .medium))
+                            .foregroundColor(.white.opacity(0.5))
+                            .padding(.top, 20)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 60)
+                    .padding(.trailing, 80)
+                }
+                .focusSection()
+                .onAppear { focusStart(proxy, block: startBlock) }
+                .onChange(of: chapter.id) { _, _ in
+                    if let first = chapter.blocks.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
+            }
+        }
+        .padding(.leading, 80)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(red: 0.05, green: 0.06, blue: 0.08).ignoresSafeArea())
+    }
+
+    private var chapterList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "book.closed")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text(L10n.string("settings_guides_guide", fallback: "Guide"))
+                        .font(.appFont(size: 18, weight: .semibold))
+                }
+                .foregroundColor(.white.opacity(0.6))
+                Text(chapter.guideTitle)
+                    .font(.appFont(size: 32, weight: .bold))
+                    .foregroundColor(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 16)
+                ForEach(guide?.chapters ?? [chapter]) { item in
+                    let isSelected = item.id == chapter.id
+                    let isFocused = focus == "chapter:\(item.id)"
+                    Button {
+                        chapter = item
+                    } label: {
+                        Text(item.title)
+                            .font(.appFont(size: 21, weight: isSelected ? .bold : .medium))
+                            .foregroundColor(isFocused ? .black : .white.opacity(isSelected ? 1 : 0.7))
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 12)
+                            .background(
+                                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                    .fill(isFocused ? Color.white : Color.white.opacity(isSelected ? 0.12 : 0))
+                            )
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focusEffectDisabledIfAvailable()
+                    .focused($focus, equals: "chapter:\(item.id)")
+                }
+            }
+            .padding(.vertical, 60)
+        }
+    }
+
+    /// The settings a block names, each once, as the list knows them.
+    private func settings(in block: SettingsGuideBlock) -> [SettingsSearchEntry] {
+        var seen = Set<String>()
+        return block.links
+            .compactMap { SettingsSearchIndex.shared.entry(forGuideLink: $0.target) }
+            .filter { seen.insert($0.id).inserted }
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: SettingsGuideBlock) -> some View {
+        let entries = settings(in: block)
+        let blockFocus = "block:\(block.id)"
+        VStack(alignment: .leading, spacing: 12) {
+            blockContent(block)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(focus == blockFocus ? 0.08 : 0))
+                )
+                // Text with no setting to go to still takes the focus, so the remote scrolls through it.
+                .focusable(entries.isEmpty)
+                .focused($focus, equals: blockFocus)
+            if !entries.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
+                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                        settingButton(entry, block: block, index: index)
+                    }
+                }
+                .padding(.leading, indent(of: block) + 14)
+            }
+        }
+    }
+
+    private func indent(of block: SettingsGuideBlock) -> CGFloat {
+        switch block.kind {
+        case .bullet(let level): return CGFloat(level) * 32 + 28
+        case .step: return 56
+        default: return 0
+        }
+    }
+
+    private func settingButton(_ entry: SettingsSearchEntry, block: SettingsGuideBlock, index: Int) -> some View {
+        let id = "link:\(block.id):\(index)"
+        let isFocused = focus == id
+        return Button {
+            onOpenSetting(entry, chapter, block.id)
+        } label: {
+            HStack(spacing: 10) {
+                Text(entry.anchorTitle ?? entry.localizedTitle)
+                    .font(.appFont(size: 19, weight: .semibold))
+                    .lineLimit(1)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 15, weight: .bold))
+            }
+            .foregroundColor(isFocused ? .black : .white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(Capsule().fill(isFocused ? Color.white : Color.white.opacity(0.12)))
+            .overlay(Capsule().strokeBorder(Color.white.opacity(isFocused ? 0 : 0.16), lineWidth: 1))
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focusEffectDisabledIfAvailable()
+        .focused($focus, equals: id)
+        .accessibilityHint(SettingsSearchIndex.shared.path(of: entry).joined(separator: ", "))
+    }
+
+    @ViewBuilder
+    private func blockContent(_ block: SettingsGuideBlock) -> some View {
+        switch block.kind {
+        case .heading:
+            Text(SettingsGuideParser.attributed(block.text))
+                .font(.appFont(size: 27, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.top, 10)
+        case .paragraph:
+            Text(SettingsGuideParser.attributed(block.text))
+                .font(.appFont(size: 22, weight: .regular))
+                .foregroundColor(.white.opacity(0.86))
+                .fixedSize(horizontal: false, vertical: true)
+        case .bullet(let level):
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("•")
+                    .font(.appFont(size: 22, weight: .bold))
+                    .foregroundColor(.white.opacity(0.6))
+                Text(SettingsGuideParser.attributed(block.text))
+                    .font(.appFont(size: 22, weight: .regular))
+                    .foregroundColor(.white.opacity(0.86))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, CGFloat(level) * 32)
+        case .step(let number):
+            HStack(alignment: .top, spacing: 16) {
+                Text("\(number)")
+                    .font(.appFont(size: 19, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(Color.white.opacity(0.12)))
+                Text(SettingsGuideParser.attributed(block.text))
+                    .font(.appFont(size: 22, weight: .regular))
+                    .foregroundColor(.white.opacity(0.86))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 6)
+            }
+        case .tableRow(let isHeader):
+            HStack(alignment: .top, spacing: 20) {
+                ForEach(Array(block.cells.enumerated()), id: \.offset) { _, cell in
+                    Text(SettingsGuideParser.attributed(cell))
+                        .font(.appFont(size: 19, weight: isHeader ? .bold : .regular))
+                        .foregroundColor(.white.opacity(isHeader ? 1 : 0.82))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+            }
+            .padding(.vertical, 4)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.white.opacity(isHeader ? 0.25 : 0.08)).frame(height: 1)
+            }
+        case .code:
+            Text(block.text)
+                .font(.system(size: 19, design: .monospaced))
+                .foregroundColor(.white.opacity(0.86))
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
+        }
+    }
+
+    /// The focus starts on `block` (or the chapter's first), on its first setting if it has one.
+    private func focusStart(_ proxy: ScrollViewProxy, block id: Int?) {
+        let block = id.flatMap { id in chapter.blocks.first { $0.id == id } } ?? chapter.blocks.first
+        guard let block else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            proxy.scrollTo(block.id, anchor: .center)
+            focus = settings(in: block).isEmpty ? "block:\(block.id)" : "link:\(block.id):0"
         }
     }
 }
