@@ -3666,6 +3666,8 @@ public final class AetherEngine: ObservableObject {
     /// AE#154: publishes the remote-HLS bypass item's legible options as `subtitleTracks`.
     /// Session-scoped; cancelled on load()/stop() alongside the other subtitle tasks.
     var remoteHLSSubtitleDiscoveryTask: Task<Void, Never>? = nil
+    /// Moves with every remote-HLS audible selection so an older async group load cannot overwrite a newer pick.
+    var remoteHLSAudioSelectGeneration: UInt64 = 0
 
     /// AE#458: reads back what AVFoundation resolved from the audio the load served. Diagnostic only, and
     /// session-scoped; cancelled on load()/stop() alongside the subtitle tasks.
@@ -9019,6 +9021,7 @@ resumeOverride: selection.resumePosition,
         resetBitmapTextRecognition()   // AE#1114
         remoteHLSSubtitleDiscoveryTask?.cancel()
         remoteHLSSubtitleDiscoveryTask = nil
+        remoteHLSAudioSelectGeneration &+= 1
         audibleReadbackTask?.cancel()
         audibleReadbackTask = nil
         cancelAudioMenuPicks()   // AE#1049: the watch belongs to the item being replaced
@@ -10381,11 +10384,7 @@ resumeOverride: selection.resumePosition,
     /// (see `liveReopenURL`).
     public func selectAudioTrack(index: Int) {
         if videoRoute == .remoteBypass {
-            EngineLog.emit(
-                "[AetherEngine] selectAudioTrack(\(index)) ignored: AVPlayer owns the audio selection on "
-                + "the remote-HLS bypass; audioTracks is informational there",
-                category: .engine
-            )
+            selectRemoteHLSAudioTrack(index: index)
             return
         }
         // AE#1100: a switch the software host serves from its own ring never reads the source again,
@@ -10497,10 +10496,41 @@ resumeOverride: selection.resumePosition,
         if isLive {
             throw AetherEngineError.sessionNotReloadable(.externalAudioIsNativeOnly)
         }
-        if playbackBackend == .software, next != nil {
+        if (playbackBackend == .software || videoRoute == .remoteBypass), next != nil {
             throw AetherEngineError.sessionNotReloadable(.externalAudioIsNativeOnly)
         }
         try await reloadAtCurrentPosition { $0.externalAudio = next }
+    }
+
+    private func selectRemoteHLSAudioTrack(index: Int) {
+        guard let ordinal = RemoteHLSStreamDescription.audioOrdinal(forTrackID: index),
+              audioTracks.contains(where: { $0.id == index }) else {
+            EngineLog.emit(
+                "[AetherEngine] selectAudioTrack(\(index)) ignored on remote-HLS bypass: track id not in audioTracks",
+                category: .engine
+            )
+            return
+        }
+        guard activeAudioTrackIndex != index,
+              let item = currentAVPlayer?.currentItem else { return }
+        activeAudioTrackIndex = index
+        remoteHLSAudioSelectGeneration &+= 1
+        let generation = remoteHLSAudioSelectGeneration
+        Task { @MainActor [weak self] in
+            guard let self,
+                  self.remoteHLSAudioSelectGeneration == generation,
+                  self.currentAVPlayer?.currentItem === item else { return }
+            self.currentAVPlayer?.appliesMediaSelectionCriteriaAutomatically = false
+            guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
+                  ordinal < group.options.count else { return }
+            guard self.remoteHLSAudioSelectGeneration == generation,
+                  self.currentAVPlayer?.currentItem === item else { return }
+            item.select(group.options[ordinal], in: group)
+            EngineLog.emit(
+                "[AetherEngine] remote-HLS audible select ordinal=\(ordinal) (\(group.options[ordinal].displayName))",
+                category: .engine
+            )
+        }
     }
 
     /// Select a different audio stream within the currently attached `ExternalAudioSource`.

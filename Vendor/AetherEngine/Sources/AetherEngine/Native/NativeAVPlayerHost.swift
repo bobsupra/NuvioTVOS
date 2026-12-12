@@ -279,9 +279,10 @@ final class NativeAVPlayerHost {
     /// Dimensions and colour description of the delivered video from the same read, for the bypass's
     /// `sourceVideoWidth` / `sourceVideoHeight` / `sourceVideoStreamFormat`. Set before `detectedVideoFormat`.
     @Published private(set) var detectedVideoDescription: RemoteHLSStreamDescription.Video?
-    /// The audio tracks AVPlayer built for the item, read at the same two points as the video format.
-    /// The engine publishes them as `audioTracks` on the bypass, where no probe lists them.
-    @Published private(set) var detectedAudioTracks: [RemoteHLSStreamDescription.AudioReading] = []
+    /// The audio tracks and `.audible` media selection options AVPlayer built for the item, read at
+    /// readiness, settle, and media-selection / track updates. The engine publishes them as `audioTracks`
+    /// on the bypass, where no probe lists them.
+    @Published private(set) var detectedAudioSnapshot: RemoteHLSStreamDescription.AudioSnapshot = .empty
 
     /// AetherEngine#168 follow-up: fires once when the armed carriage watchdog concludes the master
     /// advertises a video rendition but AVPlayer never built a video track past the grace window
@@ -459,6 +460,8 @@ final class NativeAVPlayerHost {
     /// only the second of those is the hold the join lever may cut short, so keying it off the status
     /// observation alone leaves the decision to whether AVFoundation happens to republish the status.
     private var waitingReasonObservation: NSKeyValueObservation?
+    private var itemTracksObservation: NSKeyValueObservation?
+    private var audioDiscoveryTask: Task<RemoteHLSStreamDescription.AudioSnapshot?, Never>?
     private var seekableObservation: NSKeyValueObservation?
     /// Raises a host's live cushion to the origin's own recommended offset (its HOLD-BACK) once the
     /// playlist is read, so the cushion never plays closer to the edge than the origin asks for.
@@ -1253,6 +1256,29 @@ final class NativeAVPlayerHost {
             }
         }
         notificationObservers.append(rateObs)
+
+        if contract.readsBackAudioTracks {
+            itemTracksObservation = item.observe(\.tracks, options: []) { [weak self, weak item] _, _ in
+                Task { @MainActor [weak self, weak item] in
+                    guard let self, self.sessionID == sid, let item, self.playerItem === item else { return }
+                    await self.publishDetectedAudioTracks(from: item)
+                }
+            }
+            let mediaSelectionObs = NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.mediaSelectionDidChangeNotification,
+                object: item,
+                queue: .main
+            ) { [weak self, weak item] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.sessionID == sid, let item, self.playerItem === item else { return }
+                    Task { @MainActor [weak self, weak item] in
+                        guard let self, self.sessionID == sid, let item, self.playerItem === item else { return }
+                        await self.publishDetectedAudioTracks(from: item)
+                    }
+                }
+            }
+            notificationObservers.append(mediaSelectionObs)
+        }
 
         // 100ms periodic observer drives scrub bar; Task wrapper satisfies Sendable check.
         timeObserver = avPlayer.addPeriodicTimeObserver(
@@ -3248,6 +3274,10 @@ final class NativeAVPlayerHost {
         timeControlObservation = nil
         waitingReasonObservation?.invalidate()
         waitingReasonObservation = nil
+        itemTracksObservation?.invalidate()
+        itemTracksObservation = nil
+        audioDiscoveryTask?.cancel()
+        audioDiscoveryTask = nil
         seekableObservation?.invalidate()
         seekableObservation = nil
         liveOffsetFloorObservation?.invalidate()
@@ -3286,7 +3316,7 @@ final class NativeAVPlayerHost {
         detectedVideoFrameRate = nil
         detectedVideoCodecName = nil
         detectedVideoDescription = nil
-        detectedAudioTracks = []
+        detectedAudioSnapshot = .empty
         // #168 follow-up: the carriage verdict belongs to the outgoing item.
         carriageWatchdogTask?.cancel()
         carriageWatchdogTask = nil
@@ -3783,26 +3813,53 @@ final class NativeAVPlayerHost {
     private func publishDetectedAudioTracks(from item: AVPlayerItem) async {
         let sid = sessionID
         guard sid != 0, playerItem === item, sessionContract.readsBackAudioTracks else { return }
-        var selectedOptionLanguage: String?
-        if let group = try? await item.asset.loadMediaSelectionGroup(for: .audible),
-           let option = item.currentMediaSelection.selectedMediaOption(in: group) {
-            selectedOptionLanguage = option.extendedLanguageTag
-        }
-        var readings: [RemoteHLSStreamDescription.AudioReading] = []
-        for itemTrack in item.tracks {
-            guard let assetTrack = itemTrack.assetTrack, assetTrack.mediaType == .audio else { continue }
-            guard let cm = await Self.formatDescriptions(of: assetTrack).first else { continue }
-            let extendedTag = try? await assetTrack.load(.extendedLanguageTag)
-            let languageCode = try? await assetTrack.load(.languageCode)
-            let language = [extendedTag ?? nil, languageCode ?? nil, selectedOptionLanguage]
-                .compactMap { $0 }.first { !$0.isEmpty && $0 != "und" }
-            if let reading = RemoteHLSStreamDescription.audioReading(
-                from: cm, isEnabled: itemTrack.isEnabled, language: language) {
-                readings.append(reading)
+        audioDiscoveryTask?.cancel()
+        let task = Task { @MainActor [weak self] () -> RemoteHLSStreamDescription.AudioSnapshot? in
+            guard let self else { return nil }
+            let group = try? await item.asset.loadMediaSelectionGroup(for: .audible)
+            guard !Task.isCancelled, self.sessionID == sid, self.playerItem === item else { return nil }
+            let selectedOption = group.flatMap { item.currentMediaSelection.selectedMediaOption(in: $0) }
+            let selectedOptionLanguage = selectedOption?.extendedLanguageTag
+            var audibleOptions: [RemoteHLSStreamDescription.AudibleOption] = []
+            if let group, !group.options.isEmpty {
+                for option in group.options {
+                    let playlistName = await RemoteHLSMediaSelection.playlistName(of: option)
+                    guard !Task.isCancelled, self.sessionID == sid, self.playerItem === item else { return nil }
+                    audibleOptions.append(RemoteHLSStreamDescription.AudibleOption(
+                        displayName: option.displayName,
+                        extendedLanguageTag: option.extendedLanguageTag,
+                        isDefault: group.defaultOption == option,
+                        playlistName: playlistName,
+                        isSelected: selectedOption == option
+                    ))
+                }
             }
+            var readings: [RemoteHLSStreamDescription.AudioReading] = []
+            for itemTrack in item.tracks {
+                guard let assetTrack = itemTrack.assetTrack, assetTrack.mediaType == .audio else { continue }
+                guard let cm = await Self.formatDescriptions(of: assetTrack).first else { continue }
+                guard !Task.isCancelled, self.sessionID == sid, self.playerItem === item else { return nil }
+                let extendedTag = try? await assetTrack.load(.extendedLanguageTag)
+                let languageCode = try? await assetTrack.load(.languageCode)
+                let language = [extendedTag ?? nil, languageCode ?? nil, selectedOptionLanguage]
+                    .compactMap { $0 }.first { !$0.isEmpty && $0 != "und" }
+                if let reading = RemoteHLSStreamDescription.audioReading(
+                    from: cm, isEnabled: itemTrack.isEnabled, language: language) {
+                    readings.append(reading)
+                }
+            }
+            return RemoteHLSStreamDescription.AudioSnapshot(
+                readings: readings,
+                audibleOptions: audibleOptions
+            )
         }
-        guard sessionID == sid, playerItem === item else { return }
-        if detectedAudioTracks != readings { detectedAudioTracks = readings }
+        audioDiscoveryTask = task
+        guard let snapshot = await task.value,
+              sessionID == sid,
+              playerItem === item else { return }
+        if detectedAudioSnapshot != snapshot {
+            detectedAudioSnapshot = snapshot
+        }
     }
 
     /// Compact video track summary: dimensions + color attachments (primaries/transfer/matrix). Mismatch vs source-side codecpar signals DV/HDR signaling didn't survive the muxer.

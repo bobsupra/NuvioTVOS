@@ -667,6 +667,7 @@ extension PlayerViewModel {
     var supportsExternalAudioSource: Bool {
         !isLiveStream
             && !isTrailerPlaybackSession
+            && !(activeEngineKind == .aether && aetherController?.engine.videoRoute == .remoteBypass)
             && fetchPlaybackSources != nil
             && resolvePlaybackStream != nil
             && activeStreamURL != nil
@@ -707,6 +708,10 @@ extension PlayerViewModel {
         }
         if activeEngineKind == .aether, aetherController?.isSoftwareBackend == true {
             showPlayerToast("Secondary audio isn't supported on the software decode path")
+            return
+        }
+        if activeEngineKind == .aether, aetherController?.engine.videoRoute == .remoteBypass {
+            showPlayerToast("Secondary audio isn't supported on HLS streams")
             return
         }
 

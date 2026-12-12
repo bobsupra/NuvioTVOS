@@ -1,4 +1,6 @@
-import AetherEngine
+@testable import AetherEngine
+import AudioToolbox
+import CoreMedia
 import XCTest
 @testable import NuvioTV
 
@@ -252,5 +254,76 @@ final class ExternalAudioFeatureTests: XCTestCase {
 
         XCTAssertEqual(ranked.exactMatchCount, 0)
         XCTAssertEqual(ranked.streams.first?.id, normalPlayable.id)
+    }
+
+    func testRemoteHLSAudioTracksSurfacesMultipleAudibleOptionsAndEnrichesSelected() throws {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatEnhancedAC3,
+            mFormatFlags: 0,
+            mBytesPerPacket: 0,
+            mFramesPerPacket: 1536,
+            mBytesPerFrame: 0,
+            mChannelsPerFrame: 6,
+            mBitsPerChannel: 0,
+            mReserved: 0
+        )
+        var formatDesc: CMAudioFormatDescription?
+        let status = CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &asbd,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &formatDesc
+        )
+        XCTAssertEqual(status, noErr)
+        let desc = try XCTUnwrap(formatDesc)
+        let reading = try XCTUnwrap(
+            RemoteHLSStreamDescription.audioReading(from: desc, isEnabled: true, language: "spa")
+        )
+        let snapshot = RemoteHLSStreamDescription.AudioSnapshot(
+            readings: [reading],
+            audibleOptions: [
+                .init(displayName: "English", extendedLanguageTag: "en", isDefault: true, playlistName: "en", isSelected: false),
+                .init(displayName: "Spanish", extendedLanguageTag: "es", isDefault: false, playlistName: "Español (5.1)", isSelected: true),
+                .init(displayName: "French", extendedLanguageTag: "fr", isDefault: false, playlistName: nil, isSelected: false),
+            ]
+        )
+
+        let (tracks, activeID) = RemoteHLSStreamDescription.audioTracks(from: snapshot)
+        XCTAssertEqual(tracks.count, 3)
+        XCTAssertEqual(tracks.map(\.id), [
+            RemoteHLSStreamDescription.audioTrackIDBase,
+            RemoteHLSStreamDescription.audioTrackIDBase + 1,
+            RemoteHLSStreamDescription.audioTrackIDBase + 2,
+        ])
+        XCTAssertEqual(activeID, RemoteHLSStreamDescription.audioTrackIDBase + 1)
+        XCTAssertEqual(tracks[0].name, "English")
+        XCTAssertEqual(tracks[0].language, "en")
+        XCTAssertEqual(tracks[1].name, "Español (5.1)")
+        XCTAssertEqual(tracks[1].codec, "eac3")
+        XCTAssertEqual(tracks[1].channels, 6)
+        XCTAssertEqual(tracks[2].name, "French")
+        XCTAssertEqual(RemoteHLSStreamDescription.audioOrdinal(forTrackID: RemoteHLSStreamDescription.audioTrackIDBase + 2), 2)
+        XCTAssertNil(RemoteHLSStreamDescription.audioOrdinal(forTrackID: 0))
+    }
+
+    @MainActor
+    func testSetExternalAudioRefusesRemoteBypassRoute() async throws {
+        let engine = try AetherEngine()
+        engine._testSetLiveRoute(isLive: false, route: .remoteBypass)
+        let source = ExternalAudioSource(url: URL(string: "https://example.com/dub.mkv")!)
+        do {
+            try await engine.setExternalAudio(source)
+            XCTFail("Expected setExternalAudio to throw externalAudioIsNativeOnly on remoteBypass")
+        } catch let error as AetherEngineError {
+            guard case .sessionNotReloadable(.externalAudioIsNativeOnly) = error else {
+                XCTFail("Unexpected error: \(error)")
+                return
+            }
+        }
     }
 }

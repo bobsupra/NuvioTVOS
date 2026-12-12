@@ -16,6 +16,14 @@ enum RemoteHLSStreamDescription {
     /// `RemoteHLSMediaSelection.subtitleTrackIDBase`: there is no AVStream index on this route, and a
     /// small ordinal would collide with a host's own source stream numbering.
     static let audioTrackIDBase = 400_000
+    static let audioTrackIDRangeCount = 100_000
+
+    static func audioOrdinal(forTrackID id: Int) -> Int? {
+        guard id >= audioTrackIDBase, id < audioTrackIDBase + audioTrackIDRangeCount else {
+            return nil
+        }
+        return id - audioTrackIDBase
+    }
 
     // MARK: - Video
 
@@ -258,6 +266,130 @@ enum RemoteHLSStreamDescription {
     /// it, and `Int(_:)` traps on NaN, infinity and anything past `Int`.
     static func wholeSampleRate(_ rate: Double) -> Int {
         rate.isFinite && rate >= 0 && rate < 1e9 ? Int(rate) : 0
+    }
+
+    struct AudibleOption: Equatable, Sendable {
+        let displayName: String
+        let extendedLanguageTag: String?
+        let isDefault: Bool
+        let playlistName: String?
+        let isSelected: Bool
+
+        init(
+            displayName: String,
+            extendedLanguageTag: String?,
+            isDefault: Bool,
+            playlistName: String? = nil,
+            isSelected: Bool
+        ) {
+            self.displayName = displayName
+            self.extendedLanguageTag = extendedLanguageTag
+            self.isDefault = isDefault
+            self.playlistName = playlistName
+            self.isSelected = isSelected
+        }
+    }
+
+    struct AudioSnapshot: Equatable, Sendable {
+        let readings: [AudioReading]
+        let audibleOptions: [AudibleOption]
+
+        static let empty = AudioSnapshot(readings: [], audibleOptions: [])
+    }
+
+    static func audioTracks(from snapshot: AudioSnapshot) -> (tracks: [TrackInfo], activeID: Int?) {
+        let options = snapshot.audibleOptions
+        guard options.count > 1 || (options.count == 1 && snapshot.readings.isEmpty) else {
+            return audioTracks(snapshot.readings)
+        }
+
+        let activeReading = snapshot.readings.first(where: \.isEnabled) ?? snapshot.readings.first
+        let selectedIndex = options.firstIndex(where: \.isSelected)
+        let resolvedNames: [String] = options.enumerated().map { i, option in
+            let lang = normalizedLanguage(option.extendedLanguageTag)
+            return audibleOptionBaseName(option, index: i, language: lang)
+        }
+        var nameCounts: [String: Int] = [:]
+        for name in resolvedNames {
+            nameCounts[name, default: 0] += 1
+        }
+
+        var tracks: [TrackInfo] = []
+        var activeID: Int?
+        for (i, option) in options.enumerated() {
+            let id = audioTrackIDBase + i
+            let isSelected = (i == selectedIndex)
+            let language = normalizedLanguage(option.extendedLanguageTag)
+                ?? (isSelected ? normalizedLanguage(activeReading?.language) : nil)
+            let baseName = resolvedNames[i]
+            let name = (nameCounts[baseName, default: 0] > 1) ? "\(baseName) (Track \(i + 1))" : baseName
+
+            if isSelected, let reading = activeReading {
+                let codec = audioCodec(formatID: reading.formatID)
+                let profile = reading.carriesJOC
+                    ? VideoStreamFormat.profileName(codecID: AV_CODEC_ID_EAC3, profile: 30)
+                    : codec.profile
+                tracks.append(TrackInfo(
+                    id: id,
+                    name: name,
+                    codec: codec.name,
+                    language: language,
+                    channels: reading.channels,
+                    isDefault: option.isDefault,
+                    isAtmos: reading.carriesJOC,
+                    sampleRate: wholeSampleRate(reading.sampleRate),
+                    bitsPerSample: reading.bitsPerChannel,
+                    profile: profile
+                ))
+            } else {
+                tracks.append(TrackInfo(
+                    id: id,
+                    name: name,
+                    codec: "",
+                    language: language,
+                    channels: 0,
+                    isDefault: option.isDefault
+                ))
+            }
+            if isSelected, activeID == nil {
+                activeID = id
+            }
+        }
+        return (tracks, activeID)
+    }
+
+    private static func normalizedLanguage(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed.lowercased() != "und" else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func audibleOptionBaseName(
+        _ option: AudibleOption,
+        index: Int,
+        language: String?
+    ) -> String {
+        let playlist = option.playlistName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let display = option.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let playlist, !playlist.isEmpty {
+            let isBareLanguageCode = language.map { playlist.caseInsensitiveCompare($0) == .orderedSame } ?? false
+            if !isBareLanguageCode || display.isEmpty {
+                return playlist
+            }
+        }
+        if !display.isEmpty {
+            return display
+        }
+        if let playlist, !playlist.isEmpty {
+            return playlist
+        }
+        if let language {
+            return language.uppercased()
+        }
+        return "Audio \(index + 1)"
     }
 
     static func audioTracks(_ readings: [AudioReading]) -> (tracks: [TrackInfo], activeID: Int?) {
