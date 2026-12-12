@@ -164,12 +164,15 @@ struct PlayerControls: View {
             .allowsHitTesting(activeQuickMenu != nil && !isNamingSubtitlePreset)
         }
         .overlay(alignment: .topTrailing) {
-            if playerShowFinishTime && !viewModel.isLiveStream && !isNamingSubtitlePreset {
+            if !viewModel.isLiveStream && !isNamingSubtitlePreset &&
+                (PlayerFinishTimeVisibility.shouldShow(status: viewModel.status, enabled: playerShowFinishTime)
+                    || PlayerCurrentTimeVisibility.shouldShow(status: viewModel.status, enabled: playerShowCurrentTime)) {
                 PlayerEstimatedFinishTime(
                     clock: viewModel.clock,
                     playbackSpeed: Double(viewModel.playbackSpeed.rawValue),
                     status: viewModel.status,
                     showsCurrentTime: playerShowCurrentTime,
+                    showsFinishTime: playerShowFinishTime,
                     isScrubbing: viewModel.isScrubbing,
                     pendingSeekDelta: viewModel.pendingSeekDelta
                 )
@@ -2975,22 +2978,31 @@ enum PlayerCurrentTimeVisibility {
     }
 }
 
+enum PlayerFinishTimeVisibility {
+    static func shouldShow(status: PlayerStatus, enabled: Bool) -> Bool {
+        enabled && (status == .playing || status == .paused)
+    }
+}
+
 private struct PlayerEstimatedFinishTime: View {
     @ObservedObject var clock: PlaybackClock
     let playbackSpeed: Double
     let status: PlayerStatus
     let showsCurrentTime: Bool
+    let showsFinishTime: Bool
     let isScrubbing: Bool
     let pendingSeekDelta: Double
 
     var body: some View {
-        if status == .playing || status == .paused {
+        let showCurrent = PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime)
+        let showFinish = PlayerFinishTimeVisibility.shouldShow(status: status, enabled: showsFinishTime)
+        if showCurrent || showFinish {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let position = isScrubbing ? (clock.scrubTarget ?? clock.position) : clock.position + pendingSeekDelta
                 VStack(alignment: .trailing, spacing: 4) {
                     // The Apple TV's own wall clock, above the estimate, on the pause screen.
                     // Sized to about the width of the "Ends at" label.
-                    if PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime) {
+                    if showCurrent {
                         let now = context.date.formatted(date: .omitted, time: .shortened)
                         Text(now)
                             .font(.system(size: 34, weight: .semibold))
@@ -2999,7 +3011,8 @@ private struct PlayerEstimatedFinishTime: View {
                             .shadow(color: .black.opacity(0.9), radius: 4)
                             .accessibilityLabel(now)
                     }
-                    if let end = PlayerFinishEstimate.date(now: context.date, position: position, duration: clock.duration, speed: playbackSpeed) {
+                    if showFinish,
+                       let end = PlayerFinishEstimate.date(now: context.date, position: position, duration: clock.duration, speed: playbackSpeed) {
                         let time = end.formatted(date: .omitted, time: .shortened)
                         // One short label for movies and episodes, playing or paused (the time keeps
                         // moving while paused), like the system player's "Ends at".
