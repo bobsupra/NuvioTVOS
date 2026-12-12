@@ -426,6 +426,11 @@ final class SettingsSearchNavigator: ObservableObject {
         if anchorAppearances.count > 600 { anchorAppearances.removeFirst(300) }
     }
 
+    /// A jump is on its way into `category`.
+    func isGoing(into category: SettingsCategory) -> Bool {
+        target?.entry.settingsCategory == category
+    }
+
     /// The rows of `category` are on screen (it opened, or Settings was built again).
     func categoryShown(_ category: SettingsCategory) {
         categoriesShown.append((category, Date().timeIntervalSince(startedAt)))
@@ -695,6 +700,39 @@ private struct SettingsSearchAnchor: ViewModifier {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             takeFocus()
             then()
+        }
+    }
+}
+
+/// A category's column of groups, built lazily as it scrolls. A jump into it builds it
+/// whole: a row far down is otherwise never built, so it can't show and take the focus.
+struct SettingsSearchStack<Content: View>: View {
+    let category: SettingsCategory
+    let spacing: CGFloat
+    let content: Content
+
+    @ObservedObject private var navigator = SettingsSearchNavigator.shared
+    /// Once whole, it stays whole: built lazily again, it would lose the focus.
+    @State private var isWhole: Bool
+
+    init(category: SettingsCategory, spacing: CGFloat, @ViewBuilder content: () -> Content) {
+        self.category = category
+        self.spacing = spacing
+        self.content = content()
+        _isWhole = State(initialValue: SettingsSearchNavigator.shared.isGoing(into: category))
+    }
+
+    var body: some View {
+        Group {
+            if isWhole {
+                VStack(alignment: .leading, spacing: spacing) { content }
+            } else {
+                LazyVStack(alignment: .leading, spacing: spacing) { content }
+            }
+        }
+        // A jump into the category already on screen.
+        .onChange(of: navigator.target?.id) { _, _ in
+            if !isWhole, navigator.isGoing(into: category) { isWhole = true }
         }
     }
 }

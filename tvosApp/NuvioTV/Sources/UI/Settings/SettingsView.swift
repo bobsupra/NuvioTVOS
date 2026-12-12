@@ -8193,7 +8193,8 @@ private struct IntegrationSettingsView: View {
     }
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: 22) {
+        // Lazy, but whole when a search goes to a row far down (Usenet, Simkl, …).
+        SettingsSearchStack(category: .integrations, spacing: 22) {
             SettingsFeatureSummaryCard(
                 featureName: L10n.string("tvos_settings_add_ons", fallback: "Add-ons"),
                 status: addonSummaryCount == 1

@@ -240,6 +240,9 @@ final class SettingsSearchIndexTests: XCTestCase {
         let list = try index([["titleText": "Performance Profile", "groupText": "Usenet", "category": "Integrations", "kind": "choice"]])
         let navigator = SettingsSearchNavigator.shared
         navigator.go(to: list.entries[0])
+        // Integrations is built lazily: a jump into it builds the whole of it, Usenet too.
+        XCTAssertTrue(navigator.isGoing(into: .integrations))
+        XCTAssertFalse(navigator.isGoing(into: .playback))
         // A big category can take longer than the row's wait to show: the wait hasn't started.
         try await Task.sleep(nanoseconds: 1_300_000_000)
         XCTAssertNotNil(navigator.target)
