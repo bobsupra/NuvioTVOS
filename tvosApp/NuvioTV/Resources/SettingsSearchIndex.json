@@ -81,6 +81,24 @@
    "category": "Account & Profiles",
    "group": "settings_account",
    "groupText": "Account",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_account_status",
+   "titleText": "Status"
+  },
+  {
+   "category": "Account & Profiles",
+   "group": "settings_account",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_account_email",
+   "titleText": "Email"
+  },
+  {
+   "category": "Account & Profiles",
+   "group": "settings_account",
+   "groupText": "Account",
    "kind": "toggle",
    "pages": [],
    "quickToggle": true,
@@ -112,6 +130,15 @@
    "subtitleText": "Push and pull the latest settings to and from iCloud",
    "title": "tvos_settings_icloud_sync_now",
    "titleText": "Sync Now"
+  },
+  {
+   "category": "Account & Profiles",
+   "group": "settings_account",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_icloud_last_sync",
+   "titleText": "Last iCloud Sync"
   },
   {
    "category": "Account & Profiles",
@@ -316,6 +343,15 @@
   },
   {
    "category": "Appearance",
+   "group": "appearance_nuvio_android_tv_styling",
+   "groupText": "Nuvio Android TV Styling",
+   "kind": "option",
+   "pages": [],
+   "title": "tvos_settings_app_icon",
+   "titleText": "App Icon"
+  },
+  {
+   "category": "Appearance",
    "group": "tvos_appearance_app_background",
    "groupText": "App Background",
    "kind": "toggle",
@@ -422,6 +458,17 @@
    "subtitleText": "Font weight of the stream title",
    "title": "tvos_settings_stream_list_title_weight",
    "titleText": "Title Weight"
+  },
+  {
+   "category": "Layout & Discovery",
+   "kind": "option",
+   "pages": [
+    "streamList"
+   ],
+   "subtitle": "tvos_settings_stream_list_detail_size_subtitle",
+   "subtitleText": "The file name and details against the name",
+   "title": "tvos_settings_stream_list_detail_size",
+   "titleText": "Details Size"
   },
   {
    "category": "Layout & Discovery",
@@ -619,6 +666,16 @@
   },
   {
    "category": "Layout & Discovery",
+   "kind": "info",
+   "pages": [
+    "streamList",
+    "streamBadges"
+   ],
+   "title": "tvos_settings_manage_badges_groups_title",
+   "titleText": "Groups"
+  },
+  {
+   "category": "Layout & Discovery",
    "kind": "toggle",
    "pages": [
     "streamList",
@@ -688,6 +745,38 @@
    "subtitleText": "Show the source add-on logo beside each stream",
    "title": "tvos_settings_addon_logo",
    "titleText": "Add-on Logo"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_manage_badges_groups_title",
+    "titleText": "Groups"
+   },
+   "kind": "toggle",
+   "pages": [
+    "streamList",
+    "streamBadges"
+   ],
+   "subtitle": "tvos_settings_manage_badges_show_group_subtitle",
+   "subtitleText": "Off leaves all its badges out",
+   "title": "tvos_settings_manage_badges_show_group",
+   "titleText": "Show This Group"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_manage_badges_groups_title",
+    "titleText": "Groups"
+   },
+   "kind": "action",
+   "pages": [
+    "streamList",
+    "streamBadges"
+   ],
+   "subtitle": "tvos_settings_manage_badges_reset_group_subtitle",
+   "subtitleText": "On, with all its badges on, in the pack's order",
+   "title": "tvos_settings_manage_badges_reset_group",
+   "titleText": "Reset Group"
   },
   {
    "category": "Layout & Discovery",
@@ -1197,6 +1286,40 @@
   },
   {
    "category": "Layout & Discovery",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_no_rows_recorded_yet",
+   "titleText": "No catalogs recorded yet"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_topshelf_group",
+   "groupText": "Top Shelf",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_topshelf_status",
+   "titleText": "Top Shelf"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_topshelf_group",
+   "groupText": "Top Shelf",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_topshelf_missing",
+   "titleText": "What's Missing"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_topshelf_group",
+   "groupText": "Top Shelf",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_topshelf_source_settings",
+   "titleText": "Source Settings"
+  },
+  {
+   "category": "Layout & Discovery",
    "group": "tvos_settings_topshelf_group",
    "groupText": "Top Shelf",
    "kind": "toggle",
@@ -1245,6 +1368,33 @@
    "groupText": "Top Shelf",
    "kind": "toggle",
    "pages": [],
+   "title": "home_continue_watching",
+   "titleText": "Continue Watching"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_topshelf_group",
+   "groupText": "Top Shelf",
+   "kind": "toggle",
+   "pages": [],
+   "title": "tvos_settings_topshelf_today",
+   "titleText": "Today"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_topshelf_group",
+   "groupText": "Top Shelf",
+   "kind": "toggle",
+   "pages": [],
+   "title": "nav_library",
+   "titleText": "Library"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_topshelf_group",
+   "groupText": "Top Shelf",
+   "kind": "toggle",
+   "pages": [],
    "subtitle": "tvos_settings_topshelf_merge_up_next_subtitle",
    "subtitleText": "One row, in the order Home shows them",
    "title": "tvos_settings_topshelf_merge_up_next",
@@ -1260,6 +1410,24 @@
    "subtitleText": "Randomize the order of Up Next titles to surface different content",
    "title": "tvos_settings_topshelf_shuffle_up_next",
    "titleText": "Shuffle Up Next"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_topshelf_group",
+   "groupText": "Top Shelf",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_topshelf_catalogs",
+   "titleText": "Home Catalogs"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_topshelf_group",
+   "groupText": "Top Shelf",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_topshelf_background",
+   "titleText": "Background Refresh"
   },
   {
    "category": "Integrations",
@@ -1366,6 +1534,24 @@
    "subtitleText": "Create an API app at simkl.com/settings/developer — stored only on this Apple TV",
    "title": "tvos_settings_simkl_client_id_title",
    "titleText": "Simkl Client ID"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_simkl_title",
+   "groupText": "Simkl",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_simkl_redirect_uri",
+   "titleText": "Simkl Redirect URI"
+  },
+  {
+   "category": "Integrations",
+   "group": null,
+   "groupText": "WeTrakr",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_wetrakr_activation_url",
+   "titleText": "WeTrakr Activation URL"
   },
   {
    "category": "Integrations",
@@ -1594,6 +1780,32 @@
    "subtitleText": "Anime catalogs, search and details straight from AniList, with AniList ids for add-ons",
    "title": null,
    "titleText": "AniList"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_integrations_services",
+   "groupText": "Services",
+   "kind": "action",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "subtitle": "settings_mal_integration_subtitle",
+   "subtitleText": "MAL catalogs and lists, MAL scores of series and episodes, watched episodes written to MAL",
+   "title": null,
+   "titleText": "MyAnimeList"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anime_integrations_services",
+   "groupText": "Services",
+   "kind": "action",
+   "pages": [
+    "animeIntegrations"
+   ],
+   "subtitle": "settings_kitsu_integration_subtitle",
+   "subtitleText": "Kitsu catalogs, search and titles, your Kitsu library, watched episodes written to Kitsu",
+   "title": null,
+   "titleText": "Kitsu"
   },
   {
    "category": "Integrations",
@@ -2143,6 +2355,30 @@
   },
   {
    "category": "Integrations",
+   "group": "settings_anilist_section_account",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "animeIntegrations",
+    "mal"
+   ],
+   "title": "settings_mal_redirect",
+   "titleText": "App Redirect URL"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_anilist_section_account",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "animeIntegrations",
+    "mal"
+   ],
+   "title": "settings_anilist_phone_login",
+   "titleText": "From Your Phone"
+  },
+  {
+   "category": "Integrations",
    "group": "settings_anilist_setup_title",
    "groupText": "AniList",
    "kind": "toggle",
@@ -2380,6 +2616,36 @@
    "subtitleText": "anilist.co → Settings → Developer → Create New Client, with the Redirect URL below",
    "title": "settings_anilist_client_id",
    "titleText": "Client ID"
+  },
+  {
+   "category": "Integrations",
+   "kind": "info",
+   "pages": [
+    "animeIntegrations",
+    "aniList"
+   ],
+   "title": "settings_anilist_redirect",
+   "titleText": "Redirect URL"
+  },
+  {
+   "category": "Integrations",
+   "kind": "info",
+   "pages": [
+    "animeIntegrations",
+    "aniList"
+   ],
+   "title": "settings_anilist_redirect_changed",
+   "titleText": "Address Changed"
+  },
+  {
+   "category": "Integrations",
+   "kind": "info",
+   "pages": [
+    "animeIntegrations",
+    "aniList"
+   ],
+   "title": "settings_anilist_phone_login",
+   "titleText": "From Your Phone"
   },
   {
    "category": "Integrations",
@@ -2753,6 +3019,17 @@
    "valueKey": "nuvio.tv.settings.integrations.mdbListEnabled"
   },
   {
+   "category": "Integrations",
+   "group": "settings_mdblist_rating_providers_title",
+   "groupText": "Rating Providers & Order",
+   "kind": "info",
+   "pages": [
+    "mdbList"
+   ],
+   "title": "tvos_settings_no_ratings",
+   "titleText": "No rating providers found"
+  },
+  {
    "category": "Subtitle Style",
    "group": "subtitle_custom_fonts_add",
    "groupText": "Add Fonts",
@@ -3050,10 +3327,50 @@
    "category": "Integrations",
    "kind": "action",
    "pages": [],
+   "title": "tvos_settings_connect_with_trakt",
+   "titleText": "Connect with Trakt"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [],
    "subtitle": "tvos_settings_trakt_settings_subtitle",
    "subtitleText": "Account status, watched statistics, library, progress, comments, and recommendations",
    "title": "tvos_settings_trakt_settings_title",
    "titleText": "Trakt Settings"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "trakt"
+   ],
+   "title": "account_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "trakt"
+   ],
+   "title": "tvos_settings_auth_protocol",
+   "titleText": "Auth Protocol"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "trakt"
+   ],
+   "title": "tvos_settings_token_status",
+   "titleText": "Token Status"
   },
   {
    "category": "Integrations",
@@ -3175,6 +3492,50 @@
   },
   {
    "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "mdbListAccount"
+   ],
+   "title": "account_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "mdbListAccount"
+   ],
+   "title": "tvos_settings_display_name",
+   "titleText": "Display Name"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "mdbListAccount"
+   ],
+   "title": "account_id",
+   "titleText": "Account ID"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "mdbListAccount"
+   ],
+   "title": "tvos_settings_auth_protocol",
+   "titleText": "Auth Protocol"
+  },
+  {
+   "category": "Integrations",
    "group": "tvos_settings_watch_stats",
    "groupText": "Watch Stats",
    "kind": "action",
@@ -3237,6 +3598,61 @@
    "subtitleText": "Remove this profile's MDBList tokens from this Apple TV",
    "title": "debrid_disconnect",
    "titleText": "Disconnect"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "simkl"
+   ],
+   "title": "account_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "simkl"
+   ],
+   "title": "account_plan",
+   "titleText": "Plan"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "simkl"
+   ],
+   "title": "account_id",
+   "titleText": "Account ID"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "simkl"
+   ],
+   "title": "tvos_settings_auth_protocol",
+   "titleText": "Auth Protocol"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "simkl"
+   ],
+   "title": null,
+   "titleText": "V1 Client ID"
   },
   {
    "category": "Integrations",
@@ -3392,6 +3808,61 @@
    "subtitleText": "View the connected account or disconnect this profile",
    "title": "tvos_settings_wetrakr_account",
    "titleText": "WeTrakr Account"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "weTrakr"
+   ],
+   "title": "account_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "weTrakr"
+   ],
+   "title": "tvos_settings_display_name",
+   "titleText": "Display Name"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "weTrakr"
+   ],
+   "title": "account_plan",
+   "titleText": "Plan"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "weTrakr"
+   ],
+   "title": "account_id",
+   "titleText": "Account ID"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "pages": [
+    "weTrakr"
+   ],
+   "title": "tvos_settings_auth_protocol",
+   "titleText": "Auth Protocol"
   },
   {
    "category": "Integrations",
@@ -3726,6 +4197,28 @@
    "titleText": "Opening & Ending on the Timeline",
    "valueDefault": false,
    "valueKey": "nuvio.tv.settings.playback.timelineSegmentsEnabled"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_chapters_skip",
+   "groupText": "Chapters & Skip",
+   "kind": "option",
+   "pages": [],
+   "subtitle": "tvos_settings_timeline_opening_color_subtitle",
+   "subtitleText": "The opening on the timeline and its badge in Chapters",
+   "title": "tvos_settings_timeline_opening_color",
+   "titleText": "Opening Color"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_chapters_skip",
+   "groupText": "Chapters & Skip",
+   "kind": "option",
+   "pages": [],
+   "subtitle": "tvos_settings_timeline_ending_color_subtitle",
+   "subtitleText": "The ending on the timeline and its badge in Chapters",
+   "title": "tvos_settings_timeline_ending_color",
+   "titleText": "Ending Color"
   },
   {
    "category": "Playback",
@@ -4565,6 +5058,17 @@
    "category": "Subtitle Style",
    "group": "tvos_settings_text",
    "groupText": "Text",
+   "kind": "option",
+   "pages": [],
+   "subtitle": "tvos_settings_caption_fill_color",
+   "subtitleText": "Caption fill color",
+   "title": "subtitle_style_text_color",
+   "titleText": "Text Color"
+  },
+  {
+   "category": "Subtitle Style",
+   "group": "tvos_settings_text",
+   "groupText": "Text",
    "kind": "stepper",
    "pages": [],
    "subtitle": "tvos_settings_caption_transparency",
@@ -4620,6 +5124,17 @@
    "category": "Subtitle Style",
    "group": "subtitle_outline",
    "groupText": "Outline",
+   "kind": "option",
+   "pages": [],
+   "subtitle": "tvos_settings_border_color_drawn_around_the_text",
+   "subtitleText": "Border color drawn around the text",
+   "title": "subtitle_outline_color",
+   "titleText": "Outline Color"
+  },
+  {
+   "category": "Subtitle Style",
+   "group": "subtitle_outline",
+   "groupText": "Outline",
    "kind": "stepper",
    "pages": [],
    "subtitle": "subtitle_outline_width_desc",
@@ -4637,6 +5152,17 @@
    "subtitleText": "Draw a padded box behind subtitle text",
    "title": "subtitle_background",
    "titleText": "Background"
+  },
+  {
+   "category": "Subtitle Style",
+   "group": "subtitle_background",
+   "groupText": "Background",
+   "kind": "option",
+   "pages": [],
+   "subtitle": "tvos_settings_subtitle_background_color_subtitle",
+   "subtitleText": "Color of the subtitle backdrop",
+   "title": "subtitle_background_color",
+   "titleText": "Background Color"
   },
   {
    "category": "Subtitle Style",
@@ -4749,6 +5275,51 @@
   },
   {
    "category": "Advanced",
+   "group": "advanced_section_diagnostics",
+   "groupText": "Diagnostics",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_account_sync",
+   "titleText": "Account Sync"
+  },
+  {
+   "category": "Advanced",
+   "group": "advanced_section_diagnostics",
+   "groupText": "Diagnostics",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_addon_sync",
+   "titleText": "Add-on Sync"
+  },
+  {
+   "category": "Advanced",
+   "group": "advanced_section_diagnostics",
+   "groupText": "Diagnostics",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_watch_progress_sync",
+   "titleText": "Watch Progress Sync"
+  },
+  {
+   "category": "Advanced",
+   "group": "advanced_section_diagnostics",
+   "groupText": "Diagnostics",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_continue_watching_row",
+   "titleText": "Continue Watching Row"
+  },
+  {
+   "category": "Advanced",
+   "group": "advanced_section_diagnostics",
+   "groupText": "Diagnostics",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_last_trailer_diagnostic",
+   "titleText": "Last Trailer"
+  },
+  {
+   "category": "Advanced",
    "group": "settings_cache_title",
    "groupText": "Cache",
    "kind": "action",
@@ -4768,6 +5339,24 @@
    "subtitleText": "Restore the core settings defaults",
    "title": "tvos_settings_reset_settings",
    "titleText": "Reset Settings"
+  },
+  {
+   "category": "About",
+   "group": "tvos_settings_nuviotv",
+   "groupText": "NuvioTV",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_app_version",
+   "titleText": "App Version"
+  },
+  {
+   "category": "About",
+   "group": "tvos_settings_nuviotv",
+   "groupText": "NuvioTV",
+   "kind": "info",
+   "pages": [],
+   "title": "release_update_latest_version",
+   "titleText": "Latest Version"
   },
   {
    "category": "About",
@@ -4808,6 +5397,42 @@
    "pages": [],
    "title": "release_update_details",
    "titleText": "Release Details"
+  },
+  {
+   "category": "About",
+   "group": "tvos_settings_nuviotv",
+   "groupText": "NuvioTV",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_engine_core",
+   "titleText": "Engine Core"
+  },
+  {
+   "category": "About",
+   "group": "tvos_settings_nuviotv",
+   "groupText": "NuvioTV",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_playback_stack",
+   "titleText": "Playback Stack"
+  },
+  {
+   "category": "About",
+   "group": "tvos_settings_nuviotv",
+   "groupText": "NuvioTV",
+   "kind": "info",
+   "pages": [],
+   "title": "tvos_settings_catalog_protocol",
+   "titleText": "Catalog Protocol"
+  },
+  {
+   "category": "About",
+   "group": "announcements_title",
+   "groupText": "Announcements",
+   "kind": "info",
+   "pages": [],
+   "title": "announcements_status",
+   "titleText": "Message Status"
   },
   {
    "category": "About",
@@ -4918,10 +5543,499 @@
    "category": "Integrations",
    "kind": "action",
    "pages": [],
+   "title": "smb_disconnect",
+   "titleText": "Disconnect"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [],
+   "title": "smb_test",
+   "titleText": "Test"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "smb_display_name_subtitle",
+   "subtitleText": "Shown in Settings and on Home",
+   "title": "smb_display_name",
+   "titleText": "Name"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "smb_host_subtitle",
+   "subtitleText": "e.g. 192.168.1.10 or nas.local",
+   "title": "smb_host",
+   "titleText": "Host"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "smb_port_subtitle",
+   "subtitleText": "Leave blank for the default (445)",
+   "title": "smb_port",
+   "titleText": "Port"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "choice",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_auth_mode",
+   "titleText": "Sign-in Method"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "tvos_settings_stored_locally_on_this_apple_tv",
+   "subtitleText": "Stored locally on this Apple TV",
+   "title": "smb_password",
+   "titleText": "Password"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_domain",
+   "titleText": "Domain (optional)"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_scan_settings",
+   "groupText": "Scan",
+   "kind": "stepper",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_max_depth",
+   "titleText": "Max Folder Depth"
+  },
+  {
+   "category": "Integrations",
+   "group": "jellyfin_group_title",
+   "groupText": "Jellyfin",
+   "kind": "action",
+   "pages": [],
    "subtitle": "jellyfin_add_server_subtitle",
    "subtitleText": "Connect a server by URL",
    "title": "jellyfin_add_server",
    "titleText": "Add Server"
+  },
+  {
+   "category": "Integrations",
+   "group": "emby_group_title",
+   "groupText": "Emby",
+   "kind": "action",
+   "pages": [],
+   "subtitle": "jellyfin_add_server_subtitle",
+   "subtitleText": "Connect a server by URL",
+   "title": "jellyfin_add_server",
+   "titleText": "Add Server"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "smb_display_name_subtitle",
+   "subtitleText": "Shown in Settings and on Home",
+   "title": "smb_display_name",
+   "titleText": "Name"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "smb_display_name_subtitle",
+   "subtitleText": "Shown in Settings and on Home",
+   "title": "smb_display_name",
+   "titleText": "Name"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "jellyfin_server_url_subtitle",
+   "subtitleText": "e.g. http://192.168.1.10:8096",
+   "title": "jellyfin_server_url",
+   "titleText": "Server URL"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "jellyfin_server_url_subtitle",
+   "subtitleText": "e.g. http://192.168.1.10:8096",
+   "title": "jellyfin_server_url",
+   "titleText": "Server URL"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "choice",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_auth_mode",
+   "titleText": "Sign-in Method"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "choice",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_auth_mode",
+   "titleText": "Sign-in Method"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "jellyfin_api_key",
+   "titleText": "API Key"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "jellyfin_api_key",
+   "titleText": "API Key"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "tvos_settings_stored_locally_on_this_apple_tv",
+   "subtitleText": "Stored locally on this Apple TV",
+   "title": "smb_password",
+   "titleText": "Password"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "tvos_settings_stored_locally_on_this_apple_tv",
+   "subtitleText": "Stored locally on this Apple TV",
+   "title": "smb_password",
+   "titleText": "Password"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "jellyfin_sync_group_title",
+   "groupText": "Library Sync",
+   "kind": "toggle",
+   "pages": [],
+   "subtitle": "jellyfin_sync_automatically_subtitle",
+   "subtitleText": "Refresh library content on launch and when returning to the app",
+   "title": "jellyfin_sync_automatically",
+   "titleText": "Sync Automatically"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "jellyfin_sync_group_title",
+   "groupText": "Library Sync",
+   "kind": "toggle",
+   "pages": [],
+   "subtitle": "jellyfin_sync_automatically_subtitle",
+   "subtitleText": "Refresh library content on launch and when returning to the app",
+   "title": "jellyfin_sync_automatically",
+   "titleText": "Sync Automatically"
   },
   {
    "category": "Integrations",
@@ -5002,6 +6116,17 @@
    "subtitleText": "Sync add-ons from your account and reload manifests without clearing caches",
    "title": "tvos_settings_refresh_addons",
    "titleText": "Refresh Add-ons"
+  },
+  {
+   "category": "Integrations",
+   "group": "tvos_settings_add_ons",
+   "groupText": "Add-ons",
+   "kind": "info",
+   "pages": [
+    "addons"
+   ],
+   "title": "tvos_settings_primary_addons_title",
+   "titleText": "Using Primary Profile Add-ons"
   },
   {
    "category": "Integrations",
@@ -5159,6 +6284,42 @@
    "titleText": "CloudStream Log"
   },
   {
+   "category": "Integrations",
+   "kind": "toggle",
+   "pages": [
+    "plugins",
+    "pluginWebSetup"
+   ],
+   "subtitle": "tvos_settings_plugins_web_setup_keep_subtitle",
+   "subtitleText": "The address stays the same after restarts, so you can bookmark it. Give the Apple TV a fixed IP address in your router so that part doesn't change either.",
+   "title": "tvos_settings_plugins_web_setup_keep",
+   "titleText": "Keep the Same Address"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "plugins",
+    "pluginWebSetup"
+   ],
+   "subtitle": "tvos_settings_plugins_web_setup_new_address_subtitle",
+   "subtitleText": "Make a new code in the address, for example when someone else knows this one",
+   "title": "tvos_settings_plugins_web_setup_new_address",
+   "titleText": "New Address"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "plugins",
+    "pluginWebSetup"
+   ],
+   "subtitle": "tvos_settings_plugins_web_setup_retry_subtitle",
+   "subtitleText": "Start the page again",
+   "title": "tvos_settings_plugins_web_setup_retry",
+   "titleText": "Try Again"
+  },
+  {
    "category": "Layout & Discovery",
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
@@ -5201,6 +6362,17 @@
   },
   {
    "category": "Layout & Discovery",
+   "group": "tvos_settings_home_catalogs",
+   "groupText": "Home Catalogs",
+   "kind": "info",
+   "pages": [
+    "homeCatalogOrder"
+   ],
+   "title": "tvos_settings_no_rows_recorded_yet",
+   "titleText": "No rows recorded yet"
+  },
+  {
+   "category": "Layout & Discovery",
    "group": "tvos_settings_details_sections",
    "groupText": "Details Sections",
    "kind": "action",
@@ -5237,6 +6409,241 @@
    "titleText": "Collection pages in sidebar"
   },
   {
+   "category": "Layout & Discovery",
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": "tvos_settings_export",
+   "titleText": "Export"
+  },
+  {
+   "category": "Layout & Discovery",
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": "action_import",
+   "titleText": "Import"
+  },
+  {
+   "category": "Layout & Discovery",
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": null,
+   "titleText": "Templates"
+  },
+  {
+   "category": "Layout & Discovery",
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": "tvos_settings_new_collection",
+   "titleText": "New Collection"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "toggle",
+   "pages": [
+    "collections"
+   ],
+   "subtitle": "tvos_settings_show_this_collection_above_standard_home_rows",
+   "subtitleText": "Show this collection above standard Home rows",
+   "title": "tvos_settings_pin_above_catalogs",
+   "titleText": "Pin above catalogs"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "toggle",
+   "pages": [
+    "collections"
+   ],
+   "subtitle": "tvos_settings_soft_glow_around_focused_folder_cards_android",
+   "subtitleText": "Soft glow around focused folder cards (Android)",
+   "title": "tvos_settings_focus_glow",
+   "titleText": "Focus glow"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "toggle",
+   "pages": [
+    "collections"
+   ],
+   "subtitle": "tvos_settings_include_an_all_tab_when_browsing_folder_tabs",
+   "subtitleText": "Include an All tab when browsing folder tabs",
+   "title": "tvos_settings_show_all_tab",
+   "titleText": "Show All tab"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "toggle",
+   "pages": [
+    "collections"
+   ],
+   "subtitle": "tvos_settings_show_focused_hero_subtitle",
+   "subtitleText": "Show focused title backdrop, logo, and details above Rows",
+   "title": "tvos_settings_show_focused_hero",
+   "titleText": "Show focused-title hero"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": "tvos_settings_add_folder",
+   "titleText": "Add folder"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "toggle",
+   "pages": [
+    "collections"
+   ],
+   "subtitle": "tvos_settings_show_the_gif_when_this_folder_card_is_focused",
+   "subtitleText": "Show the GIF when this folder card is focused",
+   "title": "tvos_settings_play_focus_gif",
+   "titleText": "Play focus GIF"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "toggle",
+   "pages": [
+    "collections"
+   ],
+   "subtitle": "tvos_settings_hide_the_folder_name_on_the_home_card",
+   "subtitleText": "Hide the folder name on the Home card",
+   "title": "tvos_settings_hide_title",
+   "titleText": "Hide title"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": "tvos_settings_add_catalog",
+   "titleText": "Add Catalog"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": "tvos_settings_add_tmdb_source",
+   "titleText": "Add TMDB Source"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": "tvos_settings_add_trakt_list",
+   "titleText": "Add Trakt List"
+  },
+  {
+   "category": "Layout & Discovery",
+   "editor": {
+    "title": "tvos_settings_edit_collection",
+    "titleText": "Edit Collection"
+   },
+   "focus": {
+    "title": "tvos_settings_new_collection",
+    "titleText": "New Collection"
+   },
+   "kind": "action",
+   "pages": [
+    "collections"
+   ],
+   "title": "tvos_settings_add_mdblist",
+   "titleText": "Add MDBList"
+  },
+  {
    "category": "Integrations",
    "kind": "toggle",
    "pages": [],
@@ -5262,6 +6669,13 @@
    "subtitleText": "From 0.25 to 64 GB, for example 3 or 2.5.",
    "title": "usenet_disk_read_ahead_custom_title",
    "titleText": "Custom Size (GB)"
+  },
+  {
+   "category": "Integrations",
+   "kind": "info",
+   "pages": [],
+   "title": "usenet_disk_free_title",
+   "titleText": "Free on This Apple TV (as tvOS reports it)"
   },
   {
    "category": "Integrations",
@@ -5353,12 +6767,348 @@
   },
   {
    "category": "Integrations",
+   "kind": "action",
+   "pages": [],
+   "title": "usenet_tune",
+   "titleText": "Tune"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_display_name",
+   "titleText": "Name"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "usenet_host_subtitle",
+   "subtitleText": "e.g. news.eweka.nl",
+   "title": "smb_host",
+   "titleText": "Host"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "toggle",
+   "pages": [],
+   "subtitle": "usenet_ssl_subtitle",
+   "subtitleText": "Encrypted connection (port 563 by default)",
+   "title": "usenet_ssl",
+   "titleText": "SSL / TLS"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "usenet_port_subtitle",
+   "subtitleText": "Leave blank for the default (563 with SSL, 119 without)",
+   "title": "smb_port",
+   "titleText": "Port"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "stepper",
+   "pages": [],
+   "subtitle": "usenet_connections_subtitle",
+   "subtitleText": "At most what your plan allows (up to 100).",
+   "title": "usenet_connections",
+   "titleText": "Connections"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "stepper",
+   "pages": [],
+   "subtitle": "usenet_priority_subtitle",
+   "subtitleText": "1 is asked first. Servers with the same priority share the downloading; a lower one is a backup for articles the others lack.",
+   "title": "usenet_priority",
+   "titleText": "Priority"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_connection",
+   "groupText": "Connection",
+   "kind": "toggle",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "usenet_enabled",
+   "titleText": "Use This Server"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "group": "smb_authentication",
+   "groupText": "Authentication",
+   "kind": "text",
+   "pages": [],
+   "subtitle": "tvos_settings_stored_locally_on_this_apple_tv",
+   "subtitleText": "Stored locally on this Apple TV",
+   "title": "smb_password",
+   "titleText": "Password"
+  },
+  {
+   "category": "Integrations",
    "kind": "feature",
    "pages": [],
    "subtitle": "tvos_settings_aiostreams_host_subtitle",
    "subtitleText": "The original AIOStreams in Node.js on this Apple TV: start it, open its configuration page, update it and see how it runs",
    "title": null,
    "titleText": "AIOStreams"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "aioStreams"
+   ],
+   "subtitle": "tvos_settings_aiostreams_start_subtitle",
+   "subtitleText": "The first start unpacks AIOStreams, which takes a while. It then runs until Nuvio is closed.",
+   "title": "tvos_settings_aiostreams_start_title",
+   "titleText": "Start AIOStreams"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "aioStreams"
+   ],
+   "subtitle": "tvos_settings_aiostreams_test_node_subtitle",
+   "subtitleText": "Runs only Node.js with a short test, without AIOStreams. Close and reopen Nuvio afterwards to start AIOStreams.",
+   "title": "tvos_settings_aiostreams_test_node_title",
+   "titleText": "Test Node.js only"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "pages": [
+    "aioStreams"
+   ],
+   "subtitle": "tvos_settings_aiostreams_auto_start_subtitle",
+   "subtitleText": "Run AIOStreams whenever Nuvio runs",
+   "title": "tvos_settings_aiostreams_auto_start_title",
+   "titleText": "Start with Nuvio"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "pages": [
+    "aioStreams"
+   ],
+   "subtitle": "tvos_settings_aiostreams_keep_address_subtitle",
+   "subtitleText": "The address and QR code stay the same while the Apple TV keeps its network address, so a bookmark on your computer keeps working (a fixed address for the Apple TV in your router keeps it so). The page still opens only while this window is open. Turning it off makes a new address.",
+   "title": "tvos_settings_aiostreams_keep_address_title",
+   "titleText": "Keep the configuration page address"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "aioStreams"
+   ],
+   "title": "tvos_settings_check_updates",
+   "titleText": "Check for updates"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "aioStreams"
+   ],
+   "title": "tvos_settings_aiostreams_update_title",
+   "titleText": "Update AIOStreams"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "aioStreams"
+   ],
+   "title": "tvos_settings_aiostreams_previous_version_title",
+   "titleText": "Use the previous version"
+  },
+  {
+   "category": "Integrations",
+   "kind": "text",
+   "pages": [
+    "aioStreams"
+   ],
+   "subtitle": "tvos_settings_aiostreams_source_subtitle",
+   "subtitleText": "AIOStreams' official image, another image or the address of a package (aio.tar.gz) — from the next start",
+   "title": "tvos_settings_aiostreams_source_title",
+   "titleText": "Source"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "aioStreams"
+   ],
+   "title": "tvos_settings_aiostreams_restore_source_title",
+   "titleText": "Restore the default source"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "pages": [
+    "aioStreams"
+   ],
+   "subtitle": "tvos_settings_aiostreams_detailed_log_subtitle",
+   "subtitleText": "Every request in the log, not only warnings and errors (from the next start)",
+   "title": "tvos_settings_aiostreams_detailed_log_title",
+   "titleText": "Detailed AIOStreams log"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "pages": [
+    "aioStreams"
+   ],
+   "title": "tvos_settings_aiostreams_use_addon_title",
+   "titleText": "Use the AIOStreams Addon"
+  },
+  {
+   "category": "Integrations",
+   "kind": "toggle",
+   "pages": [
+    "aioStreams"
+   ],
+   "subtitle": "tvos_settings_aiostreams_save_account_subtitle",
+   "subtitleText": "Keep these settings and your configuration with its password in this profile of your Nuvio account, so a reinstall or another Apple TV gets them back (each runs its own AIOStreams). Stored like debrid keys. Turning it off removes them from the account.",
+   "title": "tvos_settings_aiostreams_save_account_title",
+   "titleText": "Save to Nuvio Account"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "aioStreams"
+   ],
+   "title": "tvos_settings_aiostreams_anime_searches_title",
+   "titleText": "Anime searches"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "pages": [
+    "aioStreams"
+   ],
+   "title": "tvos_settings_aiostreams_memory_limit_title",
+   "titleText": "Node.js memory limit"
   },
   {
    "category": "Account & Profiles",
@@ -6483,6 +8233,183 @@
   },
   {
    "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "subtitle": "smb_connection_subtitle",
+   "subtitleText": "Host or IP address of the server",
+   "title": "smb_connection",
+   "titleText": "Connection"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "subtitle": "smb_authentication_subtitle",
+   "subtitleText": "How to sign in to this server",
+   "title": "smb_authentication",
+   "titleText": "Authentication"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "smb_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "smb_group_title",
+    "groupText": "SMB",
+    "title": "smb_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "subtitle": "smb_scan_settings_subtitle",
+   "subtitleText": "How deep to recurse into folders",
+   "title": "smb_scan_settings",
+   "titleText": "Scan"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "pages": [],
+   "title": "jellyfin_group_title",
+   "titleText": "Jellyfin"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "pages": [],
+   "title": "emby_group_title",
+   "titleText": "Emby"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "title": "smb_connection",
+   "titleText": "Connection"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "title": "smb_connection",
+   "titleText": "Connection"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "title": "smb_authentication",
+   "titleText": "Authentication"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "title": "smb_authentication",
+   "titleText": "Authentication"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "jellyfin_group_title",
+    "groupText": "Jellyfin",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "subtitle": "jellyfin_sync_group_subtitle",
+   "subtitleText": "Automatically refresh library contents in the background",
+   "title": "jellyfin_sync_group_title",
+   "titleText": "Library Sync"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "jellyfin_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "emby_group_title",
+    "groupText": "Emby",
+    "title": "jellyfin_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "subtitle": "jellyfin_sync_group_subtitle",
+   "subtitleText": "Automatically refresh library contents in the background",
+   "title": "jellyfin_sync_group_title",
+   "titleText": "Library Sync"
+  },
+  {
+   "category": "Integrations",
    "kind": "group",
    "pages": [],
    "subtitle": "plex_group_subtitle",
@@ -6597,69 +8524,88 @@
    "subtitleText": "Stream NZB sources on this Apple TV with your own Usenet provider",
    "title": "usenet_group_title",
    "titleText": "Usenet"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "subtitle": "usenet_connection_subtitle",
+   "subtitleText": "Your provider's news server",
+   "title": "smb_connection",
+   "titleText": "Connection"
+  },
+  {
+   "category": "Integrations",
+   "editor": {
+    "title": "usenet_edit_server",
+    "titleText": "Edit Server"
+   },
+   "focus": {
+    "group": "usenet_group_title",
+    "groupText": "Usenet",
+    "title": "usenet_add_server",
+    "titleText": "Add Server"
+   },
+   "kind": "group",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "",
+   "title": "smb_authentication",
+   "titleText": "Authentication"
   }
  ],
  "excluded": [
+  "action_cancel",
   "action_done",
-  "jellyfin_api_key",
+  "action_import",
+  "action_save",
+  "cs3_settings_page",
+  "cs3_settings_stopped",
   "jellyfin_libraries",
-  "jellyfin_server_url",
   "jellyfin_sync_automatically",
-  "jellyfin_sync_group_title",
   "jellyfin_sync_options",
   "jellyfin_syncing_items",
   "plex_home_pin",
   "plex_home_users",
   "plex_sync_failed_libraries_title",
   "plex_sync_oversized_title",
-  "smb_auth_mode",
-  "smb_authentication",
-  "smb_connection",
-  "smb_display_name",
-  "smb_domain",
-  "smb_host",
-  "smb_max_depth",
-  "smb_password",
-  "smb_port",
+  "smb_found_so_far",
+  "smb_matched_episodes",
+  "smb_matched_titles",
   "smb_scan_complete",
   "smb_scan_failed",
-  "smb_scan_settings",
   "smb_scanning",
   "smb_shares",
-  "smb_username",
-  "tvos_settings_aiostreams_anime_searches_title",
-  "tvos_settings_aiostreams_auto_start_title",
-  "tvos_settings_aiostreams_detailed_log_title",
-  "tvos_settings_aiostreams_keep_address_title",
-  "tvos_settings_aiostreams_memory_limit_title",
-  "tvos_settings_aiostreams_previous_version_title",
-  "tvos_settings_aiostreams_restore_source_title",
-  "tvos_settings_aiostreams_save_account_title",
-  "tvos_settings_aiostreams_source_title",
-  "tvos_settings_aiostreams_start_title",
-  "tvos_settings_aiostreams_test_node_title",
-  "tvos_settings_aiostreams_update_title",
-  "tvos_settings_aiostreams_use_addon_title",
-  "tvos_settings_check_updates",
-  "tvos_settings_focus_glow",
-  "tvos_settings_hide_title",
-  "tvos_settings_manage_badges_reset_group",
-  "tvos_settings_manage_badges_show_group",
-  "tvos_settings_pin_above_catalogs",
-  "tvos_settings_play_focus_gif",
+  "smb_skipped",
+  "smb_unmatched",
+  "tvos_settings_add",
+  "tvos_settings_done",
+  "tvos_settings_edit",
+  "tvos_settings_fetch_url",
   "tvos_settings_plugin_logs_refresh",
+  "tvos_settings_plugin_settings_error",
+  "tvos_settings_plugin_settings_loading",
+  "tvos_settings_plugin_settings_none",
   "tvos_settings_plugin_settings_save",
   "tvos_settings_plugin_settings_verify",
   "tvos_settings_plugins_web_setup_done",
-  "tvos_settings_plugins_web_setup_keep",
-  "tvos_settings_plugins_web_setup_new_address",
-  "tvos_settings_plugins_web_setup_retry",
-  "tvos_settings_show_all_tab",
-  "tvos_settings_show_focused_hero",
-  "usenet_connections",
-  "usenet_enabled",
-  "usenet_priority",
-  "usenet_ssl"
+  "tvos_settings_reload_export_file",
+  "tvos_settings_remove",
+  "usenet_tune_again",
+  "usenet_tune_apply",
+  "usenet_tune_close",
+  "usenet_tune_start",
+  "usenet_tune_stop"
  ],
  "pages": {
   "addons": {
@@ -6671,6 +8617,11 @@
    "kind": "action",
    "title": "settings_ai_subtitles_action_title",
    "titleText": "AI Subtitle Translation"
+  },
+  "aioStreams": {
+   "kind": "feature",
+   "title": null,
+   "titleText": "AIOStreams"
   },
   "aniList": {
    "kind": "action",
@@ -6741,6 +8692,11 @@
    "kind": "feature",
    "title": "tvos_playback_player_buttons",
    "titleText": "Player Buttons"
+  },
+  "pluginWebSetup": {
+   "kind": "action",
+   "title": "tvos_settings_plugins_web_setup",
+   "titleText": "Set Up from a Computer"
   },
   "plugins": {
    "kind": "feature",
