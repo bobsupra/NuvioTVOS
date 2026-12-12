@@ -356,8 +356,27 @@ final class SettingsSearchNavigator: ObservableObject {
     private var highlightTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
     private var pageCloseTask: Task<Void, Never>?
+    private var landingTask: Task<Void, Never>?
+    /// A target given up on too early: its row still takes the focus if it shows soon after.
+    private var lateTarget: (target: Target, until: Date)?
+    /// The row was reached and is about to take the focus: the rows stay unlocked till then.
+    @Published private(set) var isLanding = false
+    /// Counts up to ask every row on screen whether it's the one, as `onAppear` alone
+    /// misses rows that were already there, or that tvOS showed before the jump began.
+    @Published private(set) var checkRequest = 0
+    private var recheckTask: Task<Void, Never>?
 
-    var isNavigating: Bool { target != nil || standIn != nil }
+    /// How long the target's category may take to show its rows before the jump gives up.
+    static let categoryWait: TimeInterval = 5
+    /// How long a row given up on may still show and take the focus.
+    static let lateWait: TimeInterval = 3
+
+    var isNavigating: Bool { target != nil || standIn != nil || isLanding }
+
+    /// A row that shows now may still be the one to focus.
+    var isWaitingForRow: Bool {
+        target != nil || (lateTarget.map { $0.until > Date() } ?? false)
+    }
 
     func go(to entry: SettingsSearchEntry) {
         fallbackTask?.cancel()
@@ -367,13 +386,46 @@ final class SettingsSearchNavigator: ObservableObject {
         shown = []
         standIn = nil
         notice = nil
+        lateTarget = nil
         forgetPages()
         returnsToResults = true
         target = Target(entry: entry, row: row, group: group)
+        // The wait for the row starts once its category shows (`categoryShown`): a big
+        // category, or Settings built again as the keyboard goes, can take a while.
+        // A category already on screen never reports, so the jump gives up after a while.
+        startWait(Self.categoryWait)
+        askRowsAgain()
+    }
+
+    /// The rows on screen say whether they're the one, a few times while the page settles.
+    private func askRowsAgain() {
+        recheckTask?.cancel()
+        recheckTask = Task { [weak self] in
+            for delay in [0.25, 0.6, 1.2] as [TimeInterval] {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.target != nil else { return }
+                self.checkRequest &+= 1
+            }
+        }
+    }
+
+    /// A jump is on its way into `category`.
+    func isGoing(into category: SettingsCategory) -> Bool {
+        target?.entry.settingsCategory == category
+    }
+
+    /// The rows of `category` are on screen (it opened, or Settings was built again).
+    func categoryShown(_ category: SettingsCategory) {
+        guard let target, target.entry.settingsCategory == category else { return }
         // A group has no row of its own: its first row takes the focus sooner.
-        let wait = (row == nil ? 0.5 : 0.9) + 0.8 * Double(entry.pages.count)
+        startWait((target.row == nil ? 0.5 : 0.9) + 0.8 * Double(target.pages.count))
+        askRowsAgain()
+    }
+
+    private func startWait(_ seconds: TimeInterval) {
+        fallbackTask?.cancel()
         fallbackTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.fallBack()
         }
@@ -381,8 +433,17 @@ final class SettingsSearchNavigator: ObservableObject {
 
     /// A row is on screen. True when it's the one to focus.
     func rowShown(title: String, group: String?) -> Bool {
-        guard let target else { return false }
         let row = Row(title: title, group: group)
+        guard let target else {
+            // Given up on a moment ago: the row showed after all.
+            guard let late = lateTarget, late.until > Date(), let wanted = late.target.row,
+                  wanted.matches(title: title, group: group) else { return false }
+            lateTarget = nil
+            noticeTask?.cancel()
+            notice = nil
+            reached(row)
+            return true
+        }
         if let wanted = target.row, wanted.matches(title: title, group: group) {
             reached(row)
             if target.entry.editor != nil { showEditorNotice(for: target.entry) }
@@ -405,6 +466,7 @@ final class SettingsSearchNavigator: ObservableObject {
         fallbackTask?.cancel()
         target = nil
         standIn = nil
+        lateTarget = nil
         forgetPages()
         returnsToResults = false
     }
@@ -444,6 +506,7 @@ final class SettingsSearchNavigator: ObservableObject {
         fallbackTask?.cancel()
         target = nil
         standIn = nil
+        land()
         highlighted = row
         highlightTask?.cancel()
         highlightTask = Task { [weak self] in
@@ -473,6 +536,9 @@ final class SettingsSearchNavigator: ObservableObject {
             first = shown.first(where: { $0.group == target.group })
         }
         self.target = nil
+        if target.row != nil, target.entry.editor == nil {
+            lateTarget = (target, Date().addingTimeInterval(Self.lateWait))
+        }
         if let first {
             standIn = first
         }
@@ -482,6 +548,17 @@ final class SettingsSearchNavigator: ObservableObject {
             show(notice: L10n.string("tvos_settings_search_hidden", fallback: "This setting appears once the setting it depends on is on"))
         } else if first == nil, target.row != nil {
             show(notice: L10n.string("tvos_settings_search_not_shown", fallback: "This setting isn't shown right now"))
+        }
+    }
+
+    /// The rows stay unlocked while the reached row takes the focus (`focusSoon`).
+    private func land() {
+        isLanding = true
+        landingTask?.cancel()
+        landingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.isLanding = false
         }
     }
 
@@ -498,6 +575,7 @@ final class SettingsSearchNavigator: ObservableObject {
     func standInReached(_ row: Row) {
         guard standIn == row else { return }
         standIn = nil
+        land()
         highlighted = row
         highlightTask?.cancel()
         highlightTask = Task { [weak self] in
@@ -573,6 +651,7 @@ private struct SettingsSearchAnchor: ViewModifier {
             .animation(.easeInOut(duration: 0.3), value: navigator.highlighted == row)
             .onAppear { check() }
             .onChange(of: navigator.target?.id) { _, _ in check() }
+            .onChange(of: navigator.checkRequest) { _, _ in check() }
             .onChange(of: navigator.standIn) { _, standIn in
                 guard let standIn, standIn.title == title, standIn.group == nil || standIn.group == group else { return }
                 focusSoon { navigator.standInReached(standIn) }
@@ -580,7 +659,7 @@ private struct SettingsSearchAnchor: ViewModifier {
     }
 
     private func check() {
-        guard navigator.target != nil, navigator.rowShown(title: title, group: group) else { return }
+        guard navigator.isWaitingForRow, navigator.rowShown(title: title, group: group) else { return }
         focusSoon {}
     }
 
@@ -589,6 +668,39 @@ private struct SettingsSearchAnchor: ViewModifier {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             takeFocus()
             then()
+        }
+    }
+}
+
+/// A category's column of groups, built lazily as it scrolls. A jump into it builds it
+/// whole: a row far down is otherwise never built, so it can't show and take the focus.
+struct SettingsSearchStack<Content: View>: View {
+    let category: SettingsCategory
+    let spacing: CGFloat
+    let content: Content
+
+    @ObservedObject private var navigator = SettingsSearchNavigator.shared
+    /// Once whole, it stays whole: built lazily again, it would lose the focus.
+    @State private var isWhole: Bool
+
+    init(category: SettingsCategory, spacing: CGFloat, @ViewBuilder content: () -> Content) {
+        self.category = category
+        self.spacing = spacing
+        self.content = content()
+        _isWhole = State(initialValue: SettingsSearchNavigator.shared.isGoing(into: category))
+    }
+
+    var body: some View {
+        Group {
+            if isWhole {
+                VStack(alignment: .leading, spacing: spacing) { content }
+            } else {
+                LazyVStack(alignment: .leading, spacing: spacing) { content }
+            }
+        }
+        // A jump into the category already on screen.
+        .onChange(of: navigator.target?.id) { _, _ in
+            if !isWhole, navigator.isGoing(into: category) { isWhole = true }
         }
     }
 }
