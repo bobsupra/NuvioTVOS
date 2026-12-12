@@ -88,9 +88,6 @@ struct DetailsScreen: View {
     @State private var pendingEpisode: NuvioVideo?
     @State private var didHandleInitialStreamPicker = false
     @State private var expandedComment: TraktCommentReview?
-    @State private var showingMdbListRating = false
-    /// Settings → Tracking → Ratings source is MDBList and the account is connected.
-    @State private var ratingSourceIsMdbList = false
     /// Set while an episode card's context menu is up. tvOS hands the Menu press
     /// that dismisses the menu to this screen as well, and without this the
     /// screen would treat it as Back and return to Home.
@@ -393,10 +390,6 @@ struct DetailsScreen: View {
                     },
                     onWatchlistClick: { viewModel.toggleWatchlist() },
                     onWatchedClick: { viewModel.toggleWatched(libraryContext: libraryWatchedContext) },
-                    mdbListUserRating: viewModel.uiState.mdbListUserRating,
-                    // Settings → Tracking → Ratings source. Off hides the button.
-                    showMdbListRating: ratingSourceIsMdbList,
-                    onRateClick: { showingMdbListRating = true },
                     onShareClick: { shareContent(viewModel.uiState.meta!) },
                     onTrailerClick: { resumeFrom in openTrailer(for: viewModel.uiState.meta!, resumeFrom: resumeFrom) },
                     onOpenTitle: { contentId, contentType, relatedFocusID, relatedItems, relatedPeople, relatedCompanies, relatedSimklRatings, collection in
@@ -441,23 +434,6 @@ struct DetailsScreen: View {
             #endif
         }
         .animation(.easeInOut(duration: 0.18), value: isStreamPickerPresented)
-        .task(id: viewModel.uiState.meta?.id) {
-            await loadOwnRating()
-        }
-        .confirmationDialog(
-            viewModel.uiState.meta.map { "Rate \($0.name)" } ?? "Rate on MDBList",
-            isPresented: $showingMdbListRating,
-            titleVisibility: .visible
-        ) {
-            ForEach(Array(stride(from: 10, through: 1, by: -1)), id: \.self) { rating in
-                Button("\(rating)/10") {
-                    submitMdbListRating(rating)
-                }
-            }
-            Button(L10n.string("details_remove_rating", fallback: "Remove Rating"), role: .destructive) {
-                submitMdbListRating(nil)
-            }
-        }
         #if os(tvOS)
         // Present sources in an isolated full-screen focus hierarchy. Keeping
         // this overlay inside the details screen's vertical ScrollView ancestry
@@ -743,27 +719,6 @@ struct DetailsScreen: View {
         isPreparingInitialPlayback = false
         initialPlaybackPreparationError = nil
         onInitialPlaybackRequestConsumed?(requestID)
-    }
-
-    /// Settings → Tracking → Ratings source. With MDBList chosen, shows the
-    /// rate button and reads the viewer's rating for this title. Nothing is
-    /// sent: a rating is saved only when the viewer picks one.
-    private func loadOwnRating() async {
-        let usesMdbList = TrackingRatingSource.usesMdbList(in: ProfileSettings.current)
-        ratingSourceIsMdbList = usesMdbList
-        guard usesMdbList, let meta = viewModel.uiState.meta else { return }
-        let rating = await MdbListRatingsService.fetchRating(for: meta)
-        guard !Task.isCancelled, viewModel.uiState.meta?.id == meta.id else { return }
-        viewModel.setMdbListUserRating(rating)
-    }
-
-    private func submitMdbListRating(_ rating: Int?) {
-        guard let meta = viewModel.uiState.meta else { return }
-        Task { @MainActor in
-            let succeeded = await MdbListRatingsService.setRating(meta, rating: rating)
-            guard succeeded, viewModel.uiState.meta?.id == meta.id else { return }
-            viewModel.setMdbListUserRating(rating)
-        }
     }
 
     private func presentInitialStreamPickerIfNeeded() {
@@ -1592,7 +1547,7 @@ struct DetailsScreen: View {
         let isSeries = meta.isSeries || NuvioMeta.isSeriesType(meta.type)
         let type = meta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isPlayableMovieOrEpisode = isSeries ? episode != nil : (type == "movie" || type == "film")
-        let isLiveOrSports = isLiveOrSportsContent(meta: meta, url: url)
+        let isLiveOrSports = PlayerViewModel.isLiveStream(meta: meta, url: url)
         let headers = candidate.httpHeaders ?? [:]
         let backend = PlaybackBackendPolicy.resolveFromCurrentSettings(
             url: url,
@@ -1600,7 +1555,7 @@ struct DetailsScreen: View {
             streamDescription: candidate.description,
             filename: candidate.filename,
             isLiveStream: isLiveOrSports,
-            isSports: meta.isSports,
+            isSports: isLiveOrSports && meta.isSports,
             httpHeaders: headers
         ).backend
         let hybridDiskCacheEnabled = (ProfileSettings.current.object(forKey: SettingsKey.hybridDiskCacheEnabled) as? Bool) ?? false
@@ -1611,7 +1566,7 @@ struct DetailsScreen: View {
             smartStreamSelectionEnabled: smartStreamSelection,
             usesExternalPlayer: effectivePlayer(for: nil) != .builtIn,
             isPlayableMovieOrEpisode: isPlayableMovieOrEpisode,
-            isLiveOrSports: isLiveOrSports || meta.isSports
+            isLiveOrSports: isLiveOrSports
         )
         if eligible {
             playbackPrewarmer.warm(
@@ -1622,29 +1577,6 @@ struct DetailsScreen: View {
         } else {
             playbackPrewarmer.discardCurrent()
         }
-    }
-
-    private func isLiveOrSportsContent(meta: NuvioMeta, url: URL) -> Bool {
-        if meta.isSports || CinemetaCatalogRepository.isLiveContentType(meta.type) { return true }
-
-        let id = meta.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if id.hasPrefix("iptv:") || id.hasPrefix("live:") || id.hasPrefix("channel:") || id.hasPrefix("stream:")
-            || id.hasPrefix("pp-live:") || id.contains("cdnlive") || id.contains("daddylive")
-            || id.contains("streamed.pk") || id.contains("nuvio_sport") {
-            return true
-        }
-
-        var name = meta.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        while let first = name.first, !first.isLetter && !first.isNumber && first != "[" && first != "(" {
-            name.removeFirst()
-            name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        if name.hasPrefix("now:") || name.hasPrefix("live:") || name.hasPrefix("[live]") || name.hasPrefix("(live)") {
-            return true
-        }
-
-        let path = url.path.lowercased()
-        return path.contains("/live/") || path.contains("/iptv/") || path.contains("live.m3u8") || path.contains("cdnlive")
     }
 
     private func effectivePlayer(for selectedPlayer: ExternalPlayer?) -> ExternalPlayer {
@@ -1662,11 +1594,11 @@ struct DetailsScreen: View {
         let isSeries = meta.isSeries || NuvioMeta.isSeriesType(meta.type)
         let type = meta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let isPlayableMovieOrEpisode = isSeries ? episode != nil : (type == "movie" || type == "film")
-        let isLiveOrSports = isLiveOrSportsContent(meta: meta, url: target.url)
+        let isLiveOrSports = PlayerViewModel.isLiveStream(meta: meta, url: target.url)
         let backend = PlaybackBackendPolicy.resolveFromCurrentSettings(
             url: target.url,
             isLiveStream: isLiveOrSports,
-            isSports: meta.isSports,
+            isSports: isLiveOrSports && meta.isSports,
             httpHeaders: target.httpHeaders
         ).backend
         let hybridDiskCacheEnabled = (ProfileSettings.current.object(forKey: SettingsKey.hybridDiskCacheEnabled) as? Bool) ?? false
@@ -1677,7 +1609,7 @@ struct DetailsScreen: View {
             smartStreamSelectionEnabled: smartStreamSelection,
             usesExternalPlayer: effectivePlayer(for: nil) != .builtIn,
             isPlayableMovieOrEpisode: isPlayableMovieOrEpisode,
-            isLiveOrSports: isLiveOrSports || meta.isSports,
+            isLiveOrSports: isLiveOrSports,
             isSavedPlaybackTarget: true
         )
         if eligible {
@@ -5245,9 +5177,6 @@ struct TvDetailsContent: View {
     var onEpisodeMenuPresented: ((Bool) -> Void)? = nil
     let onWatchlistClick: () -> Void
     let onWatchedClick: () -> Void
-    var mdbListUserRating: Int? = nil
-    var showMdbListRating: Bool = false
-    var onRateClick: (() -> Void)? = nil
     let onShareClick: () -> Void
     let onTrailerClick: (Double?) -> Void
     var onOpenTitle: ((String, String, DetailsFocusTarget?, [RelatedTitle]?, [TmdbPersonMetadata], [MetaCompany], SimklTitleRatings?, TmdbMovieCollection?) -> Void)? = nil
@@ -5296,6 +5225,11 @@ struct TvDetailsContent: View {
     @State private var kitsuEntry: KitsuAccount.Entry?
     @State private var showingKitsuMenu = false
     @State private var showingKitsuScore = false
+    @State private var ratingTrackers: [RatingTracker] = []
+    @State private var trackerRatings: [RatingTracker: Int] = [:]
+    @State private var showingRatingTrackerDialog = false
+    @State private var showingRatingValueDialog = false
+    @State private var activeRatingTracker: RatingTracker?
 
     /// The Kitsu button's menus, joined to the MAL button's (one modifier in the body's chain).
     private func kitsuMenus(_ meta: NuvioMeta) -> TvDetailsKitsuMenus {
@@ -5307,6 +5241,22 @@ struct TvDetailsContent: View {
             entry: $kitsuEntry,
             showingMenu: $showingKitsuMenu,
             showingScore: $showingKitsuScore
+        )
+    }
+
+    private func ratingMenus(_ meta: NuvioMeta) -> TvDetailsRatingMenus {
+        TvDetailsRatingMenus(
+            meta: meta,
+            aniListTarget: aniListTarget,
+            malID: malID,
+            malStatus: malStatus,
+            kitsuID: kitsuID,
+            kitsuEntry: kitsuEntry,
+            availableTrackers: $ratingTrackers,
+            trackerRatings: $trackerRatings,
+            showingTrackerDialog: $showingRatingTrackerDialog,
+            showingValueDialog: $showingRatingValueDialog,
+            activeTracker: $activeRatingTracker
         )
     }
     @State private var consumedInitialPlayRequestID: UInt?
@@ -5814,12 +5764,18 @@ struct TvDetailsContent: View {
                 cancelFocusRestoration()
                 onWatchedClick()
             },
-            mdbListUserRating: mdbListUserRating,
-            showMdbListRating: showMdbListRating,
-            onRateClick: onRateClick != nil ? {
+            rateTitle: TrackerRatingsService.buttonTitle(for: ratingTrackers, ratings: trackerRatings),
+            rateAccessibilityLabel: TrackerRatingsService.buttonAccessibilityLabel(for: ratingTrackers, ratings: trackerRatings),
+            hasUserRating: ratingTrackers.contains(where: { trackerRatings[$0] != nil }),
+            onRateClick: !ratingTrackers.isEmpty ? {
                 cancelFocusRestoration()
                 stopBackgroundTrailer(manual: false)
-                onRateClick?()
+                if ratingTrackers.count == 1, let onlyTracker = ratingTrackers.first {
+                    activeRatingTracker = onlyTracker
+                    showingRatingValueDialog = true
+                } else {
+                    showingRatingTrackerDialog = true
+                }
             } : nil,
             aniListTitle: aniListButtonTitle,
             onAniListClick: (AniListSettings.showsDetailsButton && aniListTarget?.hasAniListEntry == true) ? {
@@ -6796,7 +6752,7 @@ struct TvDetailsContent: View {
                 status: $malStatus,
                 showingMenu: $showingMALMenu,
                 showingScore: $showingMALScore
-            ).concat(kitsuMenus(meta)))
+            ).concat(kitsuMenus(meta)).concat(ratingMenus(meta)))
             .onReceive(NotificationCenter.default.publisher(for: TraktSettingsStore.libraryChangedNotification).receive(on: RunLoop.main)) { _ in
                 progressRevision &+= 1
             }
@@ -8150,8 +8106,9 @@ private struct TvDetailsActionRow: View {
     var onHostWatchParty: (() -> Void)? = nil
     let onWatchlistClick: () -> Void
     let onWatchedClick: () -> Void
-    var mdbListUserRating: Int? = nil
-    var showMdbListRating: Bool = false
+    var rateTitle: String = L10n.string("details_rate", fallback: "Rate")
+    var rateAccessibilityLabel: String = L10n.string("details_rate", fallback: "Rate")
+    var hasUserRating: Bool = false
     var onRateClick: (() -> Void)? = nil
     /// Settings → Integrations → AniList: the viewer's list status of this title ("Watching 5/12").
     var aniListTitle: String? = nil
@@ -8248,16 +8205,19 @@ private struct TvDetailsActionRow: View {
                 )
                 .disabled(entryLocked)
 
-                if showMdbListRating {
+                if let onRateClick {
                     TvDetailsActionButton(
-                        title: mdbListUserRating.map { "\($0)/10" },
-                        systemName: "star.fill",
-                        accessibilityLabel: mdbListUserRating.map { "MDBList rating \($0) out of 10" } ?? "Rate on MDBList",
-                        accessibilityHint: "Choose a personal rating on MDBList",
+                        title: rateTitle,
+                        systemName: hasUserRating ? "star.fill" : "star",
+                        iconColor: hasUserRating ? Color(red: 0.98, green: 0.78, blue: 0.14) : nil,
+                        focusedIconColor: hasUserRating ? Color(red: 0.78, green: 0.48, blue: 0.0) : nil,
+                        accessibilityLabel: rateAccessibilityLabel,
+                        accessibilityHint: L10n.string("details_rate_hint", fallback: "Rate this title on your connected trackers"),
                         isPrimary: false,
+                        isWide: hasUserRating,
                         focus: focus,
                         tag: .rate,
-                        action: { onRateClick?() },
+                        action: onRateClick,
                         onFocus: onFocus,
                         onBack: onBack
                     )
@@ -8503,7 +8463,7 @@ private struct TvDetailsKitsuMenus: ViewModifier {
                 if found == nil, let entryID, entryID > 0 {
                     found = await AniListOfflineMaps.shared.entry(aniListID: entryID)?.kitsu
                 }
-                guard KitsuSettings.showsDetailsButton, let kitsu = found else {
+                guard KitsuAccount.isLoggedIn, let kitsu = found else {
                     kitsuID = nil
                     entry = nil
                     return
@@ -8593,7 +8553,7 @@ private struct TvDetailsMALMenus: ViewModifier {
                 if found == nil, let entryID, entryID > 0 {
                     found = await MALEpisodeRatings.malID(aniListID: entryID)
                 }
-                guard MALSettings.showsDetailsButton, let mal = found else {
+                guard MALAccount.isLoggedIn, let mal = found else {
                     malID = nil
                     status = nil
                     return
@@ -8655,6 +8615,239 @@ private struct TvDetailsMALMenus: ViewModifier {
             : L10n.format("details_anime_episodes_count", fallback: "%d episodes", status.watched))
         if status.score > 0 { parts.append(L10n.format("details_anime_score_format", fallback: "Score %d/10", status.score)) }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Unified Rating button dialogs: resolves all logged-in trackers supporting this title,
+/// lets the user pick a tracker when multiple are connected, then submits a 1–10 rating.
+private struct TvDetailsRatingMenus: ViewModifier {
+    let meta: NuvioMeta
+    let aniListTarget: AniListScrobbler.Target?
+    let malID: Int?
+    let malStatus: MALAccount.ListStatus?
+    let kitsuID: Int?
+    let kitsuEntry: KitsuAccount.Entry?
+    @Binding var availableTrackers: [RatingTracker]
+    @Binding var trackerRatings: [RatingTracker: Int]
+    @Binding var showingTrackerDialog: Bool
+    @Binding var showingValueDialog: Bool
+    @Binding var activeTracker: RatingTracker?
+
+    private struct RecentRatingWrite {
+        let metaID: String
+        let rating: Int?
+        let expiresAt: Date
+    }
+
+    @State private var pendingTracker: RatingTracker?
+    @State private var resolvedLibraryMeta: NuvioMeta?
+    @State private var refreshRevision = 0
+    @State private var recentWrites: [RatingTracker: RecentRatingWrite] = [:]
+    @State private var ratingErrorMessage: String?
+
+    private var taskID: String {
+        [
+            meta.id,
+            meta.imdbId ?? "",
+            meta.tmdbId.map(String.init) ?? "",
+            String(aniListTarget?.entryID ?? 0),
+            String(malID ?? 0),
+            String(malStatus?.score ?? -1),
+            String(kitsuID ?? 0),
+            String(kitsuEntry?.rating ?? -1),
+            String(TraktAuthStore.isAuthenticated),
+            String(SimklRuntimeSession.authenticatedState() != nil),
+            String(MdbListRuntimeSession.isAuthenticated()),
+            String(WeTrakrRuntimeSession.isAuthenticated()),
+            String(AniListAccount.isLoggedIn),
+            String(MALAccount.isLoggedIn),
+            String(KitsuAccount.isLoggedIn),
+            String(refreshRevision)
+        ].joined(separator: "|")
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: meta.id) { _, _ in
+                recentWrites = [:]
+            }
+            .task(id: taskID) {
+                let libraryMeta = await AniListService.libraryMeta(for: meta)
+                guard !Task.isCancelled else { return }
+                resolvedLibraryMeta = libraryMeta
+                let trackers = TrackerRatingsService.availableTrackers(
+                    meta: meta,
+                    libraryMeta: libraryMeta,
+                    aniListEntryID: aniListTarget?.entryID,
+                    malID: malID,
+                    kitsuID: kitsuID
+                )
+                availableTrackers = trackers
+                guard !trackers.isEmpty else {
+                    trackerRatings = [:]
+                    return
+                }
+                var fetched = await TrackerRatingsService.fetchRatings(
+                    trackers: trackers,
+                    meta: meta,
+                    libraryMeta: libraryMeta,
+                    aniListEntryID: aniListTarget?.entryID,
+                    malID: malID,
+                    kitsuID: kitsuID,
+                    malStatus: malStatus,
+                    kitsuEntry: kitsuEntry
+                )
+                guard !Task.isCancelled else { return }
+                let now = Date()
+                for (tracker, write) in recentWrites {
+                    guard write.metaID == meta.id, write.expiresAt > now else {
+                        recentWrites.removeValue(forKey: tracker)
+                        continue
+                    }
+                    if fetched[tracker] == write.rating {
+                        recentWrites.removeValue(forKey: tracker)
+                    } else if let rated = write.rating {
+                        fetched[tracker] = rated
+                    } else {
+                        fetched.removeValue(forKey: tracker)
+                    }
+                }
+                trackerRatings = fetched
+            }
+            .onReceive(NotificationCenter.default.publisher(for: TraktAuthStore.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: TraktRatingsService.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: SimklAuthStore.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: SimklRatingsService.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: MdbListAuthStore.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: MdbListRatingsService.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: WeTrakrAuthStore.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: WeTrakrRatingsService.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AniListAccount.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: MALAccount.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .onReceive(NotificationCenter.default.publisher(for: KitsuAccount.changedNotification).receive(on: RunLoop.main)) { _ in
+                refreshRevision &+= 1
+            }
+            .confirmationDialog(
+                L10n.format("details_rate_title", fallback: "Rate %@", meta.name),
+                isPresented: $showingTrackerDialog,
+                titleVisibility: .visible
+            ) {
+                ForEach(availableTrackers) { tracker in
+                    Button(TrackerRatingsService.trackerRowLabel(for: tracker, rating: trackerRatings[tracker])) {
+                        pendingTracker = tracker
+                    }
+                }
+            }
+            .onChange(of: showingTrackerDialog) { _, isPresented in
+                guard !isPresented, let chosen = pendingTracker else { return }
+                pendingTracker = nil
+                activeTracker = chosen
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    guard activeTracker == chosen else { return }
+                    showingValueDialog = true
+                }
+            }
+            .confirmationDialog(
+                valueDialogTitle,
+                isPresented: $showingValueDialog,
+                titleVisibility: .visible
+            ) {
+                ratingValueButtons
+            }
+            .alert(
+                L10n.string("details_rating_error_title", fallback: "Rating Failed"),
+                isPresented: Binding(
+                    get: { ratingErrorMessage != nil },
+                    set: { if !$0 { ratingErrorMessage = nil } }
+                )
+            ) {
+                Button(L10n.string("action_ok", fallback: "OK"), role: .cancel) {
+                    ratingErrorMessage = nil
+                }
+            } message: {
+                Text(ratingErrorMessage ?? "")
+            }
+    }
+
+    private var valueDialogTitle: String {
+        guard let activeTracker else {
+            return L10n.format("details_rate_title", fallback: "Rate %@", meta.name)
+        }
+        return L10n.format("details_rate_on_tracker", fallback: "Rate %1$@ on %2$@", meta.name, activeTracker.displayName)
+    }
+
+    @ViewBuilder
+    private var ratingValueButtons: some View {
+        let current = activeTracker.flatMap { trackerRatings[$0] }
+        ForEach(Array(stride(from: 10, through: 1, by: -1)), id: \.self) { rating in
+            Button("\(rating)/10" + (current == rating ? " ✓" : "")) {
+                submitRating(rating, for: activeTracker)
+            }
+        }
+        if current != nil {
+            Button(L10n.string("details_remove_rating", fallback: "Remove Rating"), role: .destructive) {
+                submitRating(nil, for: activeTracker)
+            }
+        }
+    }
+
+    private func submitRating(_ rating: Int?, for tracker: RatingTracker?) {
+        guard let tracker else { return }
+        let previous = trackerRatings[tracker]
+        let targetMeta = meta
+        recentWrites[tracker] = RecentRatingWrite(
+            metaID: targetMeta.id,
+            rating: rating,
+            expiresAt: Date().addingTimeInterval(15)
+        )
+        if let rating {
+            trackerRatings[tracker] = rating
+        } else {
+            trackerRatings.removeValue(forKey: tracker)
+        }
+        Task { @MainActor in
+            let outcome = await TrackerRatingsService.submitRating(
+                rating,
+                for: tracker,
+                meta: targetMeta,
+                libraryMeta: resolvedLibraryMeta,
+                aniListEntryID: aniListTarget?.entryID,
+                malID: malID,
+                kitsuID: kitsuID,
+                kitsuEntry: kitsuEntry
+            )
+            guard !outcome.succeeded, meta.id == targetMeta.id else { return }
+            recentWrites.removeValue(forKey: tracker)
+            if let previous {
+                trackerRatings[tracker] = previous
+            } else {
+                trackerRatings.removeValue(forKey: tracker)
+            }
+            if let message = outcome.errorMessage, !message.isEmpty {
+                ratingErrorMessage = message
+            }
+        }
     }
 }
 
@@ -8731,6 +8924,8 @@ private struct TvDetailsActionButton: View {
     var iconURL: URL? = nil
     /// The same from the app's own images (MyAnimeList).
     var iconAsset: String? = nil
+    var iconColor: Color? = nil
+    var focusedIconColor: Color? = nil
     let accessibilityLabel: String
     var accessibilityHint: String? = nil
     let isPrimary: Bool
@@ -8777,6 +8972,7 @@ private struct TvDetailsActionButton: View {
                 } else {
                     Image(systemName: systemName)
                         .font(.system(size: isPrimary ? 30 : 36, weight: .bold))
+                        .foregroundColor((isFilled ? focusedIconColor : iconColor) ?? foregroundColor)
                         .accessibilityHidden(true)
                 }
 

@@ -260,6 +260,10 @@ enum TVHomeCardIdentity {
         "\(rowID)\u{1}placeholder:\(index)"
     }
 
+    static func isPlaceholderKey(_ key: String) -> Bool {
+        key.contains("\u{1}placeholder:")
+    }
+
     static func uniqueTitles(_ items: [NuvioMeta]) -> [NuvioMeta] {
         var seen = Set<String>()
         return items.filter { seen.insert(titleID($0)).inserted }
@@ -296,6 +300,73 @@ enum TVHomeFocusRestoration {
             return row.keys[min(max(preferredIndex, 0), row.keys.count - 1)]
         }
         return rows.lazy.compactMap { $0.keys.first }.first
+    }
+}
+
+enum TVHomeFocusChangeDecision: Equatable {
+    case accept(clearingPending: Bool)
+    case deferPending(String)
+    case ignorePending
+}
+
+enum TVHomeInitialFocusResolution {
+    /// Resolves a focus key targeting an ephemeral loading placeholder to its
+    /// row's current real card once that row has finished loading. Returns `nil`
+    /// while the placeholder row itself is still active or no real card exists.
+    static func resolvedVanishedPlaceholderTarget(
+        from key: String,
+        rows: [TVHomeFocusRow],
+        preferredIndexForRow: (String) -> Int = { _ in 0 }
+    ) -> String? {
+        guard TVHomeCardIdentity.isPlaceholderKey(key) else { return nil }
+        let row = rows.filter { key.hasPrefix("\($0.id)\u{1}") }
+            .max { $0.id.count < $1.id.count }
+        guard let target = TVHomeFocusRestoration.target(
+            saved: key,
+            rows: rows,
+            preferredIndex: row.map { preferredIndexForRow($0.id) } ?? 0
+        ),
+        target != key,
+        !TVHomeCardIdentity.isPlaceholderKey(target) else {
+            return nil
+        }
+        return target
+    }
+
+    static func decideFocusChange(
+        newValue: String,
+        pendingInitialFocusCardKey: String?,
+        didPrepareInitialFocusViewport: Bool,
+        lastFocusedCardID: String?,
+        rows: [TVHomeFocusRow],
+        preferredIndexForRow: (String) -> Int = { _ in 0 }
+    ) -> TVHomeFocusChangeDecision {
+        if let pending = pendingInitialFocusCardKey {
+            if pending == newValue {
+                return .accept(clearingPending: true)
+            }
+            if resolvedVanishedPlaceholderTarget(
+                from: pending,
+                rows: rows,
+                preferredIndexForRow: preferredIndexForRow
+            ) == newValue {
+                return .accept(clearingPending: true)
+            }
+            return .ignorePending
+        }
+        if !didPrepareInitialFocusViewport,
+           let saved = lastFocusedCardID,
+           saved != newValue {
+            if resolvedVanishedPlaceholderTarget(
+                from: saved,
+                rows: rows,
+                preferredIndexForRow: preferredIndexForRow
+            ) == newValue {
+                return .accept(clearingPending: false)
+            }
+            return .deferPending(saved)
+        }
+        return .accept(clearingPending: false)
     }
 }
 

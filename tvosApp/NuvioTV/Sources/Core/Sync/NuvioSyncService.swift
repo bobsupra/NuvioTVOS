@@ -5424,8 +5424,7 @@ enum EpisodeMetadataEnrichment {
             return nil
         }
 
-        let apiKey = ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: ProfileSettings.current)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let apiKey = TmdbDetailsService.resolvedApiKey(in: ProfileSettings.current) ?? ""
         guard !apiKey.isEmpty else { return nil }
 
         let preferredLang = TmdbDetailsService.preferredLanguage

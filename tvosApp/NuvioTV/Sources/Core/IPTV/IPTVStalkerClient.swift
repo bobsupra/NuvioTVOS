@@ -197,26 +197,35 @@ actor IPTVStalkerClient {
                 guard index + 1 < endpoints.count, IPTVStalkerProtocol.shouldTryHandshakeFallback(after: error) else { throw error }
             }
         }
-        // Some portals require a profile request before listing channels.
-        // Others do not implement it, so a failed optional request is not fatal.
+        // Some portals invalidate the session token when `get_profile` includes hardcoded
+        // MAG device/firmware query parameters (`ver`, `stb_type`, `image_version`).
+        // Send the compatible baseline parameters first and only fall back to the legacy
+        // MAG250 profile query set if the portal rejects or omits a profile payload.
+        var acceptedBaselineProfile = false
         do {
-            _ = try await request(
+            let profileData = try await request(
                 type: "stb",
                 action: "get_profile",
-                extra: [
-                    URLQueryItem(name: "hd", value: "1"),
-                    URLQueryItem(name: "ver", value: "ImageDescription: 0.2.18-r14-pub-250; ImageDate: Fri Jan 15 15:20:44 EET 2016; PORTAL version: 5.1.0; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x566"),
-                    URLQueryItem(name: "num_banks", value: "2"),
-                    URLQueryItem(name: "stb_type", value: "MAG250"),
-                    URLQueryItem(name: "image_version", value: "218"),
-                    URLQueryItem(name: "auth_second_step", value: "1"),
-                    URLQueryItem(name: "not_valid_token", value: "0")
-                ],
+                extra: Self.baselineProfileQueryItems,
                 authorized: true,
                 timeoutInterval: 10
             )
+            acceptedBaselineProfile = IPTVStalkerProtocol.hasAcceptedProfile(from: profileData)
         } catch {
             try Task.checkCancellation()
+        }
+        if !acceptedBaselineProfile {
+            do {
+                _ = try await request(
+                    type: "stb",
+                    action: "get_profile",
+                    extra: Self.legacyMAGProfileQueryItems,
+                    authorized: true,
+                    timeoutInterval: 10
+                )
+            } catch {
+                try Task.checkCancellation()
+            }
         }
         try Task.checkCancellation()
         guard generation == attempt else { throw CancellationError() }
@@ -506,7 +515,10 @@ actor IPTVStalkerClient {
                             URLQueryItem(name: "p", value: String(page))
                         ]
                     )
-                    let parsed = try IPTVStalkerProtocol.stalkerSeasonsPage(from: data)
+                    let parsed = try IPTVStalkerProtocol.stalkerSeasonsPage(
+                        from: data,
+                        targetMovieID: series.providerID
+                    )
                     if parsed.rawCount == 0 { break }
                     rawReceived += parsed.rawCount
                     let fresh = parsed.seasons.filter { seenSeasonIDs.insert($0.id).inserted }
@@ -870,6 +882,21 @@ actor IPTVStalkerClient {
         }
     }
 
+    private static let baselineProfileQueryItems: [URLQueryItem] = [
+        URLQueryItem(name: "hd", value: "1"),
+        URLQueryItem(name: "num_banks", value: "2"),
+        URLQueryItem(name: "auth_second_step", value: "1"),
+        URLQueryItem(name: "not_valid_token", value: "0")
+    ]
+    private static let legacyMAGProfileQueryItems: [URLQueryItem] = [
+        URLQueryItem(name: "hd", value: "1"),
+        URLQueryItem(name: "ver", value: "ImageDescription: 0.2.18-r14-pub-250; ImageDate: Fri Jan 15 15:20:44 EET 2016; PORTAL version: 5.1.0; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x566"),
+        URLQueryItem(name: "num_banks", value: "2"),
+        URLQueryItem(name: "stb_type", value: "MAG250"),
+        URLQueryItem(name: "image_version", value: "218"),
+        URLQueryItem(name: "auth_second_step", value: "1"),
+        URLQueryItem(name: "not_valid_token", value: "0")
+    ]
     private static let userAgent = "Mozilla/5.0 (QtEmbedded; Linux; C) AppleWebKit/533.3 MAG200"
     private static let deviceAgent = "Model: MAG250; Link: Ethernet"
     private var cookie: String { "mac=\(mac); stb_lang=en; timezone=UTC" }

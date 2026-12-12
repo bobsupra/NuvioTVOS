@@ -340,6 +340,7 @@ enum WeTrakrAuthStore {
             Key.cachedStats, Key.tokenExpiresAt
         ].forEach { defaults.removeObject(forKey: $0) }
         RemoteLibraryStore.clear(source: .wetrakr, profileId: profileScope)
+        WeTrakrRatingsService.invalidateCache()
         NotificationCenter.default.post(name: changedNotification, object: nil)
         RemoteTrackingState.normalizeWatchProgressSource(in: defaults)
         RemoteTrackingState.normalizeLibrarySource(in: defaults)

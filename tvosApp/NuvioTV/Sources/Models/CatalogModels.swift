@@ -252,21 +252,20 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
         return false
     }
 
-    /// Whether this item represents sports content based on type, id, or genre tags.
+    /// Whether this item represents live sports/event content based on type or sports channel/stream IDs.
+    /// Do not treat VOD genre tags (e.g. "Sport" on movies or series) as live sports streams.
     var isSports: Bool {
+        let idLower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if idLower.hasPrefix("catchup:") {
+            return false
+        }
         let typeLower = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if typeLower == "sports" || typeLower == "sport" || typeLower == "tv" && id.lowercased().contains("sport") {
+        if typeLower == "sports" || typeLower == "sport" || (typeLower == "tv" && idLower.contains("sport")) {
             return true
         }
-        if let genres {
-            for g in genres {
-                let gl = g.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if gl.contains("sport") {
-                    return true
-                }
-            }
-        }
-        return false
+        return idLower.hasPrefix("streamed:")
+            || idLower.contains("nuvio_sport")
+            || idLower.contains("streamed.pk")
     }
 
     /// True when this metadata represents a live TV channel, live sports stream,
@@ -2852,8 +2851,7 @@ enum TrailerLanguagePreference {
     static func isTmdbTrailerIntegrationActive(in store: UserDefaults) -> Bool {
         let tmdbEnabled = (store.object(forKey: SettingsKey.tmdbEnabled) as? Bool) ?? false
         let tmdbUseTrailers = (store.object(forKey: SettingsKey.tmdbUseTrailers) as? Bool) ?? true
-        let apiKey = ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: store)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let apiKey = TmdbDetailsService.resolvedApiKey(in: store) ?? ""
         return tmdbEnabled && tmdbUseTrailers && !apiKey.isEmpty
     }
 
@@ -4137,6 +4135,7 @@ enum ContinueWatchingStore {
         // The raw ledger is profile-scoped too; it must move first so anything
         // reading progress during this switch sees the new profile's rows.
         WatchProgressLedger.setActiveProfile(profileId)
+        WatchSessionLogStore.setActiveProfile(profileId)
         ContinueWatchingDismissStore.setActiveProfile(profileId)
         // Plex cards Home merged belong to the previous profile.
         PlexContinueWatchingMerge.reset()

@@ -621,13 +621,13 @@ extension AetherEngine {
                 self.publishRemoteHLSVideoDescription(video)
             }
             .store(in: &nativeCancellables)
-        // No probe lists this route's audio, so AVPlayer's own tracks are the list. Informational: AVPlayer
-        // owns the audio selection here, and `selectAudioTrack` refuses the route rather than reload it.
-        host.$detectedAudioTracks
+        // No probe lists this route's audio, so AVPlayer's `.audible` media selection group + item
+        // tracks are the list. Selection routes through `selectAudioTrack(index:)` -> `AVMediaSelection`.
+        host.$detectedAudioSnapshot
             .dropFirst()
-            .sink { [weak self] readings in
+            .sink { [weak self] snapshot in
                 guard let self else { return }
-                let (tracks, active) = RemoteHLSStreamDescription.audioTracks(readings)
+                let (tracks, active) = RemoteHLSStreamDescription.audioTracks(from: snapshot)
                 self.audioTracks = tracks
                 self.activeAudioTrackIndex = active
             }

@@ -146,6 +146,23 @@ struct ExternalAudioSyncTests {
         #expect(refusal == .externalAudioIsNativeOnly)
     }
 
+    @Test("setExternalAudio refuses remote-HLS bypass sessions with externalAudioIsNativeOnly")
+    @MainActor
+    func setExternalAudioRefusesRemoteBypass() async throws {
+        let engine = try AetherEngine()
+        engine._testSetLiveRoute(isLive: false, route: .remoteBypass)
+        let source = ExternalAudioSource(url: URL(string: "https://example.com/dub.mkv")!)
+        do {
+            try await engine.setExternalAudio(source)
+            Issue.record("Expected setExternalAudio to throw sessionNotReloadable(.externalAudioIsNativeOnly)")
+        } catch let error as AetherEngineError {
+            guard case .sessionNotReloadable(.externalAudioIsNativeOnly) = error else {
+                Issue.record("Unexpected AetherEngineError: \(error)")
+                return
+            }
+        }
+    }
+
     @Test("Matcher recovers positive, negative, and zero cross-language shifts")
     func matcherRecoversCrossLanguageShifts() {
         let primaryPCM = makeCrossLanguagePCM(

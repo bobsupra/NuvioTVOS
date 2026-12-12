@@ -56,6 +56,12 @@
    "category": "Account & Profiles",
    "group": "settings_profiles",
    "groupText": "Profiles",
+   "keywords": [
+    "passcode",
+    "password",
+    "parental",
+    "security"
+   ],
    "kind": "toggle",
    "leaf": "acc",
    "pages": [],
@@ -131,6 +137,10 @@
    "category": "Account & Profiles",
    "group": "settings_account",
    "groupText": "Account",
+   "keywords": [
+    "backup",
+    "restore"
+   ],
    "kind": "toggle",
    "leaf": "acc",
    "pages": [],
@@ -260,6 +270,12 @@
   },
   {
    "category": "Appearance",
+   "keywords": [
+    "rpdb",
+    "top posters",
+    "pictorium",
+    "artwork"
+   ],
    "kind": "feature",
    "leaf": "poster",
    "pages": [],
@@ -273,6 +289,11 @@
    "category": "Appearance",
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
+   "keywords": [
+    "tabs",
+    "tab bar",
+    "menu"
+   ],
    "kind": "toggle",
    "leaf": "lay",
    "pages": [],
@@ -334,6 +355,18 @@
    "category": "Appearance",
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
+   "keywords": [
+    "iptv",
+    "livetv",
+    "m3u",
+    "m3u8",
+    "xtream",
+    "stalker",
+    "epg",
+    "xmltv",
+    "tv guide",
+    "live channels"
+   ],
    "kind": "toggle",
    "leaf": "lay",
    "pages": [],
@@ -350,6 +383,18 @@
    "category": "Appearance",
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
+   "keywords": [
+    "iptv",
+    "livetv",
+    "m3u",
+    "m3u8",
+    "xtream",
+    "stalker",
+    "epg",
+    "portal",
+    "vod",
+    "channels"
+   ],
    "kind": "toggle",
    "leaf": "lay",
    "pages": [],
@@ -366,6 +411,11 @@
    "category": "Appearance",
    "group": "settings_sidebar_tabs",
    "groupText": "Sidebar",
+   "keywords": [
+    "quit",
+    "exit app",
+    "confirm exit"
+   ],
    "kind": "toggle",
    "leaf": "lay",
    "pages": [],
@@ -382,6 +432,11 @@
    "category": "Appearance",
    "group": "appearance_nuvio_android_tv_styling",
    "groupText": "Nuvio Android TV Styling",
+   "keywords": [
+    "rail",
+    "dock",
+    "navigation"
+   ],
    "kind": "toggle",
    "leaf": "app",
    "pages": [],
@@ -414,6 +469,12 @@
    "category": "Appearance",
    "group": "appearance_nuvio_android_tv_styling",
    "groupText": "Nuvio Android TV Styling",
+   "keywords": [
+    "app icon",
+    "launch screen",
+    "splash",
+    "logo"
+   ],
    "kind": "toggle",
    "leaf": "app",
    "pages": [],
@@ -477,6 +538,12 @@
    "category": "Appearance",
    "group": "tvos_appearance_app_background",
    "groupText": "App Background",
+   "keywords": [
+    "oled",
+    "dark mode",
+    "theme",
+    "pure black"
+   ],
    "kind": "toggle",
    "leaf": "app",
    "pages": [],
@@ -493,6 +560,11 @@
    "category": "Appearance",
    "group": "tvos_appearance_app_background",
    "groupText": "App Background",
+   "keywords": [
+    "oled",
+    "dark mode",
+    "theme"
+   ],
    "kind": "toggle",
    "leaf": "app",
    "pages": [],
@@ -509,6 +581,10 @@
    "category": "Appearance",
    "group": "appearance_font_and_language",
    "groupText": "Font and Language",
+   "keywords": [
+    "typeface",
+    "typography"
+   ],
    "kind": "choice",
    "leaf": "app",
    "pages": [],
@@ -522,6 +598,11 @@
    "category": "Appearance",
    "group": "appearance_font_and_language",
    "groupText": "Font and Language",
+   "keywords": [
+    "locale",
+    "translation",
+    "translations"
+   ],
    "kind": "action",
    "leaf": "app",
    "pages": [],
@@ -535,6 +616,12 @@
    "category": "Appearance",
    "group": "tvos_settings_poster_url_title",
    "groupText": "Poster URL",
+   "keywords": [
+    "rpdb",
+    "top posters",
+    "pictorium",
+    "artwork"
+   ],
    "kind": "text",
    "leaf": "poster",
    "pages": [
@@ -853,6 +940,11 @@
   },
   {
    "category": "Layout & Discovery",
+   "keywords": [
+    "hdr",
+    "4k",
+    "quality"
+   ],
    "kind": "toggle",
    "leaf": "streams",
    "pages": [
@@ -1168,6 +1260,12 @@
    "category": "Layout & Discovery",
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
+   "keywords": [
+    "home screen",
+    "grid view",
+    "modern",
+    "compact"
+   ],
    "kind": "option",
    "leaf": "home",
    "pages": [],
@@ -1183,6 +1281,10 @@
    "category": "Layout & Discovery",
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
+   "keywords": [
+    "banner",
+    "featured"
+   ],
    "kind": "toggle",
    "leaf": "home",
    "pages": [],
@@ -1257,6 +1359,11 @@
    "category": "Layout & Discovery",
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
+   "keywords": [
+    "screensaver",
+    "idle",
+    "slideshow"
+   ],
    "kind": "toggle",
    "leaf": "home",
    "pages": [],
@@ -1546,6 +1653,18 @@
    "category": "Layout & Discovery",
    "group": "nav_live_tv",
    "groupText": "Live TV",
+   "keywords": [
+    "iptv",
+    "livetv",
+    "m3u",
+    "m3u8",
+    "xtream",
+    "stalker",
+    "epg",
+    "portal",
+    "vod",
+    "channels"
+   ],
    "kind": "toggle",
    "leaf": "home",
    "pages": [],
@@ -1562,6 +1681,13 @@
    "category": "Layout & Discovery",
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
+   "keywords": [
+    "keyboard",
+    "netflix",
+    "classic",
+    "native",
+    "grid"
+   ],
    "kind": "option",
    "leaf": "cd",
    "pages": [],
@@ -1701,6 +1827,12 @@
    "category": "Layout & Discovery",
    "group": "tvos_settings_details_page",
    "groupText": "Details Page",
+   "keywords": [
+    "age rating",
+    "content warning",
+    "advisory",
+    "kids"
+   ],
    "kind": "toggle",
    "leaf": "detail",
    "pages": [],
@@ -1715,6 +1847,12 @@
   },
   {
    "category": "Layout & Discovery",
+   "keywords": [
+    "sources",
+    "links",
+    "picker",
+    "badges"
+   ],
    "kind": "feature",
    "leaf": "streams",
    "pages": [],
@@ -1823,6 +1961,12 @@
    "category": "Layout & Discovery",
    "group": "tvos_settings_topshelf_group",
    "groupText": "Top Shelf",
+   "keywords": [
+    "top shelf",
+    "apple tv home",
+    "dock",
+    "shelf"
+   ],
    "kind": "toggle",
    "leaf": "topshelf",
    "pages": [],
@@ -2071,19 +2215,6 @@
   },
   {
    "category": "Integrations",
-   "group": "tvos_settings_watch_progress_title",
-   "groupText": "Continue Watching & Scrobbling",
-   "kind": "option",
-   "leaf": "trk",
-   "pages": [],
-   "section": "SOURCES",
-   "subtitle": "tvos_settings_ratings_source_subtitle",
-   "subtitleText": "Where your own ratings are saved and shown from. MDBList adds a rate button to the detail page; a rating is sent only when you choose one. Simkl ratings are not available on Apple TV.",
-   "title": "tracking_ratings_source",
-   "titleText": "Ratings source"
-  },
-  {
-   "category": "Integrations",
    "group": "settings_simkl_title",
    "groupText": "Simkl",
    "kind": "text",
@@ -2186,6 +2317,12 @@
    "category": "Integrations",
    "group": "tvos_integrations_metadata",
    "groupText": "Metadata Providers",
+   "keywords": [
+    "anilist",
+    "mal",
+    "myanimelist",
+    "kitsu"
+   ],
    "kind": "action",
    "leaf": "int",
    "pages": [],
@@ -2272,6 +2409,11 @@
    "category": "Integrations",
    "group": "tvos_integrations_debrid",
    "groupText": "Debrid",
+   "keywords": [
+    "realdebrid",
+    "rd",
+    "debrid"
+   ],
    "kind": "action",
    "leaf": "cs",
    "pages": [],
@@ -2309,6 +2451,13 @@
    "category": "Integrations",
    "group": "tvos_settings_p2p_title",
    "groupText": "P2P BitTorrent",
+   "keywords": [
+    "torrent",
+    "torrents",
+    "magnet",
+    "dht",
+    "p2p"
+   ],
    "kind": "toggle",
    "leaf": "pbP2p",
    "pages": [],
@@ -2702,6 +2851,10 @@
    "category": "Integrations",
    "group": null,
    "groupText": "MyAnimeList",
+   "keywords": [
+    "mal",
+    "anime"
+   ],
    "kind": "toggle",
    "leaf": "int",
    "pages": [
@@ -4252,6 +4405,15 @@
    "category": "Playback",
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
+   "keywords": [
+    "aether",
+    "aetherengine",
+    "mpv",
+    "mpvkit",
+    "avplayer",
+    "decoder",
+    "video player"
+   ],
    "kind": "option",
    "leaf": "pbPlayer",
    "pages": [],
@@ -4267,6 +4429,12 @@
    "category": "Playback",
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
+   "keywords": [
+    "infuse",
+    "vlc",
+    "outplayer",
+    "senplayer"
+   ],
    "kind": "option",
    "leaf": "pbPlayer",
    "pages": [],
@@ -4294,6 +4462,15 @@
    "category": "Playback",
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
+   "keywords": [
+    "fps",
+    "hz",
+    "24p",
+    "refresh rate",
+    "judder",
+    "afr",
+    "match content"
+   ],
    "kind": "option",
    "leaf": "pbVideo",
    "pages": [],
@@ -4309,6 +4486,12 @@
    "category": "Playback",
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
+   "keywords": [
+    "cache",
+    "network",
+    "preload",
+    "stutter"
+   ],
    "kind": "option",
    "leaf": "pbBuffer",
    "pages": [],
@@ -4385,6 +4568,10 @@
    "category": "Playback",
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
+   "keywords": [
+    "binge",
+    "up next"
+   ],
    "kind": "toggle",
    "leaf": "pbUpnext",
    "pages": [],
@@ -4488,6 +4675,11 @@
    "category": "Playback",
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
+   "keywords": [
+    "ends at",
+    "end time",
+    "finish time"
+   ],
    "kind": "toggle",
    "leaf": "pbIface",
    "pages": [],
@@ -4520,6 +4712,31 @@
    "category": "Playback",
    "group": "tvos_settings_playback_behavior",
    "groupText": "Playback Behavior",
+   "keywords": [
+    "tmdb",
+    "imdb",
+    "parental rating",
+    "parental guide",
+    "content warning",
+    "advisory",
+    "age rating"
+   ],
+   "kind": "toggle",
+   "leaf": "pbIface",
+   "pages": [],
+   "quickToggle": true,
+   "section": "PLAYER INTERFACE",
+   "subtitle": "player_show_parental_guide_subtitle",
+   "subtitleText": "Show content advisories (violence, profanity, nudity, alcohol & drugs) when playback starts.",
+   "title": "player_show_parental_guide",
+   "titleText": "Show parental guide",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.playback.showParentalGuide"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_playback_behavior",
+   "groupText": "Playback Behavior",
    "kind": "toggle",
    "leaf": "pbIface",
    "pages": [],
@@ -4547,22 +4764,6 @@
    "titleText": "Pause Overlay",
    "valueDefault": true,
    "valueKey": "nuvio.tv.settings.playback.pauseOverlayEnabled"
-  },
-  {
-   "category": "Playback",
-   "group": "tvos_settings_playback_behavior",
-   "groupText": "Playback Behavior",
-   "kind": "toggle",
-   "leaf": "pbIface",
-   "pages": [],
-   "quickToggle": true,
-   "section": "PLAYER INTERFACE",
-   "subtitle": "settings_playback_parental_guide_description",
-   "subtitleText": "Show parental guidance overlay when playback starts.",
-   "title": "settings_playback_parental_guide",
-   "titleText": "Content Warnings",
-   "valueDefault": true,
-   "valueKey": "nuvio.tv.settings.playback.contentWarningsEnabled"
   },
   {
    "category": "Playback",
@@ -4732,6 +4933,11 @@
    "category": "Playback",
    "group": "tvos_settings_chapters_skip",
    "groupText": "Chapters & Skip",
+   "keywords": [
+    "skip intro",
+    "introdb",
+    "aniskip"
+   ],
    "kind": "toggle",
    "leaf": "pbSkip",
    "pages": [],
@@ -4780,6 +4986,9 @@
    "category": "Playback",
    "group": "tvos_settings_chapters_skip",
    "groupText": "Chapters & Skip",
+   "keywords": [
+    "skip credits"
+   ],
    "kind": "toggle",
    "leaf": "pbSkip",
    "pages": [],
@@ -5359,6 +5568,10 @@
    "category": "Playback",
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
+   "keywords": [
+    "captions",
+    "cc"
+   ],
    "kind": "action",
    "leaf": "pbSubs",
    "pages": [],
@@ -5465,6 +5678,11 @@
    "category": "Playback",
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
+   "keywords": [
+    "libass",
+    "styled subtitles",
+    "anime subtitles"
+   ],
    "kind": "option",
    "leaf": "pbSubs",
    "pages": [],
@@ -5565,10 +5783,21 @@
   },
   {
    "category": "Playback",
+   "keywords": [
+    "speech",
+    "speech to text",
+    "stt",
+    "whisper",
+    "transcribe",
+    "auto captions",
+    "aetherengine"
+   ],
    "kind": "toggle",
    "leaf": "pbSubs",
    "pages": [],
    "section": "SUBTITLES",
+   "subtitle": "tvos_settings_generated_subtitles_subtitle",
+   "subtitleText": "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB download on first use, AetherEngine only).",
    "title": "tvos_settings_generated_subtitles",
    "titleText": "Generated Subtitles (English)"
   },
@@ -5576,6 +5805,17 @@
    "category": "Playback",
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
+   "keywords": [
+    "truehd",
+    "atmos",
+    "dtsx",
+    "dts",
+    "surround",
+    "lpcm",
+    "earc",
+    "5.1",
+    "7.1"
+   ],
    "kind": "option",
    "leaf": "pbAudio",
    "pages": [],
@@ -5621,6 +5861,13 @@
    "category": "Playback",
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
+   "keywords": [
+    "volume",
+    "night mode",
+    "reduce loud sounds",
+    "lufs",
+    "ebu"
+   ],
    "kind": "toggle",
    "leaf": "pbAudio",
    "pages": [],
@@ -5650,6 +5897,12 @@
    "category": "Playback",
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
+   "keywords": [
+    "airpods",
+    "bluetooth",
+    "hrtf",
+    "headphones"
+   ],
    "kind": "option",
    "leaf": "pbAudio",
    "pages": [],
@@ -5732,6 +5985,13 @@
    "category": "Playback",
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
+   "keywords": [
+    "anime4k",
+    "metalfx",
+    "lanczos",
+    "4k",
+    "sharpen"
+   ],
    "kind": "option",
    "leaf": "pbVideo",
    "pages": [],
@@ -5745,6 +6005,12 @@
    "category": "Playback",
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
+   "keywords": [
+    "hdr",
+    "nits",
+    "brightness",
+    "bt2390"
+   ],
    "kind": "option",
    "leaf": "pbVideo",
    "pages": [],
@@ -5758,6 +6024,13 @@
    "category": "Playback",
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
+   "keywords": [
+    "videotoolbox",
+    "hwdec",
+    "hevc",
+    "h264",
+    "av1"
+   ],
    "kind": "toggle",
    "leaf": "pbVideo",
    "pages": [],
@@ -5904,6 +6177,11 @@
   },
   {
    "category": "Subtitle Style",
+   "keywords": [
+    "closed captions",
+    "cc",
+    "apple tv"
+   ],
    "kind": "feature",
    "leaf": "pbSubStyle",
    "pages": [],
@@ -5928,6 +6206,12 @@
    "category": "Subtitle Style",
    "group": "tvos_settings_text",
    "groupText": "Text",
+   "keywords": [
+    "ttf",
+    "otf",
+    "ttc",
+    "typeface"
+   ],
    "kind": "action",
    "leaf": "pbSubStyle",
    "pages": [],
@@ -5940,6 +6224,11 @@
    "category": "Subtitle Style",
    "group": "tvos_settings_text",
    "groupText": "Text",
+   "keywords": [
+    "font size",
+    "subtitle size",
+    "caption size"
+   ],
    "kind": "stepper",
    "leaf": "pbSubStyle",
    "pages": [],
@@ -6213,6 +6502,14 @@
    "category": "Advanced",
    "group": "advanced_section_diagnostics",
    "groupText": "Diagnostics",
+   "keywords": [
+    "stats",
+    "hud",
+    "nerd stats",
+    "bitrate",
+    "codec",
+    "telemetry"
+   ],
    "kind": "toggle",
    "leaf": "adv",
    "pages": [],
@@ -6300,6 +6597,10 @@
    "category": "Advanced",
    "group": "settings_cache_title",
    "groupText": "Cache",
+   "keywords": [
+    "storage",
+    "reset cache"
+   ],
    "kind": "action",
    "leaf": "adv",
    "pages": [],
@@ -6372,6 +6673,12 @@
    "category": "About",
    "group": "tvos_settings_nuviotv",
    "groupText": "NuvioTV",
+   "keywords": [
+    "ota",
+    "ipa",
+    "sideload",
+    "atvloadly"
+   ],
    "kind": "action",
    "leaf": "about",
    "pages": [],
@@ -6464,6 +6771,11 @@
    "category": "About",
    "group": "about_licenses_attributions",
    "groupText": "Open Source",
+   "keywords": [
+    "open source",
+    "credits",
+    "legal"
+   ],
    "kind": "action",
    "leaf": "about",
    "pages": [],
@@ -6561,6 +6873,14 @@
    "category": "Integrations",
    "group": "smb_group_title",
    "groupText": "SMB",
+   "keywords": [
+    "smb",
+    "samba",
+    "cifs",
+    "nas",
+    "network share",
+    "lan"
+   ],
    "kind": "action",
    "leaf": "servers",
    "pages": [],
@@ -6776,6 +7096,12 @@
    "category": "Integrations",
    "group": "jellyfin_group_title",
    "groupText": "Jellyfin",
+   "keywords": [
+    "jellyfin",
+    "emby",
+    "media server",
+    "self-hosted"
+   ],
    "kind": "action",
    "leaf": "servers",
    "pages": [],
@@ -6789,6 +7115,12 @@
    "category": "Integrations",
    "group": "emby_group_title",
    "groupText": "Emby",
+   "keywords": [
+    "jellyfin",
+    "emby",
+    "media server",
+    "self-hosted"
+   ],
    "kind": "action",
    "leaf": "servers",
    "pages": [],
@@ -7197,6 +7529,19 @@
    "leaf": "servers",
    "pages": [],
    "section": "PLEX",
+   "subtitle": "plex_collections_subtitle",
+   "subtitleText": "Add personal Plex collections as rows on Home, rename them, and set their order",
+   "title": "plex_collections_title",
+   "titleText": "Personal Collections"
+  },
+  {
+   "category": "Integrations",
+   "group": "plex_group_title",
+   "groupText": "Plex",
+   "kind": "action",
+   "leaf": "servers",
+   "pages": [],
+   "section": "PLEX",
    "subtitle": "plex_sign_out_subtitle",
    "subtitleText": "Removes your Plex servers and their titles from this profile",
    "title": "plex_sign_out",
@@ -7214,6 +7559,15 @@
    "subtitleText": "Link this Apple TV at plex.tv/link with a code",
    "title": "plex_sign_in",
    "titleText": "Sign In with Plex"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "servers",
+   "pages": [],
+   "section": "PLEX",
+   "title": null,
+   "titleText": "Collections"
   },
   {
    "category": "Integrations",
@@ -7362,6 +7716,10 @@
    "category": "Integrations",
    "group": "cs3_settings_title",
    "groupText": "CloudStream Plugins",
+   "keywords": [
+    "cs3",
+    "cloudstream"
+   ],
    "kind": "action",
    "leaf": "plugins",
    "pages": [],
@@ -7372,6 +7730,10 @@
    "category": "Integrations",
    "group": "cs3_settings_title",
    "groupText": "CloudStream Plugins",
+   "keywords": [
+    "cs3",
+    "cloudstream"
+   ],
    "kind": "action",
    "leaf": "plugins",
    "pages": [],
@@ -7469,6 +7831,18 @@
    "pages": [],
    "title": "tvos_settings_no_rows_recorded_yet",
    "titleText": "No rows recorded yet"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_home_catalogs",
+   "groupText": "Home Catalogs",
+   "kind": "text",
+   "leaf": "homeCatalogs",
+   "pages": [],
+   "subtitle": null,
+   "subtitleText": "Custom title on Home",
+   "title": null,
+   "titleText": "Rename Row"
   },
   {
    "category": "Layout & Discovery",
@@ -7722,6 +8096,12 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "usenet",
+    "nzb",
+    "cache",
+    "buffer"
+   ],
    "kind": "toggle",
    "leaf": "usenet",
    "pages": [],
@@ -7733,6 +8113,11 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "usenet",
+    "nzb",
+    "cache"
+   ],
    "kind": "choice",
    "leaf": "usenet",
    "pages": [],
@@ -7744,6 +8129,11 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "usenet",
+    "nzb",
+    "cache"
+   ],
    "kind": "text",
    "leaf": "usenet",
    "pages": [],
@@ -7766,6 +8156,13 @@
    "category": "Integrations",
    "group": "usenet_group_title",
    "groupText": "Usenet",
+   "keywords": [
+    "usenet",
+    "nzb",
+    "newsgroups",
+    "sabnzbd",
+    "nzbget"
+   ],
    "kind": "action",
    "leaf": "usenet",
    "pages": [],
@@ -8265,6 +8662,11 @@
   },
   {
    "category": "Appearance",
+   "keywords": [
+    "accent",
+    "highlight",
+    "border"
+   ],
    "kind": "group",
    "leaf": "app",
    "pages": [],
@@ -8276,6 +8678,11 @@
   },
   {
    "category": "Appearance",
+   "keywords": [
+    "theme",
+    "dark mode",
+    "wallpaper"
+   ],
    "kind": "group",
    "leaf": "app",
    "pages": [],
@@ -8401,6 +8808,18 @@
   },
   {
    "category": "Layout & Discovery",
+   "keywords": [
+    "iptv",
+    "livetv",
+    "m3u",
+    "m3u8",
+    "xtream",
+    "stalker",
+    "epg",
+    "xmltv",
+    "tv guide",
+    "live channels"
+   ],
    "kind": "group",
    "leaf": "home",
    "pages": [],
@@ -8434,6 +8853,10 @@
   },
   {
    "category": "Layout & Discovery",
+   "keywords": [
+    "blur",
+    "unwatched"
+   ],
    "kind": "group",
    "leaf": "detail",
    "pages": [],
@@ -8445,6 +8868,11 @@
   },
   {
    "category": "Layout & Discovery",
+   "keywords": [
+    "apple tv home",
+    "dock",
+    "shelf"
+   ],
    "kind": "group",
    "leaf": "topshelf",
    "pages": [],
@@ -8522,6 +8950,14 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "real-debrid",
+    "realdebrid",
+    "rd",
+    "torbox",
+    "premiumize",
+    "cached"
+   ],
    "kind": "group",
    "leaf": "cs",
    "pages": [],
@@ -8533,6 +8969,14 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "torrent",
+    "torrents",
+    "magnet",
+    "dht",
+    "seed",
+    "peer"
+   ],
    "kind": "group",
    "leaf": "pbP2p",
    "pages": [],
@@ -9044,6 +9488,12 @@
   },
   {
    "category": "Playback",
+   "keywords": [
+    "skip intro",
+    "skip credits",
+    "introdb",
+    "aniskip"
+   ],
    "kind": "group",
    "leaf": "pbSkip",
    "pages": [],
@@ -9175,6 +9625,13 @@
   },
   {
    "category": "Playback",
+   "keywords": [
+    "x-ray",
+    "xray",
+    "cast",
+    "actors",
+    "trivia"
+   ],
    "kind": "group",
    "leaf": "insightSections",
    "pages": [],
@@ -9185,6 +9642,11 @@
   },
   {
    "category": "Subtitle Style",
+   "keywords": [
+    "closed captions",
+    "cc",
+    "apple tv"
+   ],
    "kind": "group",
    "leaf": "pbSubStyle",
    "pages": [
@@ -9323,6 +9785,11 @@
   },
   {
    "category": "About",
+   "keywords": [
+    "open source",
+    "credits",
+    "legal"
+   ],
    "kind": "group",
    "leaf": "about",
    "pages": [],
@@ -9334,6 +9801,12 @@
   },
   {
    "category": "About",
+   "keywords": [
+    "ota",
+    "ipa",
+    "sideload",
+    "update"
+   ],
    "kind": "group",
    "leaf": "about",
    "pages": [
@@ -9347,6 +9820,12 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "samba",
+    "cifs",
+    "network share",
+    "lan"
+   ],
    "kind": "group",
    "leaf": "servers",
    "pages": [],
@@ -9598,6 +10077,11 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "stremio",
+    "addons",
+    "manifest"
+   ],
    "kind": "group",
    "leaf": "addons",
    "pages": [],
@@ -9608,6 +10092,14 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "javascript",
+    "js",
+    "scrapers",
+    "extensions",
+    "cloudstream",
+    "cs3"
+   ],
    "kind": "group",
    "leaf": "plugins",
    "pages": [],
@@ -9618,6 +10110,12 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "cs3",
+    "extensions",
+    "scrapers",
+    "plugins"
+   ],
    "kind": "group",
    "leaf": "plugins",
    "pages": [],
@@ -9648,6 +10146,12 @@
   },
   {
    "category": "Layout & Discovery",
+   "keywords": [
+    "folders",
+    "groups",
+    "import",
+    "export"
+   ],
    "kind": "group",
    "leaf": "coll",
    "pages": [],
@@ -9658,6 +10162,12 @@
   },
   {
    "category": "Integrations",
+   "keywords": [
+    "nzb",
+    "newsgroups",
+    "sabnzbd",
+    "nzbget"
+   ],
    "kind": "group",
    "leaf": "usenet",
    "pages": [],

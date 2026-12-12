@@ -65,6 +65,8 @@ struct SettingsSearchEntry: Decodable, Hashable, Sendable, Identifiable {
     /// can't open: it lands on `focus` (or the page) and says so.
     let editor: SettingsSearchPageInfo?
     let focus: Focus?
+    /// Synonyms, abbreviations, and related terms that don't appear in the visible text.
+    let keywords: [String]?
 
     var id: String {
         [kind.rawValue, title ?? titleText, group ?? "", category, pages.map(\.rawValue).joined(separator: ">"),
@@ -232,6 +234,7 @@ enum SettingsSearchEngine {
         let title: [String]
         let description: [String]
         let place: [String]
+        let keywords: [String]
 
         init(entry: SettingsSearchEntry, path: [String]) {
             func both(_ key: String?, _ fallback: String?) -> String {
@@ -243,6 +246,7 @@ enum SettingsSearchEngine {
             title = SearchText.words(both(entry.title, entry.titleText))
             description = SearchText.words(both(entry.subtitle, entry.subtitleText))
             place = SearchText.words(path.joined(separator: " ") + " " + both(entry.group, entry.groupText))
+            keywords = SearchText.words((entry.keywords ?? []).joined(separator: " "))
         }
 
         /// The score of a match, or nil when one of the words isn't found.
@@ -254,13 +258,15 @@ enum SettingsSearchEngine {
                     best = 120
                 } else if title.contains(where: { $0.hasPrefix(word) }) {
                     best = 100
+                } else if keywords.contains(where: { $0.hasPrefix(word) }) {
+                    best = 60
                 } else if description.contains(where: { $0.hasPrefix(word) }) {
                     best = 45
                 } else if place.contains(where: { $0.hasPrefix(word) }) {
                     best = 35
-                } else if word.count >= 3, (title + description).contains(where: { $0.contains(word) }) {
+                } else if word.count >= 3, (title + description + keywords).contains(where: { $0.contains(word) }) {
                     best = 25
-                } else if word.count >= 5, (title + description).contains(where: { SearchText.oneOff(word, $0) }) {
+                } else if word.count >= 5, (title + description + keywords).contains(where: { SearchText.oneOff(word, $0) }) {
                     best = 15
                 }
                 guard best > 0 else { return nil }

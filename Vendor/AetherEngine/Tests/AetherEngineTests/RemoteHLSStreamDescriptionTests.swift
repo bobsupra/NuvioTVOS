@@ -281,4 +281,87 @@ struct RemoteHLSStreamDescriptionTests {
         #expect(RemoteHLSStreamDescription.wholeSampleRate(44_100.0) == 44_100)
         #expect(RemoteHLSStreamDescription.wholeSampleRate(768_000) == 768_000)
     }
+
+    @Test("audioOrdinal decodes only ids inside the remote-HLS audio range")
+    func audioOrdinalBounds() {
+        #expect(RemoteHLSStreamDescription.audioOrdinal(forTrackID: RemoteHLSStreamDescription.audioTrackIDBase) == 0)
+        #expect(RemoteHLSStreamDescription.audioOrdinal(forTrackID: RemoteHLSStreamDescription.audioTrackIDBase + 3) == 3)
+        #expect(RemoteHLSStreamDescription.audioOrdinal(
+            forTrackID: RemoteHLSStreamDescription.audioTrackIDBase + RemoteHLSStreamDescription.audioTrackIDRangeCount - 1) != nil)
+        #expect(RemoteHLSStreamDescription.audioOrdinal(forTrackID: RemoteHLSStreamDescription.audioTrackIDBase - 1) == nil)
+        #expect(RemoteHLSStreamDescription.audioOrdinal(
+            forTrackID: RemoteHLSStreamDescription.audioTrackIDBase + RemoteHLSStreamDescription.audioTrackIDRangeCount) == nil)
+        #expect(RemoteHLSStreamDescription.audioOrdinal(forTrackID: 0) == nil)
+    }
+
+    @Test("snapshot with multiple audible options surfaces every rendition and enriches the selected one")
+    func multipleAudibleOptions() throws {
+        let eac3 = try Self.audioDescription(formatID: kAudioFormatEnhancedAC3, sampleRate: 48_000, channels: 6)
+        let activeReading = try #require(RemoteHLSStreamDescription.audioReading(
+            from: eac3, isEnabled: true, language: "spa"))
+        let options: [RemoteHLSStreamDescription.AudibleOption] = [
+            .init(displayName: "English", extendedLanguageTag: "en", isDefault: true,
+                  playlistName: "en", isSelected: false),
+            .init(displayName: "Spanish", extendedLanguageTag: "es", isDefault: false,
+                  playlistName: "Español (5.1)", isSelected: true),
+            .init(displayName: "French", extendedLanguageTag: "fr", isDefault: false,
+                  playlistName: nil, isSelected: false),
+        ]
+        let snapshot = RemoteHLSStreamDescription.AudioSnapshot(
+            readings: [activeReading],
+            audibleOptions: options
+        )
+        let (tracks, active) = RemoteHLSStreamDescription.audioTracks(from: snapshot)
+        #expect(tracks.count == 3)
+        #expect(tracks.map(\.id) == [
+            RemoteHLSStreamDescription.audioTrackIDBase,
+            RemoteHLSStreamDescription.audioTrackIDBase + 1,
+            RemoteHLSStreamDescription.audioTrackIDBase + 2,
+        ])
+        #expect(active == RemoteHLSStreamDescription.audioTrackIDBase + 1)
+        // Bare ISO playlistName ("en") falls back to localized displayName ("English").
+        #expect(tracks[0].name == "English")
+        #expect(tracks[0].language == "en")
+        #expect(tracks[0].codec == "")
+        #expect(tracks[0].channels == 0)
+        // Selected rendition keeps descriptive playlistName and gets live CMFormatDescription metadata.
+        #expect(tracks[1].name == "Español (5.1)")
+        #expect(tracks[1].language == "es")
+        #expect(tracks[1].codec == "eac3")
+        #expect(tracks[1].channels == 6)
+        #expect(tracks[1].sampleRate == 48_000)
+        #expect(tracks[2].name == "French")
+        #expect(tracks[2].language == "fr")
+    }
+
+    @Test("snapshot with duplicate audible names disambiguates them while single-option keeps reading behavior")
+    func duplicateAudibleNamesAndSingleOptionFallback() throws {
+        let aac = try Self.audioDescription(formatID: kAudioFormatMPEG4AAC, sampleRate: 48_000, channels: 2)
+        let reading = try #require(RemoteHLSStreamDescription.audioReading(
+            from: aac, isEnabled: true, language: "en"))
+
+        let single = RemoteHLSStreamDescription.AudioSnapshot(
+            readings: [reading],
+            audibleOptions: [
+                .init(displayName: "English", extendedLanguageTag: "en", isDefault: true,
+                      playlistName: "English", isSelected: true)
+            ]
+        )
+        let (singleTracks, singleActive) = RemoteHLSStreamDescription.audioTracks(from: single)
+        #expect(singleTracks.count == 1)
+        #expect(singleTracks[0].name == "EN (aac)")
+        #expect(singleActive == RemoteHLSStreamDescription.audioTrackIDBase)
+
+        let dupes = RemoteHLSStreamDescription.AudioSnapshot(
+            readings: [reading],
+            audibleOptions: [
+                .init(displayName: "English", extendedLanguageTag: "en", isDefault: true,
+                      playlistName: "English", isSelected: true),
+                .init(displayName: "English", extendedLanguageTag: "en", isDefault: false,
+                      playlistName: "English", isSelected: false),
+            ]
+        )
+        let (dupeTracks, _) = RemoteHLSStreamDescription.audioTracks(from: dupes)
+        #expect(dupeTracks.map(\.name) == ["English (Track 1)", "English (Track 2)"])
+    }
 }

@@ -16,7 +16,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     }
 
     @MainActor
-    func testHybridDiskCacheEligibilitySkipsLiveAndSportsRequests() {
+    func testHybridDiskCacheEligibilitySkipsLiveButAllowsSportsVOD() {
         let vod = PlaybackLoadRequest(videoURL: URL(string: "https://example.test/movie.mp4")!)
         let live = PlaybackLoadRequest(
             videoURL: URL(string: "https://example.test/channel.ts")!,
@@ -30,7 +30,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
 
         XCTAssertTrue(PlaybackSessionCoordinator.shouldUseHybridDiskCache(isEnabled: true, request: vod))
         XCTAssertFalse(PlaybackSessionCoordinator.shouldUseHybridDiskCache(isEnabled: true, request: live))
-        XCTAssertFalse(PlaybackSessionCoordinator.shouldUseHybridDiskCache(isEnabled: true, request: sports))
+        XCTAssertTrue(PlaybackSessionCoordinator.shouldUseHybridDiskCache(isEnabled: true, request: sports))
         XCTAssertFalse(PlaybackSessionCoordinator.shouldUseHybridDiskCache(isEnabled: true, request: hls))
         XCTAssertFalse(PlaybackSessionCoordinator.shouldUseHybridDiskCache(isEnabled: false, request: vod))
         let isoRequest = PlaybackLoadRequest(videoURL: URL(string: "https://example.test/movie.iso")!)
@@ -189,10 +189,10 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             videoURL: URL(string: "https://example.test/movie.iso")!,
             isLiveStream: true
         ), .aether, false), "Live requests keep the 30-second timeout")
-        XCTAssertFalse(shouldGrant(PlaybackLoadRequest(
+        XCTAssertTrue(shouldGrant(PlaybackLoadRequest(
             videoURL: URL(string: "https://example.test/movie.iso")!,
             isSports: true
-        ), .aether, false), "Sports requests keep the 30-second timeout")
+        ), .aether, false), "Sports-only VOD retains the disc startup grace")
         XCTAssertFalse(shouldGrant(request, .mpv, false), "MPV requests keep the 30-second timeout")
         XCTAssertFalse(shouldGrant(request, .aether, true), "One load can receive only one additional window")
     }
@@ -270,24 +270,26 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             graceAlreadyGranted: false
         ), "A matching terminal event clears the replacement load")
 
-        for request in [
-            PlaybackLoadRequest(
+        for (request, expectedGrace) in [
+            (PlaybackLoadRequest(
                 videoURL: URL(string: "https://example.test/channel.ts")!,
                 isLiveStream: true
-            ),
-            PlaybackLoadRequest(
+            ), false),
+            (PlaybackLoadRequest(
                 videoURL: URL(string: "https://example.test/event.mp4")!,
                 isSports: true
-            )
+            ), true)
         ] {
             coordinator.load(request)
             let generation = coordinator.loadGeneration
             witness.reset()
             witness.arm(entryID: 43)
-            XCTAssertFalse(coordinator.shouldGrantStartupWatchdogGrace(
+            XCTAssertEqual(coordinator.shouldGrantStartupWatchdogGrace(
                 generation: generation,
                 graceAlreadyGranted: false
-            ), "Live and sports requests keep the existing no-grace scope")
+            ), expectedGrace, expectedGrace
+                ? "Sports-only VOD can use startup grace"
+                : "Live requests keep the existing no-grace scope")
         }
 
         coordinator.load(remoteVOD)
@@ -453,6 +455,28 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         ))
         XCTAssertFalse(coordinator.requestLiveStartupFallback(generation: firstGeneration))
         XCTAssertEqual(coordinator.activeBackend, .aether)
+    }
+
+    @MainActor
+    func testSportsOnlyVODCannotRequestAutomaticLiveStartupFallback() throws {
+        let aether = try XCTUnwrap(AetherPlaybackController())
+        var dispatched: [(PlaybackLoadRequest, PlayerBackendKind)] = []
+        let coordinator = PlaybackSessionCoordinator(
+            aetherController: aether,
+            engineSettingProvider: { "Auto" },
+            loadDispatcher: { request, backend, _ in dispatched.append((request, backend)) }
+        )
+        defer { coordinator.stopAll() }
+
+        coordinator.load(PlaybackLoadRequest(
+            videoURL: URL(string: "https://example.test/event.mp4")!,
+            isSports: true
+        ))
+        let generation = coordinator.loadGeneration
+        XCTAssertEqual(coordinator.activeBackend, .aether)
+        XCTAssertFalse(coordinator.lastRequest?.isLiveStream ?? true)
+        XCTAssertFalse(coordinator.requestLiveStartupFallback(generation: generation))
+        XCTAssertEqual(dispatched.map { $0.1 }, [.aether])
     }
 
     func testAetherLifecycleRetriesOneActiveCancellationOnly() {
@@ -3625,6 +3649,381 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     func testASSRenderCoordinatorPresentationPipelineLeadIs150ms() {
         XCTAssertEqual(ASSRenderCoordinator.presentationPipelineLeadSeconds, 0.150, accuracy: 0.001)
     }
+
+    @MainActor
+    func testSportGenreMoviesAndSeriesDoNotTriggerLiveSportsClassification() {
+        let tedLasso = NuvioMeta(
+            id: "tt10986410",
+            name: "Ted Lasso",
+            type: "series",
+            genres: ["Comedy", "Drama", "Sport"]
+        )
+        let rocky = NuvioMeta(
+            id: "tt0075148",
+            name: "Rocky",
+            type: "movie",
+            genres: ["Drama", "Sport"]
+        )
+        let catchupSports = NuvioMeta(
+            id: "catchup:sport-replay-1",
+            name: "Match Replay",
+            type: "sports",
+            genres: ["Sport"]
+        )
+        XCTAssertFalse(tedLasso.isSports)
+        XCTAssertFalse(tedLasso.isLiveOrChannelContent)
+        XCTAssertFalse(rocky.isSports)
+        XCTAssertFalse(rocky.isLiveOrChannelContent)
+        XCTAssertFalse(catchupSports.isSports)
+        let queryOnlySportPath = URL(string: "https://cdn.example.test/episode.mp4?token=nuvio_sport")!
+        let sportPath = URL(string: "https://cdn.example.test/nuvio_sport/episode.mp4")!
+        XCTAssertFalse(PlayerViewModel.isLiveStream(meta: tedLasso, url: nil))
+        XCTAssertFalse(PlayerViewModel.isLiveStream(meta: catchupSports, url: nil))
+        XCTAssertFalse(PlayerViewModel.isLiveStream(meta: tedLasso, url: queryOnlySportPath))
+        XCTAssertTrue(PlayerViewModel.isLiveStream(meta: tedLasso, url: sportPath))
+        XCTAssertFalse(PlayerViewModel.isLiveStream(
+            meta: catchupSports,
+            url: sportPath
+        ))
+        XCTAssertTrue(DetailsPlaybackPrewarmPolicy.shouldPrewarm(
+            url: queryOnlySportPath,
+            backend: .aether,
+            backgroundStreamPreFetchEnabled: true,
+            smartStreamSelectionEnabled: true,
+            usesExternalPlayer: false,
+            isPlayableMovieOrEpisode: true,
+            isLiveOrSports: PlayerViewModel.isLiveStream(meta: tedLasso, url: queryOnlySportPath)
+        ))
+        XCTAssertFalse(DetailsPlaybackPrewarmPolicy.shouldPrewarm(
+            url: sportPath,
+            backend: .aether,
+            backgroundStreamPreFetchEnabled: true,
+            smartStreamSelectionEnabled: true,
+            usesExternalPlayer: false,
+            isPlayableMovieOrEpisode: true,
+            isLiveOrSports: PlayerViewModel.isLiveStream(meta: tedLasso, url: sportPath)
+        ))
+
+        for liveSports in [
+            NuvioMeta(id: "sports-1", name: "F1", type: "sports"),
+            NuvioMeta(id: "sport-1", name: "NBA", type: "sport"),
+            NuvioMeta(id: "tv:espn-sports", name: "ESPN", type: "tv"),
+            NuvioMeta(id: "streamed:match-1", name: "Arsenal vs Chelsea", type: "tv"),
+            NuvioMeta(id: "nuvio_sport_1", name: "Live Event", type: "movie"),
+            NuvioMeta(id: "streamed.pk:123", name: "Live Stream", type: "movie")
+        ] {
+            XCTAssertTrue(liveSports.isSports, "Expected live sports metadata to stay flagged: \(liveSports.id)")
+        }
+    }
+
+    @MainActor
+    func testSportGenreEpisodeUsesNormalVODPolicyAndPreservesResumeOnHandoff() throws {
+        let aether = try XCTUnwrap(AetherPlaybackController())
+        var dispatched: [(PlaybackLoadRequest, PlayerBackendKind)] = []
+        let coordinator = PlaybackSessionCoordinator(
+            aetherController: aether,
+            aetherControllerFactory: { aether },
+            engineSettingProvider: { "Auto" },
+            loadDispatcher: { request, backend, _ in
+                dispatched.append((request, backend))
+            }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+        }
+
+        let tedLasso = NuvioMeta(
+            id: "tt10986410",
+            name: "Ted Lasso",
+            type: "series",
+            genres: ["Comedy", "Drama", "Sport"]
+        )
+        let episode = NuvioVideo(id: "tt10986410:1:1", title: "Pilot", season: 1, episode: 1)
+        let remoteURL = URL(string: "https://cdn.example.test/ted-lasso-s01e01.mkv")!
+        model.load(
+            url: remoteURL,
+            meta: tedLasso,
+            subtitle: "S1 · E1",
+            resumeFrom: 120,
+            filename: "Ted.Lasso.S01E01.mkv",
+            currentEpisode: episode
+        )
+
+        let request = try XCTUnwrap(coordinator.lastRequest)
+        XCTAssertFalse(model.isLiveStream)
+        XCTAssertFalse(request.isLiveStream)
+        XCTAssertFalse(request.isSports)
+        XCTAssertEqual(coordinator.activeBackend, .aether)
+        XCTAssertTrue(coordinator.lastPolicyReason.contains("movies/shows"), coordinator.lastPolicyReason)
+        XCTAssertTrue(PlaybackSessionCoordinator.shouldUseHybridDiskCache(isEnabled: true, request: request))
+        XCTAssertTrue(
+            DetailsPlaybackPrewarmPolicy.shouldPrewarm(
+                url: remoteURL,
+                backend: .aether,
+                backgroundStreamPreFetchEnabled: true,
+                smartStreamSelectionEnabled: true,
+                usesExternalPlayer: false,
+                isPlayableMovieOrEpisode: true,
+                isLiveOrSports: false
+            )
+        )
+
+        // Even if a caller supplies isSports without isLiveStream, handoff/switch and Aether live mode stay VOD.
+        let sportsVOD = PlaybackLoadRequest(
+            videoURL: remoteURL,
+            resumePositionSeconds: 42,
+            isLiveStream: false,
+            isSports: true
+        )
+        coordinator.load(sportsVOD)
+        coordinator.handoffToMPV(reason: "Test handoff", resumeSeconds: 95)
+        XCTAssertEqual(dispatched.last?.1, .mpv)
+        XCTAssertEqual(dispatched.last?.0.resumePositionSeconds, 95)
+
+        let switchResult = coordinator.switchEngine(to: .aether, resumeSeconds: 110)
+        XCTAssertEqual(switchResult, .switched(.aether))
+        XCTAssertEqual(dispatched.last?.1, .aether)
+        XCTAssertEqual(dispatched.last?.0.resumePositionSeconds, 110)
+    }
+
+    @MainActor
+    func testSportGenreEpisodePlaysWithVODTimelineOnAetherAndLiveSportsRetainLiveMode() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nuvio-sport-vod-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fileURL = directory.appendingPathComponent("sport-genre-sample.mkv")
+        try XCTUnwrap(Data(base64Encoded: Self.syntheticVODFixtureBase64, options: .ignoreUnknownCharacters)).write(to: fileURL)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let aether = try XCTUnwrap(AetherPlaybackController())
+        let coordinator = PlaybackSessionCoordinator(
+            aetherController: aether,
+            engineSettingProvider: { "Auto" }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        let window = UIWindow(frame: UIScreen.main.bounds)
+        window.rootViewController = aether
+        window.makeKeyAndVisible()
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let tedLasso = NuvioMeta(
+            id: "synthetic:offline-sport-series",
+            name: "Synthetic Offline Series",
+            type: "series",
+            genres: ["Comedy", "Drama", "Sport"]
+        )
+        let episode = NuvioVideo(
+            id: "synthetic:offline-sport-s1e1",
+            title: "Synthetic Episode",
+            season: 1,
+            episode: 1
+        )
+        let playbackStart = ProcessInfo.processInfo.systemUptime
+        model.load(
+            url: fileURL,
+            meta: tedLasso,
+            subtitle: "S1 · E1",
+            resumeFrom: nil,
+            filename: fileURL.lastPathComponent,
+            currentEpisode: episode
+        )
+
+        let deadline = Date().addingTimeInterval(10)
+        var firstPlaybackPosition: TimeInterval?
+        var previousPlaybackPosition: TimeInterval = 0
+        var previousSampleUptime = playbackStart
+        var observedProgressDuration: TimeInterval = 0
+        while Date() < deadline,
+              !(aether.durationMs > 0
+                && model.time.duration > 0
+                && model.status == .playing
+                && aether.isPlayerPlaying
+                && aether.isTransportPlaying
+                && observedProgressDuration >= 1.5) {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            let position = model.time.current
+            let sampleUptime = ProcessInfo.processInfo.systemUptime
+            if position > 0 {
+                if firstPlaybackPosition == nil {
+                    firstPlaybackPosition = position
+                }
+                XCTAssertGreaterThanOrEqual(position - previousPlaybackPosition, -0.25,
+                                            "VOD clock must not move backwards")
+                XCTAssertLessThanOrEqual(position - previousPlaybackPosition,
+                                         sampleUptime - previousSampleUptime + 0.75,
+                                         "VOD clock must not make large forward jumps")
+                previousPlaybackPosition = position
+                previousSampleUptime = sampleUptime
+                observedProgressDuration = position - (firstPlaybackPosition ?? position)
+            }
+        }
+
+        XCTAssertTrue(model.status == .playing && aether.isPlayerPlaying && aether.isTransportPlaying,
+                      "Synthetic VOD should reach active playback before the deadline")
+        XCTAssertFalse(model.isLiveStream)
+        XCTAssertEqual(coordinator.activeBackend, .aether)
+        XCTAssertFalse(aether.engine.isLive)
+        XCTAssertGreaterThan(aether.durationMs, 0)
+        XCTAssertGreaterThan(model.time.duration, 0)
+        let elapsed = ProcessInfo.processInfo.systemUptime - playbackStart
+        XCTAssertGreaterThanOrEqual(observedProgressDuration, 1.5, "VOD clock should advance meaningfully")
+        XCTAssertLessThanOrEqual(observedProgressDuration, elapsed + 0.75,
+                                 "VOD clock must track playback time without skipping ahead")
+
+        // Even with isSports: true directly, AetherPlaybackController keeps isLive false when isLiveStream is false.
+        aether.load(
+            PlaybackLoadRequest(videoURL: fileURL, isLiveStream: false, isSports: true),
+            generation: coordinator.loadGeneration &+ 1
+        )
+        XCTAssertFalse(aether.engine.isLive)
+
+        // Live sports and IPTV still classify their requests as live; these checks use no-op dispatch.
+        for liveMeta in [
+            NuvioMeta(id: "sports-feed-1", name: "F1 Live", type: "sports"),
+            NuvioMeta(id: "tv:sport-hd", name: "Sports HD", type: "tv"),
+            NuvioMeta(id: "streamed:match-1", name: "Arsenal vs Chelsea", type: "tv"),
+            NuvioMeta(id: "pp-live:cdnlive~2558809", name: "🔴 LIVE: UFC", type: "tv", genres: ["Sport"]),
+            NuvioMeta(id: "iptv:espn", name: "ESPN", type: "channel")
+        ] {
+            let liveModel = PlayerViewModel(
+                sessionCoordinator: PlaybackSessionCoordinator(
+                    aetherController: aether,
+                    aetherControllerFactory: { aether },
+                    engineSettingProvider: { "Auto" },
+                    loadDispatcher: { _, _, _ in }
+                )
+            )
+            liveModel.load(url: fileURL, meta: liveMeta, subtitle: "Live", resumeFrom: nil)
+            XCTAssertTrue(liveModel.isLiveStream, "Expected live mode for \(liveMeta.id)")
+            XCTAssertEqual(liveModel.sessionCoordinator.lastRequest?.isLiveStream, true)
+            liveModel.shutdown()
+        }
+    }
+
+    // 6-second 160x90 23.976 fps H.264 MKV with a moving box and silent AAC audio.
+    private static let syntheticVODFixtureBase64 = """
+    GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAAZKhFNm3TA
+    v4RYpih9TbuLU6uEFUmpZlOsgaFNu4tTq4QWVK5rU6yB8U27jFOrhBJUw2dTrIIB2027jFOrhBxT
+    u2tTrIIZDuwBAAAAAAAAUwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+    AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUmpZsu/hITUphoq17GD
+    D0JATYCNTGF2ZjYyLjEyLjEwMldBjUxhdmY2Mi4xMi4xMDJzpJBpyLpneP5HCi7Mp+DxS9FqRImI
+    QLeHAAAAAAAWVK5rQOS/hMogTA6uAQAAAAAAAIHXgQFzxYguZsmgYhvUIpyBACK1nIN1bmSIgQCG
+    j1ZfTVBFRzQvSVNPL0FWQ4OBASPjg4QCfGst4JCwgaC6gVqagQJVsIRVuYEBVe6BAOwBAAAAAAAA
+    AgAAY6KmAULACv/hABZnQsAK2go35MBEAAAPpAAC7gA8SJqAAQAFaM4DnICuAQAAAAAAAEvXgQJz
+    xYiO0aIutmRzh5yBACK1nIN1bmSIgQCGhUFfQUFDVqqEAWJO84OBAuGRn4EBtYhA5YiAAAAAAGJk
+    gSBV7oEAY6KFEghW5QASVMNnQNm/hOp0dJFzc6BjwIBnyJpFo4dFTkNPREVSRIeNTGF2ZjYyLjEy
+    LjEwMnNz12PAi2PFiC5myaBiG9QiZ8iiRaOHRU5DT0RFUkSHlUxhdmM2Mi4yOC4xMDIgbGlieDI2
+    NGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDUuOTY1MDAwMDAwAHNz02PAi2PFiI7Roi62ZHOHZ8ie
+    RaOHRU5DT0RFUkSHkUxhdmM2Mi4yOC4xMDIgYWFjZ8ihRaOIRFVSQVRJT05Eh5MwMDowMDowNi4w
+    MjMwMDAwMDAAH0O2dVL7v4QcSNBF54EAo5mCAACA3gIATGF2YzYyLjI4LjEwMgACMEAOo0LfgQAA
+    gAAAAlQGBf//UNxF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjUgcjMyMjIgYjM1NjA1YSAt
+    IEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjUgLSBodHRwOi8vd3d3
+    LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0wIHJlZj0xIGRlYmxvY2s9
+    MDowOjAgYW5hbHlzZT0wOjAgbWU9ZGlhIHN1Ym1lPTAgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBt
+    aXhlZF9yZWY9MCBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTAgOHg4ZGN0PTAgY3Ft
+    PTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9MCB0aHJlYWRz
+    PTMgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBp
+    bnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0w
+    IHdlaWdodHA9MCBrZXlpbnQ9MjUwIGtleWludF9taW49MjMgc2NlbmVjdXQ9MCBpbnRyYV9yZWZy
+    ZXNoPTAgcmM9Y3JmIG1idHJlZT0wIGNyZj00MC4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02
+    OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTAAgAAAAH9liIQ6JigACBjJycnJycnJycnXXXXX
+    HYACSaaA/v8I23f/ByAZnByAZkHIBmXjrUfgAJpNtJJtpP//g4gEZXXXXXXXWA62kx6rA9pMrrrr
+    rrrrAAQZSFIUBEJ7kjXLNvd4ACCKUhCFKUBBuMZcdffXXXXXJ111111111111114o4iCABeAARgg
+    B6OIggAugAEYIAejjoEAKgAAAAAGQZogqB7Ao4iCAEWAARggB6OIggBdgAEYIAejloEAUwAAAAAO
+    QZpAWghxfddVXN4rBXCjiIIAdIABGCAHo4iCAIuAARggB6OOgQB9AAAAAAZBmmB6B7CjiIIAooAB
+    GCAHo4iCALqAARggB6OTgQCnAAAAAAtBmoAmg5xW973BDKOIggDRgAEYIAejjoEA0QAAAAAGQZqg
+    KoHso4iCAOiAARggB6OIggD/gAEYIAejo4EA+gAAAAAbQZrALoIcX3a2mvF9praa8vaaCXH73d3d
+    3wzAo4iCARaAARggB6OIggEugAEYIAejjoEBJAAAAAAGQZrgMoHso4iCAUWAARggB6OIggFcgAEY
+    IAejjoEBTgAAAAAGQZsAMoHso4iCAXOAARggB6OIggGLgAEYIAejlYEBdwAAAAANQZsgNoEnCFa1
+    dX3cM6OIggGigAEYIAejjoEBoQAAAAAGQZtANoHso4iCAbmAARggB6OIggHQgAEYIAejjoEBywAA
+    AAAGQZtgNoHso4iCAeeAARggB6OIggH/gAEYIAejjoEB9QAAAAAGQZuANoHso4iCAhaAARggB6OI
+    ggItgAEYIAejjoECHgAAAAAGQZugNoHso4iCAkSAARggB6OIggJbgAEYIAejjoECSAAAAAAGQZvA
+    NoHso4iCAnOAARggB6OOgQJyAAAAAAZBm+A2geyjiIICioABGCAHo4iCAqGAARggB6OOgQKbAAAA
+    AAZBmgA2geyjiIICuIABGCAHo4iCAtCAARggB6OOgQLFAAAAAAZBmiA2geyjiIIC54ABGCAHo4iC
+    Av6AARggB6OOgQLvAAAAAAZBmkA2geyjiIIDFYABGCAHo4iCAyyAARggB6OOgQMYAAAAAAZBmmA2
+    geyjiIIDRIABGCAHo46BA0IAAAAABkGagDaB7KOIggNbgAEYIAejiIIDcoABGCAHo46BA2wAAAAA
+    BkGaoDaB7KOIggOJgAEYIAejiIIDoYABGCAHo46BA5YAAAAABkGawDaB7KOIggO4gAEYIAejiIID
+    z4ABGCAHo46BA78AAAAABkGa4DaB7KOIggPmgAEYIAejiIID/YABGCAHo46BA+kAAAAABkGbADaB
+    7KOIggQVgAEYIAejjoEEEwAAAAAGQZsgNoHso4iCBCyAARggB6OIggRDgAEYIAejjoEEPAAAAAAG
+    QZtANoHso4iCBFqAARggB6OIggRygAEYIAejjoEEZgAAAAAGQZtgNoHso4iCBImAARggB6OIggSg
+    gAEYIAejjoEEkAAAAAAGQZuANoHso4iCBLeAARggB6OIggTOgAEYIAejjoEEugAAAAAGQZugNoHs
+    o4iCBOaAARggB6OOgQTjAAAAAAZBm8A2geyjiIIE/YABGCAHo4iCBRSAARggB6OOgQUNAAAAAAZB
+    m+A2geyjiIIFK4ABGCAHo4iCBUOAARggB6OOgQU3AAAAAAZBmgA2geyjiIIFWoABGCAHo4iCBXGA
+    ARggB6OOgQVgAAAAAAZBmiA2geyjiIIFiIABGCAHo4iCBZ+AARggB6OOgQWKAAAAAAZBmkA2geyj
+    iIIFt4ABGCAHo46BBbQAAAAABkGaYDaB7KOIggXOgAEYIAejiIIF5YABGCAHo46BBd4AAAAABkGa
+    gDaB7KOIggX8gAEYIAejiIIGFIABGCAHo46BBgcAAAAABkGaoDaB7KOIggYrgAEYIAejiIIGQoAB
+    GCAHo46BBjEAAAAABkGawDaB7KOIggZZgAEYIAejiIIGcIABGCAHo46BBlsAAAAABkGa4DaB7KOI
+    ggaIgAEYIAejjoEGhAAAAAAGQZsANoHso4iCBp+AARggB6OIgga2gAEYIAejjoEGrgAAAAAGQZsg
+    NoHso4iCBs2AARggB6OIggbkgAEYIAejjoEG2AAAAAAGQZtANoHso4iCBvyAARggB6OIggcTgAEY
+    IAejjoEHAQAAAAAGQZtgNoHso4iCByqAARggB6OIggdBgAEYIAejjoEHKwAAAAAGQZuANoHso4iC
+    B1mAARggB6OOgQdVAAAAAAZBm6A2geyjiIIHcIABGCAHo4iCB4eAARggB6OOgQd/AAAAAAZBm8A2
+    geyjiIIHnoABGCAHo4iCB7WAARggB6OOgQeoAAAAAAZBm+A2geyjiIIHzYABGCAHo4iCB+SAARgg
+    B6OOgQfSAAAAAAZBmgA2geyjiIIH+4ABGCAHo4iCCBKAARggB6OOgQf8AAAAAAZBmiA2geyjiIII
+    KoABGCAHo46BCCUAAAAABkGaQDaB7KOIgghBgAEYIAejiIIIWIABGCAHo46BCE8AAAAABkGaYDaB
+    7KOIgghvgAEYIAejiIIIhoABGCAHo46BCHkAAAAABkGagDaB7KOIggiegAEYIAejiIIItYABGCAH
+    o46BCKMAAAAABkGaoDaB7KOIggjMgAEYIAejjoEIzAAAAAAGQZrANoHso4iCCOOAARggB6OIggj7
+    gAEYIAejjoEI9gAAAAAGQZrgNoHso4iCCRKAARggB6OIggkpgAEYIAejjoEJIAAAAAAGQZsANoHs
+    o4iCCUCAARggB6OIgglXgAEYIAejjoEJSQAAAAAGQZsgNoHso4iCCW+AARggB6OIggmGgAEYIAej
+    joEJcwAAAAAGQZtANoHso4iCCZ2AARggB6OOgQmdAAAAAAZBm2A2geyjiIIJtIABGCAHo4iCCcyA
+    ARggB6OOgQnHAAAAAAZBm4A2geyjiIIJ44ABGCAHo4iCCfqAARggB6OOgQnwAAAAAAZBm6A2geyj
+    iIIKEYABGCAHo4iCCiiAARggB6OOgQoaAAAAAAZBm8A2geyjiIIKQIABGCAHo4iCCleAARggB6OO
+    gQpEAAAAAAZBm+A2geyjiIIKboABGCAHo46BCm0AAAAABkGaADaB7KOIggqFgAEYIAejiIIKnYAB
+    GCAHo46BCpcAAAAABkGaIDaB7KOIggq0gAEYIAejiIIKy4ABGCAHo46BCsEAAAAABkGaQDaB7KOI
+    ggrigAEYIAejiIIK+YABGCAHo46BCuoAAAAABkGaYDaB7KOIggsRgAEYIAejiIILKIABGCAHo46B
+    CxQAAAAABkGagDaB7KOIggs/gAEYIAejjoELPgAAAAAGQZqgNoHso4iCC1aAARggB6OIggttgAEY
+    IAejjoELaAAAAAAGQZrANoHso4iCC4WAARggB6OIggucgAEYIAejjoELkQAAAAAGQZrgNoHso4iC
+    C7OAARggB6OIggvKgAEYIAejjoELuwAAAAAGQZsANoHso4iCC+KAARggB6OIggv5gAEYIAejjoEL
+    5QAAAAAGQZsgNoHso4iCDBCAARggB6OOgQwOAAAAAAZBm0A2geyjiIIMJ4ABGCAHo4iCDD6AARgg
+    B6OOgQw4AAAAAAZBm2A2geyjiIIMVoABGCAHo4iCDG2AARggB6OOgQxiAAAAAAZBm4A2geyjiIIM
+    hIABGCAHo4iCDJuAARggB6OOgQyMAAAAAAZBm6A2geyjiIIMs4ABGCAHo4iCDMqAARggB6OOgQy1
+    AAAAAAZBm8A2geyjiIIM4YABGCAHo46BDN8AAAAABkGb4DaB7KOIggz4gAEYIAejiIIND4ABGCAH
+    o46BDQkAAAAABkGaADaB7KOIgg0ngAEYIAejiIINPoABGCAHo46BDTIAAAAABkGaIDaB7KOIgg1V
+    gAEYIAejiIINbIABGCAHo46BDVwAAAAABkGaQDaB7KOIgg2EgAEYIAejiIINm4ABGCAHo46BDYYA
+    AAAABkGaYDaB7KOIgg2ygAEYIAejjoENsAAAAAAGQZqANoHso4iCDcmAARggB6OIgg3ggAEYIAej
+    joEN2QAAAAAGQZqgNoHso4iCDfiAARggB6OIgg4PgAEYIAejjoEOAwAAAAAGQZrANoHso4iCDiaA
+    ARggB6OIgg49gAEYIAejjoEOLQAAAAAGQZrgNoHso4iCDlWAARggB6OIgg5sgAEYIAejjoEOVgAA
+    AAAGQZsANoHso4iCDoOAARggB6OOgQ6AAAAAAAZBmyA2geyjiIIOmoABGCAHo4iCDrGAARggB6OO
+    gQ6qAAAAAAZBm0A2geyjiIIOyYABGCAHo4iCDuCAARggB6OOgQ7TAAAAAAZBm2A2geyjiIIO94AB
+    GCAHo4iCDw6AARggB6OOgQ79AAAAAAZBm4A2geyjiIIPJoABGCAHo4iCDz2AARggB6OOgQ8nAAAA
+    AAZBm6A2geyjiIIPVIABGCAHo46BD1EAAAAABkGbwDaB7KOIgg9rgAEYIAejiIIPgoABGCAHo46B
+    D3oAAAAABkGb4DaB7KOIgg+agAEYIAejiIIPsYABGCAHo46BD6QAAAAABkGaADaB7KOIgg/IgAEY
+    IAejiIIP34ABGCAHo46BD84AAAAABkGaIDaB7KOIgg/2gAEYIAejjoEP9wAAAAAGQZpANoHso4iC
+    EA6AARggB6OIghAlgAEYIAejjoEQIQAAAAAGQZpgNoHso4iCEDyAARggB6OIghBTgAEYIAejjoEQ
+    SwAAAAAGQZqANoHso4iCEGuAARggB6OIghCCgAEYIAejjoEQdQAAAAAGQZqgNoHso4iCEJmAARgg
+    B6OIghCwgAEYIAejjoEQngAAAAAGQZrANoHso4iCEMeAARggB6OOgRDIAAAAAAZBmuA2geyjiIIQ
+    34ABGCAHo4iCEPaAARggB6OOgRDyAAAAAAZBmwA2geyjiIIRDYABGCAHo4iCESSAARggB6OOgREb
+    AAAAAAZBmyA2geyjiIIRPIABGCAHo4iCEVOAARggB6OOgRFFAAAAAAZBm0A2geyjiIIRaoABGCAH
+    o4iCEYGAARggB6OOgRFvAAAAAAZBm2A2geyjiIIRmIABGCAHo46BEZkAAAAABkGbgDaB7KOIghGw
+    gAEYIAejiIIRx4ABGCAHo46BEcIAAAAABkGboDaB7KOIghHegAEYIAejiIIR9YABGCAHo46BEewA
+    AAAABkGbwDaB7KOIghINgAEYIAejiIISJIABGCAHo46BEhYAAAAABkGb4DaB7KOIghI7gAEYIAej
+    iIISUoABGCAHo46BEj8AAAAABkGaADaB7KOIghJpgAEYIAejjoESaQAAAAAGQZogNoHso4iCEoGA
+    ARggB6OIghKYgAEYIAejjoESkwAAAAAGQZpANoHso4iCEq+AARggB6OIghLGgAEYIAejjoESvAAA
+    AAAGQZpgNoHso4iCEt6AARggB6OIghL1gAEYIAejjoES5gAAAAAGQZqANoHso4iCEwyAARggB6OI
+    ghMjgAEYIAejjoETEAAAAAAGQZqgNoHso4iCEzqAARggB6OOgRM6AAAAAAZBmsA2geyjiIITUoAB
+    GCAHo4iCE2mAARggB6OOgRNjAAAAAAZBmuA2gewfQ7Z1Q02/hIeUj5/nghOAo4iCAACAARggB6OI
+    ggAXgAEYIAejjoEADQAAAAAGQZsANoHso4iCAC+AARggB6OIggBGgAEYIAejjoEANwAAAAAGQZsg
+    NoHso4iCAF2AARggB6OIggB0gAEYIAejjoEAYAAAAAAGQZtANoHso4iCAIuAARggB6OOgQCKAAAA
+    AAZBm2A2geyjiIIAo4ABGCAHo4iCALqAARggB6OOgQC0AAAAAAZBm4A2geyjiIIA0YABGCAHo4iC
+    AOiAARggB6OOgQDeAAAAAAZBm6A2geyjiIIA/4ABGCAHo4iCAReAARggB6OOgQEHAAAAAAZBm8A2
+    geyjiIIBLoABGCAHo4iCAUWAARggB6OOgQExAAAAAAZBm+A2geyjiIIBXIABGCAHo46BAVsAAAAA
+    BkGaADaB7KOIggF0gAEYIAejiIIBi4ABGCAHo46BAYQAAAAABkGaIDaB7KOIggGigAEYIAejiIIB
+    uYABGCAHo46BAa4AAAAABkGaQDaB7KOIggHQgAEYIAejiIIB6IABGCAHo46BAdgAAAAABkGaYDaB
+    7KOIggH/gAEYIAejiIICFoABGCAHo46BAgIAAAAABkGagDaB7KOIggItgAEYIAejjoECKwAAAAAG
+    QZqgNoHso4iCAkWAARggB6OIggJcgAEYIAejjoECVQAAAAAGQZrANoHso4iCAnOAARggB6OIggKK
+    gAEYIAejjoECfwAAAAAGQZrgNoHso4iCAqGAARggB6OIggK5gAEYIAejjoECqAAAAAAGQZsANoHs
+    o4iCAtCAARggB6OIggLngAEYIAejjoEC0gAAAAAGQZsgNoHso4iCAv6AARggB6OOgQL8AAAAAAZB
+    m0A2geyjiIIDFoABGCAHo4iCAy2AARggB6OOgQMlAAAAAAZBm2A2geyjiIIDRIABGCAHo4iCA1uA
+    ARggB6OOgQNPAAAAAAZBm4A2geyjiIIDcoABGCAHo4iCA4qAARggB6OOgQN5AAAAAAZBm6A2geyj
+    iIIDoYABGCAHo5mCA7iA3gIATGF2YzYyLjI4LjEwMgACMEAOo46BA6MAAAAABkGbwDaB7KOIggPP
+    gAEYIAejiIID54ABGCAHo4iCA/6AARggBxxTu2uXv4SoIyBIu4+zgQC3iveBAfGCArrwgSQ=
+    """
 }
 
 private final class GeminiURLProtocolStub: URLProtocol {

@@ -22,4 +22,13 @@ final class PlayerFinishEstimateTests: XCTestCase {
         XCTAssertFalse(PlayerCurrentTimeVisibility.shouldShow(status: .playing, enabled: true))
         XCTAssertFalse(PlayerCurrentTimeVisibility.shouldShow(status: .ended, enabled: true))
     }
+
+    func testFinishTimeOnlyShowsWhilePlayingOrPausedAndEnabled() {
+        XCTAssertTrue(PlayerFinishTimeVisibility.shouldShow(status: .playing, enabled: true))
+        XCTAssertTrue(PlayerFinishTimeVisibility.shouldShow(status: .paused, enabled: true))
+        XCTAssertFalse(PlayerFinishTimeVisibility.shouldShow(status: .playing, enabled: false))
+        XCTAssertFalse(PlayerFinishTimeVisibility.shouldShow(status: .paused, enabled: false))
+        XCTAssertFalse(PlayerFinishTimeVisibility.shouldShow(status: .ended, enabled: true))
+        XCTAssertFalse(PlayerFinishTimeVisibility.shouldShow(status: .idle, enabled: true))
+    }
 }

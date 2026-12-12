@@ -133,6 +133,7 @@ final class PlexServerStore: ObservableObject {
         persist(servers.filter { $0.id != serverID })
         PlexCredentialStore.remove(forServerID: serverID)
         PlexLibraryIndex.shared.removeAll(forServerID: serverID)
+        PlexCollectionStore.shared.removeAll(forServerID: serverID)
     }
 
     /// Forgets the account, every server, and every synced title.
@@ -140,6 +141,7 @@ final class PlexServerStore: ObservableObject {
         for server in servers {
             PlexCredentialStore.remove(forServerID: server.id)
             PlexLibraryIndex.shared.removeAll(forServerID: server.id)
+            PlexCollectionStore.shared.removeAll(forServerID: server.id)
         }
         PlexCredentialStore.removeAccountToken()
         PlexCredentialStore.removeOwnerToken()
@@ -156,8 +158,8 @@ final class PlexServerStore: ObservableObject {
         NotificationCenter.default.post(name: Self.changedNotification, object: nil)
     }
 
-    private static func loadServers() -> [PlexServerConfig] {
-        guard let data = ProfileSettings.current.data(forKey: SettingsKey.plexServers),
+    nonisolated static func loadServers(in settings: UserDefaults = ProfileSettings.current) -> [PlexServerConfig] {
+        guard let data = settings.data(forKey: SettingsKey.plexServers),
               let servers = try? JSONDecoder().decode([PlexServerConfig].self, from: data) else { return [] }
         return servers
     }
