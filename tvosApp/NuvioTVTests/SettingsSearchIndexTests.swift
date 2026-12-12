@@ -95,6 +95,31 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertEqual(results.first?.entry.settingsCategory, .playback)
     }
 
+    func testTheRealListFindsLiveTVByIPTVAliases() throws {
+        let index = try bundledIndex()
+        for query in ["iptv", "m3u", "xtream", "stalker", "epg"] {
+            let results = SettingsSearchEngine.results(for: query, in: index)
+            XCTAssertEqual(results.first?.entry.titleText, "Live TV", "expected Live TV first for '\(query)'")
+            XCTAssertEqual(results.first?.entry.settingsCategory, .appearance)
+        }
+        let iptvResults = SettingsSearchEngine.results(for: "iptv", in: index).map(\.entry.titleText)
+        XCTAssertTrue(iptvResults.contains("Show Live TV on Home"))
+        XCTAssertTrue(iptvResults.contains("Show Live TV Row on Home"))
+    }
+
+    func testTheRealListFindsSettingsByCommonSynonymsAndMissingGroupNames() throws {
+        let index = try bundledIndex()
+        XCTAssertEqual(SettingsSearchEngine.results(for: "oled", in: index).first?.entry.titleText, "AMOLED Mode")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "fps", in: index).first?.entry.titleText, "Frame Rate Matching")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "speech", in: index).first?.entry.titleText, "Generated Subtitles (English)")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "xray", in: index).first?.entry.titleText, "InSight Sections")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "samba", in: index).first?.entry.titleText, "Add Server")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "jellyfin", in: index).first?.entry.titleText, "Add Server")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "emby", in: index).first?.entry.titleText, "Add Server")
+        XCTAssertTrue(SettingsSearchEngine.results(for: "cs3", in: index).map(\.entry.titleText).contains("CloudStream Plugins"))
+        XCTAssertTrue(SettingsSearchEngine.results(for: "nzb", in: index).map(\.entry.titleText).contains("Usenet"))
+    }
+
     // MARK: Matching
 
     private func index(_ entries: [[String: Any]]) throws -> SettingsSearchIndex {
@@ -156,6 +181,16 @@ final class SettingsSearchIndexTests: XCTestCase {
         let results = SettingsSearchEngine.results(for: "usenet", in: list)
         XCTAssertEqual(results.map(\.entry.groupText), ["Usenet"])
         XCTAssertEqual(results.first?.path.last, "Usenet")
+    }
+
+    func testKeywordsFindSettingsAndRankBetweenTitleAndDescription() throws {
+        let list = try index([
+            ["titleText": "Stream Options", "subtitleText": "Configure IPTV buffer settings"],
+            ["titleText": "Live TV", "subtitleText": "Show Live TV in navigation", "keywords": ["iptv", "xtream"]],
+            ["titleText": "IPTV Guide"],
+        ])
+        XCTAssertEqual(titles("iptv", list), ["IPTV Guide", "Live TV", "Stream Options"])
+        XCTAssertEqual(titles("xtreem", list), ["Live TV"])
     }
 
     // MARK: Going to a setting
