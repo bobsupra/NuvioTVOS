@@ -560,6 +560,7 @@ enum SimklAuthStore {
             Key.cachedStats, Key.settingsWatermark, Key.tokenExpiresAt, Key.isV2Flow
         ].forEach { defaults.removeObject(forKey: $0) }
         RemoteLibraryStore.clear(source: .simkl, profileId: profileScope)
+        SimklRatingsService.invalidateCache()
         NotificationCenter.default.post(name: changedNotification, object: nil)
         RemoteTrackingState.normalizeWatchProgressSource(in: defaults)
         RemoteTrackingState.normalizeLibrarySource(in: defaults)

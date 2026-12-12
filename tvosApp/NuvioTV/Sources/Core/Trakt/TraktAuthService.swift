@@ -747,6 +747,7 @@ enum TraktAuthStore {
             if scope != "1" { TraktKeychainStorage.shared.removeSession(for: "1") }
         }
         RemoteLibraryStore.clear(source: .trakt, profileId: ProfileSettings.activeProfileID)
+        TraktRatingsService.invalidateCache()
         NotificationCenter.default.post(name: changedNotification, object: nil)
         RemoteTrackingState.normalizeWatchProgressSource(in: defaults)
         RemoteTrackingState.normalizeLibrarySource(in: defaults)
@@ -1605,7 +1606,7 @@ final class TraktAuthService {
         )
     }
 
-    fileprivate func authorizedGet<T: Decodable>(path: String) async throws -> T {
+    func authorizedGet<T: Decodable>(path: String) async throws -> T {
         let result: HTTPResult<T> = try await authorizedGetResult(path: path)
         return try result.valueOrThrow()
     }
@@ -1658,7 +1659,7 @@ final class TraktAuthService {
         }
     }
 
-    fileprivate func authorizedPost<T: Decodable, Body: Encodable>(path: String, body: Body) async throws -> T {
+    func authorizedPost<T: Decodable, Body: Encodable>(path: String, body: Body) async throws -> T {
         guard await refreshTokenIfNeeded() else {
             throw TraktServiceError.message("Not authenticated with Trakt.")
         }
@@ -1757,6 +1758,8 @@ final class TraktAuthService {
         let url = URL(string: "\(normalizedBase)/\(path)")!
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(TraktConfig.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(clientID, forHTTPHeaderField: "trakt-api-key")
