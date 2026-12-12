@@ -725,6 +725,12 @@ struct TVCatalogRow: View {
     @State private var scrollIndex: Int?
     @FocusState private var ownCardFocus: String?
     @ObservedObject private var cardDisintegration = CardDisintegration.shared
+    /// True from a dissolved card's removal until the row has closed its gap.
+    @State private var closesRemovedCardGap = false
+    /// Counts removals, so an earlier removal's timer doesn't end a later one's slide.
+    @State private var removedCardGapGeneration = 0
+    /// The card that takes focus once a dissolved card has left the row.
+    @State private var focusKeyAfterRemoval: String?
     @State private var stagedCardCount = 0
     @State private var cardStaging = TVRowCardStaging()
     @AppStorage(SettingsKey.homeLayout) private var homeLayoutSetting = "Modern"
@@ -842,6 +848,13 @@ struct TVCatalogRow: View {
         .modifier(OptionalMoveCommandHandler(handler: onMove))
         .onChange(of: focusRequest) { _, request in
             applyFocusRequest(request)
+        }
+        .onChange(of: items.count) { _, _ in
+            // A dissolved card has left: focus goes to the card in its place, not to
+            // whichever neighbour tvOS would pick.
+            guard ownsCardFocus, let key = focusKeyAfterRemoval else { return }
+            focusKeyAfterRemoval = nil
+            ownCardFocus = key
         }
         .onAppear {
             if let focusRequest, focusRequest.isFresh {
@@ -1013,17 +1026,38 @@ struct TVCatalogRow: View {
             externalFocus: cardFocusBinding,
             externalFocusValue: cardKey,
             onLongPress: onLongPress,
-            onOpenDetails: onOpenDetails != nil ? { onOpenDetails?(item) } : nil,
+            // A card shown as dust is on its way out: its menu's actions do nothing either.
+            onOpenDetails: onOpenDetails != nil ? {
+                guard !isDissolving(item) else { return }
+                onOpenDetails?(item)
+            } : nil,
             onPlayManually: ((id == TVHomeSection.continueWatchingId || id == TVHomeSection.upcomingId) && progressItem != nil) ? {
+                guard !isDissolving(item) else { return }
                 if let p = progressItem { onPlayContinueWatchingManually?(p) }
             } : nil,
             onStartFromBeginning: ((id == TVHomeSection.continueWatchingId || id == TVHomeSection.upcomingId) && progressItem != nil) ? {
+                guard !isDissolving(item) else { return }
                 if let p = progressItem { onStartContinueWatchingFromBeginning?(p) }
             } : nil,
             onRemoveFromContinueWatching: ((id == TVHomeSection.continueWatchingId || id == TVHomeSection.upcomingId) && progressItem != nil) ? {
-                guard let p = progressItem else { return }
+                guard let p = progressItem, !isDissolving(item) else { return }
                 cardDisintegration.dissolveCard(contentId: dissolveKey(item)) {
+                    // The cards after it slide into the gap instead of jumping, and focus
+                    // goes to the card that takes its place: the next one, or the one
+                    // before it when it was the last.
+                    removedCardGapGeneration &+= 1
+                    let generation = removedCardGapGeneration
+                    closesRemovedCardGap = true
+                    if let index = items.firstIndex(where: { $0.id == item.id }) {
+                        let successor = index + 1 < items.count ? items[index + 1] : (index > 0 ? items[index - 1] : nil)
+                        focusKeyAfterRemoval = successor.map { TVHomeCardIdentity.key(rowID: id, item: $0) }
+                    }
                     onRemoveFromContinueWatching?(p)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        guard removedCardGapGeneration == generation else { return }
+                        closesRemovedCardGap = false
+                        focusKeyAfterRemoval = nil
+                    }
                 }
             } : nil,
             onRefreshCatalog: onRefreshCatalog,
@@ -1042,6 +1076,8 @@ struct TVCatalogRow: View {
             onMove: onMove,
             buildsLater: isCardBuildDeferred(itemIndex)
         ) {
+            // A card shown as dust is on its way out: Select does nothing on it.
+            guard !isDissolving(item) else { return }
             onSelect(item)
         }
     }
@@ -1072,10 +1108,10 @@ struct TVCatalogRow: View {
                             isEnabled: id == TVHomeSection.continueWatchingId || id == TVHomeSection.upcomingId,
                             key: dissolveKey(card.item)
                         ))
+                        // A dissolving card keeps focus and its place, hidden under its
+                        // dust: moving focus now would scroll the row and close the gap
+                        // while the dust is still over it.
                         .opacity(isDissolving(card.item) ? 0 : 1)
-                        // A dissolving card can't take focus: Select or a second
-                        // Remove on it would act on a title being removed.
-                        .disabled(isDissolving(card.item))
                         .id(card.id)
                 }
             }
@@ -1090,6 +1126,10 @@ struct TVCatalogRow: View {
                         fast: fastNavigation
                     ) : nil,
                 value: landscapeFocusedId
+            )
+            .animation(
+                closesRemovedCardGap && smoothFocus ? TVHomeLayout.backdropCollapseAnimation : nil,
+                value: cards.count
             )
             .background {
                 TVScrollViewFinder(box: scrollBox)

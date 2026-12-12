@@ -4428,6 +4428,22 @@ struct TitleActionsMenuContent: View {
     }
 }
 
+/// Whether a card's long-press menu is on screen, opening or closing. tvOS presents the menu
+/// from the window's view controllers and moves focus into it, so the card under it loses
+/// focus without focus having moved to another card.
+@MainActor
+enum CardContextMenuPresence {
+    static var isPresented: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.flatMap(\.windows).contains { window in
+            var top = window.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            guard let top, top !== window.rootViewController else { return false }
+            return String(describing: type(of: top)).contains("ContextMenu")
+        }
+    }
+}
+
 struct TitleActionsContextMenu: ViewModifier {
     let meta: NuvioMeta
     var libraryWatchedContext: LibraryWatchedContext? = nil
