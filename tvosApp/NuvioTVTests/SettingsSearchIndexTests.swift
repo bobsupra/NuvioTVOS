@@ -27,6 +27,7 @@ final class SettingsSearchIndexTests: XCTestCase {
             .joined(separator: "\n")
         let string = #""(?:[^"\\\n]|\\.)*""#
         let rows = "SettingsToggleRow|SettingsOptionRow|SettingsChoiceRow|SettingsStepperRow|SettingsTextFieldRow|SettingsNativeTextFieldRow|SettingsActionRow|SettingsGroup"
+            + "|SubtitleColorRow|TopShelfChipButton|CollectionsGlassButton|SMBRowButton|SettingsInfoRow|stepRow"
         let patterns = [
             #"(?<![A-Za-z0-9_.])(?:"# + rows + #")\(\s*title:\s*L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*"# + string + #"\s*\)\s*[,)]"#,
             #"(?<![A-Za-z0-9_.])SettingsFeatureSummaryCard\(\s*featureName:\s*L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*"# + string + #"\s*\)\s*[,)]"#,
@@ -44,11 +45,35 @@ final class SettingsSearchIndexTests: XCTestCase {
 
     func testTheListHasEverySettingOfTheSource() throws {
         let index = try bundledIndex()
-        let inSource = try titleKeys(in: settingsSource())
+        let source = try settingsSource()
+        let inSource = try titleKeys(in: source)
         let listed = Set(index.entries.compactMap(\.title)).union(index.excluded)
         XCTAssertGreaterThan(inSource.count, 300)
         XCTAssertEqual(inSource.subtracting(listed).sorted(), [], "settings missing from the search list: \(Self.regenerate)")
-        XCTAssertEqual(listed.subtracting(inSource).sorted(), [], "settings no longer in the source: \(Self.regenerate)")
+        // Titles read the script's other ways (a condition's usual branch, a section's group
+        // per use) aren't in the plain pattern above, but must still be in the source.
+        let gone = listed.subtracting(inSource).filter { !source.contains("\"\($0)\"") }
+        XCTAssertEqual(gone.sorted(), [], "settings no longer in the source: \(Self.regenerate)")
+    }
+
+    func testAIOStreamsWindowSettingsAreListed() throws {
+        let aio = try bundledIndex().entries.filter { $0.pages == [.aioStreams] }
+        let titles = Set(aio.map(\.titleText))
+        for title in ["Start AIOStreams", "Start with Nuvio", "Use the AIOStreams Addon", "Update AIOStreams",
+                      "Keep the configuration page address", "Save to Nuvio Account", "Node.js memory limit"] {
+            XCTAssertTrue(titles.contains(title), "\(title) isn't in AIOStreams' page")
+        }
+        XCTAssertFalse(titles.contains("Done"), "a dialog's own button isn't a setting")
+    }
+
+    func testAServerEditorsSettingsAreListedOncePerSection() throws {
+        let index = try bundledIndex()
+        let connections = index.entries.filter { $0.title == "usenet_connections" }
+        XCTAssertEqual(connections.count, 1)
+        XCTAssertEqual(connections.first?.focus?.titleText, "Add Server")
+        XCTAssertEqual(connections.first.map(index.path(of:)), ["Media", "Content & Discovery", "Usenet", "Edit Server", "Connection"])
+        let serverURL = index.entries.filter { $0.title == "jellyfin_server_url" }
+        XCTAssertEqual(Set(serverURL.compactMap(\.focus?.groupText)), ["Jellyfin", "Emby"])
     }
 
     func testEveryEntryHasACategoryAndEveryPageOpens() throws {
@@ -134,6 +159,31 @@ final class SettingsSearchIndexTests: XCTestCase {
     }
 
     // MARK: Going to a setting
+
+    @MainActor
+    func testAnEditorsSettingLandsOnTheRowThatAddsOneWithANote() throws {
+        let list = try index([[
+            "titleText": "Connections", "groupText": "Connection", "category": "Integrations", "kind": "stepper",
+            "editor": ["titleText": "Edit Server"],
+            "focus": ["titleText": "Add Server", "groupText": "Usenet"],
+        ]])
+        let entry = list.entries[0]
+        XCTAssertEqual(entry.anchorTitle, "Add Server")
+        XCTAssertEqual(entry.anchorGroup, "Usenet")
+        XCTAssertEqual(list.path(of: entry), ["Integrations", "Usenet", "Edit Server", "Connection"])
+        let navigator = SettingsSearchNavigator.shared
+        navigator.go(to: entry)
+        XCTAssertFalse(navigator.rowShown(title: "Connections", group: "Connection"))
+        XCTAssertTrue(navigator.rowShown(title: "Add Server", group: "Usenet"))
+        XCTAssertNotNil(navigator.notice)
+        navigator.cancel()
+    }
+
+    func testAnInfoRowLandsOnItsGroup() throws {
+        let list = try index([["titleText": "App Version", "groupText": "NuvioTV", "category": "About", "kind": "info"]])
+        XCTAssertNil(list.entries[0].anchorTitle)
+        XCTAssertEqual(SettingsSearchEngine.results(for: "version", in: list).first?.entry.titleText, "App Version")
+    }
 
     @MainActor
     func testTheSearchedRowTakesTheFocusAndOthersDont() throws {
