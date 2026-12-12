@@ -43,6 +43,25 @@ final class SettingsGuidesTests: XCTestCase {
         XCTAssertEqual(SettingsGuideParser.plain("Open [Add Server](setting:usenet_add_server) **now**"), "Open Add Server now")
     }
 
+    func testASectionIsFoundAndListedUnderItsChapter() {
+        let parsed = guide("""
+        ## Built into Nuvio
+        ### Steps
+        1. Start AIOStreams.
+        ### Usenet through AIOStreams (NNTP)
+        Add NNTP in Services.
+        ## Problems
+        Text.
+        """)
+        XCTAssertEqual(parsed.chapters.map(\.title), ["Built into Nuvio", "Steps", "Usenet through AIOStreams (NNTP)", "Problems"])
+        XCTAssertTrue(parsed.chapters[0].blocks.isEmpty)
+        XCTAssertEqual(parsed.chapters[2].level, 3)
+        XCTAssertEqual(parsed.chapters[2].parent, "Built into Nuvio")
+        let hits = SettingsGuideSearch.hits(for: "usenet nntp", in: [parsed])
+        XCTAssertEqual(hits.first?.chapter.title, "Usenet through AIOStreams (NNTP)")
+        XCTAssertFalse(hits.contains { $0.chapter.blocks.isEmpty })
+    }
+
     func testALinkShowsAsBoldText() {
         let text = SettingsGuideParser.attributed("Turn on [Always Use My Servers](setting:usenet_prefer_own_title).")
         XCTAssertEqual(String(text.characters), "Turn on Always Use My Servers.")

@@ -56,6 +56,10 @@ struct SettingsGuideChapter: Identifiable, Hashable, Sendable {
     let guideID: String
     let guideTitle: String
     let title: String
+    /// 2 for a `##` chapter, 3 for a `###` section of one.
+    let level: Int
+    /// A section's chapter.
+    let parent: String?
     let blocks: [SettingsGuideBlock]
 
     /// The first paragraph, as plain text.
@@ -81,7 +85,8 @@ enum SettingsGuideParser {
     private static let stepPattern = try! NSRegularExpression(pattern: #"^(\d+)\.\s+"#)
 
     static func guide(_ item: SettingsGuideIndex.Item, markdown: String) -> SettingsGuide {
-        var chapters: [(title: String, blocks: [SettingsGuideBlock])] = [(item.title, [])]
+        var chapters: [(title: String, level: Int, parent: String?, blocks: [SettingsGuideBlock])] = [(item.title, 2, nil, [])]
+        var chapterTitle: String?
         var paragraph: [String] = []
         var code: [String] = []
         var inCode = false
@@ -138,16 +143,24 @@ enum SettingsGuideParser {
             }
             if line.hasPrefix("## ") {
                 flushParagraph()
-                chapters.append((String(line.dropFirst(3)), []))
+                let title = String(line.dropFirst(3))
+                chapterTitle = title
+                chapters.append((title, 2, nil, []))
+                continue
+            }
+            if line.hasPrefix("### ") {
+                // A section: found and opened on its own, listed under its chapter.
+                flushParagraph()
+                chapters.append((String(line.dropFirst(4)), 3, chapterTitle, []))
                 continue
             }
             if line.hasPrefix("# ") {
                 flushParagraph()
                 continue
             }
-            if line.hasPrefix("### ") {
+            if line.hasPrefix("#### ") {
                 flushParagraph()
-                add(.heading, String(line.dropFirst(4)))
+                add(.heading, String(line.dropFirst(5)))
                 continue
             }
             if line.hasPrefix("|") {
@@ -186,7 +199,11 @@ enum SettingsGuideParser {
         flushParagraph()
         if inCode, !code.isEmpty { add(.code, code.joined(separator: "\n")) }
 
-        let kept = chapters.enumerated().filter { !$0.element.blocks.isEmpty }
+        // A chapter with no text of its own is kept when sections follow it: it heads them.
+        let kept = chapters.enumerated().filter { index, chapter in
+            !chapter.blocks.isEmpty
+                || (chapter.level == 2 && index + 1 < chapters.count && chapters[index + 1].level == 3)
+        }
         return SettingsGuide(
             id: item.id,
             title: item.title,
@@ -194,7 +211,7 @@ enum SettingsGuideParser {
             chapters: kept.map { index, chapter in
                 SettingsGuideChapter(
                     id: "\(item.id)#\(index)", guideID: item.id, guideTitle: item.title,
-                    title: chapter.title, blocks: chapter.blocks
+                    title: chapter.title, level: chapter.level, parent: chapter.parent, blocks: chapter.blocks
                 )
             }
         )
@@ -294,8 +311,9 @@ enum SettingsGuideSearch {
         for guide in guides {
             let guideTitle = SearchText.words(guide.title)
             let keywords = guide.keywords.map { SearchText.words($0).joined(separator: " ") }
-            for chapter in guide.chapters {
+            for chapter in guide.chapters where !chapter.blocks.isEmpty {
                 let title = SearchText.words(chapter.title)
+                let parent = SearchText.words(chapter.parent ?? "")
                 let text = SearchText.words(chapter.blocks.map { SettingsGuideParser.plain($0.cells.isEmpty ? $0.text : $0.cells.joined(separator: " ")) }.joined(separator: " "))
                 var score = 0
                 var missing = 0
@@ -305,7 +323,7 @@ enum SettingsGuideSearch {
                         best = 120
                     } else if title.contains(where: { $0.hasPrefix(word) }) {
                         best = 100
-                    } else if guideTitle.contains(where: { $0.hasPrefix(word) }) {
+                    } else if (guideTitle + parent).contains(where: { $0.hasPrefix(word) }) {
                         best = 70
                     } else if keywords.contains(where: { $0.hasPrefix(word) || $0.contains(" " + word) }) {
                         best = 60

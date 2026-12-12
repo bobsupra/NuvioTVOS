@@ -3257,7 +3257,7 @@ private struct SettingsGuideCard: View {
                 HStack(spacing: 8) {
                     Image(systemName: "book.closed")
                         .font(.system(size: 16, weight: .semibold))
-                    Text(chapter.guideTitle)
+                    Text([chapter.guideTitle, chapter.parent].compactMap { $0 }.joined(separator: "  ›  "))
                         .font(.appFont(size: 17, weight: .semibold))
                         .lineLimit(1)
                 }
@@ -3339,7 +3339,7 @@ private struct SettingsGuideReader: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        Text("\(chapter.guideTitle)  ›  \(chapter.title)")
+                        Text(([chapter.guideTitle, chapter.parent].compactMap { $0 } + [chapter.title]).joined(separator: "  ›  "))
                             .font(.appFont(size: 18, weight: .semibold))
                             .foregroundColor(.white.opacity(0.55))
                             .lineLimit(1)
@@ -3389,30 +3389,44 @@ private struct SettingsGuideReader: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 16)
                 ForEach(guide?.chapters ?? [chapter]) { item in
-                    let isSelected = item.id == chapter.id
-                    let isFocused = focus == "chapter:\(item.id)"
-                    Button {
-                        chapter = item
-                    } label: {
+                    if item.blocks.isEmpty {
+                        // A chapter that only heads its sections.
                         Text(item.title)
-                            .font(.appFont(size: 21, weight: isSelected ? .bold : .medium))
-                            .foregroundColor(isFocused ? .black : .white.opacity(isSelected ? 1 : 0.7))
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .font(.appFont(size: 19, weight: .bold))
+                            .foregroundColor(.white.opacity(0.55))
                             .padding(.horizontal, 18)
-                            .padding(.vertical, 12)
-                            .background(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .fill(isFocused ? Color.white : Color.white.opacity(isSelected ? 0.12 : 0))
-                            )
+                            .padding(.top, 14)
+                    } else {
+                        chapterButton(item)
                     }
-                    .buttonStyle(PosterCardButtonStyle())
-                    .focusEffectDisabledIfAvailable()
-                    .focused($focus, equals: "chapter:\(item.id)")
                 }
             }
             .padding(.vertical, 60)
         }
+    }
+
+    private func chapterButton(_ item: SettingsGuideChapter) -> some View {
+        let isSelected = item.id == chapter.id
+        let isFocused = focus == "chapter:\(item.id)"
+        return Button {
+            chapter = item
+        } label: {
+            Text(item.title)
+                .font(.appFont(size: item.level > 2 ? 19 : 21, weight: isSelected ? .bold : .medium))
+                .foregroundColor(isFocused ? .black : .white.opacity(isSelected ? 1 : 0.7))
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18)
+                .padding(.vertical, item.level > 2 ? 9 : 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(isFocused ? Color.white : Color.white.opacity(isSelected ? 0.12 : 0))
+                )
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focusEffectDisabledIfAvailable()
+        .focused($focus, equals: "chapter:\(item.id)")
+        .padding(.leading, item.level > 2 ? 22 : 0)
     }
 
     /// The settings a block names, each once, as the list knows them.
