@@ -7655,6 +7655,7 @@ private struct TopShelfChipButton: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focused($focused)
+        .settingsSearchAnchor(title: title, focus: $focused)
         .focusEffectDisabledIfAvailable()
         .scaleEffect(focused ? 1.05 : 1)
         .animation(.easeOut(duration: 0.12), value: focused)
@@ -17288,6 +17289,9 @@ private struct SubtitleColorRow: View {
     let accentColor: Color
     var colors: [String] = SubtitlePalette.colors
 
+    /// The focused color, so a search can land on the chosen one.
+    @FocusState private var focusedHex: String?
+
     var body: some View {
         HStack(spacing: 20) {
             SettingsRowText(title: title, subtitle: subtitle)
@@ -17298,7 +17302,8 @@ private struct SubtitleColorRow: View {
                     SubtitleColorSwatchButton(
                         hex: hex,
                         isSelected: selection.caseInsensitiveCompare(hex) == .orderedSame,
-                        accentColor: accentColor
+                        accentColor: accentColor,
+                        focus: $focusedHex
                     ) {
                         selection = hex
                     }
@@ -17314,6 +17319,9 @@ private struct SubtitleColorRow: View {
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
         )
+        .settingsSearchAnchor(title: title) {
+            focusedHex = colors.first { $0.caseInsensitiveCompare(selection) == .orderedSame } ?? colors.first
+        }
     }
 }
 
@@ -17321,9 +17329,11 @@ private struct SubtitleColorSwatchButton: View {
     let hex: String
     let isSelected: Bool
     let accentColor: Color
+    /// The row's focus: this swatch is focused when it holds `hex`.
+    let focus: FocusState<String?>.Binding
     let action: () -> Void
 
-    @FocusState private var isFocused: Bool
+    private var isFocused: Bool { focus.wrappedValue == hex }
 
     var body: some View {
         Button(action: action) {
@@ -17341,7 +17351,7 @@ private struct SubtitleColorSwatchButton: View {
                 )
         }
         .buttonStyle(PosterCardButtonStyle())
-        .focused($isFocused)
+        .focused(focus, equals: hex)
         .focusEffectDisabledIfAvailable()
         .entryLockable()
         .scaleEffect(isFocused ? 1.18 : 1.0)
@@ -18555,6 +18565,7 @@ private struct SMBRowButton: View {
         .buttonStyle(PosterCardButtonStyle())
         .focusEffectDisabledIfAvailable()
         .focused($isFocused)
+        .settingsSearchAnchor(title: title, focus: $isFocused)
         .entryLockable()
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.5)
@@ -21624,6 +21635,7 @@ private struct PluginsSettingsSection: View {
                 .cs3BusyGate()
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
+        .settingsSearchPage(.pluginWebSetup, isPresented: $showingWebSetup)
         .sheet(isPresented: $showingWebSetup) {
             // Turning on a CloudStream extension in the browser converts it while this is up.
             PluginWebSetupSheet(accentColor: accentColor)
@@ -23952,6 +23964,7 @@ private struct CollectionsGlassButton: View {
         .buttonStyle(PosterCardButtonStyle())
         .disabled(disabled)
         .focused($focused)
+        .settingsSearchAnchor(title: title, focus: $focused)
         .focusEffectDisabledIfAvailable()
         .animation(.easeOut(duration: 0.12), value: focused)
         .entryLockable()
@@ -28174,6 +28187,9 @@ private struct SettingsAppIconRow: View {
     let title: String
     let subtitle: String
 
+    /// The focused icon, so a search can land on the chosen one.
+    @FocusState private var focusedIcon: String?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsRowText(title: title, subtitle: subtitle)
@@ -28182,7 +28198,8 @@ private struct SettingsAppIconRow: View {
                     SettingsAppIconButton(
                         icon: icon,
                         isSelected: selection == icon.rawValue,
-                        accentColor: accentColor
+                        accentColor: accentColor,
+                        focus: $focusedIcon
                     ) {
                         selection = icon.rawValue
                     }
@@ -28199,6 +28216,10 @@ private struct SettingsAppIconRow: View {
                 .frame(height: 1)
                 .padding(.horizontal, 20)
         }
+        .settingsSearchAnchor(title: title) {
+            focusedIcon = NuvioAppIcon.allCases.contains { $0.rawValue == selection }
+                ? selection : NuvioAppIcon.allCases.first?.rawValue
+        }
     }
 }
 
@@ -28206,9 +28227,11 @@ private struct SettingsAppIconButton: View {
     let icon: NuvioAppIcon
     let isSelected: Bool
     let accentColor: Color
+    /// The row's focus: this icon is focused when it holds its raw value.
+    let focus: FocusState<String?>.Binding
     let action: () -> Void
 
-    @FocusState private var isFocused: Bool
+    private var isFocused: Bool { focus.wrappedValue == icon.rawValue }
 
     var body: some View {
         Button(action: action) {
@@ -28247,7 +28270,7 @@ private struct SettingsAppIconButton: View {
             }
         }
         .buttonStyle(PosterCardButtonStyle())
-        .focused($isFocused)
+        .focused(focus, equals: icon.rawValue)
         .focusEffectDisabledIfAvailable()
         .scaleEffect(isFocused ? 1.12 : 1.0)
         .zIndex(isFocused ? 1 : 0)
@@ -29319,6 +29342,7 @@ private struct AIOStreamsHostSummaryCard: View {
         ) {
             showingSheet = true
         }
+        .settingsSearchPage(.aioStreams, isPresented: $showingSheet)
         .sheet(isPresented: $showingSheet) {
             AIOStreamsHostSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
