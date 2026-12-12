@@ -263,6 +263,46 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertEqual(debug.videoToneMapping, masteringSummary)
     }
 
+    func testDynamicRangeStateDebugAndSceneFormatting() {
+        let confirmedHDR10Plus = AetherPlaybackController.formattedDynamicRangeState(
+            .confirmed(.hdr10Plus),
+            sourceFormat: .hdr10Plus,
+            dolbyVisionProfile: nil
+        )
+        XCTAssertEqual(confirmedHDR10Plus.sourceLabel, "HDR10+")
+        XCTAssertEqual(confirmedHDR10Plus.range, "HDR10+")
+
+        let unconfirmedDVToHDR10Plus = AetherPlaybackController.formattedDynamicRangeState(
+            .unconfirmedSent(.hdr10Plus),
+            sourceFormat: .dolbyVision,
+            dolbyVisionProfile: 8,
+            compatID: 1
+        )
+        XCTAssertEqual(unconfirmedDVToHDR10Plus.sourceLabel, "Dolby Vision P8.1")
+        XCTAssertEqual(unconfirmedDVToHDR10Plus.range, "Dolby Vision P8.1 → HDR10+ (unconfirmed)")
+
+        let strippedP82ToSDR = AetherPlaybackController.formattedDynamicRangeState(
+            .confirmed(.sdr),
+            sourceFormat: .dolbyVision,
+            dolbyVisionProfile: 8,
+            compatID: 2
+        )
+        XCTAssertEqual(strippedP82ToSDR.range, "Dolby Vision P8.2 → SDR")
+
+        XCTAssertEqual(
+            AetherPlaybackController.sceneDynamicRangeLabel(.confirmed(.hdr10Plus), isDolbyVisionSource: false),
+            "HDR10+"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.sceneDynamicRangeLabel(.unconfirmedSent(.dolbyVision), isDolbyVisionSource: true),
+            "Dolby Vision (Unconfirmed)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.sceneDynamicRangeLabel(.confirmed(.sdr), isDolbyVisionSource: true),
+            "Dolby Vision → SDR"
+        )
+    }
+
     func testDolbyVisionOnHDR10ModesFELDefaultAndMatchContentResolution() {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.dolbyVisionOnHDR10Mode))
 

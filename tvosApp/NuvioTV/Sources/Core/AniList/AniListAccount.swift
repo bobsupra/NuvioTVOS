@@ -534,12 +534,14 @@ enum AniListAccount {
     }
 
     /// The viewer's score out of 100; 0 removes it.
-    static func setScore(_ score: Int, entryID: Int) async {
+    @discardableResult
+    static func setScore(_ score: Int, entryID: Int) async -> Bool {
         await save(Change(scoreRaw: max(0, min(100, score))), entryID: entryID, reason: "Score changed")
     }
 
-    static func save(_ change: Change, entryID: Int, reason: String) async {
-        guard isLoggedIn, let login else { return }
+    @discardableResult
+    static func save(_ change: Change, entryID: Int, reason: String) async -> Bool {
+        guard isLoggedIn, let login else { return false }
         var variables: [String: Any?] = [
             "mediaId": entryID,
             "status": change.status,
@@ -549,11 +551,13 @@ enum AniListAccount {
         ]
         if change.startsToday { variables["startedAt"] = today() }
         if change.completesToday { variables["completedAt"] = today() }
+        var succeeded = false
         do {
             let answer = try await AniListClient.shared.answer(AniListQueries.saveEntry, variables: variables, ttl: 0, token: login.token, saves: false)
             if let saved = try decoder.decode(AniListSavedEntryResponse.self, from: answer.data).data?.SaveMediaListEntry {
                 store(saved: saved)
                 AniListDiagnostics.note(.account, "\(reason): \(describe(saved))")
+                succeeded = true
             }
         } catch {
             AniListDiagnostics.note(.account, "\(reason): couldn't write to AniList: \(AniListDiagnostics.describe(error))")
@@ -561,6 +565,7 @@ enum AniListAccount {
         forgetLists()
         // A new status moves the title between the list rows on Home; progress alone doesn't.
         changed(homeToo: change.status != nil)
+        return succeeded
     }
 
     /// The "+" in Details on an AniList title. Added: onto the AniList list as Planning, unless it

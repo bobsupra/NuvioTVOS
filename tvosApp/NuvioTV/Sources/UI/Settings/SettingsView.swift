@@ -686,6 +686,7 @@ enum SettingsKey {
     static let plexServers = "nuvio.tv.settings.integrations.plexServers"
     static let plexAccountName = "nuvio.tv.settings.integrations.plexAccountName"
     static let plexLocalRowEnabled = "nuvio.tv.settings.integrations.plexLocalRowEnabled"
+    static let plexHomeCollections = "nuvio.tv.settings.integrations.plexHomeCollections"
 
     static let trueHDSpatialAudio = "nuvio.tv.settings.playback.trueHDSpatialAudio"
     static let trueHDSpatialAudioLayout = "nuvio.tv.settings.playback.trueHDSpatialAudioLayout"
@@ -793,6 +794,7 @@ enum SettingsKey {
     static let playerShowEngineSwitch = "nuvio.tv.settings.playback.showEngineSwitch"
     static let playerShowCurrentTime = "nuvio.tv.settings.playback.showCurrentTime"
     static let playerShowFinishTime = "nuvio.tv.settings.playback.showFinishTime"
+    static let playerShowParentalGuide = "nuvio.tv.settings.playback.showParentalGuide"
     static let shuffleAllSeries = "nuvio.tv.settings.playback.shuffleAllSeries"
     /// JSON `[String]` of player transport button ids in preferred order.
     static let playerButtonOrder = "nuvio.tv.settings.playback.playerButtonOrder"
@@ -909,7 +911,7 @@ enum SettingsKey {
         cinemetaDisabled, deletedLocalAddons,
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
-        plexServers, plexAccountName, plexLocalRowEnabled,
+        plexServers, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
         playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, hdr10ToneMapTargetPeakNits, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
@@ -921,7 +923,7 @@ enum SettingsKey {
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
         externalPlayerForwardSubtitles, assOverrideMode,
-        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowEngineSwitch, playerShowCurrentTime, playerShowFinishTime, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
+        playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowEngineSwitch, playerShowCurrentTime, playerShowFinishTime, playerShowParentalGuide, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
         subtitleAutoSync, subtitleAutoSyncToleranceMs,
         generatedSubtitlesFallback, secondarySubtitlePosition,
@@ -2723,7 +2725,7 @@ struct SettingsView: View {
                 if query.isEmpty { searchNavigator.cancel() }
             }
 
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                     ForEach(SettingsPageGroup.allCases) { group in
                         let isSelectedGroup = group == groupSelection
                         SettingsCategoryPill(
@@ -3004,17 +3006,17 @@ private struct SettingsSearchFieldButton: View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(.white.opacity(0.7))
                 // Beside the Settings title, so just "Search".
                 Text(query.isEmpty ? L10n.string("nav_search", fallback: "Search") : query)
-                    .font(.system(size: 22, weight: .regular))
+                    .font(.system(size: 20, weight: .regular))
                     .foregroundColor(query.isEmpty ? .white.opacity(0.45) : .white)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 24)
-            .frame(height: 64)
+            .frame(height: 58)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Capsule())
             .modifier(GlassCapsule(focused: isFocused))
@@ -3032,9 +3034,9 @@ private struct SettingsSearchClearButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: "xmark")
-                .font(.system(size: 22, weight: .bold))
+                .font(.system(size: 20, weight: .bold))
                 .foregroundColor(isFocused ? .white : .white.opacity(0.7))
-                .frame(width: 64, height: 64)
+                .frame(width: 58, height: 58)
                 .contentShape(Circle())
                 .modifier(GlassCapsule(focused: isFocused))
         }
@@ -3473,21 +3475,21 @@ private struct SettingsCategoryPill: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 22) {
+            HStack(spacing: 18) {
                 Image(systemName: iconName)
-                    .font(.system(size: 36, weight: .semibold))
+                    .font(.system(size: 28, weight: .semibold))
                     .foregroundColor(iconColor)
-                    .frame(width: 48, height: 48)
+                    .frame(width: 36, height: 36)
 
                 Text(title)
-                    .font(.system(size: 30, weight: .bold))
+                    .font(.system(size: 26, weight: .bold))
                     .foregroundColor(textColor)
                     .lineLimit(1)
                     .minimumScaleFactor(0.68)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 26)
-            .frame(width: 430, height: 92, alignment: .leading)
+            .padding(.horizontal, 24)
+            .frame(width: 430, height: 72, alignment: .leading)
             .modifier(SettingsCategoryPillBackground(isSelected: isSelected, isFocused: isFocused))
             .overlay(
                 Capsule()
@@ -3563,6 +3565,7 @@ private struct AccountSettingsView: View {
     @State private var showingAvatarPicker = false
     @State private var showingBackgroundPicker = false
     @State private var confirmingSignOut = false
+    @State private var showingRecap = false
 
     private var accountStatusText: String {
         guard isAuthenticated else {
@@ -3750,6 +3753,21 @@ private struct AccountSettingsView: View {
                     .settingsLeaf(.acc, section: "Account")
                 }
 
+                SettingsActionRow(
+                    title: String(
+                        format: L10n.string("recap_settings_title", fallback: "%d Watch Recap"),
+                        YearRecapBuilder.defaultTargetYear()
+                    ),
+                    subtitle: L10n.string(
+                        "recap_settings_subtitle",
+                        fallback: "Explore your top movies, series, and Live TV channels"
+                    ),
+                    value: L10n.string("action_open", fallback: "Open"),
+                    accentColor: accentColor
+                ) {
+                    showingRecap = true
+                }
+
                 SettingsToggleRow(
                     title: L10n.string(
                         "tvos_account_sync_watched",
@@ -3900,6 +3918,11 @@ private struct AccountSettingsView: View {
         .onChange(of: iCloudSyncEnabled) { _, newValue in
             ICloudSettingsSyncManager.shared.isEnabled = newValue
         }
+        #if os(tvOS)
+        .fullScreenCover(isPresented: $showingRecap) {
+            YearRecapView(accentColor: accentColor, profileId: activeProfile?.id)
+        }
+        #endif
     }
 
     private var currentBackgroundLabel: String {
@@ -8113,7 +8136,26 @@ private func layoutVisibleHomeCatalogRows() -> [TVHomeCatalogOrder.SnapshotRow] 
             CinemetaCatalogRepository.normalizedManifestURL(from: $0.url)
         }
     )
-    let sourceRows = rows.filter { row in
+    let plexCollections = PlexCollectionStore.loadCollections(in: ProfileSettings.current)
+    let plexCollectionsBySectionID = Dictionary(uniqueKeysWithValues: plexCollections.map { ($0.homeSectionID, $0) })
+    let serverNamesByID = Dictionary(uniqueKeysWithValues: PlexServerStore.loadServers(in: ProfileSettings.current).map { ($0.id, $0.displayName) })
+
+    let sourceRows = rows.compactMap { row -> TVHomeCatalogOrder.SnapshotRow? in
+        if row.id.hasPrefix(TVHomeSection.plexCollectionIdPrefix) {
+            guard let config = plexCollectionsBySectionID[row.id] else { return nil }
+            return TVHomeCatalogOrder.SnapshotRow(
+                id: row.id,
+                title: config.displayTitle,
+                addonName: PlexCollectionStore.addonDisplayName(serverName: serverNamesByID[config.serverID]),
+                addonId: row.addonId,
+                contentType: row.contentType,
+                catalogId: row.catalogId,
+                manifestURL: row.manifestURL,
+                manifestShowInHome: row.manifestShowInHome,
+                settingsKey: row.settingsKey ?? config.homeSectionID,
+                posterShape: row.posterShape
+            )
+        }
         // Snapshots intentionally retain rows across Home reloads. A removed
         // add-on must not remain selectable just because its snapshot survives.
         // Use installed preferences, not network results or enabled-only URLs.
@@ -8121,39 +8163,52 @@ private func layoutVisibleHomeCatalogRows() -> [TVHomeCatalogOrder.SnapshotRow] 
            let rawURL = row.manifestURL,
            let manifestURL = CinemetaCatalogRepository.normalizedManifestURL(from: rawURL),
            !installedManifestURLs.contains(manifestURL) {
-            return false
+            return nil
         }
-        if deletedKeys.contains(row.id) { return false }
-        if let sk = row.settingsKey, deletedKeys.contains(sk) { return false }
-        if deletedKeys.contains(TVHomeCatalogOrder.sectionOrderKey(row.id)) { return false }
+        if deletedKeys.contains(row.id) { return nil }
+        if let sk = row.settingsKey, deletedKeys.contains(sk) { return nil }
+        if deletedKeys.contains(TVHomeCatalogOrder.sectionOrderKey(row.id)) { return nil }
         if let addonId = row.addonId, disabledAddonIDs.contains(addonId) {
-            return false
+            return nil
         }
         if let addonName = row.addonName,
            disabledAddonNames.contains(TVHomeCatalogOrder.normalizedAddonSourceName(addonName)) {
-            return false
+            return nil
         }
         if !isCinemetaActive {
-            if row.addonId == CinemetaCatalogRepository.cinemetaAddonId { return false }
-            if row.settingsKey?.hasPrefix(cinemetaPrefix) == true { return false }
-            if ["movie_top", "series_top", "movie_rating", "series_rating"].contains(row.id) { return false }
+            if row.addonId == CinemetaCatalogRepository.cinemetaAddonId { return nil }
+            if row.settingsKey?.hasPrefix(cinemetaPrefix) == true { return nil }
+            if ["movie_top", "series_top", "movie_rating", "series_rating"].contains(row.id) { return nil }
         }
         let isSimklPlanActive = SimklSettingsStore.isPlanToWatchHomeCatalogsEnabled
             && SimklRuntimeSession.authenticatedState() != nil
         if !isSimklPlanActive {
-            if row.addonId == "simkl" { return false }
-            if row.settingsKey?.hasPrefix("simkl_") == true { return false }
-            if ["addon_simkl_movie_plantowatch", "addon_simkl_series_plantowatch", "simkl_plantowatch_movie", "simkl_plantowatch_series"].contains(row.id) { return false }
+            if row.addonId == "simkl" { return nil }
+            if row.settingsKey?.hasPrefix("simkl_") == true { return nil }
+            if ["addon_simkl_movie_plantowatch", "addon_simkl_series_plantowatch", "simkl_plantowatch_movie", "simkl_plantowatch_series"].contains(row.id) { return nil }
         }
         if row.addonId == AniListService.addonID || row.settingsKey?.hasPrefix(AniListService.addonID + "_") == true {
             // Only the catalogs chosen in AniList Catalogs and MAL Catalogs.
             let catalogID = AniListSettings.homeCatalogID(rowID: row.id, catalogId: row.catalogId)
-            if !AniListSettings.showsHomeRow(catalogId: catalogID) { return false }
+            if !AniListSettings.showsHomeRow(catalogId: catalogID) { return nil }
         }
-        return true
+        return row
     }
 
     var merged = sourceRows
+    if !plexCollections.isEmpty {
+        let existingIDs = Set(merged.map(\.id))
+        for config in plexCollections where !existingIDs.contains(config.homeSectionID) {
+            merged.append(
+                TVHomeCatalogOrder.SnapshotRow(
+                    id: config.homeSectionID,
+                    title: config.displayTitle,
+                    addonName: PlexCollectionStore.addonDisplayName(serverName: serverNamesByID[config.serverID]),
+                    settingsKey: config.homeSectionID
+                )
+            )
+        }
+    }
     if isCinemetaActive {
         // Home normally records these rows after its catalog request completes.
         // Restore their metadata here too, so enabling Cinemeta updates Layout
@@ -15181,6 +15236,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.playerShowEngineSwitch) private var playerShowEngineSwitch = false
     @AppStorage(SettingsKey.playerShowCurrentTime) private var playerShowCurrentTime = true
     @AppStorage(SettingsKey.playerShowFinishTime) private var playerShowFinishTime = true
+    @AppStorage(SettingsKey.playerShowParentalGuide) private var playerShowParentalGuide = true
     @AppStorage(SettingsKey.shuffleAllSeries) private var shuffleAllSeries = false
     @AppStorage(SettingsKey.sceneFeatureEnabled) private var sceneFeatureEnabled = true
 
@@ -15576,6 +15632,17 @@ private struct PlaybackSettingsView: View {
                     title: L10n.string("player_show_finish_time", fallback: "Show estimated finish time"),
                     subtitle: L10n.string("player_show_finish_time_subtitle", fallback: "Show when the current video is expected to finish in the player controls."),
                     isOn: $playerShowFinishTime,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.pbIface, section: "Player interface")
+
+                SettingsToggleRow(
+                    title: L10n.string("player_show_parental_guide", fallback: "Show parental guide"),
+                    subtitle: L10n.string(
+                        "player_show_parental_guide_subtitle",
+                        fallback: "Show content advisories (violence, profanity, nudity, alcohol & drugs) when playback starts."
+                    ),
+                    isOn: $playerShowParentalGuide,
                     accentColor: accentColor
                 )
                 .settingsLeaf(.pbIface, section: "Player interface")
@@ -20207,9 +20274,11 @@ private struct PlexSettingsSection: View {
 
     @ObservedObject private var serverStore = PlexServerStore.shared
     @ObservedObject private var sessionManager = PlexSessionManager.shared
+    @ObservedObject private var collectionStore = PlexCollectionStore.shared
     @State private var isSigningIn = false
     @State private var isChoosingHomeUser = false
     @State private var syncingServer: PlexServerConfig?
+    @State private var collectionsSheetTarget: PlexCollectionsSheetTarget?
     @State private var refreshError: String?
     @AppStorage(SettingsKey.plexLocalRowEnabled) private var showsOnHome = true
 
@@ -20286,6 +20355,20 @@ private struct PlexSettingsSection: View {
                     accentColor: accentColor
                 )
 
+                SettingsActionRow(
+                    title: L10n.string("plex_collections_title", fallback: "Personal Collections"),
+                    subtitle: L10n.string(
+                        "plex_collections_subtitle",
+                        fallback: "Add personal Plex collections as rows on Home, rename them, and set their order"
+                    ),
+                    value: collectionStore.collections.isEmpty
+                        ? L10n.string("common_none", fallback: "None")
+                        : "\(collectionStore.collections.count)",
+                    accentColor: accentColor
+                ) {
+                    collectionsSheetTarget = PlexCollectionsSheetTarget(initialServerID: nil)
+                }
+
                 ForEach(serverStore.servers) { server in
                     PlexServerRow(
                         server: server,
@@ -20295,6 +20378,9 @@ private struct PlexSettingsSection: View {
                         onConnect: { Task { await sessionManager.connect(server) } },
                         onDisconnect: { sessionManager.disconnect(server) },
                         onSync: { syncingServer = server },
+                        onCollections: {
+                            collectionsSheetTarget = PlexCollectionsSheetTarget(initialServerID: server.id)
+                        },
                         onDelete: {
                             sessionManager.disconnect(server)
                             serverStore.remove(server.id)
@@ -20333,7 +20419,16 @@ private struct PlexSettingsSection: View {
             PlexLibrarySelectionSheet(server: server, accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
+        .sheet(item: $collectionsSheetTarget) { target in
+            PlexCollectionsManagerSheet(accentColor: accentColor, initialServerID: target.initialServerID)
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
     }
+}
+
+private struct PlexCollectionsSheetTarget: Identifiable {
+    let id = UUID()
+    let initialServerID: String?
 }
 
 private struct PlexServerRow: View {
@@ -20344,6 +20439,7 @@ private struct PlexServerRow: View {
     let onConnect: () -> Void
     let onDisconnect: () -> Void
     let onSync: () -> Void
+    let onCollections: () -> Void
     let onDelete: () -> Void
 
     @FocusState private var isFocused: Bool
@@ -20387,6 +20483,12 @@ private struct PlexServerRow: View {
                     accentColor: accentColor,
                     enabled: connectionState.isConnected,
                     action: onSync
+                )
+                SMBRowButton(
+                    title: "Collections",
+                    accentColor: accentColor,
+                    enabled: connectionState.isConnected,
+                    action: onCollections
                 )
                 Spacer()
                 SMBDeleteButton(action: onDelete)
@@ -20775,6 +20877,490 @@ private struct PlexLibrarySelectionSheet: View {
                 subtitle: message
             ) { EmptyView() }
         }
+    }
+}
+
+private enum PlexCollectionsManagerFocus: Hashable {
+    case syncAll
+    case refreshBrowse
+    case homeRow(String)
+    case browseRow(String)
+    case close
+}
+
+/// Browse personal collections on connected Plex servers, add them as Home
+/// Screen rows, customize their titles and ordering, and sync changes.
+private struct PlexCollectionsManagerSheet: View {
+    let accentColor: Color
+    let initialServerID: String?
+
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @ObservedObject private var serverStore = PlexServerStore.shared
+    @ObservedObject private var sessionManager = PlexSessionManager.shared
+    @ObservedObject private var collectionStore = PlexCollectionStore.shared
+
+    @State private var selectedServerID: String?
+    @State private var remoteCollectionsByServer: [String: [PlexCollection]] = [:]
+    @State private var loadingServers: Set<String> = []
+    @State private var errorByServer: [String: String] = [:]
+    @State private var syncingCollectionIDs: Set<String> = []
+    @State private var renamingCollectionID: String?
+    @State private var renamingText = ""
+    @FocusState private var focusedControl: PlexCollectionsManagerFocus?
+
+    init(accentColor: Color, initialServerID: String?) {
+        self.accentColor = accentColor
+        self.initialServerID = initialServerID
+        _selectedServerID = State(initialValue: initialServerID)
+    }
+
+    private var browsableServers: [PlexServerConfig] {
+        if let selectedServerID, let match = serverStore.server(id: selectedServerID) {
+            return [match]
+        }
+        return serverStore.servers
+    }
+
+    private var visibleHomeCollections: [PlexHomeCollectionConfig] {
+        if let selectedServerID {
+            return collectionStore.collections.filter { $0.serverID == selectedServerID }
+        }
+        return collectionStore.collections
+    }
+
+    var body: some View {
+        ZStack {
+            Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
+
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        Text("Personal Plex Collections")
+                            .font(.system(size: 36, weight: .bold))
+                            .foregroundColor(.white)
+
+                        if serverStore.servers.count > 1 {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 14) {
+                                    CollectionChipButton(
+                                        title: "All Servers",
+                                        isSelected: selectedServerID == nil
+                                    ) {
+                                        selectedServerID = nil
+                                    }
+                                    ForEach(serverStore.servers) { server in
+                                        CollectionChipButton(
+                                            title: server.displayName,
+                                            isSelected: selectedServerID == server.id
+                                        ) {
+                                            selectedServerID = server.id
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 4)
+                            }
+                            .focusSection()
+                        }
+
+                        homeRowsSection(scrollProxy: scrollProxy)
+                        browseSection
+
+                        HStack {
+                            SMBDialogButton(title: L10n.string("action_close", fallback: "Close"), isPrimary: false) {
+                                dismiss()
+                            }
+                            .focused($focusedControl, equals: .close)
+                            Spacer()
+                        }
+                        .focusSection()
+                    }
+                    .padding(40)
+                }
+            }
+        }
+        .task {
+            await loadAllCollections()
+        }
+    }
+
+    @ViewBuilder
+    private func homeRowsSection(scrollProxy: ScrollViewProxy) -> some View {
+        SettingsGroup(
+            title: "Home Screen Rows",
+            subtitle: "Customize titles and order. Synced collections also appear in Layout › Home Catalogs."
+        ) {
+            if !visibleHomeCollections.isEmpty {
+                let anySyncing = !syncingCollectionIDs.isEmpty
+                    || browsableServers.contains { sessionManager.isSyncingCollections[$0.id] == true }
+                SettingsActionRow(
+                    title: anySyncing ? "Syncing Collections…" : "Sync Collections Now",
+                    subtitle: "Check Plex for added, removed, or updated collection items",
+                    value: anySyncing ? "Syncing…" : L10n.string("jellyfin_sync", fallback: "Sync"),
+                    accentColor: accentColor
+                ) {
+                    Task { await syncVisibleHomeCollections() }
+                }
+                .disabled(anySyncing)
+                .focused($focusedControl, equals: .syncAll)
+            }
+
+            if visibleHomeCollections.isEmpty {
+                SettingsInfoRow(
+                    title: "No Collections Added Yet",
+                    value: "Select any collection below to add it to Home"
+                )
+            } else {
+                let allCollections = collectionStore.collections
+                ForEach(visibleHomeCollections) { config in
+                    let fullIndex = allCollections.firstIndex(where: { $0.id == config.id }) ?? 0
+                    let canMoveUp: Bool = {
+                        if selectedServerID == nil { return fullIndex > 0 }
+                        guard let idx = visibleHomeCollections.firstIndex(where: { $0.id == config.id }) else { return false }
+                        return idx > 0
+                    }()
+                    let canMoveDown: Bool = {
+                        if selectedServerID == nil { return fullIndex < allCollections.count - 1 }
+                        guard let idx = visibleHomeCollections.firstIndex(where: { $0.id == config.id }) else { return false }
+                        return idx < visibleHomeCollections.count - 1
+                    }()
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        PlexHomeCollectionManageRow(
+                            config: config,
+                            serverName: serverStore.servers.count > 1 ? serverStore.server(id: config.serverID)?.displayName : nil,
+                            isSyncing: syncingCollectionIDs.contains(config.id)
+                                || sessionManager.isSyncingCollections[config.serverID] == true,
+                            focus: $focusedControl,
+                            accentColor: accentColor,
+                            canMoveUp: canMoveUp,
+                            canMoveDown: canMoveDown,
+                            onToggle: {
+                                collectionStore.setEnabledOnHome(!config.isEnabledOnHome, forID: config.id)
+                            },
+                            onRename: {
+                                if renamingCollectionID == config.id {
+                                    renamingCollectionID = nil
+                                    renamingText = ""
+                                } else {
+                                    renamingCollectionID = config.id
+                                    renamingText = config.displayTitle
+                                }
+                            },
+                            onDelete: {
+                                removeHomeCollection(config)
+                            },
+                            onMove: { up in
+                                moveHomeCollection(config, up: up, scrollProxy: scrollProxy)
+                            }
+                        )
+
+                        if renamingCollectionID == config.id {
+                            HStack(spacing: 14) {
+                                SettingsTextFieldRow(
+                                    title: "Rename Collection Row",
+                                    subtitle: "Custom title shown on Home",
+                                    placeholder: config.plexTitle,
+                                    text: $renamingText,
+                                    fieldWidth: 460,
+                                    onCommit: { commitRename(config.id) }
+                                )
+                                AddonReorderButton(systemImage: "checkmark", disabled: false) {
+                                    commitRename(config.id)
+                                }
+                                if config.customTitle != nil {
+                                    AddonReorderButton(systemImage: "arrow.uturn.backward", disabled: false) {
+                                        collectionStore.setCustomTitle(nil, forID: config.id)
+                                        renamingCollectionID = nil
+                                        renamingText = ""
+                                    }
+                                }
+                                AddonReorderButton(systemImage: "xmark", disabled: false) {
+                                    renamingCollectionID = nil
+                                    renamingText = ""
+                                }
+                            }
+                            .padding(.leading, 20)
+                        }
+                    }
+                    .id(config.id)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var browseSection: some View {
+        SettingsGroup(
+            title: "Browse Server Collections",
+            subtitle: "Select collections from your connected Plex servers to display on Home"
+        ) {
+            SettingsActionRow(
+                title: "Refresh Server Collections",
+                subtitle: "Reload collection lists from connected Plex servers",
+                value: loadingServers.isEmpty
+                    ? L10n.string("settings_refresh_action", fallback: "Refresh")
+                    : "Loading…",
+                accentColor: accentColor
+            ) {
+                Task { await loadAllCollections() }
+            }
+            .focused($focusedControl, equals: .refreshBrowse)
+
+            if browsableServers.isEmpty {
+                SettingsInfoRow(
+                    title: "No Plex Servers",
+                    value: "Sign in and connect a server first"
+                )
+            } else {
+                ForEach(browsableServers) { server in
+                    serverBrowseContent(for: server)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func serverBrowseContent(for server: PlexServerConfig) -> some View {
+        let state = sessionManager.connectionState(for: server.id)
+        if !state.isConnected {
+            SettingsActionRow(
+                title: server.displayName,
+                subtitle: "Server is not connected. Connect to browse its collections.",
+                value: state == .connecting
+                    ? L10n.string("smb_connecting", fallback: "Connecting…")
+                    : L10n.string("smb_connect", fallback: "Connect"),
+                accentColor: accentColor
+            ) {
+                Task {
+                    await sessionManager.connect(server)
+                    await loadCollections(for: server)
+                }
+            }
+        } else if loadingServers.contains(server.id) && remoteCollectionsByServer[server.id] == nil {
+            SettingsInfoRow(
+                title: server.displayName,
+                value: "Loading collections…"
+            )
+        } else if let error = errorByServer[server.id], remoteCollectionsByServer[server.id] == nil {
+            SettingsActionRow(
+                title: server.displayName,
+                subtitle: error,
+                value: "Retry",
+                accentColor: accentColor
+            ) {
+                Task { await loadCollections(for: server) }
+            }
+        } else {
+            let collections = remoteCollectionsByServer[server.id] ?? []
+            if collections.isEmpty {
+                SettingsInfoRow(
+                    title: server.displayName,
+                    value: "No collections found"
+                )
+            } else {
+                ForEach(collections) { collection in
+                    let configID = PlexHomeCollectionConfig.configID(serverID: server.id, ratingKey: collection.ratingKey)
+                    let isAdded = collectionStore.contains(serverID: server.id, ratingKey: collection.ratingKey)
+                    let isSyncing = syncingCollectionIDs.contains(configID)
+                    SettingsActionRow(
+                        title: collection.title,
+                        subtitle: browseSubtitle(for: collection, server: server),
+                        value: isSyncing ? "Syncing…" : (isAdded ? "Added" : "Add"),
+                        accentColor: accentColor
+                    ) {
+                        toggleCollection(collection, server: server, currentlyAdded: isAdded)
+                    }
+                    .focused($focusedControl, equals: .browseRow(configID))
+                }
+            }
+        }
+    }
+
+    private func browseSubtitle(for collection: PlexCollection, server: PlexServerConfig) -> String {
+        var parts: [String] = []
+        if serverStore.servers.count > 1 {
+            parts.append(server.displayName)
+        }
+        parts.append(collection.libraryName)
+        if let count = collection.childCount {
+            parts.append(count == 1 ? "1 title" : "\(count) titles")
+        }
+        if collection.smart {
+            parts.append("Smart")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func loadAllCollections() async {
+        for server in browsableServers {
+            await loadCollections(for: server)
+        }
+    }
+
+    private func loadCollections(for server: PlexServerConfig) async {
+        guard sessionManager.connectionState(for: server.id).isConnected else { return }
+        loadingServers.insert(server.id)
+        errorByServer[server.id] = nil
+        defer { loadingServers.remove(server.id) }
+        do {
+            let fetched = try await sessionManager.fetchCollections(forServerID: server.id)
+            remoteCollectionsByServer[server.id] = fetched
+        } catch {
+            errorByServer[server.id] = error.localizedDescription
+        }
+    }
+
+    private func toggleCollection(_ collection: PlexCollection, server: PlexServerConfig, currentlyAdded: Bool) {
+        let configID = PlexHomeCollectionConfig.configID(serverID: server.id, ratingKey: collection.ratingKey)
+        if currentlyAdded {
+            if renamingCollectionID == configID {
+                renamingCollectionID = nil
+                renamingText = ""
+            }
+            collectionStore.remove(serverID: server.id, ratingKey: collection.ratingKey)
+        } else {
+            collectionStore.add(collection, serverID: server.id)
+            syncingCollectionIDs.insert(configID)
+            Task { @MainActor in
+                await sessionManager.syncCollection(serverID: server.id, ratingKey: collection.ratingKey)
+                syncingCollectionIDs.remove(configID)
+            }
+        }
+    }
+
+    private func commitRename(_ id: String) {
+        collectionStore.setCustomTitle(renamingText, forID: id)
+        renamingCollectionID = nil
+        renamingText = ""
+    }
+
+    private func removeHomeCollection(_ config: PlexHomeCollectionConfig) {
+        if renamingCollectionID == config.id {
+            renamingCollectionID = nil
+            renamingText = ""
+        }
+        let visible = visibleHomeCollections
+        if let index = visible.firstIndex(where: { $0.id == config.id }) {
+            let neighbor = visible.dropFirst(index + 1).first ?? visible.prefix(index).last
+            focusedControl = neighbor.map { .homeRow($0.id) } ?? .refreshBrowse
+        }
+        collectionStore.remove(id: config.id)
+    }
+
+    private func moveHomeCollection(_ config: PlexHomeCollectionConfig, up: Bool, scrollProxy: ScrollViewProxy) {
+        if renamingCollectionID == config.id {
+            renamingCollectionID = nil
+            renamingText = ""
+        }
+        if selectedServerID == nil {
+            collectionStore.move(id: config.id, up: up)
+        } else {
+            let visible = visibleHomeCollections
+            guard let visibleIndex = visible.firstIndex(where: { $0.id == config.id }) else { return }
+            let targetVisibleIndex = up ? visibleIndex - 1 : visibleIndex + 1
+            guard visible.indices.contains(targetVisibleIndex),
+                  let currentIndex = collectionStore.collections.firstIndex(where: { $0.id == config.id }),
+                  let targetIndex = collectionStore.collections.firstIndex(where: { $0.id == visible[targetVisibleIndex].id }) else { return }
+            let stepUp = targetIndex < currentIndex
+            var cursor = currentIndex
+            while cursor != targetIndex {
+                collectionStore.move(at: cursor, up: stepUp)
+                cursor += stepUp ? -1 : 1
+            }
+        }
+        Task { @MainActor in
+            await Task.yield()
+            withAnimation(.easeInOut(duration: 0.15)) {
+                scrollProxy.scrollTo(config.id, anchor: .center)
+            }
+        }
+    }
+
+    private func syncVisibleHomeCollections() async {
+        let serverIDs = Set(visibleHomeCollections.map(\.serverID))
+        for serverID in serverIDs where sessionManager.connectionState(for: serverID).isConnected {
+            await sessionManager.syncCollections(forServerID: serverID, force: true)
+        }
+    }
+}
+
+private struct PlexHomeCollectionManageRow: View {
+    let config: PlexHomeCollectionConfig
+    let serverName: String?
+    let isSyncing: Bool
+    let focus: FocusState<PlexCollectionsManagerFocus?>.Binding
+    let accentColor: Color
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let onToggle: () -> Void
+    let onRename: () -> Void
+    let onDelete: () -> Void
+    let onMove: (Bool) -> Void
+
+    private var isFocused: Bool { focus.wrappedValue == .homeRow(config.id) }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Button(action: onToggle) {
+                SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(config.displayTitle)
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(config.isEnabledOnHome ? .white : .white.opacity(0.46))
+                            .lineLimit(1)
+
+                        Text(subtitleText)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.white.opacity(config.isEnabledOnHome ? 0.56 : 0.36))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 20)
+
+                    Text(statusText)
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(config.isEnabledOnHome ? .white.opacity(0.75) : .white.opacity(0.42))
+                        .lineLimit(1)
+                }
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focused(focus, equals: .homeRow(config.id))
+            .focusEffectDisabledIfAvailable()
+            .entryLockable()
+
+            AddonReorderButton(systemImage: "pencil", disabled: false, action: onRename)
+            AddonReorderButton(systemImage: "trash", disabled: false, action: onDelete)
+            AddonReorderButton(systemImage: "chevron.up", disabled: !canMoveUp) { onMove(true) }
+            AddonReorderButton(systemImage: "chevron.down", disabled: !canMoveDown) { onMove(false) }
+        }
+    }
+
+    private var subtitleText: String {
+        var parts: [String] = []
+        if let custom = config.customTitle, !custom.isEmpty, custom != config.plexTitle {
+            parts.append("Plex: \(config.plexTitle)")
+        }
+        if let serverName, !serverName.isEmpty {
+            parts.append(serverName)
+        }
+        parts.append(config.libraryName)
+        if let count = config.itemCount {
+            parts.append(count == 1 ? "1 title" : "\(count) titles")
+        }
+        if config.smart {
+            parts.append("Smart")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var statusText: String {
+        if isSyncing { return "Syncing…" }
+        return config.isEnabledOnHome
+            ? L10n.string("settings_fusion_badge_url_active", fallback: "Active")
+            : L10n.string("tvos_settings_disabled", fallback: "Disabled")
     }
 }
 
@@ -23788,6 +24374,8 @@ private struct HomeCatalogOrderSection: View {
     /// Kept beside `rows` rather than re-read per redraw: each read decodes two
     /// JSON blobs out of the profile's settings.
     @State private var enabledByRowId: [String: Bool] = [:]
+    @State private var renamingRowID: String?
+    @State private var renamingRowText = ""
 
     var body: some View {
         SettingsGroup(title: L10n.string("tvos_settings_home_catalogs", fallback: "Home Catalogs"), subtitle: L10n.string("tvos_settings_controls_catalog_and_collection_row_orde_b7069193", fallback: "Controls catalog and collection row order on Home")) {
@@ -23835,21 +24423,73 @@ private struct HomeCatalogOrderSection: View {
                 SettingsInfoRow(title: L10n.string("tvos_settings_no_rows_recorded_yet", fallback: "No rows recorded yet"), value: L10n.string("tvos_settings_open_home_once", fallback: "Open Home once"))
             } else {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                    HomeCatalogOrderRow(
-                        rowID: row.id,
-                        focus: $focusedControl,
-                        title: row.title,
-                        addonName: row.addonName,
-                        isEnabled: enabledByRowId[row.id] ?? true,
-                        canToggle: row.settingsKey != nil,
-                        accentColor: accentColor,
-                        canMoveUp: !followAddonCatalogOrder && index > 0,
-                        canMoveDown: !followAddonCatalogOrder && index < rows.count - 1,
-                        canDelete: row.settingsKey != nil,
-                        onToggle: { setEnabled(row, isEnabled: !(enabledByRowId[row.id] ?? true)) },
-                        onDelete: row.settingsKey != nil ? { deleteRow(row) } : nil,
-                        onMove: { up in move(index, up: up) }
-                    )
+                    let isPlexCollection = row.id.hasPrefix(TVHomeSection.plexCollectionIdPrefix)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HomeCatalogOrderRow(
+                            rowID: row.id,
+                            focus: $focusedControl,
+                            title: row.title,
+                            addonName: row.addonName,
+                            isEnabled: enabledByRowId[row.id] ?? true,
+                            canToggle: row.settingsKey != nil,
+                            accentColor: accentColor,
+                            canMoveUp: !followAddonCatalogOrder && index > 0,
+                            canMoveDown: !followAddonCatalogOrder && index < rows.count - 1,
+                            canDelete: row.settingsKey != nil,
+                            onToggle: { setEnabled(row, isEnabled: !(enabledByRowId[row.id] ?? true)) },
+                            onRename: isPlexCollection ? {
+                                if renamingRowID == row.id {
+                                    renamingRowID = nil
+                                    renamingRowText = ""
+                                } else {
+                                    renamingRowID = row.id
+                                    renamingRowText = row.title
+                                }
+                            } : nil,
+                            onDelete: row.settingsKey != nil ? {
+                                if renamingRowID == row.id {
+                                    renamingRowID = nil
+                                    renamingRowText = ""
+                                }
+                                deleteRow(row)
+                            } : nil,
+                            onMove: { up in
+                                if renamingRowID == row.id {
+                                    renamingRowID = nil
+                                    renamingRowText = ""
+                                }
+                                move(index, up: up)
+                            }
+                        )
+
+                        if isPlexCollection && renamingRowID == row.id {
+                            let plexTitle = PlexCollectionStore.shared.config(forSectionID: row.id)?.plexTitle ?? row.title
+                            HStack(spacing: 14) {
+                                SettingsTextFieldRow(
+                                    title: "Rename Row",
+                                    subtitle: "Custom title on Home",
+                                    placeholder: plexTitle,
+                                    text: $renamingRowText,
+                                    fieldWidth: 460,
+                                    onCommit: { saveRenamedPlexCollection(sectionID: row.id) }
+                                )
+                                AddonReorderButton(systemImage: "checkmark", disabled: false) {
+                                    saveRenamedPlexCollection(sectionID: row.id)
+                                }
+                                AddonReorderButton(systemImage: "arrow.uturn.backward", disabled: false) {
+                                    PlexCollectionStore.shared.setCustomTitle(nil, forSectionID: row.id)
+                                    renamingRowID = nil
+                                    renamingRowText = ""
+                                    reload()
+                                }
+                                AddonReorderButton(systemImage: "xmark", disabled: false) {
+                                    renamingRowID = nil
+                                    renamingRowText = ""
+                                }
+                            }
+                            .padding(.leading, 20)
+                        }
+                    }
                     .id(row.id)
                 }
             }
@@ -23898,6 +24538,16 @@ private struct HomeCatalogOrderSection: View {
         .onReceive(NotificationCenter.default.publisher(for: TVHomeCatalogOrder.snapshotChangedNotification).receive(on: RunLoop.main)) { _ in
             reload()
         }
+        .onReceive(NotificationCenter.default.publisher(for: PlexCollectionStore.changedNotification).receive(on: RunLoop.main)) { _ in
+            reload()
+        }
+    }
+
+    private func saveRenamedPlexCollection(sectionID: String) {
+        PlexCollectionStore.shared.setCustomTitle(renamingRowText, forSectionID: sectionID)
+        renamingRowID = nil
+        renamingRowText = ""
+        reload()
     }
 
     private func reload() {
@@ -23968,6 +24618,7 @@ private struct HomeCatalogOrderRow: View {
     let canMoveDown: Bool
     var canDelete: Bool = true
     let onToggle: () -> Void
+    var onRename: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     let onMove: (Bool) -> Void
 
@@ -24004,6 +24655,9 @@ private struct HomeCatalogOrderRow: View {
             .focusEffectDisabledIfAvailable()
             .entryLockable()
 
+            if let onRename {
+                AddonReorderButton(systemImage: "pencil", disabled: false, action: onRename)
+            }
             if let onDelete {
                 AddonReorderButton(systemImage: "trash", disabled: !canDelete, action: onDelete)
             }

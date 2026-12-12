@@ -243,7 +243,10 @@ class PlayerViewModel: ObservableObject {
             if status == .playing {
                 tryPresentContentWarningsIfReady()
             }
-            if status != oldValue { reportTrackingAddonState() }
+            if status != oldValue {
+                reportTrackingAddonState()
+                watchSessionRecorder.setPlaying(status == .playing)
+            }
             if case .error = status, oldValue != status {
                 PlaybackTimelineRecorder.record(.playbackError, engine: activeEngineKind)
             }
@@ -267,6 +270,7 @@ class PlayerViewModel: ObservableObject {
     }
     private var scenePauseIntentPending = false
     private let trackingAddonReporter = TrackingAddonPlaybackReporter()
+    let watchSessionRecorder = ActiveWatchSessionRecorder()
 
     /// The item Stremio tracking add-ons receive events for: the episode's video
     /// id for series (e.g. `tt0898266:9:17`), the meta id for movies.
@@ -620,6 +624,8 @@ class PlayerViewModel: ObservableObject {
 
     private var pollTimer: Timer?
     private var controlsHideTimer: Timer?
+    private let isPlayerParentalGuideEnabled: @MainActor () -> Bool
+    private let contentWarningsLoader: (String) async -> [PlayerContentWarning]
     private var contentWarningsTask: Task<Void, Never>?
     private var contentWarningsIdentity: String?
     private var contentWarningsCandidateSignature: String?
@@ -668,7 +674,7 @@ class PlayerViewModel: ObservableObject {
     /// Episode being played, parsed from the subtitle line ("S1 · E3 · Title")
     /// DetailsScreen builds; nil for movies/trailers. Persisted with Continue
     /// Watching so the Home hero can say which episode is in progress.
-    private var activeEpisodeNumbers: (season: Int, episode: Int)?
+    private(set) var activeEpisodeNumbers: (season: Int, episode: Int)?
     private var pendingResumeSeconds: Double?
     private var didApplyResume = false
     var pendingExternalSubtitles: [NuvioSubtitle] = []
@@ -960,12 +966,18 @@ class PlayerViewModel: ObservableObject {
         scrubThumbnailProvider: (any ScrubThumbnailProviding)? = nil,
         pauseOverlayDelaySeconds: TimeInterval = 15,
         sceneCoordinator suppliedSceneCoordinator: SceneCoordinator? = nil,
-        postPlayController suppliedPostPlayController: PostPlayRecommendationController? = nil
+        postPlayController suppliedPostPlayController: PostPlayRecommendationController? = nil,
+        isPlayerParentalGuideEnabled: @escaping @MainActor () -> Bool = { PlayerParentalGuideSettings.isEnabled() },
+        contentWarningsLoader: @escaping (String) async -> [PlayerContentWarning] = { imdbID in
+            await ContentWarningsRepository.shared.warnings(for: imdbID)
+        }
     ) {
         self.adoptsPictureInPictureSession = adoptsPictureInPictureSession
         suppliedScrubThumbnailProvider = scrubThumbnailProvider
         self.suppliedSceneCoordinator = suppliedSceneCoordinator
         self.postPlayController = suppliedPostPlayController ?? PostPlayRecommendationController()
+        self.isPlayerParentalGuideEnabled = isPlayerParentalGuideEnabled
+        self.contentWarningsLoader = contentWarningsLoader
         self.pauseOverlayDelaySeconds = max(0, pauseOverlayDelaySeconds)
         // A PiP restore creates this view model after the app has already
         // dismissed the original PlayerView. Adopt the retained coordinator
@@ -1104,6 +1116,12 @@ class PlayerViewModel: ObservableObject {
         }
         aetherController?.onAwaitingDisplaySwitchChanged = { [weak self] _ in
             self?.updateLoadingStepMessage()
+        }
+        aetherController?.onDynamicRangeStateChanged = { [weak self] in
+            guard let self else { return }
+            if self.isPlaybackDebugEnabled {
+                self.updatePlaybackDebugHUD(from: self.engine, force: true)
+            }
         }
         aetherController?.subtitleTranslationState.onFirstOutcome = { [weak self] outcome in
             self?.handleAISubtitleTranslationOutcome(outcome)
@@ -1654,7 +1672,7 @@ class PlayerViewModel: ObservableObject {
             ),
             isAnime: isAnime,
             isLiveStream: isLiveStream,
-            isSports: activeMeta?.isSports ?? false,
+            isSports: isLiveStream && (activeMeta?.isSports ?? false),
             autoplay: watchPartyPlayerBridge == nil,
             playbackRate: playbackSpeed.rawValue,
             aspectMode: aspectMode,
@@ -1770,13 +1788,15 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    private static func isLiveStream(meta: NuvioMeta, url: URL?) -> Bool {
+    static func isLiveStream(meta: NuvioMeta, url: URL?) -> Bool {
         let lowerId = meta.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lowerId.hasPrefix("catchup:") { return false }
         if isLiveContentType(meta.type) { return true }
+        let typeLower = meta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let id = lowerId
-        if id.hasPrefix("iptv:") || id.hasPrefix("live:") || id.hasPrefix("channel:") || id.hasPrefix("stream:")
-            || id.hasPrefix("pp-live:") || id.contains("cdnlive") || id.contains("daddylive") || id.contains("streamed.pk") || id.contains("nuvio_sport") {
+        if (typeLower == "tv" && id.contains("sport"))
+            || id.hasPrefix("iptv:") || id.hasPrefix("live:") || id.hasPrefix("channel:") || id.hasPrefix("stream:")
+            || id.hasPrefix("streamed:") || id.hasPrefix("pp-live:") || id.contains("cdnlive") || id.contains("daddylive") || id.contains("streamed.pk") || id.contains("nuvio_sport") {
             return true
         }
         var name = meta.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1789,7 +1809,7 @@ class PlayerViewModel: ObservableObject {
         }
         // Only the resource path is a live hint. Hostnames, tokens and fragments are not.
         if let path = url?.path.lowercased() {
-            if path.contains("/live/") || path.contains("/iptv/") || path.contains("live.m3u8") || path.contains("cdnlive") {
+            if path.contains("/live/") || path.contains("/iptv/") || path.contains("live.m3u8") || path.contains("cdnlive") || path.contains("nuvio_sport") {
                 return true
             }
         }
@@ -1961,6 +1981,7 @@ class PlayerViewModel: ObservableObject {
             self.currentEpisodeVideo = nil
         }
         reconcileContentWarningsForCurrentItem()
+        beginWatchSessionRecordingIfTrackable(meta: meta, isStandalone: isStandalonePlaybackSession)
         if !isStandalonePlaybackSession {
             let completionIdentity = playbackCompletionIdentity(for: meta)
             if beginsNewPlaybackCompletionSession {
@@ -2324,16 +2345,20 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func reconcileContentWarningsForCurrentItem() {
-        guard !didShutdown, let meta = activeMeta else {
-            contentWarningsGeneration &+= 1
-            contentWarningsTask?.cancel()
-            contentWarningsTask = nil
-            contentWarningsIdentity = nil
-            contentWarningsCandidateSignature = nil
-            contentWarnings = []
-            showContentWarnings = false
-            didPresentContentWarningsForIdentity = false
+    private func resetContentWarningsState() {
+        contentWarningsGeneration &+= 1
+        contentWarningsTask?.cancel()
+        contentWarningsTask = nil
+        contentWarningsIdentity = nil
+        contentWarningsCandidateSignature = nil
+        contentWarnings = []
+        showContentWarnings = false
+        didPresentContentWarningsForIdentity = false
+    }
+
+    func reconcileContentWarningsForCurrentItem() {
+        guard !didShutdown, isPlayerParentalGuideEnabled(), let meta = activeMeta else {
+            resetContentWarningsState()
             return
         }
 
@@ -2379,6 +2404,7 @@ class PlayerViewModel: ObservableObject {
             didPresentContentWarningsForIdentity = false
         }
 
+        let loader = contentWarningsLoader
         contentWarningsTask = Task { [weak self] in
             guard let self else { return }
             var triedIMDbIDs = Set<String>()
@@ -2386,7 +2412,7 @@ class PlayerViewModel: ObservableObject {
             for imdbID in directIMDbIDs {
                 guard self.isCurrentContentWarningsRequest(identity: identity, generation: generation) else { return }
                 guard triedIMDbIDs.insert(imdbID).inserted else { continue }
-                let warnings = await ContentWarningsRepository.shared.warnings(for: imdbID)
+                let warnings = await loader(imdbID)
                 guard self.isCurrentContentWarningsRequest(identity: identity, generation: generation) else { return }
                 guard !warnings.isEmpty else { continue }
                 self.contentWarnings = warnings
@@ -2410,7 +2436,7 @@ class PlayerViewModel: ObservableObject {
                             continue
                         }
 
-                        let warnings = await ContentWarningsRepository.shared.warnings(for: imdbID)
+                        let warnings = await loader(imdbID)
                         guard self.isCurrentContentWarningsRequest(identity: identity, generation: generation) else { return }
                         guard !warnings.isEmpty else { continue }
                         self.contentWarnings = warnings
@@ -2458,6 +2484,7 @@ class PlayerViewModel: ObservableObject {
 
     private func tryPresentContentWarningsIfReady() {
         guard !didShutdown,
+              isPlayerParentalGuideEnabled(),
               !didPresentContentWarningsForIdentity,
               !contentWarnings.isEmpty,
               status == .playing,
@@ -3532,7 +3559,7 @@ class PlayerViewModel: ObservableObject {
         loadWatchdogTask?.cancel()
         loadWatchdogTask = nil
         guard !isStandalonePlaybackSession,
-              reloadCurrentStream != nil || isLiveStream || activeMeta?.isSports == true,
+              reloadCurrentStream != nil || isLiveStream,
               sessionCoordinator.lastLoadError == nil else { return }
         currentLoadStarted = false
         let targetURL = activeStreamURL
@@ -3601,7 +3628,7 @@ class PlayerViewModel: ObservableObject {
                 self.status = .error("The stream did not start within \(elapsedTimeout) seconds.")
                 return
             }
-            if (self.isLiveStream || self.activeMeta?.isSports == true),
+            if self.isLiveStream,
                self.sessionCoordinator.requestLiveStartupFallback(generation: targetGeneration) {
                 self.activeEngineKind = self.sessionCoordinator.activeBackend
                 self.currentLoadStarted = false
@@ -4780,6 +4807,7 @@ class PlayerViewModel: ObservableObject {
         }
 
         updatePlaybackDebugHUD(from: c)
+        updateWatchSessionProgress()
         if showScenePanel {
             let scenePlaybackInfo = buildScenePlaybackInfo()
             if sceneViewModel.playbackInfo != scenePlaybackInfo {
@@ -5564,6 +5592,7 @@ class PlayerViewModel: ObservableObject {
             return
         }
         trackingAddonReporter.stop(timingFor: trackingAddonItem, currentTime: time.current, duration: time.duration)
+        watchSessionRecorder.flush()
         PlexPlaybackSync.shared.report(.stopped, url: activeStreamURL, currentTime: time.current, duration: time.duration)
         rememberManualSourceIfReady(refreshTimestamp: true)
         detachWatchPartyPlayerBridge()
@@ -5571,14 +5600,7 @@ class PlayerViewModel: ObservableObject {
         didShutdown = true
         resetAudioSync()
         resetGeneratedSubtitles()
-        contentWarningsGeneration &+= 1
-        contentWarningsTask?.cancel()
-        contentWarningsTask = nil
-        contentWarningsIdentity = nil
-        contentWarningsCandidateSignature = nil
-        contentWarnings = []
-        showContentWarnings = false
-        didPresentContentWarningsForIdentity = false
+        resetContentWarningsState()
         PlaybackTimelineRecorder.record(.playbackStopRequested, engine: activeEngineKind)
         pollTimer?.invalidate()
         pollTimer = nil
@@ -9796,26 +9818,18 @@ class PlayerViewModel: ObservableObject {
             tvSupportsHDR = false
         }
 
-        let engineOutputFormat = aether?.engine.videoFormat
+        let engineDynamicRangeState = aether?.engine.dynamicRangeState
         let dynamicRangeReport = reportedValue([debug?.dynamicRange, debug?.hdr]) ?? hdrRaw
         let effectiveHDRRaw = dynamicRangeReport
             .components(separatedBy: "→")
             .last?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? dynamicRangeReport
         let dynamicRange: String
-        if let engineOutputFormat {
-            switch engineOutputFormat {
-            case .hdr10Plus:
-                dynamicRange = isDV ? "Dolby Vision → HDR10+" : "HDR10+"
-            case .hdr10:
-                dynamicRange = isDV ? "Dolby Vision → HDR10" : "HDR10"
-            case .hlg:
-                dynamicRange = isDV ? "Dolby Vision → HLG" : "HLG"
-            case .sdr:
-                dynamicRange = isDV ? "Dolby Vision → SDR" : "SDR"
-            case .dolbyVision:
-                dynamicRange = "Dolby Vision"
-            }
+        if let engineDynamicRangeState {
+            dynamicRange = AetherPlaybackController.sceneDynamicRangeLabel(
+                engineDynamicRangeState,
+                isDolbyVisionSource: isDV
+            )
         } else if isDV {
             if effectiveHDRRaw.localizedCaseInsensitiveContains("HDR10+") {
                 dynamicRange = "Dolby Vision → HDR10+"

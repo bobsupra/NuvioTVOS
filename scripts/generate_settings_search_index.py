@@ -108,6 +108,108 @@ PAGE_TITLES = {
     "weTrakr": (None, "WeTrakr"),
 }
 
+# Synonyms, abbreviations, and related terms not present in visible row/group text.
+# Keyed by title localization key (or `titleText` when `title` is None).
+KEYWORDS: dict[str, list[str]] = {
+    # Live TV / IPTV
+    "nav_live_tv": ["iptv", "livetv", "m3u", "m3u8", "xtream", "stalker", "epg", "xmltv", "tv guide", "live channels"],
+    "iptv_show_home_row": ["iptv", "livetv", "m3u", "m3u8", "xtream", "stalker", "epg", "portal", "vod", "channels"],
+    # Account & Profiles
+    "profile_pin_title": ["passcode", "password", "parental", "security"],
+    "tvos_account_icloud_sync": ["backup", "restore"],
+    # Appearance
+    "appearance_amoled_mode": ["oled", "dark mode", "theme", "pure black"],
+    "appearance_amoled_surfaces_mode": ["oled", "dark mode", "theme"],
+    "tvos_appearance_app_background": ["theme", "dark mode", "wallpaper"],
+    "tvos_appearance_focus_outline": ["accent", "highlight", "border"],
+    "appearance_language": ["locale", "translation", "translations"],
+    "appearance_font": ["typeface", "typography"],
+    "settings_top_navigation": ["tabs", "tab bar", "menu"],
+    "settings_nuvio_rail": ["rail", "dock", "navigation"],
+    "tvos_settings_custom_poster_url": ["rpdb", "top posters", "pictorium", "artwork"],
+    "tvos_settings_nuvio_branding": ["app icon", "launch screen", "splash", "logo"],
+    "tvos_settings_double_back_to_exit": ["quit", "exit app", "confirm exit"],
+    # Layout & Discovery
+    "tvos_layout_layout": ["home screen", "grid view", "modern", "compact"],
+    "tvos_layout_hero": ["banner", "featured"],
+    "layout_ambient_mode": ["screensaver", "idle", "slideshow"],
+    "tvos_layout_search_style": ["keyboard", "netflix", "classic", "native", "grid"],
+    "tvos_settings_topshelf_group": ["apple tv home", "dock", "shelf"],
+    "tvos_settings_topshelf_enabled": ["top shelf", "apple tv home", "dock", "shelf"],
+    "tmdb_collections_title": ["folders", "groups", "import", "export"],
+    "tvos_settings_stream_list": ["sources", "links", "picker", "badges"],
+    "tvos_settings_nuvio_badges": ["hdr", "4k", "quality"],
+    "tvos_settings_details_parental_guide": ["age rating", "content warning", "advisory", "kids"],
+    "tvos_settings_episode_spoilers": ["blur", "unwatched"],
+    # Integrations
+    "jellyfin_add_server": ["jellyfin", "emby", "media server", "self-hosted"],
+    "smb_group_title": ["samba", "cifs", "network share", "lan"],
+    "smb_add_server": ["smb", "samba", "cifs", "nas", "network share", "lan"],
+    "usenet_group_title": ["nzb", "newsgroups", "sabnzbd", "nzbget"],
+    "usenet_add_server": ["usenet", "nzb", "newsgroups", "sabnzbd", "nzbget"],
+    "usenet_disk_read_ahead_title": ["usenet", "nzb", "cache", "buffer"],
+    "usenet_disk_read_ahead_size_title": ["usenet", "nzb", "cache"],
+    "usenet_disk_read_ahead_custom_title": ["usenet", "nzb", "cache"],
+    "tvos_settings_p2p_title": ["torrent", "torrents", "magnet", "dht", "seed", "peer"],
+    "tvos_settings_p2p_enabled_title": ["torrent", "torrents", "magnet", "dht", "p2p"],
+    "tvos_integrations_debrid": ["real-debrid", "realdebrid", "rd", "torbox", "premiumize", "cached"],
+    "tvos_settings_real_debrid": ["realdebrid", "rd", "debrid"],
+    "tvos_settings_plugins": ["javascript", "js", "scrapers", "extensions", "cloudstream", "cs3"],
+    "cs3_settings_title": ["cs3", "extensions", "scrapers", "plugins"],
+    "cs3_settings_runtime": ["cs3", "cloudstream"],
+    "cs3_settings_log": ["cs3", "cloudstream"],
+    "tvos_settings_add_ons": ["stremio", "addons", "manifest"],
+    "AIOStreams": ["aio", "node", "nodejs", "stremio", "addons"],
+    "settings_ai_subtitles_title": ["translate", "translation", "gemini", "openrouter", "llm"],
+    "settings_ai_subtitles_action_title": ["translate", "translation", "gemini", "openrouter", "llm"],
+    "settings_anime_integrations": ["anilist", "mal", "myanimelist", "kitsu"],
+    "settings_mal_enable": ["mal", "anime"],
+    "settings_tmdb_title": ["themoviedb", "metadata", "api key"],
+    "settings_mdblist_ratings_title": ["imdb", "rotten tomatoes", "metacritic", "letterboxd", "trakt", "scores"],
+    "nav_surprise_me": ["recommendations", "discover", "random", "for you"],
+    # Playback
+    "tvos_settings_player_engine": ["aether", "aetherengine", "mpv", "mpvkit", "avplayer", "decoder", "video player"],
+    "tvos_settings_external_player": ["infuse", "vlc", "outplayer", "senplayer"],
+    "tvos_settings_frame_rate_matching": ["fps", "hz", "24p", "refresh rate", "judder", "afr", "match content"],
+    "tvos_settings_audio_video_processing": ["hdr", "tone mapping", "loudness", "binaural", "atmos", "dts", "earc"],
+    "tvos_settings_truehd_spatial_audio": ["truehd", "atmos", "dtsx", "dts", "surround", "lpcm", "earc", "5.1", "7.1"],
+    "tvos_settings_binaural_audio": ["airpods", "bluetooth", "hrtf", "headphones"],
+    "tvos_settings_loudness_normalizer": ["volume", "night mode", "reduce loud sounds", "lufs", "ebu"],
+    "tvos_settings_hdr10_tone_mapping": ["hdr", "nits", "brightness", "bt2390"],
+    "tvos_settings_upscale_scaler": ["anime4k", "metalfx", "lanczos", "4k", "sharpen"],
+    "tvos_settings_sw_path_hw_decode": ["videotoolbox", "hwdec", "hevc", "h264", "av1"],
+    "tvos_settings_ass_ssa_override": ["libass", "styled subtitles", "anime subtitles"],
+    "tvos_settings_generated_subtitles": ["speech", "speech to text", "stt", "whisper", "transcribe", "auto captions", "aetherengine"],
+    "tvos_settings_insight_sections": ["x-ray", "xray", "cast", "actors", "trivia"],
+    "tvos_playback_player_buttons": ["transport controls", "osd", "pip", "picture in picture", "speed"],
+    "tvos_settings_chapters_skip": ["skip intro", "skip credits", "introdb", "aniskip"],
+    "auto_skip_intro": ["skip intro", "introdb", "aniskip"],
+    "auto_skip_movie_credits": ["skip credits"],
+    "tvos_settings_auto_play_next_episode": ["binge", "up next"],
+    "player_show_finish_time": ["ends at", "end time", "finish time"],
+    "player_show_parental_guide": ["tmdb", "imdb", "parental rating", "parental guide", "content warning", "advisory", "age rating"],
+    "tvos_playback_preferred_subtitle": ["captions", "cc"],
+    "tvos_settings_buffer_profile": ["cache", "network", "preload", "stutter"],
+    # Subtitle Style
+    "subtitle_style_presets": ["closed captions", "cc", "apple tv"],
+    "subtitle_custom_fonts": ["ttf", "otf", "ttc", "typeface"],
+    "tvos_settings_text_size": ["font size", "subtitle size", "caption size"],
+    # Advanced & About
+    "tvos_settings_playback_debug_overlay": ["stats", "hud", "nerd stats", "bitrate", "codec", "telemetry"],
+    "settings_clear_cache": ["storage", "reset cache"],
+    "sideload_updates_title": ["ota", "ipa", "sideload", "atvloadly"],
+    "atvloadly": ["ota", "ipa", "sideload", "update"],
+    "about_licenses_attributions": ["open source", "credits", "legal"],
+}
+
+# Rows whose subtitle in SettingsView.swift is built through a helper variable rather than inline.
+SUBTITLE_OVERRIDES: dict[str, tuple[str, str]] = {
+    "tvos_settings_generated_subtitles": (
+        "tvos_settings_generated_subtitles_subtitle",
+        "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB download on first use, AetherEngine only).",
+    ),
+}
+
 # Row views searched, and their kind in the list. All take `title:` first, except the
 # feature card (`featureName:`), whose Manage row is the one that takes the focus, and the
 # rows in `ANY_LABEL_ROWS`. An info row (a version, a status) isn't focusable: a search lands
@@ -496,6 +598,8 @@ def build(source: str) -> dict:
             name = EDITORS[editor_of[owner.name]]["name"]
             entry["editor"] = {"title": name[0], "titleText": name[1]}
             entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
+        if keywords := KEYWORDS.get(title[0] or title[1]):
+            entry["keywords"] = keywords
 
         call_text = source[c.args[0]: c.end + 1]
         for (presenter, flag), page in PAGES.items():
@@ -538,6 +642,8 @@ def build(source: str) -> dict:
                 excluded.append(title[0])
             continue
         subtitle = arg(text, "actionSubtitle" if kind == "feature" else "subtitle")
+        if subtitle is None and title[0] in SUBTITLE_OVERRIDES:
+            subtitle = SUBTITLE_OVERRIDES[title[0]]
         group = None
         for g in groups:
             if g.closure and g.closure[0] < c.start < g.closure[1] and innermost(structs, g.start) is owner:
@@ -578,6 +684,8 @@ def build(source: str) -> dict:
             entry["editor"] = {"title": name[0], "titleText": name[1]}
             entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
         entry["_place"] = place_at(g.start, owner)
+        if keywords := KEYWORDS.get(title[0] or title[1]):
+            entry["keywords"] = keywords
         ident = (entry["title"], "group", tuple(entry["pages"]), entry["category"], entry.get("editor", {}).get("title"))
         if ident not in seen:
             seen.add(ident)

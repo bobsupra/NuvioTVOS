@@ -2853,7 +2853,6 @@ enum AetherDiscStartupWatchdogGracePolicy {
               dispatchedLoadGeneration == loadGeneration,
               let request,
               !request.isLiveStream,
-              !request.isSports,
               PlaybackSessionCoordinator.isWatchdogGraceEligibleURL(
                 request.videoURL,
                 localStreamSourceURL: localStreamSourceURL
@@ -3201,6 +3200,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     var onStartupProgressChanged: ((StartupProgress?) -> Void)?
     public var isAwaitingDisplaySwitch: Bool { engine.isAwaitingDisplaySwitch }
     public var onAwaitingDisplaySwitchChanged: ((Bool) -> Void)?
+    var onDynamicRangeStateChanged: (() -> Void)?
     private let startupProgressGenerationObserver = StartupProgressGenerationObserver()
     private var startupBenchmarkLoadOwner: StartupBenchmarkLoadOwner?
     private var adoptedLiveGeneration: UInt64?
@@ -4288,15 +4288,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let height = Int(engine.sourceVideoHeight > 0 ? engine.sourceVideoHeight : sourceProbe?.videoHeight ?? 0)
         let fpsVal = engine.sourceVideoFrameRate ?? sourceProbe?.videoFrameRate
         let fpsStr = fpsVal.map { String(format: "%.3f fps", $0) } ?? ""
-        let sourceRange = Self.dynamicRangeLabel(
-            engine.sourceVideoFormat,
+        let dynamicRangeInfo = Self.formattedDynamicRangeState(
+            engine.dynamicRangeState,
+            sourceFormat: engine.sourceVideoFormat,
             dolbyVisionProfile: engine.sourceDVProfile ?? sourceProbe?.dvProfile,
             compatID: engine.sourceDVBLCompatID
         )
-        let outputRange = Self.dynamicRangeLabel(engine.videoFormat, dolbyVisionProfile: nil)
-        let range = engine.sourceVideoFormat == engine.videoFormat
-            ? sourceRange
-            : "\(sourceRange) → \(outputRange)"
+        let sourceRange = dynamicRangeInfo.sourceLabel
+        let range = dynamicRangeInfo.range
         let selectedAudio = audioTracks.first(where: \.selected) ?? audioTracks.first
         let audioDetail = selectedAudio.map {
             $0.detail.isEmpty ? $0.title : $0.detail
@@ -4591,7 +4590,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     public var displayDebugLines: [String] {
         var lines = engine.displayDebugLines
-        let isDV = engine.effectiveVideoFormat == .dolbyVision || (engine.sourceVideoFormat == .dolbyVision && engine.videoFormat != .sdr)
+        let routeFormat = engine.dynamicRangeState.videoFormat
+        let isDV = engine.effectiveVideoFormat == .dolbyVision || (engine.sourceVideoFormat == .dolbyVision && routeFormat != .sdr)
         let dvProfile = engine.sourceDVProfile ?? sourceProbe?.dvProfile
         if isDV, dvProfile == 7 {
             if engine.isDualLayerOutputRouteActive {
@@ -5065,6 +5065,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             .sink { [weak self] isAwaiting in
                 guard let self else { return }
                 self.onAwaitingDisplaySwitchChanged?(isAwaiting)
+            }
+            .store(in: &cancellables)
+
+        engine.$dynamicRangeState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, !self.isAwaitingEngineLoad else { return }
+                self.onDynamicRangeStateChanged?()
             }
             .store(in: &cancellables)
 
@@ -6067,7 +6075,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             panelPresentsDV = AVPlayer.availableHDRModes.contains(.dolbyVision)
         }
 
-        let isLive = request.isLiveStream || request.isSports
+        let isLive = request.isLiveStream
         let preferDualLayerDolbyVision = ProfileSettings.current.bool(forKey: SettingsKey.preferDualLayerDolbyVision)
         if preferDualLayerDolbyVision {
             Task(priority: .utility) {
@@ -6934,7 +6942,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         sourceProbe = nil
     }
 
-    private static func dynamicRangeLabel(_ format: VideoFormat, dolbyVisionProfile: Int?, compatID: Int? = nil) -> String {
+    nonisolated private static func dynamicRangeLabel(_ format: VideoFormat, dolbyVisionProfile: Int?, compatID: Int? = nil) -> String {
         switch format {
         case .sdr: return "SDR"
         case .hdr10: return "HDR10/PQ"
@@ -6948,6 +6956,55 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 return "Dolby Vision P\(p)"
             }
             return "Dolby Vision"
+        }
+    }
+
+    nonisolated static func formattedDynamicRangeState(
+        _ state: VideoDynamicRangeState,
+        sourceFormat: VideoFormat,
+        dolbyVisionProfile: Int?,
+        compatID: Int? = nil
+    ) -> (sourceLabel: String, range: String) {
+        let sourceLabel = dynamicRangeLabel(
+            sourceFormat,
+            dolbyVisionProfile: dolbyVisionProfile,
+            compatID: compatID
+        )
+        let routeFormat = state.videoFormat
+        let outputLabel = dynamicRangeLabel(routeFormat, dolbyVisionProfile: nil)
+        let baseRange = sourceFormat == routeFormat
+            ? sourceLabel
+            : "\(sourceLabel) → \(outputLabel)"
+        switch state {
+        case .confirmed:
+            return (sourceLabel, baseRange)
+        case .unconfirmedSent:
+            return (sourceLabel, "\(baseRange) (unconfirmed)")
+        }
+    }
+
+    nonisolated static func sceneDynamicRangeLabel(
+        _ state: VideoDynamicRangeState,
+        isDolbyVisionSource: Bool
+    ) -> String {
+        let base: String
+        switch state.videoFormat {
+        case .hdr10Plus:
+            base = isDolbyVisionSource ? "Dolby Vision → HDR10+" : "HDR10+"
+        case .hdr10:
+            base = isDolbyVisionSource ? "Dolby Vision → HDR10" : "HDR10"
+        case .hlg:
+            base = isDolbyVisionSource ? "Dolby Vision → HLG" : "HLG"
+        case .sdr:
+            base = isDolbyVisionSource ? "Dolby Vision → SDR" : "SDR"
+        case .dolbyVision:
+            base = "Dolby Vision"
+        }
+        switch state {
+        case .confirmed:
+            return base
+        case .unconfirmedSent:
+            return "\(base) (Unconfirmed)"
         }
     }
 

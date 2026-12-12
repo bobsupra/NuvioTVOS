@@ -3920,6 +3920,10 @@ private func scrobbleMedia(_ meta: NuvioMeta) -> SimklScrobbleMedia? {
     return SimklScrobbleMedia(title: meta.name, year: meta.year, ids: ids)
 }
 
+func simklSyncIDs(for meta: NuvioMeta) -> SimklSyncIDs? {
+    simklIDs(meta)
+}
+
 private func simklIDs(_ meta: NuvioMeta) -> SimklSyncIDs? {
     let first = meta.id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? meta.id
     /// Leading numeric id for a `prefix:1234` style meta id, e.g. `kitsu:42` → 42.

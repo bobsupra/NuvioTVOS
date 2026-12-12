@@ -92,14 +92,18 @@ final class PlexSessionManager: ObservableObject {
     /// How long a stream list waits for that sync before it shows what it has.
     nonisolated static let streamListSyncWait: TimeInterval = 2
     nonisolated static let launchAutoSyncCooldown: TimeInterval = 60
+    nonisolated static let collectionAutoSyncInterval: TimeInterval = 2 * 60
 
     @Published private(set) var connectionStates: [String: PlexConnectionState] = [:]
     @Published private(set) var syncStates: [String: PlexSyncState] = [:]
+    @Published private(set) var isSyncingCollections: [String: Bool] = [:]
     /// Plex refused the saved token: Settings offers to sign in again.
     @Published private(set) var needsSignIn = false
 
     private var clients: [String: PlexClient] = [:]
     private var syncTasks: [String: Task<Void, Never>] = [:]
+    private var collectionSyncTasks: [String: Task<Void, Never>] = [:]
+    private var lastCollectionSyncDate: [String: Date] = [:]
     private var connectionGenerations: [String: Int] = [:]
     private var connectionProfileIDs: [String: String] = [:]
     private var lastReconnectAttempt: [String: Date] = [:]
@@ -185,6 +189,7 @@ final class PlexSessionManager: ObservableObject {
             // Server tokens and watch state belong to the previous user.
             PlexCredentialStore.remove(forServerID: server.id)
             PlexLibraryIndex.shared.removeAll(forServerID: server.id)
+            PlexCollectionStore.shared.clearItems(forServerID: server.id)
             var reset = server
             reset.watchStateReadAt = nil
             reset.libraryChangeMarkers = nil
@@ -259,6 +264,7 @@ final class PlexSessionManager: ObservableObject {
         }
         if NSClassFromString("XCTestCase") == nil {
             autoSyncConnectedServers(minimumInterval: Self.foregroundAutoSyncInterval)
+            syncDueCollections(minimumInterval: Self.collectionAutoSyncInterval)
         }
     }
 
@@ -402,6 +408,12 @@ final class PlexSessionManager: ObservableObject {
             clients[server.id] = client
             connectionStates[server.id] = .connected(libraries: libraries)
             await refreshWatchStates(forServerID: server.id)
+            if NSClassFromString("XCTestCase") == nil,
+               PlexCollectionStore.shared.collections.contains(where: { $0.serverID == server.id }) {
+                Task { @MainActor [weak self] in
+                    await self?.syncCollections(forServerID: server.id, force: false, libraries: libraries)
+                }
+            }
         } catch {
             guard isCurrent() else { return }
             if (error as? PlexClient.ClientError)?.isUnauthorized == true { needsSignIn = true }
@@ -413,6 +425,9 @@ final class PlexSessionManager: ObservableObject {
         connectionGenerations[server.id] = (connectionGenerations[server.id] ?? 0) &+ 1
         syncTasks[server.id]?.cancel()
         syncTasks[server.id] = nil
+        collectionSyncTasks[server.id]?.cancel()
+        collectionSyncTasks[server.id] = nil
+        isSyncingCollections[server.id] = false
         clients[server.id] = nil
         connectionProfileIDs[server.id] = nil
         connectionStates[server.id] = .disconnected
@@ -539,6 +554,9 @@ final class PlexSessionManager: ObservableObject {
                     oversizedLibraries: outcome.oversizedLibraries,
                     failedLibraries: outcome.failures
                 ))
+                if PlexCollectionStore.shared.collections.contains(where: { $0.serverID == server.id }) {
+                    await self.syncCollections(forServerID: server.id, force: force, libraries: libraries)
+                }
             } catch is CancellationError {
                 // Superseded by a newer sync or a disconnect.
             } catch {
@@ -763,5 +781,328 @@ final class PlexSessionManager: ObservableObject {
             found: titles
         )
         return !titles.isEmpty
+    }
+
+    // MARK: - Personal Collections
+
+    /// Fetches every collection across a connected server's movie and show libraries.
+    func fetchCollections(forServerID serverID: String) async throws -> [PlexCollection] {
+        guard let client = client(forServerID: serverID) else {
+            throw PlexClient.ClientError(message: L10n.string(
+                "plex_unreachable",
+                fallback: "No address for this server answered. Check that it's running and on the same network."
+            ))
+        }
+        do {
+            let libraries = try await client.libraries()
+            var all: [PlexCollection] = []
+            try await withThrowingTaskGroup(of: [PlexCollection].self) { group in
+                for library in libraries {
+                    group.addTask {
+                        try await client.collections(libraryID: library.id, libraryName: library.name)
+                    }
+                }
+                for try await batch in group {
+                    all.append(contentsOf: batch)
+                }
+            }
+            return all.sorted {
+                if $0.libraryName != $1.libraryName {
+                    return $0.libraryName.localizedCaseInsensitiveCompare($1.libraryName) == .orderedAscending
+                }
+                let cmp = $0.title.localizedCaseInsensitiveCompare($1.title)
+                if cmp != .orderedSame { return cmp == .orderedAscending }
+                return $0.ratingKey < $1.ratingKey
+            }
+        } catch let error as PlexClient.ClientError where error.isUnauthorized {
+            needsSignIn = true
+            throw error
+        }
+    }
+
+    /// Lightweight foreground / Home-appear check that refreshes any server with
+    /// selected collections once `minimumInterval` has elapsed.
+    func syncDueCollections(minimumInterval: TimeInterval = PlexSessionManager.collectionAutoSyncInterval) {
+        guard NSClassFromString("XCTestCase") == nil else { return }
+        let configsByServer = Dictionary(grouping: PlexCollectionStore.shared.collections, by: \.serverID)
+        let now = Date()
+        for (serverID, configs) in configsByServer where !configs.isEmpty {
+            guard let server = PlexServerStore.shared.server(id: serverID),
+                  server.syncAutomatically,
+                  connectionState(for: serverID).isConnected,
+                  isSyncingCollections[serverID] != true else { continue }
+            if let last = lastCollectionSyncDate[serverID],
+               now.timeIntervalSince(last) < minimumInterval {
+                continue
+            }
+            collectionSyncTasks[serverID]?.cancel()
+            collectionSyncTasks[serverID] = Task { @MainActor [weak self] in
+                await self?.syncCollections(forServerID: serverID, force: false)
+            }
+        }
+    }
+
+    /// Immediately syncs a newly added collection so its row populates on Home.
+    func syncCollection(serverID: String, ratingKey: String) async {
+        let id = PlexHomeCollectionConfig.configID(serverID: serverID, ratingKey: ratingKey)
+        guard let config = PlexCollectionStore.shared.config(forID: id),
+              let client = client(forServerID: serverID) else { return }
+        let profileID = activeProfileID
+        let libraries = (try? await client.libraries()) ?? {
+            if case .connected(let connected) = connectionState(for: serverID) { return connected }
+            return []
+        }()
+        let library = libraries.first(where: { $0.id == config.libraryID })
+            ?? PlexLibrary(id: config.libraryID, name: config.libraryName, type: config.subtype == "show" ? "show" : "movie")
+        let remote = (try? await client.collections(libraryID: library.id, libraryName: library.name))?
+            .first(where: { $0.ratingKey == ratingKey })
+        let existingByRatingKey = Dictionary(
+            uniqueKeysWithValues: (PlexLibraryIndex.shared.titlesByServerID[serverID] ?? []).map { ($0.ratingKey, $0) }
+        )
+        do {
+            let mediaItems = try await client.collectionItems(ratingKey: ratingKey, key: remote?.key ?? config.key)
+            let resolved = try await Self.resolveCollectionItems(
+                mediaItems,
+                serverID: serverID,
+                library: library,
+                client: client,
+                existingTitlesByRatingKey: existingByRatingKey
+            )
+            guard !Task.isCancelled, activeProfileID == profileID else { return }
+            if !resolved.states.isEmpty {
+                PlexLibraryIndex.shared.setWatchStates(resolved.states, forServerID: serverID, merging: true)
+            }
+            PlexCollectionStore.shared.updateSyncedItems(
+                resolved.titles,
+                forID: id,
+                changeMarker: remote?.changeMarker ?? config.lastKnownChangeMarker,
+                libraryChangeMarker: library.changeMarker,
+                remote: remote
+            )
+        } catch let error as PlexClient.ClientError where error.isUnauthorized {
+            if activeProfileID == profileID { needsSignIn = true }
+        } catch {
+            // Keep any previously cached items if a sync fails.
+        }
+    }
+
+    /// Checks every selected collection on `serverID` and re-fetches items for any
+    /// whose metadata, item count, or parent library marker changed on Plex.
+    func syncCollections(
+        forServerID serverID: String,
+        force: Bool = false,
+        libraries preloadedLibraries: [PlexLibrary]? = nil
+    ) async {
+        let store = PlexCollectionStore.shared
+        let configs = store.collections.filter { $0.serverID == serverID }
+        guard !configs.isEmpty,
+              let client = client(forServerID: serverID) else { return }
+        let profileID = activeProfileID
+        isSyncingCollections[serverID] = true
+        defer {
+            if activeProfileID == profileID {
+                isSyncingCollections[serverID] = false
+                lastCollectionSyncDate[serverID] = Date()
+            }
+        }
+
+        let libraries: [PlexLibrary]
+        do {
+            libraries = try await client.libraries()
+        } catch let error as PlexClient.ClientError where error.isUnauthorized {
+            if activeProfileID == profileID { needsSignIn = true }
+            return
+        } catch {
+            guard let preloadedLibraries else { return }
+            libraries = preloadedLibraries
+        }
+        guard !Task.isCancelled, activeProfileID == profileID else { return }
+
+        let libraryByID = Dictionary(uniqueKeysWithValues: libraries.map { ($0.id, $0) })
+        let existingByRatingKey = Dictionary(
+            uniqueKeysWithValues: (PlexLibraryIndex.shared.titlesByServerID[serverID] ?? []).map { ($0.ratingKey, $0) }
+        )
+        let configsByLibrary = Dictionary(grouping: configs, by: \.libraryID)
+        var mergedWatchStates: [String: PlexWatchState] = [:]
+
+        for (libraryID, libraryConfigs) in configsByLibrary {
+            guard !Task.isCancelled, activeProfileID == profileID else { return }
+            let library = libraryByID[libraryID]
+                ?? PlexLibrary(id: libraryID, name: libraryConfigs.first?.libraryName ?? "", type: "movie")
+            let remoteCollections: [PlexCollection]
+            do {
+                remoteCollections = try await client.collections(libraryID: libraryID, libraryName: library.name)
+            } catch let error as PlexClient.ClientError where error.isUnauthorized {
+                if activeProfileID == profileID { needsSignIn = true }
+                return
+            } catch {
+                continue
+            }
+            let remoteByKey = Dictionary(uniqueKeysWithValues: remoteCollections.map { ($0.ratingKey, $0) })
+
+            for config in libraryConfigs {
+                guard !Task.isCancelled, activeProfileID == profileID else { return }
+                guard let remote = remoteByKey[config.ratingKey] else {
+                    // Collection was deleted on the Plex server.
+                    store.remove(id: config.id)
+                    continue
+                }
+
+                let hasCachedItems = !store.items(forID: config.id).isEmpty
+                guard Self.shouldSyncCollection(
+                    config: config,
+                    remote: remote,
+                    libraryMarker: library.changeMarker,
+                    hasCachedItems: hasCachedItems,
+                    force: force
+                ) else {
+                    store.updateMetadata(from: remote, serverID: serverID)
+                    continue
+                }
+
+                do {
+                    let mediaItems = try await client.collectionItems(ratingKey: remote.ratingKey, key: remote.key)
+                    let resolved = try await Self.resolveCollectionItems(
+                        mediaItems,
+                        serverID: serverID,
+                        library: library,
+                        client: client,
+                        existingTitlesByRatingKey: existingByRatingKey
+                    )
+                    guard !Task.isCancelled, activeProfileID == profileID else { return }
+                    mergedWatchStates.merge(resolved.states) { _, new in new }
+                    store.updateSyncedItems(
+                        resolved.titles,
+                        forID: config.id,
+                        changeMarker: remote.changeMarker,
+                        libraryChangeMarker: library.changeMarker,
+                        remote: remote
+                    )
+                } catch let error as PlexClient.ClientError where error.isUnauthorized {
+                    if activeProfileID == profileID { needsSignIn = true }
+                    return
+                } catch {
+                    continue
+                }
+            }
+        }
+
+        if !mergedWatchStates.isEmpty, activeProfileID == profileID {
+            PlexLibraryIndex.shared.setWatchStates(mergedWatchStates, forServerID: serverID, merging: true)
+        }
+    }
+
+    nonisolated static func shouldSyncCollection(
+        config: PlexHomeCollectionConfig,
+        remote: PlexCollection,
+        libraryMarker: String?,
+        hasCachedItems: Bool,
+        force: Bool
+    ) -> Bool {
+        if force || !hasCachedItems { return true }
+        if config.lastKnownChangeMarker != remote.changeMarker { return true }
+        if let libraryMarker, config.lastLibraryChangeMarker != libraryMarker { return true }
+        return false
+    }
+
+    /// Resolves collection children into `PlexIndexedTitle`s while preserving the
+    /// collection's exact order from Plex.
+    nonisolated static func resolveCollectionItems(
+        _ mediaItems: [PlexMediaItem],
+        serverID: String,
+        library: PlexLibrary,
+        client: PlexClient,
+        existingTitlesByRatingKey: [String: PlexIndexedTitle]
+    ) async throws -> (titles: [PlexIndexedTitle], states: [String: PlexWatchState]) {
+        var states: [String: PlexWatchState] = [:]
+        var showsNeedingEpisodes: [PlexMediaItem] = []
+        for item in mediaItems where item.type == "show" {
+            if let existing = existingTitlesByRatingKey[item.ratingKey], !existing.items.isEmpty {
+                continue
+            }
+            showsNeedingEpisodes.append(item)
+        }
+
+        var fetchedEpisodesByShow: [String: [PlexMediaItem]] = [:]
+        if !showsNeedingEpisodes.isEmpty {
+            var iterator = showsNeedingEpisodes.makeIterator()
+            try await withThrowingTaskGroup(of: (String, [PlexMediaItem]).self) { group in
+                func enqueueNext() {
+                    guard let show = iterator.next() else { return }
+                    group.addTask {
+                        let episodes = try await client.episodes(showRatingKey: show.ratingKey)
+                        return (show.ratingKey, episodes)
+                    }
+                }
+                for _ in 0..<4 { enqueueNext() }
+                while let (showKey, episodes) = try await group.next() {
+                    fetchedEpisodesByShow[showKey] = episodes
+                    enqueueNext()
+                }
+            }
+        }
+
+        var resolvedTitles: [PlexIndexedTitle] = []
+        var seenRatingKeys = Set<String>()
+        for item in mediaItems {
+            guard seenRatingKeys.insert(item.ratingKey).inserted else { continue }
+            if item.type == "movie" {
+                states[item.ratingKey] = PlexWatchState(item)
+                if let resolved = PlexLibraryResolver.resolve(
+                    movies: [item],
+                    shows: [],
+                    episodes: [],
+                    serverID: serverID,
+                    library: library
+                ).first {
+                    resolvedTitles.append(resolved)
+                } else if let existing = existingTitlesByRatingKey[item.ratingKey] {
+                    resolvedTitles.append(existing)
+                }
+            } else if item.type == "show" {
+                if let existing = existingTitlesByRatingKey[item.ratingKey], !existing.items.isEmpty {
+                    let showLibrary = PlexLibrary(id: existing.libraryID, name: existing.libraryName, type: "show")
+                    let updated = PlexIndexedTitle(
+                        contentId: PlexLibraryIndex.contentId(serverID: serverID, ratingKey: item.ratingKey),
+                        serverID: serverID,
+                        libraryID: showLibrary.id,
+                        libraryName: showLibrary.name,
+                        ratingKey: item.ratingKey,
+                        type: "series",
+                        name: item.title.isEmpty ? existing.name : item.title,
+                        overview: item.summary ?? existing.overview,
+                        year: item.year ?? existing.year,
+                        genres: item.genres ?? existing.genres,
+                        rating: item.rating ?? existing.rating,
+                        contentRating: item.contentRating ?? existing.contentRating,
+                        premiereDate: item.originallyAvailableAt ?? existing.premiereDate,
+                        durationMs: item.durationMs ?? existing.durationMs,
+                        imdbId: item.imdbId ?? existing.imdbId,
+                        tmdbId: item.tmdbId ?? existing.tmdbId,
+                        thumb: item.thumb ?? existing.thumb,
+                        art: item.art ?? existing.art,
+                        cast: item.cast ?? existing.cast,
+                        directors: item.directors ?? existing.directors,
+                        items: existing.items
+                    )
+                    resolvedTitles.append(updated)
+                } else {
+                    let episodes = fetchedEpisodesByShow[item.ratingKey] ?? []
+                    for episode in episodes {
+                        states[episode.ratingKey] = PlexWatchState(episode)
+                    }
+                    if let resolved = PlexLibraryResolver.resolve(
+                        movies: [],
+                        shows: [item],
+                        episodes: episodes,
+                        serverID: serverID,
+                        library: library
+                    ).first {
+                        resolvedTitles.append(resolved)
+                    }
+                }
+            }
+        }
+        return (resolvedTitles, states)
     }
 }
