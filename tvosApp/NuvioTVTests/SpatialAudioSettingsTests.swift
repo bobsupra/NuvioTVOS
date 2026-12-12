@@ -141,6 +141,50 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertFalse(lowResDisabled.upscalesFullHDVideo)
     }
 
+    func testEWALanczosSettingsAndUpscaleSummary() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleLanczosMode))
+
+        XCTAssertNil(AetherPlaybackController.resolvedEWALanczosSettings(choice: nil))
+        XCTAssertNil(AetherPlaybackController.resolvedEWALanczosSettings(choice: ""))
+        XCTAssertNil(AetherPlaybackController.resolvedEWALanczosSettings(choice: "off"))
+        XCTAssertNil(AetherPlaybackController.resolvedEWALanczosSettings(choice: "invalid"))
+
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedEWALanczosSettings(choice: "ewaLanczos"),
+            EWALanczosSettings(filter: .ewaLanczos)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedEWALanczosSettings(choice: "ewaLanczosSharp"),
+            EWALanczosSettings(filter: .ewaLanczosSharp)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedEWALanczosSettings(choice: "ewaLanczos4Sharpest"),
+            EWALanczosSettings(filter: .ewaLanczos4Sharpest)
+        )
+
+        let separable = AetherPlaybackController.formatUpscaleSummary(
+            scaler: .lanczos,
+            ewaLanczos: nil,
+            mlScale: nil,
+            sourceSize: CGSize(width: 1920, height: 1080),
+            targetSize: CGSize(width: 3840, height: 2160),
+            degraded: false,
+            disabledReason: nil
+        )
+        XCTAssertEqual(separable, "Lanczos-3 · 1920×1080 → 3840×2160")
+
+        let ewaSharp = AetherPlaybackController.formatUpscaleSummary(
+            scaler: .lanczos,
+            ewaLanczos: EWALanczosSettings(filter: .ewaLanczosSharp),
+            mlScale: nil,
+            sourceSize: CGSize(width: 1280, height: 720),
+            targetSize: CGSize(width: 3840, height: 2160),
+            degraded: false,
+            disabledReason: nil
+        )
+        XCTAssertEqual(ewaSharp, "EWA Lanczos Sharp · 1280×720 → 3840×2160")
+    }
+
     func testBinauralAudioSettingModesAndAudioShapingPrecedence() {
         XCTAssertEqual(AetherPlaybackController.defaultBinauralMode, "off")
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))

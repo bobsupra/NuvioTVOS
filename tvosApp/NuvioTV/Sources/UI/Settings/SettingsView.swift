@@ -392,6 +392,7 @@ enum SettingsKey {
     static let preferHDR10Plus = "nuvio.tv.settings.playback.preferHDR10Plus"
     static let lowResUpscaling = "nuvio.tv.settings.playback.lowResUpscaling"
     static let upscaleScaler = "nuvio.tv.settings.playback.upscaleScaler"
+    static let upscaleLanczosMode = "nuvio.tv.settings.playback.upscaleLanczosMode"
     static let hdr10ToneMapTargetPeakNits = "nuvio.tv.settings.playback.hdr10ToneMapTargetPeakNits"
     static let losslessAudioBridge = "nuvio.tv.settings.playback.losslessAudioBridge"
     static let preserveSubwooferBassInStereo = "nuvio.tv.settings.playback.preserveSubwooferBassInStereo"
@@ -605,7 +606,7 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, hdr10ToneMapTargetPeakNits, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
@@ -2478,25 +2479,18 @@ struct SettingsView: View {
     }
 
     private var categoryGrid: some View {
-        VStack(alignment: .leading, spacing: 24) {
-            // The title and the search share a row, so the category pills still
-            // fit the screen's height: the column doesn't scroll.
-            HStack(spacing: 12) {
-                // A long title is made smaller rather than the field narrower.
-                Text(L10n.string("nav_settings", fallback: "Settings"))
-                    .font(.system(size: 42, weight: .bold))
-                    .foregroundColor(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .padding(.leading, 10)
-                    .layoutPriority(1)
+        VStack(alignment: .leading, spacing: 18) {
+            Text(L10n.string("nav_settings", fallback: "Settings"))
+                .font(.system(size: 42, weight: .bold))
+                .foregroundColor(.white)
+                .padding(.leading, 10)
 
+            HStack(spacing: 12) {
                 SettingsSearchFieldButton(
                     query: search.query,
                     isFocused: searchFieldFocus == .field,
                     action: openSearch
                 )
-                .frame(minWidth: 180)
                 .focused($searchFieldFocus, equals: .field)
 
                 // Its own button beside the field: one inside the field's button
@@ -2732,8 +2726,7 @@ private struct SettingsSearchFieldButton: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(.white.opacity(0.7))
-                // Beside the Settings title, so just "Search".
-                Text(query.isEmpty ? L10n.string("nav_search", fallback: "Search") : query)
+                Text(query.isEmpty ? L10n.string("tvos_settings_search_placeholder", fallback: "Search settings") : query)
                     .font(.system(size: 20, weight: .regular))
                     .foregroundColor(query.isEmpty ? .white.opacity(0.45) : .white)
                     .lineLimit(1)
@@ -15891,6 +15884,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.dolbyVisionOnHDR10Mode) private var dolbyVisionOnHDR10Mode = "hdr10PlusFirst"
     @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = AetherPlaybackController.defaultUpscalingEnabled
     @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
+    @AppStorage(SettingsKey.upscaleLanczosMode) private var upscaleLanczosMode = "off"
     @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
     @AppStorage(SettingsKey.softwarePathHardwareDecode) private var softwarePathHardwareDecode = false
     @AppStorage(SettingsKey.hybridDiskCacheEnabled) private var hybridDiskCacheEnabled = false
@@ -15905,6 +15899,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
     private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
+    private let ewaLanczosModes = ["off", "ewaLanczos", "ewaLanczosSharp", "ewaLanczos4Sharpest"]
     private let hdr10ToneMapTargets = ["off", "300", "400", "600", "800", "1000", "1500"]
     private let loudnessTargetPresets = ["standard", "night", "boost"]
     private let binauralAudioModes = ["off", "headphones", "always"]
@@ -16196,6 +16191,42 @@ private struct AudioVideoProcessingSettingsSection: View {
                         }
                     }
                 )
+
+                let ewaLanczosAvailable = lowResUpscaling && upscaleScaler != "off" && upscaleScaler != "lineArt"
+                SettingsOptionRow(
+                    title: L10n.string("tvos_settings_upscale_ewa_lanczos", fallback: "EWA Lanczos Upscaling"),
+                    subtitle: L10n.string(
+                        "tvos_settings_upscale_ewa_lanczos_subtitle",
+                        fallback: "Uses radial EWA Lanczos instead of standard Lanczos-3 when upscaling 720p or 1080p SDR video to 4K to smooth diagonal stair-stepping. Automatically falls back to standard Lanczos-3 if GPU time runs high. Applies next playback."
+                    ),
+                    selection: Binding(
+                        get: {
+                            guard ewaLanczosAvailable else { return "off" }
+                            return ewaLanczosModes.contains(upscaleLanczosMode)
+                                ? upscaleLanczosMode
+                                : "off"
+                        },
+                        set: { newValue in
+                            upscaleLanczosMode = newValue
+                        }
+                    ),
+                    options: ewaLanczosModes,
+                    accentColor: accentColor,
+                    optionLabel: { mode in
+                        switch mode {
+                        case "ewaLanczos":
+                            return L10n.string("tvos_settings_upscale_ewa_balanced", fallback: "Balanced (EWA Lanczos)")
+                        case "ewaLanczosSharp":
+                            return L10n.string("tvos_settings_upscale_ewa_sharp", fallback: "Sharp (EWA Sharp)")
+                        case "ewaLanczos4Sharpest":
+                            return L10n.string("tvos_settings_upscale_ewa_sharpest", fallback: "Sharpest (4-Tap)")
+                        default:
+                            return L10n.string("tvos_settings_upscale_ewa_off", fallback: "Off (Standard Lanczos-3)")
+                        }
+                    }
+                )
+                .disabled(!ewaLanczosAvailable)
+                .opacity(ewaLanczosAvailable ? 1 : 0.46)
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_settings_hdr10_tone_mapping", fallback: "HDR10 Tone Mapping (BT.2390)"),

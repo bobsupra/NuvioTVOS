@@ -5189,6 +5189,19 @@
    "category": "Playback",
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
+   "kind": "option",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "subtitle": "tvos_settings_upscale_ewa_lanczos_subtitle",
+   "subtitleText": "Uses radial EWA Lanczos instead of standard Lanczos-3 when upscaling 720p or 1080p SDR video to 4K to smooth diagonal stair-stepping. Automatically falls back to standard Lanczos-3 if GPU time runs high. Applies next playback.",
+   "title": "tvos_settings_upscale_ewa_lanczos",
+   "titleText": "EWA Lanczos Upscaling"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_video_processing",
+   "groupText": "Video Processing",
    "keywords": [
     "hdr",
     "nits",
