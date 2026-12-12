@@ -365,18 +365,11 @@ final class SettingsSearchNavigator: ObservableObject {
     /// misses rows that were already there, or that tvOS showed before the jump began.
     @Published private(set) var checkRequest = 0
     private var recheckTask: Task<Void, Never>?
-    /// When rows came on screen lately (test builds' note).
-    private var anchorAppearances: [Date] = []
 
     /// How long the target's category may take to show its rows before the jump gives up.
     static let categoryWait: TimeInterval = 5
     /// How long a row given up on may still show and take the focus.
     static let lateWait: TimeInterval = 3
-    /// Test builds: the note when a row isn't shown says what the wait saw.
-    static var diagnostics = false
-    private var startedAt = Date()
-    private var checkRequestAtStart = 0
-    private var categoriesShown: [(SettingsCategory, TimeInterval)] = []
 
     var isNavigating: Bool { target != nil || standIn != nil || isLanding }
 
@@ -396,9 +389,6 @@ final class SettingsSearchNavigator: ObservableObject {
         lateTarget = nil
         forgetPages()
         returnsToResults = true
-        startedAt = Date()
-        checkRequestAtStart = checkRequest
-        categoriesShown = []
         target = Target(entry: entry, row: row, group: group)
         // The wait for the row starts once its category shows (`categoryShown`): a big
         // category, or Settings built again as the keyboard goes, can take a while.
@@ -419,13 +409,6 @@ final class SettingsSearchNavigator: ObservableObject {
         }
     }
 
-    /// A row came on screen (test builds count them for the note).
-    func anchorAppeared() {
-        guard Self.diagnostics else { return }
-        anchorAppearances.append(Date())
-        if anchorAppearances.count > 600 { anchorAppearances.removeFirst(300) }
-    }
-
     /// A jump is on its way into `category`.
     func isGoing(into category: SettingsCategory) -> Bool {
         target?.entry.settingsCategory == category
@@ -433,7 +416,6 @@ final class SettingsSearchNavigator: ObservableObject {
 
     /// The rows of `category` are on screen (it opened, or Settings was built again).
     func categoryShown(_ category: SettingsCategory) {
-        categoriesShown.append((category, Date().timeIntervalSince(startedAt)))
         guard let target, target.entry.settingsCategory == category else { return }
         // A group has no row of its own: its first row takes the focus sooner.
         startWait((target.row == nil ? 0.5 : 0.9) + 0.8 * Double(target.pages.count))
@@ -565,7 +547,7 @@ final class SettingsSearchNavigator: ObservableObject {
         } else if first != nil, target.row != nil {
             show(notice: L10n.string("tvos_settings_search_hidden", fallback: "This setting appears once the setting it depends on is on"))
         } else if first == nil, target.row != nil {
-            show(notice: L10n.string("tvos_settings_search_not_shown", fallback: "This setting isn't shown right now") + diagnosticsNote(for: target))
+            show(notice: L10n.string("tvos_settings_search_not_shown", fallback: "This setting isn't shown right now"))
         }
     }
 
@@ -578,17 +560,6 @@ final class SettingsSearchNavigator: ObservableObject {
             guard !Task.isCancelled else { return }
             self?.isLanding = false
         }
-    }
-
-    /// Test builds: which categories showed when, and how many rows the wait saw.
-    private func diagnosticsNote(for target: Target) -> String {
-        guard Self.diagnostics else { return "" }
-        let categories = categoriesShown.map { "\($0.0.rawValue) \(String(format: "%.1f", $0.1)) s" }
-        let seen = categories.isEmpty ? "none" : categories.joined(separator: ", ")
-        let elapsed = String(format: "%.1f", Date().timeIntervalSince(startedAt))
-        let before = anchorAppearances.filter { $0 < startedAt && $0 > startedAt.addingTimeInterval(-5) }.count
-        let after = anchorAppearances.filter { $0 >= startedAt }.count
-        return " · [\(target.entry.category): shown \(seen); rows \(shown.count); appeared \(before) before, \(after) after; asked \(checkRequest - checkRequestAtStart)×; gave up at \(elapsed) s]"
     }
 
     /// A setting in each item's own editor: say where it is.
@@ -678,10 +649,7 @@ private struct SettingsSearchAnchor: ViewModifier {
                 }
             }
             .animation(.easeInOut(duration: 0.3), value: navigator.highlighted == row)
-            .onAppear {
-                navigator.anchorAppeared()
-                check()
-            }
+            .onAppear { check() }
             .onChange(of: navigator.target?.id) { _, _ in check() }
             .onChange(of: navigator.checkRequest) { _, _ in check() }
             .onChange(of: navigator.standIn) { _, standIn in
