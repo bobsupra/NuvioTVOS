@@ -11,5 +11,8 @@ enc tc480_noise.mkv  -f lavfi -i "testsrc2=size=720x480:rate=24000/1001:duration
 enc tc480_mandel.mkv -f lavfi -i "mandelbrot=size=720x480:rate=24000/1001" -t 20 -vf "telecine=first_field=top:pattern=23,setfield=tff" &
 enc tc576_tff.mkv    -f lavfi -i "testsrc2=size=720x576:rate=24000/1001:duration=20" -vf "telecine=first_field=top:pattern=23,setfield=tff" &
 enc tc1080_tff.mkv   -f lavfi -i "testsrc2=size=1920x1080:rate=24000/1001:duration=10" -vf "telecine=first_field=top:pattern=23,setfield=tff" &
+enc tc714x484.mkv    -f lavfi -i "testsrc2=size=714x484:rate=24000/1001:duration=10" -vf "noise=alls=20:allf=t+u,telecine=first_field=top:pattern=23,setfield=tff" &
+enc tc1442x1084.mkv  -f lavfi -i "mandelbrot=size=1442x1084:rate=24000/1001" -t 6 -vf "telecine=first_field=top:pattern=23,setfield=tff" &
+enc tc40x20.mkv      -f lavfi -i "testsrc2=size=40x20:rate=24000/1001:duration=10" -vf "noise=alls=30:allf=t+u,telecine=first_field=top:pattern=23,setfield=tff" &
 wait
 ls -la

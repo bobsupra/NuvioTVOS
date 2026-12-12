@@ -79,7 +79,7 @@ protocol HLSSegmentProvider: AnyObject {
     func liveTargetDurationSeconds(maxSegmentDuration: Double, generation: Int) -> Int
 
     /// #316: a master to serve VERBATIM instead of building one from the metadata below. The remote-HLS
-    /// subtitle proxy fills this with the origin's own master, rewritten to absolute URIs plus the
+    /// stand-in fills this with the origin's own master, rewritten to absolute URIs plus the
     /// injected SUBTITLES renditions: its variants live at the origin, so there is nothing here to
     /// describe them with. Nil on every producer-backed provider, which builds its master as before.
     var staticMasterPlaylistBody: String? { get }
@@ -503,8 +503,8 @@ final class HLSLocalServer: @unchecked Sendable {
     /// reclaims the sockets of an app it suspends, and the loop then exits on EBADF while `port` and
     /// every URL still describe a live server. `ensureListening()` binds the same port again.
     private var listenerLost = false
-    /// Every running server checks its own listener when the app comes back, the subtitle proxy and the
-    /// origin relay included, which no engine hook reaches (AE#1217 review).
+    /// Every running server checks its own listener when the app comes back, the remote-HLS stand-in
+    /// and the origin relay included, which no engine hook reaches (AE#1217 review).
     private var foregroundObserver: NSObjectProtocol?
     private var clientFds = Set<Int32>()
 
@@ -579,6 +579,28 @@ final class HLSLocalServer: @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         return receiverMediaRequests
+    }
+
+    /// Media serves that are waiting on the producer, by socket. A stall with one of these open is
+    /// AVPlayer waiting on us, not a consumer whose loader died, so the stall watchdog holds its
+    /// escalation while one is open and its client still reads (`hasWaitingMediaServe`).
+    private var waitingMediaServeFds = Set<Int32>()
+
+    private func beginWaitingMediaServe(_ fd: Int32) {
+        stateLock.lock(); waitingMediaServeFds.insert(fd); stateLock.unlock()
+    }
+
+    private func endWaitingMediaServe(_ fd: Int32) {
+        stateLock.lock(); waitingMediaServeFds.remove(fd); stateLock.unlock()
+    }
+
+    /// True while a media segment request waits on the producer and its client has not closed the
+    /// connection. The fds are peeked under the lock, which is safe because a serve leaves the set
+    /// before its handler closes the socket, so no fd here can be reused by another connection.
+    var hasWaitingMediaServe: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return waitingMediaServeFds.contains { !Self.peerHasClosed($0) }
     }
 
     private func noteMediaRequest(peer: String?) {
@@ -1049,6 +1071,12 @@ final class HLSLocalServer: @unchecked Sendable {
             // closed-peer send still raises SIGPIPE on iOS.
             var on: Int32 = 1
             _ = setsockopt(clientFd, SOL_SOCKET, SO_NOSIGPIPE, &on,
+                           socklen_t(MemoryLayout<Int32>.size))
+            // A chunked serve is three sends per chunk (size line, bytes, CRLF). With Nagle on, the
+            // small ones wait for the ACK of the one before, which the client delays. No SO_SNDTIMEO
+            // here: `writeAll` treats every error but EINTR as fatal, and AVPlayer stops reading for
+            // as long as its buffer is full, so a send timeout would cut healthy paused connections.
+            _ = setsockopt(clientFd, IPPROTO_TCP, TCP_NODELAY, &on,
                            socklen_t(MemoryLayout<Int32>.size))
             let acceptedAt = Self.uptimeSeconds()
 
@@ -1615,7 +1643,10 @@ final class HLSLocalServer: @unchecked Sendable {
                     // ~3.5 s time-to-first-byte watchdog logs -12889 per silent request and three
                     // strikes fail the item (failedToPlayToEndTime, terminal from the couch).
                     let early = EarlyHeaderState()
-let source = provider?.mediaSegmentSource(at: index, onSlow: { [weak self] in
+                    // Waiting on the producer only, never while writing: a write blocked on a
+                    // consumer that stopped reading is the dead loader the stall ladder replaces.
+                    beginWaitingMediaServe(fd)
+                    let source = provider?.mediaSegmentSource(at: index, onSlow: { [weak self] in
                         guard let self else { return }
                         self.stateLock.lock()
                         let isSuperseded = self.supersededFds.contains(fd)
@@ -1634,7 +1665,8 @@ let source = provider?.mediaSegmentSource(at: index, onSlow: { [weak self] in
                                           data: Self.chunkedResponseHeader(contentType: "video/mp4"),
                                           path: "\(normalizedPath) [early header]")
                     })
-stateLock.lock()
+                    endWaitingMediaServe(fd)
+                    stateLock.lock()
                     let isSuperseded = supersededFds.contains(fd)
                     stateLock.unlock()
                     if isSuperseded || !Self.isSocketConnected(fd: fd) {
@@ -1643,6 +1675,10 @@ stateLock.lock()
                             category: .hlsServer, level: .verbose)
                         return false
                     }
+                    // A segment being written: commit the chunked header (unless the slow-serve
+                    // signal already did) and send each fragment as it lands. An abandoned segment
+                    // ends the connection without the final chunk, so AVPlayer retries it rather
+                    // than taking the partial bytes for a whole segment.
                     if case .progressive(let reader) = source {
                         if early.markSentOnce() {
                             guard writeAll(fd: fd, data: Self.chunkedResponseHeader(contentType: "video/mp4"),
@@ -1740,7 +1776,11 @@ stateLock.lock()
         let provider = self.provider
         var sent = 0
         while true {
-            switch reader.next() {
+            // A client that left mid-segment ends the serve at once, not when the producer is done.
+            beginWaitingMediaServe(fd)
+            let next = reader.next(isCancelled: { Self.peerHasClosed(fd) })
+            endWaitingMediaServe(fd)
+            switch next {
             case .bytes(let data):
                 guard writeAll(fd: fd, data: Self.chunkFrameHeader(size: data.count), path: "\(path) [chunk size]"),
                       writeAll(fd: fd, data: data, path: path),
@@ -1759,6 +1799,11 @@ stateLock.lock()
                     "[HLSLocalServer] \(path): the producer abandoned this segment after \(sent) B sent; "
                     + "closing so AVPlayer asks for it again",
                     category: .hlsServer)
+                return false
+            case .cancelled:
+                EngineLog.emit(
+                    "[HLSLocalServer] \(path): the client closed the connection after \(sent) B sent",
+                    category: .hlsServer, level: .verbose)
                 return false
             }
         }

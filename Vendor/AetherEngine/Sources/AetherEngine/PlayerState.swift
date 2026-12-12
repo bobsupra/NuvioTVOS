@@ -612,6 +612,9 @@ public struct LoadOptions: Sendable, Equatable {
     /// or a mislabelled DV record whose VUI declares PQ). `.baseLayerOnlyForProfile7` (AE#1157)
     /// resolves to `.baseLayerOnly` for a Profile 7 source and `.automatic` for others.
     public var dolbyVisionHandling: DolbyVisionHandling
+    /// What playback does with HDR10+ in the video stream. `.keep` is the default. `.strip` presents an
+    /// H.264 / HEVC stream as plain HDR10. See `HDR10PlusHandling` for the cases it does not cover.
+    public var hdr10PlusHandling: HDR10PlusHandling
 
     /// What to show a video stream as when it carries no colour description at all (AE#1103). Some
     /// IPTV and re-encoded files are HDR10 with every tag stripped (no VUI colour, no HDR SEI, no
@@ -699,10 +702,12 @@ public struct LoadOptions: Sendable, Equatable {
     public var foldsDolbyVisionFEL: Bool = true
 
     /// Opt in to upscaling SDR video below 1080p (coded width under 1920 and height under 1080) to the
-    /// display's native pixel size (#846). Such a source routes through `SoftwarePlaybackHost`, where every
-    /// decoded frame runs VideoToolbox low-latency super resolution where the device and frame size allow
-    /// it, then MetalFX spatial scaling to the display aspect. Needs tvOS / iOS / macOS 26 and a GPU that
-    /// supports MetalFX spatial scaling. HDR (PQ, HLG), Dolby Vision, a display no larger than the source,
+    /// display's native pixel size (#846). Such a source routes through `SoftwarePlaybackHost`. What scales
+    /// it depends on its size under the default `.automatic` scaler. SD (at most 1024x576) runs VideoToolbox
+    /// low-latency super resolution where the device and frame size allow it, then MetalFX spatial scaling
+    /// to the display aspect; that needs 8-bit 4:2:0 and a GPU with MetalFX spatial scaling. Anything larger
+    /// (720p) runs Lanczos-3, or EWA Lanczos with `ewaLanczos`, straight to the display, 8 or 10-bit, no
+    /// MetalFX needed (AE#1229). Needs tvOS / iOS / macOS 26. HDR (PQ, HLG), Dolby Vision, a display no larger than the source,
     /// an AirPlay receiver showing the video and a demuxed-audio live stream keep their usual route; the
     /// load logs one `[Upscale]` line saying which. The stage never stops playback: a frame it cannot
     /// process is delivered as decoded, and repeated failures or a sustained overrun of the frame budget
@@ -732,6 +737,17 @@ public struct LoadOptions: Sendable, Equatable {
     /// host should let its user weigh. A `.lineArt` title keeps line art at 1080p when that option is on.
     /// Default false. A tuning field like `upscalesLowResolutionVideo`.
     public var upscalesFullHDVideo: Bool = false
+
+    /// Runs a Lanczos plan (`upscalesFullHDVideo`, `upscaleScaler` `.lanczos`, and 720p under the default
+    /// `.automatic` scaler) as libplacebo's EWA
+    /// Lanczos instead of the separable Lanczos-3: one radial (polar) pass per plane, with the filter,
+    /// anti-ringing and sigmoid these settings name. Only where the ratio repeats (1080p and 720p to 4K);
+    /// SD and every other ratio keep the separable stage, where EWA costs 10 to 15 times as much. nil (the
+    /// default) keeps the separable Lanczos-3. A
+    /// line-art stage that falls back to Lanczos takes the separable one, since it fell back for cost. EWA
+    /// that overruns the frame budget falls back to the separable Lanczos-3 for the session. Ignored while
+    /// no Lanczos plan runs. A tuning field like `upscalesLowResolutionVideo`.
+    public var ewaLanczos: EWALanczosSettings?
 
     /// Opt in to picture processing for HDR10 titles brighter than the display (#957). nil (the default)
     /// is off.
@@ -859,6 +875,23 @@ public struct LoadOptions: Sendable, Equatable {
     /// field: `reloadAtCurrentPosition(applying:)` carries a change (a viewer's per-title 2D / 3D choice).
     public var stereoPresentation: StereoPresentation = .automatic
 
+    /// The part of the frame that is picture, normalized like `PictureArea.rect` (0...1, origin top-left),
+    /// for a film whose bars are painted into the frame (AE#1260). On the native route the init segment
+    /// then declares it as a clean aperture (`clap`), so AVPlayer presents the picture at its real size
+    /// (`presentationSize` 1920x816 for a 2.39:1 film in 1920x1080) and AVKit's own zoom, the tvOS
+    /// double-tap and `.resizeAspectFill` have bars to remove.
+    ///
+    /// The engine declares less than asked rather than more: the crop is centred (each axis keeps the
+    /// thinner of its two bars on both sides), rounded down to even lines, and an axis whose bars are under
+    /// 1% stays whole. It is ignored on PQ, HLG and Dolby Vision tracks, where AVFoundation squeezes the
+    /// frame into the aperture instead of cropping (AE#1094); when the source carries a crop of its own;
+    /// on the 3840x2176 padding route; on live sessions; on the software path and `nativeRemoteHLS`,
+    /// which mux nothing.
+    /// `AetherEngine.declaredCleanAperture` says what was declared. Every init of the session carries
+    /// the same box, so the presentation size never changes mid-session. nil (default) changes nothing.
+    /// A tuning field: `reloadAtCurrentPosition(applying:)` carries a change.
+    public var declaredPictureArea: CGRect? = nil
+
     /// Treat the source as a live stream. `seek(to:)` becomes a no-op; `isLive` surface reflects this for host UIs. Set explicitly: auto-detection from `probe.durationSeconds == 0` is too noisy (VOD MKVs with broken duration headers). Default `false`.
     public var isLive: Bool
 
@@ -960,6 +993,16 @@ public struct LoadOptions: Sendable, Equatable {
     /// where a deeper buffer only delays the stall. Invalid or non-positive values mean nil. Ignored
     /// for VOD. Default nil.
     public var liveEdgeCushionSeconds: Double? = nil
+
+    /// How many seconds of the live source the engine keeps so `startRecording(to:from:)` can start a
+    /// recording behind the edge (AE#1257). 0 (the default) keeps nothing and costs nothing.
+    ///
+    /// The engine then writes every source packet a second time, into a ring of files in the temp
+    /// directory, so the cost is disk writes at the channel's bitrate and about that many seconds of
+    /// it on disk. The ring starts empty at the load, at every source reopen and at every timestamp
+    /// seam (a program boundary, a PTS rollback), so a recording never spans a jump. Live sessions on
+    /// `.loopback` and `.software` only.
+    public var recordingLookbackSeconds: Double = 0
 
     /// Cut AVPlayer's stall-avoidance wait short at the live join, once it is holding on media it has
     /// already buffered. Live sessions on the AVPlayer-backed paths only. Default `true` (AE#440).
@@ -1569,6 +1612,7 @@ public struct LoadOptions: Sendable, Equatable {
         forceDolbyVisionOnNonDVDisplay: Bool = false,
         preferHDR10PlusOverForcedDolbyVision: Bool = false,
         dolbyVisionHandling: DolbyVisionHandling = .automatic,
+        hdr10PlusHandling: HDR10PlusHandling = .keep,
         untaggedVideoColor: UntaggedVideoColor = .standard,
         preferDualLayerDolbyVision: Bool = false,
         dualLayerRoute: DualLayerRoute = .softwareHost,
@@ -1576,6 +1620,7 @@ public struct LoadOptions: Sendable, Equatable {
         upscalesLowResolutionVideo: Bool = false,
         upscaleScaler: UpscaleScaler = .automatic,
         upscalesFullHDVideo: Bool = false,
+        ewaLanczos: EWALanczosSettings? = nil,
         videoProcessing: VideoProcessingOptions? = nil,
         matchContentEnabled: Bool = true,
         panelIsInHDRMode: Bool = false,
@@ -1585,6 +1630,7 @@ public struct LoadOptions: Sendable, Equatable {
         objectAudioRendering: ObjectAudioRendering = .off,
         rendersDTSXObjectAudio: Bool = true,
         stereoPresentation: StereoPresentation = .automatic,
+        declaredPictureArea: CGRect? = nil,
         isLive: Bool = false,
         audioOnly: Bool = false,
         dvrWindowSeconds: Double? = nil,
@@ -1595,6 +1641,7 @@ public struct LoadOptions: Sendable, Equatable {
         liveStartupGraceSeconds: Double? = nil,
         liveStartupSingleSegmentMinimumSeconds: Double? = nil,
         liveEdgeCushionSeconds: Double? = nil,
+        recordingLookbackSeconds: Double = 0,
         liveJoinStartsImmediately: Bool = true,
         liveRebufferResumeSeconds: Double? = nil,
         liveJoinsAtPlaylistStart: Bool = false,
@@ -1660,6 +1707,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.forceDolbyVisionOnNonDVDisplay = forceDolbyVisionOnNonDVDisplay
         self.preferHDR10PlusOverForcedDolbyVision = preferHDR10PlusOverForcedDolbyVision
         self.dolbyVisionHandling = dolbyVisionHandling
+        self.hdr10PlusHandling = hdr10PlusHandling
         self.untaggedVideoColor = untaggedVideoColor
         self.preferDualLayerDolbyVision = preferDualLayerDolbyVision
         self.dualLayerRoute = dualLayerRoute
@@ -1667,6 +1715,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.upscalesLowResolutionVideo = upscalesLowResolutionVideo
         self.upscaleScaler = upscaleScaler
         self.upscalesFullHDVideo = upscalesFullHDVideo
+        self.ewaLanczos = ewaLanczos
         self.videoProcessing = videoProcessing
         self.matchContentEnabled = matchContentEnabled
         self.panelIsInHDRMode = panelIsInHDRMode
@@ -1676,6 +1725,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.objectAudioRendering = objectAudioRendering
         self.rendersDTSXObjectAudio = rendersDTSXObjectAudio
         self.stereoPresentation = stereoPresentation
+        self.declaredPictureArea = declaredPictureArea
         self.isLive = isLive
         self.audioOnly = audioOnly
         self.dvrWindowSeconds = dvrWindowSeconds
@@ -1686,6 +1736,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveStartupGraceSeconds = liveStartupGraceSeconds
         self.liveStartupSingleSegmentMinimumSeconds = liveStartupSingleSegmentMinimumSeconds
         self.liveEdgeCushionSeconds = liveEdgeCushionSeconds
+        self.recordingLookbackSeconds = recordingLookbackSeconds
         self.liveJoinStartsImmediately = liveJoinStartsImmediately
         self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
@@ -1862,6 +1913,10 @@ public struct SourceProbe: Sendable {
     /// The chapters of `selectedDiscTitleID`, title-relative like a loaded session's `discChapters`.
     /// Empty for a source that is no disc and for a title without chapter marks (AE#1172).
     public let discChapters: [ChapterInfo]
+    /// Blu-ray: every playlist that is not in `discTitles`, with the reason, and whether the scan read
+    /// the whole PLAYLIST directory (AE#1255). The same value a loaded session publishes as
+    /// `discPlaylistInventory`. Nil for a DVD and for a source that is no disc.
+    public let discPlaylistInventory: DiscPlaylistInventory?
     /// AE#658: pixel format, bit depth, colour description and profile of the video stream; nil when
     /// the source has no video.
     public let videoStreamFormat: VideoStreamFormat?
@@ -1912,6 +1967,7 @@ public struct SourceProbe: Sendable {
         discTitles: [TitleInfo] = [],
         selectedDiscTitleID: Int? = nil,
         discChapters: [ChapterInfo] = [],
+        discPlaylistInventory: DiscPlaylistInventory? = nil,
         carriesHDR10PlusMetadata: Bool = false,
         carriesHDRVividMetadata: Bool = false,
         dolbyVisionEnhancementLayer: DolbyVisionEnhancementLayer? = nil,
@@ -1937,6 +1993,7 @@ public struct SourceProbe: Sendable {
         self.discTitles = discTitles
         self.selectedDiscTitleID = selectedDiscTitleID
         self.discChapters = discChapters
+        self.discPlaylistInventory = discPlaylistInventory
         self.carriesHDR10PlusMetadata = carriesHDR10PlusMetadata
         self.carriesHDRVividMetadata = carriesHDRVividMetadata
         self.dolbyVisionEnhancementLayer = dolbyVisionEnhancementLayer
@@ -2504,8 +2561,9 @@ func makeResamplerOutputLayout(_ channels: Int32, into layout: inout AVChannelLa
 
 /// The scaler the upscale stage runs (`LoadOptions.upscaleScaler`, AE#1039).
 public enum UpscaleScaler: Sendable, Hashable {
-    /// VideoToolbox low-latency super resolution where the device and frame size allow it, then MetalFX
-    /// spatial scaling to the target. SDR 8-bit below 1080p.
+    /// Below 1080p, by size: SD (at most 1024x576) gets VideoToolbox low-latency super resolution where the
+    /// device and frame size allow it, then MetalFX spatial scaling to the target (SDR 8-bit); anything
+    /// larger gets `.lanczos` (SDR 8 or 10-bit, AE#1229). `UpscaleStatus.scaler` names the one that runs.
     case automatic
     /// A 2x line-art network for animation (Anime4K Upscale CNN S, half precision), then a bilinear
     /// resample to the target where 2x does not land on it. SDR 8 or 10-bit 4:2:0 up to 1920x1080.
@@ -2515,6 +2573,35 @@ public enum UpscaleScaler: Sendable, Hashable {
     /// `LoadOptions.upscalesFullHDVideo` runs, and what a 1080p line-art stage falls back to when it
     /// overruns.
     case lanczos
+}
+
+/// libplacebo's EWA ("elliptical weighted average") Lanczos, as `LoadOptions.ewaLanczos` runs it in place
+/// of the separable Lanczos-3. The defaults are libplacebo's: `ewa_lanczos`, the filter's own anti-ringing,
+/// no sigmoid (libplacebo's renderer sigmoidizes RGB; here it is an option on the luma plane).
+public struct EWALanczosSettings: Sendable, Hashable {
+    /// libplacebo's three EWA Lanczos presets: a jinc windowed by a jinc, cut where it falls below 1e-3.
+    public enum Filter: String, Sendable, Hashable, CaseIterable {
+        /// `ewa_lanczos`: radius 3.2383 (the third zero of jinc), no blur.
+        case ewaLanczos
+        /// `ewa_lanczossharp`: as `ewaLanczos`, blur 0.98125 (sharper). libplacebo's `high_quality` upscaler.
+        case ewaLanczosSharp
+        /// `ewa_lanczos4sharpest`: radius 4.2411, blur 0.88451, its own anti-ringing 0.8. The slowest.
+        case ewaLanczos4Sharpest
+    }
+
+    public var filter: Filter
+    /// Anti-ringing strength, 0 to 1: a soft clamp of each output to the range of the taps inside the
+    /// kernel's first zero. nil (the default) is the filter's own value (0, 0, 0.8), as in libplacebo.
+    public var antiringing: Float?
+    /// Sigmoidizes the luma plane around the scaling (libplacebo's center 0.75, slope 6.5), which softens
+    /// the dark halos beside bright edges. Default false.
+    public var sigmoid: Bool
+
+    public init(filter: Filter = .ewaLanczos, antiringing: Float? = nil, sigmoid: Bool = false) {
+        self.filter = filter
+        self.antiringing = antiringing
+        self.sigmoid = sigmoid
+    }
 }
 
 /// What the low-resolution upscale stage is doing for the current session (#846), published as
@@ -2536,10 +2623,14 @@ public struct UpscaleStatus: Sendable, Equatable {
     public let degraded: Bool
     /// The scaler the stage runs (`LoadOptions.upscaleScaler`).
     public let scaler: UpscaleScaler
+    /// The EWA settings a `.lanczos` stage runs (`LoadOptions.ewaLanczos`), nil for the separable Lanczos-3
+    /// and every other scaler. nil again after EWA overran and fell back.
+    public let ewaLanczos: EWALanczosSettings?
 
     init(plan: UpscalePlan, degraded: Bool = false, disabledReason: String? = nil) {
         sourceSize = CGSize(width: plan.sourceWidth, height: plan.sourceHeight)
         scaler = plan.scaler
+        ewaLanczos = plan.ewa
         mlScale = plan.mlScale
         targetSize = CGSize(width: plan.targetWidth, height: plan.targetHeight)
         self.degraded = degraded
@@ -2560,13 +2651,15 @@ public struct UpscaleStatus: Sendable, Equatable {
                       targetSize: current?.targetSize ?? CGSize(width: plan.targetWidth, height: plan.targetHeight),
                       degraded: current?.degraded ?? false,
                       scaler: current?.scaler ?? plan.scaler,
+                      ewaLanczos: current.map(\.ewaLanczos) ?? plan.ewa,
                       disabledReason: reason)
     }
 
     private init(sourceSize: CGSize, mlScale: Float?, targetSize: CGSize, degraded: Bool, scaler: UpscaleScaler,
-                 disabledReason: String?) {
+                 ewaLanczos: EWALanczosSettings?, disabledReason: String?) {
         self.sourceSize = sourceSize
         self.scaler = scaler
+        self.ewaLanczos = ewaLanczos
         self.mlScale = mlScale
         self.targetSize = targetSize
         self.degraded = degraded

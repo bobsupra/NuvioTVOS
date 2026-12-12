@@ -557,8 +557,8 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         var packet: SoftwareStoredPacket
         // The video anchor's record lies after every skipped one, so the store cannot run dry here.
         repeat {
-            guard let data = try fifo.pop() else { throw ReadError.corruptFIFO }
-            packet = try SoftwareStoredPacket.decode(data)
+            guard let popped = try fifo.popRecord(Self.decodeRecord) else { throw ReadError.corruptFIFO }
+            packet = popped
             guard videoSkip > 0 else { break }
             videoSkip -= 1
         } while packet.streamIndex == video.index
@@ -587,6 +587,16 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         }
         condition.broadcast()
         return packet
+    }
+
+    /// Reads one record lent by the store. With FFmpeg it lands straight in a padded decoder buffer;
+    /// the standalone packet-cache scripts build without FFmpeg and take the plain copy.
+    private static func decodeRecord(_ record: UnsafeRawBufferPointer) throws -> SoftwareStoredPacket {
+        #if canImport(AetherLibavcodec)
+        try SoftwareStoredPacket.decodeForDecoder(record)
+        #else
+        try SoftwareStoredPacket.decode(record)
+        #endif
     }
 
     /// The audio point a hit at `seconds` restarts from: the latest one at least the decoder lead
@@ -740,17 +750,17 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
                 return
             }
             failureOrigin = .envelope
-            let data = try packet.encoded()
+            let recordBytes = packet.encodedByteCount
             operations.lock()
             condition.lock()
             let valid = token == sourceEpoch && !closed && !sourceRepositioning
             condition.unlock()
             if valid {
                 do {
-                    let recordReservation = min(byteBudget, data.count)
-                        + min(8, byteBudget - min(byteBudget, data.count))
+                    let recordReservation = min(byteBudget, recordBytes)
+                        + min(8, byteBudget - min(byteBudget, recordBytes))
                     try fifo.trimConsumed(toByteBudget: byteBudget - recordReservation)
-                    let cursor = try fifo.append(data)
+                    let cursor = try fifo.append(encoding: packet)
                     let state = fifo.snapshot
                     if packet.streamIndex == video.index {
                         cacheTiming?.append(packet, cursor: cursor, epoch: token)

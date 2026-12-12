@@ -65,7 +65,7 @@ let package = Package(
     ],
     dependencies: [
         // Nuvio uses the locally namespaced FFmpeg frameworks so this package can coexist with MPVKit.
-        // Backed by FFmpegBuild 4.1.0 (AetherFFmpegBuild / bwdecomb_videotoolbox).
+        // Backed by FFmpegBuild 4.1.3 (AetherFFmpegBuild / bwdecomb_videotoolbox / fieldmatch speed / ac3dsp LGPL / JOC addbsi fix).
         .package(path: "../FFmpegBuild"),
         // Pure-Swift SMB2 client (MIT) that speaks the protocol over
         // NWConnection. Replaces AMSMB2/libsmb2, which EPERMs on tvOS/iOS.

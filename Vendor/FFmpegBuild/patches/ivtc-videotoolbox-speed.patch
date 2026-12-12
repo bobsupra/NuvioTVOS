@@ -1,0 +1,985 @@
+avfilter/fieldmatch_videotoolbox, decimate_videotoolbox: same output, 33 to 44% less wall time
+
+A diff on top of FFmpegBuild's patches/ivtc-videotoolbox.patch (AetherEngine
+issue 1108). Five changes; every sum stays an integer, so the totals the
+decision code reads, and so every match, combed flag and drop, are unchanged.
+
+- match_sums gives each pixel its own thread and adds the six sums of a 32x8
+  group in threadgroup memory, instead of one thread per 64 columns.
+- comb_count builds the comb mask of a 32x32 tile (plus one row above and
+  below) in threadgroup memory and counts it there, adding each half-block's
+  count with one atomic add. comb_mask and its three mask buffers are gone.
+  The filter zeroes the count buffers before each frame's dispatch.
+- diff_map, luma_diff and weave run in whole 32x8 groups instead of the
+  helper's 1024-thread groups.
+- decimate's block_diff gives each half-block one 32-thread group and adds
+  its shares in threadgroup memory, instead of one thread per half-block.
+- fieldmatch encodes the weave for the match made one cycle (5 frames) back
+  into the measuring command buffer. It is used only if the decision picks the
+  same match and field, and freed otherwise, so a woven frame usually needs no
+  second command buffer and wait.
+
+The pipelines are checked at init for 256 threads per group and for their
+threadgroup memory (at most 6 KB, under the 16 KB of A8/A10X). The group and
+tile sizes (TGX, TGY, CTH, BDN) are defined in both the filter and its .metal
+file, so init also compares each pipeline's threadgroup memory to the size the
+filter's values give and refuses a mismatch. It refuses block sizes that would
+give a comb tile more half-blocks than comb_count has counters; 4x4, the
+smallest allowed, fills them exactly.
+
+Tested on an M1 Max, macOS 27.2.1, n9.1 with FFmpegBuild 4.0.1's patches:
+Tests/ivtc-videotoolbox/matrix.sh 63 of 63 identical to CPU fieldmatch and
+decimate, plus 21 cases with blockx/blocky 128x64, 4x4 and 64x8, plus 6 option
+sets on an off-air 1080i capture (real interlaced video); kernels and wrappers
+compile for tvOS, tvOS Simulator, iOS, visionOS and macOS. Wall time
+per input frame of hwupload,fieldmatch_videotoolbox,decimate_videotoolbox
+(upload subtracted): 480i 0.90 to 0.53 ms, noisy 480i 1.03 to 0.58, 576i 0.89
+to 0.56, 1080i 2.36 to 1.57 (synthetic 3:2 clips); the off-air 1080i capture
+2.48 to 1.70. Not run on an Apple TV, iPhone or iPad.
+
+FFmpegBuild review: the count buffers are zeroed before the dispatch instead
+of after the read, so a command buffer that fails cannot leave partial counts
+for the next frame; and a weave guess that gets no frame or texture is
+skipped instead of failing the frame; and the threadgroup memory check
+allows a few bytes of compiler padding (64 in fieldmatch, 32 in decimate)
+while a different TGX, TGY, CTH or BDN is still refused. The matrix, every set on 1080 and on
+714x484, 1442x1084 and 40x20, and the three extra sets on every clip: 129 of
+130 identical (the 130th, 40x20 with 128x64 blocks, is refused by the CPU
+filter too).
+
+diff --git a/libavfilter/metal/vf_decimate_videotoolbox.metal b/libavfilter/metal/vf_decimate_videotoolbox.metal
+index 7ca60df..9872d66 100644
+--- a/libavfilter/metal/vf_decimate_videotoolbox.metal
++++ b/libavfilter/metal/vf_decimate_videotoolbox.metal
+@@ -42,28 +42,42 @@ struct block_diff_params {
+     uint stride;    /* half-blocks per row of the output, vf_decimate.c's nxblocks */
+ };
+ 
+-/* One half-block of one plane. Its sum is at most 256 * 256 * 255 * 2, which
+- * fits in 32 bits; the filter adds the planes in 64 bits, as calc_diffs does. */
++/* Threads per group. Must match BDN in vf_decimate_videotoolbox.m. */
++#define BDN 32
++
++/* One half-block of one plane, in one 32-thread group: each thread adds a
++ * strided share of the half-block's texels, then the group adds the 32 shares
++ * in threadgroup memory. With one thread per half-block, a 1080 frame has only
++ * about 8,000 threads, too few to keep the GPU busy. A sum is at most
++ * 256 * 256 * 255 * 2, which fits in 32 bits, and integer sums do not depend
++ * on order; the filter adds the planes in 64 bits, as calc_diffs does. */
+ kernel void block_diff(utex a [[texture(0)]],
+                        utex b [[texture(1)]],
+                        device uint *out [[buffer(0)]],
+                        constant block_diff_params &p [[buffer(1)]],
+-                       uint2 gid [[thread_position_in_grid]])
++                       uint2 g [[threadgroup_position_in_grid]],
++                       uint lane [[thread_index_in_threadgroup]])
+ {
+-    if (gid.x >= p.ncx || gid.y >= p.ncy)
+-        return;
+-    const uint x0 = gid.x * p.hblockx, x1 = min(x0 + p.hblockx, p.width);
+-    const uint y0 = gid.y * p.hblocky, y1 = min(y0 + p.hblocky, p.height);
++    threadgroup uint part[BDN];
++    const uint x0 = g.x * p.hblockx, x1 = min(x0 + p.hblockx, p.width);
++    const uint y0 = g.y * p.hblocky, y1 = min(y0 + p.hblocky, p.height);
++    const uint bw = x1 - x0, n = bw * (y1 - y0);
+     uint sum = 0;
+ 
+-    for (uint y = y0; y < y1; y++) {
+-        for (uint x = x0; x < x1; x++) {
+-            const uint4 va = a.read(uint2(x, y));
+-            const uint4 vb = b.read(uint2(x, y));
+-            sum += uint(abs(int(va.x) - int(vb.x)));
+-            if (p.channels > 1)
+-                sum += uint(abs(int(va.y) - int(vb.y)));
+-        }
++    for (uint i = lane; i < n; i += BDN) {
++        const uint2 xy = uint2(x0 + i % bw, y0 + i / bw);
++        const uint4 va = a.read(xy), vb = b.read(xy);
++        sum += uint(abs(int(va.x) - int(vb.x)));
++        if (p.channels > 1)
++            sum += uint(abs(int(va.y) - int(vb.y)));
++    }
++    part[lane] = sum;
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint s = BDN / 2; s > 0; s >>= 1) {
++        if (lane < s)
++            part[lane] += part[lane + s];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
+     }
+-    out[gid.y * p.stride + gid.x] = sum;
++    if (lane == 0)
++        out[g.y * p.stride + g.x] = part[0];
+ }
+diff --git a/libavfilter/metal/vf_fieldmatch_videotoolbox.metal b/libavfilter/metal/vf_fieldmatch_videotoolbox.metal
+index cbeee54..3f8208a 100644
+--- a/libavfilter/metal/vf_fieldmatch_videotoolbox.metal
++++ b/libavfilter/metal/vf_fieldmatch_videotoolbox.metal
+@@ -3,9 +3,15 @@
+  *
+  * Every kernel here is one loop of libavfilter/vf_fieldmatch.c (Fredrik Mellbin,
+  * Clement Boesch), done over the same 8-bit samples with the same integer
+- * arithmetic. The kernels only measure. The filter adds their per-thread
+- * partial sums on the CPU in 64 bits and runs vf_fieldmatch.c's decision code
+- * on the totals, so the matches it makes are the CPU filter's matches.
++ * arithmetic. The kernels only measure. The filter adds their partial sums
++ * on the CPU in 64 bits and runs vf_fieldmatch.c's decision code on the
++ * totals, so the matches it makes are the CPU filter's matches.
++ *
++ * Every kernel runs in whole TGX x TGY threadgroups. match_sums gives each
++ * pixel its own thread and adds the six sums of a group in threadgroup memory.
++ * comb_count builds the comb mask of a tile in threadgroup memory and counts
++ * it there, so the mask never goes through device memory. All the sums are
++ * integers, so the order they are added in does not change them.
+  *
+  * This file is part of FFmpeg.
+  *
+@@ -37,6 +43,13 @@ using namespace metal;
+ typedef texture2d<uint, access::read> utex;
+ typedef texture2d<uint, access::write> wtex;
+ 
++/* The threadgroup shape and the comb tile height. Must match TGX, TGY and CTH
++ * in vf_fieldmatch_videotoolbox.m. */
++#define TGX 32
++#define TGY 8
++#define TGN (TGX * TGY)
++#define CTH 32
++
+ static inline int px(utex t, int x, int y, uint lane)
+ {
+     uint4 v = t.read(uint2(uint(x), uint(y)));
+@@ -141,70 +154,84 @@ struct match_sums_params {
+     uint nk;
+     uint startx, stopx;
+     int y0a, y1a;
+-    uint seg;       /* columns per thread */
+-    uint nseg;
+ };
+ 
+-/* The accumulation loop of compare_fields. Each thread takes one y iteration
+- * and up to seg columns, and writes its six sums (Pc, Pm, Pml, Nc, Nm, Nml).
+- * A sum of at most seg * 1530 * 2 fits easily in 32 bits; the filter adds
+- * the partials in 64 bits, as the CPU's uint64_t accumulators do. */
++/* The accumulation loop of compare_fields for one pixel and one lane. a holds
++ * Pc, Pm, Pml, Nc, Nm, Nml. */
++static inline void match_px(utex src, utex prv, utex nxt, int x, int sf, int pf, int nf,
++                            uint lane, uint m0, uint m1, thread uint *a)
++{
++    if (m0 > 0 || m1 > 0) {
++        const int temp1 = px(src, x, sf - 2, lane) + (px(src, x, sf, lane) << 2)
++                        + px(src, x, sf + 2, lane); /* [1 4 1] */
++        int temp2 = abs(3 * (px(prv, x, pf, lane) + px(prv, x, pf + 2, lane)) - temp1);
++        if (temp2 > 23 && ((m0 & 1) || (m1 & 1)))
++            a[0] += uint(temp2);
++        if (temp2 > 42) {
++            if ((m0 & 2) || (m1 & 2))
++                a[1] += uint(temp2);
++            if ((m0 & 4) || (m1 & 4))
++                a[2] += uint(temp2);
++        }
++
++        temp2 = abs(3 * (px(nxt, x, nf, lane) + px(nxt, x, nf + 2, lane)) - temp1);
++        if (temp2 > 23 && ((m0 & 1) || (m1 & 1)))
++            a[3] += uint(temp2);
++        if (temp2 > 42) {
++            if ((m0 & 2) || (m1 & 2))
++                a[4] += uint(temp2);
++            if ((m0 & 4) || (m1 & 4))
++                a[5] += uint(temp2);
++        }
++    }
++}
++
++/* compare_fields' accumulation. A thread takes one pixel (both lanes on the
++ * UV plane) of one y iteration; a group covers TGX columns of TGY iterations
++ * and writes one set of six sums. A group's sum is at most TGN * 2 * 1530,
++ * well within 32 bits; the filter adds the groups in 64 bits, as the CPU's
++ * uint64_t accumulators do. */
+ kernel void match_sums(utex src [[texture(0)]],
+                        utex prv [[texture(1)]],
+                        utex nxt [[texture(2)]],
+                        device const uchar *map [[buffer(0)]],
+                        device uint *out [[buffer(1)]],
+                        constant match_sums_params &p [[buffer(2)]],
+-                       uint2 gid [[thread_position_in_grid]])
++                       uint2 g [[threadgroup_position_in_grid]],
++                       uint2 ng [[threadgroups_per_grid]],
++                       uint2 l [[thread_position_in_threadgroup]],
++                       uint t [[thread_index_in_threadgroup]])
+ {
+-    if (gid.x >= p.nseg || gid.y >= p.nk)
+-        return;
+-    const int k = int(gid.y);
++    threadgroup uint red[6][TGN];
++    uint a[6] = { 0, 0, 0, 0, 0, 0 };
++    const int k = int(g.y * TGY + l.y);
++    const int x = int(p.startx + g.x * TGX + l.x);
+     const int y = 2 + 2 * k;
+-    uint aPc = 0, aPm = 0, aPml = 0, aNc = 0, aNm = 0, aNml = 0;
+ 
+-    if (p.y0a == p.y1a || y < p.y0a || y > p.y1a) {
++    if (k < int(p.nk) && x < int(p.stopx) &&
++        (p.y0a == p.y1a || y < p.y0a || y > p.y1a)) {
+         const int sf  = int(p.fbase1) + 1 + 2 * k;  /* srcf  */
+         const int pf  = int(p.fbase1) + 2 * k;      /* prvpf */
+         const int nf  = int(p.fbase2) + 2 * k;      /* nxtpf */
+         const int mr0 = int(p.fbase1) + 2 * k;      /* mapp */
+-        const int x0 = int(p.startx + gid.x * p.seg);
+-        const int x1 = min(x0 + int(p.seg), int(p.stopx));
+-
+-        for (int x = x0; x < x1; x++) {
+-            for (uint lane = 0; lane < p.channels; lane++) {
+-                const uint m0 = map[(uint(mr0)     * p.width + uint(x)) * p.channels + lane];
+-                const uint m1 = map[(uint(mr0 + 2) * p.width + uint(x)) * p.channels + lane];
+-                if (m0 > 0 || m1 > 0) {
+-                    const int temp1 = px(src, x, sf - 2, lane) + (px(src, x, sf, lane) << 2)
+-                                    + px(src, x, sf + 2, lane); /* [1 4 1] */
+-                    int temp2 = abs(3 * (px(prv, x, pf, lane) + px(prv, x, pf + 2, lane)) - temp1);
+-                    if (temp2 > 23 && ((m0 & 1) || (m1 & 1)))
+-                        aPc += uint(temp2);
+-                    if (temp2 > 42) {
+-                        if ((m0 & 2) || (m1 & 2))
+-                            aPm += uint(temp2);
+-                        if ((m0 & 4) || (m1 & 4))
+-                            aPml += uint(temp2);
+-                    }
+-
+-                    temp2 = abs(3 * (px(nxt, x, nf, lane) + px(nxt, x, nf + 2, lane)) - temp1);
+-                    if (temp2 > 23 && ((m0 & 1) || (m1 & 1)))
+-                        aNc += uint(temp2);
+-                    if (temp2 > 42) {
+-                        if ((m0 & 2) || (m1 & 2))
+-                            aNm += uint(temp2);
+-                        if ((m0 & 4) || (m1 & 4))
+-                            aNml += uint(temp2);
+-                    }
+-                }
+-            }
++        for (uint lane = 0; lane < p.channels; lane++) {
++            const uint m0 = map[(uint(mr0)     * p.width + uint(x)) * p.channels + lane];
++            const uint m1 = map[(uint(mr0 + 2) * p.width + uint(x)) * p.channels + lane];
++            match_px(src, prv, nxt, x, sf, pf, nf, lane, m0, m1, a);
+         }
+     }
+ 
+-    device uint *o = out + (gid.y * p.nseg + gid.x) * 6;
+-    o[0] = aPc; o[1] = aPm; o[2] = aPml;
+-    o[3] = aNc; o[4] = aNm; o[5] = aNml;
++    for (uint i = 0; i < 6; i++)
++        red[i][t] = a[i];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    for (uint s = TGN / 2; s > 0; s >>= 1) {
++        if (t < s)
++            for (uint i = 0; i < 6; i++)
++                red[i][t] += red[i][t + s];
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++    }
++    if (t < 6)
++        out[(g.y * ng.x + g.x) * 6 + t] = red[t][0];
+ }
+ 
+ /* Must match struct fmvt_comb_params in vf_fieldmatch_videotoolbox.m. */
+@@ -223,72 +250,82 @@ static inline int wv(utex src, utex alt, constant comb_params &p, int x, int y)
+     return (uint(y) & 1) == p.alt_parity ? px(alt, x, y, 0) : px(src, x, y, 0);
+ }
+ 
+-/* The first half of calc_combed_score on the luma plane: the [1 -3 4 -3 1]
+- * vertical test, with vf_fieldmatch.c's special cases for the two rows at
+- * each edge. mask is 1 where the CPU writes 0xff. */
+-kernel void comb_mask(utex src [[texture(0)]],
+-                      utex alt [[texture(1)]],
+-                      device uchar *mask [[buffer(0)]],
+-                      constant comb_params &p [[buffer(1)]],
+-                      uint2 gid [[thread_position_in_grid]])
++/* The first half of calc_combed_score on the luma plane for one pixel: the
++ * [1 -3 4 -3 1] vertical test, with vf_fieldmatch.c's special cases for the
++ * two rows at each edge. 1 where the CPU writes 0xff. */
++static inline uchar comb_px(utex src, utex alt, constant comb_params &p, int x, int y)
+ {
+-    if (gid.x >= p.width || gid.y >= p.height)
+-        return;
+-    const int x = int(gid.x), y = int(gid.y), h = int(p.height);
++    const int h = int(p.height);
+     const int cthresh = p.cthresh, cthresh6 = cthresh * 6;
+-    uchar m = 0;
+ 
+-    if (cthresh < 0) {
+-        m = 1;
+-    } else {
+-        const int c = wv(src, alt, p, x, y);
++    if (cthresh < 0)
++        return 1;
++    const int c = wv(src, alt, p, x, y);
+ #define S(dy) wv(src, alt, p, x, y + (dy))
+ #define FILTER(xm2, xm1, xp1, xp2) \
+-        (abs(4 * c - 3 * (S(xm1) + S(xp1)) + (S(xm2) + S(xp2))) > cthresh6)
+-        if (y == 0) {
+-            const int s1 = abs(c - S(1));
+-            m = s1 > cthresh && FILTER(2, 1, 1, 2);
+-        } else if (y == 1) {
+-            const int s1 = abs(c - S(-1));
+-            const int s2 = abs(c - S(1));
+-            m = s1 > cthresh && s2 > cthresh && FILTER(2, -1, 1, 2);
+-        } else if (y < h - 2) {
+-            const int s1 = abs(c - S(-1));
+-            const int s2 = abs(c - S(1));
+-            m = s1 > cthresh && s2 > cthresh && FILTER(-2, -1, 1, 2);
+-        } else if (y == h - 2) {
+-            const int s1 = abs(c - S(-1));
+-            const int s2 = abs(c - S(1));
+-            m = s1 > cthresh && s2 > cthresh && FILTER(-2, -1, 1, -2);
+-        } else {
+-            const int s1 = abs(c - S(-1));
+-            m = s1 > cthresh && FILTER(-2, -1, -1, -2);
+-        }
++    (abs(4 * c - 3 * (S(xm1) + S(xp1)) + (S(xm2) + S(xp2))) > cthresh6)
++    if (y == 0)
++        return abs(c - S(1)) > cthresh && FILTER(2, 1, 1, 2);
++    else if (y == 1)
++        return abs(c - S(-1)) > cthresh && abs(c - S(1)) > cthresh && FILTER(2, -1, 1, 2);
++    else if (y < h - 2)
++        return abs(c - S(-1)) > cthresh && abs(c - S(1)) > cthresh && FILTER(-2, -1, 1, 2);
++    else if (y == h - 2)
++        return abs(c - S(-1)) > cthresh && abs(c - S(1)) > cthresh && FILTER(-2, -1, 1, -2);
++    else
++        return abs(c - S(-1)) > cthresh && FILTER(-2, -1, -1, -2);
+ #undef FILTER
+ #undef S
+-    }
+-    mask[gid.y * p.width + gid.x] = m;
+ }
+ 
+-/* The second half of calc_combed_score: how many pixels in each half-block
+- * (xhalf by yhalf) are combed on their own row and the rows above and below,
+- * over rows 1 to height - 2. The filter adds the half-blocks into
++/* calc_combed_score's two loops: how many pixels in each half-block (xhalf by
++ * yhalf) are combed on their own row and the rows above and below, over rows
++ * 1 to height - 2. A group owns a TGX x CTH tile. It builds the mask rows the
++ * tile needs (one more above and below) in threadgroup memory, counts the
++ * tile's pixels per half-block there, and adds each count into out with one
++ * atomic add, since a half-block can be wider or taller than a tile. out must
++ * be zero before the dispatch. The filter adds the half-blocks into
+  * vf_fieldmatch.c's overlapping blocks (C_ARRAY_ADD) and takes the maximum. */
+-kernel void comb_count(device const uchar *mask [[buffer(0)]],
+-                       device uint *out [[buffer(1)]],
+-                       constant comb_params &p [[buffer(2)]],
+-                       uint2 gid [[thread_position_in_grid]])
++kernel void comb_count(utex src [[texture(0)]],
++                       utex alt [[texture(1)]],
++                       device atomic_uint *out [[buffer(0)]],
++                       constant comb_params &p [[buffer(1)]],
++                       uint2 g [[threadgroup_position_in_grid]],
++                       uint2 l [[thread_position_in_threadgroup]],
++                       uint t [[thread_index_in_threadgroup]])
+ {
+-    if (gid.x >= p.nhx || gid.y >= p.nhy)
+-        return;
+-    const uint x0 = gid.x * p.xhalf, x1 = min(x0 + p.xhalf, p.width);
+-    const uint y0 = max(gid.y * p.yhalf, 1u), y1 = min(gid.y * p.yhalf + p.yhalf, p.height - 1);
+-    uint sum = 0;
++    threadgroup uchar mask[CTH + 2][TGX];
++    threadgroup atomic_uint cnt[TGN];
++    const int w = int(p.width), h = int(p.height);
++    const int x0 = int(g.x * TGX), y0 = int(g.y * CTH);
++    const int x = x0 + int(l.x);
++    /* The tile's half-blocks. xhalf and yhalf are powers of two (fieldmatch_init's
++     * check), so a half-block smaller than the tile divides it evenly. */
++    const uint hx = min(p.xhalf, uint(TGX)), hy = min(p.yhalf, uint(CTH));
++    const uint lnx = TGX / hx;
++
++    atomic_store_explicit(&cnt[t], 0, memory_order_relaxed);
++    for (uint r = l.y; r < CTH + 2; r += TGY) {
++        const int y = y0 - 1 + int(r);
++        mask[r][l.x] = x < w && y >= 0 && y < h ? comb_px(src, alt, p, x, y) : 0;
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+-    for (uint y = y0; y < y1; y++)
+-        for (uint x = x0; x < x1; x++)
+-            sum += mask[(y - 1) * p.width + x] && mask[y * p.width + x] && mask[(y + 1) * p.width + x];
+-    out[gid.y * p.nhx + gid.x] = sum;
++    for (uint r = l.y; r < CTH; r += TGY) {
++        const int y = y0 + int(r);
++        if (x < w && y >= 1 && y < h - 1 &&
++            mask[r][l.x] && mask[r + 1][l.x] && mask[r + 2][l.x])
++            atomic_fetch_add_explicit(&cnt[(r / hy) * lnx + l.x / hx], 1, memory_order_relaxed);
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    if (t < lnx * (CTH / hy)) {
++        const uint v = atomic_load_explicit(&cnt[t], memory_order_relaxed);
++        const uint hbx = (uint(x0) + (t % lnx) * hx) / p.xhalf;
++        const uint hby = (uint(y0) + (t / lnx) * hy) / p.yhalf;
++        if (v && hbx < p.nhx && hby < p.nhy)
++            atomic_fetch_add_explicit(&out[hby * p.nhx + hbx], v, memory_order_relaxed);
++    }
+ }
+ 
+ /* Must match struct fmvt_luma_diff_params in vf_fieldmatch_videotoolbox.m. */
+diff --git a/libavfilter/vf_decimate_videotoolbox.m b/libavfilter/vf_decimate_videotoolbox.m
+index 7bf3899..f178d84 100644
+--- a/libavfilter/vf_decimate_videotoolbox.m
++++ b/libavfilter/vf_decimate_videotoolbox.m
+@@ -99,6 +99,11 @@
+     void *textureCache;     ///< CVMetalTextureCacheRef
+ } DecimateVTContext;
+ 
++/* block_diff's threads per group. Must match BDN in
++ * metal/vf_decimate_videotoolbox.metal; init refuses a kernel whose
++ * threadgroup array has another size. */
++#define BDN 32
++
+ #define OFFSET(x) offsetof(DecimateVTContext, x)
+ #define FLAGS AV_OPT_FLAG_VIDEO_PARAM|AV_OPT_FLAG_FILTERING_PARAM
+ 
+@@ -164,9 +169,10 @@ static int submit_diffs(AVFilterContext *ctx, struct qitem *q,
+                 [enc setTexture:CVMetalTextureGetTexture(q->tex[p * 2 + 1]) atIndex:1];
+                 [enc setBuffer:(id<MTLBuffer>)q->out[p] offset:0 atIndex:0];
+                 [enc setBytes:&bp length:sizeof(bp) atIndex:1];
+-                ff_metal_compute_encoder_dispatch((id<MTLDevice>)dm->mtlDevice,
+-                                                  (id<MTLComputePipelineState>)dm->mtlPipeline,
+-                                                  enc, bp.ncx, bp.ncy);
++                /* One 32-thread group per half-block (the kernel's reduction). */
++                [enc setComputePipelineState:(id<MTLComputePipelineState>)dm->mtlPipeline];
++                [enc dispatchThreadgroups:MTLSizeMake(bp.ncx, bp.ncy, 1)
++                    threadsPerThreadgroup:MTLSizeMake(BDN, 1, 1)];
+             }
+             [enc endEncoding];
+             [buffer commit];
+@@ -482,6 +488,22 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+                err ? err.description.UTF8String : "unknown");
+         goto fail;
+     }
++    if (((id<MTLComputePipelineState>)dm->mtlPipeline).maxTotalThreadsPerThreadgroup < BDN) {
++        av_log(ctx, AV_LOG_ERROR, "Metal pipeline block_diff allows fewer than %d threads per group\n", BDN);
++        goto fail;
++    }
++    if (@available(macOS 10.13, iOS 11.0, tvOS 11.0, *)) {
++        /* One uint per thread. A compiler on another GPU may pad it a little;
++         * another BDN in the .metal file moves the size by 64 bytes or more. */
++        const NSUInteger want = BDN * sizeof(uint32_t);
++        const NSUInteger have = ((id<MTLComputePipelineState>)dm->mtlPipeline).staticThreadgroupMemoryLength;
++        if (have < want || have > want + 32) {
++            av_log(ctx, AV_LOG_ERROR, "Metal pipeline block_diff holds %lu bytes of threadgroup memory, not %lu: "
++                   "BDN differs from the .metal file\n",
++                   (unsigned long)have, (unsigned long)want);
++            goto fail;
++        }
++    }
+ 
+     dm->mtlQueue = device.newCommandQueue;
+     if (!dm->mtlQueue) {
+diff --git a/libavfilter/vf_fieldmatch_videotoolbox.m b/libavfilter/vf_fieldmatch_videotoolbox.m
+index f120ddd..dc0b10b 100644
+--- a/libavfilter/vf_fieldmatch_videotoolbox.m
++++ b/libavfilter/vf_fieldmatch_videotoolbox.m
+@@ -13,6 +13,10 @@
+  * planes with an odd number of rows (vf_fieldmatch.c reads a row it never
+  * wrote there, so its result cannot be reproduced).
+  *
++ * Each frame costs one command buffer and one wait. A frame woven from another
++ * frame's field needs a second one, unless the weave guessed from the frame
++ * one cycle back was encoded into the first (see measure()).
++ *
+  * This file is part of FFmpeg.
+  *
+  * FFmpeg is free software; you can redistribute it and/or
+@@ -74,7 +78,6 @@
+ enum {
+     K_DIFF_MAP,
+     K_MATCH_SUMS,
+-    K_COMB_MASK,
+     K_COMB_COUNT,
+     K_LUMA_DIFF,
+     K_WEAVE,
+@@ -82,15 +85,26 @@
+ };
+ 
+ static NSString *const kernel_names[NB_KERNELS] = {
+-    @"diff_map", @"match_sums", @"comb_mask", @"comb_count", @"luma_diff", @"weave",
++    @"diff_map", @"match_sums", @"comb_count", @"luma_diff", @"weave",
+ };
+ 
+-/* Columns each partial-sum thread covers. */
++/* Columns each luma_diff thread covers. */
+ #define SEG 64
+ /* At most three candidates are scored per frame: mC, fxo[mP] and the third
+  * match of pc_n or pc_u. */
+ #define MAX_CAND 3
+ 
++/* The kernels' threadgroup shape and comb tile height. Must match TGX, TGY and
++ * CTH in metal/vf_fieldmatch_videotoolbox.metal; init refuses a kernel whose
++ * threadgroup arrays have another size. */
++#define TGX 32
++#define TGY 8
++#define CTH 32
++
++/* 3:2 pulldown repeats every 5 frames, so the match one cycle back is the
++ * guess for the speculative weave. */
++#define SPEC_CYCLE 5
++
+ /* The structs below must match the kernel parameter structs in
+  * metal/vf_fieldmatch_videotoolbox.metal. */
+ struct fmvt_diff_map_params {
+@@ -100,7 +114,6 @@
+ struct fmvt_match_sums_params {
+     uint32_t width, channels, fbase1, fbase2, nk, startx, stopx;
+     int32_t y0a, y1a;
+-    uint32_t seg, nseg;
+ };
+ 
+ struct fmvt_comb_params {
+@@ -123,7 +136,7 @@
+     int channels;      ///< 1 (Y) or 2 (UV)
+     int startx, stopx; ///< compare_fields' column range
+     int nk;            ///< iterations of the compare_fields / build_diff_map y loop
+-    int nseg;          ///< partial-sum threads per row
++    int ngx, ngy;      ///< match_sums groups: across the columns, down the y loop
+ } FMVTPlane;
+ 
+ /* Metal objects are kept as plain id (this file is built without ARC) and
+@@ -166,11 +179,13 @@
+     id mtlQueue;
+     id mtlPipeline[NB_KERNELS];
+     id mapBuf[2];                   ///< diff map per plane
+-    id maskBuf[MAX_CAND];           ///< comb mask per candidate
+     id matchBuf[2];                 ///< match_sums partials per plane
+-    id combBuf[MAX_CAND];           ///< comb_count half-blocks per candidate
++    id combBuf[MAX_CAND];           ///< comb_count half-blocks per candidate, zeroed before each dispatch
+     id lumaBuf[2];                  ///< luma_diff partials: prv-src, src-nxt
+     void *textureCache;             ///< CVMetalTextureCacheRef
++
++    int8_t hist_match[SPEC_CYCLE];  ///< the match, per frame_count_in % SPEC_CYCLE
++    int8_t hist_field[SPEC_CYCLE];  ///< the field it was made for
+ } FMVTContext;
+ 
+ #define OFFSET(x) offsetof(FMVTContext, x)
+@@ -334,35 +349,86 @@ static int combed_score(FMVTContext *fm, const uint32_t *half)
+     return max_v;
+ }
+ 
++/* Whole TGX x TGY threadgroups covering w x h threads; the kernels check
++ * their bounds. */
+ static void dispatch(FMVTContext *fm, id<MTLComputeCommandEncoder> encoder,
+                      int kernel, NSUInteger w, NSUInteger h) API_AVAILABLE(macos(10.11), ios(8.0))
+ {
+-    ff_metal_compute_encoder_dispatch((id<MTLDevice>)fm->mtlDevice,
+-                                      (id<MTLComputePipelineState>)fm->mtlPipeline[kernel],
+-                                      encoder, w, h);
++    [encoder setComputePipelineState:(id<MTLComputePipelineState>)fm->mtlPipeline[kernel]];
++    [encoder dispatchThreadgroups:MTLSizeMake((w + TGX - 1) / TGX, (h + TGY - 1) / TGY, 1)
++            threadsPerThreadgroup:MTLSizeMake(TGX, TGY, 1)];
++}
++
++/* create_weave_frame for a match other than mC: rows of one parity from alt,
++ * the others from src. */
++static void encode_weave(FMVTContext *fm, id<MTLComputeCommandEncoder> enc, id<MTLTexture> src[2],
++                         id<MTLTexture> alt[2], id<MTLTexture> dst[2], int match, int field)
++                         API_AVAILABLE(macos(10.11), ios(8.0))
++{
++    for (int p = 0; p < 2; p++) {
++        struct fmvt_weave_params wp = {
++            .width = fm->plane[p].w, .height = fm->plane[p].h,
++            .alt_parity = weave_alt_parity(match, field),
++        };
++        [enc setTexture:src[p] atIndex:0];
++        [enc setTexture:alt[p] atIndex:1];
++        [enc setTexture:dst[p] atIndex:2];
++        [enc setBytes:&wp length:sizeof(wp) atIndex:0];
++        dispatch(fm, enc, K_WEAVE, wp.width, wp.height);
++    }
++}
++
++/* A frame for a weave: a new pool buffer with src's properties. */
++static int weave_alloc(AVFilterContext *ctx, AVFrame **out)
++{
++    FMVTContext *fm = ctx->priv;
++    AVFilterLink *outlink = ctx->outputs[0];
++    AVFrame *dst = ff_get_video_buffer(outlink, outlink->w, outlink->h);
++
++    if (!dst)
++        return AVERROR(ENOMEM);
++    av_frame_copy_props(dst, fm->src);
++    *out = dst;
++    return 0;
++}
++
++static void weave_finish(FMVTContext *fm, AVFrame *dst)
++{
++    // The pool hands out the same pixel buffer again, and propagation only adds
++    // keys, so an earlier frame's color tags would survive on an untagged one.
++    CVBufferRemoveAllAttachments((CVPixelBufferRef)dst->data[3]);
++    CVBufferPropagateAttachments((CVPixelBufferRef)fm->src->data[3], (CVPixelBufferRef)dst->data[3]);
+ }
+ 
+ /*
+  * One frame's measuring pass: everything the decision code may read, in one
+- * command buffer with one wait. Two encoders, because the second reads what
+- * the first writes (the diff maps and the comb masks).
++ * command buffer with one wait. Two encoders, because match_sums reads the
++ * diff maps the first writes.
+  *
+  * The CPU scores candidates lazily (checkmm). Here every candidate that the
+  * mode could ask for is scored up front, so the decision never needs a second
+  * round trip. The extra scores cannot change a result: the decision code reads
+  * only the scores the CPU filter would have computed.
++ *
++ * With spec_match >= 0 the weave for that match is encoded too, into a new
++ * frame returned in *spec_dst. The caller uses it only if the decision picks
++ * the same match, and frees it otherwise, so a wrong guess costs one weave on
++ * the GPU and changes nothing. A right one saves the weave's own command
++ * buffer and wait, most of a woven frame's cost at SD.
+  */
+ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *cand, int nb_cand,
+-                   int want_luma, FMVTMetrics *mt) API_AVAILABLE(macos(10.11), ios(8.0))
++                   int want_luma, FMVTMetrics *mt, int spec_match, AVFrame **spec_dst)
++                   API_AVAILABLE(macos(10.11), ios(8.0))
+ {
+     FMVTContext *fm = ctx->priv;
+-    CVMetalTextureRef tex[6] = { NULL };     /* prv Y/UV, src Y/UV, nxt Y/UV */
++    CVMetalTextureRef tex[8] = { NULL };     /* prv Y/UV, src Y/UV, nxt Y/UV, spec Y/UV */
+     id<MTLTexture> t[3][2];
+     const int match1 = fxo[mC], match2 = fxo[mP];
+     const int fbase1 = get_field_base(match1, field);
+     const int fbase2 = get_field_base(match2, field);
+     const int prvbranch = (match1 >= 3 && field == 1) || (match1 < 3 && field != 1);
+     const int nb_planes = fm->mchroma ? 2 : 1;
++    AVFrame *sdst = NULL;
+     int ret = 0;
+ 
+     if ((ret = frame_textures(ctx, fm->prv, &tex[0])) < 0 ||
+@@ -372,6 +438,18 @@ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *c
+     for (int f = 0; f < 3; f++)
+         for (int p = 0; p < 2; p++)
+             t[f][p] = T(tex[f * 2 + p]);
++    /* The guess is optional: without a frame for it the decision weaves
++     * as before, so a failure here must not fail the frame. */
++    if (spec_match >= 0 &&
++        (weave_alloc(ctx, &sdst) < 0 || frame_textures(ctx, sdst, &tex[6]) < 0)) {
++        release_textures(&tex[6], 2);
++        av_frame_free(&sdst);
++    }
++    /* comb_count adds into these, so they start at zero. Zeroed here rather
++     * than after the read, so a failed command buffer cannot leave partial
++     * counts behind for the next frame. */
++    for (int c = 0; c < nb_cand; c++)
++        memset(((id<MTLBuffer>)fm->combBuf[c]).contents, 0, fm->nhx * fm->nhy * sizeof(uint32_t));
+ 
+ #define FRAME_OF(match) ((match) == mP || (match) == mB ? 0 : (match) == mC ? 1 : 2)
+ 
+@@ -385,7 +463,8 @@ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *c
+             goto pool_end;
+         }
+ 
+-        /* Stage 1: the diff maps, the comb masks and the luma differences. */
++        /* Stage 1: the diff maps, the comb counts, the luma differences and
++         * the speculative weave. */
+         enc = buffer.computeCommandEncoder;
+         if (!enc) {
+             av_log(ctx, AV_LOG_ERROR, "Failed to create Metal compute encoder\n");
+@@ -417,9 +496,12 @@ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *c
+             };
+             [enc setTexture:t[1][0] atIndex:0];
+             [enc setTexture:t[FRAME_OF(m)][0] atIndex:1];
+-            [enc setBuffer:(id<MTLBuffer>)fm->maskBuf[c] offset:0 atIndex:0];
++            [enc setBuffer:(id<MTLBuffer>)fm->combBuf[c] offset:0 atIndex:0];
+             [enc setBytes:&cp length:sizeof(cp) atIndex:1];
+-            dispatch(fm, enc, K_COMB_MASK, cp.width, cp.height);
++            /* One group per TGX x CTH tile. */
++            [enc setComputePipelineState:(id<MTLComputePipelineState>)fm->mtlPipeline[K_COMB_COUNT]];
++            [enc dispatchThreadgroups:MTLSizeMake((cp.width + TGX - 1) / TGX, (cp.height + CTH - 1) / CTH, 1)
++                threadsPerThreadgroup:MTLSizeMake(TGX, TGY, 1)];
+         }
+         if (want_luma) {
+             struct fmvt_luma_diff_params lp = {
+@@ -434,10 +516,14 @@ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *c
+                 dispatch(fm, enc, K_LUMA_DIFF, lp.nseg, lp.height);
+             }
+         }
++        if (sdst) {
++            id<MTLTexture> dt[2] = { T(tex[6]), T(tex[7]) };
++            encode_weave(fm, enc, t[1], t[FRAME_OF(spec_match)], dt, spec_match, field);
++        }
+         [enc endEncoding];
+ 
+-        /* Stage 2: the match sums and the comb counts. A nil encoder here would
+-         * commit stage 1 alone and leave the previous frame's sums in the buffers. */
++        /* Stage 2: the match sums. A nil encoder here would commit stage 1
++         * alone and leave the previous frame's sums in the buffers. */
+         enc = buffer.computeCommandEncoder;
+         if (!enc) {
+             av_log(ctx, AV_LOG_ERROR, "Failed to create Metal compute encoder\n");
+@@ -452,9 +538,8 @@ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *c
+                 .fbase1 = fbase1, .fbase2 = fbase2,
+                 .nk = pl->nk, .startx = pl->startx, .stopx = pl->stopx,
+                 .y0a = fm->y0 >> vsub, .y1a = fm->y1 >> vsub,
+-                .seg = SEG, .nseg = pl->nseg,
+             };
+-            if (!pl->nseg || !pl->nk)
++            if (!pl->ngx || !pl->ngy)
+                 continue;
+             [enc setTexture:t[1][p] atIndex:0];
+             [enc setTexture:t[FRAME_OF(match1)][p] atIndex:1];
+@@ -462,18 +547,9 @@ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *c
+             [enc setBuffer:(id<MTLBuffer>)fm->mapBuf[p] offset:0 atIndex:0];
+             [enc setBuffer:(id<MTLBuffer>)fm->matchBuf[p] offset:0 atIndex:1];
+             [enc setBytes:&mp length:sizeof(mp) atIndex:2];
+-            dispatch(fm, enc, K_MATCH_SUMS, pl->nseg, pl->nk);
+-        }
+-        for (int c = 0; c < nb_cand; c++) {
+-            struct fmvt_comb_params cp = {
+-                .width = fm->plane[0].w, .height = fm->plane[0].h,
+-                .xhalf = fm->blockx / 2, .yhalf = fm->blocky / 2,
+-                .nhx = fm->nhx, .nhy = fm->nhy,
+-            };
+-            [enc setBuffer:(id<MTLBuffer>)fm->maskBuf[c] offset:0 atIndex:0];
+-            [enc setBuffer:(id<MTLBuffer>)fm->combBuf[c] offset:0 atIndex:1];
+-            [enc setBytes:&cp length:sizeof(cp) atIndex:2];
+-            dispatch(fm, enc, K_COMB_COUNT, fm->nhx, fm->nhy);
++            [enc setComputePipelineState:(id<MTLComputePipelineState>)fm->mtlPipeline[K_MATCH_SUMS]];
++            [enc dispatchThreadgroups:MTLSizeMake(pl->ngx, pl->ngy, 1)
++                threadsPerThreadgroup:MTLSizeMake(TGX, TGY, 1)];
+         }
+         [enc endEncoding];
+ 
+@@ -493,16 +569,16 @@ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *c
+     for (int p = 0; p < nb_planes; p++) {
+         const FMVTPlane *pl = &fm->plane[p];
+         const uint32_t *part = ((id<MTLBuffer>)fm->matchBuf[p]).contents;
+-        if (!pl->nseg || !pl->nk)
+-            continue;
+-        for (int i = 0; i < pl->nk * pl->nseg; i++)
++        for (int i = 0; i < pl->ngx * pl->ngy; i++)
+             for (int j = 0; j < 6; j++)
+                 mt->accum[j] += part[i * 6 + j];
+     }
+     for (int i = 0; i < 5; i++)
+         mt->combs[i] = -1;
+-    for (int c = 0; c < nb_cand; c++)
+-        mt->combs[cand[c]] = combed_score(fm, ((id<MTLBuffer>)fm->combBuf[c]).contents);
++    for (int c = 0; c < nb_cand; c++) {
++        const uint32_t *half = ((id<MTLBuffer>)fm->combBuf[c]).contents;
++        mt->combs[cand[c]] = combed_score(fm, half);
++    }
+     if (want_luma) {
+         int64_t *d[2] = { &mt->diff_prv_src, &mt->diff_src_nxt };
+         for (int i = 0; i < 2; i++) {
+@@ -512,27 +588,30 @@ static int measure(AVFilterContext *ctx, int field, const int *fxo, const int *c
+                 *d[i] += part[j];
+         }
+     }
++    if (sdst) {
++        *spec_dst = sdst;
++        sdst = NULL;
++    }
+ 
+ end:
+-    release_textures(tex, 6);
++    av_frame_free(&sdst);
++    release_textures(tex, 8);
+ #undef FRAME_OF
+     return ret;
+ }
+ 
+-/* create_weave_frame for a match other than mC, on the GPU. */
++/* create_weave_frame for a match other than mC, on the GPU, in its own
++ * command buffer. */
+ static int weave_frame(AVFilterContext *ctx, int match, int field, AVFrame **out) API_AVAILABLE(macos(10.11), ios(8.0))
+ {
+     FMVTContext *fm = ctx->priv;
+-    AVFilterLink *outlink = ctx->outputs[0];
+     const AVFrame *alt = select_frame(fm, match);
+     CVMetalTextureRef tex[6] = { NULL };     /* src Y/UV, alt Y/UV, dst Y/UV */
+-    AVFrame *dst;
+-    int failed = 0;
++    AVFrame *dst = NULL;
++    int ret, failed = 0;
+ 
+-    dst = ff_get_video_buffer(outlink, outlink->w, outlink->h);
+-    if (!dst)
+-        return AVERROR(ENOMEM);
+-    av_frame_copy_props(dst, fm->src);
++    if ((ret = weave_alloc(ctx, &dst)) < 0)
++        return ret;
+ 
+     if (frame_textures(ctx, fm->src, &tex[0]) < 0 ||
+         frame_textures(ctx, alt, &tex[2]) < 0 ||
+@@ -548,17 +627,10 @@ static int weave_frame(AVFilterContext *ctx, int match, int field, AVFrame **out
+             av_log(ctx, AV_LOG_ERROR, "Failed to create Metal command buffer or encoder\n");
+             failed = 1;
+         } else {
+-            for (int p = 0; p < 2; p++) {
+-                struct fmvt_weave_params wp = {
+-                    .width = fm->plane[p].w, .height = fm->plane[p].h,
+-                    .alt_parity = weave_alt_parity(match, field),
+-                };
+-                [enc setTexture:T(tex[p])     atIndex:0];
+-                [enc setTexture:T(tex[2 + p]) atIndex:1];
+-                [enc setTexture:T(tex[4 + p]) atIndex:2];
+-                [enc setBytes:&wp length:sizeof(wp) atIndex:0];
+-                dispatch(fm, enc, K_WEAVE, wp.width, wp.height);
+-            }
++            id<MTLTexture> st[2] = { T(tex[0]), T(tex[1]) };
++            id<MTLTexture> at[2] = { T(tex[2]), T(tex[3]) };
++            id<MTLTexture> dt[2] = { T(tex[4]), T(tex[5]) };
++            encode_weave(fm, enc, st, at, dt, match, field);
+             [enc endEncoding];
+             [buffer commit];
+             [buffer waitUntilCompleted];
+@@ -576,10 +648,7 @@ static int weave_frame(AVFilterContext *ctx, int match, int field, AVFrame **out
+         av_frame_free(&dst);
+         return AVERROR_EXTERNAL;
+     }
+-    // The pool hands out the same pixel buffer again, and propagation only adds
+-    // keys, so an earlier frame's color tags would survive on an untagged one.
+-    CVBufferRemoveAllAttachments((CVPixelBufferRef)dst->data[3]);
+-    CVBufferPropagateAttachments((CVPixelBufferRef)fm->src->data[3], (CVPixelBufferRef)dst->data[3]);
++    weave_finish(fm, dst);
+     *out = dst;
+     return 0;
+ }
+@@ -615,7 +684,8 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *in) API_AVAILABLE(macos(1
+     int cand[MAX_CAND], nb_cand = 0;
+     int order, field, match, interlaced_frame, sc = 0, ret = 0, want_combs, want_luma;
+     const int *fxo;
+-    AVFrame *dst = NULL;
++    AVFrame *dst = NULL, *spec_dst = NULL;
++    int spec_match = -1;
+ 
+     /* update frames queue */
+     if (fm->prv != fm->src) /* 2nd loop exception (1st has prv==src and we don't want to loose src) */
+@@ -649,7 +719,14 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *in) API_AVAILABLE(macos(1
+         else if (fm->mode == MODE_PC_U)
+             cand[nb_cand++] = fxo[mU];
+     }
+-    ret = measure(ctx, field, fxo, cand, nb_cand, want_luma, &mt);
++    /* The weave to encode with the measuring pass: the match made one cycle
++     * back, if it was a weave and for the same field. */
++    if (outl->frame_count_in >= SPEC_CYCLE) {
++        const int slot = outl->frame_count_in % SPEC_CYCLE;
++        if (fm->hist_field[slot] == field && fm->hist_match[slot] != mC)
++            spec_match = fm->hist_match[slot];
++    }
++    ret = measure(ctx, field, fxo, cand, nb_cand, want_luma, &mt, spec_match, &spec_dst);
+     if (ret < 0)
+         return ret;
+ 
+@@ -695,13 +772,22 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *in) API_AVAILABLE(macos(1
+         match = mC;
+     }
+ 
++    fm->hist_match[outl->frame_count_in % SPEC_CYCLE] = match;
++    fm->hist_field[outl->frame_count_in % SPEC_CYCLE] = field;
++
+     /* get output frame and drop the others */
+     if (match == mC) {
++        av_frame_free(&spec_dst);
+         dst = av_frame_clone(fm->src);
+         if (!dst)
+             return AVERROR(ENOMEM);
+-    } else if ((ret = weave_frame(ctx, match, field, &dst)) < 0) {
+-        return ret;
++    } else if (spec_dst && match == spec_match) {
++        weave_finish(fm, spec_dst);
++        dst = spec_dst;
++    } else {
++        av_frame_free(&spec_dst);
++        if ((ret = weave_frame(ctx, match, field, &dst)) < 0)
++            return ret;
+     }
+ 
+     /* mark the frame we are unable to match properly as interlaced so a proper
+@@ -770,10 +856,8 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
+         ff_objc_release((NSObject **)&fm->matchBuf[i]);
+         ff_objc_release((NSObject **)&fm->lumaBuf[i]);
+     }
+-    for (int i = 0; i < MAX_CAND; i++) {
+-        ff_objc_release((NSObject **)&fm->maskBuf[i]);
++    for (int i = 0; i < MAX_CAND; i++)
+         ff_objc_release((NSObject **)&fm->combBuf[i]);
+-    }
+     for (int i = 0; i < NB_KERNELS; i++)
+         ff_objc_release((NSObject **)&fm->mtlPipeline[i]);
+     ff_objc_release((NSObject **)&fm->mtlQueue);
+@@ -828,6 +912,13 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+         av_log(ctx, AV_LOG_ERROR, "Combed pixel should not be larger than blockx x blocky\n");
+         return AVERROR(EINVAL);
+     }
++    /* comb_count keeps one threadgroup counter per half-block of its TGX x CTH
++     * tile, TGX * TGY of them. The smallest blocks (4x4) fill them exactly. */
++    if ((TGX / FFMIN(fm->blockx / 2, TGX)) * (CTH / FFMIN(fm->blocky / 2, CTH)) > TGX * TGY) {
++        av_log(ctx, AV_LOG_ERROR, "blockx %d and blocky %d give more half-blocks per comb tile than comb_count counts\n",
++               fm->blockx, fm->blocky);
++        return AVERROR(EINVAL);
++    }
+ 
+     device = MTLCreateSystemDefaultDevice();
+     fm->mtlDevice = device;
+@@ -864,6 +955,35 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+                    kernel_names[i].UTF8String, err ? err.description.UTF8String : "unknown");
+             goto fail;
+         }
++        /* The kernels run in whole TGX x TGY groups, and match_sums and
++         * comb_count keep up to 6 KB in threadgroup memory. */
++        if (((id<MTLComputePipelineState>)fm->mtlPipeline[i]).maxTotalThreadsPerThreadgroup < TGX * TGY) {
++            av_log(ctx, AV_LOG_ERROR, "Metal pipeline %s allows fewer than %d threads per group\n",
++                   kernel_names[i].UTF8String, TGX * TGY);
++            goto fail;
++        }
++        if (@available(macOS 10.13, iOS 11.0, tvOS 11.0, *)) {
++            /* The threadgroup arrays as TGX, TGY and CTH size them here: six
++             * uint per thread in match_sums, the mask tile and one uint counter
++             * per thread in comb_count. Another size means the .metal file was
++             * built with other values. */
++            const NSUInteger want = i == K_MATCH_SUMS  ? 6 * TGX * TGY * sizeof(uint32_t) :
++                                    i == K_COMB_COUNT ? (CTH + 2) * TGX + TGX * TGY * sizeof(uint32_t) : 0;
++            const NSUInteger have = ((id<MTLComputePipelineState>)fm->mtlPipeline[i]).staticThreadgroupMemoryLength;
++            if (have > device.maxThreadgroupMemoryLength) {
++                av_log(ctx, AV_LOG_ERROR, "Metal pipeline %s needs more threadgroup memory than the GPU has\n",
++                       kernel_names[i].UTF8String);
++                goto fail;
++            }
++            /* A compiler on another GPU may pad each array a little; a
++             * different TGX, TGY or CTH moves the size by 512 bytes or more. */
++            if (have < want || have > want + 64) {
++                av_log(ctx, AV_LOG_ERROR, "Metal pipeline %s holds %lu bytes of threadgroup memory, not %lu: "
++                       "TGX, TGY or CTH differ from the .metal file\n",
++                       kernel_names[i].UTF8String, (unsigned long)have, (unsigned long)want);
++                goto fail;
++            }
++        }
+     }
+ 
+     fm->mtlQueue = device.newCommandQueue;
+@@ -951,7 +1071,8 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
+          * build_diff_map at y < height - 2. fbase is 1 or 2, so on the even plane
+          * heights accepted above both loops run (height - 3) / 2 times. */
+         pl->nk = (pl->h - 3) / 2;
+-        pl->nseg = pl->stopx > pl->startx ? (pl->stopx - pl->startx + SEG - 1) / SEG : 0;
++        pl->ngx = pl->stopx > pl->startx ? (pl->stopx - pl->startx + TGX - 1) / TGX : 0;
++        pl->ngy = (pl->nk + TGY - 1) / TGY;
+     }
+     fm->luma_nseg = (w + SEG - 1) / SEG;
+ 
+@@ -970,7 +1091,7 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
+         const FMVTPlane *pl = &fm->plane[p];
+         fm->mapBuf[p] = [device newBufferWithLength:pl->w * pl->h * pl->channels
+                                             options:MTLResourceStorageModePrivate];
+-        fm->matchBuf[p] = [device newBufferWithLength:FFMAX(pl->nk * pl->nseg, 1) * 6 * sizeof(uint32_t)
++        fm->matchBuf[p] = [device newBufferWithLength:FFMAX(pl->ngx * pl->ngy, 1) * 6 * sizeof(uint32_t)
+                                               options:MTLResourceStorageModeShared];
+         fm->lumaBuf[p] = [device newBufferWithLength:fm->luma_nseg * h * sizeof(uint32_t)
+                                              options:MTLResourceStorageModeShared];
+@@ -978,11 +1099,11 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
+             return AVERROR(ENOMEM);
+     }
+     for (int c = 0; c < MAX_CAND; c++) {
+-        fm->maskBuf[c] = [device newBufferWithLength:w * h options:MTLResourceStorageModePrivate];
+         fm->combBuf[c] = [device newBufferWithLength:fm->nhx * fm->nhy * sizeof(uint32_t)
+                                              options:MTLResourceStorageModeShared];
+-        if (!fm->maskBuf[c] || !fm->combBuf[c])
++        if (!fm->combBuf[c])
+             return AVERROR(ENOMEM);
++        memset(((id<MTLBuffer>)fm->combBuf[c]).contents, 0, fm->nhx * fm->nhy * sizeof(uint32_t));
+     }
+ 
+     return 0;

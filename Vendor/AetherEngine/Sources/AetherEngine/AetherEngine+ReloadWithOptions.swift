@@ -143,7 +143,7 @@ extension AetherEngine {
             isCustomSource: isCustomSource, current: loadedOptions, proposed: proposed
         ) {
             EngineLog.emit(
-                "[AetherEngine] upscalesLowResolutionVideo / upscaleScaler / upscalesFullHDVideo correction refused, \(refusal.rawValue): a custom "
+                "[AetherEngine] upscalesLowResolutionVideo / upscaleScaler / upscalesFullHDVideo / ewaLanczos correction refused, \(refusal.rawValue): a custom "
                 + "source keeps the route it was loaded with; load() it again with the new option",
                 category: .engine
             )
@@ -172,6 +172,16 @@ extension AetherEngine {
                 category: .engine
             )
             throw AetherEngineError.sessionNotReloadable(refusal)
+        }
+
+        // A viewer who turns the stage on again asks for it to be tried again: an overrun or a disable the
+        // process remembered (often a GPU still clocked down after a pause) would otherwise pick the
+        // fallback for every later load, this one included, until the app restarts. After every refusal
+        // above, so a correction that is turned down forgets nothing.
+        if SessionOptionCorrection.turnsUpscaleOn(current: loadedOptions, proposed: proposed) {
+            UpscaleCostMemories.forget()
+            EngineLog.emit("[Upscale] turned on again: remembered overruns forgotten, the stage is tried as asked",
+                           category: .engine)
         }
 
         // Stating the no-op matters for the same reason #364's teletext switch states it: a host
@@ -261,7 +271,18 @@ extension AetherEngine {
         // `load`, but the custom-source branch reaches `reloadWithAudioOverride`, which reads
         // `loadedOptions` field by field at reload time and never takes a struct. One write covers
         // both, and the didSet's route recompute cannot move (`nativeRemoteHLS` is refused above).
+        let hdr10PlusHandlingChanged = proposed.hdr10PlusHandling != loadedOptions.hdr10PlusHandling
         applySessionOptionCorrection(proposed)
+        if hdr10PlusHandlingChanged { forgetHDR10PlusEvidence() }
+        // AE#560: a reload re-opens the source, which can come back with different codecs or a
+        // different program, so the recording ends as a source reset rather than as a session end.
+        // stopInternal's own call further down is then a no-op.
+        //
+        // It has to sit HERE rather than at the top of the call, which is where it landed first.
+        // Four exits above this line never reach the rebuild - three refusals and the field the
+        // session owns - and rule 2 says none of them may cost the session anything. From the top,
+        // all four finished the recording and wrote `recordingState = .ended` while the session
+        // played on, saying nothing. Nothing between this line and the rebuild can refuse.
         endRecordingIfRunning(reason: .sourceReset)
         try await reloadAtCurrentPosition()
         return SessionOptionCorrectionOutcome(
@@ -336,7 +357,7 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
     /// new option. URL sources are not affected: their correction re-runs `load()`.
     case dualLayerRouteNeedsFreshLoad
     /// #846: a correction that turns `upscalesLowResolutionVideo` or `upscalesFullHDVideo` on, or changes
-    /// `upscaleScaler` while the former is on (AE#1039), for a session that plays from a custom `IOReader` source. The route is decided by
+    /// `upscaleScaler` while the former is on (AE#1039), or `ewaLanczos` while a Lanczos plan can run, for a session that plays from a custom `IOReader` source. The route is decided by
     /// `load()`, which a custom source's in-place rebuild does not re-run, so the change could not take
     /// effect. Call `load()` again with the new option. Turning it off is honoured in place, and URL
     /// sources are not affected: their correction re-runs `load()`.
@@ -558,10 +579,11 @@ enum SessionOptionCorrection {
         return .dualLayerRouteNeedsFreshLoad
     }
 
-    /// Why a correction of `upscalesLowResolutionVideo`, `upscaleScaler` or `upscalesFullHDVideo` cannot be
-    /// honoured, or nil when it can (#846, AE#1039). A custom source's rebuild keeps the session's route and
-    /// plan, so turning either option ON, or switching the scaler while the low-resolution one stays on, is
-    /// refused there; turning one off is honoured, because the next host simply gets no plan.
+    /// Why a correction of `upscalesLowResolutionVideo`, `upscaleScaler`, `upscalesFullHDVideo` or
+    /// `ewaLanczos` cannot be honored, or nil when it can (#846, AE#1039). A custom source's rebuild keeps
+    /// the session's route and plan, so turning either option ON, switching the scaler while the
+    /// low-resolution one stays on, or changing `ewaLanczos` while a Lanczos plan can run, is refused there;
+    /// turning one off is honored, because the next host simply gets no plan.
     static func upscaleRouteRefusal(
         isCustomSource: Bool, current: LoadOptions, proposed: LoadOptions
     ) -> SessionReloadRefusal? {
@@ -570,8 +592,19 @@ enum SessionOptionCorrection {
             || (proposed.upscalesFullHDVideo && !current.upscalesFullHDVideo)
         let switchesScaler = current.upscalesLowResolutionVideo && proposed.upscalesLowResolutionVideo
             && current.upscaleScaler != proposed.upscaleScaler
-        guard turnsOn || switchesScaler else { return nil }
+        // The plan carries the EWA settings, and the rebuild keeps the plan. `.automatic` runs Lanczos above SD.
+        let runsLanczos = proposed.upscalesFullHDVideo
+            || (proposed.upscalesLowResolutionVideo && proposed.upscaleScaler != .lineArt)
+        let switchesEWA = runsLanczos && current.ewaLanczos != proposed.ewaLanczos
+        guard turnsOn || switchesScaler || switchesEWA else { return nil }
         return .upscaleRouteNeedsFreshLoad
+    }
+
+    /// Whether a correction turns upscaling on: neither `upscalesLowResolutionVideo` nor
+    /// `upscalesFullHDVideo` was on, and one of them is now (either one alone takes the stage).
+    static func turnsUpscaleOn(current: LoadOptions, proposed: LoadOptions) -> Bool {
+        (proposed.upscalesLowResolutionVideo || proposed.upscalesFullHDVideo)
+            && !(current.upscalesLowResolutionVideo || current.upscalesFullHDVideo)
     }
 
     /// Why a correction of `videoProcessing` cannot be honoured, or nil when it can (#957). Same rule as
@@ -625,12 +658,12 @@ enum SessionOptionCorrection {
     static let knownFields: [String] = [
         "sourceDiagnosticsContext",
         "omitCriteriaColorExtensions", "suppressDisplayCriteria", "displayCriteriaOwner", "httpHeaders", "discImageHint", "decryption", "nativeVideoFrameDiagnostics", "nativeVideoFrameRecovery", "hostRetriesExhaustedLiveReplay",
-        "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "upscalesFullHDVideo", "videoProcessing", "matchContentEnabled",
+        "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "hdr10PlusHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "upscalesFullHDVideo", "ewaLanczos", "videoProcessing", "matchContentEnabled",
         "panelIsInHDRMode", "attemptsHDRMasterOnUnprovenPanel", "panelPresentsDolbyVision",
-        "audioBridgeMode", "objectAudioRendering", "rendersDTSXObjectAudio", "stereoPresentation", "isLive", "audioOnly",
+        "audioBridgeMode", "objectAudioRendering", "rendersDTSXObjectAudio", "stereoPresentation", "declaredPictureArea", "isLive", "audioOnly",
         "dvrWindowSeconds",
         "softwareDVRRetention", "liveDVRByteBudget",
-        "liveBlockingReload", "liveJoinProfile", "sourceOpenPolicy", "detourBlockBudgetSeconds", "liveStartupGraceSeconds", "liveStartupSingleSegmentMinimumSeconds", "liveEdgeCushionSeconds", "liveJoinStartsImmediately", "liveRebufferResumeSeconds", "liveJoinsAtPlaylistStart",
+        "liveBlockingReload", "liveJoinProfile", "sourceOpenPolicy", "detourBlockBudgetSeconds", "liveStartupGraceSeconds", "liveStartupSingleSegmentMinimumSeconds", "liveEdgeCushionSeconds", "recordingLookbackSeconds", "liveJoinStartsImmediately", "liveRebufferResumeSeconds", "liveJoinsAtPlaylistStart",
         "clampsLiveResumeToWindow", "nativeRemoteHLS", "nativeRemoteHLSIngestFallback", "nativeRemoteHLSReadinessBudgetSeconds", "timelineOrigin",
         "preserveASSMarkup", "prepareNativeSubtitles", "recognizesBitmapSubtitleText", "eagerNativeSubtitleReaders", "nativeAudioTrackMenu", "serveIFramePlaylist", "generatesBackgroundScrubPreviews", "confirmAtmos",
         "nativeSubtitlePreferredLanguages", "sequentialOrigin", "maxConcurrentSourceRequests", "heldSourceConnection",

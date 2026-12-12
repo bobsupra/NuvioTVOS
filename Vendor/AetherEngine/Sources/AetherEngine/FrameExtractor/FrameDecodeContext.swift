@@ -38,6 +38,10 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// `LoadOptions.decryption` of the session this extractor reads for (AE#1180). Nil for a host's
     /// own extractor, which then refuses an encrypted source rather than decode ciphertext.
     private let decryption: ClearKeyDecryption?
+    /// Keeps the HDR tone-map graph between stills. A context makes its own and frees the graph in
+    /// `close()`; one handed in at init is shared with other contexts and outlives this one.
+    private let toneMapper: HDRToneMapper
+    private let ownsToneMapper: Bool
     /// Owned only during a controlled one-shot extraction. The ordinary URL and
     /// custom-reader paths retain their existing ownership rules.
     private var boundedReader: IOReader?
@@ -204,11 +208,13 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.allowsHardwareDecode = allowsHardwareDecode
         self.residentBudget = .milliseconds(750)
         self.decryption = decryption
+        self.toneMapper = HDRToneMapper()
+        self.ownsToneMapper = true
     }
 
     init(reader: IOReader, formatHint: String?, selectTitleID: Int? = nil,
          allowsHardwareDecode: Bool = false, residentBudget: Duration = .milliseconds(750),
-         decryption: ClearKeyDecryption? = nil) {
+         decryption: ClearKeyDecryption? = nil, toneMapper: HDRToneMapper? = nil) {
         // Placeholder; unused when reader != nil (openInternal opens the reader).
         self.url = URL(string: "aether-custom://frame-extractor")!
         self.openedHTTPHeaders = [:]
@@ -224,6 +230,8 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.allowsHardwareDecode = allowsHardwareDecode || reader is DataIOReader
         self.residentBudget = residentBudget
         self.decryption = decryption
+        self.toneMapper = toneMapper ?? HDRToneMapper()
+        self.ownsToneMapper = toneMapper == nil
     }
 
     deinit {
@@ -298,6 +306,7 @@ final class FrameDecodeContext: @unchecked Sendable {
             sws_freeContext(swsContext)
             swsContext = nil
         }
+        if ownsToneMapper { toneMapper.reset() }
         demuxer?.close()
         demuxer = nil
         boundedReader?.close()
@@ -693,8 +702,8 @@ final class FrameDecodeContext: @unchecked Sendable {
             }
             #endif
             if isHDR {
-                var toned = HDRToneMapper.toneMap(frame: f, targetWidth: width, timeBase: timeBase,
-                                                 sar: sar, highQuality: mode.isFrameAccurate)
+                var toned = toneMapper.toneMap(frame: f, targetWidth: width, timeBase: timeBase,
+                                               sar: sar, highQuality: mode.isFrameAccurate)
                 if toned != nil {
                     defer { av_frame_free(&toned) }
                     if let img = Self.cgImageFromRGBAFrame(toned!) { return img }
@@ -843,7 +852,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         guard w > 0, h > 0, let src = frame.pointee.data.0 else { return nil }
         let srcStride = Int(frame.pointee.linesize.0)
         let dstStride = w * 4
-        var rgba = [UInt8](repeating: 0, count: dstStride * h)
+        var rgba = Data(count: dstStride * h)
         rgba.withUnsafeMutableBytes { dst in
             for row in 0..<h {
                 memcpy(dst.baseAddress!.advanced(by: row * dstStride),
@@ -851,8 +860,7 @@ final class FrameDecodeContext: @unchecked Sendable {
                        dstStride)
             }
         }
-        let data = Data(rgba)
-        guard let provider = CGDataProvider(data: data as CFData),
+        guard let provider = CGDataProvider(data: rgba as CFData),
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -933,12 +941,15 @@ final class FrameDecodeContext: @unchecked Sendable {
             coefficients, 1, 0, 1 << 16, 1 << 16)
 
         let bytesPerRow = dstW * 4
-        var rgba = [UInt8](repeating: 0, count: bytesPerRow * dstH)
+        // AE#1257: sws writes into the Data the image keeps. An array copied into Data afterwards
+        // held the still twice, and a 4K live session under memory pressure trapped on that copy.
+        var rgba = Data(count: bytesPerRow * dstH)
 
-        let ok: Bool = rgba.withUnsafeMutableBufferPointer { dstBuf -> Bool in
+        let ok: Bool = rgba.withUnsafeMutableBytes { raw -> Bool in
+            let dstBase = raw.bindMemory(to: UInt8.self).baseAddress
             var dstData: (UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?,
                           UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?)
-                = (dstBuf.baseAddress, nil, nil, nil, nil, nil, nil, nil)
+                = (dstBase, nil, nil, nil, nil, nil, nil, nil)
             var dstLinesize: (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32)
                 = (Int32(bytesPerRow), 0, 0, 0, 0, 0, 0, 0)
 
@@ -966,8 +977,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         }
         guard ok else { return nil }
 
-        let data = Data(rgba)
-        guard let provider = CGDataProvider(data: data as CFData),
+        guard let provider = CGDataProvider(data: rgba as CFData),
               let colorSpace = ColorAttachments.colorSpace(for: ColorAttachments.presented(description))
                 ?? CGColorSpace(name: CGColorSpace.sRGB) else {
             return nil

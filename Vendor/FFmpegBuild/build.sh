@@ -1356,6 +1356,23 @@ patch_ffmpeg_eac3_dec3() {
     #    objects in the dependent frame it is 0 there, so the box lost the extension.
     #    It is now taken from every substream of the access unit and kept at its
     #    maximum, like data_rate. Proposed upstream as FFmpeg PR 24963.
+    # 3. With that, the parser's reading of the extension shows up in the box. A
+    #    one-byte addbsi (addbsil 0) with its low bit set made the parser read the
+    #    next eight bits as the index, although they belong to the following field,
+    #    so the box claimed objects that are not there. TS 103 420 needs a second
+    #    addbsi byte for the index, so the flag only counts when that byte exists.
+    #    Part of the same upstream PR. Parts 2 and 3 apply independently.
+    local P="${FFMPEG_SRC}/libavcodec/ac3_parser.c"
+    if ! grep -q "needs a second addbsi byte" "${P}"; then
+        echo "→ Patching FFmpeg: the JOC flag needs a second addbsi byte (FFmpeg PR 24963)"
+        perl -0777 -pi -e '
+s#\Q                hdr->eac3_extension_type_a = get_bits1(gbc);\E\n#                /* the complexity index needs a second addbsi byte */\n                hdr->eac3_extension_type_a = get_bits1(gbc) && addbsil >= 1;\n#;
+' "${P}"
+        if ! grep -q "get_bits1(gbc) && addbsil >= 1;" "${P}"; then
+            echo "ERROR: addbsi length guard did not apply (upstream source changed?)"
+            exit 1
+        fi
+    fi
     local F="${FFMPEG_SRC}/libavformat/movenc.c"
     if grep -q "carried by a dependent substream" "${F}"; then
         return
@@ -1633,6 +1650,57 @@ patch_ffmpeg_ivtc_videotoolbox() {
     }
 }
 
+patch_ffmpeg_ivtc_videotoolbox_speed() {
+    # AetherEngine #1243, on top of patch_ffmpeg_ivtc_videotoolbox. Same output from
+    # fieldmatch_videotoolbox and decimate_videotoolbox in less time. match_sums and decimate's
+    # block_diff add their sums per threadgroup instead of per thread, comb_count builds and counts
+    # the comb mask in threadgroup memory (comb_mask is gone), the other kernels run in whole 32x8
+    # groups, and the weave for the match made one cycle back is encoded with the measuring pass and
+    # used when the decision agrees. Every sum stays an integer, so every match, combed flag and drop
+    # is unchanged (Tests/ivtc-videotoolbox). It is a diff on top of ivtc-videotoolbox.patch.
+    local P="${SCRIPT_DIR}/patches/ivtc-videotoolbox-speed.patch"
+    if ! grep -q "comb_mask" "${FFMPEG_SRC}/libavfilter/metal/vf_fieldmatch_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: fieldmatch/decimate_videotoolbox group sums, weave in the measuring pass (AetherEngine #1243)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: ivtc_videotoolbox speed patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_ac3dsp_aarch64_lgpl() {
+    # FFmpegBuild #16. libavcodec/aarch64/ac3dsp_init_aarch64.c and ac3dsp_neon.S came with a
+    # GPL header by mistake, and upstream builds them into every aarch64 libavcodec with AC-3 in
+    # it. Their author relicensed both to LGPL-2.1-or-later on master (6fa44faf5d, 2026-12-11,
+    # FFmpeg issue 26797), after n9.1 was tagged. The patch is that commit, a header change only.
+    # 4.1.1 left both files out instead, which cost the AC-3 and E-AC-3 encoders their NEON code.
+    # Drop it once the pinned tag carries the change.
+    local F="${FFMPEG_SRC}/libavcodec/aarch64/ac3dsp_neon.S"
+    local P="${SCRIPT_DIR}/patches/ac3dsp-aarch64-lgpl-header.patch"
+    grep -q "GNU Lesser General Public" "${F}" && return
+    echo "→ Patching FFmpeg: aarch64 ac3dsp under its LGPL header, as upstream relicensed it (FFmpegBuild #16)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: ac3dsp aarch64 header patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_crc_aarch64_lgpl() {
+    # FFmpegBuild #16. libavutil/aarch64/crc.S came with a GPL header by mistake; FFmpeg relicensed
+    # it to LGPL-2.1-or-later with both authors' consent on 2026-12-07 (master 2f2d6f21eb,
+    # release/9.1 f808c539ae, PR 26672 / 26683), after n9.1 was tagged. The patch is that commit,
+    # a header change only. Drop it once the pinned tag carries the change.
+    local F="${FFMPEG_SRC}/libavutil/aarch64/crc.S"
+    local P="${SCRIPT_DIR}/patches/crc-aarch64-lgpl-header.patch"
+    grep -q "GNU Lesser General Public" "${F}" && return
+    echo "→ Patching FFmpeg: crc.S under its LGPL header, as upstream relicensed it (FFmpegBuild #16)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: crc.S header patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 echo "╔══════════════════════════════════════╗"
 echo "║  FFmpegBuild: FFmpeg + dav1d (AV1)  ║"
 echo "║  VideoToolbox HW + Metal ready      ║"
@@ -1658,6 +1726,9 @@ patch_ffmpeg_bwdif_videotoolbox_speed
 patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
+patch_ffmpeg_ivtc_videotoolbox_speed
+patch_ffmpeg_ac3dsp_aarch64_lgpl
+patch_ffmpeg_crc_aarch64_lgpl
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
 fetch_dav1d
 fetch_zimg

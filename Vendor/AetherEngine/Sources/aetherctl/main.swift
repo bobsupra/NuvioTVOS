@@ -67,12 +67,12 @@ func printUsage() {
 
     Usage:
       aetherctl probe [--title N | --playlist NAME] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
-      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] <url>
+      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] [--picture-area x,y,w,h] <url>
       aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>
       aetherctl swdecode [--frames N] <url>
       aetherctl bench [--iterations N] [--json out.json] [--baseline base.json] [--tolerance PCT]
       aetherctl bench --compare <base.json> <new.json> [--tolerance PCT]
-      aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
+      aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--upscale-fullhd] [--ewa-lanczos SPEC] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
                  [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
                  [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
@@ -91,6 +91,10 @@ func printUsage() {
                       upscaling sub-1080p SDR video to the display (#846),
                       --line-art with the line-art scaler for animation, which
                       also takes 1080p and 10-bit SDR (AE#1039);
+                      --upscale-fullhd runs Lanczos-3 on SDR 1080p, and
+                      --ewa-lanczos ewa_lanczos[,antiring=X][,sigmoid] runs
+                      Lanczos plans (1080p, and 720p under --upscale) as
+                      libplacebo's EWA Lanczos;
                       --tone-map NITS opts into the picture processing,
                       tone mapping HDR10 brighter than NITS to it (#957);
                       --surface (or --window) presents
@@ -969,6 +973,8 @@ if first == "play" {
         ? .baseLayerOnly : (playDVBaseLayerP7 ? .baseLayerOnlyForProfile7 : .automatic)
     // AE#560: record the live source to a file from the session's existing connection.
     let playRecord = takeStringFlag("--record", from: &rest).map { URL(fileURLWithPath: $0) }
+    // AE#1257: with --record, start the recording this many seconds behind the playhead.
+    let playRecordBehind = takeStringFlag("--record-behind", from: &rest).flatMap(Double.init)
     // Dolby Vision Profile 7 FEL dual-layer decoding, opt-in like the engine's own
     // `preferDualLayerDolbyVision` (default false): `--fel` turns it on, so a plain `play` runs the
     // route a host gets by default.
@@ -983,6 +989,17 @@ if first == "play" {
     let playUpscale = takeFlag("--upscale", from: &rest) || playLineArt
     // `LoadOptions.upscalesFullHDVideo`: Lanczos for 1080p sources, off by default as in the engine.
     let playUpscaleFullHD = takeFlag("--upscale-fullhd", from: &rest)
+    // `LoadOptions.ewaLanczos`: EWA in place of the separable Lanczos-3, as
+    // `FILTER[,antiring=X][,sigmoid]` with libplacebo's filter names.
+    var playEWALanczos: EWALanczosSettings?
+    if let spec = takeStringFlag("--ewa-lanczos", from: &rest) {
+        guard let settings = EWALanczosSettings(aetherctlSpec: spec) else {
+            print("ERROR: --ewa-lanczos takes ewa_lanczos, ewa_lanczossharp or ewa_lanczos4sharpest, then "
+                  + "optionally ,antiring=0..1 and ,sigmoid; got '\(spec)'")
+            exit(64)
+        }
+        playEWALanczos = settings
+    }
     // #957: `LoadOptions.videoProcessing` with this target peak; off by default as in the engine.
     var playVideoProcessing: VideoProcessingOptions?
     if let spec = takeStringFlag("--tone-map", from: &rest) {
@@ -1436,9 +1453,11 @@ if first == "play" {
                  upscalesLowResolutionVideo: playUpscale,
                  upscaleScaler: playLineArt ? .lineArt : .automatic,
                  upscalesFullHDVideo: playUpscaleFullHD,
+                 ewaLanczos: playEWALanczos,
                  videoProcessing: playVideoProcessing,
                  attachSurface: playAttachSurface,
                  record: playRecord,
+                 recordBehind: playRecordBehind,
                  readinessBudget: readinessBudget, timelineOrigin: timelineOrigin))
 }
 
@@ -1495,6 +1514,15 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
         case "ou": return .overUnder
         default: return .automatic
         }
+    }
+    // AE#1260: `--picture-area x,y,w,h` (normalized, top-left) is LoadOptions.declaredPictureArea.
+    let servePictureArea: CGRect? = takeStringFlag("--picture-area", from: &rest).map { raw in
+        let parts = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard parts.count == 4 else {
+            print("ERROR: --picture-area takes x,y,w,h normalized to the frame, got '\(raw)'")
+            exit(64)
+        }
+        return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
     }
     let audioOnlyFlag = takeFlag("--audio-only", from: &rest)
     // AE#445: the custom-source live shape had no harness at all, so a retention question about it
@@ -1602,7 +1630,8 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
                  audioDelayMs: serveAudioDelayMs, iFrames: serveIFrames,
                  objectAudioRendering: serveObjectAudioRendering,
                  // `--audio-index` (parsed once above, shared with customio): serve that source stream.
-                 audioStreamIndex: customAudioIndex, stereo: serveStereo, untaggedColor: untaggedColor)
+                 audioStreamIndex: customAudioIndex, stereo: serveStereo, untaggedColor: untaggedColor,
+                 pictureArea: servePictureArea)
     case "validate":
         exit(runValidate(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
                          dolbyVisionHandling: dvHandling))

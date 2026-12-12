@@ -1,0 +1,46 @@
+From 2f2d6f21eb194ff127344c3b0d038f5069182cfa Mon Sep 17 00:00:00 2001
+From: Zhao Zhili <quinkblack@foxmail.com>
+Date: Mon, 7 Dec 2026 19:10:34 +0800
+Subject: [PATCH] avutil/aarch64/crc: relicense to LGPL 2.1
+
+The file was added with a GPL header due to my copy-paste mistake.
+---
+ libavutil/aarch64/crc.S | 18 +++++++++---------
+ 1 file changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/libavutil/aarch64/crc.S b/libavutil/aarch64/crc.S
+index 1dc02c7d86..bc505c6491 100644
+--- a/libavutil/aarch64/crc.S
++++ b/libavutil/aarch64/crc.S
+@@ -4,19 +4,19 @@
+  *
+  * This file is part of FFmpeg.
+  *
+- * FFmpeg is free software; you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation; either version 2 of the License, or
+- * (at your option) any later version.
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
+  *
+  * FFmpeg is distributed in the hope that it will be useful,
+  * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
+  *
+- * You should have received a copy of the GNU General Public License along
+- * with FFmpeg; if not, write to the Free Software Foundation, Inc.,
+- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
+ #include "asm.S"
+-- 
+2.54.0 (Apple Git-157)
+
