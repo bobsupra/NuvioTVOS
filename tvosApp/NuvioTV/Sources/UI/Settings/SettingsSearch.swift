@@ -361,6 +361,12 @@ final class SettingsSearchNavigator: ObservableObject {
     private var lateTarget: (target: Target, until: Date)?
     /// The row was reached and is about to take the focus: the rows stay unlocked till then.
     @Published private(set) var isLanding = false
+    /// Counts up to ask every row on screen whether it's the one, as `onAppear` alone
+    /// misses rows that were already there, or that tvOS showed before the jump began.
+    @Published private(set) var checkRequest = 0
+    private var recheckTask: Task<Void, Never>?
+    /// When rows came on screen lately (test builds' note).
+    private var anchorAppearances: [Date] = []
 
     /// How long the target's category may take to show its rows before the jump gives up.
     static let categoryWait: TimeInterval = 5
@@ -369,6 +375,7 @@ final class SettingsSearchNavigator: ObservableObject {
     /// Test builds: the note when a row isn't shown says what the wait saw.
     static var diagnostics = false
     private var startedAt = Date()
+    private var checkRequestAtStart = 0
     private var categoriesShown: [(SettingsCategory, TimeInterval)] = []
 
     var isNavigating: Bool { target != nil || standIn != nil || isLanding }
@@ -390,12 +397,33 @@ final class SettingsSearchNavigator: ObservableObject {
         forgetPages()
         returnsToResults = true
         startedAt = Date()
+        checkRequestAtStart = checkRequest
         categoriesShown = []
         target = Target(entry: entry, row: row, group: group)
         // The wait for the row starts once its category shows (`categoryShown`): a big
         // category, or Settings built again as the keyboard goes, can take a while.
         // A category already on screen never reports, so the jump gives up after a while.
         startWait(Self.categoryWait)
+        askRowsAgain()
+    }
+
+    /// The rows on screen say whether they're the one, a few times while the page settles.
+    private func askRowsAgain() {
+        recheckTask?.cancel()
+        recheckTask = Task { [weak self] in
+            for delay in [0.25, 0.6, 1.2] as [TimeInterval] {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                guard !Task.isCancelled, let self, self.target != nil else { return }
+                self.checkRequest &+= 1
+            }
+        }
+    }
+
+    /// A row came on screen (test builds count them for the note).
+    func anchorAppeared() {
+        guard Self.diagnostics else { return }
+        anchorAppearances.append(Date())
+        if anchorAppearances.count > 600 { anchorAppearances.removeFirst(300) }
     }
 
     /// The rows of `category` are on screen (it opened, or Settings was built again).
@@ -404,6 +432,7 @@ final class SettingsSearchNavigator: ObservableObject {
         guard let target, target.entry.settingsCategory == category else { return }
         // A group has no row of its own: its first row takes the focus sooner.
         startWait((target.row == nil ? 0.5 : 0.9) + 0.8 * Double(target.pages.count))
+        askRowsAgain()
     }
 
     private func startWait(_ seconds: TimeInterval) {
@@ -552,7 +581,9 @@ final class SettingsSearchNavigator: ObservableObject {
         let categories = categoriesShown.map { "\($0.0.rawValue) \(String(format: "%.1f", $0.1)) s" }
         let seen = categories.isEmpty ? "none" : categories.joined(separator: ", ")
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(startedAt))
-        return " · [\(target.entry.category): shown \(seen); rows \(shown.count); gave up at \(elapsed) s]"
+        let before = anchorAppearances.filter { $0 < startedAt && $0 > startedAt.addingTimeInterval(-5) }.count
+        let after = anchorAppearances.filter { $0 >= startedAt }.count
+        return " · [\(target.entry.category): shown \(seen); rows \(shown.count); appeared \(before) before, \(after) after; asked \(checkRequest - checkRequestAtStart)×; gave up at \(elapsed) s]"
     }
 
     /// A setting in each item's own editor: say where it is.
@@ -642,8 +673,12 @@ private struct SettingsSearchAnchor: ViewModifier {
                 }
             }
             .animation(.easeInOut(duration: 0.3), value: navigator.highlighted == row)
-            .onAppear { check() }
+            .onAppear {
+                navigator.anchorAppeared()
+                check()
+            }
             .onChange(of: navigator.target?.id) { _, _ in check() }
+            .onChange(of: navigator.checkRequest) { _, _ in check() }
             .onChange(of: navigator.standIn) { _, standIn in
                 guard let standIn, standIn.title == title, standIn.group == nil || standIn.group == group else { return }
                 focusSoon { navigator.standInReached(standIn) }
