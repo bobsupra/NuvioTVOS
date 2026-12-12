@@ -234,4 +234,28 @@ final class SettingsSearchIndexTests: XCTestCase {
         navigator.cancel()
         XCTAssertFalse(navigator.returnsToResults)
     }
+
+    @MainActor
+    func testTheWaitForARowStartsWhenItsCategoryShows() async throws {
+        let list = try index([["titleText": "Performance Profile", "groupText": "Usenet", "category": "Integrations", "kind": "choice"]])
+        let navigator = SettingsSearchNavigator.shared
+        navigator.go(to: list.entries[0])
+        // A big category can take longer than the row's wait to show: the wait hasn't started.
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertNotNil(navigator.target)
+        navigator.categoryShown(.playback)
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertNotNil(navigator.target, "another category's rows don't start the wait")
+        navigator.categoryShown(.integrations)
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertNil(navigator.target)
+        XCTAssertNotNil(navigator.notice)
+        // The row shows a moment later after all: it takes the focus and the note goes.
+        XCTAssertTrue(navigator.isWaitingForRow)
+        XCTAssertTrue(navigator.rowShown(title: "Performance Profile", group: "Usenet"))
+        XCTAssertNil(navigator.notice)
+        XCTAssertFalse(navigator.rowShown(title: "Performance Profile", group: "Usenet"))
+        XCTAssertTrue(navigator.returnsToResults)
+        navigator.cancel()
+    }
 }

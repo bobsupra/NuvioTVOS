@@ -356,8 +356,27 @@ final class SettingsSearchNavigator: ObservableObject {
     private var highlightTask: Task<Void, Never>?
     private var noticeTask: Task<Void, Never>?
     private var pageCloseTask: Task<Void, Never>?
+    private var landingTask: Task<Void, Never>?
+    /// A target given up on too early: its row still takes the focus if it shows soon after.
+    private var lateTarget: (target: Target, until: Date)?
+    /// The row was reached and is about to take the focus: the rows stay unlocked till then.
+    @Published private(set) var isLanding = false
 
-    var isNavigating: Bool { target != nil || standIn != nil }
+    /// How long the target's category may take to show its rows before the jump gives up.
+    static let categoryWait: TimeInterval = 5
+    /// How long a row given up on may still show and take the focus.
+    static let lateWait: TimeInterval = 3
+    /// Test builds: the note when a row isn't shown says what the wait saw.
+    static var diagnostics = false
+    private var startedAt = Date()
+    private var categoriesShown: [(SettingsCategory, TimeInterval)] = []
+
+    var isNavigating: Bool { target != nil || standIn != nil || isLanding }
+
+    /// A row that shows now may still be the one to focus.
+    var isWaitingForRow: Bool {
+        target != nil || (lateTarget.map { $0.until > Date() } ?? false)
+    }
 
     func go(to entry: SettingsSearchEntry) {
         fallbackTask?.cancel()
@@ -367,13 +386,30 @@ final class SettingsSearchNavigator: ObservableObject {
         shown = []
         standIn = nil
         notice = nil
+        lateTarget = nil
         forgetPages()
         returnsToResults = true
+        startedAt = Date()
+        categoriesShown = []
         target = Target(entry: entry, row: row, group: group)
+        // The wait for the row starts once its category shows (`categoryShown`): a big
+        // category, or Settings built again as the keyboard goes, can take a while.
+        // A category already on screen never reports, so the jump gives up after a while.
+        startWait(Self.categoryWait)
+    }
+
+    /// The rows of `category` are on screen (it opened, or Settings was built again).
+    func categoryShown(_ category: SettingsCategory) {
+        categoriesShown.append((category, Date().timeIntervalSince(startedAt)))
+        guard let target, target.entry.settingsCategory == category else { return }
         // A group has no row of its own: its first row takes the focus sooner.
-        let wait = (row == nil ? 0.5 : 0.9) + 0.8 * Double(entry.pages.count)
+        startWait((target.row == nil ? 0.5 : 0.9) + 0.8 * Double(target.pages.count))
+    }
+
+    private func startWait(_ seconds: TimeInterval) {
+        fallbackTask?.cancel()
         fallbackTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             guard !Task.isCancelled else { return }
             self?.fallBack()
         }
@@ -381,8 +417,17 @@ final class SettingsSearchNavigator: ObservableObject {
 
     /// A row is on screen. True when it's the one to focus.
     func rowShown(title: String, group: String?) -> Bool {
-        guard let target else { return false }
         let row = Row(title: title, group: group)
+        guard let target else {
+            // Given up on a moment ago: the row showed after all.
+            guard let late = lateTarget, late.until > Date(), let wanted = late.target.row,
+                  wanted.matches(title: title, group: group) else { return false }
+            lateTarget = nil
+            noticeTask?.cancel()
+            notice = nil
+            reached(row)
+            return true
+        }
         if let wanted = target.row, wanted.matches(title: title, group: group) {
             reached(row)
             if target.entry.editor != nil { showEditorNotice(for: target.entry) }
@@ -405,6 +450,7 @@ final class SettingsSearchNavigator: ObservableObject {
         fallbackTask?.cancel()
         target = nil
         standIn = nil
+        lateTarget = nil
         forgetPages()
         returnsToResults = false
     }
@@ -444,6 +490,7 @@ final class SettingsSearchNavigator: ObservableObject {
         fallbackTask?.cancel()
         target = nil
         standIn = nil
+        land()
         highlighted = row
         highlightTask?.cancel()
         highlightTask = Task { [weak self] in
@@ -473,6 +520,9 @@ final class SettingsSearchNavigator: ObservableObject {
             first = shown.first(where: { $0.group == target.group })
         }
         self.target = nil
+        if target.row != nil, target.entry.editor == nil {
+            lateTarget = (target, Date().addingTimeInterval(Self.lateWait))
+        }
         if let first {
             standIn = first
         }
@@ -481,8 +531,28 @@ final class SettingsSearchNavigator: ObservableObject {
         } else if first != nil, target.row != nil {
             show(notice: L10n.string("tvos_settings_search_hidden", fallback: "This setting appears once the setting it depends on is on"))
         } else if first == nil, target.row != nil {
-            show(notice: L10n.string("tvos_settings_search_not_shown", fallback: "This setting isn't shown right now"))
+            show(notice: L10n.string("tvos_settings_search_not_shown", fallback: "This setting isn't shown right now") + diagnosticsNote(for: target))
         }
+    }
+
+    /// The rows stay unlocked while the reached row takes the focus (`focusSoon`).
+    private func land() {
+        isLanding = true
+        landingTask?.cancel()
+        landingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.isLanding = false
+        }
+    }
+
+    /// Test builds: which categories showed when, and how many rows the wait saw.
+    private func diagnosticsNote(for target: Target) -> String {
+        guard Self.diagnostics else { return "" }
+        let categories = categoriesShown.map { "\($0.0.rawValue) \(String(format: "%.1f", $0.1)) s" }
+        let seen = categories.isEmpty ? "none" : categories.joined(separator: ", ")
+        let elapsed = String(format: "%.1f", Date().timeIntervalSince(startedAt))
+        return " · [\(target.entry.category): shown \(seen); rows \(shown.count); gave up at \(elapsed) s]"
     }
 
     /// A setting in each item's own editor: say where it is.
@@ -498,6 +568,7 @@ final class SettingsSearchNavigator: ObservableObject {
     func standInReached(_ row: Row) {
         guard standIn == row else { return }
         standIn = nil
+        land()
         highlighted = row
         highlightTask?.cancel()
         highlightTask = Task { [weak self] in
@@ -580,7 +651,7 @@ private struct SettingsSearchAnchor: ViewModifier {
     }
 
     private func check() {
-        guard navigator.target != nil, navigator.rowShown(title: title, group: group) else { return }
+        guard navigator.isWaitingForRow, navigator.rowShown(title: title, group: group) else { return }
         focusSoon {}
     }
 
