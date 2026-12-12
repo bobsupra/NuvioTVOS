@@ -6544,6 +6544,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let preserveSubwooferBass = ProfileSettings.current.bool(forKey: SettingsKey.preserveSubwooferBassInStereo)
         let binauralMode = ProfileSettings.current.string(forKey: SettingsKey.binauralAudio)
         let isHeadphoneRoute = PlaybackSystemMonitor.isHeadphoneAudioRouteActive
+        let downmixMaxChannels = AudioDownmix.maxChannels(in: ProfileSettings.current)
         return Self.resolvedAudioShaping(
             dialogue: activeDialogue,
             reduceLoud: activeReduceLoud,
@@ -6551,7 +6552,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             loudnessPreset: loudnessPreset,
             preserveSubwooferBassInStereo: preserveSubwooferBass,
             binauralMode: binauralMode,
-            isHeadphoneRoute: isHeadphoneRoute
+            isHeadphoneRoute: isHeadphoneRoute,
+            downmixMaxChannels: downmixMaxChannels
         )
     }
 
@@ -6584,7 +6586,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         loudnessPreset: String?,
         preserveSubwooferBassInStereo: Bool,
         binauralMode: String?,
-        isHeadphoneRoute: Bool
+        isHeadphoneRoute: Bool,
+        downmixMaxChannels: Int? = nil
     ) -> AudioShaping {
         let targetLUFS: Double?
         if loudnessNormalizer {
@@ -6601,7 +6604,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         // Leave all channels (including rendered Atmos/DTS:X heights) intact so AUSpatialMixer
         // can virtualize them instead of pre-folding to 2.0 via maxChannels = 2.
         let lfeMixDB: Double? = (!binaural && preserveSubwooferBassInStereo) ? 0.0 : nil
-        let maxChannels: Int? = (!binaural && preserveSubwooferBassInStereo) ? 2 : nil
+        // Preserve Subwoofer Bass in Stereo already folds to two channels.
+        // Otherwise Settings → Audio → Downmix sets the ceiling, when it is on.
+        let maxChannels: Int? = binaural ? nil : (preserveSubwooferBassInStereo ? 2 : downmixMaxChannels)
 
         let dialogueGainDB: Double
         switch dialogue {

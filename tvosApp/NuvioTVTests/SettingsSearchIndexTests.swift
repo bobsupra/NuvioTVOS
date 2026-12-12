@@ -26,7 +26,7 @@ final class SettingsSearchIndexTests: XCTestCase {
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
             .joined(separator: "\n")
         let string = #""(?:[^"\\\n]|\\.)*""#
-        let rows = "SettingsToggleRow|SettingsOptionRow|SettingsChoiceRow|SettingsStepperRow|SettingsTextFieldRow|SettingsNativeTextFieldRow|SettingsActionRow|SettingsGroup"
+        let rows = "SettingsToggleRow|SettingsOptionRow|SettingsChoiceRow|SettingsStepperRow|SettingsTextFieldRow|SettingsNativeTextFieldRow|SettingsActionRow|SettingsGroupPageRow|SettingsGroup"
             + "|SubtitleColorRow|TopShelfChipButton|CollectionsGlassButton|SMBRowButton|SettingsInfoRow|stepRow"
         let patterns = [
             #"(?<![A-Za-z0-9_.])(?:"# + rows + #")\(\s*title:\s*L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*"# + string + #"\s*\)\s*[,)]"#,
@@ -57,7 +57,8 @@ final class SettingsSearchIndexTests: XCTestCase {
     }
 
     func testAIOStreamsWindowSettingsAreListed() throws {
-        let aio = try bundledIndex().entries.filter { $0.pages == [.aioStreams] }
+        // Grouped Settings draws AIOStreams' window as a page of its own.
+        let aio = try bundledIndex().entries.filter { $0.leaf == "aiostreams" }
         let titles = Set(aio.map(\.titleText))
         for title in ["Start AIOStreams", "Start with Nuvio", "Use the AIOStreams Addon", "Update AIOStreams",
                       "Keep the configuration page address", "Save to Nuvio Account", "Node.js memory limit"] {
@@ -71,7 +72,7 @@ final class SettingsSearchIndexTests: XCTestCase {
         let connections = index.entries.filter { $0.title == "usenet_connections" }
         XCTAssertEqual(connections.count, 1)
         XCTAssertEqual(connections.first?.focus?.titleText, "Add Server")
-        XCTAssertEqual(connections.first.map(index.path(of:)), ["Integrations", "Usenet", "Edit Server", "Connection"])
+        XCTAssertEqual(connections.first.map(index.path(of:)), ["Media", "Content & Discovery", "Usenet", "SERVERS", "Edit Server", "Connection"])
         let serverURL = index.entries.filter { $0.title == "jellyfin_server_url" }
         XCTAssertEqual(Set(serverURL.compactMap(\.focus?.groupText)), ["Jellyfin", "Emby"])
     }
