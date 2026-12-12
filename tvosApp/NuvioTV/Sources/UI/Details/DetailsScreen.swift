@@ -7636,14 +7636,25 @@ enum TvDetailsBlurredBackdrop {
 
 /// Settings → Layout → Details Page → Show Poster. A portrait poster card at the
 /// trailing edge of the hero; it does not take focus.
-private struct TvDetailsPoster: View {
+struct TvDetailsPoster: View {
     let urlString: String
     let title: String
+
+    @Environment(\.cardAppearance) private var cardAppearance
 
     private let width: CGFloat = 460
     private var height: CGFloat { width * 1.5 }
 
+    static func cornerRadius(for rawValue: String?) -> CGFloat {
+        AppCardStyle.cornerRadius(for: rawValue)
+    }
+
+    private var cornerRadius: CGFloat {
+        Self.cornerRadius(for: cardAppearance.cardCornerRadius)
+    }
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         CachedPosterArtwork(
             urlString: urlString,
             width: width,
@@ -7651,9 +7662,9 @@ private struct TvDetailsPoster: View {
             placeholder: { placeholder }
         )
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(shape)
         .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            shape
                 .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
         }
         .shadow(color: .black.opacity(0.55), radius: 22, y: 12)
