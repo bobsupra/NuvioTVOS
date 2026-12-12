@@ -6,15 +6,22 @@ extension PlayerView {
             .onPlayPauseCommand {
                 let elapsedWake = Date().timeIntervalSince(lastBecameActiveAt)
                 screensaverDebugLog("[ScreensaverDebug][Input] onPlayPauseCommand: isWakingFromBg=\(isWakingFromBackground) (elapsedWake=\(String(format: "%.3f", elapsedWake))s), status=\(viewModel.status), pos=\(viewModel.time.current)")
+                transportTrace("source=remoteCommand outcome=received status=\(viewModel.status)")
                 guard !isWakingFromBackground else {
                     screensaverDebugLog("[ScreensaverDebug][Input] onPlayPauseCommand suppressed by isWakingFromBackground")
+                    transportTrace("source=remoteCommand outcome=suppressed-wake")
                     return
                 }
-                guard viewModel.currentErrorDiagnostic == nil else { return }
+                guard viewModel.currentErrorDiagnostic == nil else {
+                    transportTrace("source=remoteCommand outcome=suppressed-error")
+                    return
+                }
                 guard didReportPlaybackStarted else {
+                    transportTrace("source=remoteCommand outcome=reveal-controls")
                     revealControlsAndFocusSettings()
                     return
                 }
+                transportTrace("source=remoteCommand outcome=forwarded-to-toggle")
                 viewModel.togglePlayPause()
             }
             .onExitCommand(perform: handleRemoteBack)

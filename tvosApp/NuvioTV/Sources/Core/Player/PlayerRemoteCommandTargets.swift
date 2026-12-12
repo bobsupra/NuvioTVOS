@@ -37,7 +37,9 @@ final class PlayerRemoteCommandTargets {
 
     func deliver(_ intent: PlayerRemoteIntent, generation: UUID,
                  action: @MainActor (PlayerRemoteIntent) -> Void) {
-        guard self.generation == generation else { return }
+        let isCurrent = self.generation == generation
+        transportTrace("source=MPRemoteCommand delivery intent=\(intent) generationCurrent=\(isCurrent) outcome=\(isCurrent ? "delivered" : "stale")")
+        guard isCurrent else { return }
         action(intent)
     }
 
@@ -58,7 +60,11 @@ final class PlayerRemoteCommandTargets {
              action: @escaping @MainActor @Sendable (PlayerRemoteIntent) -> Void) {
         let mark = generation
         let target = command.addTarget { [weak self] event in
-            guard let intent = resolve(event) else { return .commandFailed }
+            guard let intent = resolve(event) else {
+                transportTrace("source=MPRemoteCommand queued outcome=unresolved eventTimestamp=\(event.timestamp)")
+                return .commandFailed
+            }
+            transportTrace("source=MPRemoteCommand queued intent=\(intent) eventTimestamp=\(event.timestamp)")
             Task { @MainActor [weak self] in self?.deliver(intent, generation: mark, action: action) }
             return .success
         }

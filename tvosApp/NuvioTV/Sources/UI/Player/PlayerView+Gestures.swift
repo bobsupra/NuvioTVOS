@@ -124,6 +124,9 @@ extension PlayerView {
 
     func handlePassiveGesture(_ gesture: RemoteGesture) {
         if let action = PlayerGestureSettings.activeBindings().action(for: gesture) {
+            if action == .playPause || gesture == .click(.playPause, .single) {
+                transportTrace("source=passiveGesture gesture=\(gesture) outcome=custom-binding action=\(action)")
+            }
             viewModel.performGestureAction(action)
             return
         }
@@ -135,6 +138,9 @@ extension PlayerView {
 
     func handleRemoteGesture(_ gesture: RemoteGesture) {
         if let action = PlayerGestureSettings.activeBindings().action(for: gesture) {
+            if action == .playPause || gesture == .click(.playPause, .single) {
+                transportTrace("source=activeGesture gesture=\(gesture) outcome=custom-binding action=\(action)")
+            }
             viewModel.performGestureAction(action)
             return
         }
@@ -152,6 +158,7 @@ extension PlayerView {
         case .select:
             viewModel.handleSelectTap()
         case .playPause:
+            transportTrace("source=activeGesture gesture=\(gesture) outcome=built-in-playPause")
             viewModel.togglePlayPause()
         case .revealControls:
             viewModel.revealControls()
