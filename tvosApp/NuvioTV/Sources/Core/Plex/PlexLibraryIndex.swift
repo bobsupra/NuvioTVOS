@@ -379,8 +379,12 @@ final class PlexLibraryIndex: ObservableObject {
     func locate(ratingKey: String, preferredHost: String? = nil) -> (server: PlexServerConfig, title: PlexIndexedTitle, item: PlexIndexedItem)? {
         let servers = PlexServerStore.shared.servers
         let preferred = servers.filter { preferredHost != nil && $0.baseURL?.host == preferredHost }
+        let collectionTitles = PlexCollectionStore.shared.allIndexedTitles()
         for server in preferred + servers.filter({ candidate in !preferred.contains(where: { $0.id == candidate.id }) }) {
-            for title in (titlesByServerID[server.id] ?? []) + lookedUp(forServerID: server.id) {
+            let candidates = (titlesByServerID[server.id] ?? [])
+                + lookedUp(forServerID: server.id)
+                + collectionTitles.filter { $0.serverID == server.id }
+            for title in candidates {
                 if let item = title.items.first(where: { $0.ratingKey == ratingKey }) {
                     return (server, title, item)
                 }
@@ -393,8 +397,12 @@ final class PlexLibraryIndex: ObservableObject {
     func locate(partPath: String, preferredHost: String? = nil) -> (server: PlexServerConfig, title: PlexIndexedTitle, item: PlexIndexedItem)? {
         let servers = PlexServerStore.shared.servers
         let preferred = servers.filter { preferredHost != nil && $0.baseURL?.host == preferredHost }
+        let collectionTitles = PlexCollectionStore.shared.allIndexedTitles()
         for server in preferred + servers.filter({ candidate in !preferred.contains(where: { $0.id == candidate.id }) }) {
-            for title in (titlesByServerID[server.id] ?? []) + lookedUp(forServerID: server.id) {
+            let candidates = (titlesByServerID[server.id] ?? [])
+                + lookedUp(forServerID: server.id)
+                + collectionTitles.filter { $0.serverID == server.id }
+            for title in candidates {
                 if let item = title.items.first(where: { $0.files.contains { $0.partKey == partPath } }) {
                     return (server, title, item)
                 }
@@ -411,27 +419,36 @@ final class PlexLibraryIndex: ObservableObject {
     }
 
     /// Titles for a Plex content id, or for a catalog title by IMDb or TMDB id,
-    /// then the ones looked up for it in libraries too large to sync.
+    /// then the ones looked up for it in libraries too large to sync, then
+    /// items synced inside personal Plex collections.
     func titles(matching contentId: String) -> [PlexIndexedTitle] {
         let trimmed = Self.normalizedContentId(contentId)
         guard !trimmed.isEmpty else { return [] }
         let targetImdb = trimmed.lowercased().hasPrefix("tt") ? NuvioMeta.canonicalImdbID(from: trimmed) : nil
         let targetTmdb = trimmed.hasPrefix("tmdb:") ? Int(trimmed.dropFirst(5)) : nil
-        let synced = titles().filter { title in
+        func matches(_ title: PlexIndexedTitle) -> Bool {
             if title.contentId == trimmed { return true }
             if let targetImdb, let imdb = title.imdbId, NuvioMeta.canonicalImdbID(from: imdb) == targetImdb { return true }
             if let targetTmdb, title.tmdbId == targetTmdb { return true }
             return false
         }
+        let synced = titles().filter(matches)
         let lookedUp = (lookedUpTitles[trimmed] ?? []).filter { found in
             !synced.contains { $0.serverID == found.serverID && $0.ratingKey == found.ratingKey }
         }
-        return synced + lookedUp
+        var seenKeys = Set((synced + lookedUp).map { "\($0.serverID)|\($0.ratingKey)" })
+        let fromCollections = PlexCollectionStore.shared.allIndexedTitles().filter { candidate in
+            guard matches(candidate) else { return false }
+            return seenKeys.insert("\(candidate.serverID)|\(candidate.ratingKey)").inserted
+        }
+        return synced + lookedUp + fromCollections
     }
 
     func meta(forContentId contentId: String) -> NuvioMeta? {
-        guard contentId.hasPrefix("plex-"),
-              let title = titles().first(where: { $0.contentId == contentId }) else { return nil }
+        guard contentId.hasPrefix("plex-") else { return nil }
+        let title = titles().first(where: { $0.contentId == contentId })
+            ?? PlexCollectionStore.shared.allIndexedTitles().first(where: { $0.contentId == contentId })
+        guard let title else { return nil }
         return meta(for: title)
     }
 
