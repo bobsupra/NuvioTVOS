@@ -491,7 +491,7 @@ struct CollectionSourceResolver {
     // MARK: - TMDB
 
     private func browseTmdb(_ source: NuvioCollectionSource, page: Int) async throws -> CatalogPage {
-        guard let apiKey = nonEmpty(ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: settings)) else {
+        guard let apiKey = nonEmpty(TmdbDetailsService.resolvedApiKey(in: settings)) else {
             throw CollectionSourceError.missingTmdbAPIKey
         }
 

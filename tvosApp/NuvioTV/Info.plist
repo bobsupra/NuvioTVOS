@@ -91,6 +91,8 @@
 	<string></string>
 	<key>WETRAKR_CLIENT_ID</key>
 	<string>$(WETRAKR_CLIENT_ID)</string>
+	<key>TMDB_API_KEY</key>
+	<string>$(TMDB_API_KEY)</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>inter_variable.ttf</string>

@@ -1221,5 +1221,39 @@ final class CatalogDecodingTests: XCTestCase {
         )
         XCTAssertEqual(nuvioCatalog.tileShape, .landscape)
     }
+
+    func testCinemetaVideoDecodesStringAndNumericFieldsAndSkipsMalformedEntries() throws {
+        let json = """
+        {
+            "meta": {
+                "id": "tt9990001",
+                "type": "series",
+                "name": "Parity Series",
+                "videos": [
+                    "not-an-object",
+                    {"id": 101, "title": "Pilot", "season": "1", "episode": "1", "rating": 8.5},
+                    {"id": "ep-bad", "title": "Missing Numbers"},
+                    {"id": "ep-2", "name": "Second", "season": 1.0, "number": 2, "rating": "7.9"}
+                ]
+            }
+        }
+        """
+
+        let decoded = try decoder.decode(CinemetaMetaResponse.self, from: Data(json.utf8))
+        let meta = decoded.meta.toMeta(fallbackType: "series")
+
+        XCTAssertEqual(meta.videos?.count, 2)
+        XCTAssertEqual(meta.videos?[0].id, "101")
+        XCTAssertEqual(meta.videos?[0].season, 1)
+        XCTAssertEqual(meta.videos?[0].episode, 1)
+        XCTAssertEqual(meta.videos?[0].title, "Pilot")
+        XCTAssertEqual(meta.videos?[0].rating, "8.5")
+
+        XCTAssertEqual(meta.videos?[1].id, "ep-2")
+        XCTAssertEqual(meta.videos?[1].season, 1)
+        XCTAssertEqual(meta.videos?[1].episode, 2)
+        XCTAssertEqual(meta.videos?[1].title, "Second")
+        XCTAssertEqual(meta.videos?[1].rating, "7.9")
+    }
 }
 
