@@ -71,7 +71,7 @@ final class SettingsSearchIndexTests: XCTestCase {
         let connections = index.entries.filter { $0.title == "usenet_connections" }
         XCTAssertEqual(connections.count, 1)
         XCTAssertEqual(connections.first?.focus?.titleText, "Add Server")
-        XCTAssertEqual(connections.first.map(index.path(of:)), ["Integrations", "Usenet", "Edit Server", "Connection"])
+        XCTAssertEqual(connections.first.map(index.path(of:)), ["Media", "Content & Discovery", "Usenet", "Edit Server", "Connection"])
         let serverURL = index.entries.filter { $0.title == "jellyfin_server_url" }
         XCTAssertEqual(Set(serverURL.compactMap(\.focus?.groupText)), ["Jellyfin", "Emby"])
     }
