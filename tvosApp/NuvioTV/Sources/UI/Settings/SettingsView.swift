@@ -2477,17 +2477,24 @@ struct SettingsView: View {
 
     private var categoryGrid: some View {
         VStack(alignment: .leading, spacing: 24) {
-            Text(L10n.string("nav_settings", fallback: "Settings"))
-                .font(.system(size: 42, weight: .bold))
-                .foregroundColor(.white)
-                .padding(.leading, 10)
-
+            // The title and the search share a row, so the category pills still
+            // fit the screen's height: the column doesn't scroll.
             HStack(spacing: 12) {
+                // A long title is made smaller rather than the field narrower.
+                Text(L10n.string("nav_settings", fallback: "Settings"))
+                    .font(.system(size: 42, weight: .bold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .padding(.leading, 10)
+                    .layoutPriority(1)
+
                 SettingsSearchFieldButton(
                     query: search.query,
                     isFocused: searchFieldFocus == .field,
                     action: openSearch
                 )
+                .frame(minWidth: 180)
                 .focused($searchFieldFocus, equals: .field)
 
                 // Its own button beside the field: one inside the field's button
@@ -2723,7 +2730,8 @@ private struct SettingsSearchFieldButton: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundColor(.white.opacity(0.7))
-                Text(query.isEmpty ? L10n.string("tvos_settings_search_placeholder", fallback: "Search settings") : query)
+                // Beside the Settings title, so just "Search".
+                Text(query.isEmpty ? L10n.string("nav_search", fallback: "Search") : query)
                     .font(.system(size: 22, weight: .regular))
                     .foregroundColor(query.isEmpty ? .white.opacity(0.45) : .white)
                     .lineLimit(1)
@@ -17591,7 +17599,7 @@ private struct LanguagePickerListRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 16) {
+            HStack(spacing: 12) {
                 Text(language)
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(.white)
