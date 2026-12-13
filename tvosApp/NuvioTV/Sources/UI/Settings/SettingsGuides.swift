@@ -40,11 +40,14 @@ struct SettingsGuideBlock: Identifiable, Hashable, Sendable {
         case step(number: Int)
         case tableRow(isHeader: Bool)
         case code
+        /// A picture, `![caption](images/name.jpg)` on a line of its own: its path in the
+        /// pictures' folder (downloaded when the chapter shows it); the caption is the text.
+        case image(path: String)
     }
 
     let id: Int
     let kind: Kind
-    /// Inline Markdown (bold, code, links); a table row's cells are in `cells`.
+    /// Inline Markdown (bold, code, links); a table row's cells are in `cells`; a picture's caption.
     let text: String
     let cells: [String]
     let links: [SettingsGuideLink]
@@ -83,6 +86,7 @@ struct SettingsGuideChapter: Identifiable, Hashable, Sendable {
 enum SettingsGuideParser {
     private static let linkPattern = try! NSRegularExpression(pattern: #"\[([^\]\n]+)\]\(setting:([^)\s]+)\)"#)
     private static let stepPattern = try! NSRegularExpression(pattern: #"^(\d+)\.\s+"#)
+    private static let imagePattern = try! NSRegularExpression(pattern: #"^!\[([^\]\n]*)\]\(([^)\s]+)\)$"#)
 
     static func guide(_ item: SettingsGuideIndex.Item, markdown: String) -> SettingsGuide {
         var chapters: [(title: String, level: Int, parent: String?, blocks: [SettingsGuideBlock])] = [(item.title, 2, nil, [])]
@@ -177,6 +181,14 @@ enum SettingsGuideParser {
                 } else {
                     add(.tableRow(isHeader: false), "", cells: cells)
                 }
+                continue
+            }
+            if line.hasPrefix("!["),
+               let match = imagePattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let caption = Range(match.range(at: 1), in: line),
+               let path = Range(match.range(at: 2), in: line) {
+                flushParagraph()
+                add(.image(path: String(line[path])), String(line[caption]))
                 continue
             }
             let indent = raw.prefix { $0 == " " }.count
@@ -301,6 +313,12 @@ enum SettingsGuideSearch {
         "i", "in", "is", "it", "me", "my", "of", "on", "or", "set", "setup", "should", "the", "this",
         "to", "up", "use", "using", "what", "when", "where", "which", "why", "with", "you", "your",
     ]
+
+    /// Settings → Integrations → Settings Assistant → Guides in Search: the Settings search
+    /// shows the guides' chapters too (on unless turned off). For the whole Apple TV.
+    static func isShownInSearch(defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: SettingsKey.settingsGuidesInSearch) as? Bool ?? true
+    }
 
     static func hits(for query: String, in guides: [SettingsGuide], limit: Int = 3) -> [Hit] {
         var words = SearchText.words(query)
@@ -460,8 +478,11 @@ final class SettingsGuideLibrary: ObservableObject {
     @Published private(set) var guides: [SettingsGuide] = []
     @Published private(set) var version = 0
 
-    /// Where the guides are downloaded from (test builds point at their own branch).
+    /// Where the guides are downloaded from.
     static var source = SettingsGuideDownloader.defaultSource
+    /// Where their pictures are (`images/name.jpg` in a guide): with the guides' web page,
+    /// so they aren't in the app.
+    static var pictureSource = URL(string: "https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/docs/settings-guides/")!
     static let checkInterval: TimeInterval = 600
 
     private var loading: Task<Void, Never>?
@@ -510,6 +531,82 @@ final class SettingsGuideLibrary: ObservableObject {
     private func apply(_ found: (index: SettingsGuideIndex, guides: [SettingsGuide])) {
         guides = found.guides
         version = found.index.version
+    }
+}
+
+// MARK: - Pictures
+
+/// The guides' pictures: downloaded when a chapter shows one, from
+/// `SettingsGuideLibrary.pictureSource`, and kept in Caches for that version of the guides
+/// (a new version can change a picture).
+actor SettingsGuidePictures {
+    static let shared = SettingsGuidePictures()
+
+    private let session: URLSession
+    private let folder: URL
+    private var kept: [String: Data] = [:]
+    private var running: [String: Task<Data?, Never>] = [:]
+    private var tidiedFor: Int?
+
+    init(
+        session: URLSession = .shared,
+        folder: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SettingsGuidePictures", isDirectory: true)
+    ) {
+        self.session = session
+        self.folder = folder
+    }
+
+    /// A picture's file: kept, else downloaded from `source`, the pictures' folder.
+    func data(for path: String, source: URL, version: Int) async -> Data? {
+        let key = "\(version)/\(path)"
+        if let data = kept[key] { return data }
+        if let task = running[key] { return await task.value }
+        guard let url = Self.url(for: path, source: source) else { return nil }
+        tidy(keeping: version)
+        let file = folder.appendingPathComponent("\(version)", isDirectory: true)
+            .appendingPathComponent(Self.fileName(path))
+        let session = session
+        let task = Task<Data?, Never> {
+            if let data = try? Data(contentsOf: file), !data.isEmpty { return data }
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            guard let (data, response) = try? await session.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200, !data.isEmpty else { return nil }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
+            return data
+        }
+        running[key] = task
+        let data = await task.value
+        running[key] = nil
+        if let data {
+            // The last few in memory too: a chapter's pictures, and the one full screen.
+            if kept.count >= 12 { kept.removeAll() }
+            kept[key] = data
+        }
+        return data
+    }
+
+    /// Where a picture is: a path in the pictures' folder (`images/name.jpg`), or a full https address.
+    nonisolated static func url(for path: String, source: URL) -> URL? {
+        if path.lowercased().hasPrefix("https://") { return URL(string: path) }
+        guard !path.contains(".."), !path.contains(":"), !path.hasPrefix("/") else { return nil }
+        return URL(string: path, relativeTo: source)?.absoluteURL
+    }
+
+    nonisolated static func fileName(_ path: String) -> String {
+        String(path.map { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" ? $0 : "_" })
+    }
+
+    /// The pictures of other versions of the guides go, once per version.
+    private func tidy(keeping version: Int) {
+        guard tidiedFor != version else { return }
+        tidiedFor = version
+        let manager = FileManager.default
+        for item in (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        where item.lastPathComponent != "\(version)" {
+            try? manager.removeItem(at: item)
+        }
     }
 }
 

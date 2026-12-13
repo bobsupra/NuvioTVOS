@@ -43,6 +43,28 @@ final class SettingsGuidesTests: XCTestCase {
         XCTAssertEqual(SettingsGuideParser.plain("Open [Add Server](setting:usenet_add_server) **now**"), "Open Add Server now")
     }
 
+    func testAPictureOnALineOfItsOwnIsABlock() {
+        let parsed = guide("""
+        ## Steps
+        ![Settings › Integrations: the **AIOStreams** card](images/settings-integrations.jpg)
+
+        1. Open it.
+        A sentence with ![an inline picture](images/no.jpg) stays text.
+        """)
+        let blocks = parsed.chapters[0].blocks
+        XCTAssertEqual(blocks[0].kind, .image(path: "images/settings-integrations.jpg"))
+        XCTAssertEqual(blocks[0].text, "Settings › Integrations: the **AIOStreams** card")
+        XCTAssertEqual(blocks[1].kind, .step(number: 1))
+        XCTAssertFalse(blocks.dropFirst().contains { if case .image = $0.kind { return true } else { return false } })
+
+        let source = URL(string: "https://raw.githubusercontent.com/owner/repo/branch/guides/")!
+        XCTAssertEqual(SettingsGuidePictures.url(for: "images/a.jpg", source: source)?.absoluteString,
+                       "https://raw.githubusercontent.com/owner/repo/branch/guides/images/a.jpg")
+        XCTAssertNil(SettingsGuidePictures.url(for: "../secret.jpg", source: source))
+        XCTAssertNil(SettingsGuidePictures.url(for: "file:///etc/passwd", source: source))
+        XCTAssertEqual(SettingsGuidePictures.fileName("images/a b.jpg"), "images_a_b.jpg")
+    }
+
     func testASectionIsFoundAndListedUnderItsChapter() {
         let parsed = guide("""
         ## Built into Nuvio
@@ -78,6 +100,16 @@ final class SettingsGuidesTests: XCTestCase {
         XCTAssertEqual(SettingsGuideSearch.hits(for: "usenet aio", in: guides).first?.chapter.title, "Usenet through AIOStreams (NNTP)")
         XCTAssertEqual(SettingsGuideSearch.hits(for: "how do I set up nntp", in: guides).first?.chapter.title, "Usenet through AIOStreams (NNTP)")
         XCTAssertTrue(SettingsGuideSearch.hits(for: "jellyfin", in: guides).isEmpty)
+    }
+
+    func testTheSearchShowsGuidesUntilTheyAreTurnedOff() throws {
+        let suite = "SettingsGuidesTests.guidesInSearch"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(SettingsGuideSearch.isShownInSearch(defaults: defaults))
+        defaults.set(false, forKey: SettingsKey.settingsGuidesInSearch)
+        XCTAssertFalse(SettingsGuideSearch.isShownInSearch(defaults: defaults))
     }
 
     func testTheBundledGuidesAnswerCommonQuestions() throws {

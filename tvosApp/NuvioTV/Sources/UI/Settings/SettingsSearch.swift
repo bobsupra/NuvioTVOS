@@ -23,6 +23,7 @@ enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
     case mdbList
     case aiSubtitles
     case surpriseMe
+    case settingsAssistant
     case addons
     case plugins
     case playerButtons

@@ -246,6 +246,12 @@ enum SettingsKey {
     static let surpriseMeContent = "nuvio.tv.settings.integrations.surpriseMeContent"
     static let surpriseMeAIProvider = "nuvio.tv.settings.integrations.surpriseMeAIProvider"
     static let surpriseMeAIModel = "nuvio.tv.settings.integrations.surpriseMeAIModel"
+    /// Settings → Integrations → Settings Assistant (its key is Surprise Me's for the provider).
+    static let settingsAssistantProvider = "nuvio.tv.settings.integrations.settingsAssistantProvider"
+    static let settingsAssistantModel = "nuvio.tv.settings.integrations.settingsAssistantModel"
+    /// Settings → Integrations → Settings Assistant → Guides in Search. For the whole Apple TV
+    /// (`UserDefaults.standard`), not per profile.
+    static let settingsGuidesInSearch = "nuvio.tv.settings.integrations.settingsGuidesInSearch"
     static let aiCatalogMovies = "nuvio.tv.settings.integrations.aiCatalogMovies"
     static let aiCatalogSeries = "nuvio.tv.settings.integrations.aiCatalogSeries"
     static let aiCatalogAnimeMovies = "nuvio.tv.settings.integrations.aiCatalogAnimeMovies"
@@ -567,7 +573,7 @@ enum SettingsKey {
         homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
         searchStyle, preferAddonArtworkInSearch,
         continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
-        showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
+        showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, settingsAssistantProvider, settingsAssistantModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
         cardCornerRadius, cardSize, liquidGlassCards,
         hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsFocusedButtonTitle, detailsShowPoster, detailsShowParentalGuide,
         detailsSectionOrder, detailsSectionDisabled,
@@ -2969,6 +2975,9 @@ private struct SettingsSearchResultsView: View {
     @State private var results: [SettingsSearchResult] = []
     /// Bumped when a switch is flipped here, so the values are read again.
     @State private var valueRevision = 0
+    @ObservedObject private var assistant = SettingsAssistant.shared
+    /// The Settings Assistant has a provider and a key (read once, from the Keychain).
+    @State private var assistantAvailable = false
     @ObservedObject private var guideLibrary = SettingsGuideLibrary.shared
     @State private var guideHits: [SettingsGuideSearch.Hit] = []
     /// The guide chapter open in the reader, and the block its focus starts on.
@@ -2997,12 +3006,18 @@ private struct SettingsSearchResultsView: View {
                 .padding(.bottom, 56)
             }
             .onAppear {
+                assistantAvailable = assistant.isAvailable
+                if assistantAvailable { assistant.prepareGuides() }
+                assistant.queryChanged(query)
                 guideLibrary.refreshIfDue()
                 search()
                 refocus(proxy)
                 reopenGuide()
             }
-            .onChange(of: query) { _, _ in search() }
+            .onChange(of: query) { _, newQuery in
+                assistant.queryChanged(newQuery)
+                search()
+            }
             .onChange(of: guideLibrary.version) { _, _ in
                 search()
                 reopenGuide()
@@ -3050,20 +3065,118 @@ private struct SettingsSearchResultsView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.refocusDelays[attempt]) {
             guard refocusedResult == id else { return }
             // Gone from the results: the focus stays where tvOS put it.
-            guard results.contains(where: { $0.id == id }) || guideHits.contains(where: { Self.guideFocusID($0) == id }) else {
+            guard let target = focusTarget(for: id) else {
                 refocusedResult = nil
                 return
             }
-            if attempt > 0, focusedResult.wrappedValue == id {
+            if attempt > 0, focusedResult.wrappedValue == target {
                 refocusedResult = nil
                 return
             }
-            proxy.scrollTo(id, anchor: .center)
-            focusedResult.wrappedValue = id
+            proxy.scrollTo(target, anchor: .center)
+            focusedResult.wrappedValue = target
             if attempt + 1 < Self.refocusDelays.count {
                 refocus(proxy, attempt: attempt + 1)
             } else {
                 refocusedResult = nil
+            }
+        }
+    }
+
+    /// The row of the result Back came from: in the assistant's answer when it was
+    /// opened from there, otherwise in the results.
+    private func focusTarget(for id: String) -> String? {
+        if let opened = assistant.lastOpenedFocusID, opened == Self.assistantFocusID(id),
+           assistantEntries.contains(where: { $0.id == id }) {
+            return opened
+        }
+        if guideHits.contains(where: { Self.guideFocusID($0) == id }) { return id }
+        return results.contains(where: { $0.id == id }) ? id : nil
+    }
+
+    /// A setting in the assistant's answer: its own focus, as it can be in the results too.
+    private static func assistantFocusID(_ id: String) -> String { "assistant:\(id)" }
+
+    private func isAbout(_ question: String) -> Bool {
+        SettingsAssistantPrompt.folded(question.trimmingCharacters(in: .whitespacesAndNewlines))
+            == SettingsAssistantPrompt.folded(query.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var assistantEntries: [SettingsSearchEntry] {
+        if case .answered(let answer) = assistant.state, isAbout(answer.question) { return answer.entries }
+        return []
+    }
+
+    /// Ask AI, then its answer and the settings it names, above the results.
+    @ViewBuilder
+    private var assistantSection: some View {
+        let provider = SettingsAssistantSettings.provider().rawValue
+        let quoted = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch assistant.state {
+        case .asking(let question) where isAbout(question):
+            SettingsAssistantAskRow(
+                title: L10n.format("settings_assistant_asking", fallback: "Asking %@…", provider),
+                subtitle: "“\(quoted)”",
+                isBusy: true,
+                accentColor: accentColor
+            ) {}
+        case .answered(let answer) where isAbout(answer.question):
+            SettingsAssistantAskRow(
+                title: L10n.string("settings_assistant_ask_again", fallback: "Ask again"),
+                subtitle: "“\(quoted)”",
+                isBusy: false,
+                accentColor: accentColor
+            ) {
+                assistant.ask(query)
+            }
+            if !answer.text.isEmpty {
+                SettingsAssistantAnswerCard(text: answer.text, accentColor: accentColor)
+            }
+            if !answer.entries.isEmpty {
+                Text(L10n.string("settings_assistant_suggested", fallback: "Settings for this"))
+                    .font(.appFont(size: 20, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.56))
+                    .padding(.top, 6)
+                ForEach(answer.entries) { entry in
+                    let focusID = Self.assistantFocusID(entry.id)
+                    SettingsSearchResultRow(
+                        result: SettingsSearchResult(entry: entry, path: SettingsSearchIndex.shared.path(of: entry), score: 0),
+                        accentColor: accentColor,
+                        revision: valueRevision,
+                        focusedResult: focusedResult,
+                        focusID: focusID,
+                        onOpen: {
+                            assistant.lastOpenedFocusID = focusID
+                            onOpen(entry)
+                        },
+                        onToggle: { toggle(entry) }
+                    )
+                    .id(focusID)
+                }
+            }
+        case .failed(let question, let message) where isAbout(question):
+            SettingsAssistantAskRow(
+                title: L10n.string("settings_assistant_try_again", fallback: "Try again"),
+                subtitle: "“\(quoted)”",
+                isBusy: false,
+                accentColor: accentColor
+            ) {
+                assistant.ask(query)
+            }
+            SettingsAssistantAnswerCard(text: message, accentColor: accentColor, isError: true)
+        default:
+            SettingsAssistantAskRow(
+                title: L10n.string("settings_assistant_ask", fallback: "Ask AI"),
+                subtitle: L10n.format(
+                    "settings_assistant_ask_subtitle",
+                    fallback: "“%@” — answered from Nuvio's settings and guides with your %@ key",
+                    quoted,
+                    provider
+                ),
+                isBusy: false,
+                accentColor: accentColor
+            ) {
+                assistant.ask(query)
             }
         }
     }
@@ -3101,8 +3214,38 @@ private struct SettingsSearchResultsView: View {
         }
     }
 
+    /// Settings › Integrations › Settings Assistant › AI Provider, where AI is set up.
+    private static let assistantProviderEntry = SettingsSearchIndex.shared.entries.first {
+        $0.title == "surprise_me_ai_provider" && $0.pages.contains(.settingsAssistant)
+    }
+
+    /// AI isn't set up: what it would add, and a way to its settings.
+    @ViewBuilder
+    private var assistantSetupRow: some View {
+        if let entry = Self.assistantProviderEntry {
+            SettingsAssistantAskRow(
+                title: L10n.string("settings_assistant_setup", fallback: "Search with AI"),
+                subtitle: L10n.string(
+                    "settings_assistant_setup_subtitle",
+                    fallback: "Ask in your own words: AI finds the right setting better and faster. Set it up with a free Gemini key (recommended)."
+                ),
+                isBusy: false,
+                accentColor: accentColor
+            ) {
+                onOpen(entry)
+            }
+        }
+    }
+
     @ViewBuilder
     private var resultList: some View {
+        if assistantAvailable || assistant.question.map(isAbout) == true {
+            assistantSection
+            Color.clear.frame(height: 18)
+        } else if Self.assistantProviderEntry != nil {
+            assistantSetupRow
+            Color.clear.frame(height: 18)
+        }
         guideSection
 
         VStack(alignment: .leading, spacing: 6) {
@@ -3127,7 +3270,10 @@ private struct SettingsSearchResultsView: View {
                 accentColor: accentColor,
                 revision: valueRevision,
                 focusedResult: focusedResult,
-                onOpen: { onOpen(result.entry) },
+                onOpen: {
+                    assistant.lastOpenedFocusID = nil
+                    onOpen(result.entry)
+                },
                 onToggle: { toggle(result.entry) }
             )
             .id(result.id)
@@ -3136,7 +3282,9 @@ private struct SettingsSearchResultsView: View {
 
     private func search() {
         results = SettingsSearchEngine.results(for: query, in: .shared)
-        guideHits = SettingsGuideSearch.hits(for: query, in: guideLibrary.guides)
+        guideHits = SettingsGuideSearch.isShownInSearch()
+            ? SettingsGuideSearch.hits(for: query, in: guideLibrary.guides)
+            : []
     }
 
     private func toggle(_ entry: SettingsSearchEntry) {
@@ -3154,13 +3302,16 @@ private struct SettingsSearchResultRow: View {
     let accentColor: Color
     let revision: Int
     let focusedResult: FocusState<String?>.Binding
+    /// The row's focus value: the result's id, unless the row is in the assistant's answer.
+    var focusID: String? = nil
     let onOpen: () -> Void
     let onToggle: () -> Void
 
     private var entry: SettingsSearchEntry { result.entry }
-    private var isFocused: Bool { focusedResult.wrappedValue == result.id }
+    private var rowID: String { focusID ?? result.id }
+    private var isFocused: Bool { focusedResult.wrappedValue == rowID }
     /// The switch's focus, in the results' focus binding.
-    private var toggleID: String { "\(result.id)#switch" }
+    private var toggleID: String { "\(rowID)#switch" }
     private var toggleFocused: Bool { focusedResult.wrappedValue == toggleID }
 
     /// A switch's state, or an option's choice, as stored now.
@@ -3217,7 +3368,7 @@ private struct SettingsSearchResultRow: View {
                 }
             }
             .buttonStyle(PosterCardButtonStyle())
-            .focused(focusedResult, equals: result.id)
+            .focused(focusedResult, equals: rowID)
             .focusEffectDisabledIfAvailable()
 
             if entry.quickToggle == true, let isOn = storedValue?.isOn {
@@ -3241,6 +3392,90 @@ private struct SettingsSearchResultRow: View {
                 .accessibilityValue(storedValue?.text ?? "")
             }
         }
+    }
+}
+
+/// Ask AI in the Settings search: asks, shows that it's asking, asks again.
+private struct SettingsAssistantAskRow: View {
+    let title: String
+    let subtitle: String
+    let isBusy: Bool
+    let accentColor: Color
+    let action: () -> Void
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button {
+            guard !isBusy else { return }
+            action()
+        } label: {
+            SettingsRowShell(isFocused: isFocused, accentColor: accentColor) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundColor(accentColor)
+                    .frame(width: 44, height: 44)
+
+                SettingsRowText(title: title, subtitle: subtitle)
+
+                Spacer(minLength: 24)
+
+                if isBusy {
+                    ProgressView()
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(accentColor)
+                }
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
+    }
+}
+
+/// The assistant's answer (or why there's none). It takes the focus, so a long one
+/// can be scrolled to and read.
+private struct SettingsAssistantAnswerCard: View {
+    let text: String
+    let accentColor: Color
+    var isError = false
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        Button {} label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: isError ? "exclamationmark.triangle" : "sparkles")
+                    Text(isError
+                         ? L10n.string("settings_assistant_no_answer", fallback: "No answer")
+                         : L10n.string("settings_assistant_answer_label", fallback: "AI answer"))
+                }
+                .font(.appFont(size: 17, weight: .semibold))
+                .foregroundColor(.white.opacity(0.6))
+
+                Text(text)
+                    .font(.appFont(size: 21, weight: .medium))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(Color.white.opacity(isFocused ? 0.16 : 0.08))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.12), lineWidth: isFocused ? AppFocusOutline.width : 1)
+            )
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($isFocused)
+        .focusEffectDisabledIfAvailable()
     }
 }
 
@@ -3282,7 +3517,7 @@ private struct SettingsGuideCard: View {
             .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
             .padding(.horizontal, 24)
             .padding(.vertical, 20)
-            .settingsItemGlass(shape: RoundedRectangle(cornerRadius: 26, style: .continuous), isProminent: false)
+            .settingsGlass(shape: RoundedRectangle(cornerRadius: 26, style: .continuous), isProminent: false)
             .overlay(
                 RoundedRectangle(cornerRadius: 26, style: .continuous)
                     .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.10), lineWidth: isFocused ? AppFocusOutline.width : 1)
@@ -3315,6 +3550,8 @@ private struct SettingsGuideReader: View {
 
     @State private var chapter: SettingsGuideChapter
     @FocusState private var focus: String?
+    /// A picture shown full screen.
+    @State private var fullPicture: SettingsGuideBlock?
 
     init(
         guide: SettingsGuide?,
@@ -3371,6 +3608,38 @@ private struct SettingsGuideReader: View {
         .padding(.leading, 80)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(red: 0.05, green: 0.06, blue: 0.08).ignoresSafeArea())
+        .disabled(fullPicture != nil)
+        .overlay {
+            if let block = fullPicture, case .image(let path) = block.kind {
+                fullPictureView(block, path: path)
+            }
+        }
+    }
+
+    /// A picture across the screen; Select or Back goes back to it in the chapter.
+    private func fullPictureView(_ block: SettingsGuideBlock, path: String) -> some View {
+        ZStack {
+            Color.black.opacity(0.96).ignoresSafeArea()
+            Button {
+                closeFullPicture()
+            } label: {
+                SettingsGuidePicture(path: path, caption: block.text, isFullScreen: true)
+                    .padding(48)
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focusEffectDisabledIfAvailable()
+            .focused($focus, equals: "picture")
+            .onExitCommand { closeFullPicture() }
+        }
+        .onAppear {
+            DispatchQueue.main.async { focus = "picture" }
+        }
+    }
+
+    private func closeFullPicture() {
+        let id = fullPicture?.id
+        fullPicture = nil
+        if let id { DispatchQueue.main.async { focus = "block:\(id)" } }
     }
 
     private var chapterList: some View {
@@ -3441,27 +3710,52 @@ private struct SettingsGuideReader: View {
     private func blockView(_ block: SettingsGuideBlock) -> some View {
         let entries = settings(in: block)
         let blockFocus = "block:\(block.id)"
-        VStack(alignment: .leading, spacing: 12) {
-            blockContent(block)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color.white.opacity(focus == blockFocus ? 0.08 : 0))
-                )
-                // Text with no setting to go to still takes the focus, so the remote scrolls through it.
-                .focusable(entries.isEmpty)
-                .focused($focus, equals: blockFocus)
-            if !entries.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
-                    ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                        settingButton(entry, block: block, index: index)
+        if case .image(let path) = block.kind {
+            pictureButton(block, path: path)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                blockContent(block)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.white.opacity(focus == blockFocus ? 0.08 : 0))
+                    )
+                    // Text with no setting to go to still takes the focus, so the remote scrolls through it.
+                    .focusable(entries.isEmpty)
+                    .focused($focus, equals: blockFocus)
+                if !entries.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 14, alignment: .leading)], alignment: .leading, spacing: 14) {
+                        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                            settingButton(entry, block: block, index: index)
+                        }
                     }
+                    .padding(.leading, indent(of: block) + 14)
                 }
-                .padding(.leading, indent(of: block) + 14)
             }
         }
+    }
+
+    /// A picture in the chapter: Select shows it across the screen.
+    private func pictureButton(_ block: SettingsGuideBlock, path: String) -> some View {
+        let id = "block:\(block.id)"
+        let isFocused = focus == id
+        return Button {
+            fullPicture = block
+        } label: {
+            SettingsGuidePicture(path: path, caption: block.text, isFullScreen: false, isFocused: isFocused)
+                .frame(maxWidth: 980, alignment: .leading)
+                .padding(14)
+                .background(
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .fill(Color.white.opacity(isFocused ? 0.1 : 0))
+                )
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focusEffectDisabledIfAvailable()
+        .focused($focus, equals: id)
+        .accessibilityLabel(block.text)
     }
 
     private func indent(of block: SettingsGuideBlock) -> CGFloat {
@@ -3554,6 +3848,9 @@ private struct SettingsGuideReader: View {
                 .foregroundColor(.white.opacity(0.86))
                 .padding(14)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
+        case .image:
+            // Shown by `pictureButton`.
+            EmptyView()
         }
     }
 
@@ -3564,6 +3861,76 @@ private struct SettingsGuideReader: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             proxy.scrollTo(block.id, anchor: .center)
             focus = settings(in: block).isEmpty ? "block:\(block.id)" : "link:\(block.id):0"
+        }
+    }
+}
+
+/// A guide's picture, downloaded when it shows (`SettingsGuidePictures`), with its caption.
+private struct SettingsGuidePicture: View {
+    let path: String
+    let caption: String
+    let isFullScreen: Bool
+    var isFocused = false
+
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        VStack(alignment: isFullScreen ? .center : .leading, spacing: 12) {
+            Group {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                } else {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .overlay {
+                            if failed {
+                                Label(
+                                    L10n.string("settings_guides_picture_failed", fallback: "The picture couldn't be loaded"),
+                                    systemImage: "photo"
+                                )
+                                .font(.appFont(size: 19, weight: .medium))
+                                .foregroundColor(.white.opacity(0.5))
+                            } else {
+                                ProgressView()
+                            }
+                        }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.white.opacity(isFocused ? 0.9 : 0.12), lineWidth: isFocused ? 4 : 1)
+            )
+            if !caption.isEmpty || isFocused {
+                HStack(spacing: 10) {
+                    if !caption.isEmpty {
+                        Text(SettingsGuideParser.attributed(caption))
+                            .foregroundColor(.white.opacity(0.65))
+                    }
+                    if isFocused, !isFullScreen {
+                        Text(L10n.string("settings_guides_picture_enlarge", fallback: "Select to see it full screen"))
+                            .foregroundColor(.white.opacity(0.45))
+                    }
+                }
+                .font(.appFont(size: 18, weight: .medium))
+                .lineLimit(2)
+            }
+        }
+        .task(id: path) { await load() }
+    }
+
+    private func load() async {
+        guard image == nil else { return }
+        let library = SettingsGuideLibrary.shared
+        let data = await SettingsGuidePictures.shared.data(for: path, source: SettingsGuideLibrary.pictureSource, version: library.version)
+        if let data, let picture = UIImage(data: data) {
+            image = picture
+        } else {
+            failed = true
         }
     }
 }
@@ -8490,8 +8857,10 @@ private struct IntegrationSettingsView: View {
     @State private var showingMdbListOptions = false
     @State private var showingAISubtitleOptions = false
     @State private var showingSurpriseMeOptions = false
+    @State private var showingSettingsAssistant = false
     @State private var showingTrackingAddons = false
     @AppStorage(SettingsKey.showSurpriseMeTab) private var showSurpriseMeTab = false
+    @AppStorage(SettingsKey.settingsAssistantProvider) private var settingsAssistantProvider = SurpriseMeAIProvider.off.rawValue
     @State private var showingP2PConsent = false
     @State private var showingAddonsSettings = false
     @State private var showingPluginsSettings = false
@@ -8905,6 +9274,25 @@ private struct IntegrationSettingsView: View {
             }
 
             SettingsGroup(
+                title: L10n.string("settings_assistant_title", fallback: "Settings Assistant"),
+                subtitle: L10n.string("settings_assistant_integration_subtitle", fallback: "Ask how to set something up, right in the Settings search")
+            ) {
+                SettingsActionRow(
+                    title: L10n.string("settings_assistant_title", fallback: "Settings Assistant"),
+                    subtitle: L10n.string(
+                        "settings_assistant_action_subtitle",
+                        fallback: "An AI with your own key answers from Nuvio's settings and guides, and finds the settings for you"
+                    ),
+                    value: settingsAssistantProvider != SurpriseMeAIProvider.off.rawValue
+                        ? L10n.string("tvos_common_on", fallback: "On")
+                        : L10n.string("settings_open", fallback: "Open"),
+                    accentColor: accentColor
+                ) {
+                    showingSettingsAssistant = true
+                }
+            }
+
+            SettingsGroup(
                 title: L10n.string("tvos_integrations_metadata", fallback: "Metadata Providers"),
                 subtitle: L10n.string(
                     "tvos_integrations_metadata_subtitle",
@@ -9218,6 +9606,11 @@ private struct IntegrationSettingsView: View {
         .settingsSearchPage(.surpriseMe, isPresented: $showingSurpriseMeOptions)
         .sheet(isPresented: $showingSurpriseMeOptions) {
             SurpriseMeOptionsSheet(accentColor: accentColor)
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+        .settingsSearchPage(.settingsAssistant, isPresented: $showingSettingsAssistant)
+        .sheet(isPresented: $showingSettingsAssistant) {
+            SettingsAssistantSheet(accentColor: accentColor)
                 .modifier(ClearPresentationBackgroundIfAvailable())
         }
         .settingsSearchPage(.addons, isPresented: $showingAddonsSettings)
@@ -12410,6 +12803,210 @@ private struct SurpriseMeOptionsSheet: View {
 
     private func loadKey() {
         apiKey = SurpriseMeAIKeyStore.ownKey(for: selectedProvider)
+    }
+}
+
+/// Settings > Integrations > Settings Assistant: the AI that answers a question asked
+/// in the Settings search (`SettingsAssistant.swift`).
+private struct SettingsAssistantSheet: View {
+    let accentColor: Color
+
+    @AppStorage(SettingsKey.amoled) private var amoled = false
+    @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @AppStorage(SettingsKey.settingsAssistantProvider) private var provider = SurpriseMeAIProvider.off.rawValue
+    @AppStorage(SettingsKey.settingsAssistantModel) private var model = ""
+    @State private var apiKey = ""
+    @State private var confirmingAI = false
+    @State private var previousProvider = SurpriseMeAIProvider.off.rawValue
+    @State private var guidesStatus = ""
+    @State private var updatingGuides = false
+    @AppStorage(SettingsKey.settingsGuidesInSearch, store: .standard) private var guidesInSearch = true
+
+    private var selectedProvider: SurpriseMeAIProvider { SurpriseMeAIProvider(rawValue: provider) ?? .off }
+    /// No key of its own here, but Surprise Me's or AI Subtitles' is used.
+    private var usesSavedKey: Bool {
+        apiKey.isEmpty && !SurpriseMeAIKeyStore.apiKey(for: selectedProvider).isEmpty
+    }
+
+    var body: some View {
+        ZStack {
+            Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(L10n.string("settings_assistant_title", fallback: "Settings Assistant"))
+                            .font(.system(size: 36, weight: .bold))
+                            .foregroundColor(.white)
+                        Text(L10n.string(
+                            "settings_assistant_sheet_description",
+                            fallback: "Type a question in the Settings search, such as “how do I set up AIOStreams?”, and select Ask AI. The answer comes from the list of Nuvio's settings and short guides, and the settings it names are listed under it, one press away."
+                        ))
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundColor(.white.opacity(0.62))
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    SettingsGroup(
+                        title: L10n.string("settings_assistant_group_ai", fallback: "AI"),
+                        subtitle: L10n.string(
+                            "settings_assistant_group_ai_subtitle",
+                            fallback: "Your own key for Gemini, DeepSeek or OpenRouter. The key for a provider is shared with Surprise Me."
+                        )
+                    ) {
+                        SettingsOptionRow(
+                            title: L10n.string("surprise_me_ai_provider", fallback: "AI Provider"),
+                            subtitle: selectedProvider == .off
+                                ? L10n.string("settings_assistant_provider_off", fallback: "Off: the Settings search finds settings by their names only")
+                                : selectedProvider.keyHint,
+                            selection: Binding(
+                                get: { provider },
+                                set: { newValue in
+                                    if newValue != SurpriseMeAIProvider.off.rawValue, provider == SurpriseMeAIProvider.off.rawValue {
+                                        previousProvider = provider
+                                        provider = newValue
+                                        confirmingAI = true
+                                    } else {
+                                        provider = newValue
+                                    }
+                                    model = ""
+                                    loadKey()
+                                }
+                            ),
+                            options: SurpriseMeAIProvider.allCases.map(\.rawValue),
+                            accentColor: accentColor
+                        )
+
+                        if selectedProvider != .off {
+                            SettingsNativeTextFieldRow(
+                                title: L10n.format("settings_ai_subtitles_provider_api_key_title", fallback: "%@ API Key", selectedProvider.rawValue),
+                                subtitle: usesSavedKey
+                                    ? L10n.string("settings_assistant_uses_saved_key", fallback: "Using the key saved for Surprise Me or AI Subtitles. A key entered here is Surprise Me's too.")
+                                    : selectedProvider.keyHint,
+                                placeholder: L10n.string("debrid_not_set", fallback: "Not set"),
+                                text: $apiKey,
+                                isSecure: true,
+                                onCommit: { SurpriseMeAIKeyStore.save(apiKey, for: selectedProvider) }
+                            )
+                            let models = selectedProvider.suggestedModels
+                            SettingsOptionRow(
+                                title: L10n.string("surprise_me_ai_model", fallback: "Model"),
+                                subtitle: models.count > 1
+                                    ? L10n.string("settings_assistant_model_choose", fallback: "Choose which model answers")
+                                    : L10n.string("surprise_me_ai_model_only", fallback: "The only model available for this provider"),
+                                selection: Binding(
+                                    get: { SurpriseMeAIConfiguration.normalizedModel(model, for: selectedProvider) },
+                                    set: { model = $0 }
+                                ),
+                                options: models.map(\.id),
+                                accentColor: accentColor,
+                                optionLabel: { id in models.first { $0.id == id }?.name ?? id }
+                            )
+                            .disabled(models.count <= 1)
+                            .opacity(models.count <= 1 ? 0.6 : 1)
+                            Text(L10n.string(
+                                "settings_assistant_privacy",
+                                fallback: "When you select Ask AI, the provider you chose receives, with your key: your question, the list of Nuvio's settings (their names and descriptions, not their values) and the guides. Nothing about your account, add-ons, servers or what you watch. Your key stays in this Apple TV's Keychain and never syncs."
+                            ))
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundColor(.white.opacity(0.56))
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+
+                    SettingsGroup(
+                        title: L10n.string("settings_assistant_group_guides", fallback: "Guides"),
+                        subtitle: L10n.string(
+                            "settings_assistant_group_guides_subtitle",
+                            fallback: "Short how-tos for what the settings can't tell, such as the steps on an add-on's website. Downloaded by themselves from Nuvio's guides on GitHub, and checked for changes before each question."
+                        )
+                    ) {
+                        SettingsToggleRow(
+                            title: L10n.string("settings_assistant_guides_in_search", fallback: "Guides in Search"),
+                            subtitle: L10n.string(
+                                "settings_assistant_guides_in_search_subtitle",
+                                fallback: "The Settings search shows the guides' chapters too. Off: it finds settings only, and Ask AI still uses the guides. For this whole Apple TV."
+                            ),
+                            isOn: $guidesInSearch,
+                            accentColor: accentColor
+                        )
+
+                        SettingsActionRow(
+                            title: L10n.string("settings_assistant_update_guides", fallback: "Update Guides"),
+                            subtitle: guidesStatus,
+                            value: updatingGuides ? "…" : L10n.string("settings_assistant_update_value", fallback: "Update"),
+                            accentColor: accentColor
+                        ) {
+                            updateGuides()
+                        }
+                    }
+                }
+                .frame(width: 1_000, alignment: .leading)
+                .padding(.horizontal, 52)
+                .padding(.vertical, 38)
+            }
+            .focusSection()
+        }
+        .onAppear {
+            loadKey()
+            showGuidesStatus()
+        }
+        .onChange(of: apiKey) { _, newValue in
+            SurpriseMeAIKeyStore.save(newValue, for: selectedProvider)
+        }
+        .alert(
+            L10n.string("settings_assistant_consent_title", fallback: "Use AI in the Settings search?"),
+            isPresented: $confirmingAI
+        ) {
+            Button(L10n.string("surprise_me_consent_confirm", fallback: "Turn On")) {}
+            Button(L10n.string("action_cancel", fallback: "Cancel"), role: .cancel) {
+                provider = previousProvider
+                loadKey()
+            }
+        } message: {
+            Text(L10n.string(
+                "settings_assistant_consent_message",
+                fallback: "Each time you select Ask AI, your question, the list of Nuvio's settings and the guides are sent to the AI provider with your API key. Requests use your provider's quota."
+            ))
+        }
+    }
+
+    private func loadKey() {
+        apiKey = SurpriseMeAIKeyStore.ownKey(for: selectedProvider)
+    }
+
+    private func showGuidesStatus() {
+        Task { @MainActor in
+            guidesStatus = Self.status(of: await SettingsAssistantGuideStore.shared.cached())
+        }
+    }
+
+    private func updateGuides() {
+        guard !updatingGuides else { return }
+        updatingGuides = true
+        Task { @MainActor in
+            do {
+                _ = try await SettingsAssistantGuideStore.shared.guides(force: true)
+                guidesStatus = Self.status(of: await SettingsAssistantGuideStore.shared.cached())
+            } catch {
+                guidesStatus = L10n.string("settings_assistant_guides_failed", fallback: "Couldn't download the guides. Try again later.")
+            }
+            updatingGuides = false
+        }
+    }
+
+    private static func status(of cache: SettingsAssistantGuideStore.Cache?) -> String {
+        guard let cache else {
+            return L10n.string("settings_assistant_guides_none", fallback: "Not downloaded yet: they download when the Settings search opens")
+        }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = AppLocaleManager.shared.locale
+        return L10n.format(
+            "settings_assistant_guides_status",
+            fallback: "%@ guides, updated %@",
+            "\(cache.guides.count)",
+            formatter.localizedString(for: cache.fetchedAt, relativeTo: Date())
+        )
     }
 }
 
