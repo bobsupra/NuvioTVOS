@@ -5,42 +5,28 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Nuvio Guides</title>
 <meta name="description" content="Guides for Nuvio on Apple TV: every setting explained, searchable, with optional AI answers using your own key.">
-<meta name="color-scheme" content="dark light">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%236ea8fe'/%3E%3Cpath d='M20 44V20l24 24V20' stroke='%23101318' stroke-width='6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<meta name="color-scheme" content="dark">
+<link rel="icon" type="image/png" href="images/nuvio-icon.png">
 <style>
 :root {
-  --bg: #0c0e12;
-  --bg-2: #12151b;
-  --surface: #171b22;
-  --surface-2: #1e232c;
-  --line: #262c37;
-  --text: #e9edf3;
-  --text-2: #a7b0bf;
-  --text-3: #768194;
-  --accent: #6ea8fe;
-  --accent-2: #9cc3ff;
-  --accent-ink: #0b1320;
+  --bg: #0d0d0d;
+  --bg-2: #141619;
+  --surface: rgba(255,255,255,.045);
+  --surface-2: rgba(255,255,255,.075);
+  --line: rgba(255,255,255,.105);
+  --text: #f4f5f7;
+  --text-2: #a5aab3;
+  --text-3: #777e89;
+  --accent: #83b9ff;
+  --accent-2: #a9ceff;
+  --accent-ink: #07111e;
   --ok: #4fd1a1;
   --warn: #f6c56b;
   --err: #ff7a7a;
   --radius: 14px;
-  --shadow: 0 10px 30px rgba(0,0,0,.35);
+  --shadow: 0 28px 90px rgba(0,0,0,.48);
   --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-}
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
-    --bg: #f6f7fa; --bg-2: #eef1f6; --surface: #ffffff; --surface-2: #f2f4f8; --line: #dfe4ec;
-    --text: #121722; --text-2: #4a5568; --text-3: #718096;
-    --accent: #2f6fe0; --accent-2: #1f58c2; --accent-ink: #ffffff;
-    --shadow: 0 10px 30px rgba(20,30,60,.12);
-  }
-}
-:root[data-theme="light"] {
-  --bg: #f6f7fa; --bg-2: #eef1f6; --surface: #ffffff; --surface-2: #f2f4f8; --line: #dfe4ec;
-  --text: #121722; --text-2: #4a5568; --text-3: #718096;
-  --accent: #2f6fe0; --accent-2: #1f58c2; --accent-ink: #ffffff;
-  --shadow: 0 10px 30px rgba(20,30,60,.12);
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -53,23 +39,7 @@ a:hover { text-decoration: underline; }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
 
-/* Top bar */
-.top {
-  position: sticky; top: 0; z-index: 30; display: flex; align-items: center; gap: 14px;
-  padding: 12px max(16px, env(safe-area-inset-left)); background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--line);
-}
-.brand { display: flex; align-items: center; gap: 10px; color: var(--text); font-weight: 700; white-space: nowrap; }
-.brand:hover { text-decoration: none; }
-.brand .logo { width: 30px; height: 30px; border-radius: 9px; background: var(--accent); display: grid; place-items: center; color: var(--accent-ink); font-weight: 800; }
-.brand small { color: var(--text-3); font-weight: 500; }
-.search { flex: 1; max-width: 560px; position: relative; }
-.search input {
-  width: 100%; padding: 10px 14px 10px 38px; border-radius: 12px; border: 1px solid var(--line);
-  background: var(--surface); outline: none;
-}
-.search input:focus { border-color: var(--accent); }
-.search svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-3); }
+/* Shared controls */
 .btn {
   display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 12px;
   border: 1px solid var(--line); background: var(--surface); cursor: pointer; white-space: nowrap;
@@ -80,35 +50,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 6px 10px; font-size: 14px; border-radius: 10px; }
 .icon-btn { padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; display: inline-grid; place-items: center; }
-.menu-btn { display: none; }
-
-/* Layout */
-.layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); max-width: 1320px; margin: 0 auto; }
-.side {
-  position: sticky; top: 61px; align-self: start; height: calc(100vh - 61px); overflow: auto;
-  padding: 18px 12px 40px 16px; border-right: 1px solid var(--line);
-}
-.side h4 { margin: 18px 10px 6px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
-.side a { display: block; padding: 6px 10px; border-radius: 9px; color: var(--text-2); font-size: 15px; }
-.side a:hover { background: var(--surface); color: var(--text); text-decoration: none; }
-.side a.on { background: var(--surface-2); color: var(--text); font-weight: 600; }
-main { padding: 28px clamp(16px, 4vw, 48px) 80px; min-width: 0; }
-
-/* Home */
-.hero { padding: 26px 0 10px; }
-.hero h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.15; margin: 0 0 10px; letter-spacing: -.02em; }
-.hero p { color: var(--text-2); margin: 0 0 18px; max-width: 680px; }
-.hero .actions { display: flex; gap: 10px; flex-wrap: wrap; }
-.group-title { margin: 34px 0 12px; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
-.card {
-  display: block; padding: 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line);
-  color: var(--text); transition: border-color .15s, transform .15s;
-}
-.card:hover { border-color: var(--accent); text-decoration: none; transform: translateY(-1px); }
-.card b { display: block; margin-bottom: 4px; }
-.card span { color: var(--text-2); font-size: 14px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.card .meta { display: block; margin-top: 8px; color: var(--text-3); font-size: 12px; }
 
 /* Search results */
 .results h2 { margin: 6px 0 4px; }
@@ -218,39 +159,197 @@ main { padding: 28px clamp(16px, 4vw, 48px) 80px; min-width: 0; }
 .loading { padding: 60px 0; text-align: center; color: var(--text-3); }
 .foot-note { margin-top: 50px; color: var(--text-3); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
 
-@media (max-width: 900px) {
-  .layout { grid-template-columns: 1fr; }
-  .menu-btn { display: inline-grid; }
-  .side {
-    position: fixed; top: 0; left: 0; bottom: 0; width: min(300px, 86vw); height: 100vh; z-index: 50; background: var(--bg-2);
-    transform: translateX(-105%); transition: transform .22s ease; border-right: 1px solid var(--line); padding-top: 20px;
-  }
-  .side.open { transform: none; }
-  .brand small { display: none; }
-  .top { gap: 8px; }
-  .ask-label { display: none; }
+/* Nuvio guide home and glass navigation */
+html { scroll-behavior: smooth; }
+body {
+  background:
+    radial-gradient(ellipse 56rem 34rem at 77% 22rem, rgba(33,91,163,.12), transparent 72%),
+    var(--bg);
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+.top {
+  position: sticky; top: 0; z-index: 30; display: flex; align-items: center;
+  min-height: 68px; padding: 10px max(24px, env(safe-area-inset-left)); gap: 20px;
+  background: rgba(13,13,13,.72); border-bottom: 1px solid rgba(255,255,255,.075);
+  backdrop-filter: blur(24px) saturate(150%); -webkit-backdrop-filter: blur(24px) saturate(150%);
+}
+.brand { display: flex; align-items: center; gap: 10px; min-width: max-content; color: var(--text); font-weight: 600; white-space: nowrap; }
+.brand:hover { text-decoration: none; }
+.brand img { display: block; object-fit: contain; }
+.brand .wordmark { width: 90px; height: auto; }
+.brand .brand-label { padding-left: 10px; border-left: 1px solid var(--line); color: #c9cdd4; font-size: 13px; font-weight: 550; }
+.top .menu-btn { display: inline-flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 13px; background: rgba(255,255,255,.045); border-color: rgba(255,255,255,.09); color: #d9dce2; }
+.top .menu-btn:hover { background: rgba(255,255,255,.085); border-color: rgba(255,255,255,.16); }
+.top-search-slot { display: flex; justify-content: flex-end; flex: 1; min-width: 0; }
+.search { display: flex; align-items: center; position: relative; flex: initial; max-width: none; }
+.search.compact { width: min(520px, 100%); padding: 4px; gap: 4px; border: 1px solid rgba(255,255,255,.10); border-radius: 999px; background: rgba(255,255,255,.045); box-shadow: inset 0 1px rgba(255,255,255,.04); }
+.search input { flex: 1; width: 100%; min-width: 0; padding: 9px 12px 9px 37px; border: 0; background: transparent; outline: none; font-size: 14px; }
+.search.compact input:focus { border: 0; }
+.search .search-icon { position: absolute; z-index: 1; left: 13px; top: 50%; transform: translateY(-50%); color: #a0a7b2; pointer-events: none; }
+.search .ask-btn { border: 1px solid rgba(131,185,255,.22); border-radius: 999px; background: linear-gradient(135deg, rgba(68,129,208,.25), rgba(104,155,220,.12)); color: #c8e0ff; padding: 8px 12px; font-size: 13px; font-weight: 650; }
+.search .ask-btn:hover { border-color: rgba(131,185,255,.45); background: rgba(73,133,212,.27); }
+.search .ask-btn svg { position: static; transform: none; color: #a9ceff; }
+.search:focus-within { border-color: rgba(131,185,255,.52); box-shadow: 0 0 0 3px rgba(88,150,225,.13), inset 0 1px rgba(255,255,255,.08); }
+.search-band .search:focus-within { border-color: rgba(131,185,255,.58); box-shadow: 0 0 0 3px rgba(88,150,225,.18), 0 18px 55px rgba(0,0,0,.26), inset 0 1px rgba(255,255,255,.1); }
+.layout { display: block; max-width: none; margin: 0; }
+main { max-width: 1376px; margin: 0 auto; padding: 36px clamp(22px, 5.5vw, 84px) 88px; }
+.side {
+  position: fixed; top: 78px; left: max(20px, calc((100vw - 1328px) / 2)); z-index: 50;
+  width: min(350px, calc(100vw - 32px)); height: min(72vh, calc(100vh - 100px)); max-height: 720px;
+  overflow: auto; padding: 16px 14px 24px; border: 1px solid rgba(255,255,255,.12); border-radius: 20px;
+  background: rgba(24,27,32,.88); box-shadow: var(--shadow), inset 0 1px rgba(255,255,255,.06);
+  backdrop-filter: blur(28px) saturate(145%); -webkit-backdrop-filter: blur(28px) saturate(145%);
+  transform: translateY(-8px) scale(.985); opacity: 0; visibility: hidden; pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease, visibility .18s;
+}
+.side.open { transform: none; opacity: 1; visibility: visible; pointer-events: auto; }
+.side h4 { margin: 20px 10px 6px; font-size: 11px; letter-spacing: .14em; color: #9aa2ad; }
+.side a { display: block; padding: 7px 10px; border-radius: 10px; color: #adb4c0; font-size: 13px; text-decoration: none; }
+.side a:hover { background: rgba(255,255,255,.065); color: var(--text); }
+.side a.on { background: rgba(131,185,255,.14); color: #d3e6ff; }
+.scrim { z-index: 40; background: rgba(0,0,0,.42); backdrop-filter: blur(3px); }
+.hero { padding: 50px 0 0; }
+.hero-split { display: grid; grid-template-columns: minmax(350px, .88fr) minmax(0, 1.12fr); align-items: center; gap: clamp(36px, 6vw, 94px); }
+.hero-copy { max-width: 560px; padding-bottom: 16px; }
+.eyebrow { margin: 0 0 18px; color: #98c5ff; font-size: 11px; font-weight: 700; letter-spacing: .19em; text-transform: uppercase; }
+.hero h1 { max-width: 590px; margin: 0 0 18px; font-size: clamp(46px, 6.3vw, 78px); line-height: .99; letter-spacing: -.065em; font-weight: 640; }
+.hero-copy > p:not(.eyebrow) { max-width: 440px; margin: 0; color: #a5aab3; font-size: clamp(16px, 1.45vw, 18px); line-height: 1.62; }
+.hero-visual { position: relative; min-width: 0; isolation: isolate; }
+.hero-visual::before { content: ""; position: absolute; z-index: -1; inset: 8% 3% -10%; background: rgba(38,105,190,.23); filter: blur(62px); border-radius: 50%; }
+.device-frame { position: relative; padding: 8px; border: 1px solid rgba(255,255,255,.18); border-radius: 22px; background: linear-gradient(145deg, rgba(255,255,255,.18), rgba(255,255,255,.025) 32%, rgba(255,255,255,.075)); box-shadow: 0 30px 72px rgba(0,0,0,.5), 0 0 0 1px rgba(0,0,0,.5), inset 0 1px rgba(255,255,255,.15); }
+.device-frame::after { content: ""; position: absolute; inset: 8px; border: 1px solid rgba(255,255,255,.11); border-radius: 15px; pointer-events: none; }
+.device-frame img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 14px; }
+.search-band { max-width: 820px; margin: 50px auto 0; text-align: center; }
+.search-band .search { width: 100%; padding: 7px; gap: 8px; border: 1px solid rgba(255,255,255,.15); border-radius: 999px; background: linear-gradient(145deg, rgba(255,255,255,.105), rgba(255,255,255,.045)); box-shadow: 0 18px 55px rgba(0,0,0,.26), inset 0 1px rgba(255,255,255,.09); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); }
+.search-band .search input { height: 52px; padding-left: 48px; font-size: 16px; }
+.search-band .search .search-icon { left: 21px; }
+.search-band .search .ask-btn { align-self: stretch; padding: 0 19px; border-radius: 999px; font-size: 14px; }
+.search-hint { margin: 12px 0 0; color: #9aa1ac; font-size: 13px; line-height: 1.5; }
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 62px 0 17px; }
+.section-heading h2 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: -.025em; font-weight: 590; }
+.section-heading p { margin: 3px 0 0; color: var(--text-3); font-size: 13px; }
+.featured { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.feature-card { --tone: #78c9c3; position: relative; display: flex; min-height: 142px; flex-direction: column; align-items: flex-start; padding: 18px 19px 16px; overflow: hidden; color: var(--text); border: 1px solid rgba(255,255,255,.095); border-radius: 18px; background: linear-gradient(145deg, rgba(255,255,255,.075), rgba(255,255,255,.027)); box-shadow: inset 0 1px rgba(255,255,255,.06); transition: transform .18s ease, border-color .18s ease, background .18s ease; }
+.feature-card::before { content: ""; position: absolute; top: -45px; right: -22px; width: 130px; height: 130px; border-radius: 50%; background: var(--tone); opacity: .08; filter: blur(30px); }
+.feature-card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--tone) 42%, rgba(255,255,255,.12)); background: linear-gradient(145deg, rgba(255,255,255,.1), rgba(255,255,255,.035)); text-decoration: none; }
+.feature-top { display: flex; width: 100%; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.feature-icon { display: grid; width: 36px; height: 36px; place-items: center; color: var(--tone); border: 1px solid color-mix(in srgb, var(--tone) 25%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--tone) 11%, rgba(255,255,255,.03)); box-shadow: inset 0 1px rgba(255,255,255,.08); }
+.feature-icon svg, .group-icon svg { width: 19px; height: 19px; }
+.feature-arrow { color: #737b88; font-size: 20px; line-height: 1; transition: transform .18s ease, color .18s ease; }
+.feature-card:hover .feature-arrow { color: var(--tone); transform: translateX(3px); }
+.feature-card b { margin-bottom: 3px; font-size: 16px; font-weight: 590; letter-spacing: -.01em; }
+.feature-card .feature-copy { color: #9198a3; font-size: 13px; line-height: 1.45; }
+.feature-card .meta { margin-top: auto; padding-top: 13px; color: #969da8; font-size: 12px; }
+.browse-section { margin-top: 62px; }
+.browse-section .section-heading { margin: 0 0 8px; }
+.group-title { display: flex; align-items: center; gap: 10px; margin: 31px 0 12px; color: #c5cad2; font-size: 14px; font-weight: 570; letter-spacing: 0; text-transform: none; }
+.group-icon { display: grid; width: 30px; height: 30px; place-items: center; color: var(--tone, #9fc7ff); border: 1px solid color-mix(in srgb, var(--tone, #9fc7ff) 25%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--tone, #9fc7ff) 9%, transparent); }
+.group-count { margin-left: auto; color: #969da8; font-size: 12px; font-weight: 450; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 245px), 1fr)); gap: 10px; }
+.card { display: flex; min-height: 105px; flex-direction: column; align-items: flex-start; padding: 14px 15px 12px; border: 1px solid rgba(255,255,255,.075); border-radius: 15px; color: var(--text); background: linear-gradient(145deg, rgba(255,255,255,.045), rgba(255,255,255,.022)); box-shadow: inset 0 1px rgba(255,255,255,.035); text-decoration: none; transition: border-color .15s ease, background .15s ease, transform .15s ease; }
+.card:hover { border-color: rgba(131,185,255,.34); background: rgba(255,255,255,.065); color: var(--text); text-decoration: none; transform: translateY(-2px); }
+.card b { display: block; margin-bottom: 5px; color: var(--text); font-size: 15px; font-weight: 570; }
+.card span { display: -webkit-box; overflow: hidden; color: #969da8; font-size: 13px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.card .meta { margin-top: auto; padding-top: 9px; color: #969da8; font-size: 12px; }
+.foot-note { margin-top: 55px; color: #969da8; border-color: rgba(255,255,255,.075); }
+.results { max-width: 900px; margin: 0 auto; padding-top: 8px; }
+.results h2 { font-size: 27px; letter-spacing: -.035em; }
+.hit { background: linear-gradient(145deg, rgba(255,255,255,.055), rgba(255,255,255,.025)); border-color: rgba(255,255,255,.08); }
+.guide-head h1 { letter-spacing: -.045em; }
+.chapter h2, .chapter h3 { letter-spacing: -.025em; }
+.ai { z-index: 60; background: rgba(20,22,25,.94); backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px); }
+.ai .btn { border-radius: 999px; }
+.ai #aiClose { width: 36px; height: 36px; padding: 0; border-radius: 50%; }
+.ai .field input, .ai .field select { height: 46px; padding: 0 16px; border-radius: 999px; line-height: normal; }
+.ai .field select {
+  appearance: none; -webkit-appearance: none; padding-right: 44px;
+  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='16'%20height='16'%20viewBox='0%200%2016%2016'%20fill='none'%3E%3Cpath%20d='m3.5%205.75%204.5%204.5%204.5-4.5'%20stroke='%239aa4b2'%20stroke-width='1.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 16px center; background-size: 14px 14px;
+}
+.ai textarea { padding-inline: 18px; border-radius: 24px; }
+@media (forced-colors: active) {
+  .ai .field select { appearance: auto; -webkit-appearance: auto; background-image: none; padding-right: 16px; }
+}
+@media (max-width: 920px) {
+  .top { gap: 12px; padding-right: max(18px, env(safe-area-inset-right)); }
+  .top .menu-btn { padding: 9px; }
+  .top .menu-btn span { display: none; }
+  .side { top: 74px; left: 16px; }
+  .hero-split { grid-template-columns: minmax(300px, .9fr) minmax(0, 1.1fr); gap: 32px; }
+  main { padding-inline: clamp(20px, 4vw, 44px); }
+}
+@media (max-width: 680px) {
+  .top { min-height: 62px; gap: 10px; padding: 8px 14px; }
+  .brand { gap: 7px; }
+  .brand .wordmark { width: 72px; }
+  .brand .brand-label { padding-left: 7px; font-size: 12px; }
+  .search.compact { width: 100%; }
+  .search.compact input { padding-left: 32px; font-size: 16px; }
+  .search.compact .search-icon { left: 11px; }
+  .search .ask-btn { padding: 8px; }
+  .search.compact .ask-btn .ask-label { display: none; }
+  main { padding: 26px 18px 68px; }
+  .hero { padding-top: 25px; }
+  .hero-split { grid-template-columns: 1fr; gap: 28px; }
+  .hero-copy { padding: 0; }
+  .hero h1 { max-width: 480px; font-size: clamp(43px, 12vw, 66px); }
+  .hero-copy > p:not(.eyebrow) { max-width: 470px; font-size: 16px; }
+  .hero-visual { margin: 0 1px; }
+  .device-frame { padding: 5px; border-radius: 16px; }
+  .device-frame::after { inset: 5px; border-radius: 12px; }
+  .device-frame img { border-radius: 11px; }
+  .search-band { margin-top: 28px; }
+  .search-band .search { padding: 5px; gap: 3px; border-radius: 999px; }
+  .search-band .search input { height: 46px; padding-left: 38px; font-size: 16px; }
+  .search-band .search .search-icon { left: 16px; }
+  .search-band .search .ask-btn { padding-inline: 12px; }
+  .search-hint { text-align: left; padding-left: 3px; }
+  .section-heading { margin-top: 46px; }
+  .featured { grid-template-columns: 1fr; gap: 9px; }
+  .feature-card { min-height: 128px; }
+  .browse-section { margin-top: 48px; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .card { min-height: 108px; padding: 12px; }
+  .card b { font-size: 15px; }
+  .card span { font-size: 13px; }
+  .group-title { margin-top: 26px; }
+}
+@media (max-width: 430px) {
+  .top { gap: 7px; padding-inline: 10px; }
+  .top .menu-btn { padding: 8px; }
+  body:not(.home-view) .brand .brand-label { display: none; }
+  .brand .brand-label { border: 0; padding-left: 0; }
+  .search.compact { gap: 0; }
+  .search.compact input { padding-right: 3px; font-size: 16px; }
+  .search.compact .ask-btn { padding: 7px; }
+  .cards { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) { .search-hint { display: none; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <div class="top">
-  <button class="icon-btn menu-btn" id="menuBtn" aria-label="Guides">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  <button class="icon-btn menu-btn" id="menuBtn" aria-label="Browse guides" aria-controls="side" aria-expanded="false">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Browse guides</span>
   </button>
-  <a class="brand" href="#/"><span class="logo">N</span><span>Nuvio Guides <small>for Apple TV</small></span></a>
-  <div class="search">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-    <input id="q" type="search" placeholder="Search the guides (e.g. usenet direct priority)" autocomplete="off" aria-label="Search the guides">
+  <a class="brand" href="#/" aria-label="Nuvio Guides home">
+    <img class="wordmark" src="images/nuviowordmark.png" alt="Nuvio">
+    <span class="brand-label">Guides</span>
+  </a>
+  <div class="top-search-slot" id="topSearchSlot">
+    <div class="search compact" id="searchBox" role="search">
+      <svg class="search-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" type="search" placeholder="Search every guide…" autocomplete="off" aria-label="Search every guide">
+      <button class="btn ask-btn" id="askBtn" aria-label="Ask AI" title="Ask AI">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
+        <span class="ask-label">Ask AI</span>
+      </button>
+    </div>
   </div>
-  <button class="btn primary" id="askBtn" aria-label="Ask AI">
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
-    <span class="ask-label">Ask AI</span>
-  </button>
 </div>
 
 <div class="layout">
-  <nav class="side" id="side" aria-label="Guides"></nav>
+  <nav class="side" id="side" aria-label="Guide navigation"></nav>
   <main id="main"><div class="loading">Loading the guides…</div></main>
 </div>
 
@@ -559,6 +658,7 @@ function groupOf(id) {
   for (const [name, ids] of GROUPS) if (ids.includes(id)) return name;
   return 'More';
 }
+function guideCount(count) { return `${count} guide${count === 1 ? '' : 's'}`; }
 function groupedGuides() {
   const grouped = new Set(GROUPS.flatMap(([, ids]) => ids));
   const out = GROUPS.map(([name, ids]) => [name, ids.map((id) => state.byId[id]).filter(Boolean)]);
@@ -566,9 +666,39 @@ function groupedGuides() {
   if (rest.length) out[out.length - 1][1].push(...rest);
   return out.filter(([, list]) => list.length);
 }
-function guideSummary(g) {
-  const intro = g.intro.replace(/^Where:\s*/, '');
-  return intro.length > 180 ? intro.slice(0, 177).replace(/\s+\S*$/, '') + '…' : intro;
+const GROUP_VISUALS = {
+  'Get started': { tone: '#e9bd70', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></svg>' },
+  'Streams and sources': { tone: '#69c6d2', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m10 8.5 5.5 3.5-5.5 3.5v-7Z"/></svg>' },
+  Watching: { tone: '#be9df3', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="m10 8 5 2.5-5 2.5V8Z"/><path d="M8 21h8m-4-4v4"/></svg>' },
+  'Home and discovery': { tone: '#f08fa2', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-6h-4v6H4a1 1 0 0 1-1-1V10Z"/><path d="M17 7.5h.01"/></svg>' },
+  Integrations: { tone: '#91c78b', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.5-3.6M8.2 13.2l7.5 3.6"/></svg>' },
+  More: { tone: '#91a9c8', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>' },
+};
+const STARTER_FEATURES = [
+  { id: 'addons', copy: 'Add catalogs, streams, and subtitles with Stremio add-ons.', tone: '#73d2c7', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6m6-6v6M7 9h10v2a5 5 0 0 1-5 5v5m0-5a5 5 0 0 1-5-5V9Z"/></svg>' },
+  { id: 'account-profiles', copy: 'Sync your library and keep watch history separate.', tone: '#8eb9f5', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/><path d="M18.5 4.5v3m-1.5-1.5h3"/></svg>' },
+  { id: 'ai-features', copy: 'Connect an AI provider for features like live subtitle translation.', tone: '#cf9df4', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></svg>' },
+];
+
+function guideSummary(g, maxLength = 112) {
+  const intro = String(g.intro || '').replace(/^Where:\s*/, '');
+  return intro.length > maxLength ? intro.slice(0, maxLength - 1).replace(/\s+\S*$/, '') + '…' : intro;
+}
+
+function setSearchPlacement(home) {
+  const box = $('searchBox');
+  const target = $(home ? 'homeSearchSlot' : 'topSearchSlot');
+  if (!target) return;
+  document.body.classList.toggle('home-view', home);
+  const input = $('q');
+  const keepFocus = document.activeElement === input;
+  const selection = keepFocus ? [input.selectionStart, input.selectionEnd] : null;
+  if (box.parentElement !== target) target.appendChild(box);
+  box.classList.toggle('compact', !home);
+  if (keepFocus) {
+    input.focus({ preventScroll: true });
+    try { input.setSelectionRange(selection[0], selection[1]); } catch {}
+  }
 }
 
 function renderSide(activeId) {
@@ -580,32 +710,65 @@ function renderSide(activeId) {
 }
 
 function viewHome() {
+  setSearchPlacement(false);
   renderSide(null);
   document.title = 'Nuvio Guides';
-  const wordCount = state.guides.reduce((n, g) => n + g.md.split(/\s+/).length, 0);
+  const selected = [];
+  for (const feature of STARTER_FEATURES) if (state.byId[feature.id]) selected.push(state.byId[feature.id]);
+  for (const g of state.guides) if (selected.length < 3 && !selected.some((item) => item.id === g.id)) selected.push(g);
+  const featuredIds = new Set(selected.slice(0, 3).map((g) => g.id));
+  const browseGroups = groupedGuides().map(([name, list]) => [name, list.filter((g) => !featuredIds.has(g.id))]).filter(([, list]) => list.length);
   $('main').innerHTML = `
     <section class="hero">
-      <h1>Nuvio on Apple TV, explained</h1>
-      <p>${state.guides.length} guides, about ${Math.round(wordCount / 1000)}k words, every setting with its exact place in Settings. Search them, read them, or ask a question in your own words with your own AI key.</p>
-      <div class="actions">
-        <button class="btn primary" data-act="ask">Ask AI</button>
-        <button class="btn" data-act="focus-search">Search the guides</button>
+      <div class="hero-split">
+        <div class="hero-copy">
+          <p class="eyebrow">Nuvio for Apple TV</p>
+          <h1>Make Nuvio feel like yours.</h1>
+          <p>Find your way around every feature, source, and setting.</p>
+        </div>
+        <div class="hero-visual">
+          <div class="device-frame"><img src="images/nuvio-home.jpg" alt="Nuvio on Apple TV, with its home screen and show library" fetchpriority="high"></div>
+        </div>
+      </div>
+      <div class="search-band">
+        <div id="homeSearchSlot"></div>
+        <p class="search-hint">Press / to search</p>
       </div>
     </section>
-    ${groupedGuides().map(([name, list]) => `
-      <div class="group-title">${escapeHTML(name)}</div>
+    <section aria-labelledby="startedTitle">
+      <div class="section-heading"><div><h2 id="startedTitle">Get started</h2><p>Three useful first steps for your setup.</p></div></div>
+      <div class="featured">${selected.slice(0, 3).map((g, i) => {
+        const feature = STARTER_FEATURES.find((item) => item.id === g.id) || STARTER_FEATURES[i];
+        return `<a class="feature-card" href="#/g/${encodeURIComponent(g.id)}" style="--tone:${feature.tone}">
+          <span class="feature-top"><span class="feature-icon">${feature.svg}</span><span class="feature-arrow" aria-hidden="true">↗</span></span>
+          <b>${escapeHTML(g.title)}</b>
+          <span class="feature-copy">${escapeHTML(STARTER_FEATURES.find((item) => item.id === g.id)?.copy || guideSummary(g, 90))}</span>
+          <small class="meta">${g.chapters.filter((c) => c.n > 0).length} chapters</small>
+        </a>`;
+      }).join('')}</div>
+    </section>
+    <section class="browse-section" aria-labelledby="browseTitle">
+      <div class="section-heading"><div><h2 id="browseTitle">Explore all guides</h2><p>Browse by topic.</p></div></div>
+    ${browseGroups.map(([name, list]) => {
+      const visual = GROUP_VISUALS[name] || GROUP_VISUALS.More;
+      return `<section aria-label="${escapeHTML(name)}">
+      <h3 class="group-title" style="--tone:${visual.tone}"><span class="group-icon">${visual.svg}</span>${escapeHTML(name)}<span class="group-count">${guideCount(list.length)}</span></h3>
       <div class="cards">${list.map((g) => `
         <a class="card" href="#/g/${encodeURIComponent(g.id)}">
           <b>${escapeHTML(g.title)}</b>
           <span>${escapeHTML(guideSummary(g))}</span>
           <small class="meta">${g.chapters.filter((c) => c.n > 0).length} chapters</small>
         </a>`).join('')}
-      </div>`).join('')}
-    <div class="foot-note">The same guides Nuvio shows in its Settings search, read live from GitHub. Your AI key never leaves your browser except to your AI provider.</div>`;
+      </div></section>`;
+    }).join('')}
+    </section>
+    <div class="foot-note">These are the same guides used by Nuvio Settings search. Your AI key stays in this browser and is sent only to your chosen provider.</div>`;
+  setSearchPlacement(true);
   window.scrollTo(0, 0);
 }
 
 function viewSearch(query) {
+  setSearchPlacement(false);
   renderSide(null);
   const hits = search(query);
   document.title = `${query} · Nuvio Guides`;
@@ -636,6 +799,7 @@ function chapterSettings(md) {
 function viewGuide(id, chapterN) {
   const g = state.byId[id];
   if (!g) { viewHome(); return; }
+  setSearchPlacement(false);
   renderSide(id);
   document.title = `${g.title} · Nuvio Guides`;
   const toc = g.chapters.filter((c) => c.n > 0).map((c) =>
@@ -709,8 +873,8 @@ function hidePop() { $('pop').hidden = true; popTarget = null; }
 // ---------------------------------------------------------------------------
 // Side menu (phones)
 // ---------------------------------------------------------------------------
-function openSide() { $('side').classList.add('open'); $('scrim').classList.add('on'); }
-function closeSide() { $('side').classList.remove('open'); if (!$('ai').classList.contains('open')) $('scrim').classList.remove('on'); }
+function openSide() { $('side').classList.add('open'); $('menuBtn').setAttribute('aria-expanded', 'true'); $('scrim').classList.add('on'); }
+function closeSide() { $('side').classList.remove('open'); $('menuBtn').setAttribute('aria-expanded', 'false'); if (!$('ai').classList.contains('open')) $('scrim').classList.remove('on'); }
 
 // ---------------------------------------------------------------------------
 // Ask AI
@@ -732,10 +896,12 @@ function openAI(prefill) {
 }
 function closeAI() { $('ai').classList.remove('open'); $('scrim').classList.remove('on'); }
 
-function renderSetup(config) {
-  const provider = (config && config.provider) || 'gemini';
+function renderSetup(config, opts = {}) {
+  const saved = aiConfig();
+  const provider = (config && PROVIDERS[config.provider]) ? config.provider : 'gemini';
   const p = PROVIDERS[provider];
-  const model = (config && config.model) || p.models[0][0];
+  const model = (config && p.models.some(([id]) => id === config.model)) ? config.model : p.models[0][0];
+  const remember = opts.remember !== undefined ? opts.remember : Boolean(store.get(AI_KEY));
   return `
     <div class="setup">
       <h3>Answers with your own AI key</h3>
@@ -749,16 +915,26 @@ function renderSetup(config) {
       <div class="field"><label for="aiModel">Model</label>
         <select id="aiModel">${p.models.map(([id, name]) => `<option value="${id}" ${id === model ? 'selected' : ''}>${name}</option>`).join('')}</select>
       </div>
-      <label class="check"><input type="checkbox" id="aiRemember" ${!config || store.get(AI_KEY) ? 'checked' : ''}> Remember the key in this browser</label>
+      <label class="check"><input type="checkbox" id="aiRemember" ${remember ? 'checked' : ''}> Remember the key in this browser</label>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn primary" data-act="ai-save">Save</button>
-        ${config ? '<button class="btn" data-act="ai-forget">Forget the key</button>' : ''}
+        ${saved ? '<button class="btn" data-act="ai-forget">Forget the key</button>' : ''}
       </div>
       <p class="note" style="margin-top:12px">The key stays in this browser and is sent only to ${p.name}. The question and the guides that match it go to ${p.name} too; nothing goes anywhere else, and this page has no analytics.</p>
     </div>`;
 }
 
 let showingSetup = false;
+let chatProvider = null;
+let chatGeneration = 0;
+let chatAbort = null;
+function clearChat() {
+  chatGeneration++;
+  if (chatAbort) { chatAbort.abort(); chatAbort = null; }
+  state.chat = [];
+  state.busy = false;
+  chatProvider = null;
+}
 function renderAI() {
   const config = aiConfig();
   const body = $('aiBody');
@@ -778,8 +954,15 @@ function renderAIProviderBindings() {
   const sel = $('aiProvider');
   if (!sel) return;
   sel.addEventListener('change', () => {
-    const keep = { provider: sel.value, key: $('aiKey').value, model: null };
-    $('aiBody').innerHTML = renderSetup(keep);
+    const saved = aiConfig();
+    const provider = sel.value;
+    const rawKey = $('aiKey').value;
+    const key = saved && provider !== saved.provider && rawKey === saved.key
+      ? ''
+      : (!rawKey.trim() && saved && provider === saved.provider ? saved.key : rawKey);
+    const model = saved && provider === saved.provider ? saved.model : null;
+    const keep = { provider, key, model };
+    $('aiBody').innerHTML = renderSetup(keep, { remember: $('aiRemember').checked });
     renderAIProviderBindings();
   });
 }
@@ -856,12 +1039,13 @@ Guides for this question:
 ${guides}`;
 }
 
-async function callAI(config, system, history, question) {
+async function callAI(config, system, history, question, signal) {
   if (config.provider === 'gemini') {
     const contents = history.flatMap((h) => [{ role: 'user', parts: [{ text: h.q }] }, { role: 'model', parts: [{ text: h.a }] }]);
     contents.push({ role: 'user', parts: [{ text: question }] });
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent`, {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
@@ -870,7 +1054,7 @@ async function callAI(config, system, history, question) {
       }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw aiError(res.status, data && data.error && data.error.message);
+    if (!res.ok) throw aiError(res.status, data && data.error && data.error.message, config.provider);
     const text = (((data.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || '').join('') || '';
     return text;
   }
@@ -879,15 +1063,16 @@ async function callAI(config, system, history, question) {
   messages.push({ role: 'user', content: question });
   const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.key}`, 'HTTP-Referer': location.origin, 'X-Title': 'Nuvio Guides' },
     body: JSON.stringify({ model: config.model, messages, temperature: 0.2, response_format: { type: 'json_object' } }),
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw aiError(res.status, data && data.error && data.error.message);
+  if (!res.ok) throw aiError(res.status, data && data.error && data.error.message, config.provider);
   return ((data.choices || [])[0] || {}).message?.content || '';
 }
-function aiError(status, message) {
-  const name = PROVIDERS[(aiConfig() || {}).provider || 'gemini'].name;
+function aiError(status, message, provider = (aiConfig() || {}).provider || 'gemini') {
+  const name = (PROVIDERS[provider] || PROVIDERS.gemini).name;
   let text;
   if (status === 400 && /api key|API_KEY/i.test(message || '')) text = `${name} rejected the key. Check it in Settings (top of this panel).`;
   else if (status === 401 || status === 403) text = `${name} rejected the key. Check it in Settings (top of this panel).`;
@@ -921,6 +1106,8 @@ async function ask() {
   const config = aiConfig();
   if (!question || state.busy) return;
   if (!config) { showingSetup = true; renderAI(); return; }
+  if (chatProvider && chatProvider !== config.provider) clearChat();
+  chatProvider = config.provider;
   $('aiInput').value = '';
   autoGrow();
   const history = [];
@@ -932,16 +1119,24 @@ async function ask() {
   const chosen = chooseGuides(question);
   state.chat.push({ role: 'user', text: question });
   state.busy = true;
+  const gen = chatGeneration;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  chatAbort = controller;
   renderAI();
   try {
-    const raw = await callAI(config, systemPrompt(chosen), recent, question);
+    const raw = await callAI(config, systemPrompt(chosen), recent, question, controller && controller.signal);
+    if (gen !== chatGeneration) return;
     const { answer, sources } = parseAnswer(raw);
     state.chat.push({ role: 'assistant', text: answer || 'No answer came back. Try again.', raw: answer, sources });
   } catch (error) {
+    if (gen !== chatGeneration || (error && error.name === 'AbortError')) return;
     state.chat.push({ role: 'assistant', error: true, text: error.userText || "Couldn't reach the AI provider. Check the connection and try again." });
   } finally {
-    state.busy = false;
-    renderAI();
+    if (gen === chatGeneration) {
+      if (chatAbort === controller) chatAbort = null;
+      state.busy = false;
+      renderAI();
+    }
   }
 }
 function autoGrow() {
@@ -969,15 +1164,16 @@ $('q').addEventListener('input', () => {
   }, 160);
 });
 $('q').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('q').value = ''; location.hash = '#/'; } });
-$('askBtn').addEventListener('click', () => openAI());
-$('menuBtn').addEventListener('click', openSide);
+$('askBtn').addEventListener('click', () => openAI($('q').value.trim()));
+$('menuBtn').addEventListener('click', () => $('side').classList.contains('open') ? closeSide() : openSide());
+$('side').addEventListener('click', (e) => { if (e.target.closest('a')) closeSide(); });
 $('scrim').addEventListener('click', () => { closeSide(); closeAI(); });
 $('aiClose').addEventListener('click', closeAI);
 $('aiSend').addEventListener('click', ask);
 $('aiInput').addEventListener('input', autoGrow);
 $('aiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(); } });
 $('aiSettings').addEventListener('click', () => { showingSetup = !showingSetup || !aiConfig(); renderAI(); });
-$('aiClear').addEventListener('click', () => { state.chat = []; showingSetup = false; renderAI(); });
+$('aiClear').addEventListener('click', () => { clearChat(); showingSetup = false; renderAI(); });
 window.addEventListener('hashchange', route);
 window.addEventListener('scroll', hidePop, { passive: true });
 window.addEventListener('resize', hidePop);
@@ -1011,12 +1207,17 @@ document.addEventListener('click', (e) => {
     if (what === 'ai-save') {
       const key = $('aiKey').value.trim();
       if (!key) { $('aiKey').focus(); return; }
-      saveAIConfig({ provider: $('aiProvider').value, model: $('aiModel').value, key }, $('aiRemember').checked);
+      const prev = aiConfig();
+      const provider = $('aiProvider').value;
+      if ((prev && prev.provider !== provider) || (chatProvider && chatProvider !== provider)) {
+        clearChat();
+      }
+      saveAIConfig({ provider, model: $('aiModel').value, key }, $('aiRemember').checked);
       showingSetup = false;
       renderAI();
       $('aiInput').focus();
     }
-    if (what === 'ai-forget') { store.remove(AI_KEY); showingSetup = false; renderAI(); }
+    if (what === 'ai-forget') { store.remove(AI_KEY); clearChat(); showingSetup = false; renderAI(); }
     return;
   }
   if (!e.target.closest('#pop')) hidePop();
