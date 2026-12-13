@@ -3,6 +3,9 @@
 Where: Settings › Playback › Audio & Video Processing. AetherEngine only (MPVKit doesn't support these). Most settings apply from the next playback.
 
 ## Audio Processing
+
+![Settings › Playback › Audio & Video Processing › Audio Processing › Atmos & DTS:X Spatial Audio (Beta)](images/playback-audio-video-processing-audio-processing-atmos-dts-x-spatial-audio-beta.jpg)
+
 - [Atmos & DTS:X Spatial Audio (Beta)](setting:tvos_settings_truehd_spatial_audio) (default Off, or your speaker layout): renders TrueHD Atmos and DTS:X to your speakers. HDMI and other direct outputs get lossless 24-bit LPCM; AirPlay gets lossy APAC. Needs tvOS 26 or later.
 - [Lossless Audio Bridge (eARC / AVR)](setting:tvos_settings_lossless_audio_bridge) (off): turns surround tracks the Apple TV can't pass through (TrueHD, DTS-HD MA, Opus) into 24-bit 7.1 LPCM for receivers and eARC soundbars. Off: 5.1 Dolby Digital Plus, which works over plain ARC.
 - [Preserve Subwoofer Bass in Stereo](setting:tvos_settings_preserve_subwoofer_bass) (off): when 5.1/7.1 is mixed down to stereo (soundbars, headphones, 2.1), folds the subwoofer channel in instead of dropping it.
@@ -10,6 +13,9 @@ Where: Settings › Playback › Audio & Video Processing. AetherEngine only (MP
 - [Binaural Headphone Audio (Experimental)](setting:tvos_settings_binaural_audio) (default Off; Headphones Only, Always On): renders 5.1, 7.1 and Atmos/DTS:X into binaural stereo for headphones. Headphones Only works with ordinary Bluetooth or wired headphones and leaves AirPods' own Spatial Audio alone.
 
 ## Video Processing
+
+![Settings › Playback › Audio & Video Processing › Video Processing › Full Dolby Vision P7 FEL (Experimental)](images/playback-audio-video-processing-video-processing-full-dolby-vision-p7-fel-experimental.jpg)
+
 - [Full Dolby Vision P7 FEL (Experimental)](setting:tvos_settings_prefer_dual_layer_dolby_vision): Profile 7 FEL (UHD Blu-ray rips) composed from both layers, pixel by pixel. Off: fast single-layer conversion on the hardware decoder.
 - [Dual-Layer Route](setting:tvos_settings_dual_layer_route) (with the above; default Software Host): Software Host decodes both layers on CPU/Metal; AVPlayer Output composes over the hardware video output (less memory).
 - [Dolby Vision FEL Dynamic Curves](setting:tvos_settings_folds_dolby_vision_fel) (on): folds the enhancement layer's brightness curves scene by scene into the Profile 8.1 metadata. Off: plain Profile 8.1 conversion, faster seeking on 4K remuxes.
@@ -20,6 +26,9 @@ Where: Settings › Playback › Audio & Video Processing. AetherEngine only (MP
 - [Hardware Decode on Software Path (Experimental)](setting:tvos_settings_sw_path_hw_decode) (off): hardware decoding of H.264 and HEVC when playback takes the software path (ASS styling, deinterlacing, color processing). Falls back to the CPU if unsupported.
 
 ## Disk Cache
+
+![Settings › Playback › Audio & Video Processing › Disk Cache › Hybrid Disk Cache](images/playback-audio-video-processing-disk-cache-hybrid-disk-cache.jpg)
+
 - [Hybrid Disk Cache](setting:tvos_settings_hybrid_disk_cache) (off): a three-tier stream cache on the Apple TV's storage (what's needed now, 10 minutes ahead, and the whole file in the background) for instant seeking and rewinding.
 - [Disk Cache Limit](setting:tvos_settings_disk_cache_limit) (5, 10, 20, 30 or 50 GB): older titles are removed first. [Clear Video Cache](setting:tvos_settings_clear_video_cache) empties it.
 

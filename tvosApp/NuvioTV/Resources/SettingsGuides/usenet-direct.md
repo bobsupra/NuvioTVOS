@@ -5,10 +5,16 @@ Usenet Direct is a Nuvio plugin that searches Usenet **indexers** (NZBGeek, altH
 Usenet Direct finds releases; it doesn't download them. The provider (Eweka, Newshosting…) is always set in Settings › Integrations › Usenet, never in the plugin. See the usenet guide for how the two halves fit, and why running on the Apple TV is safer for your indexer account.
 
 ## What you need first
-- A Usenet provider, added in Settings › Integrations › Usenet › Add Server (see the usenet guide).
+
+![Settings › Integrations › Usenet › Add Server](images/integrations-usenet-add-server.jpg)
+
+- A Usenet provider, added in Settings › Integrations › Usenet › [Add Server](setting:usenet_add_server) (see the usenet guide).
 - The API key of at least one indexer: on the indexer's website, in your profile (NZBGeek: nzbgeek.info › Profile; altHUB: althub.co.za › Profile; Usenet-Crawler: usenet-crawler.com › Profile; DogNZB: dognzb.cr › Profile). Another Newznab indexer (DrunkenSlug, NinjaCentral, NZBFinder…) goes in the custom indexer.
 
 ## Install
+
+![Settings › Integrations › Plugins › Use Plugins](images/integrations-plugins-plugins-use-plugins.jpg)
+
 1. Settings › Integrations › Plugins: turn on [Use Plugins](setting:tvos_settings_plugins_enabled).
 2. [Repository URL](setting:tvos_settings_plugin_repository_url): enter `https://raw.githubusercontent.com/david325345/nuvio-plugins/main/manifest.json` and add it. The repository list syncs with your Nuvio account, so adding it on nuvio.tv works too.
 3. Usenet Direct appears under Providers. Open it, then its **Settings**.
@@ -57,6 +63,9 @@ Usenet Direct also exists as a Stremio add-on that runs on a server and is set u
 - **No Usenet Direct streams**: select Verify. ✕ next to an indexer: a wrong key, an expired account or a used-up daily limit. All ✓: the indexers have nothing for this title, or the filters removed it (highest resolution, size limits, Hide CAM/TS). The log on the Set Up from a Computer page shows each indexer's count.
 - **Streams are there but don't play**: no provider is set in Settings › Integrations › Usenet. Usenet Direct gives only the NZB; Nuvio needs your provider to download the video.
 - **An indexer is skipped**: its daily limit was used up; it is asked again after midnight UTC.
-- **Too many API hits used**: use priorities, and keep Check Availability on Usenet (Settings › Usenet) Off or low: each check downloads an NZB.
+
+![Settings › Integrations › Usenet › Check Availability on Usenet](images/integrations-usenet-check-availability-on-usenet.jpg)
+
+- **Too many API hits used**: use priorities, and keep [Check Availability on Usenet](setting:usenet_auto_check_title) (Settings › Integrations › Usenet) Off or low: each check downloads an NZB.
 - **Not in AIOStreams' results**: Through AIOStreams is on, but the Nuvio plugins card isn't in AIOStreams' configuration; add it and save. Until AIOStreams asks for the plugins, and whenever AIOStreams isn't running, Nuvio shows the plugin's streams directly.
 - **A slow start on big releases**: normal for 30–60 GB files (15–20 s); see Starting time in the usenet guide.
