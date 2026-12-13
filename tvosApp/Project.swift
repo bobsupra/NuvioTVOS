@@ -149,6 +149,8 @@ let appTarget: Target = .target(
         "NuvioTV/Resources/AppLanguageCatalog.json",
         // Search in Settings: built from SettingsView.swift by scripts/generate_settings_search_index.py.
         "NuvioTV/Resources/SettingsSearchIndex.json",
+        // Settings' guides, found by the Settings search: Markdown kept current from GitHub.
+        .folderReference(path: "NuvioTV/Resources/SettingsGuides"),
         "NuvioTV/Resources/AppIcon.png",
         "NuvioTV/Resources/AudioLicenses/*.txt",
         "NuvioTV/Fonts/inter_variable.ttf",
