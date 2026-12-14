@@ -243,6 +243,28 @@ struct SegmentCacheTests {
         // Immediate return once cached
         #expect(c.awaitSegment(index: 5, timeout: 0.05) == true)
     }
+
+    @Test("init generation stays the same on identical bytes and bumps on new bytes")
+    func initGenerationTracksChanges() throws {
+        let c = SegmentCache()
+        defer { c.close() }
+        #expect(c.peekInitWithGeneration() == nil)
+
+        let first = makeData(16, fill: 1)
+        c.setInit(first)
+        let g1 = try #require(c.peekInitWithGeneration())
+        #expect(g1.data == first)
+
+        c.setInit(first)
+        let gSame = try #require(c.peekInitWithGeneration())
+        #expect(gSame.generation == g1.generation)
+
+        let second = makeData(16, fill: 2)
+        c.setInit(second)
+        let g2 = try #require(c.peekInitWithGeneration())
+        #expect(g2.data == second)
+        #expect(g2.generation > g1.generation)
+    }
 }
 
 private final class ColdVODPrimingResult: @unchecked Sendable {

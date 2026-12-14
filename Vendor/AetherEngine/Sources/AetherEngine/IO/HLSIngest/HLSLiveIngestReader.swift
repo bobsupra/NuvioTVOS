@@ -131,6 +131,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     private var _joinBacklogSeconds: Double?
     /// AE#684: the join batch has been committed to the FIFO in full / has been seen consumed.
     private var _joinBatchCommitted = false
+    /// A segment has gone into the FIFO. Past this point a request that cannot reach the origin
+    /// gets `midStreamNetworkLossRetryBudget` instead of the tune's budget.
+    private var _hasDeliveredSegment = false
     private var _joinSpent = false
     /// Installed by the resolver before the first FIFO byte; nil = muxed audio.
     private var _companionAudioReader: HLSLiveIngestReader?
@@ -919,6 +922,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                                                        onDelivered: { [self] index in
                         let now = Self.monotonicNow()
                         startLock.withLock {
+                            _hasDeliveredSegment = true
                             if let firstSequence { _nextUndeliveredSequence = firstSequence + index + 1 }
                             if dueTimes != nil, index >= pacedArrivalsFrom {
                                 _cadenceMeter.recordArrival(at: now)
@@ -1480,16 +1484,53 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     static let refreshRetryBudget: TimeInterval = 60
 
     /// How long a refresh or segment is retried when the origin cannot be reached or answers with any
-    /// other 5xx. That is not a refusal that lifts by itself: a dead channel or a lost network would
-    /// otherwise sit behind a spinner for a minute before the host's reopen or fallback gets a turn.
-    /// FIFO and producer buffer give 10 to 20 s of slack, so 12 s still bridges a single CDN timeout.
+    /// other 5xx. That is not a refusal that lifts by itself: a dead channel would otherwise sit
+    /// behind a spinner for a minute before the host's reopen or fallback gets a turn. FIFO and
+    /// producer buffer give 10 to 20 s of slack, so 12 s still bridges a single CDN timeout. A lost
+    /// link after the first delivered segment gets `midStreamNetworkLossRetryBudget` instead.
     static let unreachableRetryBudget: TimeInterval = 12
 
     /// The retry budget for a failure with this HTTP status, nil for a transport error. A retry loop
     /// keeps the longest budget it has seen, so one transport blip inside a refusal does not end it.
+    /// The retry loops ask `retryBudget(forStatus:error:afterDelivery:)`, which lifts a link outage
+    /// mid-stream to `midStreamNetworkLossRetryBudget`.
     static func retryBudget(forStatus status: Int?) -> TimeInterval {
         guard let status, refusalStatuses.contains(status) else { return unreachableRetryBudget }
         return refreshRetryBudget
+    }
+
+    /// How long a request is retried on a link-outage transport error (`isLinkOutageError`) after
+    /// this reader has delivered a segment. Mid-stream, that is usually the viewer's own network:
+    /// a satellite link handing over between beams (airplane Wi-Fi) goes silent for 10 to 15 s and
+    /// then carries on. `unreachableRetryBudget` ran out just before such a gap ended and ended a
+    /// channel that was about to resume. A tune, a 5xx, and origin-side transport failures such as
+    /// `cannotConnectToHost` or TLS errors keep the short 12 s budget so a dead channel still fails
+    /// over fast.
+    static let midStreamNetworkLossRetryBudget: TimeInterval = 28
+
+    /// Transport errors produced by a lost or stalled client link rather than a dead origin.
+    static func isLinkOutageError(_ error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        switch code {
+        case .timedOut, .networkConnectionLost, .notConnectedToInternet,
+             .cannotFindHost, .dnsLookupFailed, .dataNotAllowed, .internationalRoamingOff:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// `retryBudget(forStatus:)`, with a link-outage transport error after the first delivered
+    /// segment given `midStreamNetworkLossRetryBudget`.
+    static func retryBudget(forStatus status: Int?, error: Error? = nil, afterDelivery: Bool) -> TimeInterval {
+        if status == nil, afterDelivery, let error, isLinkOutageError(error) {
+            return midStreamNetworkLossRetryBudget
+        }
+        return retryBudget(forStatus: status)
+    }
+
+    private var hasDeliveredSegment: Bool {
+        startLock.withLock { _hasDeliveredSegment }
     }
 
     /// The steady wait between those retries. One small request a second, never growing: a refusal of
@@ -1667,6 +1708,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 let netStart = networkStartedAt ?? Date()
                 networkStartedAt = netStart
                 failures += 1
+                budget = max(budget, Self.retryBudget(forStatus: nil, error: error, afterDelivery: hasDeliveredSegment))
                 try await waitBeforeRetrying(error, failures: failures, deadline: netStart.addingTimeInterval(budget))
                 url = Self.nextRefreshURL(after: failures, current: url, sessionURL: mediaURL,
                                           loadedURL: playlistURL, canReresolve: canReresolve)
@@ -1937,7 +1979,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             // Two quick retries for a blip, as before; then the steady pace of a refused refresh,
             // within the same budget the refresh would get for this failure.
             let delay = attempt <= 2 ? 0.5 * Double(attempt) : Self.retryWait(retryAfter: retryAfter)
-            budget = max(budget, Self.retryBudget(forStatus: status))
+            budget = max(budget, Self.retryBudget(forStatus: status, error: lastFailure, afterDelivery: hasDeliveredSegment))
             guard Date().addingTimeInterval(delay) < netStart.addingTimeInterval(budget) else {
                 throw lastFailure
             }
@@ -2081,7 +2123,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             networkStartedAt = netStart
             attempt += 1
             let delay = attempt <= 2 ? 0.5 * Double(attempt) : Self.retryWait(retryAfter: retryAfter)
-            budget = max(budget, Self.retryBudget(forStatus: status))
+            budget = max(budget, Self.retryBudget(forStatus: status, error: lastFailure, afterDelivery: hasDeliveredSegment))
             guard Date().addingTimeInterval(delay) < netStart.addingTimeInterval(budget) else {
                 throw lastFailure
             }

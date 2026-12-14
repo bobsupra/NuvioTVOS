@@ -2289,6 +2289,19 @@
   },
   {
    "category": "Integrations",
+   "group": "settings_assistant_title",
+   "groupText": "Settings Assistant",
+   "kind": "action",
+   "leaf": "int",
+   "pages": [],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_assistant_action_subtitle",
+   "subtitleText": "An AI with your own key answers from Nuvio's settings and guides, and finds the settings for you",
+   "title": "settings_assistant_title",
+   "titleText": "Settings Assistant"
+  },
+  {
+   "category": "Integrations",
    "group": "tvos_integrations_metadata",
    "groupText": "Metadata Providers",
    "kind": "action",
@@ -4128,6 +4141,67 @@
    "pages": [],
    "title": "ai_catalog_refresh",
    "titleText": "Refresh now"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_assistant_group_ai",
+   "groupText": "AI",
+   "kind": "option",
+   "leaf": "int",
+   "pages": [
+    "settingsAssistant"
+   ],
+   "section": "INTEGRATIONS",
+   "title": "surprise_me_ai_provider",
+   "titleText": "AI Provider"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_assistant_group_ai",
+   "groupText": "AI",
+   "kind": "option",
+   "leaf": "int",
+   "pages": [
+    "settingsAssistant"
+   ],
+   "section": "INTEGRATIONS",
+   "title": "surprise_me_ai_model",
+   "titleText": "Model"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_assistant_group_guides",
+   "groupText": "Guides",
+   "keywords": [
+    "guides",
+    "how-to",
+    "help",
+    "tutorial",
+    "offline"
+   ],
+   "kind": "toggle",
+   "leaf": "int",
+   "pages": [
+    "settingsAssistant"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_assistant_guides_in_search_subtitle",
+   "subtitleText": "The Settings search shows the guides' chapters too. Off: it finds settings only, and Ask AI still uses the guides. For this whole Apple TV.",
+   "title": "settings_assistant_guides_in_search",
+   "titleText": "Guides in Search"
+  },
+  {
+   "category": "Integrations",
+   "group": "settings_assistant_group_guides",
+   "groupText": "Guides",
+   "kind": "action",
+   "leaf": "int",
+   "pages": [
+    "settingsAssistant"
+   ],
+   "section": "INTEGRATIONS",
+   "title": "settings_assistant_update_guides",
+   "titleText": "Update Guides"
   },
   {
    "category": "Playback",
@@ -6000,6 +6074,19 @@
    "subtitleText": "Auto applies Anime4K to animation, MetalFX below 1080p, and Lanczos-3 for 1080p SDR movies & TV shows. You can also force a specific engine or turn upscaling off.",
    "title": "tvos_settings_upscale_scaler",
    "titleText": "Upscaling Mode"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_video_processing",
+   "groupText": "Video Processing",
+   "kind": "option",
+   "leaf": "pbVideo",
+   "pages": [],
+   "section": "VIDEO PROCESSING",
+   "subtitle": "tvos_settings_upscale_ewa_lanczos_subtitle",
+   "subtitleText": "Uses radial EWA Lanczos instead of standard Lanczos-3 when upscaling 720p or 1080p SDR video to 4K to smooth diagonal stair-stepping. Automatically falls back to standard Lanczos-3 if GPU time runs high. Applies next playback.",
+   "title": "tvos_settings_upscale_ewa_lanczos",
+   "titleText": "EWA Lanczos Upscaling"
   },
   {
    "category": "Playback",
@@ -8943,6 +9030,17 @@
    "leaf": "int",
    "pages": [],
    "section": "INTEGRATIONS",
+   "subtitle": "settings_assistant_integration_subtitle",
+   "subtitleText": "Ask how to set something up, right in the Settings search",
+   "title": "settings_assistant_title",
+   "titleText": "Settings Assistant"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "leaf": "int",
+   "pages": [],
+   "section": "INTEGRATIONS",
    "subtitle": "tvos_integrations_metadata_subtitle",
    "subtitleText": "Optional API keys for richer metadata and rating badges",
    "title": "tvos_integrations_metadata",
@@ -9364,6 +9462,32 @@
    "pages": [],
    "title": "ai_catalog_group",
    "titleText": "For You rows"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "leaf": "int",
+   "pages": [
+    "settingsAssistant"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_assistant_group_ai_subtitle",
+   "subtitleText": "Your own key for Gemini, DeepSeek or OpenRouter. The key for a provider is shared with Surprise Me.",
+   "title": "settings_assistant_group_ai",
+   "titleText": "AI"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "leaf": "int",
+   "pages": [
+    "settingsAssistant"
+   ],
+   "section": "INTEGRATIONS",
+   "subtitle": "settings_assistant_group_guides_subtitle",
+   "subtitleText": "Short how-tos for what the settings can't tell, such as the steps on an add-on's website. Downloaded by themselves from Nuvio's guides on GitHub, and checked for changes before each question.",
+   "title": "settings_assistant_group_guides",
+   "titleText": "Guides"
   },
   {
    "category": "Playback",
@@ -10309,6 +10433,11 @@
    "kind": "card",
    "title": null,
    "titleText": "MDBList"
+  },
+  "settingsAssistant": {
+   "kind": "action",
+   "title": "settings_assistant_title",
+   "titleText": "Settings Assistant"
   },
   "sideloadUpdates": {
    "kind": "action",

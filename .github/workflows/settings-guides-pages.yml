@@ -1,0 +1,53 @@
+name: Settings guides web page
+
+# Publishes docs/settings-guides (the guides' web page and their pictures) with GitHub Pages,
+# with the guides and the list of settings from main next to it, so the page always shows
+# what Nuvio has. Pages' source must be "GitHub Actions" (Settings › Pages).
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/settings-guides/**
+      - tvosApp/NuvioTV/Resources/SettingsGuides/**
+      - tvosApp/NuvioTV/Resources/SettingsSearchIndex.json
+      - .github/workflows/settings-guides-pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: settings-guides-pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            docs/settings-guides
+            tvosApp/NuvioTV/Resources/SettingsGuides
+            tvosApp/NuvioTV/Resources/SettingsSearchIndex.json
+          sparse-checkout-cone-mode: false
+
+      - name: Put the page together
+        run: |
+          mkdir -p _site/guides
+          cp -R docs/settings-guides/. _site/
+          cp tvosApp/NuvioTV/Resources/SettingsGuides/* _site/guides/
+          cp tvosApp/NuvioTV/Resources/SettingsSearchIndex.json _site/
+          touch _site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -73,6 +73,7 @@ PAGES = {
     ("AnimeIntegrationsSheet", "showingMAL"): "mal",
     ("AnimeIntegrationsSheet", "showingKitsu"): "kitsu",
     ("IntegrationSettingsView", "showingMdbListOptions"): "mdbList",
+    ("IntegrationSettingsView", "showingSettingsAssistant"): "settingsAssistant",
     ("SubtitleStyleEditor", "showingCustomFonts"): "customFonts",
     ("SubtitleStyleEditor", "showingPresetsSheet"): "subtitlePresets",
     ("AboutSettingsView", "showingSideloadUpdates"): "sideloadUpdates",
@@ -157,6 +158,7 @@ KEYWORDS: dict[str, list[str]] = {
     "settings_tmdb_title": ["themoviedb", "metadata", "api key"],
     "settings_mdblist_ratings_title": ["imdb", "rotten tomatoes", "metacritic", "letterboxd", "trakt", "scores"],
     "nav_surprise_me": ["recommendations", "discover", "random", "for you"],
+    "settings_assistant_guides_in_search": ["guides", "how-to", "help", "tutorial", "offline"],
     # Playback
     "tvos_settings_player_engine": ["aether", "aetherengine", "mpv", "mpvkit", "avplayer", "decoder", "video player"],
     "tvos_settings_external_player": ["infuse", "vlc", "outplayer", "senplayer"],

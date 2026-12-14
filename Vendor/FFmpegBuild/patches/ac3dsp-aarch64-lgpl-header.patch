@@ -1,0 +1,81 @@
+From 6fa44faf5d61db3d4bedbf951adcd70cb7f5d0a4 Mon Sep 17 00:00:00 2001
+From: Geoff Hill <geoff@geoffhill.org>
+Date: Mon, 7 Dec 2026 12:04:45 -0800
+Subject: [PATCH] aarch64: Relicense AC-3 NEON code
+
+My previous commit b69486ea18ed added 2 new files using GPL headers. The
+NEON code was derived from an earlier LGPL version. These new files should
+have used LGPL to match the rest of the AC-3 codec.
+
+Signed-off-by: Geoff Hill <geoff@geoffhill.org>
+---
+ libavcodec/aarch64/ac3dsp_init_aarch64.c | 18 +++++++++---------
+ libavcodec/aarch64/ac3dsp_neon.S         | 18 +++++++++---------
+ 2 files changed, 18 insertions(+), 18 deletions(-)
+
+diff --git a/libavcodec/aarch64/ac3dsp_init_aarch64.c b/libavcodec/aarch64/ac3dsp_init_aarch64.c
+index 8edfe911ac3..f8f41c68e91 100644
+--- a/libavcodec/aarch64/ac3dsp_init_aarch64.c
++++ b/libavcodec/aarch64/ac3dsp_init_aarch64.c
+@@ -3,19 +3,19 @@
+  *
+  * This file is part of FFmpeg.
+  *
+- * FFmpeg is free software; you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation; either version 2 of the License, or
+- * (at your option) any later version.
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
+  *
+  * FFmpeg is distributed in the hope that it will be useful,
+  * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
+  *
+- * You should have received a copy of the GNU General Public License along
+- * with FFmpeg; if not, write to the Free Software Foundation, Inc.,
+- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
+ #include <stdint.h>
+diff --git a/libavcodec/aarch64/ac3dsp_neon.S b/libavcodec/aarch64/ac3dsp_neon.S
+index c28e2082a9a..c40be2dd1df 100644
+--- a/libavcodec/aarch64/ac3dsp_neon.S
++++ b/libavcodec/aarch64/ac3dsp_neon.S
+@@ -4,19 +4,19 @@
+  *
+  * This file is part of FFmpeg.
+  *
+- * FFmpeg is free software; you can redistribute it and/or modify
+- * it under the terms of the GNU General Public License as published by
+- * the Free Software Foundation; either version 2 of the License, or
+- * (at your option) any later version.
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
+  *
+  * FFmpeg is distributed in the hope that it will be useful,
+  * but WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+- * GNU General Public License for more details.
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
+  *
+- * You should have received a copy of the GNU General Public License along
+- * with FFmpeg; if not, write to the Free Software Foundation, Inc.,
+- * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
+ #include "libavutil/aarch64/asm.S"
