@@ -18,6 +18,9 @@
     <a href="https://github.com/bobsupra/NuvioTVOS/releases/latest">
       <img src="https://img.shields.io/github/v/release/bobsupra/NuvioTVOS?include_prereleases&sort=date&label=Download%20.ipa&logo=apple&logoColor=white&color=0A84FF&style=for-the-badge" alt="Download the latest tvOS .ipa" />
     </a>
+    <a href="https://bobsupra.github.io/NuvioTVOS/">
+      <img src="https://img.shields.io/badge/Guides-Setup%20%26%20Sideloading-1C1C1E?logo=appletv&logoColor=white&style=for-the-badge" alt="Read the NuvioTVOS Guides" />
+    </a>
   </p>
 
   <p>
@@ -42,6 +45,8 @@
 
 
 Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/NuvioTVOS/releases), then sideload it with Xcode, Apple Configurator, or your preferred tool. See the release notes for known issues.
+
+> **Guides & Setup:** [Nuvio Guides](https://bobsupra.github.io/NuvioTVOS/) — searchable setup docs, [Sideloading on Apple TV](https://bobsupra.github.io/NuvioTVOS/#/g/sideloading) (Windows, Linux, and macOS with Top Shelf), and every setting explained.
 
 > **AltStore / SideStore / Feather Source:** Add `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` · [Add to AltStore](altstore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Add to SideStore](sidestore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Install with BeamIPA (macOS & Windows)](https://beamipa.app/install?repo=bobsupra/NuvioTVOS)
 
