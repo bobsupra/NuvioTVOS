@@ -62,7 +62,7 @@ The goal was that a plugin written for Android TV runs unchanged on Apple TV.
 | **Environment** | `fetch` (`ok`, `status`, `headers.get`, `text`, `json` → `null` on bad JSON, `arrayBuffer`; network errors resolve with status 0; `redirect: "manual"`), `cheerio` (also via `require('cheerio' \| 'cheerio-without-node-native' \| 'react-native-cheerio')`), real `crypto-js` 4.2.0 (`require('crypto-js')`), `URLSearchParams` (`keys`/`entries` as arrays), `TMDB_API_KEY`, `SCRAPER_ID`, `SCRAPER_SETTINGS`, desktop User-Agent, a `WebAssembly` placeholder. |
 | **Limits** | 60 s per call, at most 10 plugins running at once. |
 | **Results → streams** | Android TV's layout: name (or title, or provider) + `" - quality"`, the title below, then `size • language`. Text containing `[object` is dropped. `headers` become proxy headers (without `Range`). `subtitles` default the language to `Unknown`. |
-| **Settings form** | `onSettings()` with `text` (`isPassword`), `select`, `toggle` / `switch` / `checkbox`, `info`, and `defaultValue`. |
+| **Settings form** | `onSettings()` with `text` (`isPassword`, `placeholder`), `select`, `toggle` / `switch` / `checkbox`, `info`, a `description` under any field, and `defaultValue`. |
 
 Not possible on Apple TV: **CloudStream extensions** (`.cs3` / DEX). They are Android bytecode, so the Apple TV runs JavaScript plugins only.
 
@@ -80,6 +80,7 @@ Every addition is optional, and Android ignores the extra manifest keys. Provide
 | **Catalogs, metadata, search** | — (CloudStream extensions only) | `"resources": ["catalog", "meta"]` with Stremio `catalogs`. `getCatalog(type, id, extra)` → `{ metas }` (extras: `search`, `skip`, `genre`) and `getMeta(type, id)` → `{ meta }`. Metadata is used only for the plugin's own `idPrefixes`; `tt` / `tmdb` ids keep Cinemeta / TMDB. |
 | **Ratings** | — | `"resources": ["ratings"]` with Nuvio's `ratingSources`, and `getRatings(type, id, context)` → `[{ source, value, url }]`, also per episode (`tt…:1:2`). Built-in sources can't be replaced. |
 | **Checking settings** | — | `onVerify(settings)` → `{ ok, message }` behind a **Verify** button, run with the values in the form before they are saved. |
+| **A form that follows its own values** | — (save, then open the settings again) | `refreshOnChange: true` on a `select` or `toggle`. When it changes, `onSettings()` runs again and the form is redrawn at once, on the TV and on the web page. `SCRAPER_SETTINGS` then holds the saved values with the form's values over them, unsaved ones included. What was typed stays, also in fields that are hidden and shown again. Each redraw runs the plugin in a new context, so mark only the fields the form depends on. |
 | **Storage** | — | `localStorage` per provider and profile (up to 2 MB, `QuotaExceededError` above). |
 | **Platform** | — | `NUVIO_PLATFORM === "tvos"` |
 | **Browser APIs** | `URL`, `atob` / `btoa`, a minimal `AbortController` | The same, plus `crypto.subtle` (SHA digests, HMAC, AES-GCM / CBC / ECB, PBKDF2), `crypto.getRandomValues` / `randomUUID`, `TextEncoder` / `TextDecoder`, `AbortSignal`, `Headers` / `Request` / `Response`, `structuredClone` |
