@@ -227,7 +227,7 @@ main { max-width: 1376px; margin: 0 auto; padding: 36px clamp(22px, 5.5vw, 84px)
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 62px 0 17px; }
 .section-heading h2 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: -.025em; font-weight: 590; }
 .section-heading p { margin: 3px 0 0; color: var(--text-3); font-size: 13px; }
-.featured { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.featured { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .feature-card { --tone: #78c9c3; position: relative; display: flex; min-height: 142px; flex-direction: column; align-items: flex-start; padding: 18px 19px 16px; overflow: hidden; color: var(--text); border: 1px solid rgba(255,255,255,.095); border-radius: 18px; background: linear-gradient(145deg, rgba(255,255,255,.075), rgba(255,255,255,.027)); box-shadow: inset 0 1px rgba(255,255,255,.06); transition: transform .18s ease, border-color .18s ease, background .18s ease; }
 .feature-card::before { content: ""; position: absolute; top: -45px; right: -22px; width: 130px; height: 130px; border-radius: 50%; background: var(--tone); opacity: .08; filter: blur(30px); }
 .feature-card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--tone) 42%, rgba(255,255,255,.12)); background: linear-gradient(145deg, rgba(255,255,255,.1), rgba(255,255,255,.035)); text-decoration: none; }
@@ -268,6 +268,9 @@ main { max-width: 1376px; margin: 0 auto; padding: 36px clamp(22px, 5.5vw, 84px)
 .ai textarea { padding-inline: 18px; border-radius: 24px; }
 @media (forced-colors: active) {
   .ai .field select { appearance: auto; -webkit-appearance: auto; background-image: none; padding-right: 16px; }
+}
+@media (max-width: 1040px) {
+  .featured { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 920px) {
   .top { gap: 12px; padding-right: max(18px, env(safe-area-inset-right)); }
@@ -332,7 +335,7 @@ main { max-width: 1376px; margin: 0 auto; padding: 36px clamp(22px, 5.5vw, 84px)
   <button class="icon-btn menu-btn" id="menuBtn" aria-label="Browse guides" aria-controls="side" aria-expanded="false">
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Browse guides</span>
   </button>
-  <a class="brand" href="#/" aria-label="Nuvio Guides home">
+  <a class="brand" href="./" data-home aria-label="Nuvio Guides home">
     <img class="wordmark" src="images/nuviowordmark.png" alt="Nuvio">
     <span class="brand-label">Guides</span>
   </a>
@@ -412,7 +415,7 @@ const PROVIDERS = {
 };
 
 const GROUPS = [
-  ['Get started', ['addons', 'account-profiles', 'ai-features']],
+  ['Get started', ['sideloading', 'addons', 'account-profiles', 'ai-features']],
   ['Streams and sources', ['aiostreams', 'usenet', 'usenet-direct', 'plugins', 'debrid-p2p', 'streams-and-sources', 'stream-list', 'media-servers', 'live-tv']],
   ['Watching', ['player', 'playback', 'subtitles', 'audio-video-processing', 'watch-party']],
   ['Home and discovery', ['home-layout', 'details-page', 'collections', 'calendar', 'library-search', 'top-shelf', 'appearance']],
@@ -675,6 +678,7 @@ const GROUP_VISUALS = {
   More: { tone: '#91a9c8', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>' },
 };
 const STARTER_FEATURES = [
+  { id: 'sideloading', copy: 'Install Nuvio on Apple TV from Windows, Linux, or macOS with Top Shelf.', tone: '#e9bd70', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2.5"/><path d="M8 20.5h8M12 8.5v5m0 0-2.2-2.2M12 13.5l2.2-2.2"/></svg>' },
   { id: 'addons', copy: 'Add catalogs, streams, and subtitles with Stremio add-ons.', tone: '#73d2c7', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6m6-6v6M7 9h10v2a5 5 0 0 1-5 5v5m0-5a5 5 0 0 1-5-5V9Z"/></svg>' },
   { id: 'account-profiles', copy: 'Sync your library and keep watch history separate.', tone: '#8eb9f5', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/><path d="M18.5 4.5v3m-1.5-1.5h3"/></svg>' },
   { id: 'ai-features', copy: 'Connect an AI provider for features like live subtitle translation.', tone: '#cf9df4', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></svg>' },
@@ -706,17 +710,30 @@ function renderSide(activeId) {
     `<h4>${escapeHTML(name)}</h4>` + list.map((g) =>
       `<a href="#/g/${encodeURIComponent(g.id)}" class="${g.id === activeId ? 'on' : ''}">${escapeHTML(g.title)}</a>`).join('')
   ).join('');
-  $('side').innerHTML = `<a href="#/" class="${activeId ? '' : 'on'}">All guides</a>` + html;
+  $('side').innerHTML = `<a href="./" data-home class="${activeId ? '' : 'on'}">All guides</a>` + html;
+}
+
+function homeURL() {
+  return location.pathname + location.search;
+}
+function goHome(replace) {
+  if (location.hash) {
+    history[replace ? 'replaceState' : 'pushState'](null, '', homeURL());
+  }
+  route();
 }
 
 function viewHome() {
+  if (location.hash === '#' || location.hash === '#/') {
+    history.replaceState(null, '', homeURL());
+  }
   setSearchPlacement(false);
   renderSide(null);
   document.title = 'Nuvio Guides';
   const selected = [];
   for (const feature of STARTER_FEATURES) if (state.byId[feature.id]) selected.push(state.byId[feature.id]);
-  for (const g of state.guides) if (selected.length < 3 && !selected.some((item) => item.id === g.id)) selected.push(g);
-  const featuredIds = new Set(selected.slice(0, 3).map((g) => g.id));
+  for (const g of state.guides) if (selected.length < STARTER_FEATURES.length && !selected.some((item) => item.id === g.id)) selected.push(g);
+  const featuredIds = new Set(selected.slice(0, STARTER_FEATURES.length).map((g) => g.id));
   const browseGroups = groupedGuides().map(([name, list]) => [name, list.filter((g) => !featuredIds.has(g.id))]).filter(([, list]) => list.length);
   $('main').innerHTML = `
     <section class="hero">
@@ -736,8 +753,8 @@ function viewHome() {
       </div>
     </section>
     <section aria-labelledby="startedTitle">
-      <div class="section-heading"><div><h2 id="startedTitle">Get started</h2><p>Three useful first steps for your setup.</p></div></div>
-      <div class="featured">${selected.slice(0, 3).map((g, i) => {
+      <div class="section-heading"><div><h2 id="startedTitle">Get started</h2><p>Four useful first steps for your setup.</p></div></div>
+      <div class="featured">${selected.slice(0, STARTER_FEATURES.length).map((g, i) => {
         const feature = STARTER_FEATURES.find((item) => item.id === g.id) || STARTER_FEATURES[i];
         return `<a class="feature-card" href="#/g/${encodeURIComponent(g.id)}" style="--tone:${feature.tone}">
           <span class="feature-top"><span class="feature-icon">${feature.svg}</span><span class="feature-arrow" aria-hidden="true">↗</span></span>
@@ -814,7 +831,7 @@ function viewGuide(id, chapterN) {
     return `<section class="chapter" id="c-${c.n}">${head}<div class="prose">${render(c.md)}</div>${list}</section>`;
   }).join('');
   $('main').innerHTML = `
-    <div class="crumbs"><a href="#/">Guides</a> › ${escapeHTML(groupOf(id))}</div>
+    <div class="crumbs"><a href="./" data-home>Guides</a> › ${escapeHTML(groupOf(id))}</div>
     <div class="guide-head">
       <h1>${escapeHTML(g.title)}</h1>
       <button class="btn small" data-act="ask-guide" data-guide="${escapeHTML(id)}">Ask AI about this</button>
@@ -1158,12 +1175,18 @@ $('q').addEventListener('input', () => {
       if (location.hash !== next) history.replaceState(null, '', next);
       viewSearch(q);
     } else if (location.hash.startsWith('#/search/')) {
-      history.replaceState(null, '', '#/');
+      history.replaceState(null, '', homeURL());
       viewHome();
     }
   }, 160);
 });
-$('q').addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('q').value = ''; location.hash = '#/'; } });
+$('q').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    clearTimeout(searchTimer);
+    $('q').value = '';
+    if (location.hash) goHome(location.hash.startsWith('#/search/'));
+  }
+});
 $('askBtn').addEventListener('click', () => openAI($('q').value.trim()));
 $('menuBtn').addEventListener('click', () => $('side').classList.contains('open') ? closeSide() : openSide());
 $('side').addEventListener('click', (e) => { if (e.target.closest('a')) closeSide(); });
@@ -1189,6 +1212,12 @@ document.addEventListener('click', (e) => {
     box.innerHTML = `<img src="${escapeHTML(shot.dataset.full || shot.src)}" alt="${escapeHTML(shot.alt)}">`;
     box.addEventListener('click', () => box.remove());
     document.body.appendChild(box);
+    return;
+  }
+  const home = e.target.closest('a[data-home]');
+  if (home && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+    e.preventDefault();
+    goHome();
     return;
   }
   const setting = e.target.closest('.setting');

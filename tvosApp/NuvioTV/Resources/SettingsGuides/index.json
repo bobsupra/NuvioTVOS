@@ -1,5 +1,5 @@
 {
-  "version": 14,
+  "version": 15,
   "guides": [
     {
       "id": "aiostreams",
@@ -759,6 +759,36 @@
         "vzdálen",
         "vzdalen",
         "large library"
+      ]
+    },
+    {
+      "id": "sideloading",
+      "title": "Sideloading on Apple TV",
+      "file": "sideloading.md",
+      "keywords": [
+        "sideload",
+        "sideloading",
+        "install",
+        "ipa",
+        "atvloadly",
+        "sideloadly",
+        "beamipa",
+        "altstore",
+        "sidestore",
+        "feather",
+        "windows",
+        "linux",
+        "docker",
+        "macos",
+        "xcode",
+        "top shelf",
+        "topshelf",
+        "app group",
+        "extension",
+        "7 days",
+        "signing",
+        "p12",
+        "avahi"
       ]
     },
     {
