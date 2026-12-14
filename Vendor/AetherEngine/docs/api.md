@@ -494,7 +494,7 @@ Both refusals are thrown BEFORE any teardown, so a refused correction leaves the
 | `AetherEngineError.sessionNotReloadable(_:)` | there is no session, or the source is a custom `IOReader` that reported itself non-seekable and cannot be reopened at the current position. Its `SessionReloadRefusal` says which (`.noActiveSession` / `.customSourceNotSeekable`); a correction can also throw the cases below. |
 | `AetherEngineError.sessionNotReloadable(.softwarePathCannotRepresentSource)` | the correction moves a native session onto the software path, and the source's only signal is IPT-PQ-c2 (Dolby Vision HEVC Profile 5 or 20, AV1 Profile 10.0). The software decoders pass that on as YCbCr, so the picture would render green/purple. |
 | `AetherEngineError.sessionNotReloadable(.dualLayerRouteNeedsFreshLoad)` | the correction changes `preferDualLayerDolbyVision` (or `dolbyVisionHandling` or `dualLayerRoute` while the preference is on) on a custom `IOReader` Profile 7 session. The in-place rebuild keeps the route the session was loaded with; call `load()` again with the new option. |
-| `AetherEngineError.sessionNotReloadable(.upscaleRouteNeedsFreshLoad)` | the correction turns `upscalesLowResolutionVideo` or `upscalesFullHDVideo` on, or changes `upscaleScaler` while the former is on (AE#1039), for a custom `IOReader` session. Call `load()` again with the new option. See note 2. |
+| `AetherEngineError.sessionNotReloadable(.upscaleRouteNeedsFreshLoad)` | the correction turns `upscalesLowResolutionVideo` or `upscalesFullHDVideo` on, or changes `upscaleScaler` while the former is on (AE#1039), or changes `ewaLanczos` while a Lanczos plan can run (AE#1229), for a custom `IOReader` session. Call `load()` again with the new option. See note 2. |
 | `AetherEngineError.sessionNotReloadable(.videoProcessingRouteNeedsFreshLoad)` | the correction turns `videoProcessing` on, or changes its target while it is on, for a custom `IOReader` session (#957). Call `load()` again with the new option. See note 2. |
 | `AetherEngineError.sessionNotReloadable(.untaggedVideoColorNeedsFreshLoad)` | the correction changes `untaggedVideoColor` for a custom `IOReader` session (AE#1103). Call `load()` again with the new option. See note 2. |
 | `AetherEngineError.sessionNotReloadable(.demuxedAudioLiveIsNativeOnly)` | the correction moves a demuxed-audio live session onto the software path. The side-audio merge does not exist there, so it would play silent. |
@@ -632,7 +632,7 @@ The mid-play correction, measured on the Dolby browser test kit, which has both 
 2. **`.bridged`** has two forms:
    - The channel bridge to FLAC or E-AC-3. Lossless for the bed channels; object metadata is lost in the PCM intermediate.
    - Under `objectAudioRendering`, in a build with the `TrueHDObjectAudio` / `DTSXObjectAudio` package traits (off by default): rendered with its objects and heights into a speaker bed, on the loopback route and on the software host alike. The bed is delivered as lossless PCM (the `.render` default) or as APAC (lossy: on AirPlay, or forced with `.apac`).
-   - On the tvOS software host it also covers E-AC-3 JOC that the system's Atmos decoder decoded into a PCM bed (AE#995).
+   - On the software host it also covers E-AC-3 JOC that the system's Atmos decoder decoded into a PCM bed: on tvOS always (AE#995), on iOS and macOS under a shaping that runs on the bed (AE#923).
 3. **`.droppedNoPipeline`** causes: no decoder for it in this build; the bridge could not be built or could not write its header; the probe left its parameters empty, so no stream could be picked; or (live only) the bridge was built but its decoder produced nothing, after which the engine rebuilds the session without the track (AE#641).
 
 ```swift
@@ -1399,6 +1399,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `$sourceDVProfile`, `$sourceVideoFrameRate`, `$sourceVideoBitrate` | Source detail for an info panel. |
 | `$sourceVideoScan` | A `VideoScan` (AE#983): `.progressive`, `.interlaced(VideoFieldOrder)` or `.unknown`. See [Scan type](#scan-type). |
 | `$sourceVideoStereoLayout` | A `VideoStereoLayout?`: the 3D layout the source declares, such as `.sideBySide(rightViewFirst:)` or `.multiview`. nil when it declares none. See [Stereo layout](#stereo-layout). |
+| `$sourceVideoProjection` | A `VideoProjection?`: the projection the source declares, such as `.equirectangular` (360°) or `.rectilinear` (flat). nil when it declares none. See [Projection](#projection). |
 | `sourceDVBLCompatID`, `sourceDolbyVisionBaseLayerPresentable` | Read-only source capability snapshot on the main actor (not publishers). See [Dolby Vision base layer](#dolby-vision-base-layer). |
 | `$dolbyVisionConversion` | A `DolbyVisionConversion?`: the Dolby Vision profile rewrite applied to the served stream. nil when the session serves the source's own profile, or no Dolby Vision. Set when the loopback session starts, cleared on stop. See note 1. |
 | `$dolbyVisionFoldState` | A `DolbyVisionFoldState?` (AE#1158): what the FEL curve fold does in this session, `.active`, `.paused(_)`, `.off(_)` with its reason, `.notApplicable` (MEL), `.failed` or `.notBuilt`. nil without a Profile 7 conversion and until the fold is decided; `.off` is decided before the source is read, so a MEL reads it too. See [Dolby Vision FEL › Curve fold](dolby-vision-fel.md#7-curve-fold-on-the-native-route). |
@@ -1409,6 +1410,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `$activeVideoDecoder`, `$activeAudioDecoder` | The decoder names actually in use, for a stats overlay. This is the honest answer to "what is decoding this"; `playbackBackend` is not. See note 4. |
 | `$metadata` | `MediaMetadata` parsed at load (title / artist / album / cover). |
 | `$mediaChapters`, `$discChapters`, `$discTitles`, `$selectedDiscTitle` | Container chapters, and disc titles / chapters for DVD and Blu-ray ISO sources. |
+| `$discPlaylistInventory` | Blu-ray: the playlists `discTitles` leaves out, with the reason, and whether the scan read them all (AE#1255). |
 | `AetherEngine.displayCapabilities` | `static DisplayCapabilities`: `supportsHDR`, `supportsDolbyVision`, `supportsHDR10`, `supportsHLG` for the current display. See [Display capabilities](#display-capabilities). |
 
 1. **`.profile7ToProfile81`** is a Profile 7 source played on a display presenting Dolby Vision. `$videoFormat` reads `.dolbyVision` and `$sourceDVProfile` keeps 7, so a label can say "P7 -> P8.1". The conversion drops the enhancement layer.
@@ -1453,6 +1455,31 @@ It is per engine instance, so several engines at once can be told apart without 
 - nil before load, without video, when the source declares nothing, and on the probe-free remote-HLS bypass.
 - Only the container's declaration counts. A frame packing SEI in the H.264 or HEVC bitstream, a Matroska anaglyph `StereoMode` (FFmpeg reports no layout for it) and a 3D Blu-ray played from its BDMV folder or ISO all read nil.
 - Kept across reloads, reset on stop. A disc title switch does not re-read it, since a disc's MPEG-TS or PS declares no stereo.
+
+#### Projection
+
+`$sourceVideoProjection` is the projection the source declares, read at load, one case per projection FFmpeg reports. A host that maps 180° or 360° video onto a sphere itself reads it instead of guessing from the file name. It is the declaration, not the presentation. The engine itself maps nothing onto a sphere.
+
+| Value | The source declares |
+| --- | --- |
+| `.equirectangular` | The whole sphere, equirectangular (360°) |
+| `.halfEquirectangular` | The front half of the sphere, equirectangular (180°): APMP `hequ`, or an equirectangular tile that keeps the middle half of the width and the full height (VR180) |
+| `.equirectangularTile(left:top:right:bottom:)` | Another part of the sphere, equirectangular. Each bound is the fraction of the whole sphere's width or height the picture leaves out on that side |
+| `.cubemap(padding:)` | The sphere on the six faces of a cube, each face padded by `padding` pixels at its edges |
+| `.fisheye` | Apple's fisheye projection |
+| `.parametricImmersive` | Apple's parametric immersive projection |
+| `.rectilinear` | A flat picture, such as APMP `rect` |
+| `.other` | A projection a later FFmpeg reports that this list does not name yet |
+
+- **Sources of evidence:** the video stream's `AV_PKT_DATA_SPHERICAL` side data (an MP4's `sv3d`, APMP's `vexu { proj }`, Matroska `Projection`).
+- A VR180 tile may split the left-out half unevenly. Up to 1% of the width either way still reads `.halfEquirectangular`, and so does a top or bottom bound of up to 1% of the height.
+- Some VR180 files declare the whole sphere with no tile and read `.equirectangular`. The frame size tells them apart: each view is about square for 180°, 2:1 for 360°.
+- The view orientation a source may also declare (yaw, pitch, roll) is not read.
+- `.fisheye` and `.parametricImmersive` come without lens parameters, since the side data carries none.
+- The two eyes of a 3D source are in `$sourceVideoStereoLayout`.
+- The native route passes the declaration on. The fMP4 it serves AVPlayer keeps the source's spherical side data, which movenc writes as `sv3d`, so AVKit may read the projection itself. Not checked on a Vision Pro.
+- nil before load, without video, when the source declares none, and on the probe-free remote-HLS bypass.
+- Kept across reloads, reset on stop. A disc title reads nil, since a disc's MPEG-TS or PS declares no projection.
 
 #### Dolby Vision base layer
 
@@ -1559,7 +1586,8 @@ It does nothing in these cases. Every refusal is logged, so a picker that does n
 
 Values are clamped, and read back clamped. The default shapes nothing and leaves every route as it was.
 
-- **Active shaping needs PCM.** While it is on, a stream-copied track (Atmos and every lossless bitstream included) is decoded and bridged, and shaping takes precedence over `objectAudioRendering`, except for `binaural` on its own. Turning it off goes back to stream copy.
+- **Active shaping needs PCM.** While it is on, a stream-copied track is decoded and bridged. Turning it off goes back to stream copy.
+- **Atmos keeps its heights** when the shaping has no `maxChannels` cap and no `binaural`: TrueHD Atmos, DTS:X and E-AC-3 JOC are rendered into the `objectAudioRendering` bed and shaped there (E-AC-3 JOC through the system decoder, on a PCM route; on iOS and macOS the first such load registers the Atmos decoder, up to 1 s once per process, mostly overlapping the load). With a cap the stream's channel presentation is shaped instead; `binaural` on its own keeps the object render ([formats.md › Audio shaping](formats.md#audio-shaping)).
 - **Every change is the session-preserving reload** (`reloadAtCurrentPosition`), because it changes which pipeline the session runs. Changes that arrive during that rebuild are folded into it, as with `setAudioDelay(_:)`. The exception is a change between two inactive values (an `lfeMixDB` without a cap): it is stored, and nothing is rebuilt.
 - **`$audioShapingState`** publishes an `AudioShapingState`: `.off` (nothing asked, or the rebuild that carries a new value is still on the way), `.applied`, or `.unavailable` (AVPlayer owns the audio on `.remoteBypass` and the native audio-only host, or the session plays no audio).
 
@@ -1571,6 +1599,7 @@ See [Audio shaping](formats.md#audio-shaping) for what each setting does to the 
 
 - **It can lift.** `volume` stops at 1.0, so a quiet track could only be turned down before. This gain runs inside the engine with a -1 dBFS lookahead limiter behind it (`NormalizationGainReport.ceilingDBFS`), so a lift cannot clip.
 - **The track stays on its host.** On the AVPlayer audio host the gain runs in an `MTAudioProcessingTap` on the item. On the FFmpeg audio host it runs in the decoder, ahead of `audioShaping`.
+- **A rendered Atmos bed takes it too** (AE#781). When `objectAudioRendering` renders a TrueHD Atmos or DTS:X track on the FFmpeg host, the gain runs on the bed before it is packed or encoded, across every channel at once, and the report says `stage == .decoder`. An E-AC-3 JOC track loaded with a gain keeps the PCM decode instead of its Atmos route, as it does under shaping, because no E-AC-3 Atmos route applies the gain. A gain set only after such a track took its Atmos route is not applied: the report then says `stage == .none` with `appliedDB` 0, and its `note` gives the reason.
 - **Clamped** to `NormalizationGainReport.gainRange`, -30 to +18 dB.
 - **The limiter delays the audio by 5 ms.** A track starts 5 ms later than without the gain, and the FFmpeg host pushes the held tail out at the end.
 - **`setNormalizationGain(_:)`** changes it on the running track. The gain ramps to the new value over one audio buffer, no rebuild. nil turns it off; a tap already on the item stays at 0 dB until the track ends.
@@ -1941,6 +1970,7 @@ The playlist has to list the whole recording. A DVR serves that for a recording 
 | Symbol | Notes |
 | --- | --- |
 | `startRecording(to:)` | `async throws`. Records the live source to a file, fed from the connection the session already holds. |
+| `startRecording(to:from:)` | `async throws`. The same, but the file starts at `from`, a point behind the live edge on the session axis. Needs `LoadOptions.recordingLookbackSeconds`. See [Recording from behind the edge](#recording-from-behind-the-edge-ae1257). |
 | `stopRecording()` | `async`. Ends the recording and closes the file. Idempotent, and a no-op when nothing is recording. |
 | `$recordingState` | A `RecordingState`: `.idle`, `.recording(RecordingProgress)`, `.ended(RecordingEndReason)`, `.failed(RecordingFailure)`. Progress republishes at 1 Hz, not per packet. |
 
@@ -1950,8 +1980,8 @@ The playlist has to list the whole recording. A DVR serves that for a recording 
 
 - A TrueHD or DTS channel records its original audio, while playback listens to the bridged FLAC rendition.
 - A file cut short by a crash or a kill is still playable up to where it stops. That is why the container is MPEG-TS and not fragmented MP4.
-- The file starts at the first video keyframe after the call, so it begins on a decodable picture, not mid-GOP.
-- It follows the source, not the playhead. Pausing, or scrubbing back inside the DVR window, does not interrupt it.
+- The file starts at the first video keyframe after the call, so it begins on a decodable picture, not mid-GOP. With `from` it starts at the keyframe at or before that point instead.
+- It follows the source, not the playhead. Pausing, or scrubbing back inside the DVR window, does not interrupt it. The source is read ahead of the playhead, so a stopped file runs a few seconds past the picture the viewer saw last.
 
 **Which routes can record.** Only the two where the engine owns the byte path:
 
@@ -1967,7 +1997,7 @@ The way out is the one under [Where the token rotates](#live-the-retune-request)
 
 **The two reporting channels are separate.** One failure is never reported through both.
 
-- Thrown from `startRecording(to:)`: conditions a host can act on before anything is written. `.notLive`, `.unsupportedRoute`, `.alreadyRecording`, `.cannotCreateFile`, `.noStreamsToCopy`.
+- Thrown from `startRecording(to:)` and `startRecording(to:from:)`: conditions a host can act on before anything is written. `.notLive`, `.unsupportedRoute`, `.alreadyRecording`, `.cannotCreateFile`, `.noStreamsToCopy`, and `.lookbackUnavailable` for a `from` the engine no longer holds.
 - Published through `$recordingState` as `.failed`: conditions that only show up while writing, long after the call returned. `.diskFull`, `.writeFailed`, `.writeTooSlow`.
 
 **`.writeTooSlow`: the engine drops the recording, not the picture.** Writes go into a bounded queue that is drained off the demux thread. When that queue fills, the recording ends and says so. Otherwise the demux thread would wait on a slow disk and stall playback, and the engine does not make that trade.
@@ -1986,19 +2016,42 @@ The way out is the one under [Where the token rotates](#live-the-retune-request)
 - A `startRecording(to:)` issued in that moment waits for it first. If a `stopRecording()` or a new `load()` overtakes that wait, the start throws `CancellationError` and records nothing.
 - A stop that lands while the writer is already tearing itself down after a failure (`.writeTooSlow`, `.diskFull`, `.writeFailed`) waits for that teardown and publishes the failure, not `.ended`.
 
-**Not implemented: recording from the start of what is already buffered.** A recording begins at the call, not at the back of the DVR window.
+### Recording from behind the edge (AE#1257)
 
-- On `.loopback` the retained media is remuxed fMP4 with **bridged** audio, not source packets. Prepending it would give one file whose audio codec changes in the middle.
-- On `.software` the packet ring does hold source packets. But one API that works on one route and not the other is worse than not offering it.
+`startRecording(to:from:)` starts the file at a point the viewer has already seen. A viewer rewinds 20 seconds after a goal, presses Record, and the goal is in the file.
 
-If you need it, say so on the tracker instead of working around it.
+```swift
+// at load
+var options = LoadOptions(isLive: true)
+options.recordingLookbackSeconds = 120
+
+// when Record is pressed
+try await engine.startRecording(to: fileURL, from: engine.currentTime)
+```
+
+`from` is on the session axis, the one `currentTime`, `seekableLiveRange` and `seek(to:)` use. The file starts at the video keyframe at or before it (any packet on an audio-only channel). It then continues live with no gap and no repeated packet. It is still a stream copy of the source packets, so the original audio stays.
+
+**It needs `LoadOptions.recordingLookbackSeconds`.** The DVR buffers cannot serve this. On `.loopback` they hold remuxed fMP4 with bridged audio, not source packets. So the engine keeps a separate lookback of source packets, fed by the same tap the recording uses.
+
+- The cost is a second write of every source packet, into a ring of files in the temp directory. That costs disk writes at the channel's bitrate and about `recordingLookbackSeconds` of it on disk. With 0, the default, nothing is kept and nothing is written.
+- The tap only copies a packet into memory. The ring writes to disk on its own queue, so playback never waits on it. If the disk falls far behind, the ring throws its history away and logs a `[Recording] lookback cleared` line.
+- The lookback starts empty at the load, at every source reopen (`liveSourceReset`, `reloadAtCurrentPosition`, a background return) and at every timestamp seam (a program boundary, a PTS rollback). So a file never spans a jump. After an SSAI ad break, for example, it reaches back only to the end of the break.
+- A timestamp that jumps more than 10 s ahead counts as a seam too. A network outage after which the source's clock simply ran on therefore empties the lookback as well.
+- The writer copies the lookback first and then catches up with the packets that arrived meanwhile, from the same ring, before it takes live packets directly. A long lookback on a high-bitrate channel therefore never fills the live queue and never ends the recording as `.writeTooSlow`.
+
+**A `from` the lookback no longer holds throws `.lookbackUnavailable(earliestSessionSeconds:)`** before anything is written. The value is the earliest point a recording can start from now, on the same axis as `from`, so a host can offer it or retry with it. It is nil when the lookback is off or still empty.
+
+**A `from` at or past the newest packet** starts like `startRecording(to:)`, at the next keyframe.
+
+**A stop right after the start** may come while the writer is still copying the lookback. The copy stops there and the live packets queued behind it are dropped, so the file ends where the copy stopped instead of jumping over a hole.
 
 ## Picture, layers and PiP
 
 | Symbol | Notes |
 | --- | --- |
 | `videoGravity` | Fill mode of whichever layer is mounted (`AVPlayerLayer` or the software display layer). Settable; this is the aspect-fit / aspect-fill control. |
-| `setFillPictureArea(_:animated:)`, `fillPictureArea` | Zooms the picture so a part of it covers the bound view: the fill for a film whose black bars are painted into the frame. See [Filling past bars in the picture](#filling-past-bars-in-the-picture). |
+| `setFillPictureArea(_:scaling:animated:)`, `fillPictureArea`, `fillPictureScaling` | Zooms the picture so a part of it covers (or fits) the bound view: the fill for a film whose black bars are painted into the frame. See [Filling past bars in the picture](#filling-past-bars-in-the-picture). |
+| `declaredCleanAperture` | The part of the frame the native route's init segments declare as a clean aperture for `LoadOptions.declaredPictureArea`, or nil. See [Declaring the picture area to AVKit](#declaring-the-picture-area-to-avkit). |
 | `PictureFillGeometry` | The zoom as plain math, for a host that renders through AVKit or lays overlays out against the zoomed picture. Same section. |
 | `AetherStillView`, `bindStillView(_:)`, `unbindStillView(_:)` | Holds the outgoing picture across the item swap of an audio switch, for a host that renders the native path through AVKit rather than `AetherPlayerView`. See [Held pictures across an audio switch](#held-pictures-across-an-audio-switch). An `AetherStillView` is also the surface for `holdOutgoingPicture(on:)`. |
 | `heldPictureFrameWaitSeconds` | The longest a native audio switch waits for the outgoing frame it holds. Default 0.5 s. See [Held pictures across an audio switch](#held-pictures-across-an-audio-switch). |
@@ -2015,6 +2068,7 @@ If you need it, say so on the tracker instead of working around it.
 | `backgroundPlaybackEnabled`, `backgroundTeardownGraceSeconds` | Background audio policy. See note 2. |
 | `presentationAxisMap` | `PresentationAxisMap`: `sourceSeconds(forItemSeconds:)`, `itemSeconds(forSourceSeconds:)`, `shiftSeconds(atItemSeconds:)`, `seams` (each a `PresentationAxisMap.Seam` of `itemSeconds` and `shiftSeconds`), `isEmpty`. Readable off the main actor. See note 3. |
 | `setNativeVideoFrameTimeObserver(_:)` | Takes a `NativeVideoFrameTimeObserver`, called per muxed frame on both axes (`NativeVideoFrameTime`: `source`, `item`, `segmentIndex`, `isKeyframe`, `epoch`). Runs on the producer pump thread in **decode** order, so `source` is not monotonic under B-frames. `epoch` rises process-wide. |
+| `setVideoPacketMetadataObserver(_:)` | Takes a `VideoPacketMetadataObserver`, called per muxed video packet on the native path with a `VideoPacketMetadata`: `sourceSeconds`, `isKeyframe`, `doviRPU` (the HEVC type 62 NAL unit with its header, still escaped) and `hdr10Plus` (the T.35 payload from the country code), read as the producer's pump receives the packet, before the Profile 7 conversion, the RPU gap fill and `hdr10PlusHandling` stripping (a frame the file gives no RPU reads nil; under the FEL curve fold the RPU is kept as read, and the packets the fold already buffered when the observer is installed mid-session are not reported), plus the producer `epoch`. Both payloads are read from H.264 / HEVC only (the RPU from HEVC), so an AV1 source, Dolby Vision Profile 10 included, reports nil in both. Reported once each packet is muxed. Runs on the producer pump thread in decode order; a restarted producer reports a re-read range again under a newer epoch. Survives restarts and outlives a `load()`; nil removes it. Hand the RPU to libdovi only after the host's own checks, as the engine does with `DoviRpuGuard`. |
 | `setSoftwareVideoFrameTimeObserver(_:)`, `softwarePresentationTimebase` | The software-path equivalent: a `SoftwareVideoFrameTimeObserver` over `SoftwareVideoFrameTime` (`presentation`, `generation`), in ascending presentation order, on the same axis as the cues. `generation` moves on every renderer flush. |
 
 1. **Source size.** On `.remoteBypass` it comes from AVPlayer's item video track once that resolves, so it is the delivered size. The ratio is 1 on square pixels, and on a declared ratio the engine refuses (#290); it is never a guess. On the paths that draw, prefer what is on screen (`softwareDisplaySize`, `AVPlayerLayer.videoRect`) over recomputing it from these.
@@ -2025,28 +2079,55 @@ If you need it, say so on the tracker instead of working around it.
 
 ### Filling past bars in the picture
 
-`setFillPictureArea(_:animated:)` makes a chosen part of the picture cover the bound `AetherPlayerView`. Use it for a 2.39 film delivered as a 16:9 file with the bars painted in. `.resizeAspectFill` finds nothing to crop there, because the raster already matches the screen. nil turns it off and `videoGravity` applies again.
+`setFillPictureArea(_:scaling:animated:)` makes a chosen part of the picture cover the bound `AetherPlayerView`, or with `.fit` fill as much of it as it can without cropping. Use it for a 2.39 film delivered as a 16:9 file with the bars painted in. `.resizeAspectFill` finds nothing to crop there, because the raster already matches the screen. nil turns it off and `videoGravity` applies again.
 
 - **The area** is normalized to the frame, 0...1 with the origin top-left. It is usually a `PictureArea.rect` from [Finding the picture area](#finding-the-picture-area). The full frame `(0, 0, 1, 1)` gives exactly what aspect fill gives.
+- **`scaling`** picks how far it zooms. `.cover` (the default) zooms until the area covers the view on both axes and crops what sticks out. `.fit` zooms only until the area touches the view on one axis, so nothing of it is cut off. On the other axis the view shows what lies past the area in the frame. For a detected area those are the painted bars, for a hand-picked area it can be real picture.
+- **When to use `.fit`.** A phone is narrower than a 2.39 film. `.cover` cuts the sides of a 2.39 band there, and `.fit` keeps its full width. The full frame with `.fit` is plain aspect fit. With no area the scaling reads `.cover` again.
 - **How it draws.** While an area is set, the engine's layers lay out aspect-fit and the view zooms them with one sublayer transform. That moves the video, the Dolby Vision FEL overlay and a held still together. The view clips the overflow. The native plane is read off `AVPlayerLayer.videoRect`, the software one off `softwareDisplaySize`, and both are followed as they change.
 - **Picture in Picture** turns the zoom off while a PiP fit shapes the layer, because the system window copies the layer's own geometry.
 - **`animated: true`** eases the change over 0.35 s. Use it when a result arrives mid-playback and nothing should jump.
 - **It outlives a load**, like `videoGravity`. A host clears or replaces it on an item switch, or the next title inherits the zoom.
 - **While the picture size is unknown** (a held still across a rebuild, a reused native item before its first frame), the zoom stays as it was instead of dropping to the letterboxed picture.
 
-`PictureFillGeometry` is the same zoom as plain functions, all top-left based:
+`PictureFillGeometry` is the same zoom (cover or fit) as plain functions, all top-left based:
 
-- `coverTransform(presentationSize:area:bounds:)` and `coverTransform(plane:area:bounds:)` give the scale about the centre of `bounds` that makes the area cover it.
-- `planeRect(presentationSize:area:bounds:)` says where the whole picture lands afterwards. A host lays bitmap subtitles out against it.
-- `changesPicture(presentationSize:area:bounds:)` is false when the area already covers the screen, so a host can grey out its control.
+- `transform(presentationSize:area:bounds:scaling:)` and `transform(plane:area:bounds:scaling:)` give the scale about the centre of `bounds` that makes the area cover or fit it. `coverTransform(...)` is the same with `.cover`.
+- `planeRect(presentationSize:area:bounds:scaling:)` says where the whole picture lands afterwards. A host lays bitmap subtitles out against it.
+- `changesPicture(presentationSize:area:bounds:scaling:)` is false when the zoom would change nothing (the area already covers, or already fits, the screen), so a host can grey out its control. `scaling` defaults to `.cover` in both.
 - `sublayerTransform(_:bounds:anchorPoint:yUp:)` re-expresses the transform for a layer with another anchor, or a y-up macOS backing layer.
 
-A host that renders the native path through `AVPlayerViewController` applies `coverTransform` to AVKit's own `AVPlayerLayer`. The engine's property does not reach that layer.
+A host that renders the native path through `AVPlayerViewController` applies `transform(plane:area:bounds:scaling:)` to AVKit's own `AVPlayerLayer`. The engine's property does not reach that layer.
 
 ```swift
-engine.setFillPictureArea(area.rect, animated: true)   // zoom past the bars
-engine.setFillPictureArea(nil)                          // back to videoGravity
+engine.setFillPictureArea(area.rect, animated: true)                 // zoom past the bars
+engine.setFillPictureArea(area.rect, scaling: .fit, animated: true) // keep the whole area visible
+engine.setFillPictureArea(nil)                                        // back to videoGravity
 ```
+
+### Declaring the picture area to AVKit
+
+`LoadOptions.declaredPictureArea` tells the native route which part of the frame is picture. The init segment then carries it as a clean aperture (a `clap` box), and AVPlayer presents only that part. A 2.39:1 film painted into 1920x1080 reports a `presentationSize` of 1920x816, so AVKit letterboxes it itself, and the tvOS double-tap, the Tap-to-Zoom setting and `.resizeAspectFill` have real bars to remove. Picture in Picture and AirPlay size to it too. The bitstream is not touched.
+
+Use it when the host renders through `AVPlayerViewController` and wants AVKit's own zoom. `setFillPictureArea` is the other way: it zooms the engine's own view and leaves AVKit's gravity out of it.
+
+```swift
+var options = LoadOptions()
+options.declaredPictureArea = area.rect   // a PictureArea from PictureAreaScanner, or the host's own measurement
+try await engine.load(url: url, options: options)
+let shown = engine.declaredCleanAperture  // nil: the engine declared nothing for this source
+```
+
+- **The area** is normalized like `PictureArea.rect`, 0...1 with the origin top-left. It has to be known before the load. The engine's own `PictureAreaScanner` only answers after playback started, and changing the box mid-session would change the presentation size, so a scanner result goes in with the next load or `reloadAtCurrentPosition(applying:)`.
+- **The crop is centred.** Each axis keeps the thinner of its two bars on both sides, so the box carries no offset. tvOS applies a `clap` offset with the opposite sign to the spec and to macOS, and a centred box shows the same lines on both. An area off centre is therefore cropped less than asked, never more.
+- **Even lines, no slivers.** Each bar is rounded down to an even count, and an axis whose bars are under 1% stays whole. An area under 25% of an axis is read as a bad measurement and declares nothing.
+- **SDR only.** PQ, HLG and Dolby Vision get no box, because AVFoundation squeezes the whole frame into an HDR aperture instead of cropping (AE#1094).
+- **The source wins.** A source with a crop of its own (an MP4 `clap`, an exported conformance window) keeps it, and the 3840x2176 padding route on newer Apple TVs keeps its 2160 crop.
+- **Every init of the session carries the same box**: segments after a seek and the I-frame rendition. Scrub previews keep the full frame.
+- **VOD only.** A live init can be rebuilt mid-session from bare parameter sets that carry no colour or crop, so the HDR rule could not hold there.
+- **Not on the software path or `nativeRemoteHLS`**, which mux nothing. `declaredCleanAperture` reads nil there.
+- **`$declaredCleanAperture`** publishes the box that was written, normalized to the coded frame. It is set when a native session is installed and cleared when it goes, so a host that zooms AVKit's layer can follow it across reloads. The log names it: `AE#1260 clap declares 1920x816 of 1920x1080`.
+- **With `setFillPictureArea`.** The host keeps giving its fill area in full-frame coordinates. Under a declared box the engine moves it into the presented picture before zooming its own view, so nothing is cropped twice. A host that applies `PictureFillGeometry` to AVKit's layer itself does the same move: AVKit's `videoRect` now describes only the aperture.
 
 ### Held pictures across an audio switch
 
@@ -2751,7 +2832,7 @@ What the values mean:
 
 **Direct `HLSVideoEngine` users** may call `sessionCacheStatus()` off the main thread, and receive lifecycle updates through `onSessionCacheStatusChanged`. `stop(reason:)` records the cleanup reason; the existing zero-argument `stop()` and its callback type remain available.
 
-**Cost and cleanup.** The engine reads its in-memory byte count off the main thread at the existing telemetry rate, without listing files on the UI thread. A successful cleanup removes the whole session UUID directory. A bounded sweep removes abandoned session directories: segment caches under `aether-segments/` and disk packet spools under `aether-software-packets/`, once they are an hour old and no live owner holds their marker. Each lives in a folder of its own, so the sweep lists only that folder, never the whole temporary directory, which a non-sandboxed process shares with every other process of the user. It runs off the caller's path when an `AetherEngine` is created and at every `load()`, whatever its route (AE#1148), at most once every ten minutes. A new segment cache or disk spool runs the same sweep. The sweep never takes over their bytes, and it is no offline or cross-launch cache. The one exception within a process is the opt-in [kept segment cache](#keeping-the-segment-cache-across-a-stop).
+**Cost and cleanup.** The engine reads its in-memory byte count off the main thread at the existing telemetry rate, without listing files on the UI thread. A successful cleanup removes the whole session UUID directory. A bounded sweep removes abandoned session directories: segment caches under `aether-segments/` and disk packet spools under `aether-software-packets/`, once they are an hour old and no live owner holds their marker. Each lives in a folder of its own, so the sweep lists only that folder, never the whole temporary directory, which a non-sandboxed process shares with every other process of the user. It runs off the caller's path when an `AetherEngine` is created and at every `load()`, whatever its route (AE#1148), at most once every ten minutes. A folder that does not exist yet counts as nothing to sweep, not as a failure. A new segment cache or disk spool runs the same sweep. The sweep never takes over their bytes, and it is no offline or cross-launch cache. The one exception within a process is the opt-in [kept segment cache](#keeping-the-segment-cache-across-a-stop).
 
 ### Whole-session segment storage admission
 
@@ -2892,6 +2973,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `softwareDVRRetention` | nil | Opts the software live spool into `SoftwareDVRRetentionOptions` (`startupMaximumBytes`, `playbackCushionBytes`, `playbackCushionSeconds`), and with that into `setSoftwareLiveDVRLimits`. nil keeps the default spool. |
 | `clampsLiveResumeToWindow` | true | Whether `play()` may move a behind-live playhead by itself: a snap to the edge on a live-only source more than 45 s behind, or a landing above the retained floor when a DVR window has slid past it. `false` hands the whole decision to the host, which then also owns the eviction case. |
 | `liveEdgeCushionSeconds` | nil | How far behind the live edge a live session plays, in seconds. See [`liveEdgeCushionSeconds`](#liveedgecushionseconds). |
+| `recordingLookbackSeconds` | 0 | Seconds of source packets kept so `startRecording(to:from:)` can start behind the edge. 0 keeps nothing. See [Recording from behind the edge](#recording-from-behind-the-edge-ae1257). |
 | `liveJoinsAtPlaylistStart` | false | Joins a live HLS ingest at the oldest segment its playlist lists instead of near the edge, for "start from the beginning" on a recording in progress. See [Starting a recording in progress from its beginning](#starting-a-recording-in-progress-from-its-beginning). |
 | `liveJoinStartsImmediately` | true | Cuts AVPlayer's stall-avoidance wait short once at the live join, on an item that has reached `readyToPlay`, over a buffer that is non-empty and at least 1.5 s deep (AE#684). No host can reach this join wait otherwise. See [The tail after the first serve](#the-tail-after-the-first-serve-and-which-signal-survives-it). |
 | `liveRebufferResumeSeconds` | nil | Ends a mid-stream rebuffer of a live session on the AVPlayer paths with `playImmediately` once this many seconds stand buffered ahead, and publishes the value as `rebufferProgress.targetSeconds` (AE#1168). Never for the join, a seek or a pause. Ignored for VOD and on the software path. Lowered to 1 s under the forward buffer when it would not fit. A resume on a thinner cushion can stall again sooner. See [Rebuffer progress](#rebuffer-progress). |
@@ -2951,6 +3033,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `omitCriteriaColorExtensions` | false | Diagnostic lever: leave colour out of `AVDisplayCriteria` so AVPlayer re-reads it from the bitstream. |
 | `keepDvh1TagWithoutDV` | false | Diagnostic lever: force dvh1 tags and a master playlist regardless of display capability. |
 | `stereoPresentation` | `.automatic` | How a 3D source is presented where the system shows stereo. See [`stereoPresentation`](#stereopresentation). |
+| `declaredPictureArea` | nil | The part of the frame that is picture, for a film with bars painted in. On SDR the native route declares it as a clean aperture (`clap`), so AVKit's own zoom works (AE#1260). See [Declaring the picture area to AVKit](#declaring-the-picture-area-to-avkit). |
 
 ### Dolby Vision
 
@@ -2958,6 +3041,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | --- | --- | --- |
 | `dolbyVisionHandling` | `.automatic` | A `DolbyVisionHandling`. `.baseLayerOnly` presents the HDR10 / HLG base layer of a Dolby Vision source, and leaves Dolby Vision out of the container on every display. `.baseLayerOnlyForProfile7` does that for Profile 7 sources only (AE#1157). See [`dolbyVisionHandling`](#dolbyvisionhandling). |
 | `forceDolbyVisionOnNonDVDisplay` | false | **Experimental (AE#455).** Serve an HEVC Profile 8.1 source as Profile 5 on a display with no Dolby Vision of its own. See [`forceDolbyVisionOnNonDVDisplay`](#forcedolbyvisiononnondvdisplay). |
+| `hdr10PlusHandling` | `.keep` | An `HDR10PlusHandling`. `.strip` removes HDR10+ from an H.264 / HEVC source, so the stream presents, and `videoFormat` reads, as plain HDR10. The native path drops the ST 2094-40 SEI messages (other messages in the same SEI unit stay) and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data before muxing, the I-frame playlist included. The software host attaches no HDR10+ to its frames (any codec). On the native path other codecs pass unchanged, so an AV1 source keeps its HDR10+ OBU metadata and still reads `.hdr10Plus`. A `nativeRemoteHLS` session plays the origin's segments as they are, so nothing is stripped there. Dolby Vision RPUs and the static HDR10 metadata are untouched. It also keeps `preferHDR10PlusOverForcedDolbyVision` from yielding. Correctable. A change rebuilds the session, and the HDR10+ label the old session found is dropped until the new one finds HDR10+ again. See [formats.md › Removing HDR10+](formats.md#hdr10-dynamic-metadata). |
 | `preferHDR10PlusOverForcedDolbyVision` | false | Sodalite#245. A source that carries HDR10+ skips the `forceDolbyVisionOnNonDVDisplay` route and keeps its HDR10+. Set it when the panel takes HDR10+. See [`preferHDR10PlusOverForcedDolbyVision`](#preferhdr10plusoverforceddolbyvision). |
 | `preferDualLayerDolbyVision` | false | Opt in to composing Profile 7 FEL sources on the GPU. Not recommended for a distributed app. See [`preferDualLayerDolbyVision`](#preferduallayerdolbyvision). |
 | `foldsDolbyVisionFEL` | true | With the `DolbyVisionFelCurves` trait: fold a Profile 7 FEL source's enhancement layer into the Profile 8.1 RPU's luma curve. False keeps the plain conversion and its start speed (#1018). Ignored without the trait. See [dolby-vision-fel.md §7](dolby-vision-fel.md#7-curve-fold-on-the-native-route). |
@@ -2973,6 +3057,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `escalatesToSoftwarePath` | `true` | Whether a failing native session may be rebuilt once on the software path (AE#561). `false` surfaces the failure as `.error` instead, for a host with its own fallback ladder (AE#629). Correctable. See the note below. |
 | `upscalesLowResolutionVideo` | false | Opt in to upscaling SDR video below 1080p to the display's native pixel size (#846). See [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo). |
 | `upscalesFullHDVideo` | false | Opt in to upscaling SDR 1080p video to the display with Lanczos-3. See [`upscalesFullHDVideo`](#upscalesfullhdvideo). |
+| `ewaLanczos` | nil | An `EWALanczosSettings`: run a Lanczos plan whose ratio repeats (1080p and 720p to 4K) as libplacebo's EWA Lanczos (one radial pass) instead of the separable Lanczos-3. nil keeps the separable one. See [`ewaLanczos`](#ewalanczos). |
 | `upscaleScaler` | `.automatic` | The scaler that upscale stage runs. `.lineArt` is a 2x line-art network for animation that also takes 1080p and 10-bit SDR (AE#1039). See [`upscaleScaler`](#upscalescaler). |
 | `videoProcessing` | nil | A `VideoProcessingOptions`: tone map HDR10 titles brighter than the display to its peak (#957). nil is off. See [`videoProcessing`](#videoprocessing). |
 | `deinterlaceMode` | `.auto` | A `DeinterlaceMode` for the software path: the Metal / VideoToolbox graph with a CPU bwdif fallback, or `.software` to force the CPU path. |
@@ -2997,7 +3082,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 #### `httpHeaders` scoping
 
 - **On the plain `nativeRemoteHLS` bypass**, AVFoundation itself sends the headers to every host the playlists name (variants on other hosts, segments and `EXT-X-KEY` URIs), and carries them across 302 redirects. So credential headers there reach every such host, and the engine cannot narrow that. A credential that must not reach every host a playlist names should not go in `httpHeaders` on the bypass.
-- **On the routes the engine fetches itself**, the per-origin credential scoping described for `HLSLiveIngestReader` applies: the ingest, the disc reader, the origin relay, the subtitle proxy, the audio tap and the live subtitle renditions.
+- **On the routes the engine fetches itself**, the per-origin credential scoping described for `HLSLiveIngestReader` applies: the ingest, the disc reader, the origin relay, the remote-HLS stand-in, the audio tap and the live subtitle renditions.
 
 #### `maxConcurrentSourceRequests`
 
@@ -3150,7 +3235,7 @@ Off by default. The session's own open then passes over a Matroska source's atta
 
 - **`fontAttachments` and a Matroska cover arrive after `load()` returns.** Both are `@Published`, so observe `$fontAttachments` (and `$metadata` for the cover) instead of reading them once at load. A host that keeps the fonts in a per-title cache can render with that cache at once and refresh when the list lands.
 - **The second reader shares the link with playback.** It starts once the first frame is up and playback holds 15 s ahead, or everything is buffered (it waits at most 10 s for that after the first frame, and up to 30 s for the first frame itself; a source without a picture skips that part). It reads the attachments in one pass, so they take longer than at open: 16.4 s instead of 11.5 s for the 94 MB above. Playback did not stall meanwhile.
-- **On the software path the cushion depends on `bufferedPosition`,** which before AE#1202 stopped at the first audio timestamp jump of a Matroska file. The wait then always ran its full 10 s. It now reads the real read-ahead, so on a fast link the fonts land about a second after the first frame on both paths.
+- **On the software path the cushion depends on `bufferedPosition`,** which before AE#1202 stopped at the first audio timestamp jump of a Matroska file. The wait then always ran its full 10 s. It now reads the real read-ahead, so on a fast link the fonts land about a second after the first frame on both paths. AE#1246 closed the same stall for FLAC audio, whose blocks do not fit whole milliseconds.
 - **`readsContainerAttachmentsAtFirstFrame` skips that wait.** The second reader then opens right after the first frame (still up to 30 s for the frame itself). The first frame is not delayed, because the session's own open still passes over the attachments, but the read now shares the link with the thinnest part of the startup. It is meant for a host that draws ASS with the embedded fonts on a slow link, where the default can leave the signs of the first 10 s in a fallback font. No effect where the read happens at open or not at all.
 - **It runs on every Matroska source,** because only an open can tell whether a file has attachments. On a file without them it costs two requests and about 390 KB (the head and a 64 KB tail read), 92 ms in the measurement above.
 - **It follows the session's requests.** It uses the session's header store, so a token rotated through `updateRequestHeaders(_:)` reaches it, and it does not start on an origin that has dropped to one request at a time since the load (`[Attachments] skipped: ...`).
@@ -3385,6 +3470,7 @@ Many Profile 8.1 remuxes also carry HDR10+ in their HDR10 base layer. The forced
 - **Why it is the host's call.** tvOS cannot report whether the panel takes HDR10+ (`AVPlayer.HDRMode` has no such value). On a panel with static HDR10 only, this option gives up the Dolby Vision composition for exactly the sources that carry HDR10+.
 - **Scope.** Read only where the forced route would apply: no Dolby Vision on the display, HEVC Profile 8.1 or 7, `dolbyVisionHandling == .automatic`.
 - A tuning field. A rebuild through `reloadAtCurrentPosition(applying:)` also counts HDR10+ that playback has seen since, so turning it on mid-session takes effect.
+- **With `hdr10PlusHandling = .strip`.** The session removes the HDR10+ it would yield to, so the option has no effect. The head scan is skipped and the forced route stands.
 
 #### `preferDualLayerDolbyVision`
 
@@ -3416,7 +3502,7 @@ A Profile 7 MEL source, and anything the device cannot decode twice in real time
 
 - With `objectAudioRendering` off (the default), an E-AC-3 (JOC) track plays as its channel-bed core (5.1 or 7.1), without the objects.
 - With `objectAudioRendering` set (and the object-audio traits built in), TrueHD Atmos and DTS:X are rendered into the bed, PCM or APAC as the option picks ([Atmos on the receiver](formats.md#atmos-on-the-receiver-tvos)).
-- E-AC-3 JOC goes to the renderer compressed. On tvOS with a PCM bed, the system's Atmos decoder turns it into the bed instead, because the renderer plays compressed JOC silently there.
+- E-AC-3 JOC goes to the renderer compressed. With a PCM bed the system's Atmos decoder turns it into the bed instead: on tvOS always, because the renderer plays compressed JOC silently there, and on iOS and macOS under a shaping that runs on the bed, because the compressed stream has no PCM to shape.
 
 **The display is not consulted.** With the flag on and a display that does not take Dolby Vision, the route is still taken. The composed full-FEL picture is presented with its attached metadata, and how tvOS presents it is up to the platform. (The native route would have played the HDR10 base layer there.) The audio notes above apply there too.
 
@@ -3463,9 +3549,14 @@ The load logs `DV P7 dual-layer: AVPlayer-output route (...)` after the usual `D
 
 Opt in to upscaling SDR video below 1080p (coded width under 1920 and height under 1080) to the display's native pixel size (#846).
 
-**How.** Such a source routes through `SoftwarePlaybackHost`. Each decoded frame runs VideoToolbox low-latency super resolution where the device and frame size allow it. Then MetalFX spatial scaling fits it, at the source's display aspect, into the display, never beyond it. Needs tvOS / iOS / macOS 26. Status is published as `$activeUpscale`.
+**How.** Such a source routes through `SoftwarePlaybackHost`. What scales it depends on its size. Needs tvOS / iOS / macOS 26. Status is published as `$activeUpscale`.
 
-Without MetalFX spatial scaling (tvOS before 27.2, or a GPU without it), the stage starts on its VideoToolbox-only step, and the display scales the rest. This is logged as `[Upscale] MetalFX unavailable on this device, starting ML only` and published with `degraded` true. A plan with no VideoToolbox pass is then not taken.
+- **SD** (at most 1024 wide and 576 tall: DVD, SD broadcast, 960x540). Each decoded frame runs VideoToolbox low-latency super resolution where the device and frame size allow it. Then MetalFX spatial scaling fits it, at the source's display aspect, into the display, never beyond it.
+- **Above SD** (720p, and anything else wider than 1024 or taller than 576, below 1080p). Lanczos-3 straight to the display, as [`upscalesFullHDVideo`](#upscalesfullhdvideo) does for 1080p, or EWA Lanczos where [`ewaLanczos`](#ewalanczos) is set. `UpscaleStatus.scaler` reads `.lanczos` (AE#1229).
+
+Why the split: measured on 13 scenes, one 4K frame each, brought down and scaled back to 4K, VMAF NEG on an M1 ([measurements › Which scaler below 1080p](measurements.md#which-scaler-below-1080p-ae1229)). At 720p the super-resolution chain scored far below Lanczos-3 (63.7 against 83.6 clean, 58.0 against 67.3 after x264 CRF 20), because its 1.5x pass sharpens past the picture and leaves halos, and it costs ten times as much. At SD it is the other way round on real material: on MPEG-2 compressed DVD frames it scored 49.2 against 46.0, since it smooths the compression damage that Lanczos keeps.
+
+Without MetalFX spatial scaling (tvOS before 27.2, or a GPU without it), the stage starts on its VideoToolbox-only step, and the display scales the rest. This is logged as `[Upscale] MetalFX unavailable on this device, starting ML only` and published with `degraded` true. A plan with no VideoToolbox pass is then not taken. This is SD only: above SD the Lanczos stage needs no MetalFX.
 
 **Not taken** for these; they keep their usual route:
 
@@ -3476,7 +3567,7 @@ Without MetalFX spatial scaling (tvOS before 27.2, or a GPU without it), the sta
 - an OS before 26
 - a source whose coded size is unknown
 - a plan the stage switched itself off for earlier in the process (see below)
-- under the default `.automatic` scaler, a source that is not 8-bit 4:2:0, 10-bit SDR included (see [`upscaleScaler`](#upscalescaler))
+- under the default `.automatic` scaler, an SD source that is not 8-bit 4:2:0, 10-bit SDR included (see [`upscaleScaler`](#upscalescaler)). Above SD the Lanczos stage takes 10-bit too.
 
 The load logs one `[Upscale] taken: <source> -> <target> (<stages>)` / `[Upscale] not taken (<reason>)` line either way.
 
@@ -3485,6 +3576,7 @@ The load logs one `[Upscale] taken: <source> -> <target> (<stages>)` / `[Upscale
 - **Building.** The stage is built off the main thread, because starting VideoToolbox super resolution loads its model on the Neural Engine (about 4 s cold on Apple TV). Until it is ready, frames are delivered as decoded. This is logged once as `[Upscale] passing frames through: stage still building`, then `[Upscale] stage built in ... ms`. A stage that cannot be built switches itself off like a failing one (`disabledReason` `stage not built: ...`).
 - **Overrun.** The frame budget is 90% of the frame interval, measured over 48 frames. The time counted is how long each frame holds the decoder's thread: the stage keeps two frames on the GPU at once ([architecture-software.md › Two frames in flight on the GPU](architecture-software.md#two-frames-in-flight-on-the-gpu)).
   - It is that generous because the GPU lowers its clock until a steady load fills most of the interval. On an A15, work that takes 14 ms back to back reads 32 ms at 24 fps. A stricter budget would trip on the clock, not on a stage that really falls behind.
+  - After a pause, a seek or a stall (more than 1.5 s between two frames) the next 96 frames do not count, for a stage that kept up before it. The GPU comes back from a pause at a low clock: on an Apple TV 4K (A15) the line-art stage that had settled at 21 to 28 ms a frame read 48 to 57 ms right after a 35 s pause, and fell back to Lanczos. A stage that was over budget before the gap gets no warm-up, so stalls it causes itself cannot keep it from being judged. Logged as `[Upscale] ... s without a frame (pause, seek or stall): ...`.
   - A sustained overrun first drops MetalFX where VideoToolbox super resolution also runs. This is logged once as `[Upscale] degraded: ...` and published as `UpscaleStatus.degraded`.
   - The overrun is remembered for the process. A later session or in-session rebuild that is at least as heavy and as fast starts without MetalFX.
 - **In the background (iOS).** iOS refuses GPU work while the app is in the background. Such a frame is delivered as decoded and is no failure (logged once as `[Upscale] GPU work not permitted in the background, passing frames through`).
@@ -3516,9 +3608,91 @@ Opt in to upscaling SDR 1080p video to the display's native pixel size, with Lan
 
 **With both options on**, the source's size picks the scaler (`UpscaleSizePolicy`): a `.lineArt` title keeps line art up to 1080p, anything larger than 720p gets Lanczos (also a cropped 1080p the automatic scaler would otherwise take with MetalFX), and the rest gets `upscaleScaler`. A size change mid-stream (an adaptive ladder, a live channel moving between 720p and 1080i) picks again by the same rule, unless an overrun already moved the stage down a rung.
 
-**How it behaves.** The same stage as the low-resolution one, with the same budget, logs and switch-off. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (Lanczos)`, and `UpscaleStatus.scaler` is `.lanczos` with `mlScale` nil. A Lanczos stage that overruns has nothing below it and switches off.
+**How it behaves.** The same stage as the low-resolution one, with the same budget, logs and switch-off. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (Lanczos)`, and `UpscaleStatus.scaler` is `.lanczos` with `mlScale` nil. A Lanczos stage that overruns has nothing below it and switches off. With `ewaLanczos` set it runs EWA Lanczos instead, which falls back to this one (see [`ewaLanczos`](#ewalanczos)).
 
 **Correcting it.** A tuning field like `upscalesLowResolutionVideo`, with the same rule on a custom `IOReader` source: turning it on there is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`, turning it off is honoured in place.
+
+#### `ewaLanczos`
+
+Runs a Lanczos plan (`upscalesFullHDVideo`, `upscaleScaler = .lanczos`, and a source above SD under the default `.automatic` scaler) as libplacebo's EWA Lanczos instead of the separable Lanczos-3, where the ratio repeats. nil, the default, keeps the separable one.
+
+**Where it runs.** Only where EWA runs its fast kernel: a ratio that repeats every 4 outputs or fewer (2x, 3x, 4x, 3/2, 4/3), or a target a snap reaches (below). That covers 1080p and 720p to a 4K display, their scope crops, and 720p to 1080p. Every other plan runs the separable Lanczos-3 from the start, with the option set: SD (720x480, 704x480, 640x480, 720x576), 1440x1080 HDV and any other ratio. EWA there needs the any-ratio kernel, 20 ms a frame for 480p on an Apple TV 4K (A15), past a 60 fps budget, and it scored below Lanczos-3 there (`EWATaps.repeats`). The engine picks again at every size change, so a live channel that moves between an SD subchannel and HD switches with it.
+
+```swift
+LoadOptions(upscalesFullHDVideo: true, ewaLanczos: EWALanczosSettings())        // libplacebo's ewa_lanczos
+LoadOptions(upscalesFullHDVideo: true,
+            ewaLanczos: EWALanczosSettings(filter: .ewaLanczosSharp))          // its high_quality upscaler
+```
+
+**What it is.** EWA ("elliptical weighted average") weighs every source sample inside a circle around the output's position by its distance alone, in one 2D pass. The separable Lanczos-3 runs one pass along the rows and one along the columns, which treats a diagonal edge differently from a level one. EWA treats every direction the same. The kernel is a jinc windowed by a jinc, cut where it falls below 1e-3, with each output's weights normalized to sum to 1 (`EWATaps`, written from the published math).
+
+| `EWALanczosSettings.Filter` | libplacebo name | Radius | Blur | Taps per output at 2x | Own anti-ringing |
+|---|---|---|---|---|---|
+| `.ewaLanczos` (default) | `ewa_lanczos` | 3.2383 | 1 | 30 | none |
+| `.ewaLanczosSharp` | `ewa_lanczossharp` | 3.2383 | 0.98125 | 30 | none |
+| `.ewaLanczos4Sharpest` | `ewa_lanczos4sharpest` | 4.2411 | 0.88451 | 41 | 0.8 |
+
+- `antiringing` (nil, or 0 to 1) is a soft clamp of each output to the range of its taps inside the kernel's first zero. nil is the filter's own value.
+- `sigmoid` (default false) sigmoidizes the luma plane around the scaling, center 0.75 and slope 6.5 as libplacebo, which softens dark halos beside bright edges.
+- Chroma runs the same filter at the chroma plane's size, keeping its siting.
+- `EWALanczosSettings.Filter.libplaceboName` gives the libplacebo name, for a settings screen or a log.
+
+**What it costs.** About the same as the separable Lanczos-3 at 2x and 3x, more at 4/3, and about twelve times as much at a ratio that does not repeat. GPU time per frame on an Apple M1 Max, 10-bit, measured back to back ([measurements › EWA Lanczos](measurements.md#ewa-lanczos-ewalanczos)):
+
+| Source to target | Separable Lanczos-3 | `ewa_lanczos` | `ewa_lanczos4sharpest` |
+|---|---|---|---|
+| 1920x1080 to 3840x2160 | 0.24 ms | 0.24 ms | 0.50 ms |
+| 1280x720 to 3840x2160 | 0.22 ms | 0.22 ms | 1.02 ms |
+| 1916x1036 to 3840x2076 | 0.23 ms | 0.25 ms | 0.49 ms |
+| 1920x1080 to 2560x1440 | 0.14 ms | 0.20 ms | 0.57 ms |
+| 1904x800 to 3840x1612 | 0.18 ms | 2.22 ms | 4.13 ms |
+
+On an Apple TV 4K (A15, tvOS 27.2.1), `runPerFrameBenchmarks`, wall time per frame back to back. EWA costs about twice the separable stage there, unlike on the M1 Max, and still fits a 60 fps budget (15 ms) with room:
+
+| Source to 3840x2160 | Separable Lanczos-3 | `ewa_lanczos` |
+|---|---|---|
+| 1920x1080 | 2.8 ms | 6.0 ms |
+| 1916x1036 (snapped) | | 5.8 ms |
+| 1280x720 | 2.5 ms | 5.3 ms |
+| 720x480 (any-ratio kernel, never picked) | 5.1 ms | 20.3 ms |
+| 1904x800 (any-ratio kernel, never picked) | | 15.9 ms |
+
+**What it scores.** Below the separable Lanczos-3 on every measured scene. `ewa_lanczos` is 0.35 VMAF NEG lower, `ewa_lanczossharp` 0.27 and `ewa_lanczos4sharpest` 1.28 (its anti-ringing costs detail). It is here for its look, the same in every edge direction, and for hosts that offer libplacebo's scalers by name, not for a higher score.
+
+**How it runs** (`EWAPlaneScaler`). One kernel per plane, one pass, no intermediate texture. A threadgroup reads the source samples it needs into threadgroup memory once. Luma runs one lane, CbCr two. Which kernel a plane gets depends on the ratio.
+
+- **A ratio that repeats every 4 outputs or fewer** (2x, 3x, 3/2, 4/3), such as 1080p and 1920x800 to a 4K display, 720p to 4K, 1080p to 1440p. The kernel is generated for the plan, with every tap's weight and offset written into its source, and one thread computes one repeat (a 2x2 block at 2x). It is compiled when the stage is built and kept for the process.
+- **A target a few samples off such a ratio**, at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%. The stage scales at the repeating ratio and centers the picture in the target with a black border. 1916x1036 goes 2x to 3832x2072 inside 3840x2076, a border of 4 and 2 samples. The load logs `[Upscale] EWA Lanczos: 1916x1036 to 3832x2072, centered in 3840x2076 (repeating ratio)`.
+- **Any other ratio** (1904x800 to 3840x1612). One thread per output, with the weights from a table of 1024 entries over the squared distance, interpolated linearly. It costs about ten times the repeating kernel, so a plan never picks EWA at such a ratio (see where it runs). The kernel stays for a GPU whose repeating tile does not fit (below) and for `aetherctl bench`.
+
+Output samples are rounded to the plane's codes and clamped only to the code range, as with the separable stage.
+
+Every kernel dispatches whole threadgroups, so none needs non-uniform threadgroup support (A10X). On a GPU with 16 KB of threadgroup memory (A8, A10X) a repeating plan whose source tile does not fit runs the any-ratio kernel, which takes at most 12 KB. No ratio in the table above needs that. The output is the same either way.
+
+**How it behaves.**
+
+- Same route, sizes and bit depths as `.lanczos`. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (EWA Lanczos: ewa_lanczos)`, and `UpscaleStatus.ewaLanczos` carries the settings.
+- **An overrun falls back to the separable Lanczos-3** on the same geometry for the rest of the session: `[Upscale] degraded: EWA Lanczos over budget (...), falling back to Lanczos`. `UpscaleStatus.ewaLanczos` is then nil and `degraded` true. A host rebuilt in the session (an audio switch, a rebind) starts on the separable stage too. A separable stage that overruns as well switches off.
+- A second overrun is remembered for the process (`EWACostMemory`, counted like line art's, so a GPU clock that dropped during a pause costs one session, not every later one). It counts the work, output samples times the filter's footprint, not the source size: 720p and 1080p to 4K cost about the same, and a wider filter more. A later plan with at least as much work, at a frame rate at least as high, then starts on the separable stage and logs why.
+- **A kernel the device cannot build** (past its thread or threadgroup-memory limits) runs the separable Lanczos-3 instead: `[Upscale] EWA Lanczos not built (...), using Lanczos`. The stage stays on and nothing is remembered as a failure.
+- **A size change mid-stream** that needs a new EWA kernel builds it off the decoder's thread. The kernel compiles the first time a ratio comes up (580 ms on an A15); frames pass through untouched meanwhile.
+- A line-art stage that falls back to Lanczos takes the separable one, since it fell back for cost.
+- A mid-stream size change picks again by the same rule: EWA for a repeating ratio, the separable stage for any other, and the separable stage for the rest of the session once EWA fell back.
+
+**Correcting it.** A tuning field. On a custom `IOReader` source a change is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad` while a Lanczos plan can run, because the rebuild keeps the session's plan.
+
+**Where this differs from libplacebo and FFmpeg.** The filters and their values are libplacebo's. These are the places the stage works differently, and why:
+
+| | libplacebo (mpv, FFmpeg's `vf_libplacebo`) | Here | Why |
+|---|---|---|---|
+| What is scaled | Chroma is upsampled to the luma grid, converted to RGB, and the RGB image is scaled | The Y' plane and the CbCr plane are each scaled straight to the target, which stays 4:2:0 | The display layer takes NV12 / P010. A 4K RGB frame would be 2 to 4 times the output traffic, another format, and a color conversion the engine avoids. The planes match libplacebo's own polar sampler on the same plane within 0.58 codes |
+| Sigmoid | On by default, on RGB | Off by default, an option, on Y' only | On Y' it approximates an RGB operation. It raised EWA's VMAF by 0.12 on average, which still leaves it below Lanczos-3 ([measurements](measurements.md#ewa-lanczos-ewalanczos)), so it stays a host's choice |
+| Dither | Blue noise on the output by default | None, rounded to the nearest code | Input and output have the same bit depth, as with the separable stage. Dither would add noise to every frame |
+| Weights | A 256-entry lookup texture with linear filtering, at every ratio | Exact (computed in double precision, stored as float) for a repeating ratio; a 1024-entry table over the squared distance for any other | Exact weights cost nothing when compiled into the kernel. The table is over the squared distance so the kernel needs no square root |
+| Anti-ringing taps | Every tap inside the first zero | The same, except a tap on the zero itself with a weight of about -1e-9 | That tap can make the soft maximum divide by a negative sum, which moved single samples by up to 200 codes in testing |
+| `antiringing` | A filter's own value applies | nil keeps the filter's own value; a number replaces it | So `ewaLanczos4Sharpest` can also run without |
+| Size | Exactly the size asked for | A target within 8 samples of a repeating ratio gets that ratio and a black border | The any-ratio kernel costs ten times as much |
+| Where it lives | One scaler setting of a renderer (`upscaler=ewa_lanczos`); FFmpeg's own scaler, swscale, has no EWA | A stage of its own beside the separable one, chosen by its own option on a Lanczos plan rather than a new `UpscaleScaler` | It keeps every route rule of `.lanczos` (sizes, bit depths, the line-art fallback), and the separable stage is the rung EWA falls back to |
 
 #### `upscaleScaler`
 
@@ -3526,7 +3700,7 @@ Which scaler the upscale stage runs while `upscalesLowResolutionVideo` is on (AE
 
 | Value | What it does | Takes |
 | --- | --- | --- |
-| `.automatic` (default) | VideoToolbox super resolution, then MetalFX, as described above | SDR, 8-bit 4:2:0, below 1080p |
+| `.automatic` (default) | By size, as described above: SD gets VideoToolbox super resolution, then MetalFX; above SD gets Lanczos-3 (or EWA Lanczos) | SD: SDR 8-bit 4:2:0. Above SD, below 1080p: SDR 8 or 10-bit 4:2:0 |
 | `.lineArt` | A 2x line-art network, then a bilinear resample to the display box where 2x does not land on it | SDR, 8 or 10-bit 4:2:0, up to 1920x1080 |
 | `.lanczos` | Lanczos-3 straight to the display box, on the Y'CbCr planes (see [`upscalesFullHDVideo`](#upscalesfullhdvideo)) | SDR, 8 or 10-bit 4:2:0, up to 1920x1080 |
 
@@ -3549,9 +3723,10 @@ Which scaler the upscale stage runs while `upscalesLowResolutionVideo` is on (AE
 - Output frames keep the decoder's pixel format: 10-bit stays 10-bit.
 - **Falling back.**
   - The first sustained overrun drops the restore pass and the clamp. This is logged as `[Upscale] degraded: line art over budget ..., dropping the restore pass` and republished with `degraded` true and `scaler` still `.lineArt`. A later stage this overrun covers starts without them.
-  - A second overrun is remembered for the process (`LineArtCostMemory`). Then an 8-bit source below 1080p falls back to the automatic route for the rest of the session: VideoToolbox super resolution, with MetalFX where available. The new stage builds off the decode thread while frames pass through, and `$activeUpscale` is republished with `degraded` true and `scaler` `.automatic`.
+  - A second overrun is remembered for the process (`LineArtCostMemory`) once it has happened in two stages: one stage's overrun can be the device (a GPU still clocked down, other GPU work), so the next stage tries again, and a stage that overruns there too is remembered. Then an 8-bit source below 1080p falls back to the automatic route for the rest of the session: VideoToolbox super resolution, with MetalFX where available. The new stage builds off the decode thread while frames pass through, and `$activeUpscale` is republished with `degraded` true and `scaler` `.automatic`.
   - A 1080p source, a 10-bit one, and one the device offers no VideoToolbox pass for fall back to `.lanczos` instead, which costs about a third of line art. A Lanczos stage that overruns as well switches off.
   - A later load that the remembered overrun covers (at least as large, at least as fast) starts on that fallback directly, logged as `[Upscale] line art overran on this device earlier, ...`.
+- **Turning it on again forgets.** A session correction that turns upscaling on (neither `upscalesLowResolutionVideo` nor `upscalesFullHDVideo` was on, and one of them is now, as when a viewer switches the stage back on) clears every remembered overrun and disabled plan, so the stage is tried as asked again. A plan that fails for real fails again within a few frames and is remembered anew. Logged as `[Upscale] turned on again: remembered overruns forgotten, ...`.
 - `UpscaleStatus.scaler` is `.lineArt`, and `mlScale` is nil.
 
 **Correcting it.** A tuning field, correctable through `reloadAtCurrentPosition(applying:)` on a URL source. On a custom `IOReader` source, switching it while `upscalesLowResolutionVideo` stays on is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`, because the in-place rebuild keeps the session's plan.
@@ -3618,7 +3793,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 
 | Type | Carries |
 | --- | --- |
-| `SourceProbe` | `url`, `durationSeconds`, `containerFormat`, `videoFormat`, `videoCodecID` / `videoCodecName`, `videoWidth` / `videoHeight`, `videoFrameRate`, `isDolbyVision`, `dvProfile`, `dvBLCompatID`, `carriesHDR10PlusMetadata`, `carriesHDRVividMetadata`, `dolbyVisionEnhancementLayer`, `discTitles`, `selectedDiscTitleID`, `discChapters`, `audioTracks`, `subtitleTracks`, `metadata`, `isLive`, `videoStreamFormat` (the same `VideoStreamFormat` a session publishes as `$sourceVideoStreamFormat`). See below. |
+| `SourceProbe` | `url`, `durationSeconds`, `containerFormat`, `videoFormat`, `videoCodecID` / `videoCodecName`, `videoWidth` / `videoHeight`, `videoFrameRate`, `isDolbyVision`, `dvProfile`, `dvBLCompatID`, `carriesHDR10PlusMetadata`, `carriesHDRVividMetadata`, `dolbyVisionEnhancementLayer`, `discTitles`, `selectedDiscTitleID`, `discChapters`, `discPlaylistInventory`, `audioTracks`, `subtitleTracks`, `metadata`, `isLive`, `videoStreamFormat` (the same `VideoStreamFormat` a session publishes as `$sourceVideoStreamFormat`). See below. |
 | `DolbyVisionEnhancementLayer` | `.fel` (the residual changes the picture; only the dual-layer route shows it) or `.mel` (the residual is empty; the base layer and RPU are the picture). Returned by `probeDolbyVisionEnhancementLayer`, and in `SourceProbe.dolbyVisionEnhancementLayer` by a probe asked for `.dolbyVisionEnhancementLayer`. |
 | `TrackInfo` | See [`TrackInfo`](#trackinfo). |
 | `MediaMetadata` | `title`, `artist`, `album`, `artworkData`, `hasDisplayMetadata`. There is no separate album-artist field: a container's album artist is a fallback the parser folds into `artist`. |
@@ -3635,14 +3810,18 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `RecordingEndReason` | `.stoppedByHost`, `.sourceReset`, `.sessionEnded`. Why a recording stopped without failing; the file is closed and playable in every case. |
 | `RecordingFailure` | `.unsupportedRoute(VideoRoute)`, `.notLive`, `.alreadyRecording(URL)`, `.cannotCreateFile(String)`, `.noStreamsToCopy`, `.diskFull(bytesWritten:)`, `.writeFailed(String)`, `.writeTooSlow(bytesWritten:queuedBytesDropped:)`. The first five are thrown out of `startRecording(to:)`; the last three arrive through `$recordingState`. |
 | `TitleInfo` | `id` (0-based, longest first; id 0 is the main feature and the key for `selectTitle`), `name`, `durationSeconds`, `chapterCount`, `playlist` (Blu-ray: the `.mpls` file name, e.g. "00800.mpls"), `titleSet` (DVD: the `NN` of `VTS_NN`), `clips` and `streams` (Blu-ray, AE#1172). See note 1. |
+| `DiscPlaylistInventory` | Blu-ray: `excluded` (every `.mpls` that is not a title, sorted by name), `scanStop` (a `DiscPlaylistInventory.ScanStop`: `.fileLimit`, `.byteLimit`, `.playItemLimit`, `.unreadableRun`, `.directoryIncomplete`, `.preferredPlaylistOnly`, nil when the scan read every playlist) and `isComplete`. Published as `$discPlaylistInventory` and on `SourceProbe`; nil on a DVD and for a source that is no disc (AE#1255). See note 1. |
+| `ExcludedDiscPlaylist` | `playlist` ("00802.mpls") and `reason`: `.tooShort`, `.repeatedClipDecoy`, `.unreadable`, `.unparsable`, `.tooLarge`, `.notScanned`. |
 | `DiscClipInfo` | One PlayItem of a Blu-ray playlist: `clipID` ("00001"), `inTicks` / `outTicks` (`IN_time` / `OUT_time` on the clip's clock, 45 kHz), `stcID`, `connectionCondition` (1 a plain cut, 5 and 6 seamless), and `durationSeconds`. |
 | `DiscStreamInfo` | One STN stream: `kind` (`.video`, `.audio`, `.subtitle`, `.interactiveGraphics`), `pid`, `codingType` (the STN `stream_coding_type`), `codec` (the libavcodec name `TrackInfo.codec` uses, nil for IG and MVC), `language` (ISO 639-2, nil when unset or "und"). |
 | `ChapterInfo` | `id`, `name`, `startSeconds`, `durationSeconds`. The two publishers use different time axes. See note 2. |
 | `AudioShaping` | `maxChannels` (nil or 1...8, never upmixes), `dialogueGainDB` (0...`maxDialogueGainDB`, 12), `compressor`, `loudnessTargetLUFS` (nil or within `loudnessTargetRange`, -36...-12; raises by at most `maxLoudnessGainDB`, 18 dB), `lfeMixDB` (nil or within `lfeMixRange`, -20...+10; the LFE level in a fold that drops it), `clamped`, `isActive`, `summary` (the wording the engine's log uses). |
 | `AudioShaping.Compressor` | `thresholdDB` (clamped to -60...0 dBFS), `ratio` (1...20), `makeupGainDB` (0...24 dB), `attackMilliseconds` (0.1...200), `releaseMilliseconds` (10...2000), `kneeDB` (0...18); a non-finite value reads back as a neutral default. `clamped`, and the `night` preset (-30 dB, 4:1, +10 dB makeup, 5 ms attack, 250 ms release, 6 dB knee). |
 | `AudioShapingState` | `.off`, `.applied`, `.unavailable`; see `$audioShapingState`. |
-| `UpscaleStatus` | `sourceSize` (the decoded size the stage receives), `mlScale` (the VideoToolbox super-resolution factor; nil when no VideoToolbox pass runs: MetalFX alone, line art or Lanczos), `targetSize` (the delivered size: the source's display aspect fitted into the display), `disabledReason` (set when the stage switched itself off mid-session), `degraded` (see note 3), `scaler` (the `UpscaleScaler` the stage runs). See `$activeUpscale`. |
+| `UpscaleStatus` | `sourceSize` (the decoded size the stage receives), `mlScale` (the VideoToolbox super-resolution factor; nil when no VideoToolbox pass runs: MetalFX alone, line art or Lanczos), `targetSize` (the delivered size: the source's display aspect fitted into the display), `disabledReason` (set when the stage switched itself off mid-session), `degraded` (see note 3), `scaler` (the `UpscaleScaler` the stage runs), `ewaLanczos` (the `EWALanczosSettings` a `.lanczos` stage runs, nil for the separable Lanczos-3). See `$activeUpscale`. |
 | `UpscaleScaler` | `.automatic`, `.lineArt` or `.lanczos`, the scaler `LoadOptions.upscaleScaler` selects (`.lanczos` is also what `upscalesFullHDVideo` runs). See [`upscaleScaler`](#upscalescaler). |
+| `EWALanczosSettings` | `filter` (an `EWALanczosSettings.Filter`, default `.ewaLanczos`), `antiringing` (nil for the filter's own value, or 0 to 1), `sigmoid` (default false). `LoadOptions.ewaLanczos`; see [`ewaLanczos`](#ewalanczos). |
+| `EWALanczosSettings.Filter` | `.ewaLanczos`, `.ewaLanczosSharp`, `.ewaLanczos4Sharpest`, libplacebo's three EWA Lanczos presets; `libplaceboName` gives `ewa_lanczos`, `ewa_lanczossharp`, `ewa_lanczos4sharpest`. |
 | `VideoProcessingOptions` | `targetPeakNits`, the display's peak in nit. `LoadOptions.videoProcessing`; see [`videoProcessing`](#videoprocessing). |
 | `VideoProcessingStatus` | `stages` (`[VideoProcessingStage]`), `sourcePeakNits`, `sourcePeak` (a `ToneMapSourcePeak`), `targetPeakNits`, `disabledReason` (set when the processing switched itself off mid-session). See [Picture processing status](#picture-processing-status). |
 | `VideoProcessingStage` | `.toneMap`, the BT.2390 tone map. |
@@ -3665,6 +3844,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
    - The title a probe or load opened reports the duration and chapters of the cut parts, the others the playlist's. So the same title can read a slightly different `durationSeconds` in two probes. `clips` never changes.
    - `streams` merges every PlayItem's STN table by PID: primary video, primary audio, PG and text subtitles (PiP PG among them), IG. Secondary audio and video are left out.
    - Playlists under 10 s and repeated-clip decoys are not titles, so they are not in `discTitles` either.
+   - `discPlaylistInventory` names each of them with the reason, and also the playlists that could not be read or parsed, so every `.mpls` is a title or an entry there (AE#1255). With `isComplete` false the scan stopped early and the rest are `.notScanned` (at most 4,000). A host should not treat a missing title as gone then. A folder read for its `preferredPlaylist` is never complete; `discPlaylist` reads every playlist and is.
 2. **`ChapterInfo`.** `discChapters` are relative to the title and reached through `selectChapter(id:)`. `mediaChapters` are on the 0-based `currentTime` / `seek(to:)` axis (the container start already subtracted): a host passes `startSeconds` straight to `seek(to:)`, and `selectChapter` does nothing for them.
 3. **`UpscaleStatus.degraded`** is true when the stage runs below its top step. Either a sustained overrun or missing MetalFX made it deliver the VideoToolbox output at its own size (which `targetSize` then is, with the source's pixel aspect ratio), a failing VideoToolbox pass left MetalFX alone at the same `targetSize` (`mlScale` nil), or a line-art overrun fell back to the automatic scaler. It stays true when the stage later switches itself off.
 
@@ -3680,6 +3860,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 - `containerFormat` is the libavformat name (`"matroska,webm"`, `"mov,mp4,m4a,3gp,3g2,mj2"`, `"mpegts"`), the same string as `sourceContainerFormat`. It names what the bytes are: an MP4 renamed to `.mkv` reads `"mov,mp4,..."`.
 - `dvBLCompatID` is the base-layer signal compatibility id from the `dvcC` / `dvvC` record, the same value as `sourceDVBLCompatID` (1 HDR10, 2 SDR, 4 HLG, 6 Blu-ray HDR10, 0 none; nil without a record). So Profile 8.1 / 8.2 / 8.4 need no guess from the transfer.
 - `discTitles` is the same list as the session's `discTitles`, longest first, empty for a source that is not a disc. An id from it is valid for `load(..., discTitleID:)`.
+- `discPlaylistInventory` is the same value as the session's: the Blu-ray playlists that are not titles, and whether the scan read them all (AE#1255).
 - `selectedDiscTitleID` is the title the probe opened, and `discChapters` its chapters, title-relative like the session's `discChapters` (AE#1172). Probe with `discTitleID` to read another title's tracks and chapters. Both are nil and empty for a source that is not a disc.
 
 ### `TrackInfo`

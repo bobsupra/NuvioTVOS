@@ -119,4 +119,15 @@ final class CardAppearanceTests: XCTestCase {
             UIColor(Color.white.opacity(0.045))
         )
     }
+
+    func testDetailsPosterCornerRadiusFollowsCardCornerRadiusSetting() {
+        for option in CardCornerRadiusOption.allCases {
+            XCTAssertEqual(
+                TvDetailsPoster.cornerRadius(for: option.rawValue),
+                option.radius,
+                "Expected Details poster corner radius to match \(option.rawValue)"
+            )
+        }
+        XCTAssertEqual(TvDetailsPoster.cornerRadius(for: nil), CardCornerRadiusOption.classic.radius)
+    }
 }

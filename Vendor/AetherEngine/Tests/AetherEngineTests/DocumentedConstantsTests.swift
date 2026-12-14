@@ -18,6 +18,30 @@ import AetherLibavcodec
 /// Adding a number to the docs? Pin it here in the same commit.
 @MainActor
 final class DocumentedConstantsTests: XCTestCase {
+    /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
+    func testEWALanczosLimitsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(EWATaps.maxPeriod, 4)
+        XCTAssertEqual(EWATaps.snapBorder, 8)
+        XCTAssertEqual(EWATaps.cutoff, 1e-3)
+        XCTAssertEqual(EWATaps.sigmoidCenter, 0.75)
+        XCTAssertEqual(EWATaps.sigmoidSlope, 6.5)
+        XCTAssertEqual(EWATaps.tableCount, 1024)
+        XCTAssertEqual(EWATaps.snapAspect, 0.003)
+        // docs/api.md and architecture-software.md: "at most 1024 wide and 576 tall" is SD (AE#1229).
+        XCTAssertEqual(UpscaleRouteDecision.sdMaxWidth, 1024)
+        XCTAssertEqual(UpscaleRouteDecision.sdMaxHeight, 576)
+        assertDocumented("A ratio that repeats every 4 outputs or fewer", docs)
+        assertDocumented("at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%", docs)
+        assertDocumented("cut where it falls below 1e-3", docs)
+        assertDocumented("center 0.75 and slope 6.5 as libplacebo", docs)
+        assertDocumented("a table of 1024 entries over the squared distance", docs)
+        #if !targetEnvironment(simulator)
+        XCTAssertLessThanOrEqual(EWAShaderSource.generalMemory(chroma: true), 12_288)
+        assertDocumented("runs the any-ratio kernel, which takes at most 12 KB", docs)
+        #endif
+    }
+
     func testDemuxNSErrorCaseCodesMatchDocumentation() throws {
         XCTAssertEqual((DemuxerError.openFailed(code: -1) as NSError).code, 0)
         XCTAssertEqual((DemuxerError.streamInfoFailed(code: -1) as NSError).code, 1)
@@ -481,6 +505,50 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace", apiDoc)
     }
 
+    /// docs/architecture-native.md states the VOD stall hold's cap, and docs/formats.md the live
+    /// ingest's retry budgets, including the longer one for a network lost mid-stream.
+    func testStallHoldAndIngestRetryBudgetsMatchDocumentation() throws {
+        XCTAssertEqual(AetherEngine.stallHoldCapSeconds, 30, "documented as 30 s")
+        XCTAssertEqual(HLSLiveIngestReader.refreshRetryBudget, 60, "documented as 60 s")
+        XCTAssertEqual(HLSLiveIngestReader.unreachableRetryBudget, 12, "documented as 12 s")
+        XCTAssertEqual(HLSLiveIngestReader.midStreamNetworkLossRetryBudget, 28, "documented as 28 s")
+        assertDocumented("One window of 30 s from the stall (`stallHoldCapSeconds`)",
+                         try sourceFile("docs/architecture-native.md"))
+        let formats = try sourceFile("docs/formats.md")
+        assertDocumented("| A refusal (429, 503, 509) | 60 s (`refreshRetryBudget`) |", formats)
+        assertDocumented("before the first segment was delivered | 12 s (`unreachableRetryBudget`) |", formats)
+        assertDocumented("after the first segment was delivered | 28 s (`midStreamNetworkLossRetryBudget`) |", formats)
+    }
+
+    /// docs/architecture-native.md states where the cue prewarm seeks, when an index read at open skips
+    /// it, and how long a progressive reader sleeps when nothing woke it.
+    func testCuePrewarmAndProgressiveWaitMatchDocumentation() throws {
+        XCTAssertEqual(HLSVideoEngine.cuePrewarmTargetSeconds, 0.001, "documented as 1 ms")
+        XCTAssertEqual(ProgressiveSegmentReader.fallbackWaitSeconds, 0.25, "documented as 250 ms")
+        let tb = AVRational(num: 1, den: 1000)
+        let segmentMs = Int64(HLSVideoEngine.targetSegmentDuration * 1000)
+        let index = stride(from: Int64(0), through: 100 * segmentMs, by: Int(segmentMs)).map { $0 }
+        let last = Double(index.last!) / 1000
+        XCTAssertTrue(HLSVideoEngine.keyframeIndexIsCompleteAtOpen(
+            keyframes: index, videoTimeBase: tb,
+            sourceDurationSeconds: last + 2 * HLSVideoEngine.targetSegmentDuration),
+            "documented as within two segments of the end")
+        XCTAssertFalse(HLSVideoEngine.keyframeIndexIsCompleteAtOpen(
+            keyframes: index, videoTimeBase: tb,
+            sourceDurationSeconds: last + 2 * HLSVideoEngine.targetSegmentDuration + 1))
+        let archNative = try sourceFile("docs/architecture-native.md")
+        assertDocumented("(`cuePrewarmTargetSeconds`, 1 ms)", archNative)
+        assertDocumented("within two segments of the end at open (`keyframeIndexIsCompleteAtOpen`)", archNative)
+        assertDocumented("with a 250 ms fallback (`ProgressiveSegmentReader.fallbackWaitSeconds`)", archNative)
+    }
+
+    /// docs/architecture-native.md states the stall watchdog's 6 s grace window (#65, AE#422).
+    func testStallReengageGraceMatchesDocumentation() throws {
+        XCTAssertEqual(AetherEngine.stallReengageGraceSeconds, 6.0, "documented as 6 s")
+        assertDocumented("After 6 s with no media fetch (`stallReengageGraceSeconds`)",
+                         try sourceFile("docs/architecture-native.md"))
+    }
+
     /// docs/architecture-native.md and docs/api.md state the per-tune HLS ingest transport, prefetch
     /// window, origin admission slot wait / contention budget, and MPEG-TS prefix packet strides.
     func testLiveIngestAndMPEGTSPrefixConstantsMatchDocumentation() throws {
@@ -792,5 +860,12 @@ final class DocumentedConstantsTests: XCTestCase {
     func testLayerJoinRepairRunMatchesDocumentation() throws {
         XCTAssertEqual(DolbyVisionLayerJoin<Int>.agreeingRunForRepair, 16)
         assertDocumented("once sixteen units agreed", try felDocument())
+    }
+
+    // MARK: - Projection (docs/api.md, Projection)
+
+    func testFrontHalfBoundToleranceMatchesDocumentation() throws {
+        XCTAssertEqual(VideoProjection.frontHalfBoundTolerance, 0.01)
+        assertDocumented("Up to 1% of the width either way still reads `.halfEquirectangular`", try documentation())
     }
 }

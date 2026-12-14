@@ -175,23 +175,33 @@ net.Server.prototype.listen = function (...args) {
 // into cached/uncached when it has a service, so it dropped every such
 // stream: whatever the filters, none was shown, and only Result Passthrough
 // brought them back. Such a stream is typed as AIOStreams' own Usenet add-ons
-// type theirs (StreamNZB): Stremio NNTP, cached. Nuvio Usenet plays it with
-// its own servers, or the stream's. Parsers with rules of their own
-// (AIOStreams' built-in add-ons, TorBox, StreamNZB…) keep them.
+// type theirs (StreamNZB): NNTP, cached. Nuvio Usenet plays it with its own
+// servers, or the stream's. Parsers with rules of their own (AIOStreams'
+// built-in add-ons, TorBox, StreamNZB…) keep them.
+//
+// AIOStreams 2.39 keeps stream types without a deduplicator mode, so it no
+// longer drops these streams; typing them still keeps a service read from the
+// stream's name off them, and shows them, sorts them and filters them as NNTP.
+// 2.39 also renamed the service: `stremio_nntp` (STREMIO_NNTP_SERVICE) became
+// `nntp` (NNTP_SERVICE). It maps the old id only in saved configurations, so a
+// stream typed with the old one had a service 2.39 doesn't know: no service
+// name for the formatter (no "UN"), last in the services' order, and outside
+// filters and limits by service.
 function typeUsenetStreams(core) {
   const parser = core.StreamParser && core.StreamParser.prototype;
   if (!parser || typeof parser.getService !== 'function' || typeof parser.getStreamType !== 'function') {
     log('Usenet streams of add-ons stay as AIOStreams types them: no StreamParser in this AIOStreams');
     return;
   }
-  const nntpService = (core.constants && core.constants.STREMIO_NNTP_SERVICE) || 'stremio_nntp';
+  const constants = core.constants || {};
+  const nntpService = constants.NNTP_SERVICE || constants.STREMIO_NNTP_SERVICE || 'stremio_nntp';
   const usenetOnly = (stream) => Boolean(stream && stream.nzbUrl && !stream.url);
   const getService = parser.getService;
   parser.getService = function (stream, current) {
     const service = getService.call(this, stream, current);
     if (!usenetOnly(stream)) return service;
     // A service read from the stream's name ("TB", "RD"…) can't play a stream
-    // without a url: only Stremio NNTP can.
+    // without a url: only NNTP can.
     return service && service.id === nntpService ? service : { id: nntpService, cached: true };
   };
   const getStreamType = parser.getStreamType;

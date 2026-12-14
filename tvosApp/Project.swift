@@ -49,8 +49,8 @@ let signingXCConfig: Path = .relativeToManifest("Configurations/Signing.xcconfig
 // MARK: - Shared values
 
 let bundleID = "com.pyksel.nuviotvos"
-let marketingVersion = "3.5.7"
-let projectVersion = "88"
+let marketingVersion = "3.5.8"
+let projectVersion = "89"
 // LibTrueHD 3.0.0 requires tvOS 18; APAC rendering itself is gated to tvOS 26+.
 let tvOSDeployment = "18.0"
 
@@ -149,6 +149,8 @@ let appTarget: Target = .target(
         "NuvioTV/Resources/AppLanguageCatalog.json",
         // Search in Settings: built from SettingsView.swift by scripts/generate_settings_search_index.py.
         "NuvioTV/Resources/SettingsSearchIndex.json",
+        // Settings' guides, found by the Settings search: Markdown kept current from GitHub.
+        .folderReference(path: "NuvioTV/Resources/SettingsGuides"),
         "NuvioTV/Resources/AppIcon.png",
         "NuvioTV/Resources/AudioLicenses/*.txt",
         "NuvioTV/Fonts/inter_variable.ttf",

@@ -5828,15 +5828,18 @@ class PlayerViewModel: ObservableObject {
     func togglePlayPause() {
         recordWatchPartyTransportIntent()
         if isScrubbing {
+            transportTrace("source=PlayerViewModel.toggle outcome=scrub-commit-and-play")
             commitScrub(andPlay: true)
             return
         }
         if watchPartyPlayerBridge != nil {
             // The transport may have changed since the last 250 ms sample (rapid remote taps).
+            transportTrace("source=PlayerViewModel.toggle outcome=watch-party-route")
             _ = routeWatchPartyControl(engine.isTransportPlaying ? .pause : .play)
             return
         }
         let dir = PlaybackToggleDirection(isTransportPlaying: engine.isTransportPlaying)
+        transportTrace("source=PlayerViewModel.toggle outcome=normal direction=\(dir)")
         screensaverDebugLog("[ScreensaverDebug][PlayerVM] togglePlayPause() called: isTransportPlaying=\(engine.isTransportPlaying), direction=\(dir), status=\(status), time=\(time.current)")
         switch dir {
         case .pause: pause()

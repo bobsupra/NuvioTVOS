@@ -85,6 +85,12 @@ final class SoftwarePlaybackHost {
             // duration fails the sample-clock admission instead of inheriting the initial size.
             guard p.frame_size > 1 else { return nil }
             samples = p.frame_size
+        case AV_CODEC_ID_FLAC:
+            // AE#1246: STREAMINFO with min == max block size is a fixed-blocksize stream, every
+            // frame but the last. Without it a FLAC 4096 at 48 kHz in Matroska (85.33 ms in 1 ms
+            // ticks) split the coverage at each rounding gap, and the buffer position stalled.
+            guard let blockSize = flacFixedBlockSize(p) else { return nil }
+            samples = blockSize
         case AV_CODEC_ID_WMAV1, AV_CODEC_ID_WMAV2:
             let flagOffset = p.codec_id == AV_CODEC_ID_WMAV1 ? 2 : 4
             guard p.sample_rate <= 50_000, p.ch_layout.nb_channels > 0,
@@ -108,6 +114,24 @@ final class SoftwarePlaybackHost {
                          layout: .pcm(bytesPerSampleFrame: Int(bits / 8) * Int(p.ch_layout.nb_channels)))
         }
         return .init(sampleRate: p.sample_rate, layout: .fixed(samples: samples, packetBytes: nil))
+    }
+
+    /// The block size STREAMINFO declares when its minimum and maximum agree, nil otherwise. Takes
+    /// both extradata shapes FFmpeg's FLAC decoder takes: the bare 34-byte block, or `fLaC` with
+    /// its metadata block header in front (Matroska's CodecPrivate).
+    nonisolated static func flacFixedBlockSize(_ p: AVCodecParameters) -> Int32? {
+        guard let data = p.extradata, p.extradata_size >= 34 else { return nil }
+        let start: Int
+        if data[0] == 0x66, data[1] == 0x4C, data[2] == 0x61, data[3] == 0x43 {
+            guard p.extradata_size >= 42, data[4] & 0x7F == 0 else { return nil }
+            start = 8
+        } else {
+            start = 0
+        }
+        let minimum = Int32(data[start]) << 8 | Int32(data[start + 1])
+        let maximum = Int32(data[start + 2]) << 8 | Int32(data[start + 3])
+        guard minimum == maximum, minimum >= 16 else { return nil }
+        return minimum
     }
 
     /// Bounds of the memory store wherever it runs, by platform default or `.memory` (#827).
@@ -307,6 +331,8 @@ final class SoftwarePlaybackHost {
     /// metadata appears on a decoded frame. Hooked by `AetherEngine` to
     /// upgrade the published `videoFormat` from `.hdr10` → `.hdr10Plus`.
     nonisolated(unsafe) var onFirstHDR10PlusDetected: (@Sendable () -> Void)?
+    /// `LoadOptions.hdr10PlusHandling == .strip`: no HDR10+ attachment on any frame, and no `.hdr10Plus` upgrade.
+    nonisolated(unsafe) var stripsHDR10Plus = false
 
     /// Fires (off-main) when the demux loop re-anchors the clock at a first sample past the load anchor,
     /// with the session zero it resolved. Hooked by `AetherEngine` to republish `mediaChapters` from the
@@ -730,7 +756,7 @@ final class SoftwarePlaybackHost {
         audioRouteTakesAtmosActivator = made.route.takesAtmosOutputActivator(
             decodesWidePCM: WidePCMLayout.decodesWide(stream.pointee.codecpar, shaping: audioShaping, mode: audioBridgeMode))
         audioShapingApplied = audioShaping.isActive(forSourceChannels: stream.pointee.codecpar.pointee.ch_layout.nb_channels)
-            && made.route.carriesShaping
+            && made.route.carriesShaping(audioShaping)
         selection.replace(streamIndex: index, decoder: made.producer, timeBaseSeconds: timeBaseSeconds)
         outgoing?.close()
         let clock = audioOutput?.currentTimeSeconds ?? .nan
@@ -758,8 +784,10 @@ final class SoftwarePlaybackHost {
     }
 
     /// AE#560: the live recording sink, read on the demux thread for every source packet.
-    nonisolated(unsafe) fileprivate var recordingSink: LiveRecordingSink?
-    fileprivate let recordingSinkLock = NSLock()
+    /// AE#560 / AE#1257: the running recording and the lookback ring.
+    nonisolated let recordingTap = LiveRecordingTap()
+    /// `LoadOptions.recordingLookbackSeconds`. Set by the engine before `load()`.
+    nonisolated(unsafe) var recordingLookbackSeconds: Double = 0
 
     /// True for a live session. Gates ring fill, edge publishing, and the
     /// live-DVR seek branch so the non-live SW path is untouched.
@@ -1280,11 +1308,7 @@ final class SoftwarePlaybackHost {
                                           route: SoftwareAtmosRoute = .pcm) -> AudioDelivery {
         guard resolvedAudioIndex >= 0 else { return sourceCarriesAudio ? .droppedNoPipeline : .noAudioInSource }
         guard decoderOpened else { return .droppedNoPipeline }
-        switch route {
-        case .pcm: return .decoded
-        case .compressedEAC3JOC: return .streamCopy
-        case .apac, .pcmBed, .binauralBed, .decodedEAC3JOC: return .bridged
-        }
+        return route.audioDelivery
     }
 
     /// Whether this session plays audio at all, on whichever route.
@@ -1583,8 +1607,9 @@ final class SoftwarePlaybackHost {
                 let interval = frameRate.flatMap { $0.isFinite && $0 > 0 ? 1 / $0 : nil } ?? 1.0 / 25
                 let stage = FrameToneMapper(plan: plan, frameInterval: interval)
                 frameToneMapper = stage
+                let strips = stripsHDR10Plus
                 let pipeline = makeFramePipeline(handler) { buffer, pts, hdr10Plus in
-                    stage.begin(buffer, pts: pts, carriesHDR10Plus: hdr10Plus != nil)
+                    stage.begin(buffer, pts: pts, carriesHDR10Plus: hdr10Plus != nil && !strips)
                 }
                 framePipeline = pipeline
                 return pipeline.frameHandler
@@ -1862,7 +1887,7 @@ final class SoftwarePlaybackHost {
             // AE#491: a frame decoded from a pre-seek packet is not late, it is from somewhere else.
             guard self.decodeGeneration == self.seekGeneration else { return }
             // Decoder callback is off-main; SampleBufferRenderer is internally locked.
-            self.renderer.enqueue(pixelBuffer: pixelBuffer, pts: pts, hdr10PlusData: hdr10PlusData)
+            self.renderer.enqueue(pixelBuffer: pixelBuffer, pts: pts, hdr10PlusData: self.stripsHDR10Plus ? nil : hdr10PlusData)
             self.demuxDiag.noteVideoFrame(generation: self.decodeGeneration)
             // First-frame milestone: demux reached a video packet + decoder produced a pixel buffer.
             if self.bumpFramesEnqueued() == 0 {
@@ -1919,7 +1944,8 @@ final class SoftwarePlaybackHost {
         }
 
         videoDecoder.onFirstHDR10PlusDetected = { [weak self] in
-            self?.onFirstHDR10PlusDetected?()
+            guard let self, !self.stripsHDR10Plus else { return }
+            self.onFirstHDR10PlusDetected?()
         }
         videoDecoder.onDecodedFormat = { [weak self] format in
             self?.onDecodedVideoFormat?(format)
@@ -1966,7 +1992,7 @@ final class SoftwarePlaybackHost {
                 guard !stopRequested else { made.producer.close(); return }
                 self.audioDecoder = made.producer
                 self.audioShapingApplied = audioShaping.isActive(forSourceChannels: acp.pointee.ch_layout.nb_channels)
-                    && made.route.carriesShaping
+                    && made.route.carriesShaping(audioShaping)
                 self.audioRoute = made.route
                 self.audioRouteTakesAtmosActivator = made.route.takesAtmosOutputActivator(
                     decodesWidePCM: WidePCMLayout.decodesWide(acp, shaping: audioShaping, mode: audioBridgeMode))
@@ -3583,6 +3609,12 @@ final class SoftwarePlaybackHost {
             self?.subtitleTapSink
         }
         let playedMediaLedger = playedMediaLedger
+        // AE#1257: the lookback starts with the read loops, once the demuxer knows its streams. A
+        // new loop (a reopen) starts a new ring; the old one would hold another source's axis.
+        if isLive, recordingLookbackSeconds > 0 {
+            self.recordingTap.enableLookback(seconds: recordingLookbackSeconds,
+                                             descriptors: recordingStreamDescriptors())
+        }
         // AE#560: both read loops hand every source packet to this before any branching.
         let recordingTap: @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { [weak self] pkt in
             self?.tapForRecording(pkt)
@@ -6217,25 +6249,12 @@ extension SoftwarePlaybackHost: LiveRecordingHost {
     }
 
     func setRecordingSink(_ sink: LiveRecordingSink?) {
-        recordingSinkLock.lock()
-        recordingSink = sink
-        recordingSinkLock.unlock()
+        recordingTap.setSink(sink)
     }
 
     /// Demux thread. Non-blocking by the sink's contract.
     nonisolated func tapForRecording(_ packet: UnsafeMutablePointer<AVPacket>) {
-        recordingSinkLock.lock()
-        let sink = recordingSink
-        recordingSinkLock.unlock()
-        guard let sink, let data = packet.pointee.data, packet.pointee.size > 0 else { return }
-        sink.accept(
-            packetBytes: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)),
-            sourceStreamIndex: packet.pointee.stream_index,
-            pts: packet.pointee.pts,
-            dts: packet.pointee.dts,
-            duration: packet.pointee.duration,
-            isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
-        )
+        recordingTap.tap(packet)
     }
 }
 

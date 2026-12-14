@@ -1,0 +1,1289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Nuvio Guides</title>
+<meta name="description" content="Guides for Nuvio on Apple TV: every setting explained, searchable, with optional AI answers using your own key.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" type="image/png" href="images/nuvio-icon.png">
+<style>
+:root {
+  --bg: #0d0d0d;
+  --bg-2: #141619;
+  --surface: rgba(255,255,255,.045);
+  --surface-2: rgba(255,255,255,.075);
+  --line: rgba(255,255,255,.105);
+  --text: #f4f5f7;
+  --text-2: #a5aab3;
+  --text-3: #777e89;
+  --accent: #83b9ff;
+  --accent-2: #a9ceff;
+  --accent-ink: #07111e;
+  --ok: #4fd1a1;
+  --warn: #f6c56b;
+  --err: #ff7a7a;
+  --radius: 14px;
+  --shadow: 0 28px 90px rgba(0,0,0,.48);
+  --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--text); font: 16px/1.6 var(--font);
+  -webkit-font-smoothing: antialiased; min-height: 100vh;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, input, select, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+/* Shared controls */
+.btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--surface); cursor: pointer; white-space: nowrap;
+}
+.btn:hover { border-color: var(--text-3); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn.ghost { background: transparent; }
+.btn.small { padding: 6px 10px; font-size: 14px; border-radius: 10px; }
+.icon-btn { padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); cursor: pointer; display: inline-grid; place-items: center; }
+
+/* Search results */
+.results h2 { margin: 6px 0 4px; }
+.results .count { color: var(--text-3); margin-bottom: 16px; }
+.hit { display: block; padding: 14px 16px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); margin-bottom: 10px; color: var(--text); }
+.hit:hover { border-color: var(--accent); text-decoration: none; }
+.hit small { color: var(--text-3); }
+.hit b { display: block; margin: 2px 0 4px; }
+.hit span { color: var(--text-2); font-size: 14px; }
+.empty { padding: 30px; text-align: center; color: var(--text-2); border: 1px dashed var(--line); border-radius: var(--radius); }
+
+/* Guide */
+.crumbs { color: var(--text-3); font-size: 14px; margin-bottom: 8px; }
+.crumbs a { color: var(--text-3); }
+.guide-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.guide-head h1 { margin: 0 0 6px; font-size: clamp(26px, 3.4vw, 36px); letter-spacing: -.02em; line-height: 1.2; }
+.toc { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 6px; }
+.toc a { padding: 5px 11px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); font-size: 14px; color: var(--text-2); }
+.toc a:hover { color: var(--text); border-color: var(--text-3); text-decoration: none; }
+.toc a.sub { font-size: 13px; opacity: .85; }
+.chapter { padding-top: 10px; scroll-margin-top: 80px; }
+.chapter h2, .chapter h3 { display: flex; align-items: center; gap: 8px; letter-spacing: -.01em; }
+.chapter h2 { margin: 30px 0 8px; font-size: 24px; }
+.chapter h3 { margin: 22px 0 6px; font-size: 19px; }
+.chapter .anchor { opacity: 0; color: var(--text-3); font-size: .8em; }
+.chapter h2:hover .anchor, .chapter h3:hover .anchor { opacity: 1; }
+.prose { color: var(--text); max-width: 820px; }
+.prose p { margin: 10px 0; }
+.prose ul, .prose ol { padding-left: 22px; margin: 8px 0; }
+.prose li { margin: 4px 0; }
+.prose li::marker { color: var(--text-3); }
+.prose strong { color: var(--text); font-weight: 650; }
+.prose code { font: 14px var(--mono); background: var(--surface-2); padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line); word-break: break-word; }
+.prose pre { background: var(--surface-2); border: 1px solid var(--line); padding: 12px 14px; border-radius: 12px; overflow: auto; }
+.prose pre code { background: none; border: 0; padding: 0; }
+.prose table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 15px; display: block; overflow-x: auto; }
+.prose th, .prose td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+.prose th { background: var(--surface-2); }
+.prose p.where { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 10px; color: var(--text-2); }
+.setting {
+  color: var(--accent-2); font-weight: 600; cursor: pointer; border-bottom: 1px dotted color-mix(in srgb, var(--accent) 70%, transparent);
+  background: none; border-top: 0; border-left: 0; border-right: 0; padding: 0;
+}
+.setting:hover { color: var(--accent); }
+.shot { display: block; margin: 14px 0; max-width: 820px; }
+.shot img { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); box-shadow: var(--shadow); cursor: zoom-in; background: var(--surface); }
+.shot .cap { display: block; margin-top: 6px; font-size: 13px; color: var(--text-3); }
+.lightbox { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.86); display: grid; place-items: center; padding: 16px; cursor: zoom-out; }
+.lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; box-shadow: var(--shadow); }
+.where-list { margin: 14px 0 6px; max-width: 820px; }
+.where-list summary { cursor: pointer; color: var(--text-3); font-size: 14px; }
+.where-list ul { list-style: none; padding: 6px 0 0; margin: 0; }
+.where-list li { padding: 6px 10px; border-radius: 9px; font-size: 14px; color: var(--text-2); display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.where-list li b { color: var(--text); font-weight: 600; }
+.path { color: var(--text-3); }
+
+/* Popover */
+.pop {
+  position: fixed; z-index: 60; max-width: min(440px, calc(100vw - 24px)); background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; box-shadow: var(--shadow); padding: 12px 14px; font-size: 14px;
+}
+.pop .label { color: var(--text-3); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+.pop .full { margin: 4px 0 10px; color: var(--text); }
+.pop .row { display: flex; gap: 8px; }
+.pop.has-pic { max-width: min(760px, calc(100vw - 24px)); }
+.pop .pic { display: block; width: min(732px, calc(100vw - 52px)); aspect-ratio: 16 / 9; height: auto; margin: 0 0 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: zoom-in; object-fit: cover; }
+
+/* AI panel */
+.ai {
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100vw); z-index: 50; background: var(--bg-2);
+  border-left: 1px solid var(--line); box-shadow: var(--shadow); display: flex; flex-direction: column;
+  transform: translateX(105%); transition: transform .22s ease;
+}
+.ai.open { transform: none; }
+.ai header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+.ai header b { font-size: 17px; }
+.ai .body { flex: 1; overflow: auto; padding: 16px; }
+.ai .foot { border-top: 1px solid var(--line); padding: 12px; display: flex; gap: 8px; align-items: flex-end; }
+.ai textarea { flex: 1; resize: none; min-height: 44px; max-height: 160px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); outline: none; }
+.ai textarea:focus { border-color: var(--accent); }
+.setup { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+.setup h3 { margin: 0 0 6px; font-size: 17px; }
+.setup p { margin: 6px 0 12px; color: var(--text-2); font-size: 14px; }
+.field { display: grid; gap: 6px; margin-bottom: 12px; }
+.field label { font-size: 13px; color: var(--text-3); }
+.field input, .field select { padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg-2); outline: none; width: 100%; }
+.field input:focus, .field select:focus { border-color: var(--accent); }
+.check { display: flex; gap: 8px; align-items: center; font-size: 14px; color: var(--text-2); margin-bottom: 12px; }
+.note { font-size: 13px; color: var(--text-3); }
+.msg { margin-bottom: 14px; }
+.msg.q { display: flex; justify-content: flex-end; }
+.msg.q div { background: var(--accent); color: var(--accent-ink); padding: 9px 13px; border-radius: 14px 14px 4px 14px; max-width: 85%; white-space: pre-wrap; }
+.msg.a .bubble { background: var(--surface); border: 1px solid var(--line); padding: 10px 14px; border-radius: 14px 14px 14px 4px; }
+.msg.a .bubble.err { border-color: color-mix(in srgb, var(--err) 60%, var(--line)); color: var(--err); }
+.msg.a .prose { font-size: 15px; }
+.msg.a .prose p:first-child { margin-top: 0; }
+.msg.a .prose p:last-child { margin-bottom: 0; }
+.sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sources a { font-size: 13px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--text-2); }
+.sources a:hover { color: var(--text); border-color: var(--accent); text-decoration: none; }
+.typing { color: var(--text-3); font-size: 14px; display: flex; gap: 8px; align-items: center; }
+.typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-3); animation: blink 1s infinite; }
+.typing i:nth-child(2) { animation-delay: .15s; } .typing i:nth-child(3) { animation-delay: .3s; }
+@keyframes blink { 50% { opacity: .2; } }
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 40; display: none; }
+.scrim.on { display: block; }
+.loading { padding: 60px 0; text-align: center; color: var(--text-3); }
+.foot-note { margin-top: 50px; color: var(--text-3); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+
+/* Nuvio guide home and glass navigation */
+html { scroll-behavior: smooth; }
+body {
+  background:
+    radial-gradient(ellipse 56rem 34rem at 77% 22rem, rgba(33,91,163,.12), transparent 72%),
+    var(--bg);
+}
+.top {
+  position: sticky; top: 0; z-index: 30; display: flex; align-items: center;
+  min-height: 68px; padding: 10px max(24px, env(safe-area-inset-left)); gap: 20px;
+  background: rgba(13,13,13,.72); border-bottom: 1px solid rgba(255,255,255,.075);
+  backdrop-filter: blur(24px) saturate(150%); -webkit-backdrop-filter: blur(24px) saturate(150%);
+}
+.brand { display: flex; align-items: center; gap: 10px; min-width: max-content; color: var(--text); font-weight: 600; white-space: nowrap; }
+.brand:hover { text-decoration: none; }
+.brand img { display: block; object-fit: contain; }
+.brand .wordmark { width: 90px; height: auto; }
+.brand .brand-label { padding-left: 10px; border-left: 1px solid var(--line); color: #c9cdd4; font-size: 13px; font-weight: 550; }
+.top .menu-btn { display: inline-flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 13px; background: rgba(255,255,255,.045); border-color: rgba(255,255,255,.09); color: #d9dce2; }
+.top .menu-btn:hover { background: rgba(255,255,255,.085); border-color: rgba(255,255,255,.16); }
+.top-search-slot { display: flex; justify-content: flex-end; flex: 1; min-width: 0; }
+.search { display: flex; align-items: center; position: relative; flex: initial; max-width: none; }
+.search.compact { width: min(520px, 100%); padding: 4px; gap: 4px; border: 1px solid rgba(255,255,255,.10); border-radius: 999px; background: rgba(255,255,255,.045); box-shadow: inset 0 1px rgba(255,255,255,.04); }
+.search input { flex: 1; width: 100%; min-width: 0; padding: 9px 12px 9px 37px; border: 0; background: transparent; outline: none; font-size: 14px; }
+.search.compact input:focus { border: 0; }
+.search .search-icon { position: absolute; z-index: 1; left: 13px; top: 50%; transform: translateY(-50%); color: #a0a7b2; pointer-events: none; }
+.search .ask-btn { border: 1px solid rgba(131,185,255,.22); border-radius: 999px; background: linear-gradient(135deg, rgba(68,129,208,.25), rgba(104,155,220,.12)); color: #c8e0ff; padding: 8px 12px; font-size: 13px; font-weight: 650; }
+.search .ask-btn:hover { border-color: rgba(131,185,255,.45); background: rgba(73,133,212,.27); }
+.search .ask-btn svg { position: static; transform: none; color: #a9ceff; }
+.search:focus-within { border-color: rgba(131,185,255,.52); box-shadow: 0 0 0 3px rgba(88,150,225,.13), inset 0 1px rgba(255,255,255,.08); }
+.search-band .search:focus-within { border-color: rgba(131,185,255,.58); box-shadow: 0 0 0 3px rgba(88,150,225,.18), 0 18px 55px rgba(0,0,0,.26), inset 0 1px rgba(255,255,255,.1); }
+.layout { display: block; max-width: none; margin: 0; }
+main { max-width: 1376px; margin: 0 auto; padding: 36px clamp(22px, 5.5vw, 84px) 88px; }
+.side {
+  position: fixed; top: 78px; left: max(20px, calc((100vw - 1328px) / 2)); z-index: 50;
+  width: min(350px, calc(100vw - 32px)); height: min(72vh, calc(100vh - 100px)); max-height: 720px;
+  overflow: auto; padding: 16px 14px 24px; border: 1px solid rgba(255,255,255,.12); border-radius: 20px;
+  background: rgba(24,27,32,.88); box-shadow: var(--shadow), inset 0 1px rgba(255,255,255,.06);
+  backdrop-filter: blur(28px) saturate(145%); -webkit-backdrop-filter: blur(28px) saturate(145%);
+  transform: translateY(-8px) scale(.985); opacity: 0; visibility: hidden; pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease, visibility .18s;
+}
+.side.open { transform: none; opacity: 1; visibility: visible; pointer-events: auto; }
+.side h4 { margin: 20px 10px 6px; font-size: 11px; letter-spacing: .14em; color: #9aa2ad; }
+.side a { display: block; padding: 7px 10px; border-radius: 10px; color: #adb4c0; font-size: 13px; text-decoration: none; }
+.side a:hover { background: rgba(255,255,255,.065); color: var(--text); }
+.side a.on { background: rgba(131,185,255,.14); color: #d3e6ff; }
+.scrim { z-index: 40; background: rgba(0,0,0,.42); backdrop-filter: blur(3px); }
+.hero { padding: 50px 0 0; }
+.hero-split { display: grid; grid-template-columns: minmax(350px, .88fr) minmax(0, 1.12fr); align-items: center; gap: clamp(36px, 6vw, 94px); }
+.hero-copy { max-width: 560px; padding-bottom: 16px; }
+.eyebrow { margin: 0 0 18px; color: #98c5ff; font-size: 11px; font-weight: 700; letter-spacing: .19em; text-transform: uppercase; }
+.hero h1 { max-width: 590px; margin: 0 0 18px; font-size: clamp(46px, 6.3vw, 78px); line-height: .99; letter-spacing: -.065em; font-weight: 640; }
+.hero-copy > p:not(.eyebrow) { max-width: 440px; margin: 0; color: #a5aab3; font-size: clamp(16px, 1.45vw, 18px); line-height: 1.62; }
+.hero-visual { position: relative; min-width: 0; isolation: isolate; }
+.hero-visual::before { content: ""; position: absolute; z-index: -1; inset: 8% 3% -10%; background: rgba(38,105,190,.23); filter: blur(62px); border-radius: 50%; }
+.device-frame { position: relative; padding: 8px; border: 1px solid rgba(255,255,255,.18); border-radius: 22px; background: linear-gradient(145deg, rgba(255,255,255,.18), rgba(255,255,255,.025) 32%, rgba(255,255,255,.075)); box-shadow: 0 30px 72px rgba(0,0,0,.5), 0 0 0 1px rgba(0,0,0,.5), inset 0 1px rgba(255,255,255,.15); }
+.device-frame::after { content: ""; position: absolute; inset: 8px; border: 1px solid rgba(255,255,255,.11); border-radius: 15px; pointer-events: none; }
+.device-frame img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 14px; }
+.search-band { max-width: 820px; margin: 50px auto 0; text-align: center; }
+.search-band .search { width: 100%; padding: 7px; gap: 8px; border: 1px solid rgba(255,255,255,.15); border-radius: 999px; background: linear-gradient(145deg, rgba(255,255,255,.105), rgba(255,255,255,.045)); box-shadow: 0 18px 55px rgba(0,0,0,.26), inset 0 1px rgba(255,255,255,.09); backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); }
+.search-band .search input { height: 52px; padding-left: 48px; font-size: 16px; }
+.search-band .search .search-icon { left: 21px; }
+.search-band .search .ask-btn { align-self: stretch; padding: 0 19px; border-radius: 999px; font-size: 14px; }
+.search-hint { margin: 12px 0 0; color: #9aa1ac; font-size: 13px; line-height: 1.5; }
+.section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 62px 0 17px; }
+.section-heading h2 { margin: 0; font-size: 20px; line-height: 1.25; letter-spacing: -.025em; font-weight: 590; }
+.section-heading p { margin: 3px 0 0; color: var(--text-3); font-size: 13px; }
+.featured { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.feature-card { --tone: #78c9c3; position: relative; display: flex; min-height: 142px; flex-direction: column; align-items: flex-start; padding: 18px 19px 16px; overflow: hidden; color: var(--text); border: 1px solid rgba(255,255,255,.095); border-radius: 18px; background: linear-gradient(145deg, rgba(255,255,255,.075), rgba(255,255,255,.027)); box-shadow: inset 0 1px rgba(255,255,255,.06); transition: transform .18s ease, border-color .18s ease, background .18s ease; }
+.feature-card::before { content: ""; position: absolute; top: -45px; right: -22px; width: 130px; height: 130px; border-radius: 50%; background: var(--tone); opacity: .08; filter: blur(30px); }
+.feature-card:hover { transform: translateY(-3px); border-color: color-mix(in srgb, var(--tone) 42%, rgba(255,255,255,.12)); background: linear-gradient(145deg, rgba(255,255,255,.1), rgba(255,255,255,.035)); text-decoration: none; }
+.feature-top { display: flex; width: 100%; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.feature-icon { display: grid; width: 36px; height: 36px; place-items: center; color: var(--tone); border: 1px solid color-mix(in srgb, var(--tone) 25%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--tone) 11%, rgba(255,255,255,.03)); box-shadow: inset 0 1px rgba(255,255,255,.08); }
+.feature-icon svg, .group-icon svg { width: 19px; height: 19px; }
+.feature-arrow { color: #737b88; font-size: 20px; line-height: 1; transition: transform .18s ease, color .18s ease; }
+.feature-card:hover .feature-arrow { color: var(--tone); transform: translateX(3px); }
+.feature-card b { margin-bottom: 3px; font-size: 16px; font-weight: 590; letter-spacing: -.01em; }
+.feature-card .feature-copy { color: #9198a3; font-size: 13px; line-height: 1.45; }
+.feature-card .meta { margin-top: auto; padding-top: 13px; color: #969da8; font-size: 12px; }
+.browse-section { margin-top: 62px; }
+.browse-section .section-heading { margin: 0 0 8px; }
+.group-title { display: flex; align-items: center; gap: 10px; margin: 31px 0 12px; color: #c5cad2; font-size: 14px; font-weight: 570; letter-spacing: 0; text-transform: none; }
+.group-icon { display: grid; width: 30px; height: 30px; place-items: center; color: var(--tone, #9fc7ff); border: 1px solid color-mix(in srgb, var(--tone, #9fc7ff) 25%, transparent); border-radius: 10px; background: color-mix(in srgb, var(--tone, #9fc7ff) 9%, transparent); }
+.group-count { margin-left: auto; color: #969da8; font-size: 12px; font-weight: 450; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 245px), 1fr)); gap: 10px; }
+.card { display: flex; min-height: 105px; flex-direction: column; align-items: flex-start; padding: 14px 15px 12px; border: 1px solid rgba(255,255,255,.075); border-radius: 15px; color: var(--text); background: linear-gradient(145deg, rgba(255,255,255,.045), rgba(255,255,255,.022)); box-shadow: inset 0 1px rgba(255,255,255,.035); text-decoration: none; transition: border-color .15s ease, background .15s ease, transform .15s ease; }
+.card:hover { border-color: rgba(131,185,255,.34); background: rgba(255,255,255,.065); color: var(--text); text-decoration: none; transform: translateY(-2px); }
+.card b { display: block; margin-bottom: 5px; color: var(--text); font-size: 15px; font-weight: 570; }
+.card span { display: -webkit-box; overflow: hidden; color: #969da8; font-size: 13px; line-height: 1.45; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.card .meta { margin-top: auto; padding-top: 9px; color: #969da8; font-size: 12px; }
+.foot-note { margin-top: 55px; color: #969da8; border-color: rgba(255,255,255,.075); }
+.results { max-width: 900px; margin: 0 auto; padding-top: 8px; }
+.results h2 { font-size: 27px; letter-spacing: -.035em; }
+.hit { background: linear-gradient(145deg, rgba(255,255,255,.055), rgba(255,255,255,.025)); border-color: rgba(255,255,255,.08); }
+.guide-head h1 { letter-spacing: -.045em; }
+.chapter h2, .chapter h3 { letter-spacing: -.025em; }
+.ai { z-index: 60; background: rgba(20,22,25,.94); backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px); }
+.ai .btn { border-radius: 999px; }
+.ai #aiClose { width: 36px; height: 36px; padding: 0; border-radius: 50%; }
+.ai .field input, .ai .field select { height: 46px; padding: 0 16px; border-radius: 999px; line-height: normal; }
+.ai .field select {
+  appearance: none; -webkit-appearance: none; padding-right: 44px;
+  background-image: url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='16'%20height='16'%20viewBox='0%200%2016%2016'%20fill='none'%3E%3Cpath%20d='m3.5%205.75%204.5%204.5%204.5-4.5'%20stroke='%239aa4b2'%20stroke-width='1.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 16px center; background-size: 14px 14px;
+}
+.ai textarea { padding-inline: 18px; border-radius: 24px; }
+@media (forced-colors: active) {
+  .ai .field select { appearance: auto; -webkit-appearance: auto; background-image: none; padding-right: 16px; }
+}
+@media (max-width: 1040px) {
+  .featured { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 920px) {
+  .top { gap: 12px; padding-right: max(18px, env(safe-area-inset-right)); }
+  .top .menu-btn { padding: 9px; }
+  .top .menu-btn span { display: none; }
+  .side { top: 74px; left: 16px; }
+  .hero-split { grid-template-columns: minmax(300px, .9fr) minmax(0, 1.1fr); gap: 32px; }
+  main { padding-inline: clamp(20px, 4vw, 44px); }
+}
+@media (max-width: 680px) {
+  .top { min-height: 62px; gap: 10px; padding: 8px 14px; }
+  .brand { gap: 7px; }
+  .brand .wordmark { width: 72px; }
+  .brand .brand-label { padding-left: 7px; font-size: 12px; }
+  .search.compact { width: 100%; }
+  .search.compact input { padding-left: 32px; font-size: 16px; }
+  .search.compact .search-icon { left: 11px; }
+  .search .ask-btn { padding: 8px; }
+  .search.compact .ask-btn .ask-label { display: none; }
+  main { padding: 26px 18px 68px; }
+  .hero { padding-top: 25px; }
+  .hero-split { grid-template-columns: 1fr; gap: 28px; }
+  .hero-copy { padding: 0; }
+  .hero h1 { max-width: 480px; font-size: clamp(43px, 12vw, 66px); }
+  .hero-copy > p:not(.eyebrow) { max-width: 470px; font-size: 16px; }
+  .hero-visual { margin: 0 1px; }
+  .device-frame { padding: 5px; border-radius: 16px; }
+  .device-frame::after { inset: 5px; border-radius: 12px; }
+  .device-frame img { border-radius: 11px; }
+  .search-band { margin-top: 28px; }
+  .search-band .search { padding: 5px; gap: 3px; border-radius: 999px; }
+  .search-band .search input { height: 46px; padding-left: 38px; font-size: 16px; }
+  .search-band .search .search-icon { left: 16px; }
+  .search-band .search .ask-btn { padding-inline: 12px; }
+  .search-hint { text-align: left; padding-left: 3px; }
+  .section-heading { margin-top: 46px; }
+  .featured { grid-template-columns: 1fr; gap: 9px; }
+  .feature-card { min-height: 128px; }
+  .browse-section { margin-top: 48px; }
+  .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .card { min-height: 108px; padding: 12px; }
+  .card b { font-size: 15px; }
+  .card span { font-size: 13px; }
+  .group-title { margin-top: 26px; }
+}
+@media (max-width: 430px) {
+  .top { gap: 7px; padding-inline: 10px; }
+  .top .menu-btn { padding: 8px; }
+  body:not(.home-view) .brand .brand-label { display: none; }
+  .brand .brand-label { border: 0; padding-left: 0; }
+  .search.compact { gap: 0; }
+  .search.compact input { padding-right: 3px; font-size: 16px; }
+  .search.compact .ask-btn { padding: 7px; }
+  .cards { grid-template-columns: 1fr; }
+}
+@media (max-width: 680px) { .search-hint { display: none; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="top">
+  <button class="icon-btn menu-btn" id="menuBtn" aria-label="Browse guides" aria-controls="side" aria-expanded="false">
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Browse guides</span>
+  </button>
+  <a class="brand" href="./" data-home aria-label="Nuvio Guides home">
+    <img class="wordmark" src="images/nuviowordmark.png" alt="Nuvio">
+    <span class="brand-label">Guides</span>
+  </a>
+  <div class="top-search-slot" id="topSearchSlot">
+    <div class="search compact" id="searchBox" role="search">
+      <svg class="search-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="q" type="search" placeholder="Search every guide…" autocomplete="off" aria-label="Search every guide">
+      <button class="btn ask-btn" id="askBtn" aria-label="Ask AI" title="Ask AI">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>
+        <span class="ask-label">Ask AI</span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<div class="layout">
+  <nav class="side" id="side" aria-label="Guide navigation"></nav>
+  <main id="main"><div class="loading">Loading the guides…</div></main>
+</div>
+
+<div class="scrim" id="scrim"></div>
+
+<aside class="ai" id="ai" aria-label="Ask AI">
+  <header>
+    <b>Ask AI</b>
+    <div style="display:flex;gap:6px">
+      <button class="btn small ghost" id="aiSettings" title="AI settings">Settings</button>
+      <button class="btn small ghost" id="aiClear" title="Clear the conversation">Clear</button>
+      <button class="icon-btn" id="aiClose" aria-label="Close">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="body" id="aiBody"></div>
+  <div class="foot">
+    <textarea id="aiInput" rows="1" placeholder="Ask about Nuvio in your own words…" aria-label="Your question"></textarea>
+    <button class="btn primary" id="aiSend">Send</button>
+  </div>
+</aside>
+
+<div class="pop" id="pop" hidden></div>
+
+<script src="vendor/marked.min.js"></script>
+<script src="vendor/purify.min.js"></script>
+<script>
+'use strict';
+
+// ---------------------------------------------------------------------------
+// Where everything comes from. The guides are the same files Nuvio has and downloads
+// (tvosApp/NuvioTV/Resources/SettingsGuides), put next to this page when it's published
+// (.github/workflows/settings-guides-pages.yml), with the list of settings.
+// ---------------------------------------------------------------------------
+const CONFIG = {
+  guides: 'guides/',
+  // The guides' pictures: images/ next to this page (`![caption](images/name.jpg)` in a guide).
+  pictures: '',
+  // Settings (for the paths of the settings the guides link to). The first that knows a link wins.
+  settingsIndexes: ['SettingsSearchIndex.json'],
+  // As in Nuvio: every guide while they fit, otherwise the ones that match the question.
+  aiBudget: 60000,
+  aiHistory: 3,
+};
+
+const PROVIDERS = {
+  gemini: {
+    name: 'Gemini',
+    models: [['gemini-3.6-flash', 'Gemini 3.6 Flash'], ['gemini-3.8-flash', 'Gemini 3.8 Flash'], ['gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite']],
+    keyHelp: 'Free key in Google AI Studio',
+    keyUrl: 'https://aistudio.google.com/apikey',
+  },
+  openrouter: {
+    name: 'OpenRouter',
+    models: [['qwen/qwen3.7-flash', 'Qwen 3.7 Flash'], ['anthropic/claude-haiku-4.5', 'Claude Haiku 4.5']],
+    keyHelp: 'An OpenRouter API key',
+    keyUrl: 'https://openrouter.ai/keys',
+  },
+};
+
+const GROUPS = [
+  ['Get started', ['sideloading', 'addons', 'account-profiles', 'ai-features']],
+  ['Streams and sources', ['aiostreams', 'usenet', 'usenet-direct', 'plugins', 'debrid-p2p', 'streams-and-sources', 'stream-list', 'media-servers', 'live-tv']],
+  ['Watching', ['player', 'playback', 'subtitles', 'audio-video-processing', 'watch-party']],
+  ['Home and discovery', ['home-layout', 'details-page', 'collections', 'calendar', 'library-search', 'top-shelf', 'appearance']],
+  ['Integrations', ['anime', 'trackers', 'metadata-ratings']],
+  ['More', ['advanced-about']],
+];
+
+const state = { index: null, guides: [], byId: {}, settings: [], pictures: {}, chat: [], busy: false };
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------------------
+// Storage (only conveniences; the page works without it)
+// ---------------------------------------------------------------------------
+const store = {
+  get(key, session) {
+    try { const raw = (session ? sessionStorage : localStorage).getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  },
+  set(key, value, session) {
+    try { (session ? sessionStorage : localStorage).setItem(key, JSON.stringify(value)); } catch {}
+  },
+  remove(key) {
+    try { localStorage.removeItem(key); sessionStorage.removeItem(key); } catch {}
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Text helpers (as Nuvio's search: lowercase, no diacritics)
+// ---------------------------------------------------------------------------
+function fold(text) {
+  return String(text || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
+function words(text) {
+  return fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+function plain(md) {
+  return String(md || '')
+    .replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, '$1')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/^\s*[-*]\s+/gm, '')
+    .replace(/^\s*\d+\.\s+/gm, '')
+    .replace(/\|/g, ' ')
+    .replace(/^-{3,}$/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+function escapeHTML(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function distance(a, b) {
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+function oneOff(word, candidate) {
+  for (const length of [word.length, word.length - 1, word.length + 1]) {
+    if (length > 0 && length <= candidate.length && distance(word, candidate.slice(0, length)) <= 1) return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Guides: each `##` is a chapter, each `###` a section of it (as in Nuvio)
+// ---------------------------------------------------------------------------
+function parseGuide(item, md) {
+  const chapters = [{ title: item.title, level: 2, parent: null, lines: [] }];
+  let chapterTitle = null;
+  let inCode = false;
+  for (const raw of md.split('\n')) {
+    const line = raw.trim();
+    if (line.startsWith('```')) inCode = !inCode;
+    if (!inCode && line.startsWith('## ')) { chapterTitle = line.slice(3); chapters.push({ title: chapterTitle, level: 2, parent: null, lines: [] }); continue; }
+    if (!inCode && line.startsWith('### ')) { chapters.push({ title: line.slice(4), level: 3, parent: chapterTitle, lines: [] }); continue; }
+    if (!inCode && line.startsWith('# ')) continue;
+    chapters[chapters.length - 1].lines.push(raw);
+  }
+  const guide = { id: item.id, title: item.title, keywords: item.keywords || [], md, chapters: [] };
+  chapters.forEach((c, n) => {
+    const body = c.lines.join('\n').trim();
+    if (!body && n === 0) return;
+    const text = plain(body);
+    guide.chapters.push({
+      id: `${item.id}#${n}`, n, guide, title: c.title, level: c.level, parent: c.parent, md: body, text,
+      titleWords: words(c.title), parentWords: words(c.parent || ''), textWords: words(text),
+    });
+  });
+  guide.intro = (guide.chapters[0] && guide.chapters[0].n === 0) ? guide.chapters[0].text : '';
+  guide.titleWords = words(item.title);
+  guide.keywordWords = (item.keywords || []).map((k) => words(k).join(' '));
+  return guide;
+}
+
+// ---------------------------------------------------------------------------
+// Search: the chapter's title counts most, then the guide's title and keywords, then its text
+// ---------------------------------------------------------------------------
+const IGNORED = new Set(['a', 'an', 'and', 'are', 'at', 'be', 'by', 'can', 'do', 'does', 'for', 'from', 'get', 'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'set', 'setup', 'should', 'the', 'this', 'to', 'up', 'use', 'using', 'what', 'when', 'where', 'which', 'why', 'with', 'you', 'your']);
+
+function search(query, limit = 30) {
+  let ws = words(query);
+  const meaningful = ws.filter((w) => !IGNORED.has(w));
+  if (meaningful.length) ws = meaningful;
+  if (!ws.length) return [];
+  const hits = [];
+  for (const guide of state.guides) {
+    const guideAndParent = guide.titleWords;
+    for (const ch of guide.chapters) {
+      if (!ch.md) continue;
+      const titleAll = ch.titleWords;
+      const gp = guideAndParent.concat(ch.parentWords);
+      let score = 0, missing = 0;
+      for (const w of ws) {
+        let best = 0;
+        if (titleAll.includes(w)) best = 120;
+        else if (titleAll.some((t) => t.startsWith(w))) best = 100;
+        else if (gp.some((t) => t.startsWith(w))) best = 70;
+        else if (guide.keywordWords.some((k) => k.startsWith(w) || k.includes(' ' + w))) best = 60;
+        else if (ch.textWords.some((t) => t.startsWith(w))) best = 30;
+        else if (w.length >= 4 && ch.textWords.some((t) => t.includes(w))) best = 15;
+        else if (w.length >= 5 && titleAll.concat(ch.textWords).some((t) => oneOff(w, t))) best = 10;
+        if (!best) missing++;
+        score += best;
+      }
+      if (!(missing === 0 || (ws.length >= 3 && missing === 1))) continue;
+      const says = titleAll.some((t) => ws.some((w) => t.startsWith(w))) || ch.textWords.some((t) => ws.some((w) => t.startsWith(w)));
+      if (score <= 0 || !says) continue;
+      hits.push({ ch, score: score - missing * 40 });
+    }
+  }
+  hits.sort((a, b) => b.score - a.score || b.ch.md.length - a.ch.md.length);
+  return hits.slice(0, limit);
+}
+
+// ---------------------------------------------------------------------------
+// Settings the guides link to: [Name](setting:key;group=…;page=…;editor=…;focus=…;category=…)
+// ---------------------------------------------------------------------------
+function decode(value) { try { return decodeURIComponent(value); } catch { return value; } }
+function matchesValue(value, key, text) {
+  if (value === '') return key == null && !text;
+  if (value.startsWith('=')) return key == null && text === decode(value.slice(1));
+  return key === value;
+}
+function findEntry(target) {
+  const parts = target.split(';');
+  const key = parts[0];
+  if (!key) return null;
+  for (const source of state.settings) {
+    let found = source.entries.filter((e) => matchesValue(key, e.title, e.titleText) && e.kind !== 'group' && e.kind !== 'info');
+    for (const part of parts.slice(1)) {
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      const name = part.slice(0, eq), value = part.slice(eq + 1);
+      found = found.filter((e) => {
+        switch (name) {
+          case 'group': return matchesValue(value, e.group, e.groupText);
+          case 'page': return (e.pages || []).join('>') === decode(value);
+          case 'editor': return matchesValue(value, e.editor && e.editor.title, e.editor && e.editor.titleText);
+          case 'focus': return matchesValue(value, e.focus && e.focus.group, e.focus && e.focus.groupText);
+          case 'category': return e.category === decode(value);
+          default: return true;
+        }
+      });
+    }
+    if (found.length) return { entry: found[0], pages: source.pages };
+  }
+  return null;
+}
+const pathCache = new Map();
+function settingPath(target) {
+  if (pathCache.has(target)) return pathCache.get(target);
+  const hit = findEntry(target);
+  let path = null;
+  if (hit) {
+    const e = hit.entry;
+    const parts = ['Settings', e.category];
+    for (const p of e.pages || []) { const info = hit.pages[p]; if (info && info.titleText) parts.push(info.titleText); }
+    if (e.editor) {
+      const section = e.focus && e.focus.groupText;
+      if (section && parts[parts.length - 1] !== section) parts.push(section);
+      if (e.editor.titleText) parts.push(e.editor.titleText);
+    }
+    if (e.groupText && parts[parts.length - 1] !== e.groupText) parts.push(e.groupText);
+    path = { parts, name: e.titleText };
+  }
+  pathCache.set(target, path);
+  return path;
+}
+function pathText(target, withName) {
+  const p = settingPath(target);
+  if (!p) return null;
+  return (withName ? p.parts.concat(p.name) : p.parts).join(' › ');
+}
+
+// ---------------------------------------------------------------------------
+// Markdown
+// ---------------------------------------------------------------------------
+marked.use({
+  gfm: true,
+  renderer: {
+    link({ href, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      if (href && href.startsWith('setting:')) {
+        const target = href.slice('setting:'.length);
+        return `<span class="setting" role="button" tabindex="0" data-setting="${escapeHTML(target)}">${text}</span>`;
+      }
+      return false;
+    },
+    image({ href, title, text }) {
+      if (!href) return '';
+      const src = /^(https?:|data:)/i.test(href) ? href : CONFIG.pictures + href.replace(/^\.\//, '');
+      const caption = title || text || '';
+      return `<span class="shot"><img src="${escapeHTML(src)}" alt="${escapeHTML(text || '')}" loading="lazy">${caption ? `<span class="cap">${escapeHTML(caption)}</span>` : ''}</span>`;
+    },
+  },
+});
+DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+  if (node.tagName === 'A' && /^https?:/i.test(node.getAttribute('href') || '')) {
+    node.setAttribute('target', '_blank');
+    node.setAttribute('rel', 'noopener noreferrer');
+  }
+});
+function render(md) {
+  const html = DOMPurify.sanitize(marked.parse(md || ''), { ADD_ATTR: ['data-setting', 'role', 'tabindex'] });
+  const box = document.createElement('div');
+  box.innerHTML = html;
+  for (const p of box.querySelectorAll('p')) {
+    if (/^\s*Where:/.test(p.textContent)) p.classList.add('where');
+  }
+  return box.innerHTML;
+}
+
+// ---------------------------------------------------------------------------
+// Views
+// ---------------------------------------------------------------------------
+function groupOf(id) {
+  for (const [name, ids] of GROUPS) if (ids.includes(id)) return name;
+  return 'More';
+}
+function guideCount(count) { return `${count} guide${count === 1 ? '' : 's'}`; }
+function groupedGuides() {
+  const grouped = new Set(GROUPS.flatMap(([, ids]) => ids));
+  const out = GROUPS.map(([name, ids]) => [name, ids.map((id) => state.byId[id]).filter(Boolean)]);
+  const rest = state.guides.filter((g) => !grouped.has(g.id));
+  if (rest.length) out[out.length - 1][1].push(...rest);
+  return out.filter(([, list]) => list.length);
+}
+const GROUP_VISUALS = {
+  'Get started': { tone: '#e9bd70', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></svg>' },
+  'Streams and sources': { tone: '#69c6d2', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="m10 8.5 5.5 3.5-5.5 3.5v-7Z"/></svg>' },
+  Watching: { tone: '#be9df3', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2.5"/><path d="m10 8 5 2.5-5 2.5V8Z"/><path d="M8 21h8m-4-4v4"/></svg>' },
+  'Home and discovery': { tone: '#f08fa2', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-6h-4v6H4a1 1 0 0 1-1-1V10Z"/><path d="M17 7.5h.01"/></svg>' },
+  Integrations: { tone: '#91c78b', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="m8.2 10.8 7.5-3.6M8.2 13.2l7.5 3.6"/></svg>' },
+  More: { tone: '#91a9c8', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>' },
+};
+const STARTER_FEATURES = [
+  { id: 'sideloading', copy: 'Install Nuvio on Apple TV from Windows, Linux, or macOS with Top Shelf.', tone: '#e9bd70', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="12" rx="2.5"/><path d="M8 20.5h8M12 8.5v5m0 0-2.2-2.2M12 13.5l2.2-2.2"/></svg>' },
+  { id: 'addons', copy: 'Add catalogs, streams, and subtitles with Stremio add-ons.', tone: '#73d2c7', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3v6m6-6v6M7 9h10v2a5 5 0 0 1-5 5v5m0-5a5 5 0 0 1-5-5V9Z"/></svg>' },
+  { id: 'account-profiles', copy: 'Sync your library and keep watch history separate.', tone: '#8eb9f5', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/><path d="M18.5 4.5v3m-1.5-1.5h3"/></svg>' },
+  { id: 'ai-features', copy: 'Connect an AI provider for features like live subtitle translation.', tone: '#cf9df4', svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></svg>' },
+];
+
+function guideSummary(g, maxLength = 112) {
+  const intro = String(g.intro || '').replace(/^Where:\s*/, '');
+  return intro.length > maxLength ? intro.slice(0, maxLength - 1).replace(/\s+\S*$/, '') + '…' : intro;
+}
+
+function setSearchPlacement(home) {
+  const box = $('searchBox');
+  const target = $(home ? 'homeSearchSlot' : 'topSearchSlot');
+  if (!target) return;
+  document.body.classList.toggle('home-view', home);
+  const input = $('q');
+  const keepFocus = document.activeElement === input;
+  const selection = keepFocus ? [input.selectionStart, input.selectionEnd] : null;
+  if (box.parentElement !== target) target.appendChild(box);
+  box.classList.toggle('compact', !home);
+  if (keepFocus) {
+    input.focus({ preventScroll: true });
+    try { input.setSelectionRange(selection[0], selection[1]); } catch {}
+  }
+}
+
+function renderSide(activeId) {
+  const html = groupedGuides().map(([name, list]) =>
+    `<h4>${escapeHTML(name)}</h4>` + list.map((g) =>
+      `<a href="#/g/${encodeURIComponent(g.id)}" class="${g.id === activeId ? 'on' : ''}">${escapeHTML(g.title)}</a>`).join('')
+  ).join('');
+  $('side').innerHTML = `<a href="./" data-home class="${activeId ? '' : 'on'}">All guides</a>` + html;
+}
+
+function homeURL() {
+  return location.pathname + location.search;
+}
+function goHome(replace) {
+  if (location.hash) {
+    history[replace ? 'replaceState' : 'pushState'](null, '', homeURL());
+  }
+  route();
+}
+
+function viewHome() {
+  if (location.hash === '#' || location.hash === '#/') {
+    history.replaceState(null, '', homeURL());
+  }
+  setSearchPlacement(false);
+  renderSide(null);
+  document.title = 'Nuvio Guides';
+  const selected = [];
+  for (const feature of STARTER_FEATURES) if (state.byId[feature.id]) selected.push(state.byId[feature.id]);
+  for (const g of state.guides) if (selected.length < STARTER_FEATURES.length && !selected.some((item) => item.id === g.id)) selected.push(g);
+  const featuredIds = new Set(selected.slice(0, STARTER_FEATURES.length).map((g) => g.id));
+  const browseGroups = groupedGuides().map(([name, list]) => [name, list.filter((g) => !featuredIds.has(g.id))]).filter(([, list]) => list.length);
+  $('main').innerHTML = `
+    <section class="hero">
+      <div class="hero-split">
+        <div class="hero-copy">
+          <p class="eyebrow">Nuvio for Apple TV</p>
+          <h1>Make Nuvio feel like yours.</h1>
+          <p>Find your way around every feature, source, and setting.</p>
+        </div>
+        <div class="hero-visual">
+          <div class="device-frame"><img src="images/nuvio-home.jpg" alt="Nuvio on Apple TV, with its home screen and show library" fetchpriority="high"></div>
+        </div>
+      </div>
+      <div class="search-band">
+        <div id="homeSearchSlot"></div>
+        <p class="search-hint">Press / to search</p>
+      </div>
+    </section>
+    <section aria-labelledby="startedTitle">
+      <div class="section-heading"><div><h2 id="startedTitle">Get started</h2><p>Four useful first steps for your setup.</p></div></div>
+      <div class="featured">${selected.slice(0, STARTER_FEATURES.length).map((g, i) => {
+        const feature = STARTER_FEATURES.find((item) => item.id === g.id) || STARTER_FEATURES[i];
+        return `<a class="feature-card" href="#/g/${encodeURIComponent(g.id)}" style="--tone:${feature.tone}">
+          <span class="feature-top"><span class="feature-icon">${feature.svg}</span><span class="feature-arrow" aria-hidden="true">↗</span></span>
+          <b>${escapeHTML(g.title)}</b>
+          <span class="feature-copy">${escapeHTML(STARTER_FEATURES.find((item) => item.id === g.id)?.copy || guideSummary(g, 90))}</span>
+          <small class="meta">${g.chapters.filter((c) => c.n > 0).length} chapters</small>
+        </a>`;
+      }).join('')}</div>
+    </section>
+    <section class="browse-section" aria-labelledby="browseTitle">
+      <div class="section-heading"><div><h2 id="browseTitle">Explore all guides</h2><p>Browse by topic.</p></div></div>
+    ${browseGroups.map(([name, list]) => {
+      const visual = GROUP_VISUALS[name] || GROUP_VISUALS.More;
+      return `<section aria-label="${escapeHTML(name)}">
+      <h3 class="group-title" style="--tone:${visual.tone}"><span class="group-icon">${visual.svg}</span>${escapeHTML(name)}<span class="group-count">${guideCount(list.length)}</span></h3>
+      <div class="cards">${list.map((g) => `
+        <a class="card" href="#/g/${encodeURIComponent(g.id)}">
+          <b>${escapeHTML(g.title)}</b>
+          <span>${escapeHTML(guideSummary(g))}</span>
+          <small class="meta">${g.chapters.filter((c) => c.n > 0).length} chapters</small>
+        </a>`).join('')}
+      </div></section>`;
+    }).join('')}
+    </section>
+    <div class="foot-note">These are the same guides used by Nuvio Settings search. Your AI key stays in this browser and is sent only to your chosen provider.</div>`;
+  setSearchPlacement(true);
+  window.scrollTo(0, 0);
+}
+
+function viewSearch(query) {
+  setSearchPlacement(false);
+  renderSide(null);
+  const hits = search(query);
+  document.title = `${query} · Nuvio Guides`;
+  if ($('q').value !== query) $('q').value = query;
+  $('main').innerHTML = `
+    <section class="results">
+      <h2>Results for “${escapeHTML(query)}”</h2>
+      <div class="count">${hits.length ? `${hits.length} chapter${hits.length === 1 ? '' : 's'}` : 'Nothing found'}</div>
+      ${hits.length ? hits.map(({ ch }) => `
+        <a class="hit" href="#/g/${encodeURIComponent(ch.guide.id)}/${ch.n}">
+          <small>${escapeHTML(ch.guide.title)}${ch.parent ? ' › ' + escapeHTML(ch.parent) : ''}</small>
+          <b>${escapeHTML(ch.n === 0 ? ch.guide.title : ch.title)}</b>
+          <span>${escapeHTML(ch.text.slice(0, 220))}${ch.text.length > 220 ? '…' : ''}</span>
+        </a>`).join('') : `
+        <div class="empty">No chapter matches every word. Try fewer or other words, or <a href="#" data-act="ask-query">ask AI</a> in your own words.</div>`}
+    </section>`;
+  window.scrollTo(0, 0);
+}
+
+function chapterSettings(md) {
+  const seen = new Map();
+  for (const m of md.matchAll(/\[([^\]\n]+)\]\(setting:([^)\s]+)\)/g)) {
+    if (!seen.has(m[2])) seen.set(m[2], m[1].replace(/\*\*/g, ''));
+  }
+  return [...seen].map(([target, name]) => ({ target, name, path: pathText(target, false) })).filter((s) => s.path);
+}
+
+function viewGuide(id, chapterN) {
+  const g = state.byId[id];
+  if (!g) { viewHome(); return; }
+  setSearchPlacement(false);
+  renderSide(id);
+  document.title = `${g.title} · Nuvio Guides`;
+  const toc = g.chapters.filter((c) => c.n > 0).map((c) =>
+    `<a href="#/g/${encodeURIComponent(id)}/${c.n}" class="${c.level === 3 ? 'sub' : ''}">${escapeHTML(c.title)}</a>`).join('');
+  const body = g.chapters.map((c) => {
+    const settings = chapterSettings(c.md);
+    const head = c.n === 0 ? '' : `<h${c.level}>${escapeHTML(c.title)}<a class="anchor" href="#/g/${encodeURIComponent(id)}/${c.n}" aria-label="Link to this chapter">#</a></h${c.level}>`;
+    const list = settings.length ? `
+      <details class="where-list"><summary>Where these settings are (${settings.length})</summary>
+        <ul>${settings.map((s) => `<li><b>${escapeHTML(s.name)}</b><span class="path">${escapeHTML(s.path)}</span></li>`).join('')}</ul>
+      </details>` : '';
+    return `<section class="chapter" id="c-${c.n}">${head}<div class="prose">${render(c.md)}</div>${list}</section>`;
+  }).join('');
+  $('main').innerHTML = `
+    <div class="crumbs"><a href="./" data-home>Guides</a> › ${escapeHTML(groupOf(id))}</div>
+    <div class="guide-head">
+      <h1>${escapeHTML(g.title)}</h1>
+      <button class="btn small" data-act="ask-guide" data-guide="${escapeHTML(id)}">Ask AI about this</button>
+    </div>
+    ${toc ? `<nav class="toc" aria-label="Chapters">${toc}</nav>` : ''}
+    ${body}
+    <div class="foot-note">Something wrong or missing? The guides live on GitHub: <a href="https://github.com/bobsupra/NuvioTVOS/blob/main/tvosApp/NuvioTV/Resources/SettingsGuides/${encodeURIComponent(g.id)}.md">${escapeHTML(g.id)}.md</a>.</div>`;
+  if (chapterN != null) {
+    const el = document.getElementById(`c-${chapterN}`);
+    if (el) { el.scrollIntoView({ block: 'start' }); return; }
+  }
+  window.scrollTo(0, 0);
+}
+
+function route() {
+  closeSide();
+  hidePop();
+  const hash = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
+  const [kind, a, b] = hash.split('/');
+  if (kind === 'g' && a) viewGuide(a, b != null && b !== '' ? Number(b) : null);
+  else if (kind === 'search' && a) viewSearch(hash.slice('search/'.length));
+  else viewHome();
+}
+
+// ---------------------------------------------------------------------------
+// Setting popover
+// ---------------------------------------------------------------------------
+let popTarget = null;
+function showPop(el) {
+  const target = el.dataset.setting;
+  const p = settingPath(target);
+  const pop = $('pop');
+  const full = p ? p.parts.concat(p.name).join(' › ') : null;
+  // The setting's picture (images/index.json: setting link → picture): its row and what's round it
+  // (images/zoom/), the whole screen on a click.
+  const picture = state.pictures[target];
+  const img = picture ? `<img class="pic" src="${escapeHTML(CONFIG.pictures + 'images/zoom/' + picture)}" data-full="${escapeHTML(CONFIG.pictures + 'images/' + picture)}" alt="${escapeHTML(full || el.textContent)}">` : '';
+  pop.classList.toggle('has-pic', !!picture);
+  pop.innerHTML = img + (full
+    ? `<div class="label">Where it is on the Apple TV</div><div class="full">${escapeHTML(full)}</div>
+       <div class="row"><button class="btn small" data-act="copy-path">Copy path</button></div>`
+    : `<div class="label">Setting</div><div class="full">${escapeHTML(el.textContent)}</div><div class="note">Its place in Settings isn't known to this page.</div>`);
+  pop.dataset.path = full || '';
+  pop.hidden = false;
+  const r = el.getBoundingClientRect();
+  const w = pop.offsetWidth, h = pop.offsetHeight;
+  let left = Math.min(Math.max(12, r.left), window.innerWidth - w - 12);
+  let top = r.bottom + 8;
+  if (top + h > window.innerHeight - 12) top = r.top - h - 8;
+  pop.style.left = `${left}px`;
+  pop.style.top = `${Math.max(12, top)}px`;
+  popTarget = el;
+}
+function hidePop() { $('pop').hidden = true; popTarget = null; }
+
+// ---------------------------------------------------------------------------
+// Side menu (phones)
+// ---------------------------------------------------------------------------
+function openSide() { $('side').classList.add('open'); $('menuBtn').setAttribute('aria-expanded', 'true'); $('scrim').classList.add('on'); }
+function closeSide() { $('side').classList.remove('open'); $('menuBtn').setAttribute('aria-expanded', 'false'); if (!$('ai').classList.contains('open')) $('scrim').classList.remove('on'); }
+
+// ---------------------------------------------------------------------------
+// Ask AI
+// ---------------------------------------------------------------------------
+const AI_KEY = 'nuvioGuides.ai';
+function aiConfig() {
+  return store.get(AI_KEY) || store.get(AI_KEY, true) || null;
+}
+function saveAIConfig(config, remember) {
+  store.remove(AI_KEY);
+  store.set(AI_KEY, config, !remember);
+}
+function openAI(prefill) {
+  $('ai').classList.add('open');
+  $('scrim').classList.add('on');
+  renderAI();
+  if (prefill) { $('aiInput').value = prefill; }
+  setTimeout(() => (aiConfig() ? $('aiInput') : $('aiKey'))?.focus(), 230);
+}
+function closeAI() { $('ai').classList.remove('open'); $('scrim').classList.remove('on'); }
+
+function renderSetup(config, opts = {}) {
+  const saved = aiConfig();
+  const provider = (config && PROVIDERS[config.provider]) ? config.provider : 'gemini';
+  const p = PROVIDERS[provider];
+  const model = (config && p.models.some(([id]) => id === config.model)) ? config.model : p.models[0][0];
+  const remember = opts.remember !== undefined ? opts.remember : Boolean(store.get(AI_KEY));
+  return `
+    <div class="setup">
+      <h3>Answers with your own AI key</h3>
+      <p>Ask in your own words; the answer comes from these guides, with the exact place in Settings. Recommended: <b>Gemini</b>, whose free tier is enough.</p>
+      <div class="field"><label for="aiProvider">Provider</label>
+        <select id="aiProvider">${Object.entries(PROVIDERS).map(([id, v]) => `<option value="${id}" ${id === provider ? 'selected' : ''}>${v.name}</option>`).join('')}</select>
+      </div>
+      <div class="field"><label for="aiKey">API key · <a href="${p.keyUrl}" target="_blank" rel="noopener noreferrer" id="aiKeyLink">${p.keyHelp}</a></label>
+        <input id="aiKey" type="password" autocomplete="off" placeholder="Paste your key" value="${escapeHTML((config && config.key) || '')}">
+      </div>
+      <div class="field"><label for="aiModel">Model</label>
+        <select id="aiModel">${p.models.map(([id, name]) => `<option value="${id}" ${id === model ? 'selected' : ''}>${name}</option>`).join('')}</select>
+      </div>
+      <label class="check"><input type="checkbox" id="aiRemember" ${remember ? 'checked' : ''}> Remember the key in this browser</label>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn primary" data-act="ai-save">Save</button>
+        ${saved ? '<button class="btn" data-act="ai-forget">Forget the key</button>' : ''}
+      </div>
+      <p class="note" style="margin-top:12px">The key stays in this browser and is sent only to ${p.name}. The question and the guides that match it go to ${p.name} too; nothing goes anywhere else, and this page has no analytics.</p>
+    </div>`;
+}
+
+let showingSetup = false;
+let chatProvider = null;
+let chatGeneration = 0;
+let chatAbort = null;
+function clearChat() {
+  chatGeneration++;
+  if (chatAbort) { chatAbort.abort(); chatAbort = null; }
+  state.chat = [];
+  state.busy = false;
+  chatProvider = null;
+}
+function renderAI() {
+  const config = aiConfig();
+  const body = $('aiBody');
+  if (!config || showingSetup) {
+    body.innerHTML = renderSetup(config);
+    renderAIProviderBindings();
+    return;
+  }
+  if (!state.chat.length) {
+    body.innerHTML = `<div class="note" style="margin-bottom:12px">Ask anything about Nuvio on Apple TV, in any language. For example: “How do I get Usenet working through AIOStreams?” or “Proč mi nefungují titulky?”</div>`;
+    return;
+  }
+  body.innerHTML = state.chat.map(renderMessage).join('') + (state.busy ? '<div class="msg a"><div class="typing"><i></i><i></i><i></i> Reading the guides…</div></div>' : '');
+  body.scrollTop = body.scrollHeight;
+}
+function renderAIProviderBindings() {
+  const sel = $('aiProvider');
+  if (!sel) return;
+  sel.addEventListener('change', () => {
+    const saved = aiConfig();
+    const provider = sel.value;
+    const rawKey = $('aiKey').value;
+    const key = saved && provider !== saved.provider && rawKey === saved.key
+      ? ''
+      : (!rawKey.trim() && saved && provider === saved.provider ? saved.key : rawKey);
+    const model = saved && provider === saved.provider ? saved.model : null;
+    const keep = { provider, key, model };
+    $('aiBody').innerHTML = renderSetup(keep, { remember: $('aiRemember').checked });
+    renderAIProviderBindings();
+  });
+}
+function renderMessage(m) {
+  if (m.role === 'user') return `<div class="msg q"><div>${escapeHTML(m.text)}</div></div>`;
+  if (m.error) return `<div class="msg a"><div class="bubble err">${escapeHTML(m.text)}</div></div>`;
+  const sources = (m.sources || []).map((id) => {
+    const [gid, n] = id.split('#');
+    const g = state.byId[gid];
+    if (!g) return '';
+    const ch = g.chapters.find((c) => String(c.n) === n);
+    const label = ch && ch.n > 0 ? `${g.title} › ${ch.title}` : g.title;
+    return `<a href="#/g/${encodeURIComponent(gid)}/${ch ? ch.n : ''}">${escapeHTML(label)}</a>`;
+  }).join('');
+  return `<div class="msg a"><div class="bubble"><div class="prose">${render(m.text)}</div>${sources ? `<div class="sources">${sources}</div>` : ''}</div></div>`;
+}
+
+// The guides for the AI: setting links become "Name (Settings › …)", a picture its caption,
+// chapters carry their ids.
+function guideForAI(g) {
+  return g.chapters.map((c) => {
+    const md = c.md
+      .replace(/^[ \t]*!\[([^\]\n]*)\]\([^)\s]+\)[ \t]*$/gm, (_, cap) => `(Picture: ${cap})`)
+      .replace(/\[([^\]\n]+)\]\(setting:([^)\s]+)\)/g, (_, name, target) => {
+        const path = pathText(target, false);
+        return path ? `${name} (${path})` : name;
+      })
+      .replace(/\*\*/g, '');
+    const title = c.n === 0 ? g.title : (c.parent ? `${c.parent} › ${c.title}` : c.title);
+    return `[${c.id}] ${title}\n${md}`;
+  }).join('\n\n');
+}
+function chooseGuides(question) {
+  const texts = state.guides.map((g) => ({ g, text: guideForAI(g) }));
+  const total = texts.reduce((n, t) => n + t.text.length, 0);
+  if (total <= CONFIG.aiBudget) return texts;
+  const context = [...state.chat.filter((m) => m.role === 'user').slice(-CONFIG.aiHistory).map((m) => m.text), question].join(' ');
+  const folded = fold(context);
+  const score = new Map();
+  texts.forEach((t, order) => {
+    const keywordHits = t.g.keywords.filter((k) => folded.includes(fold(k))).length;
+    score.set(t.g.id, { t, order, value: keywordHits * 100 });
+  });
+  for (const { ch, score: s } of search(context, 12)) score.get(ch.guide.id).value += s;
+  const ranked = [...score.values()].filter((x) => x.value > 0).sort((a, b) => b.value - a.value || a.order - b.order);
+  const chosen = [];
+  let used = 0;
+  for (const x of ranked) {
+    if (used + x.t.text.length > CONFIG.aiBudget) continue;
+    chosen.push(x.t);
+    used += x.t.text.length;
+  }
+  return chosen;
+}
+function systemPrompt(chosen) {
+  const list = state.guides.map((g) => `- ${g.id}: ${g.title}`).join('\n');
+  const guides = chosen.length ? chosen.map((t) => `=== Guide: ${t.g.title} (${t.g.id}) ===\n${t.text}`).join('\n\n') : '(no guide matched the question)';
+  return `You are the help assistant for Nuvio, a movie and series app on Apple TV. Answer the user's questions about setting Nuvio up and using it.
+
+Rules:
+- Use only the guides below. When they don't cover the question, say so in one sentence and name the closest guide from the list of all guides.
+- Answer in the language of the user's question.
+- Name settings exactly as the guides do, with their path in Settings as shown in brackets after a setting's name (Settings › …).
+- Steps outside the app (a website, an add-on, a provider) come from the guides only; never make up a website, a menu or a setting.
+- Be concise: a sentence or two, then numbered steps when steps help (at most 10). Markdown is allowed: **bold**, lists, \`code\`. No headings, no tables, no links.
+
+Reply with JSON only: {"answer": "<the answer in Markdown>", "sources": ["<chapter id>", ...]}
+"sources" holds up to 4 chapter ids, written as in square brackets before each chapter (for example "usenet#4"), of the chapters the answer used, most useful first.
+
+All guides (id: title):
+${list}
+
+Guides for this question:
+${guides}`;
+}
+
+async function callAI(config, system, history, question, signal) {
+  if (config.provider === 'gemini') {
+    const contents = history.flatMap((h) => [{ role: 'user', parts: [{ text: h.q }] }, { role: 'model', parts: [{ text: h.a }] }]);
+    contents.push({ role: 'user', parts: [{ text: question }] });
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(config.model)}:generateContent`, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents,
+        generationConfig: { responseMimeType: 'application/json', temperature: 0.2 },
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw aiError(res.status, data && data.error && data.error.message, config.provider);
+    const text = (((data.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || '').join('') || '';
+    return text;
+  }
+  const messages = [{ role: 'system', content: system }];
+  for (const h of history) { messages.push({ role: 'user', content: h.q }, { role: 'assistant', content: h.a }); }
+  messages.push({ role: 'user', content: question });
+  const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    signal,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.key}`, 'HTTP-Referer': location.origin, 'X-Title': 'Nuvio Guides' },
+    body: JSON.stringify({ model: config.model, messages, temperature: 0.2, response_format: { type: 'json_object' } }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw aiError(res.status, data && data.error && data.error.message, config.provider);
+  return ((data.choices || [])[0] || {}).message?.content || '';
+}
+function aiError(status, message, provider = (aiConfig() || {}).provider || 'gemini') {
+  const name = (PROVIDERS[provider] || PROVIDERS.gemini).name;
+  let text;
+  if (status === 400 && /api key|API_KEY/i.test(message || '')) text = `${name} rejected the key. Check it in Settings (top of this panel).`;
+  else if (status === 401 || status === 403) text = `${name} rejected the key. Check it in Settings (top of this panel).`;
+  else if (status === 429) text = `${name}'s limit is reached. Try again later, or choose another model in Settings.`;
+  else if (status === 404) text = `${name} doesn't know this model. Choose another one in Settings.`;
+  else text = `${name} didn't answer (HTTP ${status})${message ? ': ' + message : '.'}`;
+  const e = new Error(text); e.userText = text; return e;
+}
+function parseAnswer(text) {
+  const start = text.indexOf('{'), end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const reply = JSON.parse(text.slice(start, end + 1));
+      if (reply && typeof reply.answer === 'string') {
+        const ids = new Set();
+        const sources = (Array.isArray(reply.sources) ? reply.sources : []).filter((id) => {
+          if (typeof id !== 'string' || ids.has(id)) return false;
+          ids.add(id);
+          const [gid, n] = id.split('#');
+          return state.byId[gid] && state.byId[gid].chapters.some((c) => String(c.n) === n);
+        }).slice(0, 4);
+        return { answer: reply.answer.trim(), sources };
+      }
+    } catch {}
+  }
+  return { answer: text.trim(), sources: [] };
+}
+
+async function ask() {
+  const question = $('aiInput').value.trim();
+  const config = aiConfig();
+  if (!question || state.busy) return;
+  if (!config) { showingSetup = true; renderAI(); return; }
+  if (chatProvider && chatProvider !== config.provider) clearChat();
+  chatProvider = config.provider;
+  $('aiInput').value = '';
+  autoGrow();
+  const history = [];
+  for (let i = 0; i + 1 < state.chat.length; i++) {
+    const m = state.chat[i], next = state.chat[i + 1];
+    if (m.role === 'user' && next.role === 'assistant' && !next.error) history.push({ q: m.text, a: next.raw || next.text });
+  }
+  const recent = history.slice(-CONFIG.aiHistory);
+  const chosen = chooseGuides(question);
+  state.chat.push({ role: 'user', text: question });
+  state.busy = true;
+  const gen = chatGeneration;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  chatAbort = controller;
+  renderAI();
+  try {
+    const raw = await callAI(config, systemPrompt(chosen), recent, question, controller && controller.signal);
+    if (gen !== chatGeneration) return;
+    const { answer, sources } = parseAnswer(raw);
+    state.chat.push({ role: 'assistant', text: answer || 'No answer came back. Try again.', raw: answer, sources });
+  } catch (error) {
+    if (gen !== chatGeneration || (error && error.name === 'AbortError')) return;
+    state.chat.push({ role: 'assistant', error: true, text: error.userText || "Couldn't reach the AI provider. Check the connection and try again." });
+  } finally {
+    if (gen === chatGeneration) {
+      if (chatAbort === controller) chatAbort = null;
+      state.busy = false;
+      renderAI();
+    }
+  }
+}
+function autoGrow() {
+  const t = $('aiInput');
+  t.style.height = 'auto';
+  t.style.height = Math.min(160, t.scrollHeight) + 'px';
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+let searchTimer = null;
+$('q').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    const q = $('q').value.trim();
+    if (q.length >= 2) {
+      const next = `#/search/${encodeURIComponent(q)}`;
+      if (location.hash !== next) history.replaceState(null, '', next);
+      viewSearch(q);
+    } else if (location.hash.startsWith('#/search/')) {
+      history.replaceState(null, '', homeURL());
+      viewHome();
+    }
+  }, 160);
+});
+$('q').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    clearTimeout(searchTimer);
+    $('q').value = '';
+    if (location.hash) goHome(location.hash.startsWith('#/search/'));
+  }
+});
+$('askBtn').addEventListener('click', () => openAI($('q').value.trim()));
+$('menuBtn').addEventListener('click', () => $('side').classList.contains('open') ? closeSide() : openSide());
+$('side').addEventListener('click', (e) => { if (e.target.closest('a')) closeSide(); });
+$('scrim').addEventListener('click', () => { closeSide(); closeAI(); });
+$('aiClose').addEventListener('click', closeAI);
+$('aiSend').addEventListener('click', ask);
+$('aiInput').addEventListener('input', autoGrow);
+$('aiInput').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(); } });
+$('aiSettings').addEventListener('click', () => { showingSetup = !showingSetup || !aiConfig(); renderAI(); });
+$('aiClear').addEventListener('click', () => { clearChat(); showingSetup = false; renderAI(); });
+window.addEventListener('hashchange', route);
+window.addEventListener('scroll', hidePop, { passive: true });
+window.addEventListener('resize', hidePop);
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { hidePop(); closeAI(); closeSide(); document.querySelectorAll('.lightbox').forEach((b) => b.remove()); }
+  if (e.key === '/' && document.activeElement === document.body) { e.preventDefault(); $('q').focus(); }
+});
+document.addEventListener('click', (e) => {
+  const shot = e.target.closest('.shot img, .pop .pic');
+  if (shot) {
+    const box = document.createElement('div');
+    box.className = 'lightbox';
+    box.innerHTML = `<img src="${escapeHTML(shot.dataset.full || shot.src)}" alt="${escapeHTML(shot.alt)}">`;
+    box.addEventListener('click', () => box.remove());
+    document.body.appendChild(box);
+    return;
+  }
+  const home = e.target.closest('a[data-home]');
+  if (home && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+    e.preventDefault();
+    goHome();
+    return;
+  }
+  const setting = e.target.closest('.setting');
+  if (setting) { if (popTarget === setting) hidePop(); else showPop(setting); return; }
+  const act = e.target.closest('[data-act]');
+  if (act) {
+    const what = act.dataset.act;
+    if (what === 'ask') openAI();
+    if (what === 'focus-search') $('q').focus();
+    if (what === 'ask-query') { e.preventDefault(); openAI($('q').value.trim()); }
+    if (what === 'ask-guide') { const g = state.byId[act.dataset.guide]; openAI(g ? `About “${g.title}”: ` : ''); }
+    if (what === 'copy-path') {
+      const text = $('pop').dataset.path;
+      (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).then(() => { act.textContent = 'Copied'; }, () => { act.textContent = 'Copy failed'; });
+    }
+    if (what === 'ai-save') {
+      const key = $('aiKey').value.trim();
+      if (!key) { $('aiKey').focus(); return; }
+      const prev = aiConfig();
+      const provider = $('aiProvider').value;
+      if ((prev && prev.provider !== provider) || (chatProvider && chatProvider !== provider)) {
+        clearChat();
+      }
+      saveAIConfig({ provider, model: $('aiModel').value, key }, $('aiRemember').checked);
+      showingSetup = false;
+      renderAI();
+      $('aiInput').focus();
+    }
+    if (what === 'ai-forget') { store.remove(AI_KEY); clearChat(); showingSetup = false; renderAI(); }
+    return;
+  }
+  if (!e.target.closest('#pop')) hidePop();
+});
+document.addEventListener('keydown', (e) => {
+  const setting = e.target.closest && e.target.closest('.setting');
+  if (setting && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); showPop(setting); }
+});
+
+// ---------------------------------------------------------------------------
+// Start
+// ---------------------------------------------------------------------------
+async function fetchJSON(url) {
+  const res = await fetch(url, { cache: 'no-cache' });
+  if (!res.ok) throw new Error(`${res.status} ${url}`);
+  return res.json();
+}
+async function start() {
+  try {
+    const [index, pictures, ...settings] = await Promise.all([
+      fetchJSON(CONFIG.guides + 'index.json'),
+      fetchJSON(CONFIG.pictures + 'images/index.json').catch(() => null),
+      ...CONFIG.settingsIndexes.map((u) => fetchJSON(u).catch(() => null)),
+    ]);
+    state.index = index;
+    state.pictures = (pictures && pictures.pictures) || {};
+    state.settings = settings.filter(Boolean).map((s) => ({ entries: s.entries || [], pages: s.pages || {} }));
+    const texts = await Promise.all(index.guides.map((g) =>
+      fetch(CONFIG.guides + g.file, { cache: 'no-cache' }).then((r) => (r.ok ? r.text() : ''))));
+    state.guides = index.guides.map((g, i) => parseGuide(g, texts[i] || '')).filter((g) => g.md);
+    state.byId = Object.fromEntries(state.guides.map((g) => [g.id, g]));
+    route();
+  } catch (error) {
+    $('main').innerHTML = `<div class="empty">The guides couldn't be loaded (${escapeHTML(error.message)}). <a href="#" onclick="location.reload();return false">Try again</a></div>`;
+  }
+}
+start();
+</script>
+</body>
+</html>

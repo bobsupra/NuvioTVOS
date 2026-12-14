@@ -6111,6 +6111,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let upscalesLowResolutionVideo = upscaleConfig.upscalesLowResolutionVideo
         let upscaleScaler = upscaleConfig.scaler
         let upscalesFullHDVideo = upscaleConfig.upscalesFullHDVideo
+        let ewaLanczosChoice = ProfileSettings.current.string(forKey: SettingsKey.upscaleLanczosMode)
+        let ewaLanczos: EWALanczosSettings? = (upscalesLowResolutionVideo && upscaleScaler != .lineArt)
+            ? Self.resolvedEWALanczosSettings(choice: ewaLanczosChoice)
+            : nil
         let hdr10ToneMapChoice = ProfileSettings.current.string(forKey: SettingsKey.hdr10ToneMapTargetPeakNits)
         let videoProcessing = Self.resolvedVideoProcessingOptions(choice: hdr10ToneMapChoice)
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
@@ -6152,6 +6156,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             upscalesLowResolutionVideo: upscalesLowResolutionVideo,
             upscaleScaler: upscaleScaler,
             upscalesFullHDVideo: upscalesFullHDVideo,
+            ewaLanczos: ewaLanczos,
             videoProcessing: videoProcessing,
             matchContentEnabled: matchContent,
             panelIsInHDRMode: panelInHDR,
@@ -7218,8 +7223,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     private func installRemoteCommands(_ center: MPRemoteCommandCenter) {
+        let isSharedRemoteCommandCenter = center === MPRemoteCommandCenter.shared()
         let action: @MainActor @Sendable (PlayerRemoteIntent) -> Void = { [weak self] intent in
             guard let self else { return }
+            transportTrace("source=MPRemoteCommand action intent=\(intent) center=\(isSharedRemoteCommandCenter ? "shared" : "session") state=\(self.engine.state) watchParty=\(self.watchPartyRemoteIntent != nil)")
             if let handler = self.watchPartyRemoteIntent { _ = handler(intent); return }
             if case .toggle = intent {
                 switch self.engine.state {
@@ -7342,6 +7349,24 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return (upscalesLowRes, scaler, upscalesFullHD)
     }
 
+    /// Resolves AetherEngine's optional EWA Lanczos upscaling settings from the stored preference.
+    nonisolated static func resolvedEWALanczosSettings(choice: String?) -> EWALanczosSettings? {
+        guard let trimmed = choice?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        switch trimmed {
+        case "ewaLanczos":
+            return EWALanczosSettings(filter: .ewaLanczos)
+        case "ewaLanczosSharp":
+            return EWALanczosSettings(filter: .ewaLanczosSharp)
+        case "ewaLanczos4Sharpest":
+            return EWALanczosSettings(filter: .ewaLanczos4Sharpest)
+        default:
+            return nil
+        }
+    }
+
     /// Inline live previews and multiview tiles keep upscaling off; skip zero-reconnect
     /// handoff when entering fullscreen on a stream that configured upscaling can process
     /// so `load()` can build the upscale stage.
@@ -7391,6 +7416,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         guard let status else { return nil }
         return formatUpscaleSummary(
             scaler: status.scaler,
+            ewaLanczos: status.ewaLanczos,
             mlScale: status.mlScale,
             sourceSize: status.sourceSize,
             targetSize: status.targetSize,
@@ -7401,6 +7427,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     nonisolated static func formatUpscaleSummary(
         scaler: UpscaleScaler,
+        ewaLanczos: EWALanczosSettings? = nil,
         mlScale: Float?,
         sourceSize: CGSize,
         targetSize: CGSize,
@@ -7415,7 +7442,16 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         case .lineArt:
             scalerName = "Anime4K"
         case .lanczos:
-            scalerName = "Lanczos-3"
+            switch ewaLanczos?.filter {
+            case .ewaLanczos:
+                scalerName = "EWA Lanczos"
+            case .ewaLanczosSharp:
+                scalerName = "EWA Lanczos Sharp"
+            case .ewaLanczos4Sharpest:
+                scalerName = "EWA Lanczos 4 Sharpest"
+            case nil:
+                scalerName = "Lanczos-3"
+            }
         case .automatic:
             scalerName = mlScale != nil ? "VT Super Res + MetalFX" : "MetalFX"
         }
