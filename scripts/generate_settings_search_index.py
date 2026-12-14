@@ -694,8 +694,10 @@ def build(source: str) -> dict:
                     and not re.search(r'\boptionLabels?:', text):
                 entry["valueKey"], entry["valueDefault"] = key, unquote(default)
 
+        # The grouped page too: each tracker's account page draws the same rows, Sync Now and
+        # Disconnect among them, which differ only by the page they are on.
         ident = (entry["title"] or entry["titleText"], entry.get("group"), tuple(entry["pages"]), entry["category"],
-                 entry.get("editor", {}).get("title"))
+                 entry.get("editor", {}).get("title"), entry["_place"])
         if ident in seen:
             return
         seen.add(ident)

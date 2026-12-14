@@ -157,6 +157,18 @@ final class SettingsGuidesTests: XCTestCase {
         XCTAssertNil(index.entry(forGuideLink: "smb_username;editor=jellyfin_edit_server"))
     }
 
+    /// Each tracker's account page has its own Sync Now and Disconnect, with the same keys and
+    /// group: a link names the page (`;leaf=`) to reach the right one.
+    func testEachTrackersAccountPageHasItsOwnSettings() throws {
+        let index = try XCTUnwrap(SettingsSearchIndex.load(from: Bundle(for: SettingsSearchNavigator.self)))
+        for leaf in [SettingsLeaf.traktManage, .simklManage, .mdbManage, .wetrakrManage] {
+            for key in ["tvos_settings_sync_now", "debrid_disconnect"] {
+                XCTAssertEqual(index.entry(forGuideLink: "\(key);leaf=\(leaf.rawValue)")?.settingsLeaf, leaf,
+                               "\(key) on \(leaf.rawValue)")
+            }
+        }
+    }
+
     // MARK: Files
 
     func testTheNewerGuidesWin() throws {

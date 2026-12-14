@@ -20,7 +20,7 @@ Where: Settings › Integrations. A tracker keeps your watch history, progress a
 
 ![Settings › Integrations › Trakt › Watch Stats › Sync Now](images/integrations-trakt-watch-stats-sync-now.jpg)
 
-3. **Trakt Settings** opens the account page: Account (**Username**, **Auth Protocol**, **Token Status**), Watch Stats ([Sync Now](setting:tvos_settings_sync_now) refreshes progress, account and stats), Account Login ([Disconnect](setting:debrid_disconnect)).
+3. **Trakt Settings** opens the account page: Account (**Username**, **Auth Protocol**, **Token Status**), Watch Stats ([Sync Now](setting:tvos_settings_sync_now;group=tvos_settings_watch_stats;leaf=traktManage) refreshes progress, account and stats), Account Login ([Disconnect](setting:debrid_disconnect;group=account_login;leaf=traktManage)).
 Trakt Features:
 - **Scrobble Playback**: playback progress and watched updates to Trakt.
 - [Library Source](setting:trakt_library_source_dialog_title), **Watch Progress**: use Trakt's lists and progress in Nuvio.
@@ -36,7 +36,7 @@ Trakt Features:
 
 ![Settings › Integrations › Simkl › Watch Stats › Sync Now](images/integrations-simkl-watch-stats-sync-now.jpg)
 
-2. Connect with the QR code and PIN at simkl.com/pin. **Simkl Account** opens the account page: Account (**Username**, **Plan**, **Account ID**, **Auth Protocol**, **V1 Client ID** for accounts connected the old way), Watch Stats (**Sync Now**), Account Login (**Disconnect**, and [Upgrade to OAuth 2.0](setting:=Upgrade%20to%20OAuth%202.0) to reconnect an old-style connection with the QR flow).
+2. Connect with the QR code and PIN at simkl.com/pin. **Simkl Account** opens the account page: Account (**Username**, **Plan**, **Account ID**, **Auth Protocol**, **V1 Client ID** for accounts connected the old way), Watch Stats ([Sync Now](setting:tvos_settings_sync_now;group=tvos_settings_watch_stats;leaf=simklManage)), Account Login ([Disconnect](setting:debrid_disconnect;group=account_login;leaf=simklManage), and [Upgrade to OAuth 2.0](setting:=Upgrade%20to%20OAuth%202.0) to reconnect an old-style connection with the QR flow).
 Simkl Features: **Scrobble Playback**, [Library Source](setting:trakt_library_source_dialog_title) (Plan to Watch as your library), **Watch Progress**, [More Like This](setting:tmdb_more_like_this_title), [Plan to Watch on Home](setting:tvos_settings_simkl_plan_to_watch_home) (off; Plan to Watch movies and series as Home rows).
 Transfers (copy, nothing is deleted in Simkl): Transfer Watch History ([Transfer to Simkl](setting:tvos_settings_simkl_transfer_to_simkl)), Transfer Library ([Transfer to Simkl Plan to Watch](setting:tvos_settings_simkl_transfer_to_plan_to_watch)), Transfer Continue Watching ([Transfer Progress to Simkl](setting:tvos_settings_simkl_transfer_progress_to_simkl), unfinished positions); each from Nuvio Sync/Nuvio Library or a connected Trakt account.
 
@@ -44,10 +44,10 @@ Transfers (copy, nothing is deleted in Simkl): Transfer Watch History ([Transfer
 
 ![Settings › Integrations › MDBList › Watch Stats › Sync Now](images/integrations-mdblist-watch-stats-sync-now.jpg)
 
-Connect the account, then **MDBList Account** opens it: Account (**Username**, **Display Name**, **Account ID**, **Auth Protocol**), Watch Stats (**Sync Now**), Account Login (**Disconnect**). MDBList Features: **Scrobble Playback**, [Library Source](setting:trakt_library_source_dialog_title) (MDBList collection and watchlist), **Watch Progress**. MDBList ratings and badges are set separately (see the metadata guide).
+Connect the account, then **MDBList Account** opens it: Account (**Username**, **Display Name**, **Account ID**, **Auth Protocol**), Watch Stats ([Sync Now](setting:tvos_settings_sync_now;group=tvos_settings_watch_stats;leaf=mdbManage)), Account Login ([Disconnect](setting:debrid_disconnect;group=account_login;leaf=mdbManage)). MDBList Features: **Scrobble Playback**, [Library Source](setting:trakt_library_source_dialog_title) (MDBList collection and watchlist), **Watch Progress**. MDBList ratings and badges are set separately (see the metadata guide).
 
 ## WeTrakr
-**WeTrakr Client ID (Optional)**: leave it blank to use Nuvio's built-in key, or enter your own app key. Connect at the **WeTrakr Activation URL** shown. **WeTrakr Account**: Account (**Username**, **Display Name**, **Plan**, **Account ID**, **Auth Protocol**), Watch Stats (**Sync Now**), Account Login (**Disconnect**). WeTrakr Features: **Scrobble Playback**, [Library Source](setting:trakt_library_source_dialog_title) (WeTrakr tracking lists), **Watch Progress**.
+**WeTrakr Client ID (Optional)**: leave it blank to use Nuvio's built-in key, or enter your own app key. Connect at the **WeTrakr Activation URL** shown. **WeTrakr Account**: Account (**Username**, **Display Name**, **Plan**, **Account ID**, **Auth Protocol**), Watch Stats ([Sync Now](setting:tvos_settings_sync_now;group=tvos_settings_watch_stats;leaf=wetrakrManage)), Account Login ([Disconnect](setting:debrid_disconnect;group=account_login;leaf=wetrakrManage)). WeTrakr Features: **Scrobble Playback**, [Library Source](setting:trakt_library_source_dialog_title) (WeTrakr tracking lists), **Watch Progress**.
 
 ## Tracking Add-ons
 

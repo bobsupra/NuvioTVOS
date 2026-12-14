@@ -4379,6 +4379,16 @@
    "kind": "info",
    "leaf": "mdbManage",
    "pages": [],
+   "title": "account_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "mdbManage",
+   "pages": [],
    "title": "tvos_settings_display_name",
    "titleText": "Display Name"
   },
@@ -4397,6 +4407,50 @@
    "group": "account_title",
    "groupText": "Account",
    "kind": "info",
+   "leaf": "mdbManage",
+   "pages": [],
+   "title": "tvos_settings_auth_protocol",
+   "titleText": "Auth Protocol"
+  },
+  {
+   "category": "Integrations",
+   "group": "tvos_settings_watch_stats",
+   "groupText": "Watch Stats",
+   "kind": "action",
+   "leaf": "mdbManage",
+   "pages": [],
+   "subtitle": "tvos_settings_mdblist_sync_watch_stats_subtitle",
+   "subtitleText": "Refresh MDBList watch progress, account information, and watch stats",
+   "title": "tvos_settings_sync_now",
+   "titleText": "Sync Now"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_login",
+   "groupText": "Account Login",
+   "kind": "action",
+   "leaf": "mdbManage",
+   "pages": [],
+   "subtitle": "tvos_settings_mdblist_disconnect_subtitle",
+   "subtitleText": "Remove this profile's MDBList tokens from this Apple TV",
+   "title": "debrid_disconnect",
+   "titleText": "Disconnect"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "simklManage",
+   "pages": [],
+   "title": "account_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
    "leaf": "simklManage",
    "pages": [],
    "title": "account_plan",
@@ -4409,8 +4463,40 @@
    "kind": "info",
    "leaf": "simklManage",
    "pages": [],
+   "title": "account_id",
+   "titleText": "Account ID"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "simklManage",
+   "pages": [],
+   "title": "tvos_settings_auth_protocol",
+   "titleText": "Auth Protocol"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "simklManage",
+   "pages": [],
    "title": null,
    "titleText": "V1 Client ID"
+  },
+  {
+   "category": "Integrations",
+   "group": "tvos_settings_watch_stats",
+   "groupText": "Watch Stats",
+   "kind": "action",
+   "leaf": "simklManage",
+   "pages": [],
+   "subtitle": "tvos_settings_simkl_sync_watch_stats_subtitle",
+   "subtitleText": "Refresh Simkl watch progress, account information, and watch stats",
+   "title": "tvos_settings_sync_now",
+   "titleText": "Sync Now"
   },
   {
    "category": "Integrations",
@@ -4474,6 +4560,92 @@
    "subtitleText": "Reconnect your Simkl account using the new QR device flow",
    "title": null,
    "titleText": "Upgrade to OAuth 2.0"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_login",
+   "groupText": "Account Login",
+   "kind": "action",
+   "leaf": "simklManage",
+   "pages": [],
+   "subtitle": "tvos_settings_simkl_disconnect_subtitle",
+   "subtitleText": "Remove this profile's Simkl token from this Apple TV",
+   "title": "debrid_disconnect",
+   "titleText": "Disconnect"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "wetrakrManage",
+   "pages": [],
+   "title": "account_username",
+   "titleText": "Username"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "wetrakrManage",
+   "pages": [],
+   "title": "tvos_settings_display_name",
+   "titleText": "Display Name"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "wetrakrManage",
+   "pages": [],
+   "title": "account_plan",
+   "titleText": "Plan"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "wetrakrManage",
+   "pages": [],
+   "title": "account_id",
+   "titleText": "Account ID"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_title",
+   "groupText": "Account",
+   "kind": "info",
+   "leaf": "wetrakrManage",
+   "pages": [],
+   "title": "tvos_settings_auth_protocol",
+   "titleText": "Auth Protocol"
+  },
+  {
+   "category": "Integrations",
+   "group": "tvos_settings_watch_stats",
+   "groupText": "Watch Stats",
+   "kind": "action",
+   "leaf": "wetrakrManage",
+   "pages": [],
+   "subtitle": "tvos_settings_wetrakr_sync_watch_stats_subtitle",
+   "subtitleText": "Refresh WeTrakr watch progress, account information, and watch stats",
+   "title": "tvos_settings_sync_now",
+   "titleText": "Sync Now"
+  },
+  {
+   "category": "Integrations",
+   "group": "account_login",
+   "groupText": "Account Login",
+   "kind": "action",
+   "leaf": "wetrakrManage",
+   "pages": [],
+   "subtitle": "tvos_settings_wetrakr_disconnect_subtitle",
+   "subtitleText": "Remove this profile's WeTrakr token from this Apple TV",
+   "title": "debrid_disconnect",
+   "titleText": "Disconnect"
   },
   {
    "category": "Playback",
@@ -7219,6 +7391,15 @@
   },
   {
    "category": "Integrations",
+   "kind": "action",
+   "leaf": "servers",
+   "pages": [],
+   "section": "JELLYFIN",
+   "title": "smb_disconnect",
+   "titleText": "Disconnect"
+  },
+  {
+   "category": "Integrations",
    "editor": {
     "title": "jellyfin_edit_server",
     "titleText": "Edit Server"
@@ -7646,6 +7827,15 @@
    "subtitleText": "Link this Apple TV at plex.tv/link with a code",
    "title": "plex_sign_in",
    "titleText": "Sign In with Plex"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "servers",
+   "pages": [],
+   "section": "PLEX",
+   "title": "smb_disconnect",
+   "titleText": "Disconnect"
   },
   {
    "category": "Integrations",
@@ -8349,6 +8539,15 @@
    "subtitleText": "Keep these servers and their passwords in this profile of your Nuvio account, so a reinstall or another Apple TV gets them back. Passwords are stored like debrid keys. Turning it off removes them from the account.",
    "title": "usenet_sync_title",
    "titleText": "Save to Nuvio Account"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "usenet",
+   "pages": [],
+   "section": "SERVERS",
+   "title": "smb_test",
+   "titleText": "Test"
   },
   {
    "category": "Integrations",
