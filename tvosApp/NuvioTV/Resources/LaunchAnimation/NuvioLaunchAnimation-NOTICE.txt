@@ -1,0 +1,10 @@
+NuvioLaunchAnimation.json is Nuvio's launch animation, unchanged, from
+NuvioMedia/NuvioMobile at commit a44d11f:
+composeApp/src/commonMain/composeResources/files/splash.json
+https://github.com/NuvioMedia/NuvioMobile/commit/a44d11f
+
+NuvioMobile is licensed under the GNU General Public License, version 3,
+the licence of this repository (LICENSE at its root).
+
+The animation is drawn with Lottie for iOS 4.6.1 by Airbnb, licensed under
+the Apache License, version 2.0 (Lottie-LICENSE.txt).

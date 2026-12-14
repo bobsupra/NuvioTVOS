@@ -893,6 +893,14 @@ struct ContentView: View {
             // loads so its loading/card default focus and native scroll state
             // can settle before the user sees it. This applies equally to an
             // automatic cold launch and a newly selected profile.
+            // The launch splash stays until this cover has lifted, so the launch animation is
+            // the only thing seen at launch (`LaunchSplashGate`).
+            Color.clear
+                .frame(width: 0, height: 0)
+                .onChange(of: activeScreen == .main && isPreparingProfile, initial: true) { _, isPreparing in
+                    LaunchSplashGate.shared.appIsPreparing = isPreparing
+                }
+
             if isPreparingProfile {
                 Group {
                     if nuvioBranding {
