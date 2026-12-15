@@ -110,8 +110,9 @@ PAGE_TITLES = {
 }
 
 # Synonyms, abbreviations, and related terms not present in visible row/group text.
-# Keyed by title localization key (or `titleText` when `title` is None).
-KEYWORDS: dict[str, list[str]] = {
+# Keyed by `(title key, group key)` when shared across `SECTION_GROUPS`, or by title
+# localization key (`titleText` when `title` is None).
+KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     # Live TV / IPTV
     "nav_live_tv": ["iptv", "livetv", "m3u", "m3u8", "xtream", "stalker", "epg", "xmltv", "tv guide", "live channels"],
     "iptv_show_home_row": ["iptv", "livetv", "m3u", "m3u8", "xtream", "stalker", "epg", "portal", "vod", "channels"],
@@ -143,6 +144,8 @@ KEYWORDS: dict[str, list[str]] = {
     "tvos_settings_details_parental_guide": ["age rating", "content warning", "advisory", "kids"],
     "tvos_settings_episode_spoilers": ["blur", "unwatched"],
     # Integrations
+    ("jellyfin_add_server", "jellyfin_group_title"): ["jellyfin", "media server", "self-hosted"],
+    ("jellyfin_add_server", "emby_group_title"): ["emby", "media server", "self-hosted"],
     "jellyfin_add_server": ["jellyfin", "emby", "media server", "self-hosted"],
     "smb_group_title": ["samba", "cifs", "network share", "lan"],
     "smb_add_server": ["smb", "samba", "cifs", "nas", "network share", "lan"],
@@ -179,9 +182,13 @@ KEYWORDS: dict[str, list[str]] = {
     "tvos_settings_loudness_normalizer": ["volume", "night mode", "reduce loud sounds", "lufs", "ebu"],
     "tvos_settings_hdr10_tone_mapping": ["hdr", "nits", "brightness", "bt2390"],
     "tvos_settings_upscale_scaler": ["anime4k", "metalfx", "lanczos", "4k", "sharpen"],
+    "tvos_settings_upscale_ewa_lanczos": ["ewa", "lanczos", "4-tap", "radial", "upscaling", "sharpen", "aliasing", "stair stepping"],
     "tvos_settings_sw_path_hw_decode": ["videotoolbox", "hwdec", "hevc", "h264", "av1"],
     "tvos_settings_ass_ssa_override": ["libass", "styled subtitles", "anime subtitles"],
     "tvos_settings_generated_subtitles": ["speech", "speech to text", "stt", "whisper", "transcribe", "auto captions", "aetherengine"],
+    "tvos_settings_generated_subtitles_model": [
+        "parakeet", "ultra", "110m", "accuracy", "stt", "whisper", "transcribe", "aetherengine"
+    ],
     "tvos_settings_insight_sections": ["x-ray", "xray", "cast", "actors", "trivia"],
     "tvos_playback_player_buttons": ["transport controls", "osd", "pip", "picture in picture", "speed"],
     "tvos_settings_chapters_skip": ["skip intro", "skip credits", "introdb", "aniskip"],
@@ -191,13 +198,16 @@ KEYWORDS: dict[str, list[str]] = {
     "player_show_finish_time": ["ends at", "end time", "finish time"],
     "player_show_parental_guide": ["tmdb", "imdb", "parental rating", "parental guide", "content warning", "advisory", "age rating"],
     "tvos_playback_preferred_subtitle": ["captions", "cc"],
+    "tvos_playback_preferred_secondary_audio": ["dub", "secondary language", "backup audio"],
+    "tvos_playback_prioritize_secondary_audio_language": ["dub", "secondary language", "secondary source"],
+    "tvos_settings_simkl_upgrade_oauth2": ["simkl", "oauth", "oauth2", "v1", "migrate", "token"],
     "tvos_settings_buffer_profile": ["cache", "network", "preload", "stutter"],
     # Subtitle Style
     "subtitle_style_presets": ["closed captions", "cc", "apple tv"],
     "subtitle_custom_fonts": ["ttf", "otf", "ttc", "typeface"],
     "tvos_settings_text_size": ["font size", "subtitle size", "caption size"],
     # Advanced & About
-    "tvos_settings_playback_debug_overlay": ["stats", "hud", "nerd stats", "bitrate", "codec", "telemetry"],
+    "tvos_settings_playback_debug_overlay": ["stats", "hud", "nerd stats", "bitrate", "codec", "telemetry", "runway"],
     "settings_clear_cache": ["storage", "reset cache"],
     "sideload_updates_title": ["ota", "ipa", "sideload", "atvloadly"],
     "atvloadly": ["ota", "ipa", "sideload", "update"],
@@ -208,7 +218,7 @@ KEYWORDS: dict[str, list[str]] = {
 SUBTITLE_OVERRIDES: dict[str, tuple[str, str]] = {
     "tvos_settings_generated_subtitles": (
         "tvos_settings_generated_subtitles_subtitle",
-        "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB download on first use, AetherEngine only).",
+        "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB–630 MB download on first use, AetherEngine only).",
     ),
 }
 
@@ -600,7 +610,11 @@ def build(source: str) -> dict:
             name = EDITORS[editor_of[owner.name]]["name"]
             entry["editor"] = {"title": name[0], "titleText": name[1]}
             entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
-        if keywords := KEYWORDS.get(title[0] or title[1]):
+        keywords = (
+            KEYWORDS.get((title[0] or title[1], group_title[0] or group_title[1]))
+            if group_title else None
+        ) or KEYWORDS.get(title[0] or title[1])
+        if keywords:
             entry["keywords"] = keywords
 
         call_text = source[c.args[0]: c.end + 1]
@@ -686,7 +700,11 @@ def build(source: str) -> dict:
             entry["editor"] = {"title": name[0], "titleText": name[1]}
             entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
         entry["_place"] = place_at(g.start, owner)
-        if keywords := KEYWORDS.get(title[0] or title[1]):
+        keywords = (
+            KEYWORDS.get((title[0] or title[1], group_title[0] or group_title[1]))
+            if group_title else None
+        ) or KEYWORDS.get(title[0] or title[1])
+        if keywords:
             entry["keywords"] = keywords
         ident = (entry["title"], "group", tuple(entry["pages"]), entry["category"], entry.get("editor", {}).get("title"))
         if ident not in seen:

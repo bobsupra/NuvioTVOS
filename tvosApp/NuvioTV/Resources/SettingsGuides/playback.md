@@ -12,7 +12,7 @@ Where: Settings › Playback. The player, what happens around playback (next epi
 - [Frame Rate Matching](setting:tvos_settings_frame_rate_matching) (default Always; choices Off, On start/stop, Always): switches the TV's refresh rate to the video's. Apple TV's own Settings › Video and Audio › Match Content › Match Frame Rate must be on too.
 - [Buffer Profile](setting:tvos_settings_buffer_profile) (default Auto; choices Auto, Conservative, Medium, Large, Max, Ultra): how much of the stream is kept ahead. AetherEngine stores stream segments on disk, MPVKit caches packets on disk. Larger helps unstable connections and big files.
 - [Audio & Video Processing](setting:tvos_settings_audio_video_processing): opens the processing settings (see the audio and video processing guide).
-- **Generated Subtitles (English)** (off): on-device English speech-to-text subtitles for English audio when the file has no English dialogue track (a download of about 230 MB on first use; AetherEngine only).
+- [Generated Subtitles (English)](setting:tvos_settings_generated_subtitles) (off): on-device English speech-to-text subtitles for English audio when the file has no English dialogue track (AetherEngine only; ~230 MB–630 MB download on first use). Choose Standard (110M) or High Accuracy (Ultra) in [Generated Subtitles Model](setting:tvos_settings_generated_subtitles_model) (saved per device).
 
 ## Playback Behavior
 

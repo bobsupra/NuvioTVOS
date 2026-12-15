@@ -175,6 +175,72 @@ final class ReleaseUpdateServiceTests: XCTestCase {
         XCTAssertFalse(service.shouldShowNotice)
     }
 
+    func testReleaseNotesAreFetchedAndRestoredFromCache() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        ReleaseUpdateURLProtocolStub.handler = { request in
+            Self.response(for: request, status: 200, json: Self.releaseJSON(
+                tag: "tvos-beta-3.4.10",
+                body: Self.releaseNotes
+            ))
+        }
+        let service = makeService(now: { now })
+        await service.checkIfNeeded()
+
+        let changeLog = try XCTUnwrap(service.latestRelease?.changeLog)
+        XCTAssertEqual(changeLog.sections.map(\.title), ["Searchable Settings", "Player"])
+
+        let restored = makeService(now: { now })
+        XCTAssertEqual(restored.latestRelease, service.latestRelease)
+        XCTAssertEqual(restored.latestRelease?.changeLog, changeLog)
+    }
+
+    func testReleaseWithoutNotesHasNoChangeLog() async {
+        ReleaseUpdateURLProtocolStub.handler = { request in
+            Self.response(for: request, status: 200, json: Self.releaseJSON(tag: "tvos-3.4.7"))
+        }
+        let service = makeService(now: { Date(timeIntervalSince1970: 1_800_000_000) })
+        await service.checkIfNeeded()
+
+        XCTAssertEqual(service.latestRelease?.displayVersion, "3.4.7")
+        XCTAssertNil(service.latestRelease?.changeLog)
+    }
+
+    func testChangeLogKeepsSectionsAndItemsAsPlainText() throws {
+        let changeLog = try XCTUnwrap(ReleaseChangeLog(markdown: Self.releaseNotes))
+
+        XCTAssertEqual(changeLog.sections.count, 2)
+        XCTAssertEqual(changeLog.sections[0].title, "Searchable Settings")
+        XCTAssertEqual(changeLog.sections[0].items, [
+            "Search in Settings: Added a Search settings field.",
+            "Returns focus to the selected result on Back."
+        ])
+        XCTAssertEqual(changeLog.sections[1].title, "Player")
+        XCTAssertEqual(changeLog.sections[1].items, ["Fixed the skip card size. It now fits its text."])
+    }
+
+    func testChangeLogDropsTheReleaseTitleAndQuotedInstallNotes() throws {
+        let changeLog = try XCTUnwrap(ReleaseChangeLog(markdown: Self.releaseNotes))
+        let text = changeLog.sections.flatMap { [$0.title ?? ""] + $0.items }.joined(separator: "\n")
+
+        XCTAssertFalse(text.contains("tvOS Beta"))
+        XCTAssertFalse(text.contains("Install"))
+        XCTAssertFalse(text.contains("https://"))
+    }
+
+    func testChangeLogKeepsItemsThatComeBeforeAnyHeading() throws {
+        let changeLog = try XCTUnwrap(ReleaseChangeLog(markdown: "- First fix\n- Second fix"))
+
+        XCTAssertEqual(changeLog.sections.count, 1)
+        XCTAssertNil(changeLog.sections[0].title)
+        XCTAssertEqual(changeLog.sections[0].items, ["First fix", "Second fix"])
+    }
+
+    func testChangeLogIsNilWhenTheNotesHaveNothingToShow() {
+        XCTAssertNil(ReleaseChangeLog(markdown: nil))
+        XCTAssertNil(ReleaseChangeLog(markdown: "  \n\n"))
+        XCTAssertNil(ReleaseChangeLog(markdown: "## tvOS Beta 3.4.10\n\n> **Install:** see the release page."))
+    }
+
     private func makeService(
         now: @escaping () -> Date = Date.init,
         runningVersion: String = "3.4.6"
@@ -201,13 +267,35 @@ final class ReleaseUpdateServiceTests: XCTestCase {
 
     private static func releaseJSON(
         tag: String,
-        url: String? = nil
+        url: String? = nil,
+        body: String? = nil
     ) -> String {
         let releaseURL = url ?? "https://github.com/bobsupra/NuvioTVOS/releases/tag/\(tag)"
-        return """
-        {"tag_name":"\(tag)","html_url":"\(releaseURL)","prerelease":false,"draft":false}
-        """
+        var payload: [String: Any] = [
+            "tag_name": tag,
+            "html_url": releaseURL,
+            "prerelease": false,
+            "draft": false
+        ]
+        if let body { payload["body"] = body }
+        let data = try! JSONSerialization.data(withJSONObject: payload)
+        return String(decoding: data, as: UTF8.self)
     }
+
+    private static let releaseNotes = """
+    ## tvOS Beta 3.4.10\r
+    \r
+    > **Install:** [NuvioTV.ipa](https://github.com/bobsupra/NuvioTVOS/releases/download/x/NuvioTV.ipa) needs a signing tool.
+
+    ### Searchable Settings
+
+    - **Search in Settings:** Added a `Search settings` field.
+    - Returns focus to the [selected result](https://example.com) on Back.
+
+    ### Player
+    * Fixed the skip card size.
+      It now fits its text.
+    """
 }
 
 private final class ReleaseUpdateURLProtocolStub: URLProtocol {

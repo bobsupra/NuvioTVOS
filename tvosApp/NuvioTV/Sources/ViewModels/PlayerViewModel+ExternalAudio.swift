@@ -64,7 +64,9 @@ enum ExternalAudioSourceRanker {
 
     private struct LanguageRules {
         let flags: [String]
+        let excludedFlags: [String]
         let latinWordsRegex: NSRegularExpression?
+        let excludedLatinWordsRegex: NSRegularExpression?
         let nonLatinLiterals: [String]
         let upper3Regex: NSRegularExpression?
         let upper2DelimitedRegex: NSRegularExpression?
@@ -73,10 +75,30 @@ enum ExternalAudioSourceRanker {
 
     private struct Spec {
         let flags: [String]
+        let excludedFlags: [String]
         let latinTokens: [String]
+        let excludedLatinTokens: [String]
         let nonLatinLiterals: [String]
         let upper3: [String]
         let upper2: [String]
+
+        init(
+            flags: [String],
+            excludedFlags: [String] = [],
+            latinTokens: [String],
+            excludedLatinTokens: [String] = [],
+            nonLatinLiterals: [String],
+            upper3: [String],
+            upper2: [String]
+        ) {
+            self.flags = flags
+            self.excludedFlags = excludedFlags
+            self.latinTokens = latinTokens
+            self.excludedLatinTokens = excludedLatinTokens
+            self.nonLatinLiterals = nonLatinLiterals
+            self.upper3 = upper3
+            self.upper2 = upper2
+        }
     }
 
     private static let subtitleLinePrefixRegex = try! NSRegularExpression(
@@ -275,7 +297,25 @@ enum ExternalAudioSourceRanker {
         ),
         "Portuguese": Spec(
             flags: ["🇵🇹", "🇧🇷"],
-            latinTokens: ["portuguese", "portugues", "brazilian", "brasil", "dublado", "pt-br", "ptbr", "pt-pt", "nacional", "por"],
+            latinTokens: ["portuguese", "portugues", "brazilian", "brasil", "dublado", "pt-br", "ptbr", "pt-pt", "ptpt", "nacional", "por"],
+            nonLatinLiterals: [],
+            upper3: ["POR", "POB"],
+            upper2: ["PT", "PB"]
+        ),
+        "Portuguese (Brazil)": Spec(
+            flags: ["🇧🇷"],
+            excludedFlags: ["🇵🇹"],
+            latinTokens: ["pt-br", "pt_br", "ptbr", "brazilian", "brasil", "brazil", "brasileiro", "dublado", "nacional", "pob", "portuguese", "portugues", "por"],
+            excludedLatinTokens: ["pt-pt", "pt_pt", "ptpt", "portugal", "european portuguese", "europeu"],
+            nonLatinLiterals: [],
+            upper3: ["POB", "POR"],
+            upper2: ["PB", "PT"]
+        ),
+        "Portuguese (Portugal)": Spec(
+            flags: ["🇵🇹"],
+            excludedFlags: ["🇧🇷"],
+            latinTokens: ["pt-pt", "pt_pt", "ptpt", "portugal", "european portuguese", "europeu", "portuguese", "portugues", "por"],
+            excludedLatinTokens: ["pt-br", "pt_br", "ptbr", "brazilian", "brasil", "brazil", "brasileiro", "dublado", "pob"],
             nonLatinLiterals: [],
             upper3: ["POR"],
             upper2: ["PT"]
@@ -382,6 +422,12 @@ enum ExternalAudioSourceRanker {
             options: [.caseInsensitive]
         )
 
+        let escapedExcludedLatin = spec.excludedLatinTokens.map { NSRegularExpression.escapedPattern(for: $0) }
+        let excludedLatinWordsRegex = escapedExcludedLatin.isEmpty ? nil : try? NSRegularExpression(
+            pattern: "(?<![a-z0-9])(?:" + escapedExcludedLatin.joined(separator: "|") + ")(?![a-z0-9])",
+            options: [.caseInsensitive]
+        )
+
         let escapedUpper3 = spec.upper3.map { NSRegularExpression.escapedPattern(for: $0) }
         let upper3Regex = escapedUpper3.isEmpty ? nil : try? NSRegularExpression(
             pattern: "(?<![A-Za-z])(?:" + escapedUpper3.joined(separator: "|") + ")(?![A-Za-z])",
@@ -402,7 +448,9 @@ enum ExternalAudioSourceRanker {
 
         return LanguageRules(
             flags: spec.flags,
+            excludedFlags: spec.excludedFlags,
             latinWordsRegex: latinWordsRegex,
+            excludedLatinWordsRegex: excludedLatinWordsRegex,
             nonLatinLiterals: spec.nonLatinLiterals,
             upper3Regex: upper3Regex,
             upper2DelimitedRegex: upper2DelimitedRegex,
@@ -465,9 +513,12 @@ enum ExternalAudioSourceRanker {
               trimmed.caseInsensitiveCompare("Original") != .orderedSame else {
             return nil
         }
+        if let legacy = SubtitleLanguagePreferences.legacyLanguageNames.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return legacy
+        }
         return SubtitleLanguagePreferences.supportedLanguages.first {
             $0.caseInsensitiveCompare(trimmed) == .orderedSame
-                || SubtitleLanguagePreferences.matches(trimmed, target: $0)
+                || SubtitleLanguagePreferences.matchRank(trimmed, target: $0) == 0
         } ?? trimmed
     }
 
@@ -510,8 +561,17 @@ enum ExternalAudioSourceRanker {
         let originalRange = NSRange(combinedOriginal.startIndex..., in: combinedOriginal)
         let foldedRange = NSRange(combinedFolded.startIndex..., in: combinedFolded)
 
-        if rules.flags.contains(where: { combinedOriginal.contains($0) }) {
+        let hasDesiredFlag = rules.flags.contains(where: { combinedOriginal.contains($0) })
+        let hasExcludedFlag = !hasDesiredFlag && rules.excludedFlags.contains(where: { combinedOriginal.contains($0) })
+        if hasExcludedFlag {
+            return multiAudioRegex.firstMatch(in: combinedFolded, range: foldedRange) != nil ? .multiAudio : .other
+        }
+        if hasDesiredFlag {
             return .exact
+        }
+        if let excludedRegex = rules.excludedLatinWordsRegex,
+           excludedRegex.firstMatch(in: combinedFolded, range: foldedRange) != nil {
+            return multiAudioRegex.firstMatch(in: combinedFolded, range: foldedRange) != nil ? .multiAudio : .other
         }
         if let latinRegex = rules.latinWordsRegex,
            latinRegex.firstMatch(in: combinedFolded, range: foldedRange) != nil {
@@ -610,13 +670,16 @@ enum ExternalAudioTrackSelector {
         }
 
         for lang in preferredLanguages where !lang.isEmpty {
-            if let match = pool.first(where: { track in
-                let trackLang = track.language ?? ""
-                let matchesPref = SubtitleLanguagePreferences.matches(trackLang, target: lang)
-                    || SubtitleLanguagePreferences.matches(track.name, target: lang)
-                return matchesPref && !matchesPrimaryLanguage(track)
-            }) {
-                return match.id
+            let bestMatch = pool.enumerated().compactMap { offset, track -> (offset: Int, rank: Int, id: Int)? in
+                guard !matchesPrimaryLanguage(track),
+                      let rank = SubtitleLanguagePreferences.trackMatchRank([track.language, track.name], target: lang) else {
+                    return nil
+                }
+                return (offset, rank, track.id)
+            }
+            .min(by: { ($0.rank, $0.offset) < ($1.rank, $1.offset) })
+            if let bestMatch {
+                return bestMatch.id
             }
         }
 

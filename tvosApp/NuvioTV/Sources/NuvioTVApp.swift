@@ -893,6 +893,14 @@ struct ContentView: View {
             // loads so its loading/card default focus and native scroll state
             // can settle before the user sees it. This applies equally to an
             // automatic cold launch and a newly selected profile.
+            // The launch splash stays until this cover has lifted, so the launch animation is
+            // the only thing seen at launch (`LaunchSplashGate`).
+            Color.clear
+                .frame(width: 0, height: 0)
+                .onChange(of: activeScreen == .main && isPreparingProfile, initial: true) { _, isPreparing in
+                    LaunchSplashGate.shared.appIsPreparing = isPreparing
+                }
+
             if isPreparingProfile {
                 Group {
                     if nuvioBranding {
@@ -6122,6 +6130,13 @@ private struct TVMainTabView: View {
             .id(activeProfile?.id ?? "none")
         )
         .equatable()
+        .overlay {
+            if selectedTab == .home && !isFullScreenOverlayPresented && !isVisibleCardMenuPresented {
+                SeasonalHomeSnow()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         // tvOS 27.2+ TabView(.sidebarAdaptable) injects isEnabled=false into tab
         // content while the sidebar starts open, preventing @FocusState from
         // moving focus to Home. Forward tabViewIsEnabled instead so ContentView's
@@ -6336,15 +6351,41 @@ private struct TVMainTabView: View {
             Text(collectionTabTitle(destination))
         } icon: {
             if let image = collectionSidebarArtwork.images[destination.id] {
-                Image(uiImage: image).renderingMode(.original)
+                Image(uiImage: image.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
             } else {
                 Image(systemName: "rectangle.stack")
             }
         }
     }
 
+    /// Top bar tab items reset their symbol configuration on tab switches; baking
+    /// `.preferringMonochrome()` at tvOS's native 29pt medium tab-bar size prevents
+    /// SF Symbol `"tv"` from falling back to its default hierarchical screen fill.
+    private static let topBarLiveTVIcon: UIImage? = {
+        let config = UIImage.SymbolConfiguration(pointSize: 29, weight: .medium, scale: .medium)
+            .applying(UIImage.SymbolConfiguration.preferringMonochrome())
+        return UIImage(systemName: TVTab.liveTV.symbol, withConfiguration: config)?
+            .withRenderingMode(.alwaysTemplate)
+    }()
+
+    private var topBarLiveTVTabLabel: some View {
+        Label {
+            Text(TVTab.liveTV.title)
+        } icon: {
+            if let icon = Self.topBarLiveTVIcon {
+                Image(uiImage: icon)
+            } else {
+                Image(systemName: TVTab.liveTV.symbol)
+                    .symbolRenderingMode(.monochrome)
+                    .symbolVariant(.none)
+            }
+        }
+    }
+
     private var liveTVTabLabel: some View {
         Label(TVTab.liveTV.title, systemImage: TVTab.liveTV.symbol)
+            .symbolRenderingMode(.monochrome)
+            .symbolVariant(.none)
     }
 
     private var settingsTabLabel: some View {
@@ -6375,7 +6416,7 @@ private struct TVMainTabView: View {
                 .tag(TVTab.library)
             if nativeIPTVEnabled {
                 liveTVTabContent
-                    .tabItem { liveTVTabLabel }
+                    .tabItem { topBarLiveTVTabLabel }
                     .tag(TVTab.liveTV)
             }
             if showCalendarTab {
@@ -6473,8 +6514,10 @@ private struct TVMainTabView: View {
             }
             coreTabs
             if nativeIPTVEnabled {
-                Tab(TVTab.liveTV.title, systemImage: TVTab.liveTV.symbol, value: TVTab.liveTV) {
+                Tab(value: TVTab.liveTV) {
                     liveTVTabContent
+                } label: {
+                    liveTVTabLabel
                 }
             }
             if showCalendarTab {
@@ -6664,7 +6707,7 @@ private struct TVMainTabView: View {
     }
 
     private var topBarItemsSignature: String {
-        "\(selectedTab.rawValue)|\(showWatchPartyTab)|\(nativeIPTVEnabled)|\(showCalendarTab)|\(showSurpriseMeTab)|\(sessionNeedsReauthentication)|\(collectionDestinations.count)"
+        "\(showWatchPartyTab)|\(nativeIPTVEnabled)|\(showCalendarTab)|\(showSurpriseMeTab)|\(sessionNeedsReauthentication)|\(collectionDestinations.count)|\(transientFolderStack.count)"
     }
 
     private var tabs: some View {
@@ -6808,10 +6851,15 @@ private struct TVNuvioRail: View {
     private var landingTab: TVTab? { tabs.contains(selection) ? selection : tabs.first }
 
     /// The filled variant of a section's symbol when there is one, as the
-    /// desktop sidebar's icons are solid.
+    /// desktop sidebar's icons are solid (Live TV stays outlined with no fill).
     static func filledSymbol(_ name: String) -> String {
         let filled = name.hasSuffix(".fill") ? name : name + ".fill"
         return UIImage(systemName: filled) != nil ? filled : name
+    }
+
+    static func railSymbol(for tab: TVTab) -> String {
+        guard tab != .liveTV else { return tab.symbol }
+        return filledSymbol(tab.symbol)
     }
 
     var body: some View {
@@ -6868,7 +6916,8 @@ private struct TVNuvioRail: View {
                     let isSelected = tab == selection
                     Button { onSelect(tab) } label: {
                         TVNuvioRailRow(isFocused: isFocused, isExpanded: isExpanded, label: tab.title, labelIsProminent: isSelected) {
-                            Image(systemName: Self.filledSymbol(tab.symbol))
+                            Image(systemName: Self.railSymbol(for: tab))
+                                .symbolRenderingMode(.monochrome)
                                 .font(.system(size: 24, weight: .semibold))
                                 .foregroundStyle(isSelected ? Color.black : Color.white.opacity(isFocused ? 1 : 0.62))
                                 .frame(width: 52, height: 52)
@@ -17969,6 +18018,27 @@ final class TVHomeStore: ObservableObject {
         ) && activeDeferredRequestsByID[request.section.id]?.token == request.token
     }
 
+    static func automaticRefreshItemsMatchPrefix(
+        current: [NuvioMeta],
+        fresh: [NuvioMeta]
+    ) -> Bool {
+        guard fresh.count <= current.count else { return false }
+        return zip(current.prefix(fresh.count), fresh).allSatisfy { cur, fr in
+            guard cur.homeTitleIdentity == fr.homeTitleIdentity else { return false }
+            if let freshPoster = fr.posterUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !freshPoster.isEmpty,
+               freshPoster != cur.posterUrl?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                return false
+            }
+            if let freshLandscape = fr.landscapePosterUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !freshLandscape.isEmpty,
+               freshLandscape != cur.landscapePosterUrl?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                return false
+            }
+            return true
+        }
+    }
+
     @MainActor
     private func applyAutomaticRefreshPage(
         _ page: CatalogPage,
@@ -17992,8 +18062,7 @@ final class TVHomeStore: ObservableObject {
         let freshIDs = freshItems.map(\.homeTitleIdentity)
         let requestIDs = requestedSection.items.map(\.homeTitleIdentity)
         let changedSinceRequest = currentIDs != requestIDs || current.nextSkip != requestedSection.nextSkip
-        if freshIDs.count <= currentIDs.count,
-           Array(currentIDs.prefix(freshIDs.count)) == freshIDs {
+        if Self.automaticRefreshItemsMatchPrefix(current: current.items, fresh: freshItems) {
             return false
         }
 
@@ -18003,7 +18072,10 @@ final class TVHomeStore: ObservableObject {
         if let oldHead = currentIDs.first,
            let overlapIndex = freshIDs.firstIndex(of: oldHead),
            overlapIndex > 0,
-           Array(freshIDs.dropFirst(overlapIndex)) == Array(currentIDs.prefix(freshIDs.count - overlapIndex)),
+           Self.automaticRefreshItemsMatchPrefix(
+               current: Array(current.items.prefix(freshItems.count - overlapIndex)),
+               fresh: Array(freshItems.dropFirst(overlapIndex))
+           ),
            Set(freshIDs.prefix(overlapIndex)).isDisjoint(with: currentIDSet) {
             let additions = Array(freshItems.prefix(overlapIndex))
             refreshed.items = additions + current.items

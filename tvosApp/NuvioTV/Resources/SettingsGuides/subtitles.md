@@ -13,6 +13,8 @@ Languages: Settings › Playback › Audio & Subtitle Languages and AutoSubSync.
 - [Prefer External Subtitles](setting:tvos_playback_prefer_external_subtitles) (off): add-on subtitles before the file's own when both are in your language.
 - [Preferred Subtitle Format](setting:tvos_playback_preferred_subtitle_format) (default Auto; Text, SRT, ASS, VTT, PGS): which format to take when several tracks match; falls back if it isn't there.
 - [ASS/SSA Override](setting:tvos_settings_ass_ssa_override) (default Off; Strip, Scale, Force): Off keeps the subtitle's own styling and positions (anime signs). Strip turns dialogue into the app's style; Scale keeps the layout and adjusts size; Force applies the app's style everywhere.
+- [Generated Subtitles (English)](setting:tvos_settings_generated_subtitles) (off): on-device English speech-to-text subtitles for English audio when no English dialogue track exists (AetherEngine only; ~230 MB–630 MB model download on first use).
+- [Generated Subtitles Model](setting:tvos_settings_generated_subtitles_model) (default Standard (110M); choices Standard (110M), High Accuracy (Ultra)): Standard (~230 MB) is fastest and uses less memory; High Accuracy (Ultra, ~630 MB) reduces misheard words on Apple TV 4K. Saved per device.
 - [Secondary Subtitle Position](setting:tvos_settings_secondary_subtitle_position) (default Auto; Top, Above Primary, Bottom, Stacked Above Primary): where a second subtitle track shows when two are on. Auto puts it at the bottom when the first is ASS signs and songs, and at the top when it's dialogue.
 
 ## AutoSubSync

@@ -35,6 +35,20 @@ struct PlaybackCacheFileIdentity: Equatable, Sendable {
 
 /// Everything required to open a stream on any playback backend.
 struct PlaybackLoadRequest: Equatable {
+    private static func hasAnimeURLHints(_ url: URL) -> Bool {
+        let decodedPath = url.path(percentEncoded: false)
+        let urlText = "\(url.host ?? "") \(decodedPath)"
+        let hasAnimeLabel = urlText
+            .lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .contains("anime")
+        return hasAnimeLabel || NuvioMeta.isAnimeStream(
+            filename: decodedPath,
+            streamName: nil,
+            streamDescription: nil
+        )
+    }
+
     var videoURL: URL
     /// Separate audio URL (YouTube trailers). Forces MPV when non-nil.
     var audioURL: URL?
@@ -131,6 +145,8 @@ struct PlaybackLoadRequest: Equatable {
         self.cacheProfile = cacheProfile
         self.assMode = assMode
         self.isAnime = isAnime
+            || NuvioMeta.isAnimeStream(filename: filename, streamName: streamName, streamDescription: streamDescription)
+            || Self.hasAnimeURLHints(videoURL)
         self.isLiveStream = isLiveStream
         self.isSports = isSports
         self.autoplay = autoplay

@@ -127,6 +127,13 @@ final class SceneCoordinator: ObservableObject {
         fetchSoundtrackIfNeeded()
     }
 
+    /// Warms only TMDB cast/character metadata without soundtrack or face-embedding preload,
+    /// so generated subtitles can normalize character names even when InSight is turned off.
+    func prewarmCastOnly(context: SceneContext) {
+        updateContext(context)
+        fetchCastIfNeeded(preloadFaceReferences: false)
+    }
+
     func updateAvailableSubtitles(_ subtitles: [NuvioSubtitle]) {
         self.availableSubtitles = subtitles
         triggerSubtitleTimelineScrapingIfNeeded()
@@ -312,7 +319,7 @@ final class SceneCoordinator: ObservableObject {
     
     // MARK: - Cast Preparation
     
-    private func fetchCastIfNeeded() {
+    private func fetchCastIfNeeded(preloadFaceReferences: Bool = true) {
         guard let context, castCandidates.isEmpty, !isFetchingCast else { return }
         isFetchingCast = true
         print("[Scene] fetchCastIfNeeded() started for \"\(context.title)\" (canonicalId: \(context.canonicalId), tmdbId: \(String(describing: context.tmdbId)), isAnime: \(context.isAnime))")
@@ -346,8 +353,10 @@ final class SceneCoordinator: ObservableObject {
                             ? .unavailable(reason: "No cast candidates available for this title")
                             : .preparingReferences)
                     }
-                    Task {
-                        await self.actorRecognition.preloadReferences(candidates: candidates)
+                    if preloadFaceReferences || self.isPanelOpen {
+                        Task {
+                            await self.actorRecognition.preloadReferences(candidates: candidates)
+                        }
                     }
                     if self.isPanelOpen, !candidates.isEmpty {
                         if self.isAnalyzingFrame {

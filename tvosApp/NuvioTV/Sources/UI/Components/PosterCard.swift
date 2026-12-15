@@ -2504,20 +2504,29 @@ struct CachedPosterArtwork<Placeholder: View>: View {
     }
 
     var body: some View {
-        if singleTask {
-            artwork
-                .task(id: "\(cacheKey)\u{1}\(preloadCacheKey ?? "")") {
-                    await load()
-                    await preload()
-                }
-        } else {
-            artwork
-                .task(id: cacheKey) {
-                    await load()
-                }
-                .task(id: preloadCacheKey) {
-                    await preload()
-                }
+        Group {
+            if singleTask {
+                artwork
+                    .task(id: "\(cacheKey)\u{1}\(preloadCacheKey ?? "")") {
+                        await load()
+                        await preload()
+                    }
+            } else {
+                artwork
+                    .task(id: cacheKey) {
+                        await load()
+                    }
+                    .task(id: preloadCacheKey) {
+                        await preload()
+                    }
+            }
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: PosterArtworkCache.didUpdateArtworkNotification)
+                .receive(on: RunLoop.main)
+        ) { note in
+            guard let updatedURLString = note.userInfo?["urlString"] as? String else { return }
+            handleArtworkUpdated(updatedURLString: updatedURLString)
         }
     }
 
@@ -2699,6 +2708,49 @@ struct CachedPosterArtwork<Placeholder: View>: View {
     }
 
     @MainActor
+    private func handleArtworkUpdated(updatedURLString: String) {
+        let matchesPrimaryOrFallback = updatedURLString == urlString || updatedURLString == fallbackURLString
+        let matchesPreload = updatedURLString == preloadURLString || updatedURLString == preloadFallbackURLString
+
+        if matchesPreload, state.preloadedKey == preloadCacheKey {
+            state.preloadedImage = nil
+            state.preloadedKey = nil
+            state.preloadedSourceURL = nil
+            Task { @MainActor in
+                await preload()
+            }
+        }
+
+        guard matchesPrimaryOrFallback else { return }
+        let targetKey = cacheKey
+        if let rawURL = urlString ?? fallbackURLString,
+           let url = URL(string: rawURL),
+           url.absoluteString == updatedURLString,
+           let freshImage = PosterArtworkCache.shared.cachedImage(for: url, maxPixelSize: maxPixelSize) {
+            state.image = freshImage
+            state.loadedKey = targetKey
+            state.loadedSourceURL = rawURL
+            onArtworkLoaded(rawURL)
+            return
+        }
+
+        let targetPrimary = urlString
+        let targetFallback = fallbackURLString
+        let targetMaxPixelSize = maxPixelSize
+        Task { @MainActor in
+            guard let loaded = await cachedImage(
+                primaryURLString: targetPrimary,
+                fallbackURLString: targetFallback,
+                maxPixelSize: targetMaxPixelSize
+            ), !Task.isCancelled, targetKey == cacheKey else { return }
+            state.image = loaded.image
+            state.loadedKey = targetKey
+            state.loadedSourceURL = loaded.urlString
+            onArtworkLoaded(loaded.urlString)
+        }
+    }
+
+    @MainActor
     private func cachedImage(
         primaryURLString: String?,
         fallbackURLString: String?,
@@ -2723,6 +2775,8 @@ struct CachedPosterArtwork<Placeholder: View>: View {
 
 actor PosterArtworkCache {
     static let shared = PosterArtworkCache()
+    static let didUpdateArtworkNotification = Notification.Name("nuvio.tv.posterArtworkDidUpdate")
+    static let revalidationCooldown: TimeInterval = 10 * 60
     private static let tracker = NSCacheMemoryTracker(
         maxCost: {
             if !AppleTVCapability.current.supportsLiquidGlass {
@@ -2745,9 +2799,18 @@ actor PosterArtworkCache {
         tracker.metrics()
     }
 
+    private struct MemoryEntryRecord {
+        let maxPixelSize: Int
+        var metadata: PosterHTTPCacheMetadata?
+        var lastRevalidatedAt: Date?
+    }
+
     /// NSCache is safe to read from any thread: the cards read it as they are drawn.
     nonisolated(unsafe) private let cache = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    private var memoryKeysByURL: [URL: Set<NSString>] = [:]
+    private var memoryRecordsByURL: [URL: MemoryEntryRecord] = [:]
+    private var activeRevalidations: Set<URL> = []
 
     private nonisolated static func memoryKey(for url: URL, maxPixelSize: Int) -> NSString {
         let boundedPixelSize = min(max(maxPixelSize, 160), 1400)
@@ -2785,12 +2848,33 @@ actor PosterArtworkCache {
                 await PosterArtworkCache.shared.purge()
             }
         }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            Task(priority: .background) {
+                await PosterArtworkCache.shared.revalidateStaleEntries(forceCooldownReset: false)
+            }
+        }
+        NotificationCenter.default.addObserver(
+            forName: TVHomeCatalogOrder.forceRefreshNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            Task(priority: .background) {
+                await PosterArtworkCache.shared.revalidateStaleEntries(forceCooldownReset: true)
+            }
+        }
         #endif
     }
 
     func purge() {
         cache.removeAllObjects()
         Self.tracker.reset()
+        memoryKeysByURL.removeAll()
+        memoryRecordsByURL.removeAll()
+        activeRevalidations.removeAll()
     }
 
     static func clearAllArtwork() async {
@@ -2800,10 +2884,212 @@ actor PosterArtworkCache {
         URLCache.shared.removeAllCachedResponses()
     }
 
-    func updateMemoryCache(_ image: UIImage, forKey key: NSString) {
+    private func insertMemoryImage(_ image: UIImage, for url: URL, key: NSString) {
         let cost = image.decodedByteCost
         cache.setObject(image, forKey: key, cost: cost)
         Self.tracker.recordInsertion(cost: cost)
+        memoryKeysByURL[url, default: []].insert(key)
+    }
+
+    private func evictMemoryImages(for url: URL) {
+        if let keys = memoryKeysByURL.removeValue(forKey: url) {
+            for key in keys {
+                cache.removeObject(forKey: key)
+            }
+        }
+    }
+
+    private func recordMemoryMetadata(
+        for url: URL,
+        maxPixelSize: Int,
+        metadata: PosterHTTPCacheMetadata?,
+        lastRevalidatedAt: Date? = nil
+    ) {
+        var existing = memoryRecordsByURL[url]
+        let mergedRevalidated = lastRevalidatedAt ?? existing?.lastRevalidatedAt
+        existing = MemoryEntryRecord(
+            maxPixelSize: maxPixelSize,
+            metadata: metadata ?? existing?.metadata,
+            lastRevalidatedAt: mergedRevalidated
+        )
+        memoryRecordsByURL[url] = existing
+    }
+
+    private func beginBackgroundRevalidation(
+        for url: URL,
+        now: Date = Date(),
+        forceCooldownReset: Bool = false
+    ) -> Bool {
+        guard !activeRevalidations.contains(url) else { return false }
+        if !forceCooldownReset,
+           let last = memoryRecordsByURL[url]?.lastRevalidatedAt,
+           now.timeIntervalSince(last) < Self.revalidationCooldown {
+            return false
+        }
+        activeRevalidations.insert(url)
+        if var existing = memoryRecordsByURL[url] {
+            existing.lastRevalidatedAt = now
+            memoryRecordsByURL[url] = existing
+        } else {
+            memoryRecordsByURL[url] = MemoryEntryRecord(
+                maxPixelSize: 600,
+                metadata: nil,
+                lastRevalidatedAt: now
+            )
+        }
+        return true
+    }
+
+    private func finishBackgroundRevalidation(
+        url: URL,
+        maxPixelSize: Int,
+        key: NSString,
+        previousData: Data?,
+        previousMetadata: PosterHTTPCacheMetadata?,
+        result: PosterDownloadResult?
+    ) async {
+        defer { activeRevalidations.remove(url) }
+        guard let result else { return }
+
+        let now = Date()
+        switch result {
+        case .notModified(let responseMetadata):
+            let merged = PosterArtworkCachePolicy.mergedMetadata(
+                previous: previousMetadata,
+                from304: responseMetadata,
+                now: now
+            )
+            await PosterDiskCache.shared.refreshMetadata(merged, for: url)
+            recordMemoryMetadata(for: url, maxPixelSize: maxPixelSize, metadata: merged, lastRevalidatedAt: now)
+
+        case .data(let freshData, let freshMetadata):
+            let resolvedPreviousData: Data?
+            if let previousData {
+                resolvedPreviousData = previousData
+            } else {
+                resolvedPreviousData = await PosterDiskCache.shared.data(for: url, now: now)?.data
+            }
+
+            if let resolvedPreviousData, resolvedPreviousData == freshData {
+                let effectiveMeta = freshMetadata ?? PosterHTTPCacheMetadata(
+                    etag: previousMetadata?.etag,
+                    lastModified: previousMetadata?.lastModified,
+                    validatedAt: now,
+                    maxAge: previousMetadata?.maxAge,
+                    noCache: previousMetadata?.noCache ?? false,
+                    noStore: previousMetadata?.noStore ?? false
+                )
+                await PosterDiskCache.shared.refreshMetadata(effectiveMeta, for: url)
+                recordMemoryMetadata(for: url, maxPixelSize: maxPixelSize, metadata: effectiveMeta, lastRevalidatedAt: now)
+                return
+            }
+
+            await PosterDiskCache.shared.store(freshData, metadata: freshMetadata, for: url)
+            recordMemoryMetadata(for: url, maxPixelSize: maxPixelSize, metadata: freshMetadata, lastRevalidatedAt: now)
+            guard let freshImage = await PosterDecodeLimiter.shared.image(
+                from: freshData,
+                maxPixelSize: maxPixelSize
+            ) else { return }
+
+            evictMemoryImages(for: url)
+            insertMemoryImage(freshImage, for: url, key: key)
+            await MainActor.run {
+                NotificationCenter.default.post(
+                    name: Self.didUpdateArtworkNotification,
+                    object: nil,
+                    userInfo: [
+                        "url": url,
+                        "urlString": url.absoluteString
+                    ]
+                )
+            }
+        }
+    }
+
+    private func scheduleRevalidation(
+        url: URL,
+        maxPixelSize: Int,
+        key: NSString,
+        previousData: Data?,
+        previousMetadata: PosterHTTPCacheMetadata?,
+        forceCooldownReset: Bool = false
+    ) {
+        guard beginBackgroundRevalidation(for: url, forceCooldownReset: forceCooldownReset) else { return }
+        Task.detached(priority: .background) {
+            let result = await downloadPosterRevalidation(
+                url: url,
+                etag: previousMetadata?.etag,
+                lastModified: previousMetadata?.lastModified
+            )
+            await PosterArtworkCache.shared.finishBackgroundRevalidation(
+                url: url,
+                maxPixelSize: maxPixelSize,
+                key: key,
+                previousData: previousData,
+                previousMetadata: previousMetadata,
+                result: result
+            )
+        }
+    }
+
+    func revalidateStaleEntries(forceCooldownReset: Bool) async {
+        let now = Date()
+        let candidates: [(url: URL, record: MemoryEntryRecord)] = memoryRecordsByURL.compactMap { url, record in
+            guard PosterArtworkCachePolicy.shouldTrackRevalidation(url: url, metadata: record.metadata) else {
+                return nil
+            }
+            if !forceCooldownReset,
+               let last = record.lastRevalidatedAt,
+               now.timeIntervalSince(last) < Self.revalidationCooldown {
+                return nil
+            }
+            guard !PosterArtworkCachePolicy.isDiskEntryFresh(
+                url: url,
+                metadata: record.metadata,
+                fileModified: record.metadata?.validatedAt,
+                now: now
+            ) else {
+                return nil
+            }
+            return (url, record)
+        }
+        guard !candidates.isEmpty else { return }
+
+        await withTaskGroup(of: Void.self) { group in
+            var iterator = candidates.makeIterator()
+            func enqueueNext() {
+                guard !Task.isCancelled, let candidate = iterator.next() else { return }
+                let url = candidate.url
+                let record = candidate.record
+                let key = Self.memoryKey(for: url, maxPixelSize: record.maxPixelSize)
+                guard beginBackgroundRevalidation(for: url, now: now, forceCooldownReset: forceCooldownReset) else {
+                    enqueueNext()
+                    return
+                }
+                group.addTask(priority: .background) {
+                    let stored = await PosterDiskCache.shared.data(for: url, now: now)
+                    let effectiveMeta = record.metadata ?? stored?.metadata
+                    let result = await downloadPosterRevalidation(
+                        url: url,
+                        etag: effectiveMeta?.etag,
+                        lastModified: effectiveMeta?.lastModified
+                    )
+                    await PosterArtworkCache.shared.finishBackgroundRevalidation(
+                        url: url,
+                        maxPixelSize: record.maxPixelSize,
+                        key: key,
+                        previousData: stored?.data,
+                        previousMetadata: effectiveMeta,
+                        result: result
+                    )
+                }
+            }
+            let limit = max(1, min(3, candidates.count))
+            for _ in 0..<limit { enqueueNext() }
+            while await group.next() != nil {
+                enqueueNext()
+            }
+        }
     }
 
     struct PrefetchRequest: Hashable, Sendable {
@@ -2848,6 +3134,22 @@ actor PosterArtworkCache {
         let key = Self.memoryKey(for: url, maxPixelSize: maxPixelSize)
 
         if let cached = cache.object(forKey: key) {
+            if let record = memoryRecordsByURL[url],
+               PosterArtworkCachePolicy.shouldTrackRevalidation(url: url, metadata: record.metadata),
+               !PosterArtworkCachePolicy.isDiskEntryFresh(
+                   url: url,
+                   metadata: record.metadata,
+                   fileModified: record.metadata?.validatedAt,
+                   now: Date()
+               ) {
+                scheduleRevalidation(
+                    url: url,
+                    maxPixelSize: boundedPixelSize,
+                    key: key,
+                    previousData: nil,
+                    previousMetadata: record.metadata
+                )
+            }
             return cached
         }
 
@@ -2855,9 +3157,7 @@ actor PosterArtworkCache {
             return await task.value
         }
 
-        let isVolatile = PosterArtworkCachePolicy.isVolatile(url)
-
-        let task = Task.detached(priority: .utility) { () -> UIImage? in
+        let task = Task.detached(priority: .utility) { () -> (image: UIImage, metadata: PosterHTTPCacheMetadata?, needsRevalidation: Bool, diskData: Data?)? in
             // Disk before network (Stale-While-Revalidate). The bytes are keyed by URL alone,
             // so one stored poster serves every size a card asks for.
             if let stored = await PosterDiskCache.shared.data(for: url),
@@ -2865,41 +3165,42 @@ actor PosterArtworkCache {
                    from: stored.data,
                    maxPixelSize: boundedPixelSize
                ) {
-                // If it's a dynamic/volatile rating poster and the disk cache is stale (> 24h),
-                // silently revalidate in the background to refresh rating badges without blocking UI.
-                if isVolatile && !stored.isFresh {
-                    Task.detached(priority: .background) {
-                        guard let freshData = await downloadPosterData(url: url, revalidate: true) else { return }
-                        await PosterDiskCache.shared.store(freshData, for: url)
-                        if let freshImage = await PosterDecodeLimiter.shared.image(
-                            from: freshData,
-                            maxPixelSize: boundedPixelSize
-                        ) {
-                            await PosterArtworkCache.shared.updateMemoryCache(freshImage, forKey: key)
-                        }
-                    }
-                }
-                return image
+                let needsRevalidation = !stored.isFresh
+                    && PosterArtworkCachePolicy.shouldTrackRevalidation(url: url, metadata: stored.metadata)
+                return (image, stored.metadata, needsRevalidation, stored.data)
             }
 
-            guard let data = await downloadPosterData(url: url) else { return nil }
-            await PosterDiskCache.shared.store(data, for: url)
-            return await PosterDecodeLimiter.shared.image(
-                from: data,
+            guard let downloaded = await downloadPosterResult(url: url) else { return nil }
+            await PosterDiskCache.shared.store(downloaded.data, metadata: downloaded.metadata, for: url)
+            guard let image = await PosterDecodeLimiter.shared.image(
+                from: downloaded.data,
                 maxPixelSize: boundedPixelSize
-            )
+            ) else { return nil }
+            return (image, downloaded.metadata, false, nil)
         }
 
-        inFlight[key as String] = task
-        let image = await task.value
+        inFlight[key as String] = Task { await task.value?.image }
+        let result = await task.value
         inFlight[key as String] = nil
 
-        if let image {
-            let cost = image.decodedByteCost
-            cache.setObject(image, forKey: key, cost: cost)
-            Self.tracker.recordInsertion(cost: cost)
+        if let result {
+            insertMemoryImage(result.image, for: url, key: key)
+            recordMemoryMetadata(
+                for: url,
+                maxPixelSize: boundedPixelSize,
+                metadata: result.metadata
+            )
+            if result.needsRevalidation {
+                scheduleRevalidation(
+                    url: url,
+                    maxPixelSize: boundedPixelSize,
+                    key: key,
+                    previousData: result.diskData,
+                    previousMetadata: result.metadata
+                )
+            }
         }
-        return image
+        return result?.image
     }
 }
 
@@ -2968,6 +3269,25 @@ struct CachedRemoteImage<Content: View, Placeholder: View>: View {
             ), !Task.isCancelled else { return }
             loaded = LoadedImage(request: pending, image: image)
         }
+        .onReceive(
+            NotificationCenter.default.publisher(for: PosterArtworkCache.didUpdateArtworkNotification)
+                .receive(on: RunLoop.main)
+        ) { note in
+            guard let updatedURLString = note.userInfo?["urlString"] as? String,
+                  updatedURLString == url.absoluteString else { return }
+            let pending = request
+            if let fresh = PosterArtworkCache.shared.cachedImage(for: pending.url, maxPixelSize: pending.maxPixelSize) {
+                loaded = LoadedImage(request: pending, image: fresh)
+                return
+            }
+            Task { @MainActor in
+                guard let image = await PosterArtworkCache.shared.image(
+                    for: pending.url,
+                    maxPixelSize: pending.maxPixelSize
+                ), !Task.isCancelled, request == pending else { return }
+                loaded = LoadedImage(request: pending, image: image)
+            }
+        }
     }
 }
 
@@ -3033,15 +3353,20 @@ actor PosterDiskCache {
     private var bytesWrittenSinceTrim = 0
     private let trimInterval = 20 * 1024 * 1024
     static let freshnessTTL: TimeInterval = 24 * 60 * 60
+    static let volatileFreshnessTTL: TimeInterval = 15 * 60
     /// Refresh artwork cached by releases that treated generated poster bytes
-    /// as immutable. Future freshness is governed by `freshnessTTL`.
+    /// as immutable. Future freshness is governed by `freshnessTTL` and HTTP validators.
     private static let storageVersion = "v2"
 
-    init() {
-        let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        directory = caches.appendingPathComponent("poster_artwork", isDirectory: true)
-        try? fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    init(directory: URL? = nil) {
+        if let directory {
+            self.directory = directory
+        } else {
+            let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            self.directory = caches.appendingPathComponent("poster_artwork", isDirectory: true)
+        }
+        try? fileManager.createDirectory(at: self.directory, withIntermediateDirectories: true)
     }
 
     /// Reads do not take the actor's turn. Isolated, a card's cached poster waited behind every
@@ -3050,21 +3375,43 @@ actor PosterDiskCache {
     /// on disk. A read touches only the immutable `directory`; a file is replaced by an atomic
     /// rename and a mapped file outlives its removal, so it sees a whole file or none.
     /// `async` keeps the read off the caller's actor (the cards ask from the main actor).
-    nonisolated func data(for url: URL) async -> (data: Data, isFresh: Bool)? {
+    nonisolated func data(
+        for url: URL,
+        now: Date = Date()
+    ) async -> (data: Data, isFresh: Bool, metadata: PosterHTTPCacheMetadata?)? {
         let file = fileURL(for: url)
         guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             return nil
         }
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
-              let modified = attributes[.modificationDate] as? Date else {
-            return (data, false)
-        }
-        let fresh = PosterDiskCacheFreshness.isFresh(modified: modified, now: Date(), ttl: Self.freshnessTTL)
-        return (data, fresh)
+        let metaFile = metaFileURL(for: url)
+        let metadata = (try? Data(contentsOf: metaFile))
+            .flatMap { try? JSONDecoder().decode(PosterHTTPCacheMetadata.self, from: $0) }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: file.path)
+        let modified = attributes?[.modificationDate] as? Date
+        let fresh = PosterArtworkCachePolicy.isDiskEntryFresh(
+            url: url,
+            metadata: metadata,
+            fileModified: modified,
+            now: now
+        )
+        return (data, fresh, metadata)
     }
 
-    func store(_ data: Data, for url: URL) {
-        try? data.write(to: fileURL(for: url), options: .atomic)
+    func store(_ data: Data, metadata: PosterHTTPCacheMetadata? = nil, for url: URL) {
+        let file = fileURL(for: url)
+        let metaFile = metaFileURL(for: url)
+        if metadata?.noStore == true {
+            try? fileManager.removeItem(at: file)
+            try? fileManager.removeItem(at: metaFile)
+            return
+        }
+
+        try? data.write(to: file, options: .atomic)
+        if let metadata, let encoded = try? JSONEncoder().encode(metadata) {
+            try? encoded.write(to: metaFile, options: .atomic)
+        } else {
+            try? fileManager.removeItem(at: metaFile)
+        }
 
         bytesWrittenSinceTrim += data.count
         guard bytesWrittenSinceTrim >= trimInterval else { return }
@@ -3072,11 +3419,25 @@ actor PosterDiskCache {
         trim()
     }
 
+    func refreshMetadata(_ metadata: PosterHTTPCacheMetadata, for url: URL) {
+        let file = fileURL(for: url)
+        guard fileManager.fileExists(atPath: file.path) else { return }
+        let metaFile = metaFileURL(for: url)
+        if let encoded = try? JSONEncoder().encode(metadata) {
+            try? encoded.write(to: metaFile, options: .atomic)
+        }
+        try? fileManager.setAttributes([.modificationDate: metadata.validatedAt], ofItemAtPath: file.path)
+    }
+
     nonisolated private func fileURL(for url: URL) -> URL {
         // A poster URL can carry query parameters and characters a file name
         // cannot, so hash it rather than sanitising it.
         let digest = SHA256.hash(data: Data("\(Self.storageVersion):\(url.absoluteString)".utf8))
         return directory.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined())
+    }
+
+    nonisolated private func metaFileURL(for url: URL) -> URL {
+        fileURL(for: url).appendingPathExtension("meta")
     }
 
     private func trim() {
@@ -3091,6 +3452,7 @@ actor PosterDiskCache {
         var entries: [(url: URL, modified: Date, size: Int)] = []
         var total = 0
         for file in files {
+            guard file.pathExtension != "meta" else { continue }
             guard let values = try? file.resourceValues(forKeys: Set(keys)),
                   let size = values.fileSize else { continue }
             entries.append((file, values.contentModificationDate ?? .distantPast, size))
@@ -3101,6 +3463,7 @@ actor PosterDiskCache {
         for entry in entries.sorted(by: { $0.modified < $1.modified }) {
             guard total > maximumBytes else { break }
             try? fileManager.removeItem(at: entry.url)
+            try? fileManager.removeItem(at: entry.url.appendingPathExtension("meta"))
             total -= entry.size
         }
     }
@@ -3140,6 +3503,24 @@ private let posterURLSession: URLSession = {
     return URLSession(configuration: config)
 }()
 
+struct PosterHTTPCacheMetadata: Codable, Equatable, Sendable {
+    var etag: String?
+    var lastModified: String?
+    var validatedAt: Date
+    var maxAge: TimeInterval?
+    var noCache: Bool
+    var noStore: Bool
+
+    var hasValidators: Bool {
+        !(etag?.isEmpty ?? true) || !(lastModified?.isEmpty ?? true)
+    }
+}
+
+enum PosterDownloadResult: Sendable {
+    case data(Data, PosterHTTPCacheMetadata?)
+    case notModified(PosterHTTPCacheMetadata)
+}
+
 /// Matches what the Android loader gets from OkHttp's defaults: a 10s ceiling
 /// instead of `URLSession`'s 60s, and a non-2xx response treated as a failure
 /// instead of being handed to the decoder as if it were image bytes.
@@ -3147,34 +3528,200 @@ enum PosterArtworkCachePolicy {
     private static let volatileHosts = [
         "xperience-app.com", "btttr.cc", "ratingposterdb.com", "top-posters.com",
         "easyratingsdb.com", "extendedratings.com", "postersplus.elfhosted.com",
-        "postersplus.cc", "slokker.cc", "stremio.ru"
+        "postersplus.cc", "slokker.cc", "stremio.ru",
+        "pictorium.elfhosted.com", "pictorium.app"
     ]
 
     static func isVolatile(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return false }
         return volatileHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
     }
+
+    static func parseHTTPCacheMetadata(
+        from response: HTTPURLResponse,
+        now: Date = Date()
+    ) -> PosterHTTPCacheMetadata {
+        let rawEtag = response.value(forHTTPHeaderField: "ETag")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let etag = (rawEtag?.isEmpty == false) ? rawEtag : nil
+        let rawLastModified = response.value(forHTTPHeaderField: "Last-Modified")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastModified = (rawLastModified?.isEmpty == false) ? rawLastModified : nil
+        let cacheControlRaw = response.value(forHTTPHeaderField: "Cache-Control") ?? ""
+        let directives = cacheControlRaw
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+        var noStore = false
+        var noCache = false
+        var maxAge: TimeInterval?
+        var sMaxAge: TimeInterval?
+
+        for directive in directives {
+            if directive == "no-store" {
+                noStore = true
+            } else if directive == "no-cache" || directive.hasPrefix("no-cache=") {
+                noCache = true
+            } else if directive.hasPrefix("max-age=") {
+                let value = directive.dropFirst("max-age=".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let seconds = TimeInterval(value) {
+                    maxAge = max(0, seconds)
+                }
+            } else if directive.hasPrefix("s-maxage=") {
+                let value = directive.dropFirst("s-maxage=".count).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let seconds = TimeInterval(value) {
+                    sMaxAge = max(0, seconds)
+                }
+            }
+        }
+
+        let resolvedMaxAge = maxAge ?? sMaxAge
+        return PosterHTTPCacheMetadata(
+            etag: etag,
+            lastModified: lastModified,
+            validatedAt: now,
+            maxAge: noCache ? 0 : resolvedMaxAge,
+            noCache: noCache,
+            noStore: noStore
+        )
+    }
+
+    static func mergedMetadata(
+        previous: PosterHTTPCacheMetadata?,
+        from304 responseMetadata: PosterHTTPCacheMetadata,
+        now: Date = Date()
+    ) -> PosterHTTPCacheMetadata {
+        PosterHTTPCacheMetadata(
+            etag: responseMetadata.etag ?? previous?.etag,
+            lastModified: responseMetadata.lastModified ?? previous?.lastModified,
+            validatedAt: now,
+            maxAge: responseMetadata.maxAge ?? previous?.maxAge,
+            noCache: responseMetadata.noCache || ((previous?.noCache ?? false) && responseMetadata.maxAge == nil),
+            noStore: responseMetadata.noStore
+        )
+    }
+
+    static func shouldTrackRevalidation(url: URL, metadata: PosterHTTPCacheMetadata?) -> Bool {
+        if isVolatile(url) { return true }
+        guard let metadata else { return false }
+        return metadata.noCache || metadata.noStore || metadata.hasValidators || metadata.maxAge != nil
+    }
+
+    static func isDiskEntryFresh(
+        url: URL,
+        metadata: PosterHTTPCacheMetadata?,
+        fileModified: Date?,
+        now: Date = Date(),
+        volatileTTL: TimeInterval = PosterDiskCache.volatileFreshnessTTL,
+        defaultTTL: TimeInterval = PosterDiskCache.freshnessTTL
+    ) -> Bool {
+        let volatile = isVolatile(url)
+        if let metadata {
+            if metadata.noStore || metadata.noCache {
+                return false
+            }
+            if let maxAge = metadata.maxAge {
+                let effectiveTTL = volatile ? min(maxAge, volatileTTL) : maxAge
+                return PosterDiskCacheFreshness.isFresh(
+                    modified: metadata.validatedAt,
+                    now: now,
+                    ttl: effectiveTTL
+                )
+            }
+            if metadata.hasValidators {
+                let effectiveTTL = volatile ? volatileTTL : defaultTTL
+                return PosterDiskCacheFreshness.isFresh(
+                    modified: metadata.validatedAt,
+                    now: now,
+                    ttl: effectiveTTL
+                )
+            }
+            if volatile {
+                return PosterDiskCacheFreshness.isFresh(
+                    modified: metadata.validatedAt,
+                    now: now,
+                    ttl: volatileTTL
+                )
+            }
+            return true
+        }
+
+        guard volatile else { return true }
+        guard let fileModified else { return false }
+        return PosterDiskCacheFreshness.isFresh(modified: fileModified, now: now, ttl: volatileTTL)
+    }
 }
 
-private func downloadPosterData(url: URL, revalidate: Bool = false) async -> Data? {
-    let task = await PosterDataRequests.shared.request(url: url, revalidate: revalidate) {
-        await fetchPosterData(url: url, revalidate: revalidate)
+private actor PosterResultRequests {
+    static let shared = PosterResultRequests()
+
+    private var inFlight: [URL: Task<(data: Data, metadata: PosterHTTPCacheMetadata?)?, Never>] = [:]
+
+    func request(
+        url: URL,
+        fetcher: @Sendable @escaping () async -> (data: Data, metadata: PosterHTTPCacheMetadata?)?
+    ) -> Task<(data: Data, metadata: PosterHTTPCacheMetadata?)?, Never> {
+        if let existing = inFlight[url] { return existing }
+
+        let task = Task {
+            let result = await fetcher()
+            inFlight.removeValue(forKey: url)
+            return result
+        }
+        inFlight[url] = task
+        return task
+    }
+}
+
+private func downloadPosterResult(url: URL) async -> (data: Data, metadata: PosterHTTPCacheMetadata?)? {
+    let task = await PosterResultRequests.shared.request(url: url) {
+        let result = await fetchPosterResult(url: url, revalidate: false, etag: nil, lastModified: nil)
+        guard case .data(let data, let metadata) = result else { return nil }
+        return (data, metadata)
     }
     return await task.value
 }
 
-private func fetchPosterData(url: URL, revalidate: Bool) async -> Data? {
+private func downloadPosterRevalidation(
+    url: URL,
+    etag: String?,
+    lastModified: String?
+) async -> PosterDownloadResult? {
+    await fetchPosterResult(url: url, revalidate: true, etag: etag, lastModified: lastModified)
+}
+
+private func fetchPosterResult(
+    url: URL,
+    revalidate: Bool,
+    etag: String?,
+    lastModified: String?
+) async -> PosterDownloadResult? {
     var request = URLRequest(url: url)
     request.timeoutInterval = 10
-    if revalidate { request.cachePolicy = .reloadIgnoringLocalCacheData }
+    if revalidate {
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let etag, !etag.isEmpty {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        if let lastModified, !lastModified.isEmpty {
+            request.setValue(lastModified, forHTTPHeaderField: "If-Modified-Since")
+        }
+    }
 
     guard let (data, response) = try? await posterURLSession.data(for: request) else {
         return nil
     }
-    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+    guard let http = response as? HTTPURLResponse else {
+        return data.isEmpty ? nil : .data(data, nil)
+    }
+    let metadata = PosterArtworkCachePolicy.parseHTTPCacheMetadata(from: http)
+    if revalidate && http.statusCode == 304 {
+        return .notModified(metadata)
+    }
+    guard (200..<300).contains(http.statusCode), !data.isEmpty else {
         return nil
     }
-    return data.isEmpty ? nil : data
+    return .data(data, metadata)
 }
 
 private func downsamplePosterImage(data: Data, maxPixelSize: Int) -> UIImage? {

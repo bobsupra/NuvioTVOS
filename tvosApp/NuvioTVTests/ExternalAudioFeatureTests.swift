@@ -163,6 +163,11 @@ final class ExternalAudioFeatureTests: XCTestCase {
         XCTAssertEqual(ExternalAudioSourceRanker.matchTier(for: frPipe, preferredLanguage: "French"), .exact)
         XCTAssertEqual(ExternalAudioSourceRanker.matchTier(for: castellano, preferredLanguage: "Spanish"), .exact)
         XCTAssertEqual(ExternalAudioSourceRanker.matchTier(for: dublado, preferredLanguage: "Portuguese"), .exact)
+        XCTAssertEqual(ExternalAudioSourceRanker.matchTier(for: dublado, preferredLanguage: "Portuguese (Brazil)"), .exact)
+        XCTAssertEqual(ExternalAudioSourceRanker.matchTier(for: dublado, preferredLanguage: "Portuguese (Portugal)"), .other)
+        let ptPT = NuvioStream(url: "https://cdn.example/ptpt.mkv", name: "1080p PT-PT", description: "🇵🇹", addonName: "A")
+        XCTAssertEqual(ExternalAudioSourceRanker.matchTier(for: ptPT, preferredLanguage: "Portuguese (Portugal)"), .exact)
+        XCTAssertEqual(ExternalAudioSourceRanker.matchTier(for: ptPT, preferredLanguage: "Portuguese (Brazil)"), .other)
         XCTAssertEqual(ExternalAudioSourceRanker.matchTier(for: lektor, preferredLanguage: "Polish"), .exact)
     }
 

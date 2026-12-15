@@ -794,7 +794,7 @@ final class WeTrakrSettingsViewModel: ObservableObject {
 
     func startLogin() {
         guard WeTrakrConfig.isConfigured(in: store) else {
-            errorMessage = "Please enter your WeTrakr Client ID first."
+            errorMessage = L10n.string("tvos_settings_wetrakr_enter_client_id_error", fallback: "Please enter your WeTrakr Client ID first.")
             return
         }
         isLoading = true
@@ -909,8 +909,8 @@ final class WeTrakrSettingsViewModel: ObservableObject {
         accountID = nil
         avatarURL = nil
         connectedStats = nil
-        statusMessage = cleared ? "Disconnected from WeTrakr." : nil
-        errorMessage = cleared ? nil : "Unable to securely disconnect from WeTrakr. Try again."
+        statusMessage = cleared ? L10n.string("tvos_settings_wetrakr_disconnected", fallback: "Disconnected from WeTrakr.") : nil
+        errorMessage = cleared ? nil : L10n.string("tvos_settings_wetrakr_disconnect_error", fallback: "Unable to securely disconnect from WeTrakr. Try again.")
         reload()
     }
 }

@@ -257,4 +257,75 @@ final class ShowAudioLanguageTests: XCTestCase {
         XCTAssertTrue(SubtitleLanguagePreferences.matches("Bangla", target: "Bengali"))
         XCTAssertEqual(SubtitleLanguagePreferences.humanLanguageName(from: "Bangla"), "Bengali")
     }
+
+    @MainActor
+    func testPortugueseBrazilAndPortugalSplitAcrossAudioAndSubtitles() {
+        XCTAssertFalse(SubtitleLanguagePreferences.supportedLanguages.contains("Portuguese"))
+        XCTAssertTrue(SubtitleLanguagePreferences.supportedLanguages.contains("Portuguese (Brazil)"))
+        XCTAssertTrue(SubtitleLanguagePreferences.supportedLanguages.contains("Portuguese (Portugal)"))
+        XCTAssertTrue(SubtitleLanguagePreferences.audioSettingsOptions.contains("Portuguese (Brazil)"))
+        XCTAssertTrue(SubtitleLanguagePreferences.audioSettingsOptions.contains("Portuguese (Portugal)"))
+        XCTAssertTrue(SubtitleLanguagePreferences.secondaryAudioSettingsOptions.contains("Portuguese (Brazil)"))
+        XCTAssertTrue(SubtitleLanguagePreferences.secondaryAudioSettingsOptions.contains("Portuguese (Portugal)"))
+        XCTAssertTrue(SubtitleLanguagePreferences.settingsOptions.contains("Portuguese (Brazil)"))
+        XCTAssertTrue(SubtitleLanguagePreferences.settingsOptions.contains("Portuguese (Portugal)"))
+
+        XCTAssertEqual(SubtitleLanguagePreferences.aetherLanguageTags(for: ["Portuguese (Brazil)"]), ["pt-BR", "pob", "pb"])
+        XCTAssertEqual(SubtitleLanguagePreferences.aetherLanguageTags(for: ["Portuguese (Portugal)"]), ["pt-PT"])
+
+        // Exact regional matching & non-cross-matching of opposite variants
+        XCTAssertEqual(SubtitleLanguagePreferences.matchRank("pt-BR", target: "Portuguese (Brazil)"), 0)
+        XCTAssertEqual(SubtitleLanguagePreferences.matchRank("pob", target: "Portuguese (Brazil)"), 0)
+        XCTAssertEqual(SubtitleLanguagePreferences.matchRank("Dublado", target: "Portuguese (Brazil)"), 0)
+        XCTAssertNil(SubtitleLanguagePreferences.matchRank("pt-PT", target: "Portuguese (Brazil)"))
+        XCTAssertNil(SubtitleLanguagePreferences.matchRank("European Portuguese", target: "Portuguese (Brazil)"))
+        XCTAssertEqual(SubtitleLanguagePreferences.matchRank("por", target: "Portuguese (Brazil)"), 1)
+
+        XCTAssertEqual(SubtitleLanguagePreferences.matchRank("pt-PT", target: "Portuguese (Portugal)"), 0)
+        XCTAssertEqual(SubtitleLanguagePreferences.matchRank("European Portuguese", target: "Portuguese (Portugal)"), 0)
+        XCTAssertNil(SubtitleLanguagePreferences.matchRank("pt-BR", target: "Portuguese (Portugal)"))
+        XCTAssertNil(SubtitleLanguagePreferences.matchRank("pob", target: "Portuguese (Portugal)"))
+        XCTAssertEqual(SubtitleLanguagePreferences.matchRank("por", target: "Portuguese (Portugal)"), 1)
+
+        // Combined metadata fields reject opposite variant even when generic "por" code is used
+        XCTAssertNil(
+            SubtitleLanguagePreferences.trackMatchRank(["por", "", "Portuguese (Portugal)"], target: "Portuguese (Brazil)")
+        )
+        XCTAssertEqual(
+            SubtitleLanguagePreferences.trackMatchRank(["por", "", "Portuguese (Portugal)"], target: "Portuguese (Portugal)"),
+            0
+        )
+
+        // Subtitle track selection picks the right Portuguese variant even when listed after the other/generic
+        let tracks = [
+            SubtitleTrack(id: "1", name: "Portuguese (Portugal)", language: "por", isSelected: false, externalFilename: ""),
+            SubtitleTrack(id: "2", name: "Portuguese", language: "por", isSelected: false, externalFilename: ""),
+            SubtitleTrack(id: "3", name: "Portuguese (Brazil)", language: "pt-BR", isSelected: false, externalFilename: ""),
+        ]
+        XCTAssertEqual(
+            PlayerViewModel.matchingPreferredFullSubtitle(in: tracks, language: "Portuguese (Brazil)")?.id,
+            "3"
+        )
+        XCTAssertEqual(
+            PlayerViewModel.matchingPreferredFullSubtitle(in: tracks, language: "Portuguese (Portugal)")?.id,
+            "1"
+        )
+
+        // Audio track language detection distinguishes variants
+        let brAudio = AudioTrack(id: "1", name: "Portuguese (Brazil)", language: "por", isSelected: false, languageName: "", detail: "AAC")
+        let ptAudio = AudioTrack(id: "2", name: "Track 2", language: "pt-PT", isSelected: false, languageName: "", detail: "AAC")
+        XCTAssertEqual(PlayerViewModel.detectedLanguage(for: brAudio), "Portuguese (Brazil)")
+        XCTAssertEqual(PlayerViewModel.detectedLanguage(for: ptAudio), "Portuguese (Portugal)")
+
+        XCTAssertEqual(AppLanguage.portugueseBrazil.audioLanguageName, "Portuguese (Brazil)")
+        XCTAssertEqual(AppLanguage.portuguesePortugal.audioLanguageName, "Portuguese (Portugal)")
+
+        L10n.reload(languageTag: "en")
+        XCTAssertEqual(SubtitleLanguagePreferences.localizedOptionName("Portuguese (Brazil)"), "Portuguese (Brazil)")
+        XCTAssertEqual(SubtitleLanguagePreferences.localizedOptionName("Portuguese (Portugal)"), "Portuguese (Portugal)")
+        L10n.reload(languageTag: "fr")
+        XCTAssertEqual(SubtitleLanguagePreferences.localizedOptionName("Portuguese (Brazil)"), "Portugais (Brésil)")
+        XCTAssertEqual(SubtitleLanguagePreferences.localizedOptionName("Portuguese (Portugal)"), "Portugais (Portugal)")
+        L10n.reload(languageTag: nil)
+    }
 }

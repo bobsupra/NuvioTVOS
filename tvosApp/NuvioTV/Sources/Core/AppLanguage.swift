@@ -91,7 +91,8 @@ enum AppLanguage: String, CaseIterable, Identifiable, Hashable {
         case .italian: return "Italian"
         case .norwegian: return "Norwegian"
         case .polish: return "Polish"
-        case .portuguesePortugal, .portugueseBrazil: return "Portuguese"
+        case .portugueseBrazil: return "Portuguese (Brazil)"
+        case .portuguesePortugal: return "Portuguese (Portugal)"
         case .turkish: return "Turkish"
         case .ukrainian: return "Ukrainian"
         case .czech: return "Czech"
@@ -197,6 +198,8 @@ enum AppLanguage: String, CaseIterable, Identifiable, Hashable {
         "Norwegian": .norwegian,
         "Polish": .polish,
         "Portuguese": .portuguesePortugal,
+        "Portuguese (Brazil)": .portugueseBrazil,
+        "Portuguese (Portugal)": .portuguesePortugal,
         "Romanian": .romanian,
         "Russian": .russian,
         "Serbian": .serbianLatin,

@@ -1,19 +1,70 @@
+import AetherEngine
 import AVFoundation
 import Combine
 import FluidAudio
 import Foundation
 
-/// Decoded playback audio: mono PCM, stamped on the source axis.
-nonisolated struct PlaybackAudioChunk: @unchecked Sendable {
-    let buffer: AVAudioPCMBuffer
-    let sourceTime: Double
-    /// True when this chunk does not follow the previous one (start, seek, gap).
-    let discontinuity: Bool
-}
-
 // MARK: - Model
 
-/// On-device Parakeet TDT-CTC 110M speech model store.
+/// On-device speech recognition model tier.
+nonisolated enum SpeechModelQuality: String, CaseIterable, Sendable, Equatable {
+    case standard = "standard"
+    case highAccuracy = "highAccuracy"
+
+    var asrVersion: AsrModelVersion {
+        switch self {
+        case .standard: return .tdtCtc110m
+        case .highAccuracy: return .ultra
+        }
+    }
+
+    var displayTitle: String {
+        switch self {
+        case .standard:
+            return L10n.string("tvos_settings_speech_model_standard", fallback: "Standard (110M)")
+        case .highAccuracy:
+            return L10n.string("tvos_settings_speech_model_high_accuracy", fallback: "High Accuracy (Ultra)")
+        }
+    }
+
+    var approxDownloadSizeLabel: String {
+        switch self {
+        case .standard: return "~230 MB"
+        case .highAccuracy: return "~630 MB"
+        }
+    }
+
+    @MainActor
+    static var current: SpeechModelQuality {
+        guard let raw = ProfileSettings.current.string(forKey: SettingsKey.generatedSubtitlesModelQuality),
+              let quality = SpeechModelQuality(rawValue: raw) else {
+            return .standard
+        }
+        return quality
+    }
+}
+
+/// Sliding recognition window geometry: wider when native VOD lookahead provides 10 s lead.
+nonisolated struct SpeechWindowConfig: Equatable, Sendable {
+    let window: Double
+    let context: Double
+    let step: Double
+
+    init(window: Double, context: Double, step: Double? = nil) {
+        self.window = window
+        self.context = context
+        self.step = step ?? max(0.25, window - 2 * context)
+    }
+
+    static let realtime = SpeechWindowConfig(window: 4.0, context: 0.75, step: 1.5)
+    static let lookahead = SpeechWindowConfig(window: 6.0, context: 1.0, step: 4.0)
+
+    static func preferred(isNativeBackend: Bool, isLiveStream: Bool) -> SpeechWindowConfig {
+        (isNativeBackend && !isLiveStream) ? .lookahead : .realtime
+    }
+}
+
+/// On-device Parakeet speech model store (Standard 110M default, High Accuracy Ultra optional).
 /// Downloaded into Caches/SpeechModels when generated subtitles are enabled or picked.
 @MainActor
 final class SpeechModelStore: ObservableObject {
@@ -26,15 +77,11 @@ final class SpeechModelStore: ObservableObject {
         case failed
     }
 
+    @Published private(set) var quality: SpeechModelQuality
     @Published private(set) var state: State
 
-    nonisolated static let version: AsrModelVersion = .tdtCtc110m
-
-    nonisolated private static var folderName: String {
-        AsrModels.defaultCacheDirectory(for: version).lastPathComponent
-    }
-
-    nonisolated static var cacheDirectory: URL {
+    nonisolated static func cacheDirectory(for quality: SpeechModelQuality) -> URL {
+        let folderName = AsrModels.defaultCacheDirectory(for: quality.asrVersion).lastPathComponent
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         return caches.appendingPathComponent("SpeechModels", isDirectory: true)
             .appendingPathComponent(folderName, isDirectory: true)
@@ -43,7 +90,12 @@ final class SpeechModelStore: ObservableObject {
     private var download: Task<Void, Never>?
 
     private init() {
-        state = AsrModels.modelsExist(at: Self.cacheDirectory, version: Self.version) ? .ready : .absent
+        let initialQuality = SpeechModelQuality.current
+        quality = initialQuality
+        state = AsrModels.modelsExist(
+            at: Self.cacheDirectory(for: initialQuality),
+            version: initialQuality.asrVersion
+        ) ? .ready : .absent
     }
 
     var statusText: String {
@@ -64,7 +116,7 @@ final class SpeechModelStore: ObservableObject {
         case .ready:
             return L10n.string("player_generated_subs_ready", fallback: "On-Device")
         case .absent:
-            return L10n.string("player_generated_subs_download", fallback: "Downloads ~230 MB")
+            return L10n.format("player_generated_subs_download_sized", fallback: "Downloads %@", quality.approxDownloadSizeLabel)
         case .downloading(let fraction):
             return L10n.format("player_generated_subs_downloading", fallback: "Downloading %d%%", Int((fraction * 100).rounded()))
         case .failed:
@@ -72,9 +124,27 @@ final class SpeechModelStore: ObservableObject {
         }
     }
 
-    /// Ensure the model is downloaded to disk. Safe to call repeatedly.
+    func setQuality(_ newQuality: SpeechModelQuality, prepareIfNeeded: Bool = false) {
+        if quality != newQuality {
+            download?.cancel()
+            download = nil
+            quality = newQuality
+            state = AsrModels.modelsExist(
+                at: Self.cacheDirectory(for: newQuality),
+                version: newQuality.asrVersion
+            ) ? .ready : .absent
+        }
+        if prepareIfNeeded {
+            prepare()
+        }
+    }
+
+    /// Ensure the active model is downloaded to disk. Safe to call repeatedly.
     func prepare() {
-        if AsrModels.modelsExist(at: Self.cacheDirectory, version: Self.version) {
+        let targetQuality = quality
+        let targetDir = Self.cacheDirectory(for: targetQuality)
+        let version = targetQuality.asrVersion
+        if AsrModels.modelsExist(at: targetDir, version: version) {
             state = .ready
             return
         }
@@ -83,27 +153,34 @@ final class SpeechModelStore: ObservableObject {
         download = Task {
             let report: @Sendable (Double) -> Void = { fraction in
                 Task { @MainActor in
-                    if case .downloading = SpeechModelStore.shared.state {
-                        SpeechModelStore.shared.state = .downloading(fraction)
+                    let store = SpeechModelStore.shared
+                    guard store.quality == targetQuality else { return }
+                    if case .downloading = store.state {
+                        store.state = .downloading(fraction)
                     }
                 }
             }
             do {
-                try await AsrModels.download(to: Self.cacheDirectory, version: Self.version) { progress in
+                try await AsrModels.download(to: targetDir, version: version) { progress in
                     report(progress.fractionCompleted)
                 }
+                guard !Task.isCancelled, self.quality == targetQuality else { return }
                 state = .ready
             } catch {
+                guard !Task.isCancelled, self.quality == targetQuality else { return }
                 print("[SpeechModelStore] Speech model download failed: \(error.localizedDescription)")
                 state = .failed
                 try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled, self.quality == targetQuality else { return }
                 download = nil
                 if Self.isWanted {
                     prepare()
                 }
                 return
             }
-            download = nil
+            if self.quality == targetQuality {
+                download = nil
+            }
         }
     }
 
@@ -113,26 +190,140 @@ final class SpeechModelStore: ObservableObject {
 
     /// Load the model from disk; nil when absent or unloadable.
     /// Uses `loadLocal` rather than `load` so FluidAudio does not fetch an extra 115 MB CTC model.
-    nonisolated static func load() async -> AsrModels? {
-        try? AsrModels.loadLocal(from: cacheDirectory, version: version)
+    nonisolated static func load(quality: SpeechModelQuality) async -> AsrModels? {
+        try? AsrModels.loadLocal(from: cacheDirectory(for: quality), version: quality.asrVersion)
+    }
+}
+
+// MARK: - Seek Filter & Control
+
+/// Filters out queued pre-seek audio buffers after a user seek until post-seek audio arrives.
+nonisolated struct SpeechSeekFilter: Equatable, Sendable {
+    let targetSourceTime: Double
+    let previousSourceTime: Double?
+    let issuedAt: TimeInterval
+
+    static let forwardLowerTolerance: Double = 2.0
+    static let discontinuityLowerTolerance: Double = 12.0
+    static let upperTolerance: Double = 15.0
+    static let discontinuityFallbackAge: TimeInterval = 0.5
+    static let expiryAge: TimeInterval = 1.5
+
+    var isBackwardSeek: Bool {
+        guard let previousSourceTime else { return false }
+        return targetSourceTime < previousSourceTime - Self.forwardLowerTolerance
+    }
+
+    func shouldAccept(
+        chunkStart: Double,
+        chunkEnd: Double,
+        discontinuity: Bool,
+        now: TimeInterval
+    ) -> Bool {
+        guard chunkStart.isFinite, chunkEnd.isFinite else { return false }
+        let age = now - issuedAt
+        if age >= Self.expiryAge {
+            return true
+        }
+        if discontinuity {
+            if age >= Self.discontinuityFallbackAge {
+                return true
+            }
+            return chunkEnd >= targetSourceTime - Self.discontinuityLowerTolerance
+                && chunkStart <= targetSourceTime + Self.upperTolerance
+        }
+        if isBackwardSeek, let previousSourceTime,
+           chunkStart >= previousSourceTime - Self.forwardLowerTolerance {
+            return false
+        }
+        return chunkEnd >= targetSourceTime - Self.forwardLowerTolerance
+            && chunkStart <= targetSourceTime + Self.upperTolerance
+    }
+}
+
+/// Thread-safe handle for cancelling outdated recognition work on seeks or audio-track switches.
+nonisolated final class SpeechRecognitionControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _invalidationEpoch: UInt64 = 0
+    private var onInvalidate: (@Sendable (SpeechSeekFilter?, UInt64) -> Void)?
+    private var pendingFilter: SpeechSeekFilter?
+    private var hasPendingInvalidation = false
+
+    var invalidationEpoch: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _invalidationEpoch
+    }
+
+    func notifySeek(
+        targetSourceTime: Double,
+        previousSourceTime: Double? = nil,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) {
+        let filter = SpeechSeekFilter(
+            targetSourceTime: targetSourceTime,
+            previousSourceTime: previousSourceTime,
+            issuedAt: now
+        )
+        invalidate(filter: filter)
+    }
+
+    func invalidate(filter: SpeechSeekFilter? = nil) {
+        lock.lock()
+        _invalidationEpoch &+= 1
+        let epoch = _invalidationEpoch
+        let handler = onInvalidate
+        if handler == nil {
+            pendingFilter = filter
+            hasPendingInvalidation = true
+        }
+        lock.unlock()
+        handler?(filter, epoch)
+    }
+
+    func attach(
+        _ handler: @escaping @Sendable (SpeechSeekFilter?, UInt64) -> Void
+    ) -> (filter: SpeechSeekFilter?, epoch: UInt64) {
+        lock.lock()
+        onInvalidate = handler
+        let initialFilter = hasPendingInvalidation ? pendingFilter : nil
+        let epoch = _invalidationEpoch
+        pendingFilter = nil
+        hasPendingInvalidation = false
+        lock.unlock()
+        return (initialFilter, epoch)
+    }
+
+    func detach() {
+        lock.lock()
+        onInvalidate = nil
+        lock.unlock()
     }
 }
 
 // MARK: - Recognizer
 
+nonisolated struct RecognizedSpeechWindow: Sendable {
+    let words: [SpokenWord]
+    let leftContext: [SpokenWord]?
+}
+
 /// Cuts playback audio into short overlapping windows and transcribes each.
 nonisolated enum SpeechWordRecognizer {
-    static let window = 4.0
+    static let window = SpeechWindowConfig.realtime.window
     /// Audio on each side of a window that is decoded for context only; its
     /// words come from the neighbouring window.
-    static let context = 0.75
+    static let context = SpeechWindowConfig.realtime.context
 
     /// Transcribe `audio` until it ends or the task is cancelled, handing each
-    /// window's words and the stretch they cover to `onWords`.
+    /// window's kept words, the stretch they cover, any decoded left-context words,
+    /// and the active control epoch to `onWords`.
     static func run(
         models: AsrModels,
-        audio: AsyncStream<PlaybackAudioChunk>,
-        onWords: @escaping @Sendable ([SpokenWord], ClosedRange<Double>) async -> Void
+        audio: AsyncStream<AudioTapBuffer>,
+        windowConfig: SpeechWindowConfig = .realtime,
+        control: SpeechRecognitionControl? = nil,
+        onWords: @escaping @Sendable ([SpokenWord], ClosedRange<Double>, [SpokenWord]?, UInt64) async -> Void
     ) async {
         let asr = AsrManager()
         do {
@@ -141,65 +332,329 @@ nonisolated enum SpeechWordRecognizer {
             print("[SpeechWordRecognizer] Speech model failed to load: \(error.localizedDescription)")
             return
         }
-        var currentSampleRate = 48_000.0
-        var format = AVAudioFormat(standardFormatWithSampleRate: currentSampleRate, channels: 1)!
-        var buffer = WindowBuffer(sampleRate: currentSampleRate)
-        /// The last words reported, so words at a window seam aren't reported twice.
-        var recent: [SpokenWord] = []
-
-        func transcribe(_ cut: WindowBuffer.Cut) async {
-            guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(cut.samples.count)),
-                  let channel = pcm.floatChannelData?[0] else { return }
-            pcm.frameLength = pcm.frameCapacity
-            cut.samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: $0.count) }
-            var state = TdtDecoderState.make(decoderLayers: SpeechModelStore.version.decoderLayers)
-            guard let result = try? await asr.transcribe(pcm, decoderState: &state),
-                  let timings = result.tokenTimings else { return }
-            let words = buildWordTimings(from: timings).compactMap { word -> SpokenWord? in
-                let start = cut.start + word.startTime
-                // A word before a pause carries the pause in its last token's duration:
-                // end it on its letters, capped.
-                let letters = timings.filter {
-                    $0.startTime >= word.startTime && $0.endTime <= word.endTime && $0.token.contains(where: \.isLetter)
+        let decoderLayers = models.version.decoderLayers
+        await runPipeline(
+            audio: audio,
+            windowConfig: windowConfig,
+            control: control,
+            transcribeCut: { cut, sampleRate in
+                guard !Task.isCancelled else { return nil }
+                guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+                      let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(cut.samples.count)),
+                      let channel = pcm.floatChannelData?[0] else { return nil }
+                pcm.frameLength = pcm.frameCapacity
+                cut.samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: $0.count) }
+                var state = TdtDecoderState.make(decoderLayers: decoderLayers)
+                guard !Task.isCancelled else { return nil }
+                guard let result = try? await asr.transcribe(pcm, decoderState: &state),
+                      !Task.isCancelled,
+                      let timings = result.tokenTimings else { return nil }
+                var words = buildWordTimings(from: timings).map { word -> SpokenWord in
+                    let start = cut.start + word.startTime
+                    // A word before a pause carries the pause in its last token's duration:
+                    // end it on its letters/digits, capped.
+                    let letters = timings.filter {
+                        $0.startTime >= word.startTime && $0.endTime <= word.endTime
+                            && $0.token.contains(where: { $0.isLetter || $0.isNumber })
+                    }
+                    let spoken = letters.map(\.endTime).max() ?? word.endTime
+                    let charCount = word.word.filter { $0.isLetter || $0.isNumber }.count
+                    let end = cut.start + min(spoken, word.startTime + 0.2 + 0.09 * Double(charCount))
+                    let confidence = timings
+                        .filter { $0.startTime >= word.startTime && $0.endTime <= word.endTime }
+                        .map(\.confidence).min() ?? 0
+                    return SpokenWord(text: word.word, start: start, end: max(start, end), confidence: confidence)
                 }
-                let spoken = letters.map(\.endTime).max() ?? word.endTime
-                let end = cut.start + min(spoken, word.startTime + 0.2 + 0.09 * Double(word.word.filter(\.isLetter).count))
-                guard cut.keeps.contains((start + end) / 2) else { return nil }
-                let confidence = timings
-                    .filter { $0.startTime >= word.startTime && $0.endTime <= word.endTime }
-                    .map(\.confidence).min() ?? 0
-                return SpokenWord(text: word.word, start: start, end: end, confidence: confidence)
+                for index in 0..<max(0, words.count - 1) {
+                    let nextStart = words[index + 1].start
+                    if words[index].end > nextStart, nextStart > words[index].start {
+                        words[index] = SpokenWord(
+                            text: words[index].text,
+                            start: words[index].start,
+                            end: max(words[index].start, nextStart - 0.005),
+                            confidence: words[index].confidence
+                        )
+                    }
+                }
+                let hasLeftContext = cut.keeps.lowerBound > cut.start + 0.05
+                let leftContext: [SpokenWord]? = hasLeftContext
+                    ? words.filter { ($0.start + $0.end) / 2 <= cut.keeps.lowerBound }
+                    : nil
+                let kept = words.filter {
+                    SpokenWordAlignment.owns(midpoint: ($0.start + $0.end) / 2, in: cut.keeps)
+                }
+                return RecognizedSpeechWindow(words: kept, leftContext: leftContext)
+            },
+            onWords: onWords
+        )
+        await asr.cleanup()
+    }
+
+    static func runPipeline(
+        audio: AsyncStream<AudioTapBuffer>,
+        windowConfig: SpeechWindowConfig = .realtime,
+        control: SpeechRecognitionControl? = nil,
+        now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+        transcribeCut: @escaping @Sendable (WindowBuffer.Cut, Double) async -> RecognizedSpeechWindow?,
+        onWords: @escaping @Sendable ([SpokenWord], ClosedRange<Double>, [SpokenWord]?, UInt64) async -> Void
+    ) async {
+        let coordinator = PipelineCoordinator(windowConfig: windowConfig)
+        if let control {
+            let initial = control.attach { filter, epoch in
+                coordinator.invalidate(filter: filter, controlEpoch: epoch)
             }
-            let fresh = SpokenWordAlignment.droppingSeamRepeat(words, after: recent)
-            recent = Array((recent + fresh).suffix(4))
-            await onWords(fresh, cut.keeps)
+            coordinator.applyInitial(filter: initial.filter, controlEpoch: initial.epoch)
+        }
+        defer {
+            control?.detach()
+            coordinator.stop()
         }
 
-        for await chunk in audio {
-            guard !Task.isCancelled else { break }
-            let chunkRate = chunk.buffer.format.sampleRate
-            if chunkRate > 0, chunkRate != currentSampleRate {
-                if let rest = buffer.flush() { await transcribe(rest) }
-                currentSampleRate = chunkRate
-                format = AVAudioFormat(standardFormatWithSampleRate: currentSampleRate, channels: 1)!
-                buffer = WindowBuffer(sampleRate: currentSampleRate)
-                recent = []
-            } else if chunk.discontinuity {
-                if let rest = buffer.flush() { await transcribe(rest) }
-                recent = []
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask(priority: .utility) {
+                for await chunk in audio {
+                    guard !Task.isCancelled else { break }
+                    coordinator.ingest(chunk, now: now())
+                }
+                if Task.isCancelled {
+                    coordinator.stop()
+                } else {
+                    coordinator.finishInput()
+                }
             }
-            guard let data = chunk.buffer.floatChannelData?[0], chunk.buffer.frameLength > 0 else { continue }
-            buffer.append(
-                UnsafeBufferPointer(start: data, count: Int(chunk.buffer.frameLength)),
-                at: chunk.sourceTime,
-                restart: chunk.discontinuity
-            )
-            while let cut = buffer.nextWindow(length: window, context: context) {
-                await transcribe(cut)
+            group.addTask(priority: .utility) {
+                while !Task.isCancelled, let item = await coordinator.nextWorkItem() {
+                    let cutTask = Task(priority: .utility) {
+                        guard !Task.isCancelled else { return }
+                        guard let recognized = await transcribeCut(item.cut, item.sampleRate) else { return }
+                        guard !Task.isCancelled, coordinator.isCurrent(epoch: item.epoch) else { return }
+                        await onWords(recognized.words, item.cut.keeps, recognized.leftContext, item.controlEpoch)
+                    }
+                    coordinator.registerActiveTask(cutTask, forEpoch: item.epoch)
+                    await cutTask.value
+                    coordinator.clearActiveTask(cutTask)
+                }
             }
         }
-        if !Task.isCancelled, let rest = buffer.flush() { await transcribe(rest) }
-        await asr.cleanup()
+    }
+}
+
+private final class PipelineCoordinator: @unchecked Sendable {
+    struct WorkItem {
+        let epoch: UInt64
+        let controlEpoch: UInt64
+        let cut: WindowBuffer.Cut
+        let sampleRate: Double
+    }
+
+    static let maxPendingCuts = 8
+
+    private let lock = NSLock()
+    private let windowConfig: SpeechWindowConfig
+    private var epoch: UInt64 = 0
+    private var controlEpoch: UInt64 = 0
+    private var currentSampleRate: Double = 48_000.0
+    private var buffer = WindowBuffer(sampleRate: 48_000.0)
+    private var seekFilter: SpeechSeekFilter?
+    private var hasAudioInCurrentEpoch = false
+    private var pending: [WorkItem] = []
+    private var activeTask: Task<Void, Never>?
+    private var isInputFinished = false
+    private var isStopped = false
+    private var waiter: CheckedContinuation<WorkItem?, Never>?
+
+    init(windowConfig: SpeechWindowConfig = .realtime) {
+        self.windowConfig = windowConfig
+    }
+
+    func applyInitial(filter: SpeechSeekFilter?, controlEpoch: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard controlEpoch > self.controlEpoch else { return }
+        self.controlEpoch = controlEpoch
+        self.seekFilter = filter
+    }
+
+    func invalidate(filter: SpeechSeekFilter?, controlEpoch: UInt64) {
+        lock.lock()
+        epoch &+= 1
+        self.controlEpoch = controlEpoch
+        seekFilter = filter
+        buffer = WindowBuffer(sampleRate: currentSampleRate)
+        hasAudioInCurrentEpoch = false
+        pending.removeAll(keepingCapacity: true)
+        let taskToCancel = activeTask
+        activeTask = nil
+        lock.unlock()
+
+        taskToCancel?.cancel()
+    }
+
+    func ingest(_ chunk: AudioTapBuffer, now: TimeInterval) {
+        guard let data = chunk.buffer.floatChannelData?[0], chunk.buffer.frameLength > 0 else { return }
+        let chunkRate = chunk.buffer.format.sampleRate > 0 ? chunk.buffer.format.sampleRate : 0
+
+        lock.lock()
+        if isStopped {
+            lock.unlock()
+            return
+        }
+        let effectiveRate = chunkRate > 0 ? chunkRate : currentSampleRate
+        let chunkEnd = chunk.sourceTime + Double(chunk.buffer.frameLength) / effectiveRate
+        var seekJustSatisfied = false
+        if let filter = seekFilter {
+            guard filter.shouldAccept(
+                chunkStart: chunk.sourceTime,
+                chunkEnd: chunkEnd,
+                discontinuity: chunk.discontinuity,
+                now: now
+            ) else {
+                lock.unlock()
+                return
+            }
+            seekFilter = nil
+            seekJustSatisfied = true
+        }
+
+        let timelineGap = buffer.hasTimelineGap(at: chunk.sourceTime)
+        let isDiscontinuity = chunk.discontinuity || timelineGap
+        let rateChanged = chunkRate > 0 && chunkRate != currentSampleRate
+
+        var taskToCancel: Task<Void, Never>?
+        if isDiscontinuity && hasAudioInCurrentEpoch {
+            // Unnotified seek/discontinuity: drop stale pre-jump work instead of flushing it.
+            epoch &+= 1
+            pending.removeAll(keepingCapacity: true)
+            taskToCancel = activeTask
+            activeTask = nil
+            if rateChanged {
+                currentSampleRate = chunkRate
+            }
+            buffer = WindowBuffer(sampleRate: currentSampleRate)
+        } else if rateChanged {
+            if let rest = buffer.flush() {
+                enqueueWorkItemLocked(rest, sampleRate: currentSampleRate)
+            }
+            currentSampleRate = chunkRate
+            buffer = WindowBuffer(sampleRate: currentSampleRate)
+        }
+
+        let restart = isDiscontinuity || seekJustSatisfied || !hasAudioInCurrentEpoch
+        buffer.append(
+            UnsafeBufferPointer(start: data, count: Int(chunk.buffer.frameLength)),
+            at: chunk.sourceTime,
+            restart: restart
+        )
+        hasAudioInCurrentEpoch = true
+
+        while let cut = buffer.nextWindow(
+            length: windowConfig.window,
+            context: windowConfig.context,
+            step: windowConfig.step
+        ) {
+            enqueueWorkItemLocked(cut, sampleRate: currentSampleRate)
+        }
+
+        let cont = !pending.isEmpty ? waiter : nil
+        var resumeItem: WorkItem?
+        if cont != nil {
+            waiter = nil
+            resumeItem = pending.removeFirst()
+        }
+        lock.unlock()
+
+        taskToCancel?.cancel()
+        cont?.resume(returning: resumeItem)
+    }
+
+    private func enqueueWorkItemLocked(_ cut: WindowBuffer.Cut, sampleRate: Double) {
+        pending.append(WorkItem(epoch: epoch, controlEpoch: controlEpoch, cut: cut, sampleRate: sampleRate))
+        if pending.count > Self.maxPendingCuts {
+            pending.removeFirst(pending.count - Self.maxPendingCuts)
+        }
+    }
+
+    func finishInput() {
+        lock.lock()
+        if !isStopped && seekFilter == nil {
+            if let rest = buffer.flush() {
+                enqueueWorkItemLocked(rest, sampleRate: currentSampleRate)
+            }
+        }
+        isInputFinished = true
+        let cont = waiter
+        var resumeItem: WorkItem?
+        if cont != nil {
+            waiter = nil
+            resumeItem = (!isStopped && !pending.isEmpty) ? pending.removeFirst() : nil
+        }
+        lock.unlock()
+
+        cont?.resume(returning: resumeItem)
+    }
+
+    func stop() {
+        lock.lock()
+        isStopped = true
+        epoch &+= 1
+        pending.removeAll()
+        let taskToCancel = activeTask
+        activeTask = nil
+        let cont = waiter
+        waiter = nil
+        lock.unlock()
+
+        taskToCancel?.cancel()
+        cont?.resume(returning: nil)
+    }
+
+    func nextWorkItem() async -> WorkItem? {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<WorkItem?, Never>) in
+                var immediate: (Bool, WorkItem?)?
+                lock.lock()
+                if !pending.isEmpty {
+                    immediate = (true, pending.removeFirst())
+                } else if isStopped || isInputFinished {
+                    immediate = (true, nil)
+                } else {
+                    waiter = cont
+                }
+                lock.unlock()
+                if let (_, item) = immediate {
+                    cont.resume(returning: item)
+                }
+            }
+        } onCancel: {
+            self.stop()
+        }
+    }
+
+    func registerActiveTask(_ task: Task<Void, Never>, forEpoch itemEpoch: UInt64) {
+        lock.lock()
+        let stale = isStopped || itemEpoch != epoch
+        if !stale {
+            activeTask = task
+        }
+        lock.unlock()
+
+        if stale {
+            task.cancel()
+        }
+    }
+
+    func clearActiveTask(_ task: Task<Void, Never>) {
+        lock.lock()
+        if activeTask == task {
+            activeTask = nil
+        }
+        lock.unlock()
+    }
+
+    func isCurrent(epoch itemEpoch: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !isStopped && itemEpoch == epoch
     }
 }
 
@@ -221,6 +676,16 @@ nonisolated struct WindowBuffer {
 
     init(sampleRate: Double) { self.sampleRate = sampleRate }
 
+    var expectedNextTime: Double? {
+        guard !samples.isEmpty else { return nil }
+        return start + Double(samples.count) / sampleRate
+    }
+
+    func hasTimelineGap(at time: Double, tolerance: Double = 0.25) -> Bool {
+        guard let expected = expectedNextTime, time.isFinite else { return false }
+        return abs(time - expected) > tolerance
+    }
+
     mutating func append(_ new: UnsafeBufferPointer<Float>, at time: Double, restart: Bool) {
         if restart || samples.isEmpty {
             samples = []
@@ -231,7 +696,7 @@ nonisolated struct WindowBuffer {
     }
 
     /// The next full window, keeping `context` behind it for the one after.
-    mutating func nextWindow(length: Double, context: Double) -> Cut? {
+    mutating func nextWindow(length: Double, context: Double, step: Double? = nil) -> Cut? {
         let count = Int(length * sampleRate)
         guard samples.count >= count else { return nil }
         let end = start + length
@@ -239,9 +704,11 @@ nonisolated struct WindowBuffer {
         let keepTo = end - context
         let cut = Cut(samples: Array(samples.prefix(count)), start: start, keeps: keepFrom...keepTo)
         reportedUntil = keepTo
-        let drop = Int((keepTo - context - start) * sampleRate)
-        samples.removeFirst(max(0, min(drop, samples.count)))
-        start += Double(max(0, drop)) / sampleRate
+        let maxStep = max(0.25, length - 2 * context)
+        let effectiveStep = min(max(step ?? maxStep, 0.25), maxStep)
+        let drop = max(1, min(Int((effectiveStep * sampleRate).rounded()), samples.count))
+        samples.removeFirst(drop)
+        start += Double(drop) / sampleRate
         return cut
     }
 

@@ -3921,10 +3921,14 @@ enum SmartPlaybackSelector {
     static func matchingSubtitles(in stream: NuvioStream, languages: [String]) -> [NuvioSubtitle] {
         var seen: Set<String> = []
         return languages.flatMap { language in
-            stream.subtitles.filter { subtitle in
-                SubtitleLanguagePreferences.matches(subtitle.language, target: language) ||
-                SubtitleLanguagePreferences.matches(subtitle.label, target: language)
+            stream.subtitles.enumerated().compactMap { offset, subtitle -> (offset: Int, rank: Int, subtitle: NuvioSubtitle)? in
+                guard let rank = SubtitleLanguagePreferences.trackMatchRank([subtitle.language, subtitle.label], target: language) else {
+                    return nil
+                }
+                return (offset, rank, subtitle)
             }
+            .sorted { ($0.rank, $0.offset) < ($1.rank, $1.offset) }
+            .map(\.subtitle)
         }
         .filter { subtitle in
             seen.insert(subtitle.url).inserted
