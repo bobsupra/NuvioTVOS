@@ -149,7 +149,6 @@ final class PlaybackSessionCoordinator: ObservableObject {
     static func shouldUseHybridDiskCache(isEnabled: Bool, request: PlaybackLoadRequest) -> Bool {
         isEnabled
             && !request.isLiveStream
-            && !request.isSports
             && PlaybackBackendPolicy.isRemoteHTTP(request.videoURL.absoluteString)
             && request.videoURL.pathExtension.lowercased() != "m3u8"
             && !PlaybackBackendPolicy.isDiscImage(request.videoURL.absoluteString, filename: request.filename)
@@ -478,7 +477,6 @@ final class PlaybackSessionCoordinator: ObservableObject {
               dispatchedLoadGeneration == generation,
               let request = lastRequest,
               !request.isLiveStream,
-              !request.isSports,
               Self.isWatchdogGraceEligibleURL(
                 request.videoURL,
                 localStreamSourceURL: torrentStreamSourceURL
@@ -521,7 +519,7 @@ final class PlaybackSessionCoordinator: ObservableObject {
         isProgressSaveSuspended = true
         didFallbackForCurrentURL = true
         allowAutomaticFallback = false
-        let hasLiveTimeline = request.isLiveStream || request.isSports
+        let hasLiveTimeline = request.isLiveStream
         let captured = hasLiveTimeline
             ? 0
             : (resumeSeconds ?? aetherController.coherentSourceTimeSeconds())
@@ -600,7 +598,7 @@ final class PlaybackSessionCoordinator: ObservableObject {
             return .unavailable(reason)
         }
 
-        let hasLiveTimeline = request.isLiveStream || request.isSports
+        let hasLiveTimeline = request.isLiveStream
         let capturedTime: Double = {
             if hasLiveTimeline { return 0 }
             if let resumeSeconds, resumeSeconds > 1 { return resumeSeconds }
@@ -683,7 +681,7 @@ final class PlaybackSessionCoordinator: ObservableObject {
         return .switched(targetBackend)
     }
 
-    /// Startup-only fallback for live and sports requests selected for Aether
+    /// Startup-only fallback for live requests selected for Aether
     /// by Auto. The generation and dispatch guards reject callbacks from older
     /// loads; the ordinary handoff guard still enforces one fallback per URL.
     @discardableResult
@@ -697,7 +695,7 @@ final class PlaybackSessionCoordinator: ObservableObject {
               allowAutomaticFallback,
               !didFallbackForCurrentURL,
               let request = lastRequest,
-              request.isLiveStream || request.isSports,
+              request.isLiveStream,
               let aetherController,
               !aetherController.hasFirstFrameReadyForDisplay,
               !aetherController.isPlayerPlaying,

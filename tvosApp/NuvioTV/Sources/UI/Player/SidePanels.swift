@@ -511,7 +511,7 @@ struct PlayerSourcesPanel: View {
                 return "No \(resolvedLanguage) tag found (quality order)"
             }
             if resolvedLanguage == nil {
-                return "Set Preferred Audio in Settings to rank by language"
+                return L10n.string("player_set_preferred_audio_hint", fallback: "Set Preferred Audio in Settings to rank by language")
             }
             return "Ranked by video quality"
         }()

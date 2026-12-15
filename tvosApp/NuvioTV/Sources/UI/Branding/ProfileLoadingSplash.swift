@@ -48,6 +48,7 @@ struct ProfileLoadingSplash: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .frame(height: 48 * Self.dp)
+                    .overlay { SeasonalWordmarkHat() }
                     .accessibilityLabel(Text("Nuvio"))
                 NuvioLoadingIndicator(color: SettingsAccent.color(for: theme))
                     .frame(width: 48 * Self.dp, height: 48 * Self.dp)

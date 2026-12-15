@@ -91,7 +91,8 @@ enum AppLanguage: String, CaseIterable, Identifiable, Hashable {
         case .italian: return "Italian"
         case .norwegian: return "Norwegian"
         case .polish: return "Polish"
-        case .portuguesePortugal, .portugueseBrazil: return "Portuguese"
+        case .portugueseBrazil: return "Portuguese (Brazil)"
+        case .portuguesePortugal: return "Portuguese (Portugal)"
         case .turkish: return "Turkish"
         case .ukrainian: return "Ukrainian"
         case .czech: return "Czech"
@@ -197,6 +198,8 @@ enum AppLanguage: String, CaseIterable, Identifiable, Hashable {
         "Norwegian": .norwegian,
         "Polish": .polish,
         "Portuguese": .portuguesePortugal,
+        "Portuguese (Brazil)": .portugueseBrazil,
+        "Portuguese (Portugal)": .portuguesePortugal,
         "Romanian": .romanian,
         "Russian": .russian,
         "Serbian": .serbianLatin,
@@ -330,6 +333,14 @@ enum L10n {
                 : AppLocaleManager.shared.language.tag)
         }
         if let value = activeTable[key], !value.isEmpty {
+            return value
+        }
+        return fallback
+    }
+
+    /// The English text of `key`, whatever the app's language (Search in Settings matches both).
+    static func englishString(_ key: String, fallback: String) -> String {
+        if let value = catalog["en"]?[key], !value.isEmpty {
             return value
         }
         return fallback

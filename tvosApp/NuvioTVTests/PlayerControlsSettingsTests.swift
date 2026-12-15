@@ -5175,3 +5175,83 @@ final class LiveChannelSurfingTests: XCTestCase {
         XCTAssertEqual(model.liveZapBannerChannel?.id, "c2")
     }
 }
+
+final class PlayerParentalGuideTests: XCTestCase {
+    @MainActor
+    private func makePlayingEngine() -> PlayerControlsTestEngine {
+        let engine = PlayerControlsTestEngine()
+        engine.isPlayerPlaying = true
+        engine.isTransportPlaying = true
+        engine.hasCoherentTimeSample = true
+        engine.hasFirstFrameReadyForDisplay = true
+        engine.videoFrameSize = CGSize(width: 1920, height: 1080)
+        engine.durationMs = 120_000
+        engine.positionMs = 1_000
+        return engine
+    }
+
+    @MainActor
+    func testPlaybackContentWarningsSkippedWhenSettingDisabled() async {
+        var loaderCalls = 0
+        let coordinator = PlaybackSessionCoordinator(
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(
+            sessionCoordinator: coordinator,
+            isPlayerParentalGuideEnabled: { false },
+            contentWarningsLoader: { _ in
+                loaderCalls += 1
+                return [PlayerContentWarning(category: .violence, severity: "moderate")]
+            }
+        )
+        defer { model.shutdown() }
+
+        let meta = NuvioMeta(id: "tt0468569", name: "The Dark Knight", imdbId: "tt0468569", type: "movie")
+        model.load(url: URL(fileURLWithPath: "/tmp/movie.mp4"), meta: meta, subtitle: "", resumeFrom: nil)
+        model.pollForTesting(using: makePlayingEngine())
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        XCTAssertEqual(loaderCalls, 0)
+        XCTAssertTrue(model.contentWarnings.isEmpty)
+        XCTAssertFalse(model.showContentWarnings)
+    }
+
+    @MainActor
+    func testPlaybackContentWarningsPresentWhenEnabledAndHideWhenDisabled() async {
+        var enabled = true
+        var loaderCalls = 0
+        let expected = [PlayerContentWarning(category: .violence, severity: "moderate")]
+        let coordinator = PlaybackSessionCoordinator(
+            engineSettingProvider: { "MPVKit" },
+            loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(
+            sessionCoordinator: coordinator,
+            isPlayerParentalGuideEnabled: { enabled },
+            contentWarningsLoader: { _ in
+                loaderCalls += 1
+                return expected
+            }
+        )
+        defer { model.shutdown() }
+
+        let meta = NuvioMeta(id: "tt0468569", name: "The Dark Knight", imdbId: "tt0468569", type: "movie")
+        model.load(url: URL(fileURLWithPath: "/tmp/movie.mp4"), meta: meta, subtitle: "", resumeFrom: nil)
+        let engine = makePlayingEngine()
+        for _ in 0..<40 {
+            model.pollForTesting(using: engine)
+            if model.showContentWarnings { break }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        XCTAssertEqual(loaderCalls, 1)
+        XCTAssertEqual(model.contentWarnings, expected)
+        XCTAssertTrue(model.showContentWarnings)
+
+        enabled = false
+        model.reconcileContentWarningsForCurrentItem()
+        XCTAssertTrue(model.contentWarnings.isEmpty)
+        XCTAssertFalse(model.showContentWarnings)
+    }
+}

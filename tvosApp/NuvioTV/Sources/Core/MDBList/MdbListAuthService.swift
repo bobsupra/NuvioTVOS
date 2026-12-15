@@ -1186,7 +1186,7 @@ final class MdbListSettingsViewModel: ObservableObject {
         let generation = authorizationGeneration
         isLoading = true
         errorMessage = nil
-        statusMessage = "Starting MDBList login…"
+        statusMessage = L10n.string("tvos_settings_mdblist_starting_login", fallback: "Starting MDBList login…")
         authorizationTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1200,7 +1200,7 @@ final class MdbListSettingsViewModel: ObservableObject {
                 pollInterval = response.intervalSeconds
                 mode = .awaitingApproval
                 isLoading = false
-                statusMessage = "Waiting for approval…"
+                statusMessage = L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…")
                 startPolling(generation: generation)
             } catch {
                 guard !Task.isCancelled, self.authorizationGeneration == generation else { return }
@@ -1237,7 +1237,7 @@ final class MdbListSettingsViewModel: ObservableObject {
         isStatsLoading = false
         connectedStats = nil
         displayName = nil
-        statusMessage = "Disconnected from MDBList."
+        statusMessage = L10n.string("tvos_settings_mdblist_disconnected", fallback: "Disconnected from MDBList.")
         errorMessage = nil
         reload()
     }
@@ -1260,7 +1260,7 @@ final class MdbListSettingsViewModel: ObservableObject {
         guard mode == .connected, !isLoading, !isStatsLoading else { return }
         isLoading = true
         isStatsLoading = true
-        statusMessage = "Syncing MDBList..."
+        statusMessage = L10n.string("tvos_settings_mdblist_syncing", fallback: "Syncing MDBList...")
         errorMessage = nil
         Task {
             _ = await service.refreshTokenIfNeeded()
@@ -1281,8 +1281,8 @@ final class MdbListSettingsViewModel: ObservableObject {
             isStatsLoading = false
             isLoading = false
             statusMessage = historySynced
-                ? "MDBList sync completed."
-                : "MDBList account refreshed, but watched history could not be imported."
+                ? L10n.string("tvos_settings_mdblist_sync_completed", fallback: "MDBList sync completed.")
+                : L10n.string("tvos_settings_mdblist_sync_partial", fallback: "MDBList account refreshed, but watched history could not be imported.")
             reload()
         }
     }
@@ -1305,30 +1305,30 @@ final class MdbListSettingsViewModel: ObservableObject {
                 guard !Task.isCancelled else { return }
                 switch result {
                 case .pending:
-                    await MainActor.run { self.statusMessage = "Waiting for approval…" }
+                    await MainActor.run { self.statusMessage = L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…") }
                 case .rateLimited(let next):
                     await MainActor.run {
                         self.pollInterval = next
-                        self.statusMessage = "Waiting for approval…"
+                        self.statusMessage = L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…")
                     }
                 case .approved:
                     await MainActor.run {
                         self.isPolling = false
-                        self.statusMessage = "MDBList connected."
+                        self.statusMessage = L10n.string("tvos_settings_mdblist_connected_msg", fallback: "MDBList connected.")
                         self.reload()
                     }
                     return
                 case .expired:
                     await MainActor.run {
                         self.isPolling = false
-                        self.errorMessage = "The MDBList sign-in code expired. Connect again."
+                        self.errorMessage = L10n.string("tvos_settings_mdblist_code_expired", fallback: "The MDBList sign-in code expired. Connect again.")
                         self.reload()
                     }
                     return
                 case .denied:
                     await MainActor.run {
                         self.isPolling = false
-                        self.errorMessage = "MDBList sign-in was declined."
+                        self.errorMessage = L10n.string("tvos_settings_mdblist_declined", fallback: "MDBList sign-in was declined.")
                         self.reload()
                     }
                     return

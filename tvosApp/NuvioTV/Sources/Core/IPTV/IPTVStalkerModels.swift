@@ -138,6 +138,17 @@ enum IPTVStalkerProtocol {
         return Data(slice)
     }
 
+    static func hasAcceptedProfile(from data: Data) -> Bool {
+        let cleaned = sanitizedJSONData(data)
+        guard !cleaned.isEmpty,
+              let root = try? JSONSerialization.jsonObject(with: cleaned) as? [String: Any],
+              let js = root["js"] as? [String: Any],
+              let rawID = js["id"] else {
+            return false
+        }
+        return !(rawID is NSNull)
+    }
+
     static func handshakeToken(from data: Data) throws -> String {
         let cleaned = sanitizedJSONData(data)
         guard let root = try? JSONSerialization.jsonObject(with: cleaned) as? [String: Any] else {
@@ -454,11 +465,11 @@ enum IPTVStalkerProtocol {
         return VODPage(items: items, rawCount: rows.count, totalItems: totalItems, lastPage: totalPages)
     }
 
-    static func stalkerSeasons(from data: Data) throws -> [SeasonEntry] {
-        try stalkerSeasonsPage(from: data).seasons
+    static func stalkerSeasons(from data: Data, targetMovieID: String? = nil) throws -> [SeasonEntry] {
+        try stalkerSeasonsPage(from: data, targetMovieID: targetMovieID).seasons
     }
 
-    static func stalkerSeasonsPage(from data: Data) throws -> SeasonPage {
+    static func stalkerSeasonsPage(from data: Data, targetMovieID: String? = nil) throws -> SeasonPage {
         let cleaned = sanitizedJSONData(data)
         guard let root = try JSONSerialization.jsonObject(with: cleaned) as? [String: Any],
               let jsAny = root["js"] else {
@@ -468,14 +479,29 @@ enum IPTVStalkerProtocol {
         guard let rows = extractRows(from: jsDict?["data"] ?? jsAny) else {
             throw IPTVStalkerError.invalidResponse
         }
-        let totalItems = flexibleInt(jsDict?["total_items"]).flatMap { $0 > 0 ? $0 : nil }
-        let lastPage = flexibleInt(jsDict?["total_pages"]).flatMap { $0 > 0 ? $0 : nil }
+        // Some portals ignore `movie_id` on `vod` `get_ordered_list` and return the full catalog
+        // page. If the requested item is present with inline episode numbers while no explicit
+        // season metadata exists on any row, isolate that item so unrelated catalog rows are not
+        // treated as seasons.
+        var candidateRows = rows
+        var isolatedCatalogMatch = false
+        if let targetMovieID,
+           rows.count > 1,
+           !rows.contains(where: { $0["season_number"] != nil || flexibleBool($0["is_season"]) }),
+           let matchedRow = rows.first(where: {
+               flexibleString($0["id"]) == targetMovieID && ($0["series"] as? [Any])?.isEmpty == false
+           }) {
+            candidateRows = [matchedRow]
+            isolatedCatalogMatch = true
+        }
+        let totalItems = isolatedCatalogMatch ? 1 : flexibleInt(jsDict?["total_items"]).flatMap { $0 > 0 ? $0 : nil }
+        let lastPage = isolatedCatalogMatch ? 1 : flexibleInt(jsDict?["total_pages"]).flatMap { $0 > 0 ? $0 : nil }
         var seasons: [SeasonEntry] = []
-        for (index, row) in rows.enumerated() {
+        for (index, row) in candidateRows.enumerated() {
             guard let id = flexibleString(row["id"]), !id.isEmpty else { continue }
             let name = flexibleString(row["name"]) ?? "Season \(index + 1)"
             let seasonNum = flexibleInt(row["season_number"])
-                ?? extractTrailingNumber(from: name)
+                ?? (isolatedCatalogMatch ? nil : extractTrailingNumber(from: name))
                 ?? (index + 1)
             let command = flexibleString(row["cmd"])
             var inlineNumbers: [Int] = []
@@ -492,7 +518,7 @@ enum IPTVStalkerProtocol {
         }
         return SeasonPage(
             seasons: seasons.sorted { $0.seasonNumber < $1.seasonNumber },
-            rawCount: rows.count,
+            rawCount: candidateRows.count,
             totalItems: totalItems,
             lastPage: lastPage
         )

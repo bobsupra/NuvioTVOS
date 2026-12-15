@@ -164,12 +164,15 @@ struct PlayerControls: View {
             .allowsHitTesting(activeQuickMenu != nil && !isNamingSubtitlePreset)
         }
         .overlay(alignment: .topTrailing) {
-            if playerShowFinishTime && !viewModel.isLiveStream && !isNamingSubtitlePreset {
+            if !viewModel.isLiveStream && !isNamingSubtitlePreset &&
+                (PlayerFinishTimeVisibility.shouldShow(status: viewModel.status, enabled: playerShowFinishTime)
+                    || PlayerCurrentTimeVisibility.shouldShow(status: viewModel.status, enabled: playerShowCurrentTime)) {
                 PlayerEstimatedFinishTime(
                     clock: viewModel.clock,
                     playbackSpeed: Double(viewModel.playbackSpeed.rawValue),
                     status: viewModel.status,
                     showsCurrentTime: playerShowCurrentTime,
+                    showsFinishTime: playerShowFinishTime,
                     isScrubbing: viewModel.isScrubbing,
                     pendingSeekDelta: viewModel.pendingSeekDelta
                 )
@@ -1882,12 +1885,12 @@ struct PlayerControls: View {
         }
         let preferredLanguages = SubtitleLanguagePreferences.orderedFromDefaults()
         let sortedLanguages = order.sorted { lhs, rhs in
-            let lhsRank = preferredLanguages.firstIndex {
-                SubtitleLanguagePreferences.matches(lhs, target: $0)
-            }
-            let rhsRank = preferredLanguages.firstIndex {
-                SubtitleLanguagePreferences.matches(rhs, target: $0)
-            }
+            let lhsRank = preferredLanguages.enumerated().compactMap { idx, target in
+                SubtitleLanguagePreferences.matchRank(lhs, target: target).map { (idx, $0) }
+            }.min(by: <)
+            let rhsRank = preferredLanguages.enumerated().compactMap { idx, target in
+                SubtitleLanguagePreferences.matchRank(rhs, target: target).map { (idx, $0) }
+            }.min(by: <)
             switch (lhsRank, rhsRank) {
             case let (left?, right?) where left != right:
                 return left < right
@@ -1909,9 +1912,18 @@ struct PlayerControls: View {
     private var orderedAudioTracks: [AudioTrack] {
         let preferred = SubtitleLanguagePreferences.preferredAudioLanguage(meta: viewModel.activeMeta)
         return viewModel.audioTracks.enumerated().sorted { lhs, rhs in
-            let lhsPreferred = preferred.map { audioTrack(lhs.element, matches: $0) } ?? false
-            let rhsPreferred = preferred.map { audioTrack(rhs.element, matches: $0) } ?? false
-            if lhsPreferred != rhsPreferred { return lhsPreferred }
+            let lhsRank = preferred.flatMap { audioTrackMatchRank(lhs.element, matches: $0) }
+            let rhsRank = preferred.flatMap { audioTrackMatchRank(rhs.element, matches: $0) }
+            switch (lhsRank, rhsRank) {
+            case let (left?, right?) where left != right:
+                return left < right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                break
+            }
 
             let lhsLanguage = lhs.element.languageName.isEmpty ? lhs.element.name : lhs.element.languageName
             let rhsLanguage = rhs.element.languageName.isEmpty ? rhs.element.name : rhs.element.languageName
@@ -1923,9 +1935,11 @@ struct PlayerControls: View {
     }
 
     private func audioTrack(_ track: AudioTrack, matches language: String) -> Bool {
-        SubtitleLanguagePreferences.matches(track.language, target: language) ||
-        SubtitleLanguagePreferences.matches(track.languageName, target: language) ||
-        SubtitleLanguagePreferences.matches(track.name, target: language)
+        audioTrackMatchRank(track, matches: language) != nil
+    }
+
+    private func audioTrackMatchRank(_ track: AudioTrack, matches language: String) -> Int? {
+        SubtitleLanguagePreferences.trackMatchRank([track.language, track.languageName, track.name], target: language)
     }
 
     // MARK: - Timeline
@@ -2975,22 +2989,31 @@ enum PlayerCurrentTimeVisibility {
     }
 }
 
+enum PlayerFinishTimeVisibility {
+    static func shouldShow(status: PlayerStatus, enabled: Bool) -> Bool {
+        enabled && (status == .playing || status == .paused)
+    }
+}
+
 private struct PlayerEstimatedFinishTime: View {
     @ObservedObject var clock: PlaybackClock
     let playbackSpeed: Double
     let status: PlayerStatus
     let showsCurrentTime: Bool
+    let showsFinishTime: Bool
     let isScrubbing: Bool
     let pendingSeekDelta: Double
 
     var body: some View {
-        if status == .playing || status == .paused {
+        let showCurrent = PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime)
+        let showFinish = PlayerFinishTimeVisibility.shouldShow(status: status, enabled: showsFinishTime)
+        if showCurrent || showFinish {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 let position = isScrubbing ? (clock.scrubTarget ?? clock.position) : clock.position + pendingSeekDelta
                 VStack(alignment: .trailing, spacing: 4) {
                     // The Apple TV's own wall clock, above the estimate, on the pause screen.
                     // Sized to about the width of the "Ends at" label.
-                    if PlayerCurrentTimeVisibility.shouldShow(status: status, enabled: showsCurrentTime) {
+                    if showCurrent {
                         let now = context.date.formatted(date: .omitted, time: .shortened)
                         Text(now)
                             .font(.system(size: 34, weight: .semibold))
@@ -2999,7 +3022,8 @@ private struct PlayerEstimatedFinishTime: View {
                             .shadow(color: .black.opacity(0.9), radius: 4)
                             .accessibilityLabel(now)
                     }
-                    if let end = PlayerFinishEstimate.date(now: context.date, position: position, duration: clock.duration, speed: playbackSpeed) {
+                    if showFinish,
+                       let end = PlayerFinishEstimate.date(now: context.date, position: position, duration: clock.duration, speed: playbackSpeed) {
                         let time = end.formatted(date: .omitted, time: .shortened)
                         // One short label for movies and episodes, playing or paused (the time keeps
                         // moving while paused), like the system player's "Ends at".
@@ -3693,43 +3717,57 @@ struct SkipSegmentOverlay: View {
     var targetsPostCredits: Bool = false
 
     var body: some View {
-        HStack(spacing: 16) {
+        // A capsule as wide as its text, like the transport buttons: glass at rest, plain white
+        // when focused. The glass draws its own edge, so there is no border or shadow.
+        HStack(spacing: 14) {
             Image(systemName: "forward.end.fill")
                 .font(.system(size: 24, weight: .bold))
                 .foregroundColor(isFocused ? .black : .white)
                 .frame(width: 46, height: 46)
                 .background {
-                    Circle().fill(isFocused ? Color.white : Color.white.opacity(0.14))
+                    Circle().fill(isFocused ? Color.black.opacity(0.10) : Color.white.opacity(0.14))
                 }
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(interval.label(targetsPostCredits: targetsPostCredits))
                     .font(.system(size: 26, weight: .bold))
-                    .foregroundColor(.white)
+                    .foregroundColor(isFocused ? .black : .white)
                 Text(detailText)
                     .font(.system(size: 18, weight: .medium))
-                    .foregroundColor(.white.opacity(0.62))
+                    .foregroundColor(isFocused ? .black.opacity(0.62) : .white.opacity(0.62))
                     .contentTransition(.numericText())
             }
-
-            Spacer(minLength: 10)
         }
-        .padding(.leading, 18)
-        .padding(.trailing, 20)
-        .padding(.vertical, 14)
-        .frame(width: 330)
-        .glassRoundedRect(cornerRadius: AppPanelStyle.compactCornerRadius)
-        .overlay(
-            AppPanelStyle.shape(AppPanelStyle.compactCornerRadius)
-                .strokeBorder(isFocused ? AppFocusOutline.color : Color.white.opacity(0.14), lineWidth: isFocused ? AppFocusOutline.width : 1)
-        )
-        .shadow(color: .black.opacity(0.55), radius: 22, x: 0, y: 10)
+        .padding(.leading, 14)
+        .padding(.trailing, 30)
+        .padding(.vertical, 12)
+        .fixedSize()
+        .modifier(PlayerGlassCapsuleBackground(filled: isFocused))
         .animation(.easeInOut(duration: 0.18), value: isFocused)
         .animation(.easeInOut(duration: 0.18), value: countdown)
     }
 
     private var detailText: String {
         return "Ends at \(PlayerTime.formatted(time: interval.endTime))"
+    }
+}
+
+/// The capsule under a player card: plain white when `filled`, glass otherwise.
+struct PlayerGlassCapsuleBackground: ViewModifier {
+    let filled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if filled {
+            content
+                .background(Color.white, in: Capsule())
+        } else if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
+            content
+                .glassEffect(.regular, in: Capsule())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+        }
     }
 }
 
@@ -4417,12 +4455,12 @@ struct PlayerSettingsPanel: View {
         return order
             .map { (name: $0, count: counts[$0] ?? 0) }
             .sorted { lhs, rhs in
-                let lhsRank = preferredLanguages.firstIndex {
-                    SubtitleLanguagePreferences.matches(lhs.name, target: $0)
-                }
-                let rhsRank = preferredLanguages.firstIndex {
-                    SubtitleLanguagePreferences.matches(rhs.name, target: $0)
-                }
+                let lhsRank = preferredLanguages.enumerated().compactMap { idx, target in
+                    SubtitleLanguagePreferences.matchRank(lhs.name, target: target).map { (idx, $0) }
+                }.min(by: <)
+                let rhsRank = preferredLanguages.enumerated().compactMap { idx, target in
+                    SubtitleLanguagePreferences.matchRank(rhs.name, target: target).map { (idx, $0) }
+                }.min(by: <)
                 switch (lhsRank, rhsRank) {
                 case let (left?, right?) where left != right:
                     return left < right
@@ -5391,9 +5429,18 @@ struct PlayerSettingsPanel: View {
     private var orderedAudioTracks: [AudioTrack] {
         let preferred = SubtitleLanguagePreferences.preferredAudioLanguage(meta: viewModel.activeMeta)
         return viewModel.audioTracks.enumerated().sorted { lhs, rhs in
-            let lhsPreferred = preferred.map { audioTrack(lhs.element, matches: $0) } ?? false
-            let rhsPreferred = preferred.map { audioTrack(rhs.element, matches: $0) } ?? false
-            if lhsPreferred != rhsPreferred { return lhsPreferred }
+            let lhsRank = preferred.flatMap { audioTrackMatchRank(lhs.element, matches: $0) }
+            let rhsRank = preferred.flatMap { audioTrackMatchRank(rhs.element, matches: $0) }
+            switch (lhsRank, rhsRank) {
+            case let (left?, right?) where left != right:
+                return left < right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                break
+            }
 
             let lhsLanguage = lhs.element.languageName.isEmpty ? lhs.element.name : lhs.element.languageName
             let rhsLanguage = rhs.element.languageName.isEmpty ? rhs.element.name : rhs.element.languageName
@@ -5405,9 +5452,11 @@ struct PlayerSettingsPanel: View {
     }
 
     private func audioTrack(_ track: AudioTrack, matches language: String) -> Bool {
-        SubtitleLanguagePreferences.matches(track.language, target: language) ||
-        SubtitleLanguagePreferences.matches(track.languageName, target: language) ||
-        SubtitleLanguagePreferences.matches(track.name, target: language)
+        audioTrackMatchRank(track, matches: language) != nil
+    }
+
+    private func audioTrackMatchRank(_ track: AudioTrack, matches language: String) -> Int? {
+        SubtitleLanguagePreferences.trackMatchRank([track.language, track.languageName, track.name], target: language)
     }
 
     private func audioTrackCard(_ track: AudioTrack) -> some View {

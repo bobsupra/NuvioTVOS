@@ -175,12 +175,22 @@ private final class RemoteTouchPressObserverRecognizer: UIGestureRecognizer, UIG
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) {
         activePressCount += presses.count
-        presses.forEach { onPressBegan?($0.type) }
+        presses.forEach {
+            if $0.type == .playPause {
+                transportTrace("source=passivePress phase=began pressTimestamp=\($0.timestamp) activePressCount=\(activePressCount)")
+            }
+            onPressBegan?($0.type)
+        }
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent) {
         activePressCount -= presses.count
-        presses.forEach { onPressEnded?($0.type) }
+        presses.forEach {
+            if $0.type == .playPause {
+                transportTrace("source=passivePress phase=\($0.phase == .cancelled ? "cancelled" : "ended") pressTimestamp=\($0.timestamp) activePressCount=\(activePressCount)")
+            }
+            onPressEnded?($0.type)
+        }
         failWhenIdle()
     }
 

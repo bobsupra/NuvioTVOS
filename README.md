@@ -1,5 +1,3 @@
-<p align="center"><a href="https://discord.gg/2YnNr2xmnJ"><img src="https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white&style=for-the-badge" alt="Join the NuvioTVOS Discord" /></a><br />Chat, get help, report bugs, and share feature ideas.</p>
-
 <div align="center">
 
   <img src="https://github.com/tapframe/NuvioTV/blob/main/assets/brand/app_logo_wordmark.png" alt="Nuvio" width="300" />
@@ -15,9 +13,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/bobsupra/NuvioTVOS/releases/latest">
-      <img src="https://img.shields.io/github/v/release/bobsupra/NuvioTVOS?include_prereleases&sort=date&label=Download%20.ipa&logo=apple&logoColor=white&color=0A84FF&style=for-the-badge" alt="Download the latest tvOS .ipa" />
-    </a>
+    <a href="https://discord.gg/2YnNr2xmnJ"><img src="https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white&style=for-the-badge" alt="Join the NuvioTVOS Discord" /></a>
+    <a href="https://bobsupra.github.io/NuvioTVOS/"><img src="https://img.shields.io/badge/NuvioTVOS%20Guide-1C1C1E?logo=appletv&logoColor=white&style=for-the-badge" alt="NuvioTVOS Guide" /></a>
   </p>
 
   <p>
@@ -43,6 +40,8 @@
 
 Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/NuvioTVOS/releases), then sideload it with Xcode, Apple Configurator, or your preferred tool. See the release notes for known issues.
 
+> **Guide:** [NuvioTVOS Guide](https://bobsupra.github.io/NuvioTVOS/) — searchable setup docs, [Sideloading on Apple TV](https://bobsupra.github.io/NuvioTVOS/#/g/sideloading) (Windows, Linux, and macOS with Top Shelf), and every setting explained.
+
 > **AltStore / SideStore / Feather Source:** Add `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` · [Add to AltStore](altstore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Add to SideStore](sidestore://source?url=https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json) · [Install with BeamIPA (macOS & Windows)](https://beamipa.app/install?repo=bobsupra/NuvioTVOS)
 
 > **New beta alerts:** [Manage notifications](https://github.com/bobsupra/NuvioTVOS/subscription) → choose **Custom → Releases**.
@@ -50,20 +49,20 @@ Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.5.7** is the latest tvOS release.
+**Beta 3.5.8** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.7/NuvioTV-3.5.7-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.7) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.8/NuvioTV-3.5.8-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.8) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.5.7
+### New in Beta 3.5.8
 
-- **AetherEngine 7.79.0, FFmpeg n9 & MPVKitDynamic:** Upgraded AetherEngine and FFmpegBuild to FFmpeg n9 (adding live HLS fMP4/`EXT-X-MAP` ingest, AirPlay video transcoding for software-decoded codecs, and Blu-ray `discPlaylist` switching) alongside a dynamically linked `MPVKitDynamic.framework`.
-- **AutoCrop Subtitles & HUD Polish:** Added `AutoCrop` picture-fill geometry support for subtitle overlays, Debug HUD `Runway` readouts, improved `SeekPreviewLane` thumbnail handling, and smoother PiP surface rebinding.
-- **IPTV Sports, Multiview & Channel Sorting:** Expanded Sports Hub, VOD, and multiview player flows, added per-profile channel sorting (**Default**, **A–Z**, **Z–A**), locked sidebar focus return to the active tab, and fixed Stalker XUI `/play/live.php` token resolution.
-- **Cloud & Server Subtitle Resolution:** Added canonical IMDb + episode ID resolution for Cloud Library files, Plex legacy GUIDs, Jellyfin provider IDs, and local/SMB playback, plus 60s/75s add-on stream timeouts.
-- **Collections, Source Focus & Plugin Stability:** Streamlined collection folder browsing with skeleton placeholder rows, waited for higher-ranked add-ons before initial stream focus (#887), fixed Details movie rewatch resume (#884), and aborted oversized plugin fetches early (#881).
+- **Yearly Viewing Recap:** Added a **Year Recap** experience in **Library** powered by a new watch session log store and soundtrack playback.
+- **Searchable Settings:** Added **Search settings** with 690+ indexed options across categories and nested setup pages (including AIOStreams & Plugins), typo tolerance, inline switch toggles, and Back-to-result focus restoration.
+- **Speech Subtitles & Tracker Ratings:** Added real-time on-device speech-to-text subtitles, dual-subtitle display, seamless engine switching, and direct rating across **Trakt**, **Simkl**, **WeTrakr**, **MDBList**, **AniList**, **MAL**, and **Kitsu**.
+- **AetherEngine 7.82.0 & EWA Lanczos Upscaling:** Added radial **EWA Lanczos** upscaling presets (**Balanced**, **Sharp**, **Sharpest 4-Tap**), remote HLS audio renditions, audio-only Atmos/DTS:X rendering, letterbox clean-aperture (`clap`) zoom support, and FFmpegBuild 4.1.2/4.1.3 updates.
+- **Node.js r3, Plex Collections & Polish:** Fixed AIOStreams 2.39.0 `spawn()` crashes on tvOS, added personal Plex collections on Home, sized Skip capsules dynamically (#910), fixed seek-as-pause (#898), Trakt 401 refresh (#899), and Grid hero focus restoration (#891).
 
 ### Built-in Player
 

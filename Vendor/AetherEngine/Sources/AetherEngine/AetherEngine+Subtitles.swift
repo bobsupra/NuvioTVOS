@@ -1213,11 +1213,15 @@ extension AetherEngine {
         let pacing = demuxer.prefetchPacingStreamIndex()
         demuxer.discardAllStreamsExcept(streams, pacing: pacing)
 
-        // Prewarm MKV cue index (lives at EOF), then bounded positioning with the verified
-        // byte-estimate fallback, both budgeted (#112 round 10). Skip prewarm for disc (#76).
-        let duration = demuxer.duration
-        if duration > 0, !demuxer.isDiscSource {
-            demuxer.seekBounded(to: duration * 0.5, timeout: Self.sideReaderSeekBudgetSeconds)
+        // Prewarm the index a seek loads (Matroska Cues at EOF, ASF), then bounded positioning with the
+        // verified byte-estimate fallback, both budgeted (#112 round 10). `reposition` reads the index
+        // before it seeks (AE#1142), so the Cues have to be in first. Only where a seek loads one, and
+        // near the start (AE#1239): MP4 and AVI have theirs from the open, MPEG-TS and disc titles (#76)
+        // have none, and a seek to the middle cost a read there or a scan up to the budget.
+        if demuxer.duration > 0,
+           HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: demuxer.containerFormatName,
+                                                 isDiscSource: demuxer.isDiscSource) {
+            demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
         }
         // #234: anchor the positioning on the subtitle axis explicitly. A -1 seek lets libavformat
         // pick the reference stream by score, and `discard != AVDISCARD_ALL` is worth +200 there:
@@ -1578,7 +1582,8 @@ extension AetherEngine {
         // emits the original open-ended window; the retained (trimmed) cue stays authoritative. Deduped cues
         // consume no id.
         if let text = cue.text {
-            for i in lower..<upper where cues[i].text == text { return false }
+            // Two `\pos` anchors are two lines: stereo 3D ASS draws each line once per eye.
+            for i in lower..<upper where cues[i].text == text && cues[i].placement == cue.placement { return false }
         }
 
         let stamped = cue.with(id: nextID)
@@ -3141,23 +3146,71 @@ extension AetherEngine {
     /// get a numbered suffix; the forced disposition is carried for FORCED=YES.
     /// AE#1050: a track with its own title is named after it, so an SDH and a CC track in one
     /// language read "English (SDH)" and "English (CC)" instead of "English" and "English 2".
+    ///
+    /// AE#1252: repeats are counted by the name AVKit SHOWS, which for an SDH track is the base name
+    /// plus the "SDH" AVKit appends from CHARACTERISTICS. A plain and an SDH English track are then
+    /// "English" and "English SDH" in the menu, not "English" and "English 2 SDH". Their NAMEs still
+    /// have to differ: measured on macOS 27, two renditions with the same NAME collapse into one
+    /// option even when only one of them carries the SDH characteristics. So a NAME that is already
+    /// taken gets a zero-width space, which keeps all three options of an English forced, plain and
+    /// SDH set apart and is not drawn. `displayName` is the visible label for hosts.
     nonisolated static func nativeSubtitleRenditionInfos(
         for entries: [NativeSubtitleTrackEntry]
     ) -> [NativeSubtitleRenditionInfo] {
         var counts: [String: Int] = [:]
+        var takenNames: Set<String> = []
         return entries.enumerated().map { i, entry in
             let base = nativeSubtitleRenditionBaseName(language: entry.language, title: entry.title,
                                                        isHearingImpaired: entry.isHearingImpaired)
                 ?? "Subtitle \(i + 1)"
-            let n = (counts[base] ?? 0) + 1
-            counts[base] = n
+            let shown = entry.isHearingImpaired ? "\(base) SDH" : base
+            let n = (counts[shown] ?? 0) + 1
+            counts[shown] = n
+            var name = n == 1 ? base : "\(base) \(n)"
+            while takenNames.contains(name) { name += NativeSubtitleRenditionInfo.invisibleSeparator }
+            takenNames.insert(name)
             return NativeSubtitleRenditionInfo(
                 language: entry.language,
-                name: n == 1 ? base : "\(base) \(n)",
+                name: name,
                 isForced: entry.isForced,
-                isHearingImpaired: entry.isHearingImpaired
+                isHearingImpaired: entry.isHearingImpaired,
+                masterLanguage: nativeSubtitleRenditionLanguageTag(language: entry.language, title: entry.title)
             )
         }
+    }
+
+    /// AE#1252: the LANGUAGE a rendition declares. AVKit names an option in another language than
+    /// the device's after LANGUAGE, not NAME, so a "Chinese (Simplified)" and a "Chinese
+    /// (Traditional)" track tagged `chi` both read "Chinese". When the file's tag names no script or
+    /// region and the title does, the tag gets it, and AVKit then says "Chinese, Simplified" or
+    /// "Portuguese (Brazil)" by itself. Measured on macOS 27 for every tag below.
+    ///
+    /// The primary language never changes (Cantonese is `zh-yue`, which AVFoundation reads as
+    /// Cantonese, not `yue`): the menu pick maps back to the track through `languageMatches` against
+    /// the file's tag, which ignores script and region but not the language. nil keeps the file's tag.
+    nonisolated static func nativeSubtitleRenditionLanguageTag(language: String?, title: String?) -> String? {
+        guard let language, let title, !title.isEmpty,
+              !language.contains("-"), !language.contains("_"),
+              let tag = LanguageTag(language) else { return nil }
+        func names(_ pattern: String) -> Bool {
+            title.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        switch tag.canonical {
+        case "zho":
+            if names(#"cantonese|粵語|粤语|廣東話|广东话"#) { return "zh-yue" }
+            if names(#"simplified|简体|簡體|简中"#) { return "zh-Hans" }
+            if names(#"traditional|繁體|繁体|繁中"#) { return "zh-Hant" }
+        case "spa":
+            if names(#"latin[ -]?americ|latino|latam|\b419\b"#) { return "es-419" }
+            if names(#"castilian|castellano|european|\bspain\b|españa|espana"#) { return "es-ES" }
+        case "por":
+            if names(#"brazil|brasil"#) { return "pt-BR" }
+            if names(#"european|portugal"#) { return "pt-PT" }
+        case "fra":
+            if names(#"canad|québ|queb"#) { return "fr-CA" }
+        default: break
+        }
+        return nil
     }
 
     /// The language name, the track title, or both. A title that already names the language
@@ -3606,7 +3659,7 @@ extension AetherEngine {
         isLoadingSubtitles = false
         injectedRenditionSelectGeneration &+= 1
         let generation = injectedRenditionSelectGeneration
-        let provider = remoteHLSSubtitleProxy?.provider
+        let provider = remoteHLSStandIn?.renditionProvider
         let ordinal = provider?.ordinal(forExternalID: id)
         if let provider, let ordinal { provider.prioritizeFill(ordinal: ordinal) }
         Task { @MainActor [weak self] in
@@ -3634,7 +3687,7 @@ extension AetherEngine {
                 return generation == self.injectedRenditionSelectGeneration
                     && self.activeSubtitleTrackIndex == id
                     && self.currentAVPlayer?.currentItem === item
-                    && self.remoteHLSSubtitleProxy?.provider === provider
+                    && self.remoteHLSStandIn?.renditionProvider === provider
             }
             guard isCurrent() else { return }
             var waited = false

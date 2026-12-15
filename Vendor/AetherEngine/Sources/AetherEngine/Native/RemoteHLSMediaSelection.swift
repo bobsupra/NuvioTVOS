@@ -48,6 +48,7 @@ enum RemoteHLSMediaSelection {
     /// that is the only stable handle on a rendition the engine declared itself (#316).
     static let playlistNameIdentifier = AVMetadataIdentifier(rawValue: "m3u8/NAME")
 
+    @MainActor
     static func playlistName(of option: AVMediaSelectionOption) async -> String? {
         for item in option.commonMetadata where item.identifier == playlistNameIdentifier {
             if let value = try? await item.load(.stringValue) { return value }

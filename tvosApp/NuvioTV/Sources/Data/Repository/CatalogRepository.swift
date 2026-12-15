@@ -777,21 +777,40 @@ final class CinemetaCatalogRepository: CatalogRepository {
     func isCachedFullMetadata(id: String) -> Bool {
         let context = Self.metadataCacheContext
         return Self.metadataCacheQueue.sync {
-            Self.cachedMetadataContext == context && Self.cachedFullMetaIds.contains(id) && Self.cachedMetaById[id] != nil
+            guard Self.cachedMetadataContext == context,
+                  Self.cachedFullMetaIds.contains(id),
+                  let cached = Self.cachedMetaById[id] else {
+                return false
+            }
+            return !(cached.isSeries && (cached.videos?.isEmpty ?? true))
         }
     }
 
-    func cacheMetadata(_ meta: NuvioMeta, requestedID: String? = nil, context: String? = nil) {
+    func cacheMetadata(
+        _ meta: NuvioMeta,
+        requestedID: String? = nil,
+        context: String? = nil,
+        markAsFull: Bool? = nil
+    ) {
         let context = context ?? Self.metadataCacheContext
         guard !Task.isCancelled else { return }
+        let shouldMarkFull = markAsFull ?? !(meta.isSeries && (meta.videos?.isEmpty ?? true))
         Self.metadataCacheQueue.sync(flags: .barrier) {
             guard Self.prepareMetadataCache(for: context) else { return }
             if let requestedID {
                 Self.cachedMetaById[requestedID] = meta
-                Self.cachedFullMetaIds.insert(requestedID)
+                if shouldMarkFull {
+                    Self.cachedFullMetaIds.insert(requestedID)
+                } else {
+                    Self.cachedFullMetaIds.remove(requestedID)
+                }
             }
             Self.cachedMetaById[meta.id] = meta
-            Self.cachedFullMetaIds.insert(meta.id)
+            if shouldMarkFull {
+                Self.cachedFullMetaIds.insert(meta.id)
+            } else {
+                Self.cachedFullMetaIds.remove(meta.id)
+            }
         }
     }
 
@@ -1969,6 +1988,8 @@ final class CinemetaCatalogRepository: CatalogRepository {
             typesToTry = [type]
         } else if type.lowercased() == metaType {
             typesToTry = [type]
+        } else if isSeries {
+            typesToTry = [metaType, type]
         } else {
             typesToTry = [type, metaType]
         }
@@ -1997,25 +2018,69 @@ final class CinemetaCatalogRepository: CatalogRepository {
                     }
                 }
 
-                // A faster fallback must wait until the add-ons ahead of it have failed.
+                // A faster fallback must wait until the add-ons ahead of it have failed,
+                // or—for series—until an add-on ahead of it returned no episodes.
                 var results = [NuvioMeta?](repeating: nil, count: addonURLs.count)
                 var finished = [Bool](repeating: false, count: addonURLs.count)
                 var next = 0
+                var partialSeriesMeta: NuvioMeta?
                 for await (index, meta) in group {
                     results[index] = meta
                     finished[index] = true
                     while next < finished.count && finished[next] {
                         if let result = results[next] {
-                            group.cancelAll()
-                            return result
+                            if Self.needsSeriesEpisodesFallback(result, isSeriesHint: isSeries) {
+                                partialSeriesMeta = partialSeriesMeta ?? result
+                            } else {
+                                group.cancelAll()
+                                if let partialSeriesMeta {
+                                    return Self.mergeSeriesMetadata(primary: partialSeriesMeta, fallback: result)
+                                }
+                                return result
+                            }
                         }
                         next += 1
                     }
                 }
-                return nil
+                return partialSeriesMeta
             }
             if let addonResult {
-                let localized = await TmdbDetailsService.localizedMetadata(for: addonResult)
+                var resolvedAddonResult = addonResult
+                if !isLive,
+                   Self.needsSeriesEpisodesFallback(resolvedAddonResult, isSeriesHint: isSeries),
+                   Self.isCinemetaMetadataEnabled {
+                    var fallbackImdbId = NuvioMeta.canonicalImdbID(from: resolvedAddonResult.imdbId ?? "")
+                        ?? NuvioMeta.canonicalImdbID(from: resolvedAddonResult.id)
+                        ?? resolvedCanonicalImdbID
+                    if fallbackImdbId == nil,
+                       id.hasPrefix("tmdb:"),
+                       !resolvedAddonResult.name.isEmpty {
+                        fallbackImdbId = await Self.resolveImdbFromCinemetaSearch(
+                            title: resolvedAddonResult.name,
+                            year: resolvedAddonResult.year,
+                            type: metaType
+                        )
+                        if let fallbackImdbId, let tmdbNum = Int(id.dropFirst(5)) {
+                            Self.cacheImdb(fallbackImdbId, forTmdbId: tmdbNum, type: metaType)
+                        }
+                    }
+                    if let fallbackImdbId {
+                        let seriesURL = baseURL
+                            .appendingPathComponent("meta")
+                            .appendingPathComponent("series")
+                            .appendingPathComponent("\(fallbackImdbId).json")
+                        if let seriesResponse: CinemetaMetaResponse = try? await fetch(seriesURL) {
+                            let seriesMeta = seriesResponse.meta.toMeta(fallbackType: "series")
+                            if seriesMeta.videos?.isEmpty == false {
+                                resolvedAddonResult = Self.mergeSeriesMetadata(
+                                    primary: resolvedAddonResult,
+                                    fallback: seriesMeta
+                                )
+                            }
+                        }
+                    }
+                }
+                let localized = await TmdbDetailsService.localizedMetadata(for: resolvedAddonResult)
                 cacheMetadata(localized, requestedID: id, context: metadataContext)
                 return localized
             }
@@ -2088,7 +2153,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
             if let imdb = localized.imdbId, imdb.hasPrefix("tt"), id.hasPrefix("tmdb:"), let tmdbNum = Int(id.dropFirst(5)) {
                 Self.cacheImdb(imdb, forTmdbId: tmdbNum, type: metaType)
             }
-            cacheMetadata(localized, requestedID: id, context: metadataContext)
+            cacheMetadata(localized, requestedID: id, context: metadataContext, markAsFull: false)
             return localized
         }
 
@@ -2123,11 +2188,23 @@ final class CinemetaCatalogRepository: CatalogRepository {
         )
         let enrichedFallback = await TmdbDetailsService.localizedMetadata(for: fallbackMeta)
         if enrichedFallback.name != Self.fallbackTitle(forId: id) || isLive || !resolvedId.hasPrefix("tt") {
-            cacheMetadata(enrichedFallback, requestedID: id, context: metadataContext)
+            cacheMetadata(enrichedFallback, requestedID: id, context: metadataContext, markAsFull: false)
             return enrichedFallback
         }
 
         throw lastError ?? URLError(.badServerResponse)
+    }
+
+    private static func needsSeriesEpisodesFallback(_ meta: NuvioMeta, isSeriesHint: Bool) -> Bool {
+        (isSeriesHint || meta.isSeries || isSeriesType(meta.type)) && (meta.videos?.isEmpty ?? true)
+    }
+
+    private static func mergeSeriesMetadata(primary: NuvioMeta, fallback: NuvioMeta) -> NuvioMeta {
+        let merged = primary.enrichingMissingMetadata(from: fallback)
+        if merged.videos?.isEmpty == false && !NuvioMeta.isSeriesType(merged.type) {
+            return merged.withVideos(merged.videos)
+        }
+        return merged
     }
 
     static func cinemetaMetadataTypesToTry(primaryType: String, canonicalImdbID: String?) -> [String] {
@@ -2184,8 +2261,7 @@ final class CinemetaCatalogRepository: CatalogRepository {
             return cached
         }
         let apiKey: String = {
-            if let key = ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: ProfileSettings.current)?
-                .trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            if let key = TmdbDetailsService.resolvedApiKey(in: ProfileSettings.current), !key.isEmpty {
                 return key
             }
             if let key = TmdbDetailsService.currentApiKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
@@ -4635,7 +4711,19 @@ struct CinemetaMeta: Decodable {
         released = try? container.decodeIfPresent(String.self, forKey: .released)
         moviedbId = try? container.decodeIfPresent(Int.self, forKey: .moviedbId)
         status = try? container.decodeIfPresent(String.self, forKey: .status)
-        videos = try? container.decodeIfPresent([CinemetaVideo].self, forKey: .videos)
+        if var videosContainer = try? container.nestedUnkeyedContainer(forKey: .videos) {
+            var parsedVideos: [CinemetaVideo] = []
+            while !videosContainer.isAtEnd {
+                if let video = try? videosContainer.decode(CinemetaVideo.self) {
+                    parsedVideos.append(video)
+                } else {
+                    _ = try? videosContainer.decode(DiscardedJSONValue.self)
+                }
+            }
+            videos = parsedVideos
+        } else {
+            videos = nil
+        }
         trailers = try? container.decodeIfPresent([CinemetaTrailer].self, forKey: .trailers)
         trailerStreams = try? container.decodeIfPresent([CinemetaTrailerStream].self, forKey: .trailerStreams)
         imdbId = try? container.decodeIfPresent(String.self, forKey: .imdbId)
@@ -4828,6 +4916,27 @@ struct CinemetaVideo: Decodable {
     // catalog endpoint sends it as a number — decode either form.
     let rating: FlexibleString?
 
+    enum CodingKeys: String, CodingKey {
+        case id, name, title, season, episode, number, thumbnail, overview, description, released, firstAired, rating
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedId = (try? container.decodeIfPresent(FlexibleString.self, forKey: .id))?.value
+        id = (decodedId?.isEmpty == false) ? decodedId : nil
+        name = try? container.decodeIfPresent(String.self, forKey: .name)
+        title = try? container.decodeIfPresent(String.self, forKey: .title)
+        season = (try? container.decodeIfPresent(FlexibleInt.self, forKey: .season))?.value
+        episode = (try? container.decodeIfPresent(FlexibleInt.self, forKey: .episode))?.value
+        number = (try? container.decodeIfPresent(FlexibleInt.self, forKey: .number))?.value
+        thumbnail = try? container.decodeIfPresent(String.self, forKey: .thumbnail)
+        overview = try? container.decodeIfPresent(String.self, forKey: .overview)
+        description = try? container.decodeIfPresent(String.self, forKey: .description)
+        released = try? container.decodeIfPresent(String.self, forKey: .released)
+        firstAired = try? container.decodeIfPresent(String.self, forKey: .firstAired)
+        rating = try? container.decodeIfPresent(FlexibleString.self, forKey: .rating)
+    }
+
     func toVideo() -> NuvioVideo? {
         // Skip entries without a usable season/episode (e.g. malformed extras).
         guard let season, let episodeNumber = episode ?? number else { return nil }
@@ -4849,6 +4958,35 @@ struct CinemetaVideo: Decodable {
         guard let raw = rating?.value.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
         if let numeric = Double(raw), numeric <= 0 { return nil }
         return raw
+    }
+}
+
+private struct DiscardedJSONValue: Decodable {
+    init(from decoder: Decoder) throws {
+        _ = try? decoder.singleValueContainer()
+    }
+}
+
+/// Decodes an integer that may arrive as an Int, an integral Double, or a numeric String.
+struct FlexibleInt: Decodable {
+    let value: Int
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let int = try? container.decode(Int.self) {
+            value = int
+        } else if let double = try? container.decode(Double.self),
+                  double.isFinite,
+                  double == double.rounded(),
+                  double >= Double(Int.min),
+                  double <= Double(Int.max) {
+            value = Int(double)
+        } else if let string = try? container.decode(String.self),
+                  let parsed = Int(string.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            value = parsed
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Expected integer")
+        }
     }
 }
 

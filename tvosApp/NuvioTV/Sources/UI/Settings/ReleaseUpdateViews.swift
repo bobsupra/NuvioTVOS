@@ -85,6 +85,12 @@ struct AppNoticeBanner: View {
         }
     }
 
+    /// The headings of the release's change log. The release sheet has the whole of it.
+    private var changeLogHighlights: [String] {
+        guard case .release(let release) = notice, !isCountingDown else { return [] }
+        return release.changeLog?.highlights ?? []
+    }
+
     private var primaryTitle: String {
         switch notice {
         case .release:
@@ -152,6 +158,10 @@ struct AppNoticeBanner: View {
                         .truncationMode(.tail)
                         .fixedSize(horizontal: false, vertical: !isAnnouncement)
                 }
+            }
+
+            if !changeLogHighlights.isEmpty {
+                ReleaseChangeLogHighlights(lines: changeLogHighlights)
             }
 
             HStack(spacing: 12) {
@@ -284,10 +294,56 @@ struct ReleaseUpdateNoticeBanner: View {
     }
 }
 
+/// The change log's headings inside the update notice. Nothing here takes focus, so the
+/// notice's buttons keep it.
+private struct ReleaseChangeLogHighlights: View {
+    static let lineLimit = 6
+
+    let lines: [String]
+
+    private var shownLines: [String] { Array(lines.prefix(Self.lineLimit)) }
+    private var hiddenCount: Int { lines.count - shownLines.count }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.string("release_update_whats_new", fallback: "What’s New"))
+                .font(.appFont(size: 19, weight: .bold))
+                .foregroundStyle(.white.opacity(0.54))
+                .textCase(.uppercase)
+
+            ForEach(Array(shownLines.enumerated()), id: \.offset) { _, line in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(verbatim: "•")
+                        .accessibilityHidden(true)
+                    Text(line)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.appFont(size: 21, weight: .medium))
+                .foregroundStyle(.white.opacity(0.86))
+            }
+
+            if hiddenCount > 0 {
+                Text(L10n.format("release_update_more_changes", fallback: "And %d more in View Release", hiddenCount))
+                    .font(.appFont(size: 19, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.54))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 20)
+        .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("release-notice-change-log")
+    }
+}
+
 struct ReleaseQRCodeSheet: View {
     let release: ReleaseUpdateMetadata
 
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var doneFocused: Bool
 
     var body: some View {
         VStack(spacing: 28) {
@@ -295,6 +351,38 @@ struct ReleaseQRCodeSheet: View {
                 .font(.system(size: 42, weight: .regular))
                 .foregroundStyle(.white)
 
+            if let changeLog = release.changeLog {
+                HStack(alignment: .top, spacing: 64) {
+                    ReleaseChangeLogList(changeLog: changeLog)
+                        .frame(width: 860)
+                    installColumn
+                        .frame(width: 420)
+                }
+            } else {
+                installColumn
+                    .frame(width: 960)
+            }
+
+            ProviderLoginGlassButton(
+                title: L10n.string("tvos_settings_done", fallback: "Done"),
+                isPrimary: true,
+                focusBinding: $doneFocused
+            ) { dismiss() }
+            .accessibilityIdentifier("release-qr-done")
+        }
+        .padding(.horizontal, 88)
+        .padding(.vertical, 64)
+        .onExitCommand { dismiss() }
+        .defaultFocus($doneFocused, true, priority: .automatic)
+        .task {
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            doneFocused = true
+        }
+    }
+
+    private var installColumn: some View {
+        VStack(spacing: 28) {
             Text(L10n.string(
                 "release_update_sideload_explanation",
                 fallback: "Scan this code with your phone to open the release page. Download the tvOS build and install it with your sideloading tool."
@@ -318,17 +406,66 @@ struct ReleaseQRCodeSheet: View {
                 .font(.system(size: 20, weight: .medium))
                 .foregroundStyle(.white.opacity(0.54))
                 .lineLimit(1)
-
-            ProviderLoginGlassButton(
-                title: L10n.string("tvos_settings_done", fallback: "Done"),
-                isPrimary: true
-            ) { dismiss() }
-            .accessibilityIdentifier("release-qr-done")
+                .minimumScaleFactor(0.6)
         }
-        .frame(width: 960)
-        .padding(.horizontal, 88)
-        .padding(.vertical, 64)
-        .onExitCommand { dismiss() }
+    }
+}
+
+/// The whole change log in the release sheet. Each line takes focus so the remote scrolls the list.
+private struct ReleaseChangeLogList: View {
+    let changeLog: ReleaseChangeLog
+
+    @FocusState private var focusedLineID: String?
+
+    var body: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 28) {
+                ForEach(Array(changeLog.sections.enumerated()), id: \.offset) { sectionIndex, section in
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let title = section.title {
+                            line(
+                                title,
+                                id: "release-change-log-section-\(sectionIndex)",
+                                font: .system(size: 27, weight: .semibold),
+                                color: .white
+                            )
+                        }
+                        ForEach(Array(section.items.enumerated()), id: \.offset) { itemIndex, item in
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(verbatim: "•")
+                                    .font(.system(size: 23, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.54))
+                                    .accessibilityHidden(true)
+                                line(
+                                    item,
+                                    id: "release-change-log-item-\(sectionIndex)-\(itemIndex)",
+                                    font: .system(size: 23, weight: .medium),
+                                    color: .white.opacity(0.72)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
+        }
+        .frame(maxHeight: 560)
+        .accessibilityIdentifier("release-change-log-scroll")
+        .focusSection()
+    }
+
+    private func line(_ text: String, id: String, font: Font, color: Color) -> some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(focusedLineID == id ? .white : color)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier(id)
+            .focusable()
+            .focused($focusedLineID, equals: id)
+            .focusEffectDisabledIfAvailable()
     }
 }
 

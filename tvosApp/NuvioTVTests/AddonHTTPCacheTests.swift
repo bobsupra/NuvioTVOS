@@ -386,4 +386,145 @@ final class AddonHTTPCacheTests: XCTestCase {
             XCTAssertNil(AddonHTTPCache.shared?.entry(forKey: AddonHTTPCache.key(for: url)))
         }
     }
+
+    func testSeriesMetadataFallsBackToNextAddonWhenFirstReturnsNoEpisodes() async throws {
+        let aioManifest = "https://aio.invalid/manifest.json"
+        let cinemetaManifest = "https://cinemeta.invalid/manifest.json"
+        let defaults = ProfileSettings.current
+        var saved: [String: Any?] = [:]
+        for key in settingsKeys { saved[key] = defaults.object(forKey: key) }
+
+        defaults.set(
+            "[{\"url\":\"\(aioManifest)\",\"enabled\":true},{\"url\":\"\(cinemetaManifest)\",\"enabled\":true}]",
+            forKey: SettingsKey.streamAddonManifestStates
+        )
+        defaults.set("\(aioManifest)\n\(cinemetaManifest)", forKey: SettingsKey.streamAddonManifestURLs)
+        defaults.set(aioManifest, forKey: SettingsKey.streamAddonManifestURL)
+        defaults.set(true, forKey: SettingsKey.cinemetaDisabled)
+
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"id":"aiometadata","name":"AIO Metadata","types":["series"],"idPrefixes":["tt"],"resources":["meta"],"catalogs":[]}"#.utf8
+        )), for: "aio.invalid/manifest.json")
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"id":"com.linvo.cinemeta","name":"Cinemeta","types":["series"],"idPrefixes":["tt"],"resources":["meta"],"catalogs":[]}"#.utf8
+        )), for: "cinemeta.invalid/manifest.json")
+
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"meta":{"id":"tt1112223","type":"series","name":"The Traitors","poster":"https://aio.invalid/poster.jpg","cast":"Claudia Winkleman","videos":[]}}"#.utf8
+        )), for: "aio.invalid/meta/series/tt1112223.json")
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"meta":{"id":"tt1112223","type":"series","name":"The Traitors","poster":"https://cinemeta.invalid/poster.jpg","videos":[{"id":"tt1112223:1:1","title":"Episode 1","season":1,"episode":1},{"id":"tt1112223:1:2","title":"Episode 2","season":1,"episode":2}]}}"#.utf8
+        )), for: "cinemeta.invalid/meta/series/tt1112223.json")
+
+        await StremioManifestDataCache.shared.clear()
+        await StremioManifestDataCache.shared.setSessionForTesting(session)
+        CinemetaCatalogRepository.setNetworkSessionForTesting(session)
+        CinemetaCatalogRepository.clearMetadataCache()
+        defer {
+            CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
+            CinemetaCatalogRepository.clearMetadataCache()
+            for key in settingsKeys {
+                if let value = saved[key] ?? nil { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+
+        let meta = try await CinemetaCatalogRepository().getMetadata(id: "tt1112223", type: "tv")
+        XCTAssertEqual(meta.posterUrl, "https://aio.invalid/poster.jpg")
+        XCTAssertEqual(meta.cast, ["Claudia Winkleman"])
+        XCTAssertEqual(meta.videos?.count, 2)
+        XCTAssertEqual(meta.videos?.first?.title, "Episode 1")
+        XCTAssertTrue(CinemetaCatalogRepository().isCachedFullMetadata(id: "tt1112223"))
+
+        await StremioManifestDataCache.shared.setSessionForTesting(nil)
+        await StremioManifestDataCache.shared.clear()
+    }
+
+    func testSecondaryProfileWithoutTmdbKeyResolvesEpisodesFromUpstreamCinemeta() async throws {
+        let aioManifest = "https://aio.invalid/manifest.json"
+        let profileID = "secondary-parity-\(UUID().uuidString)"
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+
+        ProfileSettings.setActiveProfile(profileID, isPrimary: false)
+        let defaults = ProfileSettings.current
+        defaults.set("[{\"url\":\"\(aioManifest)\",\"enabled\":true}]", forKey: SettingsKey.streamAddonManifestStates)
+        defaults.set(aioManifest, forKey: SettingsKey.streamAddonManifestURLs)
+        defaults.set(aioManifest, forKey: SettingsKey.streamAddonManifestURL)
+        defaults.set(false, forKey: SettingsKey.cinemetaDisabled)
+
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"id":"aiometadata","name":"AIO Metadata","types":["series"],"idPrefixes":["tmdb:","tt"],"resources":["meta"],"catalogs":[]}"#.utf8
+        )), for: "aio.invalid/manifest.json")
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"meta":{"id":"tmdb:54321","imdb_id":"tt5432100","type":"series","name":"Pushpaka Vimanam","cast":["Actor One"]}}"#.utf8
+        )), for: "aio.invalid/meta/series/tmdb:54321.json")
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"meta":{"id":"tt5432100","type":"series","name":"Pushpaka Vimanam","videos":[{"id":"tt5432100:1:1","title":"Episode 1","season":1,"episode":1}]}}"#.utf8
+        )), for: "v3-cinemeta.strem.io/meta/series/tt5432100.json")
+
+        await StremioManifestDataCache.shared.clear()
+        await StremioManifestDataCache.shared.setSessionForTesting(session)
+        CinemetaCatalogRepository.setNetworkSessionForTesting(session)
+        CinemetaCatalogRepository.clearMetadataCache()
+        defer {
+            CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
+            CinemetaCatalogRepository.clearMetadataCache()
+            UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousIsPrimary)
+            } else {
+                ProfileSettings.clearActiveProfile()
+            }
+        }
+
+        let meta = try await CinemetaCatalogRepository().getMetadata(id: "tmdb:54321", type: "series")
+        XCTAssertEqual(meta.id, "tmdb:54321")
+        XCTAssertEqual(meta.imdbId, "tt5432100")
+        XCTAssertEqual(meta.cast, ["Actor One"])
+        XCTAssertEqual(meta.videos?.count, 1)
+        XCTAssertEqual(meta.videos?.first?.season, 1)
+        XCTAssertEqual(meta.videos?.first?.episode, 1)
+
+        await StremioManifestDataCache.shared.setSessionForTesting(nil)
+        await StremioManifestDataCache.shared.clear()
+    }
+
+    func testEpisodeLessSeriesMetadataIsNotMarkedAsFullInMemoryCache() async throws {
+        let aioManifest = "https://aio.invalid/manifest.json"
+        let defaults = ProfileSettings.current
+        var saved: [String: Any?] = [:]
+        for key in settingsKeys { saved[key] = defaults.object(forKey: key) }
+
+        defaults.set("[{\"url\":\"\(aioManifest)\",\"enabled\":true}]", forKey: SettingsKey.streamAddonManifestStates)
+        defaults.set(aioManifest, forKey: SettingsKey.streamAddonManifestURLs)
+        defaults.set(aioManifest, forKey: SettingsKey.streamAddonManifestURL)
+        defaults.set(true, forKey: SettingsKey.cinemetaDisabled)
+
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"id":"aiometadata","name":"AIO Metadata","types":["series"],"idPrefixes":["tt"],"resources":["meta"],"catalogs":[]}"#.utf8
+        )), for: "aio.invalid/manifest.json")
+        StubProtocol.setReply(.init(status: 200, headers: [:], body: Data(
+            #"{"meta":{"id":"tt8889990","type":"series","name":"Incomplete Show"}}"#.utf8
+        )), for: "aio.invalid/meta/series/tt8889990.json")
+
+        await StremioManifestDataCache.shared.clear()
+        await StremioManifestDataCache.shared.setSessionForTesting(session)
+        CinemetaCatalogRepository.setNetworkSessionForTesting(session)
+        CinemetaCatalogRepository.clearMetadataCache()
+        defer {
+            CinemetaCatalogRepository.setNetworkSessionForTesting(nil)
+            CinemetaCatalogRepository.clearMetadataCache()
+            for key in settingsKeys {
+                if let value = saved[key] ?? nil { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+
+        let repo = CinemetaCatalogRepository()
+        let meta = try await repo.getMetadata(id: "tt8889990", type: "series")
+        XCTAssertNil(meta.videos)
+        XCTAssertFalse(repo.isCachedFullMetadata(id: "tt8889990"))
+
+        await StremioManifestDataCache.shared.setSessionForTesting(nil)
+        await StremioManifestDataCache.shared.clear()
+    }
 }

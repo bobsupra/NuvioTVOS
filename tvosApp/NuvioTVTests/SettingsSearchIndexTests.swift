@@ -1,0 +1,277 @@
+import XCTest
+@testable import NuvioTV
+
+/// Search in Settings: its list has every setting of `SettingsView.swift`, every page it can
+/// open is wired, and a query finds a setting by its name or by what it does, in the app's
+/// language or English, without caring about case, diacritics or one typo.
+final class SettingsSearchIndexTests: XCTestCase {
+    private static let regenerate = "run python3 scripts/generate_settings_search_index.py"
+
+    private func bundledIndex() throws -> SettingsSearchIndex {
+        try XCTUnwrap(SettingsSearchIndex.load(from: Bundle(for: SettingsSearchNavigator.self)),
+                      "SettingsSearchIndex.json isn't in the app or doesn't decode: \(Self.regenerate)")
+    }
+
+    private func settingsSource() throws -> String {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV/Sources/UI/Settings/SettingsView.swift")
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    /// Title keys of the rows and groups the list is built from, read the way the script reads them.
+    private func titleKeys(in source: String) throws -> Set<String> {
+        let code = source.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+        let string = #""(?:[^"\\\n]|\\.)*""#
+        let rows = "SettingsToggleRow|SettingsOptionRow|SettingsChoiceRow|SettingsStepperRow|SettingsTextFieldRow|SettingsNativeTextFieldRow|SettingsActionRow|SettingsGroup"
+            + "|SubtitleColorRow|TopShelfChipButton|CollectionsGlassButton|SMBRowButton|SettingsInfoRow|stepRow"
+        let patterns = [
+            #"(?<![A-Za-z0-9_.])(?:"# + rows + #")\(\s*title:\s*L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*"# + string + #"\s*\)\s*[,)]"#,
+            #"(?<![A-Za-z0-9_.])SettingsFeatureSummaryCard\(\s*featureName:\s*L10n\.string\(\s*"([^"]+)"\s*,\s*fallback:\s*"# + string + #"\s*\)\s*[,)]"#,
+        ]
+        var keys = Set<String>()
+        for pattern in patterns {
+            let regex = try NSRegularExpression(pattern: pattern)
+            let range = NSRange(code.startIndex..., in: code)
+            for match in regex.matches(in: code, range: range) {
+                if let key = Range(match.range(at: 1), in: code) { keys.insert(String(code[key])) }
+            }
+        }
+        return keys
+    }
+
+    func testTheListHasEverySettingOfTheSource() throws {
+        let index = try bundledIndex()
+        let source = try settingsSource()
+        let inSource = try titleKeys(in: source)
+        let listed = Set(index.entries.compactMap(\.title)).union(index.excluded)
+        XCTAssertGreaterThan(inSource.count, 300)
+        XCTAssertEqual(inSource.subtracting(listed).sorted(), [], "settings missing from the search list: \(Self.regenerate)")
+        // Titles read the script's other ways (a condition's usual branch, a section's group
+        // per use) aren't in the plain pattern above, but must still be in the source.
+        let gone = listed.subtracting(inSource).filter { !source.contains("\"\($0)\"") }
+        XCTAssertEqual(gone.sorted(), [], "settings no longer in the source: \(Self.regenerate)")
+    }
+
+    func testAIOStreamsWindowSettingsAreListed() throws {
+        let aio = try bundledIndex().entries.filter { $0.pages == [.aioStreams] }
+        let titles = Set(aio.map(\.titleText))
+        for title in ["Start AIOStreams", "Start with Nuvio", "Use the AIOStreams Addon", "Update AIOStreams",
+                      "Keep the configuration page address", "Save to Nuvio Account", "Node.js memory limit"] {
+            XCTAssertTrue(titles.contains(title), "\(title) isn't in AIOStreams' page")
+        }
+        XCTAssertFalse(titles.contains("Done"), "a dialog's own button isn't a setting")
+    }
+
+    func testAServerEditorsSettingsAreListedOncePerSection() throws {
+        let index = try bundledIndex()
+        let connections = index.entries.filter { $0.title == "usenet_connections" }
+        XCTAssertEqual(connections.count, 1)
+        XCTAssertEqual(connections.first?.focus?.titleText, "Add Server")
+        XCTAssertEqual(connections.first.map(index.path(of:)), ["Integrations", "Usenet", "Edit Server", "Connection"])
+        let serverURL = index.entries.filter { $0.title == "jellyfin_server_url" }
+        XCTAssertEqual(Set(serverURL.compactMap(\.focus?.groupText)), ["Jellyfin", "Emby"])
+    }
+
+    func testEveryEntryHasACategoryAndEveryPageOpens() throws {
+        let index = try bundledIndex()
+        let source = try settingsSource()
+        for entry in index.entries {
+            XCTAssertNotNil(entry.settingsCategory, "\(entry.titleText): unknown category \(entry.category)")
+        }
+        for page in SettingsSearchPage.allCases {
+            XCTAssertNotNil(index.pageInfo(page), "\(page): no row opens it in the list")
+            XCTAssertTrue(source.contains(".settingsSearchPage(.\(page.rawValue), isPresented:"),
+                          "\(page): its presenter has no .settingsSearchPage")
+        }
+    }
+
+    func testTheRealListFindsASettingByItsEnglishName() throws {
+        let results = SettingsSearchEngine.results(for: "ass ssa", in: try bundledIndex())
+        XCTAssertEqual(results.first?.entry.titleText, "ASS/SSA Override")
+        XCTAssertEqual(results.first?.entry.settingsCategory, .playback)
+    }
+
+    func testTheRealListFindsLiveTVByIPTVAliases() throws {
+        let index = try bundledIndex()
+        for query in ["iptv", "m3u", "xtream", "stalker", "epg"] {
+            let results = SettingsSearchEngine.results(for: query, in: index)
+            XCTAssertEqual(results.first?.entry.titleText, "Live TV", "expected Live TV first for '\(query)'")
+            XCTAssertEqual(results.first?.entry.settingsCategory, .appearance)
+        }
+        let iptvResults = SettingsSearchEngine.results(for: "iptv", in: index).map(\.entry.titleText)
+        XCTAssertTrue(iptvResults.contains("Show Live TV on Home"))
+        XCTAssertTrue(iptvResults.contains("Show Live TV Row on Home"))
+    }
+
+    func testTheRealListFindsSettingsByCommonSynonymsAndMissingGroupNames() throws {
+        let index = try bundledIndex()
+        XCTAssertEqual(SettingsSearchEngine.results(for: "oled", in: index).first?.entry.titleText, "AMOLED Mode")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "fps", in: index).first?.entry.titleText, "Frame Rate Matching")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "speech", in: index).first?.entry.titleText, "Generated Subtitles (English)")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "xray", in: index).first?.entry.titleText, "InSight Sections")
+        XCTAssertEqual(SettingsSearchEngine.results(for: "samba", in: index).first?.entry.titleText, "Add Server")
+        let jellyfinFirst = SettingsSearchEngine.results(for: "jellyfin", in: index).first?.entry
+        XCTAssertEqual(jellyfinFirst?.titleText, "Add Server")
+        XCTAssertEqual(jellyfinFirst?.groupText, "Jellyfin")
+        let embyFirst = SettingsSearchEngine.results(for: "emby", in: index).first?.entry
+        XCTAssertEqual(embyFirst?.titleText, "Add Server")
+        XCTAssertEqual(embyFirst?.groupText, "Emby")
+        XCTAssertTrue(SettingsSearchEngine.results(for: "cs3", in: index).map(\.entry.titleText).contains("CloudStream Plugins"))
+        XCTAssertTrue(SettingsSearchEngine.results(for: "nzb", in: index).map(\.entry.titleText).contains("Usenet"))
+    }
+
+    // MARK: Matching
+
+    private func index(_ entries: [[String: Any]]) throws -> SettingsSearchIndex {
+        let full = entries.map { entry -> [String: Any] in
+            var entry = entry
+            entry["kind"] = entry["kind"] ?? "toggle"
+            entry["category"] = entry["category"] ?? "Playback"
+            entry["pages"] = entry["pages"] ?? []
+            return entry
+        }
+        let data = try JSONSerialization.data(withJSONObject: ["entries": full, "pages": [:], "excluded": []])
+        return try JSONDecoder().decode(SettingsSearchIndex.self, from: data)
+    }
+
+    private func titles(_ query: String, _ index: SettingsSearchIndex) -> [String] {
+        SettingsSearchEngine.results(for: query, in: index).map(\.entry.titleText)
+    }
+
+    func testCaseAndDiacriticsDontCount() throws {
+        let list = try index([["titleText": "Přehrávač zvuku"], ["titleText": "Titulky"]])
+        XCTAssertEqual(titles("PREHRAVAC", list), ["Přehrávač zvuku"])
+        XCTAssertEqual(titles("zvuk", list), ["Přehrávač zvuku"])
+    }
+
+    func testADescriptionFindsASettingByWhatItDoes() throws {
+        let list = try index([
+            ["titleText": "Hide Description", "subtitleText": "Hide the file name and description details"],
+            ["titleText": "Card Size"],
+        ])
+        XCTAssertEqual(titles("file name", list), ["Hide Description"])
+    }
+
+    func testOneTypoInALongerWordIsForgiven() throws {
+        let list = try index([["titleText": "ASS/SSA Override"], ["titleText": "Player Engine"]])
+        XCTAssertEqual(titles("overide", list), ["ASS/SSA Override"])
+        XCTAssertEqual(titles("engnie", list), ["Player Engine"])
+        XCTAssertEqual(titles("xyz", list), [])
+    }
+
+    func testEveryWordOfTheQueryMustMatch() throws {
+        let list = try index([["titleText": "Hide Description"], ["titleText": "Hide File Size"]])
+        XCTAssertEqual(titles("hide size", list), ["Hide File Size"])
+        XCTAssertEqual(titles("hide zzz", list), [])
+    }
+
+    func testATitleMatchComesBeforeADescriptionMatch() throws {
+        let list = try index([
+            ["titleText": "Stream List", "subtitleText": "How the description of a stream looks"],
+            ["titleText": "Hide Description"],
+        ])
+        XCTAssertEqual(titles("description", list), ["Hide Description", "Stream List"])
+    }
+
+    func testTheGroupAndPathAreSearchedToo() throws {
+        let list = try index([
+            ["titleText": "Enabled", "groupText": "Usenet", "category": "Integrations"],
+            ["titleText": "Enabled", "groupText": "Plex", "category": "Integrations"],
+        ])
+        let results = SettingsSearchEngine.results(for: "usenet", in: list)
+        XCTAssertEqual(results.map(\.entry.groupText), ["Usenet"])
+        XCTAssertEqual(results.first?.path.last, "Usenet")
+    }
+
+    func testKeywordsFindSettingsAndRankBetweenTitleAndDescription() throws {
+        let list = try index([
+            ["titleText": "Stream Options", "subtitleText": "Configure IPTV buffer settings"],
+            ["titleText": "Live TV", "subtitleText": "Show Live TV in navigation", "keywords": ["iptv", "xtream"]],
+            ["titleText": "IPTV Guide"],
+        ])
+        XCTAssertEqual(titles("iptv", list), ["IPTV Guide", "Live TV", "Stream Options"])
+        XCTAssertEqual(titles("xtreem", list), ["Live TV"])
+    }
+
+    func testASettingMatchedByKeywordRanksAheadOfItsGroup() throws {
+        let list = try index([
+            ["titleText": "Jellyfin", "kind": "group", "category": "Integrations"],
+            ["titleText": "Add Server", "groupText": "Jellyfin", "kind": "action", "category": "Integrations", "keywords": ["jellyfin"]],
+            ["titleText": "Server URL", "subtitleText": "URL of the Jellyfin server", "groupText": "Connection", "category": "Integrations"],
+        ])
+        XCTAssertEqual(titles("jellyfin", list), ["Add Server", "Jellyfin", "Server URL"])
+    }
+
+    // MARK: Going to a setting
+
+    @MainActor
+    func testAnEditorsSettingLandsOnTheRowThatAddsOneWithANote() throws {
+        let list = try index([[
+            "titleText": "Connections", "groupText": "Connection", "category": "Integrations", "kind": "stepper",
+            "editor": ["titleText": "Edit Server"],
+            "focus": ["titleText": "Add Server", "groupText": "Usenet"],
+        ]])
+        let entry = list.entries[0]
+        XCTAssertEqual(entry.anchorTitle, "Add Server")
+        XCTAssertEqual(entry.anchorGroup, "Usenet")
+        XCTAssertEqual(list.path(of: entry), ["Integrations", "Usenet", "Edit Server", "Connection"])
+        let navigator = SettingsSearchNavigator.shared
+        navigator.go(to: entry)
+        XCTAssertFalse(navigator.rowShown(title: "Connections", group: "Connection"))
+        XCTAssertTrue(navigator.rowShown(title: "Add Server", group: "Usenet"))
+        XCTAssertNotNil(navigator.notice)
+        navigator.cancel()
+    }
+
+    func testAnInfoRowLandsOnItsGroup() throws {
+        let list = try index([["titleText": "App Version", "groupText": "NuvioTV", "category": "About", "kind": "info"]])
+        XCTAssertNil(list.entries[0].anchorTitle)
+        XCTAssertEqual(SettingsSearchEngine.results(for: "version", in: list).first?.entry.titleText, "App Version")
+    }
+
+    @MainActor
+    func testTheSearchedRowTakesTheFocusAndOthersDont() throws {
+        let list = try index([["titleText": "Hide Description", "groupText": "Stream List"]])
+        let navigator = SettingsSearchNavigator.shared
+        navigator.go(to: list.entries[0])
+        XCTAssertTrue(navigator.isNavigating)
+        XCTAssertFalse(navigator.rowShown(title: "Hide Description", group: "Other Group"))
+        XCTAssertFalse(navigator.rowShown(title: "Card Size", group: "Stream List"))
+        XCTAssertTrue(navigator.rowShown(title: "Hide Description", group: "Stream List"))
+        XCTAssertNil(navigator.target)
+        XCTAssertTrue(navigator.returnsToResults)
+        navigator.cancel()
+        XCTAssertFalse(navigator.returnsToResults)
+    }
+
+    @MainActor
+    func testTheWaitForARowStartsWhenItsCategoryShows() async throws {
+        let list = try index([["titleText": "Performance Profile", "groupText": "Usenet", "category": "Integrations", "kind": "choice"]])
+        let navigator = SettingsSearchNavigator.shared
+        navigator.go(to: list.entries[0])
+        // Integrations is built lazily: a jump into it builds the whole of it, Usenet too.
+        XCTAssertTrue(navigator.isGoing(into: .integrations))
+        XCTAssertFalse(navigator.isGoing(into: .playback))
+        // A big category can take longer than the row's wait to show: the wait hasn't started.
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertNotNil(navigator.target)
+        navigator.categoryShown(.playback)
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertNotNil(navigator.target, "another category's rows don't start the wait")
+        navigator.categoryShown(.integrations)
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        XCTAssertNil(navigator.target)
+        XCTAssertNotNil(navigator.notice)
+        // The row shows a moment later after all: it takes the focus and the note goes.
+        XCTAssertTrue(navigator.isWaitingForRow)
+        XCTAssertTrue(navigator.rowShown(title: "Performance Profile", group: "Usenet"))
+        XCTAssertNil(navigator.notice)
+        XCTAssertFalse(navigator.rowShown(title: "Performance Profile", group: "Usenet"))
+        XCTAssertTrue(navigator.returnsToResults)
+        navigator.cancel()
+    }
+}

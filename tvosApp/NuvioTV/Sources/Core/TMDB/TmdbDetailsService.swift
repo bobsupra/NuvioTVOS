@@ -238,8 +238,7 @@ enum TmdbDetailsService {
     ) async -> T {
         if requestContext != nil { return await operation() }
         let store = defaults ?? ProfileSettings.current
-        let rawKey = ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: store)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedKey = Self.resolvedApiKey(in: store)
         let keys = [
             SettingsKey.tmdbUseTrailers, SettingsKey.tmdbUseArtwork,
             SettingsKey.tmdbUseBasicInfo, SettingsKey.tmdbUseDetails,
@@ -252,7 +251,7 @@ enum TmdbDetailsService {
             (key, (store.object(forKey: key) as? Bool) ?? (key != SettingsKey.tmdbApplyToHome))
         })
         let context = RequestContext(
-            apiKey: rawKey.isEmpty ? nil : rawKey,
+            apiKey: resolvedKey,
             isEnabled: (store.object(forKey: SettingsKey.tmdbEnabled) as? Bool) ?? false,
             language: TmdbMetadataLanguage.resolvedLanguage(in: store),
             flags: flags
@@ -291,12 +290,25 @@ enum TmdbDetailsService {
         return try await session.data(for: request)
     }
 
+    /// Optional build-time TMDB API key bundled via Info.plist (`TMDB_API_KEY`),
+    /// matching Android's `BuildConfig.TMDB_API_KEY` fallback across profiles.
+    static var bundledApiKey: String? {
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "TMDB_API_KEY") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !raw.hasPrefix("$(") else { return nil }
+        return raw
+    }
+
+    static func resolvedApiKey(in store: UserDefaults = ProfileSettings.current) -> String? {
+        let userKey = ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: store)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return userKey.isEmpty ? bundledApiKey : userKey
+    }
+
     static var currentApiKey: String? { apiKey }
     private static var apiKey: String? {
         if let requestContext { return requestContext.apiKey }
-        let key = ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: ProfileSettings.current)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return key.isEmpty ? nil : key
+        return resolvedApiKey(in: ProfileSettings.current)
     }
 
     private static var isEnabled: Bool {
@@ -815,8 +827,7 @@ enum TmdbDetailsService {
             return cached
         }
 
-        let key = ProviderCredentialStore.string(forKey: SettingsKey.tmdbApiKey, in: defaults)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            ?? apiKey ?? ""
+        let key = Self.resolvedApiKey(in: defaults) ?? apiKey ?? ""
         guard !key.isEmpty else { return nil }
 
         let requestedLang = defaults.string(forKey: SettingsKey.tmdbLanguage) ?? preferredLanguage

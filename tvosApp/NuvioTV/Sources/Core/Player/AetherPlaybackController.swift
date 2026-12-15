@@ -2853,7 +2853,6 @@ enum AetherDiscStartupWatchdogGracePolicy {
               dispatchedLoadGeneration == loadGeneration,
               let request,
               !request.isLiveStream,
-              !request.isSports,
               PlaybackSessionCoordinator.isWatchdogGraceEligibleURL(
                 request.videoURL,
                 localStreamSourceURL: localStreamSourceURL
@@ -3201,6 +3200,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     var onStartupProgressChanged: ((StartupProgress?) -> Void)?
     public var isAwaitingDisplaySwitch: Bool { engine.isAwaitingDisplaySwitch }
     public var onAwaitingDisplaySwitchChanged: ((Bool) -> Void)?
+    var onDynamicRangeStateChanged: (() -> Void)?
     private let startupProgressGenerationObserver = StartupProgressGenerationObserver()
     private var startupBenchmarkLoadOwner: StartupBenchmarkLoadOwner?
     private var adoptedLiveGeneration: UInt64?
@@ -4288,15 +4288,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let height = Int(engine.sourceVideoHeight > 0 ? engine.sourceVideoHeight : sourceProbe?.videoHeight ?? 0)
         let fpsVal = engine.sourceVideoFrameRate ?? sourceProbe?.videoFrameRate
         let fpsStr = fpsVal.map { String(format: "%.3f fps", $0) } ?? ""
-        let sourceRange = Self.dynamicRangeLabel(
-            engine.sourceVideoFormat,
+        let dynamicRangeInfo = Self.formattedDynamicRangeState(
+            engine.dynamicRangeState,
+            sourceFormat: engine.sourceVideoFormat,
             dolbyVisionProfile: engine.sourceDVProfile ?? sourceProbe?.dvProfile,
             compatID: engine.sourceDVBLCompatID
         )
-        let outputRange = Self.dynamicRangeLabel(engine.videoFormat, dolbyVisionProfile: nil)
-        let range = engine.sourceVideoFormat == engine.videoFormat
-            ? sourceRange
-            : "\(sourceRange) → \(outputRange)"
+        let sourceRange = dynamicRangeInfo.sourceLabel
+        let range = dynamicRangeInfo.range
         let selectedAudio = audioTracks.first(where: \.selected) ?? audioTracks.first
         let audioDetail = selectedAudio.map {
             $0.detail.isEmpty ? $0.title : $0.detail
@@ -4591,7 +4590,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     public var displayDebugLines: [String] {
         var lines = engine.displayDebugLines
-        let isDV = engine.effectiveVideoFormat == .dolbyVision || (engine.sourceVideoFormat == .dolbyVision && engine.videoFormat != .sdr)
+        let routeFormat = engine.dynamicRangeState.videoFormat
+        let isDV = engine.effectiveVideoFormat == .dolbyVision || (engine.sourceVideoFormat == .dolbyVision && routeFormat != .sdr)
         let dvProfile = engine.sourceDVProfile ?? sourceProbe?.dvProfile
         if isDV, dvProfile == 7 {
             if engine.isDualLayerOutputRouteActive {
@@ -5068,6 +5068,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$dynamicRangeState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, !self.isAwaitingEngineLoad else { return }
+                self.onDynamicRangeStateChanged?()
+            }
+            .store(in: &cancellables)
+
         Publishers.Merge(
             NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification),
             NotificationCenter.default.publisher(for: AVAudioSession.spatialPlaybackCapabilitiesChangedNotification)
@@ -5540,6 +5548,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         refreshSecondaryASSRenderer(for: tracks)
     }
 
+    private var activeASSDialogueFontScale: Double? {
+        guard activePlaybackRequest?.assMode == .scale else { return nil }
+        return SubtitleStyle.current.subScale
+    }
+
     private func refreshASSRenderer(for tracks: [TrackInfo]) {
         let selected = generatedSubtitleChannel == .primary
             ? nil
@@ -5567,7 +5580,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             activeASSHeader = header
             resetAISubtitleStartupHold()
             subtitleTranslationState.reset()
-            assCoordinator.activate(header: header, itemID: currentStreamKey)
+            assCoordinator.activate(
+                header: header,
+                itemID: currentStreamKey,
+                dialogueFontScale: activeASSDialogueFontScale
+            )
         }
         subtitleOverlayState.updateASS(renderer: assCoordinator.renderer, isActive: true)
     }
@@ -5597,7 +5614,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             secondaryASSCoordinator.deactivate()
             activeSecondaryASSTrackID = selected.id
             activeSecondaryASSHeader = header
-            secondaryASSCoordinator.activate(header: header, itemID: currentStreamKey)
+            secondaryASSCoordinator.activate(
+                header: header,
+                itemID: currentStreamKey,
+                dialogueFontScale: activeASSDialogueFontScale
+            )
         }
         subtitleOverlayState.updateSecondaryASS(renderer: secondaryASSCoordinator.renderer, isActive: true)
     }
@@ -6067,7 +6088,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             panelPresentsDV = AVPlayer.availableHDRModes.contains(.dolbyVision)
         }
 
-        let isLive = request.isLiveStream || request.isSports
+        let isLive = request.isLiveStream
         let preferDualLayerDolbyVision = ProfileSettings.current.bool(forKey: SettingsKey.preferDualLayerDolbyVision)
         if preferDualLayerDolbyVision {
             Task(priority: .utility) {
@@ -6103,6 +6124,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let upscalesLowResolutionVideo = upscaleConfig.upscalesLowResolutionVideo
         let upscaleScaler = upscaleConfig.scaler
         let upscalesFullHDVideo = upscaleConfig.upscalesFullHDVideo
+        let ewaLanczosChoice = ProfileSettings.current.string(forKey: SettingsKey.upscaleLanczosMode)
+        let ewaLanczos: EWALanczosSettings? = (upscalesLowResolutionVideo && upscaleScaler != .lineArt)
+            ? Self.resolvedEWALanczosSettings(choice: ewaLanczosChoice)
+            : nil
         let hdr10ToneMapChoice = ProfileSettings.current.string(forKey: SettingsKey.hdr10ToneMapTargetPeakNits)
         let videoProcessing = Self.resolvedVideoProcessingOptions(choice: hdr10ToneMapChoice)
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
@@ -6144,6 +6169,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             upscalesLowResolutionVideo: upscalesLowResolutionVideo,
             upscaleScaler: upscaleScaler,
             upscalesFullHDVideo: upscalesFullHDVideo,
+            ewaLanczos: ewaLanczos,
             videoProcessing: videoProcessing,
             matchContentEnabled: matchContent,
             panelIsInHDRMode: panelInHDR,
@@ -6381,6 +6407,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         if pendingSeekTask != nil {
             shouldResumeAfterSeek = true
+            // The queued seek owns the next transport transition. Playing here would
+            // restart the pre-seek position before the asynchronous seek reaches its target.
+            return
         }
         engine.play()
         if needsPostWakePlaybackVerification && hasReloadableSession {
@@ -6443,6 +6472,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let gen = loadGeneration
         pendingSeekTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            guard !Task.isCancelled, self.loadGeneration == gen else { return }
             await self.engine.seek(to: Double(targetMs) / 1000.0, exact: exact)
             guard !Task.isCancelled, self.loadGeneration == gen else { return }
             let resume = self.shouldResumeAfterSeek
@@ -6775,7 +6805,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     func applySubtitleStyle() {
-        // Host overlay owns styling.
+        guard let dialogueFontScale = activeASSDialogueFontScale else { return }
+        assCoordinator.setDialogueFontScale(dialogueFontScale)
+        secondaryASSCoordinator.setDialogueFontScale(dialogueFontScale)
     }
 
     /// Detaches a healthy, running live `AetherEngine` without stopping its transport
@@ -6934,7 +6966,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         sourceProbe = nil
     }
 
-    private static func dynamicRangeLabel(_ format: VideoFormat, dolbyVisionProfile: Int?, compatID: Int? = nil) -> String {
+    nonisolated private static func dynamicRangeLabel(_ format: VideoFormat, dolbyVisionProfile: Int?, compatID: Int? = nil) -> String {
         switch format {
         case .sdr: return "SDR"
         case .hdr10: return "HDR10/PQ"
@@ -6948,6 +6980,55 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 return "Dolby Vision P\(p)"
             }
             return "Dolby Vision"
+        }
+    }
+
+    nonisolated static func formattedDynamicRangeState(
+        _ state: VideoDynamicRangeState,
+        sourceFormat: VideoFormat,
+        dolbyVisionProfile: Int?,
+        compatID: Int? = nil
+    ) -> (sourceLabel: String, range: String) {
+        let sourceLabel = dynamicRangeLabel(
+            sourceFormat,
+            dolbyVisionProfile: dolbyVisionProfile,
+            compatID: compatID
+        )
+        let routeFormat = state.videoFormat
+        let outputLabel = dynamicRangeLabel(routeFormat, dolbyVisionProfile: nil)
+        let baseRange = sourceFormat == routeFormat
+            ? sourceLabel
+            : "\(sourceLabel) → \(outputLabel)"
+        switch state {
+        case .confirmed:
+            return (sourceLabel, baseRange)
+        case .unconfirmedSent:
+            return (sourceLabel, "\(baseRange) (unconfirmed)")
+        }
+    }
+
+    nonisolated static func sceneDynamicRangeLabel(
+        _ state: VideoDynamicRangeState,
+        isDolbyVisionSource: Bool
+    ) -> String {
+        let base: String
+        switch state.videoFormat {
+        case .hdr10Plus:
+            base = isDolbyVisionSource ? "Dolby Vision → HDR10+" : "HDR10+"
+        case .hdr10:
+            base = isDolbyVisionSource ? "Dolby Vision → HDR10" : "HDR10"
+        case .hlg:
+            base = isDolbyVisionSource ? "Dolby Vision → HLG" : "HLG"
+        case .sdr:
+            base = isDolbyVisionSource ? "Dolby Vision → SDR" : "SDR"
+        case .dolbyVision:
+            base = "Dolby Vision"
+        }
+        switch state {
+        case .confirmed:
+            return base
+        case .unconfirmedSent:
+            return "\(base) (Unconfirmed)"
         }
     }
 
@@ -7161,8 +7242,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     private func installRemoteCommands(_ center: MPRemoteCommandCenter) {
+        let isSharedRemoteCommandCenter = center === MPRemoteCommandCenter.shared()
         let action: @MainActor @Sendable (PlayerRemoteIntent) -> Void = { [weak self] intent in
             guard let self else { return }
+            transportTrace("source=MPRemoteCommand action intent=\(intent) center=\(isSharedRemoteCommandCenter ? "shared" : "session") state=\(self.engine.state) watchParty=\(self.watchPartyRemoteIntent != nil)")
             if let handler = self.watchPartyRemoteIntent { _ = handler(intent); return }
             if case .toggle = intent {
                 switch self.engine.state {
@@ -7285,6 +7368,24 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return (upscalesLowRes, scaler, upscalesFullHD)
     }
 
+    /// Resolves AetherEngine's optional EWA Lanczos upscaling settings from the stored preference.
+    nonisolated static func resolvedEWALanczosSettings(choice: String?) -> EWALanczosSettings? {
+        guard let trimmed = choice?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        switch trimmed {
+        case "ewaLanczos":
+            return EWALanczosSettings(filter: .ewaLanczos)
+        case "ewaLanczosSharp":
+            return EWALanczosSettings(filter: .ewaLanczosSharp)
+        case "ewaLanczos4Sharpest":
+            return EWALanczosSettings(filter: .ewaLanczos4Sharpest)
+        default:
+            return nil
+        }
+    }
+
     /// Inline live previews and multiview tiles keep upscaling off; skip zero-reconnect
     /// handoff when entering fullscreen on a stream that configured upscaling can process
     /// so `load()` can build the upscale stage.
@@ -7334,6 +7435,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         guard let status else { return nil }
         return formatUpscaleSummary(
             scaler: status.scaler,
+            ewaLanczos: status.ewaLanczos,
             mlScale: status.mlScale,
             sourceSize: status.sourceSize,
             targetSize: status.targetSize,
@@ -7344,6 +7446,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     nonisolated static func formatUpscaleSummary(
         scaler: UpscaleScaler,
+        ewaLanczos: EWALanczosSettings? = nil,
         mlScale: Float?,
         sourceSize: CGSize,
         targetSize: CGSize,
@@ -7358,7 +7461,16 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         case .lineArt:
             scalerName = "Anime4K"
         case .lanczos:
-            scalerName = "Lanczos-3"
+            switch ewaLanczos?.filter {
+            case .ewaLanczos:
+                scalerName = "EWA Lanczos"
+            case .ewaLanczosSharp:
+                scalerName = "EWA Lanczos Sharp"
+            case .ewaLanczos4Sharpest:
+                scalerName = "EWA Lanczos 4 Sharpest"
+            case nil:
+                scalerName = "Lanczos-3"
+            }
         case .automatic:
             scalerName = mlScale != nil ? "VT Super Res + MetalFX" : "MetalFX"
         }

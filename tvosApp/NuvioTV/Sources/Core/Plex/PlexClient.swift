@@ -12,6 +12,29 @@ struct PlexLibrary: Identifiable, Equatable {
     var changeMarker: String? = nil
 }
 
+/// One personal collection inside a Plex Media Server library section.
+struct PlexCollection: Identifiable, Equatable, Codable, Sendable {
+    var id: String { ratingKey }
+    let ratingKey: String
+    let key: String?
+    let title: String
+    let summary: String?
+    let thumb: String?
+    let art: String?
+    let childCount: Int?
+    let addedAt: Int64?
+    let updatedAt: Int64?
+    let smart: Bool
+    let subtype: String?
+    let libraryID: String
+    let libraryName: String
+
+    /// Changes when collection metadata or membership updates on Plex.
+    var changeMarker: String {
+        "\(updatedAt ?? 0)-\(addedAt ?? 0)-\(childCount ?? -1)"
+    }
+}
+
 /// One Plex Media Server the signed-in account can reach, as plex.tv's
 /// resources endpoint describes it.
 struct PlexResource: Equatable {
@@ -537,6 +560,123 @@ struct PlexClient {
         return (try JSONDecoder().decode(ItemsPayload.self, from: data).MediaContainer.Metadata ?? []).map(Self.mapItem)
     }
 
+    /// Lists all personal collections inside one library section.
+    func collections(libraryID: String, libraryName: String) async throws -> [PlexCollection] {
+        var all: [PlexCollection] = []
+        var start = 0
+        let pageSize = 200
+        for _ in 0..<50 {
+            try Task.checkCancellation()
+            let data = try await get(
+                "library/sections/\(libraryID)/collections",
+                query: [
+                    "X-Plex-Container-Start": String(start),
+                    "X-Plex-Container-Size": String(pageSize)
+                ]
+            )
+            let container = try JSONDecoder().decode(CollectionsPayload.self, from: data).MediaContainer
+            let metadata = container.Metadata ?? []
+            all.append(contentsOf: metadata.map { dto in
+                PlexCollection(
+                    ratingKey: dto.ratingKey,
+                    key: dto.key,
+                    title: dto.title ?? "",
+                    summary: dto.summary,
+                    thumb: dto.thumb,
+                    art: dto.art,
+                    childCount: dto.childCount,
+                    addedAt: dto.addedAt,
+                    updatedAt: dto.updatedAt,
+                    smart: dto.smart,
+                    subtype: dto.subtype,
+                    libraryID: libraryID,
+                    libraryName: libraryName
+                )
+            })
+            start += metadata.count
+            if metadata.isEmpty { break }
+            if let total = container.totalSize, start >= total { break }
+            if container.totalSize == nil, metadata.count < pageSize { break }
+        }
+        return all
+    }
+
+    /// Items inside one Plex collection in the order Plex returns them.
+    func collectionItems(ratingKey: String, key: String? = nil, maxItems: Int = 2000) async throws -> [PlexMediaItem] {
+        do {
+            let items = try await pagedCollectionItems(
+                path: "library/collections/\(ratingKey)/children",
+                baseQuery: [:],
+                maxItems: maxItems
+            )
+            if !items.isEmpty { return items }
+        } catch let error as ClientError where error.isUnauthorized {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if let fallback = Self.parsedCollectionKey(key) {
+                return try await pagedCollectionItems(
+                    path: fallback.path,
+                    baseQuery: fallback.query,
+                    maxItems: maxItems
+                )
+            }
+            throw error
+        }
+        if let fallback = Self.parsedCollectionKey(key),
+           fallback.path != "library/collections/\(ratingKey)/children" {
+            if let fallbackItems = try? await pagedCollectionItems(
+                path: fallback.path,
+                baseQuery: fallback.query,
+                maxItems: maxItems
+            ), !fallbackItems.isEmpty {
+                return fallbackItems
+            }
+        }
+        return []
+    }
+
+    private func pagedCollectionItems(
+        path: String,
+        baseQuery: [String: String],
+        maxItems: Int
+    ) async throws -> [PlexMediaItem] {
+        let maxItems = max(1, maxItems)
+        var all: [PlexMediaItem] = []
+        var start = 0
+        let pageSize = 200
+        for _ in 0...((maxItems - 1) / pageSize) {
+            try Task.checkCancellation()
+            var query = baseQuery
+            query["includeGuids"] = "1"
+            query["X-Plex-Container-Start"] = String(start)
+            query["X-Plex-Container-Size"] = String(pageSize)
+            let data = try await get(path, query: query)
+            let container = try JSONDecoder().decode(ItemsPayload.self, from: data).MediaContainer
+            let metadata = container.Metadata ?? []
+            all.append(contentsOf: metadata.map(Self.mapItem))
+            start += metadata.count
+            if metadata.isEmpty { break }
+            if let total = container.totalSize, start >= total { break }
+            if container.totalSize == nil, metadata.count < pageSize { break }
+            if all.count >= maxItems { break }
+        }
+        return Array(all.prefix(maxItems))
+    }
+
+    private static func parsedCollectionKey(_ key: String?) -> (path: String, query: [String: String])? {
+        guard let key = key?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty,
+              let components = URLComponents(string: key) else { return nil }
+        let rawPath = components.path.hasPrefix("/") ? String(components.path.dropFirst()) : components.path
+        guard !rawPath.isEmpty else { return nil }
+        var query: [String: String] = [:]
+        for item in components.queryItems ?? [] {
+            query[item.name] = item.value ?? ""
+        }
+        return (rawPath, query)
+    }
+
     /// Current resume position and watch count for one item, read live so a
     /// position saved by another Plex app since the last sync wins.
     func playbackState(ratingKey: String) async throws -> (viewOffsetMs: Int64?, viewCount: Int?) {
@@ -766,6 +906,72 @@ struct PlexClient {
     }
 
     // MARK: - Decoding
+
+    private struct CollectionsPayload: Decodable {
+        struct Container: Decodable {
+            let totalSize: Int?
+            let Metadata: [CollectionDTO]?
+        }
+        struct CollectionDTO: Decodable {
+            let ratingKey: String
+            let key: String?
+            let title: String?
+            let summary: String?
+            let thumb: String?
+            let art: String?
+            let childCount: Int?
+            let addedAt: Int64?
+            let updatedAt: Int64?
+            let smart: Bool
+            let subtype: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case ratingKey, key, title, summary, thumb, art
+                case childCount, addedAt, updatedAt, smart, subtype
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                if let str = try? c.decode(String.self, forKey: .ratingKey) {
+                    ratingKey = str
+                } else {
+                    ratingKey = String(try c.decode(Int64.self, forKey: .ratingKey))
+                }
+                key = try c.decodeIfPresent(String.self, forKey: .key)
+                title = try c.decodeIfPresent(String.self, forKey: .title)
+                summary = try c.decodeIfPresent(String.self, forKey: .summary)
+                thumb = try c.decodeIfPresent(String.self, forKey: .thumb)
+                art = try c.decodeIfPresent(String.self, forKey: .art)
+                childCount = Self.decodeInt(c, key: .childCount)
+                addedAt = Self.decodeInt64(c, key: .addedAt)
+                updatedAt = Self.decodeInt64(c, key: .updatedAt)
+                smart = Self.decodeBool(c, key: .smart)
+                subtype = try c.decodeIfPresent(String.self, forKey: .subtype)
+            }
+
+            private static func decodeInt(_ c: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) -> Int? {
+                if let v = try? c.decodeIfPresent(Int.self, forKey: key) { return v }
+                if let s = try? c.decodeIfPresent(String.self, forKey: key) { return Int(s) }
+                return nil
+            }
+
+            private static func decodeInt64(_ c: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) -> Int64? {
+                if let v = try? c.decodeIfPresent(Int64.self, forKey: key) { return v }
+                if let s = try? c.decodeIfPresent(String.self, forKey: key) { return Int64(s) }
+                return nil
+            }
+
+            private static func decodeBool(_ c: KeyedDecodingContainer<CodingKeys>, key: CodingKeys) -> Bool {
+                if let v = try? c.decodeIfPresent(Bool.self, forKey: key) { return v }
+                if let v = try? c.decodeIfPresent(Int.self, forKey: key) { return v != 0 }
+                if let s = try? c.decodeIfPresent(String.self, forKey: key) {
+                    return s == "1" || s.lowercased() == "true"
+                }
+                return false
+            }
+        }
+        let MediaContainer: Container
+    }
 
     private struct ItemsPayload: Decodable {
         struct Container: Decodable {

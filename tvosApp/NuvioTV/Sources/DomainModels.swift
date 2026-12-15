@@ -227,6 +227,7 @@ public class ProfileManager {
         try? ProfilePinStore.removePin(for: id)
         ProfileAccountLogins.remove(for: id)
         IPTVSourceStore.removeProfile(id)
+        WatchSessionLogStore.removeProfile(id)
     }
 
     public func updateProfileAvatar(id: String, avatarId: String) throws {
@@ -306,6 +307,7 @@ public class ProfileManager {
             // any login still waiting for it.
             ProfileAccountLogins.remove(for: removedId)
             IPTVSourceStore.removeProfile(removedId)
+            WatchSessionLogStore.removeProfile(removedId)
         }
         if let activeId = UserDefaults.standard.string(forKey: Self.activePinKey),
            profiles.contains(where: { $0.id == activeId }) {

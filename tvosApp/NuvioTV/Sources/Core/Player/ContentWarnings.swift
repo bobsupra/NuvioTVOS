@@ -96,6 +96,12 @@ enum DetailsParentalGuideSettings {
     }
 }
 
+enum PlayerParentalGuideSettings {
+    static func isEnabled(in settings: UserDefaults = ProfileSettings.current) -> Bool {
+        (settings.object(forKey: SettingsKey.playerShowParentalGuide) as? Bool) ?? true
+    }
+}
+
 actor ContentWarningsRepository {
     static let shared = ContentWarningsRepository()
 
