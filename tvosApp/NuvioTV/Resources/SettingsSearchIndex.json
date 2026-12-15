@@ -6267,7 +6267,6 @@
    "groupText": "Jellyfin",
    "keywords": [
     "jellyfin",
-    "emby",
     "media server",
     "self-hosted"
    ],
@@ -6283,7 +6282,6 @@
    "group": "emby_group_title",
    "groupText": "Emby",
    "keywords": [
-    "jellyfin",
     "emby",
     "media server",
     "self-hosted"

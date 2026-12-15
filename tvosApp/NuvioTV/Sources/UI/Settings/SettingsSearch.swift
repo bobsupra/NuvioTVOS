@@ -84,6 +84,7 @@ struct SettingsSearchEntry: Decodable, Hashable, Sendable, Identifiable {
     }
 
     var settingsCategory: SettingsCategory? { SettingsCategory(rawValue: category) }
+    var isAside: Bool { kind == .group || kind == .info }
 
     /// The title as the row shows it, in the app's language.
     var localizedTitle: String { Self.text(title, titleText) }
@@ -211,8 +212,8 @@ enum SettingsSearchEngine {
         found.sort {
             if $0.score != $1.score { return $0.score > $1.score }
             // A setting before its group or a value shown, then the shorter title.
-            let lhsAside = $0.entry.kind == .group || $0.entry.kind == .info
-            let rhsAside = $1.entry.kind == .group || $1.entry.kind == .info
+            let lhsAside = $0.entry.isAside
+            let rhsAside = $1.entry.isAside
             if lhsAside != rhsAside { return rhsAside }
             return $0.entry.localizedTitle.count < $1.entry.localizedTitle.count
         }
@@ -225,6 +226,7 @@ enum SettingsSearchEngine {
         let description: [String]
         let place: [String]
         let keywords: [String]
+        let isAside: Bool
 
         init(entry: SettingsSearchEntry, path: [String]) {
             func both(_ key: String?, _ fallback: String?) -> String {
@@ -237,6 +239,7 @@ enum SettingsSearchEngine {
             description = SearchText.words(both(entry.subtitle, entry.subtitleText))
             place = SearchText.words(path.joined(separator: " ") + " " + both(entry.group, entry.groupText))
             keywords = SearchText.words((entry.keywords ?? []).joined(separator: " "))
+            isAside = entry.isAside
         }
 
         /// The score of a match, or nil when one of the words isn't found.
@@ -245,9 +248,10 @@ enum SettingsSearchEngine {
             for (index, word) in words.enumerated() {
                 var best = 0
                 if title.first?.hasPrefix(word) == true, index == 0 {
-                    best = 120
+                    // Groups and info rows tie with keyword matches so actionable settings rank ahead.
+                    best = isAside ? 60 : 120
                 } else if title.contains(where: { $0.hasPrefix(word) }) {
-                    best = 100
+                    best = isAside ? 60 : 100
                 } else if keywords.contains(where: { $0.hasPrefix(word) }) {
                     best = 60
                 } else if description.contains(where: { $0.hasPrefix(word) }) {

@@ -114,8 +114,12 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertEqual(SettingsSearchEngine.results(for: "speech", in: index).first?.entry.titleText, "Generated Subtitles (English)")
         XCTAssertEqual(SettingsSearchEngine.results(for: "xray", in: index).first?.entry.titleText, "InSight Sections")
         XCTAssertEqual(SettingsSearchEngine.results(for: "samba", in: index).first?.entry.titleText, "Add Server")
-        XCTAssertEqual(SettingsSearchEngine.results(for: "jellyfin", in: index).first?.entry.titleText, "Add Server")
-        XCTAssertEqual(SettingsSearchEngine.results(for: "emby", in: index).first?.entry.titleText, "Add Server")
+        let jellyfinFirst = SettingsSearchEngine.results(for: "jellyfin", in: index).first?.entry
+        XCTAssertEqual(jellyfinFirst?.titleText, "Add Server")
+        XCTAssertEqual(jellyfinFirst?.groupText, "Jellyfin")
+        let embyFirst = SettingsSearchEngine.results(for: "emby", in: index).first?.entry
+        XCTAssertEqual(embyFirst?.titleText, "Add Server")
+        XCTAssertEqual(embyFirst?.groupText, "Emby")
         XCTAssertTrue(SettingsSearchEngine.results(for: "cs3", in: index).map(\.entry.titleText).contains("CloudStream Plugins"))
         XCTAssertTrue(SettingsSearchEngine.results(for: "nzb", in: index).map(\.entry.titleText).contains("Usenet"))
     }
@@ -191,6 +195,15 @@ final class SettingsSearchIndexTests: XCTestCase {
         ])
         XCTAssertEqual(titles("iptv", list), ["IPTV Guide", "Live TV", "Stream Options"])
         XCTAssertEqual(titles("xtreem", list), ["Live TV"])
+    }
+
+    func testASettingMatchedByKeywordRanksAheadOfItsGroup() throws {
+        let list = try index([
+            ["titleText": "Jellyfin", "kind": "group", "category": "Integrations"],
+            ["titleText": "Add Server", "groupText": "Jellyfin", "kind": "action", "category": "Integrations", "keywords": ["jellyfin"]],
+            ["titleText": "Server URL", "subtitleText": "URL of the Jellyfin server", "groupText": "Connection", "category": "Integrations"],
+        ])
+        XCTAssertEqual(titles("jellyfin", list), ["Add Server", "Jellyfin", "Server URL"])
     }
 
     // MARK: Going to a setting

@@ -107,8 +107,9 @@ PAGE_TITLES = {
 }
 
 # Synonyms, abbreviations, and related terms not present in visible row/group text.
-# Keyed by title localization key (or `titleText` when `title` is None).
-KEYWORDS: dict[str, list[str]] = {
+# Keyed by `(title key, group key)` when shared across `SECTION_GROUPS`, or by title
+# localization key (`titleText` when `title` is None).
+KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     # Live TV / IPTV
     "nav_live_tv": ["iptv", "livetv", "m3u", "m3u8", "xtream", "stalker", "epg", "xmltv", "tv guide", "live channels"],
     "iptv_show_home_row": ["iptv", "livetv", "m3u", "m3u8", "xtream", "stalker", "epg", "portal", "vod", "channels"],
@@ -140,6 +141,8 @@ KEYWORDS: dict[str, list[str]] = {
     "tvos_settings_details_parental_guide": ["age rating", "content warning", "advisory", "kids"],
     "tvos_settings_episode_spoilers": ["blur", "unwatched"],
     # Integrations
+    ("jellyfin_add_server", "jellyfin_group_title"): ["jellyfin", "media server", "self-hosted"],
+    ("jellyfin_add_server", "emby_group_title"): ["emby", "media server", "self-hosted"],
     "jellyfin_add_server": ["jellyfin", "emby", "media server", "self-hosted"],
     "smb_group_title": ["samba", "cifs", "network share", "lan"],
     "smb_add_server": ["smb", "samba", "cifs", "nas", "network share", "lan"],
@@ -523,7 +526,11 @@ def build(source: str) -> dict:
             name = EDITORS[editor_of[owner.name]]["name"]
             entry["editor"] = {"title": name[0], "titleText": name[1]}
             entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
-        if keywords := KEYWORDS.get(title[0] or title[1]):
+        keywords = (
+            KEYWORDS.get((title[0] or title[1], group_title[0] or group_title[1]))
+            if group_title else None
+        ) or KEYWORDS.get(title[0] or title[1])
+        if keywords:
             entry["keywords"] = keywords
 
         call_text = source[c.args[0]: c.end + 1]
@@ -608,7 +615,11 @@ def build(source: str) -> dict:
             name = EDITORS[editor_of[owner.name]]["name"]
             entry["editor"] = {"title": name[0], "titleText": name[1]}
             entry["_opener"] = EDITORS[editor_of[owner.name]]["opener"]
-        if keywords := KEYWORDS.get(title[0] or title[1]):
+        keywords = (
+            KEYWORDS.get((title[0] or title[1], group_title[0] or group_title[1]))
+            if group_title else None
+        ) or KEYWORDS.get(title[0] or title[1])
+        if keywords:
             entry["keywords"] = keywords
         ident = (entry["title"], "group", tuple(entry["pages"]), entry["category"], entry.get("editor", {}).get("title"))
         if ident not in seen:
