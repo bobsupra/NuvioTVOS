@@ -131,6 +131,7 @@ struct NuvioLoginView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(height: 120)
+                .overlay { SeasonalWordmarkHat() }
                 .accessibilityLabel("Nuvio")
 
             AuthTagline(text: L10n.string("auth_qr_tagline", fallback: "Watch your library, anywhere"))

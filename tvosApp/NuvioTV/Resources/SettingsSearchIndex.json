@@ -406,6 +406,17 @@
    "category": "Appearance",
    "group": "appearance_nuvio_android_tv_styling",
    "groupText": "Nuvio Android TV Styling",
+   "kind": "toggle",
+   "pages": [],
+   "subtitle": "tvos_settings_seasonal_effects_subtitle",
+   "subtitleText": "A Christmas hat on the Nuvio logo and light snow on Home, from 1 December to 6 January. Kept on this Apple TV.",
+   "title": "tvos_settings_seasonal_effects",
+   "titleText": "Seasonal Effects"
+  },
+  {
+   "category": "Appearance",
+   "group": "appearance_nuvio_android_tv_styling",
+   "groupText": "Nuvio Android TV Styling",
    "kind": "option",
    "pages": [],
    "title": "tvos_settings_app_icon",

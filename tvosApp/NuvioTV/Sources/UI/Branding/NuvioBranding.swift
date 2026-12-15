@@ -155,13 +155,18 @@ struct LaunchSplashOverlay: View {
     static let wordmarkFirstFrame: CGFloat = 30
     static let lastFrame: CGFloat = 72
 
-    /// The animation with only the layers that draw the name.
+    /// The animation with only the layers that draw the name, and the seasonal hat when it has
+    /// one (`NuvioSeason.animationDataWithHat`).
     static func wordmarkAnimationData(from data: Data) -> Data? {
         guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let layers = json["layers"] as? [[String: Any]] else { return nil }
-        let nameLayers = layers.filter { wordmarkLayerNames.contains($0["nm"] as? String ?? "") }
-        guard nameLayers.count == wordmarkLayerNames.count else { return nil }
-        json["layers"] = nameLayers
+        let kept = layers.filter {
+            let name = $0["nm"] as? String ?? ""
+            return wordmarkLayerNames.contains(name) || name == NuvioSeason.hatLayerName
+        }
+        guard kept.filter({ wordmarkLayerNames.contains($0["nm"] as? String ?? "") }).count
+            == wordmarkLayerNames.count else { return nil }
+        json["layers"] = kept
         return try? JSONSerialization.data(withJSONObject: json)
     }
 
@@ -170,6 +175,10 @@ struct LaunchSplashOverlay: View {
     /// Read once: the splash belongs to this launch.
     private let nuvioBranding = NuvioBranding.isOn
     private let icon = NuvioBranding.appIcon
+    private let seasonalHat = NuvioSeason.showsHat(
+        enabled: UserDefaults.standard.bool(forKey: NuvioSeason.key),
+        date: Date()
+    )
 
     private static let banner: UIImage? = {
         guard let path = Bundle.main.path(forResource: "NuvioLaunchBanner", ofType: "png") else { return nil }
@@ -275,28 +284,49 @@ struct LaunchSplashOverlay: View {
         return try? JSONSerialization.data(withJSONObject: json)
     }
 
-    /// The whole animation with the symbol in the chosen icon's colours.
-    private static func logoAnimation(for icon: NuvioAppIcon) -> LottieAnimation? {
-        if let cached = logoAnimations[icon] { return cached }
+    /// The animation's data, with the seasonal hat when it is worn.
+    private static func animationData(hat: Bool) -> Data? {
         guard let data = animationData else { return nil }
+        return hat ? NuvioSeason.animationDataWithHat(from: data) ?? data : data
+    }
+
+    /// The whole animation with the symbol in the chosen icon's colours.
+    private static func logoAnimation(for icon: NuvioAppIcon, hat: Bool) -> LottieAnimation? {
+        let key = "\(icon.rawValue)|\(hat)"
+        if let cached = animations[key] { return cached }
+        guard let data = animationData(hat: hat) else { return nil }
         let coloured = symbolColours(for: icon).flatMap { recolouredAnimationData(from: data, colours: $0) } ?? data
         let animation = try? LottieAnimation.from(data: coloured)
-        logoAnimations[icon] = animation
+        animations[key] = animation
         return animation
     }
 
-    @MainActor private static var logoAnimations: [NuvioAppIcon: LottieAnimation] = [:]
+    /// The name alone.
+    private static func wordmarkAnimation(hat: Bool) -> LottieAnimation? {
+        let key = "wordmark|\(hat)"
+        if let cached = animations[key] { return cached }
+        let animation = animationData(hat: hat)
+            .flatMap(wordmarkAnimationData(from:))
+            .flatMap { try? LottieAnimation.from(data: $0) }
+        animations[key] = animation
+        return animation
+    }
 
-    private static let wordmarkAnimation: LottieAnimation? = animationData
-        .flatMap(wordmarkAnimationData(from:))
-        .flatMap { try? LottieAnimation.from(data: $0) }
+    @MainActor private static var animations: [String: LottieAnimation] = [:]
+
+    /// Whether Lottie can read this animation data.
+    static func canPlay(_ data: Data) -> Bool {
+        (try? LottieAnimation.from(data: data)) != nil
+    }
 
     private var kind: Kind {
         let nameOnly = !nuvioBranding
         return Self.kind(
             nuvioBranding: nuvioBranding,
             reduceMotion: reduceMotion,
-            hasAnimation: (nameOnly ? Self.wordmarkAnimation : Self.logoAnimation(for: icon)) != nil
+            hasAnimation: (nameOnly
+                ? Self.wordmarkAnimation(hat: seasonalHat)
+                : Self.logoAnimation(for: icon, hat: seasonalHat)) != nil
         )
     }
 
@@ -331,7 +361,8 @@ struct LaunchSplashOverlay: View {
                 case .logoAnimation:
                     ZStack {
                         Self.animationBackground
-                        LottieView(animation: Self.logoAnimation(for: icon))
+                        // The seasonal hat, when worn, is part of the animation.
+                        LottieView(animation: Self.logoAnimation(for: icon, hat: seasonalHat))
                             .resizable()
                             .playing(loopMode: .playOnce)
                             .frame(width: Self.animationSide, height: Self.animationSide)
@@ -340,7 +371,7 @@ struct LaunchSplashOverlay: View {
                 case .wordmarkAnimation:
                     ZStack {
                         Color("SplashScreenBackground")
-                        LottieView(animation: Self.wordmarkAnimation)
+                        LottieView(animation: Self.wordmarkAnimation(hat: seasonalHat))
                             .resizable()
                             .playing(.fromFrame(Self.wordmarkFirstFrame, toFrame: Self.lastFrame, loopMode: .playOnce))
                             .frame(width: Self.wordmarkSide, height: Self.wordmarkSide)
@@ -351,6 +382,7 @@ struct LaunchSplashOverlay: View {
                         Image(uiImage: banner)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
+                            .overlay { if seasonalHat { StillChristmasHat() } }
                     }
                 case .wordmark:
                     // The app's own launch screen: the wordmark fitted to
@@ -360,6 +392,7 @@ struct LaunchSplashOverlay: View {
                         Image("SplashScreenLegacy")
                             .resizable()
                             .aspectRatio(contentMode: .fit)
+                            .overlay { if seasonalHat { StillChristmasHat(nameOnly: true) } }
                     }
                 }
             }
@@ -382,6 +415,232 @@ struct LaunchSplashOverlay: View {
                 }
                 if waitedForApp { try? await Task.sleep(for: LaunchSplashGate.settleAfterCover) }
                 withAnimation(.easeOut(duration: 0.35)) { visible = false }
+            }
+        }
+    }
+}
+
+enum NuvioSeason {
+    static let key = "nuvio.tv.device.seasonalEffects"
+
+    static func isChristmas(_ date: Date, timeZone: TimeZone = .autoupdatingCurrent) -> Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.month, .day], from: date)
+        return parts.month == 12 || (parts.month == 1 && (parts.day ?? 31) <= 6)
+    }
+
+    /// The animation's frame at which the name's "n" is drawn, in both the whole animation and
+    /// the name alone, which plays the same frames from 30. The hat fades in from here.
+    static let hatFirstFrame: CGFloat = 51
+    /// The hat's fade in, in frames: 0.2 s at the animation's 60 frames a second.
+    static let hatFadeFrames: CGFloat = 12
+    static let hatLayerName = "Seasonal hat"
+
+    /// A still wordmark image, in its own units, and the hat on its "n".
+    struct WordmarkHat: Equatable {
+        let imageSize: CGSize
+        /// The box of the "n" in the image.
+        let letter: CGRect
+        let center: CGPoint
+        let scale: CGFloat
+
+        /// NuvioWordmark, the symbol and the name, shown with Nuvio Branding on. Its "n" is the
+        /// animation's "N" glyph at the same size, so the hat sits where the hat layer does.
+        static let nuvio = WordmarkHat(
+            imageSize: CGSize(width: 1085, height: 344),
+            letter: CGRect(x: 380, y: 96, width: 135, height: 124),
+            center: CGPoint(x: 438, y: 63),
+            scale: 0.758
+        )
+        /// BrandWordmark, the name alone, shown on the sign-in screen with Nuvio Branding off.
+        static let brand = WordmarkHat(
+            imageSize: CGSize(width: 278, height: 66),
+            letter: CGRect(x: 3, y: 6, width: 51, height: 52),
+            center: CGPoint(x: 24.9, y: -7.5),
+            scale: 0.2855
+        )
+    }
+
+    /// The hat's centre and scale on the wordmark drawn to fit `size`, as `scaledToFit` draws it.
+    static func wordmarkHatPlacement(_ hat: WordmarkHat = .nuvio, in size: CGSize) -> (center: CGPoint, scale: CGFloat) {
+        let image = hat.imageSize
+        let fit = min(size.width / image.width, size.height / image.height)
+        let left = (size.width - image.width * fit) / 2
+        let top = (size.height - image.height * fit) / 2
+        return (CGPoint(x: left + hat.center.x * fit, y: top + hat.center.y * fit), hat.scale * fit)
+    }
+
+    /// The Nuvio logo wears the hat in the season with the switch on, with or without Nuvio
+    /// Branding: the name alone, shown with Branding off, is the logo most people see.
+    static func showsHat(enabled: Bool, date: Date) -> Bool {
+        enabled && isChristmas(date)
+    }
+
+    /// The launch animation with the hat added as a layer of the "N", from `hatFirstFrame`.
+    ///
+    /// The hat is part of the animation, so Core Animation draws it with the letters, in step
+    /// with them, while the app's main thread builds Home. Drawn over the animation by SwiftUI,
+    /// it had to wait for the main thread and on the Apple TV could miss the splash altogether.
+    /// As a child of the "N" it moves and scales with the letter, in the whole animation and in
+    /// the name alone. The file itself is not changed: the hat is added to this launch's copy.
+    static func animationDataWithHat(from data: Data) -> Data? {
+        guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var layers = json["layers"] as? [[String: Any]],
+              let n = layers.first(where: { $0["nm"] as? String == "N" }),
+              let nIndex = n["ind"] as? Int else { return nil }
+        let nextIndex = (layers.compactMap { $0["ind"] as? Int }.max() ?? 0) + 1
+        let lastFrame = (json["op"] as? Double) ?? 72
+        // On top of the letters.
+        layers.insert(hatLayer(index: nextIndex, parent: nIndex, lastFrame: lastFrame), at: 0)
+        json["layers"] = layers
+        return try? JSONSerialization.data(withJSONObject: json)
+    }
+
+    /// The hat as a Lottie shape layer: a red cap with a white brim and pom-pom, drawn in a
+    /// 234 by 150 box, turned 13° and set on the "n". Its place is in the "N" layer's own
+    /// coordinates, where the letter ends centred at the canvas' middle.
+    private static func hatLayer(index: Int, parent: Int, lastFrame: Double) -> [String: Any] {
+        func value(_ v: Any) -> [String: Any] { ["a": 0, "k": v] }
+        func group(_ name: String, _ items: [[String: Any]]) -> [String: Any] {
+            let transform: [String: Any] = [
+                "ty": "tr", "p": value([0, 0]), "a": value([0, 0]), "s": value([100, 100]),
+                "r": value(0), "o": value(100), "sk": value(0), "sa": value(0),
+            ]
+            return ["ty": "gr", "nm": name, "it": items + [transform]]
+        }
+        let white: [String: Any] = ["ty": "fl", "c": value([1, 1, 1, 1]), "o": value(100), "r": 1]
+        // The cap: two curves from the brim's left end to the pom-pom and back to the brim.
+        let cap: [String: Any] = [
+            "ty": "sh",
+            "ks": value([
+                "c": true,
+                "v": [[38, 112], [212, 106], [157, 74], [177, 120]],
+                "i": [[0, 0], [-50.67, -126.67], [17.33, 0.67], [0, 0]],
+                "o": [[65.33, -130.67], [-19.33, -20.67], [0, 0], [0, 0]],
+            ] as [String: Any]),
+        ]
+        let capFill: [String: Any] = [
+            "ty": "gf", "o": value(100), "r": 1, "t": 1,
+            "s": value([65, 35]), "e": value([145, 129]),
+            "g": ["p": 2, "k": value([0, 1, 0, 0, 1, 0.65, 0.02, 0.08])] as [String: Any],
+        ]
+        let brim: [String: Any] = ["ty": "rc", "d": 1, "p": value([107, 120.5]), "s": value([168, 45]), "r": value(22)]
+        let pomPom: [String: Any] = ["ty": "el", "d": 1, "p": value([210, 108]), "s": value([44, 44])]
+        let fadeIn: [String: Any] = [
+            "a": 1,
+            "k": [
+                ["t": Double(hatFirstFrame), "s": [0], "o": ["x": [0.42], "y": [0]], "i": ["x": [1], "y": [1]]],
+                ["t": Double(hatFirstFrame + hatFadeFrames), "s": [100]],
+            ],
+        ]
+        return [
+            "ddd": 0, "ind": index, "ty": 4, "nm": hatLayerName, "parent": parent, "sr": 1, "ao": 0,
+            "ip": Double(hatFirstFrame), "op": lastFrame, "st": 0, "bm": 0,
+            "ks": [
+                "o": fadeIn,
+                "r": value(-13),
+                "p": value([-104, -109, 0]),
+                "a": value([117, 75, 0]),
+                "s": value([75.8, 75.8, 100]),
+            ] as [String: Any],
+            // Drawn top to bottom: the pom-pom over the brim over the cap.
+            "shapes": [
+                group("Pom-pom", [pomPom, white]),
+                group("Brim", [brim, white]),
+                group("Cap", [cap, capFill]),
+            ],
+        ]
+    }
+}
+
+/// The seasonal hat on a still splash, the banner or the wordmark shown with Reduce Motion on.
+/// It shows at once, with nothing to keep in step. The animated splashes have the hat inside the
+/// animation (`NuvioSeason.animationDataWithHat`), drawn the same way.
+/// The hat in the hat layer's own coordinates: a 234 by 150 box centred on its anchor.
+private struct ChristmasHatDrawing: View {
+    var body: some View {
+        Canvas { context, _ in
+            var cap = Path()
+            cap.move(to: CGPoint(x: 38, y: 112))
+            cap.addQuadCurve(to: CGPoint(x: 212, y: 106), control: CGPoint(x: 136, y: -84))
+            cap.addQuadCurve(to: CGPoint(x: 157, y: 74), control: CGPoint(x: 183, y: 75))
+            cap.addLine(to: CGPoint(x: 177, y: 120))
+            cap.closeSubpath()
+            context.fill(cap, with: .linearGradient(
+                Gradient(colors: [.red, Color(red: 0.65, green: 0.02, blue: 0.08)]),
+                startPoint: CGPoint(x: 65, y: 35), endPoint: CGPoint(x: 145, y: 129)))
+            context.fill(Path(roundedRect: CGRect(x: 23, y: 98, width: 168, height: 45),
+                              cornerRadius: 22), with: .color(.white))
+            context.fill(Path(ellipseIn: CGRect(x: 188, y: 86, width: 44, height: 44)), with: .color(.white))
+        }
+        .frame(width: 234, height: 150)
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+}
+
+private struct StillChristmasHat: View {
+    var nameOnly = false
+
+    var body: some View {
+        // Align the brim with the first letter in each finished wordmark.
+        ChristmasHatDrawing()
+            .scaleEffect(nameOnly ? 0.61 : 0.76)
+            .rotationEffect(.degrees(-13))
+            .offset(x: nameOnly ? -235 : -104, y: nameOnly ? -87 : -109)
+    }
+}
+
+/// The hat on the "n" of the still NuvioWordmark image, on the sign-in and profile loading
+/// screens. Lay it over the image after its frame, so it gets the image's size.
+struct SeasonalWordmarkHat: View {
+    var hat: NuvioSeason.WordmarkHat = .nuvio
+    @AppStorage(NuvioSeason.key, store: .standard) private var enabled = false
+
+    var body: some View {
+        if NuvioSeason.showsHat(enabled: enabled, date: Date()) {
+            GeometryReader { proxy in
+                let placement = NuvioSeason.wordmarkHatPlacement(hat, in: proxy.size)
+                ChristmasHatDrawing()
+                    .scaleEffect(placement.scale)
+                    .rotationEffect(.degrees(-13))
+                    .position(placement.center)
+            }
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+struct SeasonalHomeSnow: View {
+    @AppStorage(NuvioSeason.key, store: .standard) private var enabled = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        if enabled && !reduceMotion && phase == .active {
+            TimelineView(.everyMinute) { clock in
+                if NuvioSeason.isChristmas(clock.date) {
+                    TimelineView(.animation(minimumInterval: 1.0 / 24)) { tick in
+                        Canvas { context, size in
+                            let time = tick.date.timeIntervalSinceReferenceDate
+                            for i in 0..<32 {
+                                let seed = Double(i)
+                                let progress = (time / (9 + Double(i % 7)) + seed * 0.37)
+                                    .truncatingRemainder(dividingBy: 1)
+                                let x = (seed + 0.5) * size.width / 32 + 14 * sin(time * 0.5 + seed)
+                                let y = progress * size.height - 6
+                                let diameter = CGFloat(2 + i % 4)
+                                let flake = CGRect(x: x, y: y, width: diameter, height: diameter)
+                                context.fill(Path(ellipseIn: flake), with: .color(.white.opacity(0.32 * (1 - progress))))
+                            }
+                        }
+                        .frame(maxHeight: 220)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .ignoresSafeArea()
+                    }
+                }
             }
         }
     }
