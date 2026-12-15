@@ -2447,25 +2447,30 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertTrue(showResult.allowAutomaticFallback)
     }
 
-    func testAutoEngineSelectsMPVForAnimeMetadata() {
-        let animeResult = PlaybackBackendPolicy.resolve(
-            .init(
-                urlString: "https://cdn.example/stream/12345.mkv",
-                separateAudioURL: nil,
-                streamName: "Jujutsu Kaisen",
-                streamDescription: "Episode 1",
-                filename: "Jujutsu.Kaisen.E01.mkv",
-                engineSetting: .auto,
-                requiresMPVAudioControls: false,
-                assMode: .off,
-                isAnime: true
+    func testAnimeMetadataAndASSScaleKeepAetherPrimaryInAuto() {
+        for (url, assMode) in [
+            ("https://cdn.example/stream/12345.mkv", PlaybackASSMode.off),
+            ("https://cdn.example/anime/stream/12345.mkv", PlaybackASSMode.scale)
+        ] {
+            let result = PlaybackBackendPolicy.resolve(
+                .init(
+                    urlString: url,
+                    separateAudioURL: nil,
+                    streamName: "Jujutsu Kaisen",
+                    streamDescription: "Episode 1",
+                    filename: "Jujutsu.Kaisen.E01.mkv",
+                    engineSetting: .auto,
+                    requiresMPVAudioControls: false,
+                    assMode: assMode,
+                    isAnime: true
+                )
             )
-        )
-        XCTAssertEqual(animeResult.backend, .mpv)
-        XCTAssertTrue(animeResult.reason.contains("Anime content detected"))
+            XCTAssertEqual(result.backend, .aether)
+            XCTAssertTrue(result.allowAutomaticFallback)
+        }
     }
 
-    func testAutoEngineSelectsMPVForAnimeReleaseGroups() {
+    func testAnimeReleaseGroupsKeepAetherPrimaryInAuto() {
         let subsPleaseResult = PlaybackBackendPolicy.resolve(
             .init(
                 urlString: "https://cdn.example/stream/play",
@@ -2479,8 +2484,8 @@ final class PlaybackBackendPolicyTests: XCTestCase {
                 isAnime: false
             )
         )
-        XCTAssertEqual(subsPleaseResult.backend, .mpv)
-        XCTAssertTrue(subsPleaseResult.reason.contains("Anime content detected"))
+        XCTAssertEqual(subsPleaseResult.backend, .aether)
+        XCTAssertTrue(subsPleaseResult.allowAutomaticFallback)
 
         let eraiRawsResult = PlaybackBackendPolicy.resolve(
             .init(
@@ -2495,8 +2500,25 @@ final class PlaybackBackendPolicyTests: XCTestCase {
                 isAnime: false
             )
         )
-        XCTAssertEqual(eraiRawsResult.backend, .mpv)
-        XCTAssertTrue(eraiRawsResult.reason.contains("Anime content detected"))
+        XCTAssertEqual(eraiRawsResult.backend, .aether)
+        XCTAssertTrue(eraiRawsResult.allowAutomaticFallback)
+    }
+
+    func testAnimeURLRespectsForcedEngineAndFallbackFlags() {
+        let url = "https://cdn.example/anime/stream/12345.mkv"
+        for (setting, expectedBackend) in [(PlayerEngineSetting.aether, PlayerBackendKind.aether), (.mpv, .mpv)] {
+            let result = PlaybackBackendPolicy.resolve(
+                .init(
+                    urlString: url,
+                    engineSetting: setting,
+                    requiresMPVAudioControls: false,
+                    assMode: .scale,
+                    isAnime: true
+                )
+            )
+            XCTAssertEqual(result.backend, expectedBackend)
+            XCTAssertFalse(result.allowAutomaticFallback)
+        }
     }
 
     func testNuvioMetaAnimeDetection() {
@@ -3488,9 +3510,13 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     }
 
     @MainActor
-    private func makeASSFrameTestRenderer() -> (renderer: AssSubtitlesRenderer, builder: ASSScriptBuilder) {
+    private func makeASSFrameTestRenderer(
+        dialogueFontScale: Double? = nil,
+        includesPositionedSign: Bool = false
+    ) -> (renderer: AssSubtitlesRenderer, builder: ASSScriptBuilder) {
         let renderer = AssSubtitlesRenderer(fontConfig: FontConfig(
-            fontsPath: URL(fileURLWithPath: NSTemporaryDirectory()), fontProvider: .coreText))
+            fontsPath: URL(fileURLWithPath: NSTemporaryDirectory()), fontProvider: .coreText),
+            rendererSetup: ASSRenderCoordinator.rendererSetup(dialogueFontScale: dialogueFontScale))
         let header = """
         [Script Info]
         ScriptType: v4.00+
@@ -3503,8 +3529,18 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         Style: AltStyle,Arial,24,&H00FFFF00,&H000000FF,&H00000000,&H00000000,1,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1
         """
         let builder = ASSScriptBuilder(header: header)
-        XCTAssertTrue(builder.add(rawEventText: "0,0,Default,,0,0,0,,Same line", start: 1, end: 2))
-        XCTAssertTrue(builder.add(rawEventText: "1,0,AltStyle,,0,0,0,,Same line", start: 3, end: 5))
+        let events: [(String, Double, Double)] = includesPositionedSign
+            ? [
+                ("0,0,Default,,0,0,0,,Ordinary dialogue", 1, 2),
+                ("0,0,Default,,0,0,0,,{\\an7\\pos(960,200)}Positioned sign", 3, 5)
+            ]
+            : [
+                ("0,0,Default,,0,0,0,,Same line", 1, 2),
+                ("1,0,AltStyle,,0,0,0,,Same line", 3, 5)
+            ]
+        for (rawEventText, start, end) in events {
+            XCTAssertTrue(builder.add(rawEventText: rawEventText, start: start, end: end))
+        }
         renderer.setCanvasSize(CGSize(width: 1920, height: 1080), scale: 1)
         renderer.loadTrack(content: builder.script())
         let loadedExpectation = expectation(description: "track loaded")
@@ -3513,6 +3549,35 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         }
         wait(for: [loadedExpectation], timeout: 2.0)
         return (renderer, builder)
+    }
+
+    @MainActor
+    func testASSDialogueFontScaleGrowsDialogueButPreservesPositionedSign() throws {
+        let (ordinaryRenderer, ordinaryBuilder) = makeASSFrameTestRenderer(includesPositionedSign: true)
+        let (scaledRenderer, scaledBuilder) = makeASSFrameTestRenderer(
+            dialogueFontScale: 2,
+            includesPositionedSign: true
+        )
+
+        let ordinaryDialogue = try XCTUnwrap(renderedASSnapshot(
+            ordinaryRenderer, builder: ordinaryBuilder, at: 1.5
+        ).image?.imageRect)
+        let scaledDialogue = try XCTUnwrap(renderedASSnapshot(
+            scaledRenderer, builder: scaledBuilder, at: 1.5
+        ).image?.imageRect)
+        XCTAssertGreaterThan(scaledDialogue.width, ordinaryDialogue.width)
+        XCTAssertGreaterThan(scaledDialogue.height, ordinaryDialogue.height)
+
+        let ordinarySign = try XCTUnwrap(renderedASSnapshot(
+            ordinaryRenderer, builder: ordinaryBuilder, at: 3.5
+        ).image?.imageRect)
+        let scaledSign = try XCTUnwrap(renderedASSnapshot(
+            scaledRenderer, builder: scaledBuilder, at: 3.5
+        ).image?.imageRect)
+        XCTAssertEqual(scaledSign.origin.x, ordinarySign.origin.x, accuracy: 1)
+        XCTAssertEqual(scaledSign.origin.y, ordinarySign.origin.y, accuracy: 1)
+        XCTAssertEqual(scaledSign.width, ordinarySign.width, accuracy: 1)
+        XCTAssertEqual(scaledSign.height, ordinarySign.height, accuracy: 1)
     }
 
     @MainActor
@@ -4152,6 +4217,95 @@ private final class TraktQueueDrainMock: @unchecked Sendable {
                 headers: ["Content-Type": "application/json"],
                 data: try JSONSerialization.data(withJSONObject: added)
             )
+        }
+
+        throw URLError(.unsupportedURL)
+    }
+}
+
+/// Trakt's episode history for a series queue drain. The first POST for episode 1 is
+/// deliberately not reflected in history; its retry is accepted and confirmed.
+private final class TraktEpisodeQueueDrainMock: @unchecked Sendable {
+    private struct EpisodeHistoryRow {
+        let season: Int
+        let number: Int
+        let watchedAt: String
+    }
+
+    private let lock = NSLock()
+    private let matchingIMDbID: String
+    private var _postedEpisodes: [Int] = []
+    private var _postCountsByEpisode: [Int: Int] = [:]
+    private var _acceptedEpisodes: [EpisodeHistoryRow] = []
+
+    init(matchingIMDbID: String) {
+        self.matchingIMDbID = matchingIMDbID
+    }
+
+    var postedEpisodes: [Int] {
+        lock.lock(); defer { lock.unlock() }
+        return _postedEpisodes
+    }
+
+    var postCountsByEpisode: [Int: Int] {
+        lock.lock(); defer { lock.unlock() }
+        return _postCountsByEpisode
+    }
+
+    func handle(_ request: URLRequest) throws -> TraktStubReply {
+        lock.lock(); defer { lock.unlock() }
+        let path = request.url?.path ?? ""
+        let method = request.httpMethod ?? "GET"
+
+        if method == "GET", path == "/users/me/history/episodes" {
+            let rows: [[String: Any]] = _acceptedEpisodes.enumerated().map { index, episode in
+                [
+                    "id": 900 + index,
+                    "watched_at": episode.watchedAt,
+                    "show": [
+                        "title": "Queue Test Series",
+                        "year": 2026,
+                        "ids": ["imdb": matchingIMDbID]
+                    ],
+                    "episode": ["season": episode.season, "number": episode.number]
+                ]
+            }
+            return TraktStubReply(
+                statusCode: 200,
+                headers: ["Content-Type": "application/json", "x-pagination-page-count": "1"],
+                data: try JSONSerialization.data(withJSONObject: rows)
+            )
+        }
+
+        if method == "POST", path == "/sync/history" {
+            let data = try XCTUnwrap(GeminiURLProtocolStub.body(from: request))
+            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let shows = try XCTUnwrap(object["shows"] as? [[String: Any]])
+            let show = try XCTUnwrap(shows.first)
+            let ids = try XCTUnwrap(show["ids"] as? [String: Any])
+            XCTAssertEqual(ids["imdb"] as? String, matchingIMDbID)
+            let seasons = try XCTUnwrap(show["seasons"] as? [[String: Any]])
+            for season in seasons {
+                let seasonNumber = try XCTUnwrap(season["number"] as? Int)
+                let episodes = try XCTUnwrap(season["episodes"] as? [[String: Any]])
+                for episode in episodes {
+                    let number = try XCTUnwrap(episode["number"] as? Int)
+                    let watchedAt = try XCTUnwrap(episode["watched_at"] as? String)
+                    _postedEpisodes.append(number)
+                    let postCount = (_postCountsByEpisode[number] ?? 0) + 1
+                    _postCountsByEpisode[number] = postCount
+                    // Keep the first attempt for episode 1 unconfirmed. Its next POST
+                    // becomes visible through the exact-minute history lookup.
+                    if number != 1 || postCount > 1 {
+                        _acceptedEpisodes.append(EpisodeHistoryRow(
+                            season: seasonNumber,
+                            number: number,
+                            watchedAt: watchedAt
+                        ))
+                    }
+                }
+            }
+            return TraktStubReply(statusCode: 201, headers: [:], data: Data())
         }
 
         throw URLError(.unsupportedURL)
@@ -5111,6 +5265,121 @@ final class TraktCompletionHistoryTests: XCTestCase {
         XCTAssertEqual(aggregate.first?.watchedAt, later)
     }
 
+    @MainActor
+    func testFailedEpisodeDoesNotBlockLaterEpisodesAndRetriesAlone() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt0903747",
+            name: "Queue Test Series",
+            imdbId: "tt0903747",
+            type: "series",
+            year: 2026
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        for episode in 1...5 {
+            XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+                series,
+                season: 1,
+                episode: episode,
+                completionID: "queue-episode-\(episode)",
+                source: .trakt,
+                completionAccounts: accounts
+            ))
+        }
+
+        let mock = TraktEpisodeQueueDrainMock(matchingIMDbID: "tt0903747")
+        let session = makeEpisodeQueueDrainSession(mock: mock)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let firstFlush = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertFalse(firstFlush, "episode 1 remains queued until Trakt confirms its exact minute")
+        XCTAssertEqual(mock.postedEpisodes, [1, 2, 3, 4, 5])
+        XCTAssertEqual(mock.postCountsByEpisode, [1: 1, 2: 1, 3: 1, 4: 1, 5: 1])
+        let pendingAfterFirstFlush = WatchedStore.pendingPlaybackCompletions(
+            provider: .trakt,
+            profileId: profile.id
+        )
+        XCTAssertEqual(pendingAfterFirstFlush.map(\.episode), [1])
+
+        let retryFlush = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertTrue(retryFlush)
+        XCTAssertTrue(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).isEmpty)
+        XCTAssertEqual(mock.postedEpisodes, [1, 2, 3, 4, 5, 1])
+        XCTAssertEqual(mock.postCountsByEpisode, [1: 2, 2: 1, 3: 1, 4: 1, 5: 1])
+    }
+
+    @MainActor
+    func testSkippedSameEpisodeCompletionDoesNotOvertakeEarlierOne() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt0903747",
+            name: "Queue Test Series",
+            imdbId: "tt0903747",
+            type: "series",
+            year: 2026
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 1,
+            episode: 1,
+            completionID: "a-episode-one",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 1,
+            episode: 1,
+            completionID: "b-same-episode-replay",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 1,
+            episode: 2,
+            completionID: "c-episode-two",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        let mock = TraktEpisodeQueueDrainMock(matchingIMDbID: "tt0903747")
+        let session = makeEpisodeQueueDrainSession(mock: mock)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertFalse(flushed)
+        XCTAssertEqual(mock.postedEpisodes, [1, 2], "episode 1 must not be posted again ahead of its retry")
+        XCTAssertEqual(mock.postCountsByEpisode, [1: 1, 2: 1])
+        let pending = WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id)
+        XCTAssertEqual(pending.filter { $0.episode == 1 }.count, 2)
+        XCTAssertEqual(pending.map(\.episode), [1, 1])
+    }
+
     /// A finished playback Trakt has no id for stopped the queue for good, ahead of every
     /// later one, and an add-on's prefix ("cotonet:tt…") hid the IMDb id of the next.
     @MainActor
@@ -5227,6 +5496,13 @@ final class TraktCompletionHistoryTests: XCTestCase {
     }
 
     private func makeQueueDrainSession(mock: TraktQueueDrainMock) -> URLSession {
+        TraktHistoryURLProtocolStub.handler = { try mock.handle($0) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        return URLSession(configuration: configuration)
+    }
+
+    private func makeEpisodeQueueDrainSession(mock: TraktEpisodeQueueDrainMock) -> URLSession {
         TraktHistoryURLProtocolStub.handler = { try mock.handle($0) }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [TraktHistoryURLProtocolStub.self]

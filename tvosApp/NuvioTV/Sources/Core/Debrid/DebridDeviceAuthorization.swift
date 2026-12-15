@@ -480,7 +480,7 @@ final class DebridAccountConnectionViewModel: ObservableObject {
         guard self.generation == generation else { return }
         self.authorization = authorization
         state = .awaitingApproval
-        statusMessage = "Waiting for approval…"
+        statusMessage = L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…")
 
         flowTask = Task { [weak self, service] in
             while !Task.isCancelled {
@@ -515,7 +515,7 @@ final class DebridAccountConnectionViewModel: ObservableObject {
         guard self.generation == generation else { return true }
         switch result {
         case .pending:
-            statusMessage = "Waiting for approval…"
+            statusMessage = L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…")
             return false
         case .authorized(let token):
             guard DebridCredentials.save(token, for: authorization.provider, store: ProfileSettings.current) else {

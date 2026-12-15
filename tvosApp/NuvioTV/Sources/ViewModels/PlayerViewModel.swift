@@ -1009,9 +1009,12 @@ class PlayerViewModel: ObservableObject {
                 self.handleUsenetDamage(url)
             }
             .store(in: &cancellables)
-        speechModelStateCancellable = SpeechModelStore.shared.$state
+        speechModelStateCancellable = Publishers.CombineLatest(
+            SpeechModelStore.shared.$state,
+            SpeechModelStore.shared.$quality
+        )
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in
+            .sink { [weak self] state, _ in
                 guard let self else { return }
                 self.speechModelState = state
                 self.syncGeneratedSubtitleRecognition()
@@ -1649,8 +1652,6 @@ class PlayerViewModel: ObservableObject {
             fileIdentity: (cacheFileIdentity ?? activeCacheFileIdentity)?.cacheKey ?? filename,
             fallbackURL: url.absoluteString
         )
-        let isAnime = activeMeta?.isAnime == true
-            || NuvioMeta.isAnimeStream(filename: filename, streamName: streamName, streamDescription: streamDescription)
         let resolvedArtwork = artworkURL ?? resolveArtworkURL(for: activeMeta, episode: currentEpisodeVideo, isTrailer: isTrailerPlaybackSession)
         let nowPlaying = resolveNowPlayingLabels(for: activeMeta, episode: currentEpisodeVideo, isTrailer: isTrailerPlaybackSession)
         let request = PlaybackLoadRequest(
@@ -1670,7 +1671,7 @@ class PlayerViewModel: ObservableObject {
             assMode: PlaybackASSMode.fromSettings(
                 ProfileSettings.current.string(forKey: SettingsKey.assOverrideMode)
             ),
-            isAnime: isAnime,
+            isAnime: activeMeta?.isAnime == true,
             isLiveStream: isLiveStream,
             isSports: isLiveStream && (activeMeta?.isSports ?? false),
             autoplay: watchPartyPlayerBridge == nil,
@@ -6074,6 +6075,7 @@ class PlayerViewModel: ObservableObject {
         if showScenePanel {
             sceneCoordinator.handleSeek()
         }
+        handleSeekForGeneratedSubtitles(to: target, previous: previous)
         // A committed seek is explicit user intent and is a safer forced-save
         // checkpoint than the pre-seek sample. Without this, leaving while the
         // backend was settling wrote the old Trakt position back (for example,
@@ -7833,6 +7835,10 @@ class PlayerViewModel: ObservableObject {
         let normA = SubtitleLanguagePreferences.humanLanguageName(from: cleanA).lowercased()
         let normB = SubtitleLanguagePreferences.humanLanguageName(from: cleanB).lowercased()
         if !normA.isEmpty && normA == normB { return true }
+        let isPortugueseFamily: (String) -> Bool = {
+            $0 == "portuguese" || $0.hasPrefix("portuguese (")
+        }
+        if isPortugueseFamily(normA) && isPortugueseFamily(normB) { return true }
         return SubtitleLanguagePreferences.matches(cleanA, target: cleanB) ||
                SubtitleLanguagePreferences.matches(cleanB, target: cleanA)
     }
@@ -8218,7 +8224,14 @@ class PlayerViewModel: ObservableObject {
             didApplyAudioPreference = true
             return
         }
-        guard let matchingTrack = audioTracks.first(where: { audioTrack($0, matches: preferred) }) else { return }
+        guard let matchingTrack = audioTracks
+            .enumerated()
+            .compactMap({ offset, track -> (offset: Int, rank: Int, track: AudioTrack)? in
+                guard let rank = Self.audioTrackMatchRank(track, matches: preferred) else { return nil }
+                return (offset, rank, track)
+            })
+            .min(by: { ($0.rank, $0.offset) < ($1.rank, $1.offset) })?
+            .track else { return }
         didApplyAudioPreference = true
         let wasDifferent = audioTracks.first(where: { $0.isSelected })?.id != matchingTrack.id
         selectAudio(matchingTrack, persist: false)
@@ -8279,9 +8292,11 @@ class PlayerViewModel: ObservableObject {
     }
 
     private static func selectedAudioTrack(_ track: AudioTrack, matches language: String) -> Bool {
-        SubtitleLanguagePreferences.matches(track.language, target: language) ||
-        SubtitleLanguagePreferences.matches(track.languageName, target: language) ||
-        SubtitleLanguagePreferences.matches(track.name, target: language)
+        audioTrackMatchRank(track, matches: language) != nil
+    }
+
+    private static func audioTrackMatchRank(_ track: AudioTrack, matches language: String) -> Int? {
+        SubtitleLanguagePreferences.trackMatchRank([track.language, track.languageName, track.name], target: language)
     }
 
     private func selectFallbackTrackWhileWaitingForExternal(
@@ -8321,23 +8336,27 @@ class PlayerViewModel: ObservableObject {
         preferredFormat: SubtitleFormatPreference,
         loadedExternalURLs: Set<String>
     ) -> (pending: NuvioSubtitle?, available: NuvioSubtitle?) {
-        let matchesCandidate: (NuvioSubtitle) -> Bool = { subtitle in
-            !self.failedExternalSubtitleURLs.contains(subtitle.url) &&
-            (forcedOnly ? Self.isForcedSubtitleLabel(subtitle.label) : !Self.isForcedSubtitleLabel(subtitle.label)) &&
-            (SubtitleLanguagePreferences.matches(subtitle.language, target: language) ||
-             SubtitleLanguagePreferences.matches(subtitle.label, target: language))
+        let matchRank: (NuvioSubtitle) -> Int? = { subtitle in
+            guard !self.failedExternalSubtitleURLs.contains(subtitle.url),
+                  forcedOnly ? Self.isForcedSubtitleLabel(subtitle.label) : !Self.isForcedSubtitleLabel(subtitle.label) else {
+                return nil
+            }
+            return SubtitleLanguagePreferences.trackMatchRank([subtitle.language, subtitle.label], target: language)
         }
         let pickBest: ([NuvioSubtitle]) -> NuvioSubtitle? = { list in
-            guard preferredFormat != .auto else { return list.first }
-            return list.first(where: { preferredFormat.matches($0) }) ?? list.first
+            let ranked = list.enumerated().compactMap { offset, sub -> (offset: Int, rank: Int, formatMismatch: Int, sub: NuvioSubtitle)? in
+                guard let rank = matchRank(sub) else { return nil }
+                let formatMismatch = (preferredFormat != .auto && !preferredFormat.matches(sub)) ? 1 : 0
+                return (offset, rank, formatMismatch, sub)
+            }
+            return ranked.min(by: { ($0.rank, $0.formatMismatch, $0.offset) < ($1.rank, $1.formatMismatch, $1.offset) })?.sub
         }
         let pending = pickBest(pendingExternalSubtitles.filter {
-            !loadedExternalURLs.contains($0.url) && matchesCandidate($0)
+            !loadedExternalURLs.contains($0.url)
         })
         let available = pickBest(availableExternalSubtitles.filter {
             !loadedExternalURLs.contains($0.url) &&
-            !addedExternalSubtitleURLs.contains($0.url) &&
-            matchesCandidate($0)
+            !addedExternalSubtitleURLs.contains($0.url)
         })
         return (pending, available)
     }
@@ -8549,8 +8568,7 @@ class PlayerViewModel: ObservableObject {
         }
 
         return preferredLanguages.contains { language in
-            SubtitleLanguagePreferences.matches(selectedTrack.language, target: language) ||
-            SubtitleLanguagePreferences.matches(selectedTrack.name, target: language)
+            SubtitleLanguagePreferences.trackMatchRank([selectedTrack.language, selectedTrack.name], target: language) != nil
         }
     }
 
@@ -8609,37 +8627,15 @@ class PlayerViewModel: ObservableObject {
     }
 
     private func audioTrackMatches(_ audio: PlayerTrackSelection.Audio, language: String) -> Bool {
-        SubtitleLanguagePreferences.matches(audio.language, target: language) ||
-        SubtitleLanguagePreferences.matches(audio.languageName, target: language) ||
-        SubtitleLanguagePreferences.matches(audio.name, target: language)
+        SubtitleLanguagePreferences.trackMatchRank([audio.language, audio.languageName, audio.name], target: language) != nil
     }
 
     nonisolated static func detectedLanguage(for track: AudioTrack) -> String? {
         let langCode = track.language.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !langCode.isEmpty && langCode.lowercased() != "und" {
-            if let match = SubtitleLanguagePreferences.supportedLanguages.first(where: {
-                SubtitleLanguagePreferences.matches(langCode, target: $0)
-            }) {
-                return match
-            }
-        }
-
         let langName = track.languageName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !langName.isEmpty {
-            if let match = SubtitleLanguagePreferences.supportedLanguages.first(where: {
-                SubtitleLanguagePreferences.matches(langName, target: $0)
-            }) {
-                return match
-            }
-        }
-
         let trackTitle = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trackTitle.isEmpty {
-            if let match = SubtitleLanguagePreferences.supportedLanguages.first(where: {
-                SubtitleLanguagePreferences.matches(trackTitle, target: $0)
-            }) {
-                return match
-            }
+        if let resolved = SubtitleLanguagePreferences.detectedTrackLanguage(from: [langCode, langName, trackTitle]) {
+            return resolved
         }
 
         let fallbackCandidate = !langCode.isEmpty && langCode.lowercased() != "und"
@@ -8845,8 +8841,7 @@ class PlayerViewModel: ObservableObject {
     static func preferredSubtitleRank(of track: SubtitleTrack?, in languages: [String]) -> Int? {
         guard let track, track.id != "off", !isForcedSubtitle(track) else { return nil }
         return languages.firstIndex { language in
-            SubtitleLanguagePreferences.matches(track.language, target: language) ||
-            SubtitleLanguagePreferences.matches(track.name, target: language)
+            SubtitleLanguagePreferences.trackMatchRank([track.language, track.name], target: language) != nil
         }
     }
 
@@ -8854,8 +8849,7 @@ class PlayerViewModel: ObservableObject {
     static func preferredSubtitleRank(of subtitle: NuvioSubtitle, in languages: [String]) -> Int? {
         guard !isForcedSubtitleLabel(subtitle.label) else { return nil }
         return languages.firstIndex { language in
-            SubtitleLanguagePreferences.matches(subtitle.language, target: language) ||
-            SubtitleLanguagePreferences.matches(subtitle.label, target: language)
+            SubtitleLanguagePreferences.trackMatchRank([subtitle.language, subtitle.label], target: language) != nil
         }
     }
 
@@ -8918,17 +8912,16 @@ class PlayerViewModel: ObservableObject {
         language: String,
         preferredFormat: SubtitleFormatPreference = .auto
     ) -> SubtitleTrack? {
-        let matching = tracks.filter { track in
-            track.id != "off" &&
-            !isForcedSubtitle(track) &&
-            (SubtitleLanguagePreferences.matches(track.language, target: language) ||
-             SubtitleLanguagePreferences.matches(track.name, target: language))
+        let ranked = tracks.enumerated().compactMap { offset, track -> (offset: Int, rank: Int, formatMismatch: Int, track: SubtitleTrack)? in
+            guard track.id != "off",
+                  !isForcedSubtitle(track),
+                  let rank = SubtitleLanguagePreferences.trackMatchRank([track.language, track.name], target: language) else {
+                return nil
+            }
+            let formatMismatch = (preferredFormat != .auto && !preferredFormat.matches(track)) ? 1 : 0
+            return (offset, rank, formatMismatch, track)
         }
-        if preferredFormat != .auto,
-           let formatMatch = matching.first(where: { preferredFormat.matches($0) }) {
-            return formatMatch
-        }
-        return matching.first
+        return ranked.min(by: { ($0.rank, $0.formatMismatch, $0.offset) < ($1.rank, $1.formatMismatch, $1.offset) })?.track
     }
 
     static func matchingPreferredFullExternalSubtitle(
@@ -8948,17 +8941,16 @@ class PlayerViewModel: ObservableObject {
         language: String,
         preferredFormat: SubtitleFormatPreference = .auto
     ) -> SubtitleTrack? {
-        let matching = tracks.filter { track in
-            track.id != "off" &&
-            isForcedSubtitle(track) &&
-            (SubtitleLanguagePreferences.matches(track.language, target: language) ||
-             SubtitleLanguagePreferences.matches(track.name, target: language))
+        let ranked = tracks.enumerated().compactMap { offset, track -> (offset: Int, rank: Int, formatMismatch: Int, track: SubtitleTrack)? in
+            guard track.id != "off",
+                  isForcedSubtitle(track),
+                  let rank = SubtitleLanguagePreferences.trackMatchRank([track.language, track.name], target: language) else {
+                return nil
+            }
+            let formatMismatch = (preferredFormat != .auto && !preferredFormat.matches(track)) ? 1 : 0
+            return (offset, rank, formatMismatch, track)
         }
-        if preferredFormat != .auto,
-           let formatMatch = matching.first(where: { preferredFormat.matches($0) }) {
-            return formatMatch
-        }
-        return matching.first
+        return ranked.min(by: { ($0.rank, $0.formatMismatch, $0.offset) < ($1.rank, $1.formatMismatch, $1.offset) })?.track
     }
 
     static func matchingForcedExternalSubtitle(
@@ -8979,8 +8971,7 @@ class PlayerViewModel: ObservableObject {
         forcedOnly: Bool
     ) -> Bool {
         (!forcedOnly || isForcedSubtitleLabel(subtitle.label)) &&
-        (SubtitleLanguagePreferences.matches(subtitle.language, target: language) ||
-         SubtitleLanguagePreferences.matches(subtitle.label, target: language))
+        SubtitleLanguagePreferences.trackMatchRank([subtitle.language, subtitle.label], target: language) != nil
     }
 
     static var allowsAutomaticForcedSubtitles: Bool {
@@ -9648,7 +9639,7 @@ class PlayerViewModel: ObservableObject {
         return vm
     }()
 
-    private func buildSceneContext(
+    func buildSceneContext(
         meta: NuvioMeta? = nil,
         currentEpisode: NuvioVideo? = nil,
         sessionID: UUID? = nil

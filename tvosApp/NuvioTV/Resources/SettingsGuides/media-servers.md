@@ -20,7 +20,15 @@ For a NAS, a Windows PC or a Mac sharing folders on your network.
 4. [Max Folder Depth](setting:smb_max_depth) (1–12): how many folders deep the scan looks.
 5. **Connect**, then choose the **Shares** to scan and **Start Scan**.
 
-The scan reports **Matched Titles**, **Matched Episodes**, **Unmatched** files and **Skipped** ones. Each server can be edited, connected or disconnected, scanned again (**Scan**) and checked (**Test**: "Reachable · 12 ms").
+The scan reports **Matched Titles**, **Matched Episodes**, **Unmatched** files and **Skipped** ones. Each server can be edited, connected or disconnected and scanned again (**Scan**).
+
+![Settings › Integrations › SMB › Test](images/integrations-smb-test.jpg)
+
+[Test](setting:smb_test) checks whether the share can be reached. A successful check shows, for example, "Reachable · 12 ms".
+
+![Settings › Integrations › SMB › Disconnect](images/integrations-smb-disconnect.jpg)
+
+[Disconnect](setting:smb_disconnect) closes the connection to the server.
 
 ### How SMB files are matched
 There's no media server to ask, so Nuvio reads the file names and looks each title up (Cinemeta, like search), then fills in the details from TMDB. Name your files the usual way:
@@ -57,11 +65,22 @@ Jellyfin and Emby are read-only: Nuvio plays their files, but doesn't send your 
 
 1. [Sign In with Plex](setting:plex_sign_in): scan the QR code with your phone, or open plex.tv/link on any device, sign in (Google and Apple accounts work) and enter the code shown. **New Code** if it expired.
 2. Nuvio finds the servers of your account, including ones **Shared with you**. Choose the libraries to sync (**Movies**, **TV Shows**).
+![Settings › Integrations › Plex › Plex Home User](images/integrations-plex-plex-home-user.jpg)
 3. [Plex Home User](setting:plex_home_user): watch as another member of your Plex Home, with their own access and progress. A protected user needs their **PIN** first. Switching re-syncs the libraries for that user.
+
+![Settings › Integrations › Plex › Show on Home](images/integrations-plex-show-on-home.jpg)
 4. [Show on Home](setting:plex_show_on_home) (on): your Plex libraries as rows on Home. Plex streams and Continue Watching keep working when it's off.
+
 5. [Personal Collections](setting:plex_collections_title): add your Plex collections as rows on Home, rename them and set their order (also from each server's row).
+
+![Settings › Integrations › Plex › Refresh Servers](images/integrations-plex-refresh-servers.jpg)
 6. [Refresh Servers](setting:plex_refresh_servers): find servers added to your account since you signed in.
-7. [Sign In Again](setting:plex_sign_in_again) appears when Plex stops accepting this Apple TV's sign-in; your servers and libraries are kept. [Sign Out](setting:plex_sign_out) removes the Plex servers and their titles from this profile.
+
+![Settings › Integrations › Plex › Sign In Again](images/integrations-plex-sign-in-again.jpg)
+7. [Sign In Again](setting:plex_sign_in_again) appears when Plex stops accepting this Apple TV's sign-in; your servers and libraries are kept.
+
+![Settings › Integrations › Plex › Sign Out](images/integrations-plex-sign-out.jpg)
+8. [Sign Out](setting:plex_sign_out) removes the Plex servers and their titles from this profile.
 
 ### What Plex adds
 - **Streams with Plex's own description**: each version as a headline (Plex · 4K Dolby Vision), then video, audio and subtitle tracks, size, bitrate, container and server, as Plex's apps show them.

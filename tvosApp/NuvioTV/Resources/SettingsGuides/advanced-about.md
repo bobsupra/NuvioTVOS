@@ -9,7 +9,7 @@ Where: Settings › Advanced.
 - Diagnostics:
   - [Playback Issue Reports](setting:tvos_settings_playback_issue_reports) (off): keeps diagnostic snapshots after failed playback attempts.
   - [Persistent Playback History](setting:tvos_settings_persistent_playback_history) (off): saves recent playback actions on this Apple TV for troubleshooting; nothing is uploaded. [View / Export Diagnostic History](setting:tvos_settings_view_playback_history): look at, delete or download it (to send to the developers).
-  - [Playback Debug Overlay](setting:tvos_settings_playback_debug_overlay) (off): live engine, pipeline, codec, HDR, resolution, frame rate, audio and the Usenet speed while playing.
+  - [Playback Debug Overlay](setting:tvos_settings_playback_debug_overlay) (off): live engine, pipeline, codec, HDR, resolution, frame rate, audio, buffered reader runway (`Runway`) and the Usenet speed while playing.
   - [Focus Highlighter](setting:tvos_settings_focus_highlighter) (off): extra focus outlines, for layout debugging.
   - Account Sync, Add-on Sync, Watch Progress Sync, Continue Watching Row and Last Trailer: status of syncing and of the last trailer, for troubleshooting.
   - [Top Shelf](setting:tvos_settings_topshelf_status): shown when the Top Shelf extension isn't signed right (see the Top Shelf guide).

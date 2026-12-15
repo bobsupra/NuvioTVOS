@@ -59,6 +59,9 @@ final class ASSRenderCoordinator {
     private var lastSnapshotRendererID: ObjectIdentifier?
     private var loadedDialogueTimeline: [(start: Double, end: Double, identity: String)] = []
     private var installedFontKeys = Set<String>()
+    private var installedFonts: [FontAttachment] = []
+    private var rendererFontsDirectory: URL?
+    private var dialogueFontScale: Double?
 
     private struct OfferKey: Hashable {
         let id: Int
@@ -99,13 +102,15 @@ final class ASSRenderCoordinator {
 
     /// Pass `TrackInfo.assHeader` for an embedded track or `sidecarASSHeader`
     /// for a sidecar track. A missing header leaves the text overlay path active.
-    func activate(header: String?, itemID: String) {
+    func activate(header: String?, itemID: String, dialogueFontScale: Double? = nil) {
         deactivate()
         guard let header, !header.isEmpty else { return }
 
         generation += 1
         let currentGeneration = generation
         let fontsDirectory = Self.fontsDirectory(itemID: itemID)
+        rendererFontsDirectory = fontsDirectory
+        self.dialogueFontScale = dialogueFontScale
         builder = ASSScriptBuilder(header: header)
         installedFontKeys.removeAll(keepingCapacity: false)
 
@@ -181,7 +186,18 @@ final class ASSRenderCoordinator {
         requiredReloadPasses = 0
         loadedDialogueTimeline.removeAll(keepingCapacity: false)
         installedFontKeys.removeAll(keepingCapacity: false)
+        installedFonts.removeAll(keepingCapacity: false)
+        rendererFontsDirectory = nil
+        dialogueFontScale = nil
         resetSnapshotCache()
+    }
+
+    func setDialogueFontScale(_ scale: Double?) {
+        guard dialogueFontScale != scale else { return }
+        dialogueFontScale = scale
+        guard renderer != nil,
+              let rendererFontsDirectory else { return }
+        installRenderer(at: rendererFontsDirectory, fonts: installedFonts)
     }
 
     private func applyFontAttachments(_ fonts: [FontAttachment], in directory: URL, generation currentGeneration: Int) {
@@ -231,9 +247,11 @@ final class ASSRenderCoordinator {
                         )
                     }
                 }
-            }
+            },
+            rendererSetup: Self.rendererSetup(dialogueFontScale: dialogueFontScale)
         )
         self.renderer = renderer
+        installedFonts = fonts
         onRendererChanged?(renderer)
         let initialTime = currentPlaybackTime() - subtitleDelaySeconds
         requestRender(at: initialTime)
@@ -570,6 +588,17 @@ final class ASSRenderCoordinator {
         renderer.loadTrack(content: content)
         let time = currentPlaybackTime() - subtitleDelaySeconds
         requestRender(at: time, reloadRevision: revision, isRequiredReloadRender: true)
+    }
+
+    static func rendererSetup(dialogueFontScale: Double?) -> RendererSetup? {
+        guard let dialogueFontScale, dialogueFontScale.isFinite, dialogueFontScale > 0 else { return nil }
+        return { _, renderer in
+            ass_set_selective_style_override_enabled(
+                renderer,
+                Int32(ASS_OVERRIDE_BIT_SELECTIVE_FONT_SCALE.rawValue)
+            )
+            ass_set_font_scale(renderer, dialogueFontScale)
+        }
     }
 
     private static func fontsDirectory(itemID: String) -> URL {

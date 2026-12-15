@@ -141,6 +141,32 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertFalse(lowResDisabled.upscalesFullHDVideo)
     }
 
+    func testPlaybackRequestAnimeDetectionSelectsLineArtForSmartUpscaling() {
+        let requests = [
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/movie.mkv")!, isAnime: true),
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/movie.mkv")!, streamName: "[SubsPlease] Series - 01"),
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/movie.mkv")!, filename: "[SubsPlease] Series - 01.mkv"),
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/%5BJudas%5D/Series.mkv")!),
+            PlaybackLoadRequest(videoURL: URL(string: "https://anime.example/series/episode.mkv")!),
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/anime/series/episode.mkv")!)
+        ]
+
+        for request in requests {
+            let upscale = AetherPlaybackController.resolvedUpscaleConfiguration(
+                choice: "smart", lowResEnabled: true, isAnime: request.isAnime
+            )
+            XCTAssertEqual(upscale.scaler, .lineArt)
+        }
+
+        let ordinaryRequest = PlaybackLoadRequest(
+            videoURL: URL(string: "https://video.example/movie.mkv?title=anime#anime")!
+        )
+        let ordinary = AetherPlaybackController.resolvedUpscaleConfiguration(
+            choice: "smart", lowResEnabled: true, isAnime: ordinaryRequest.isAnime
+        )
+        XCTAssertEqual(ordinary.scaler, .automatic)
+    }
+
     func testEWALanczosSettingsAndUpscaleSummary() {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleLanczosMode))
 

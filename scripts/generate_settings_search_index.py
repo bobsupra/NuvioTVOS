@@ -176,9 +176,13 @@ KEYWORDS: dict[str, list[str]] = {
     "tvos_settings_loudness_normalizer": ["volume", "night mode", "reduce loud sounds", "lufs", "ebu"],
     "tvos_settings_hdr10_tone_mapping": ["hdr", "nits", "brightness", "bt2390"],
     "tvos_settings_upscale_scaler": ["anime4k", "metalfx", "lanczos", "4k", "sharpen"],
+    "tvos_settings_upscale_ewa_lanczos": ["ewa", "lanczos", "4-tap", "radial", "upscaling", "sharpen", "aliasing", "stair stepping"],
     "tvos_settings_sw_path_hw_decode": ["videotoolbox", "hwdec", "hevc", "h264", "av1"],
     "tvos_settings_ass_ssa_override": ["libass", "styled subtitles", "anime subtitles"],
     "tvos_settings_generated_subtitles": ["speech", "speech to text", "stt", "whisper", "transcribe", "auto captions", "aetherengine"],
+    "tvos_settings_generated_subtitles_model": [
+        "parakeet", "ultra", "110m", "accuracy", "stt", "whisper", "transcribe", "aetherengine"
+    ],
     "tvos_settings_insight_sections": ["x-ray", "xray", "cast", "actors", "trivia"],
     "tvos_playback_player_buttons": ["transport controls", "osd", "pip", "picture in picture", "speed"],
     "tvos_settings_chapters_skip": ["skip intro", "skip credits", "introdb", "aniskip"],
@@ -188,13 +192,16 @@ KEYWORDS: dict[str, list[str]] = {
     "player_show_finish_time": ["ends at", "end time", "finish time"],
     "player_show_parental_guide": ["tmdb", "imdb", "parental rating", "parental guide", "content warning", "advisory", "age rating"],
     "tvos_playback_preferred_subtitle": ["captions", "cc"],
+    "tvos_playback_preferred_secondary_audio": ["dub", "secondary language", "backup audio"],
+    "tvos_playback_prioritize_secondary_audio_language": ["dub", "secondary language", "secondary source"],
+    "tvos_settings_simkl_upgrade_oauth2": ["simkl", "oauth", "oauth2", "v1", "migrate", "token"],
     "tvos_settings_buffer_profile": ["cache", "network", "preload", "stutter"],
     # Subtitle Style
     "subtitle_style_presets": ["closed captions", "cc", "apple tv"],
     "subtitle_custom_fonts": ["ttf", "otf", "ttc", "typeface"],
     "tvos_settings_text_size": ["font size", "subtitle size", "caption size"],
     # Advanced & About
-    "tvos_settings_playback_debug_overlay": ["stats", "hud", "nerd stats", "bitrate", "codec", "telemetry"],
+    "tvos_settings_playback_debug_overlay": ["stats", "hud", "nerd stats", "bitrate", "codec", "telemetry", "runway"],
     "settings_clear_cache": ["storage", "reset cache"],
     "sideload_updates_title": ["ota", "ipa", "sideload", "atvloadly"],
     "atvloadly": ["ota", "ipa", "sideload", "update"],
@@ -205,7 +212,7 @@ KEYWORDS: dict[str, list[str]] = {
 SUBTITLE_OVERRIDES: dict[str, tuple[str, str]] = {
     "tvos_settings_generated_subtitles": (
         "tvos_settings_generated_subtitles_subtitle",
-        "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB download on first use, AetherEngine only).",
+        "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB–630 MB download on first use, AetherEngine only).",
     ),
 }
 

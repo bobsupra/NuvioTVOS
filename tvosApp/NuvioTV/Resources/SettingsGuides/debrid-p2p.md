@@ -12,7 +12,9 @@ A debrid service (Real-Debrid, TorBox, Premiumize) downloads torrents on its ser
 - [Premiumize](setting:tvos_settings_premiumize): enter the API key.
 - [Cloud library](setting:debrid_cloud_library) (on): browse and play files already in your connected accounts (TorBox, Premiumize), in Library › Cloud (see the library guide).
 - [Resolve playable links](setting:debrid_enable_title) (on): asks a connected service for a playable link when a result needs one; this may add the item to that service.
-- [Resolve with](setting:debrid_resolve_with) (with more than one account): which account resolves links.
+- [Resolve with](setting:debrid_resolve_with) appears when **Resolve playable links** is on and at least two providers are connected. Choose which provider resolves links.
+
+![Settings › Integrations › Debrid › Resolve with](images/integrations-debrid-resolve-with.jpg)
 
 ### How Nuvio uses your debrid account
 There are two ways debrid gets into your streams:

@@ -3433,6 +3433,61 @@ struct TraktHistoryService {
             case .libraryMutation(let mutation): return mutation.isWatched ? 1 : 0
             }
         }
+
+        private var meta: NuvioMeta {
+            switch self {
+            case .mutation(let mutation): return mutation.meta
+            case .completion(let completion): return completion.meta
+            case .libraryMutation(let mutation): return mutation.meta
+            }
+        }
+
+        private var scope: HistoryWriteScope {
+            switch self {
+            case .mutation(let mutation):
+                guard mutation.meta.isSeries,
+                      let season = mutation.season,
+                      let episode = mutation.episode else { return .title }
+                return .episodes(season: season, numbers: [episode])
+
+            case .completion(let completion):
+                guard completion.meta.isSeries,
+                      let season = completion.season,
+                      let episode = completion.episode else { return .title }
+                return .episodes(season: season, numbers: [episode])
+
+            case .libraryMutation(let mutation):
+                guard mutation.meta.isSeries else { return .title }
+                let episodes = mutation.episodes.isEmpty
+                    ? mutation.episode.map { [$0] } ?? []
+                    : mutation.episodes
+                guard let season = mutation.season, !episodes.isEmpty else { return .title }
+                return .episodes(season: season, numbers: Set(episodes))
+            }
+        }
+
+        func overlaps(_ other: PendingHistoryWrite) -> Bool {
+            let sameContent = WatchedStore.sameContent(meta, other.meta)
+                || (meta.canonicalType.caseInsensitiveCompare(other.meta.canonicalType) == .orderedSame
+                    && TraktMetaIDs.imdb(for: meta)?.caseInsensitiveCompare(
+                        TraktMetaIDs.imdb(for: other.meta) ?? ""
+                    ) == .orderedSame)
+            return sameContent && scope.overlaps(other.scope)
+        }
+    }
+
+    private enum HistoryWriteScope {
+        case title
+        case episodes(season: Int, numbers: Set<Int>)
+
+        func overlaps(_ other: HistoryWriteScope) -> Bool {
+            switch (self, other) {
+            case (.title, _), (_, .title):
+                return true
+            case let (.episodes(leftSeason, left), .episodes(rightSeason, right)):
+                return leftSeason == rightSeason && !left.isDisjoint(with: right)
+            }
+        }
     }
 
     private struct WatchedHistoryFetchResult {
@@ -3751,11 +3806,9 @@ struct TraktHistoryService {
 
         let mutations = WatchedStore.pendingProviderMutations(provider: .trakt, profileId: profileId)
         let completions = WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profileId)
-        let libraryMutations = WatchedStore.pendingLibraryMutations(
-            provider: .trakt,
-            profileId: profileId,
-            readyOnly: true
-        )
+        // Include backoff-delayed library events as ordering barriers. Otherwise a later
+        // overlapping write could overtake one on the next drain while it is waiting to retry.
+        let libraryMutations = WatchedStore.pendingLibraryMutations(provider: .trakt, profileId: profileId)
         let writes = mutations
             .filter { $0.accountID == expectedAccountID }
             .map(PendingHistoryWrite.mutation)
@@ -3782,6 +3835,8 @@ struct TraktHistoryService {
         // Home shows Trakt's Continue Watching. Once this pass has changed Trakt, Home reloads
         // it, as after a direct history write. Before, it caught up only on the next launch.
         var sentToTrakt = false
+        var unresolvedWrites: [PendingHistoryWrite] = []
+        let drainStartedAt = Date()
         defer {
             if sentToTrakt {
                 NotificationCenter.default.post(
@@ -3792,11 +3847,23 @@ struct TraktHistoryService {
             }
         }
         for write in orderedWrites {
+            guard !Task.isCancelled else { return false }
             guard isCurrentTraktAccount(
                 store: store,
                 profileId: profileId,
                 expectedAccountID: expectedAccountID
             ) else { return false }
+            if unresolvedWrites.contains(where: { write.overlaps($0) }) {
+                // Carry a skipped write forward as a barrier too. It may cover more
+                // episodes than the earlier failed write that caused it to be skipped.
+                unresolvedWrites.append(write)
+                continue
+            }
+            if case .libraryMutation(let mutation) = write,
+               (mutation.nextAttemptAt ?? .distantPast) > drainStartedAt {
+                unresolvedWrites.append(write)
+                continue
+            }
             switch write {
             case .mutation(let mutation):
                 // A mark Trakt has no id for can never be sent. Waiting on it held
@@ -3809,18 +3876,25 @@ struct TraktHistoryService {
                     ) else { return false }
                     continue
                 }
-                guard await uploadManualMutation(mutation, using: service) else { return false }
-                sentToTrakt = true
+                let uploaded = await uploadManualMutation(mutation, using: service)
                 guard isCurrentTraktAccount(
                     store: store,
                     profileId: profileId,
                     expectedAccountID: expectedAccountID
                 ) else { return false }
-                guard WatchedStore.acknowledgeProviderMutation(
+                guard uploaded else {
+                    guard !Task.isCancelled else { return false }
+                    unresolvedWrites.append(write)
+                    continue
+                }
+                sentToTrakt = true
+                if !WatchedStore.acknowledgeProviderMutation(
                     id: mutation.id,
                     provider: .trakt,
                     profileId: profileId
-                ) else { return false }
+                ) {
+                    unresolvedWrites.append(write)
+                }
 
             case .completion(let completion):
                 // The same for a finished playback Trakt has no id for.
@@ -3833,40 +3907,55 @@ struct TraktHistoryService {
                     ) else { return false }
                     continue
                 }
-                guard await uploadPlaybackCompletion(
+                let uploaded = await uploadPlaybackCompletion(
                     completion,
                     using: service,
                     store: store,
                     profileId: profileId,
                     expectedAccountID: expectedAccountID
+                )
+                guard isCurrentTraktAccount(
+                    store: store,
+                    profileId: profileId,
+                    expectedAccountID: expectedAccountID
                 ) else { return false }
+                guard uploaded else {
+                    guard !Task.isCancelled else { return false }
+                    unresolvedWrites.append(write)
+                    continue
+                }
                 sentToTrakt = true
 
             case .libraryMutation(let mutation):
-                guard await uploadLibraryMutation(mutation, using: service) else {
+                let uploaded = await uploadLibraryMutation(mutation, using: service)
+                guard isCurrentTraktAccount(
+                    store: store,
+                    profileId: profileId,
+                    expectedAccountID: expectedAccountID
+                ) else { return false }
+                guard uploaded else {
+                    guard !Task.isCancelled else { return false }
                     _ = WatchedStore.deferLibraryMutation(
                         id: mutation.id,
                         provider: .trakt,
                         accountID: expectedAccountID,
                         profileId: profileId
                     )
-                    return false
+                    unresolvedWrites.append(write)
+                    continue
                 }
                 sentToTrakt = true
-                guard isCurrentTraktAccount(
-                    store: store,
-                    profileId: profileId,
-                    expectedAccountID: expectedAccountID
-                ) else { return false }
-                guard WatchedStore.acknowledgeLibraryMutation(
+                if !WatchedStore.acknowledgeLibraryMutation(
                     id: mutation.id,
                     provider: .trakt,
                     accountID: expectedAccountID,
                     profileId: profileId
-                ) else { return false }
+                ) {
+                    unresolvedWrites.append(write)
+                }
             }
         }
-        return !hasDeferredAccountWork
+        return !hasDeferredAccountWork && unresolvedWrites.isEmpty
     }
 
     private static func uploadManualMutation(
@@ -5407,7 +5496,7 @@ final class TraktSettingsViewModel: ObservableObject {
                 self.deviceCodeExpiresAtMillis = Date().timeIntervalSince1970 * 1000.0 + Double(response.expiresIn * 1000)
                 self.pollInterval = response.interval
                 self.mode = .awaitingApproval
-                self.statusMessage = "Waiting for approval…"
+                self.statusMessage = L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…")
                 self.isLoading = false
                 self.connectionTask = nil
                 self.startPolling()

@@ -32,8 +32,21 @@ struct LanguageTag: Equatable {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !trimmed.isEmpty else { return nil }
         let subtags = trimmed.split(whereSeparator: { $0 == "-" || $0 == "_" }).map(String.init)
-        guard let primary = subtags.first,
-              let canonical = Self.canonicalPrimary(primary) else { return nil }
+        guard let primary = subtags.first else { return nil }
+        // Non-standard regional Portuguese tags used by subtitle providers / release scenes.
+        if primary == "pob" || primary == "pb" || primary == "ptbr" {
+            self.canonical = "por"
+            self.script = nil
+            self.region = "br"
+            return
+        }
+        if primary == "ptpt" {
+            self.canonical = "por"
+            self.script = nil
+            self.region = "pt"
+            return
+        }
+        guard let canonical = Self.canonicalPrimary(primary) else { return nil }
         self.canonical = canonical
 
         var script: String?
