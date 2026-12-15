@@ -6,12 +6,23 @@ import Foundation
 @MainActor
 final class GeneratedSubtitleRun {
     let generation: UInt64
+    let modelQuality: SpeechModelQuality
+    var windowConfig: SpeechWindowConfig
+    let control = SpeechRecognitionControl()
     var heardWords = SpokenWordStore()
+    var castNameCorrector: SpeechCastNameCorrector?
+    var castCancellable: AnyCancellable?
     var subscription: UUID?
     var task: Task<Void, Never>?
 
-    init(generation: UInt64) {
+    init(
+        generation: UInt64,
+        modelQuality: SpeechModelQuality,
+        windowConfig: SpeechWindowConfig
+    ) {
         self.generation = generation
+        self.modelQuality = modelQuality
+        self.windowConfig = windowConfig
     }
 }
 
@@ -30,12 +41,22 @@ extension PlayerViewModel {
         return .none
     }
 
+    var preferredGeneratedSubtitleWindowConfig: SpeechWindowConfig {
+        let isNative = aetherController?.engine.playbackBackend == .native
+        let isLive = isLiveStream || (aetherController?.engine.isLive == true)
+        return SpeechWindowConfig.preferred(isNativeBackend: isNative, isLiveStream: isLive)
+    }
+
     var generatedSubtitleStatusText: String {
         switch speechModelState {
         case .ready:
             return L10n.string("player_generated_subs_ready", fallback: "On-Device")
         case .absent:
-            return L10n.string("player_generated_subs_download", fallback: "Downloads ~230 MB")
+            return L10n.format(
+                "player_generated_subs_download_sized",
+                fallback: "Downloads %@",
+                SpeechModelStore.shared.quality.approxDownloadSizeLabel
+            )
         case .downloading(let fraction):
             return L10n.format(
                 "player_generated_subs_downloading",
@@ -82,7 +103,7 @@ extension PlayerViewModel {
             return
         }
 
-        SpeechModelStore.shared.prepare()
+        SpeechModelStore.shared.setQuality(SpeechModelQuality.current, prepareIfNeeded: true)
         speechModelState = SpeechModelStore.shared.state
 
         switch slot {
@@ -124,9 +145,10 @@ extension PlayerViewModel {
                 )
             case .downloading, .absent:
                 showPlayerToast(
-                    L10n.string(
-                        "player_generated_subs_downloading_toast",
-                        fallback: "Downloading English speech model (~230 MB)…"
+                    L10n.format(
+                        "player_generated_subs_downloading_toast_sized",
+                        fallback: "Downloading English speech model (%@)…",
+                        SpeechModelStore.shared.quality.approxDownloadSizeLabel
                     )
                 )
             case .failed:
@@ -198,6 +220,7 @@ extension PlayerViewModel {
     }
 
     func syncGeneratedSubtitleRecognition() {
+        SpeechModelStore.shared.setQuality(SpeechModelQuality.current, prepareIfNeeded: false)
         guard showsGeneratedSubtitles, offersGeneratedSubtitles else {
             stopGeneratedSubtitleTask()
             return
@@ -208,22 +231,36 @@ extension PlayerViewModel {
         }
 
         let generation = sessionCoordinator.loadGeneration
+        let targetQuality = SpeechModelStore.shared.quality
+        let windowConfig = preferredGeneratedSubtitleWindowConfig
         if let existing = generatedSubtitleRun,
            existing.generation == generation,
+           existing.modelQuality == targetQuality,
+           existing.windowConfig == windowConfig,
            existing.task != nil {
+            bindGeneratedSubtitleCastCandidates(for: existing)
             aetherController?.updateGeneratedSubtitleCues(currentGeneratedSubtitleCues())
             return
         }
 
         let run: GeneratedSubtitleRun
-        if let existing = generatedSubtitleRun, existing.generation == generation {
+        if let existing = generatedSubtitleRun,
+           existing.generation == generation,
+           existing.modelQuality == targetQuality {
             run = existing
+            stopGeneratedSubtitleTask()
+            run.windowConfig = windowConfig
         } else {
-            run = GeneratedSubtitleRun(generation: generation)
+            stopGeneratedSubtitleTask()
+            run = GeneratedSubtitleRun(
+                generation: generation,
+                modelQuality: targetQuality,
+                windowConfig: windowConfig
+            )
             generatedSubtitleRun = run
         }
 
-        stopGeneratedSubtitleTask()
+        bindGeneratedSubtitleCastCandidates(for: run)
         aetherController?.setGeneratedSubtitleChannel(
             activeGeneratedSubtitleChannel,
             cues: currentGeneratedSubtitleCues()
@@ -235,48 +272,85 @@ extension PlayerViewModel {
             bufferingCapacity: 256
         )
         run.subscription = subID
-
-        let (chunkStream, chunkContinuation) = AsyncStream.makeStream(
-            of: PlaybackAudioChunk.self,
-            bufferingPolicy: .bufferingNewest(256)
-        )
-        let bridgeTask = Task.detached(priority: .utility) {
-            for await tap in tapStream {
-                if Task.isCancelled { break }
-                chunkContinuation.yield(
-                    PlaybackAudioChunk(
-                        buffer: tap.buffer,
-                        sourceTime: tap.sourceTime,
-                        discontinuity: tap.discontinuity
-                    )
-                )
-            }
-            chunkContinuation.finish()
-        }
+        let control = run.control
 
         run.task = Task.detached(priority: .utility) { [weak self, weak run] in
-            defer {
-                bridgeTask.cancel()
-                chunkContinuation.finish()
+            guard let models = await SpeechModelStore.load(quality: targetQuality) else { return }
+            await SpeechWordRecognizer.run(
+                models: models,
+                audio: tapStream,
+                windowConfig: windowConfig,
+                control: control
+            ) { words, range, leftContext, invalidationEpoch in
+                await self?.generatedSubtitleWordsHeard(
+                    words,
+                    covering: range,
+                    leftContext: leftContext,
+                    run: run,
+                    generation: generation,
+                    invalidationEpoch: invalidationEpoch
+                )
             }
-            guard let models = await SpeechModelStore.load() else { return }
-            await SpeechWordRecognizer.run(models: models, audio: chunkStream) { words, range in
-                await self?.generatedSubtitleWordsHeard(words, covering: range, run: run, generation: generation)
-            }
+        }
+    }
+
+    func updateGeneratedSubtitleCastCandidates(
+        _ candidates: [SceneCastCandidate],
+        for run: GeneratedSubtitleRun
+    ) {
+        let vocabulary = SpeechCastVocabulary.extract(from: candidates)
+        guard !vocabulary.isEmpty else {
+            run.castNameCorrector = nil
+            return
+        }
+        if run.castNameCorrector?.vocabulary == vocabulary { return }
+        let corrector = SpeechCastNameCorrector(vocabulary: vocabulary)
+        run.castNameCorrector = corrector
+        if run.heardWords.applyNameCorrection(using: corrector), showsGeneratedSubtitles {
+            aetherController?.updateGeneratedSubtitleCues(currentGeneratedSubtitleCues())
+        }
+    }
+
+    private func bindGeneratedSubtitleCastCandidates(for run: GeneratedSubtitleRun) {
+        if run.castCancellable == nil {
+            run.castCancellable = sceneCoordinator.$castCandidates
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self, weak run] candidates in
+                    guard let self, let run, self.generatedSubtitleRun === run else { return }
+                    self.updateGeneratedSubtitleCastCandidates(candidates, for: run)
+                }
+        }
+        if !sceneCoordinator.castCandidates.isEmpty {
+            updateGeneratedSubtitleCastCandidates(sceneCoordinator.castCandidates, for: run)
+        } else if !isLiveStream {
+            sceneCoordinator.prewarmCastOnly(context: buildSceneContext())
         }
     }
 
     func generatedSubtitleWordsHeard(
         _ words: [SpokenWord],
         covering range: ClosedRange<Double>,
+        leftContext: [SpokenWord]?,
         run: GeneratedSubtitleRun?,
-        generation: UInt64
+        generation: UInt64,
+        invalidationEpoch: UInt64
     ) {
         guard !didShutdown,
               sessionCoordinator.loadGeneration == generation,
               let run,
-              generatedSubtitleRun === run else { return }
-        run.heardWords.add(words, covering: range)
+              generatedSubtitleRun === run,
+              invalidationEpoch == run.control.invalidationEpoch else { return }
+        let correctedWords: [SpokenWord]
+        let correctedLeftContext: [SpokenWord]?
+        if let corrector = run.castNameCorrector {
+            let preceding = run.heardWords.words.last { ($0.start + $0.end) / 2 <= range.lowerBound }
+            correctedWords = corrector.correct(words, precedingWord: preceding)
+            correctedLeftContext = leftContext.map { corrector.correct($0) }
+        } else {
+            correctedWords = words
+            correctedLeftContext = leftContext
+        }
+        run.heardWords.add(correctedWords, covering: range, leftContext: correctedLeftContext)
         if showsGeneratedSubtitles {
             aetherController?.updateGeneratedSubtitleCues(currentGeneratedSubtitleCues())
         }
@@ -303,7 +377,26 @@ extension PlayerViewModel {
         }
     }
 
+    func handleSeekForGeneratedSubtitles(to target: Double, previous: Double) {
+        guard let run = generatedSubtitleRun, target.isFinite else { return }
+        let shift: Double
+        if let engine = aetherController?.engine,
+           engine.sourceTime.isFinite,
+           engine.clock.currentTime.isFinite {
+            shift = engine.sourceTime - engine.clock.currentTime
+        } else {
+            shift = 0
+        }
+        let targetSourceTime = target + shift
+        let previousSourceTime = previous.isFinite ? previous + shift : nil
+        run.control.notifySeek(
+            targetSourceTime: targetSourceTime,
+            previousSourceTime: previousSourceTime
+        )
+    }
+
     func handleAudioTrackChangedForGeneratedSubtitles() {
+        generatedSubtitleRun?.control.invalidate()
         generatedSubtitleRun?.heardWords.reset()
         if showsGeneratedSubtitles {
             aetherController?.updateGeneratedSubtitleCues([])
@@ -354,6 +447,8 @@ extension PlayerViewModel {
         guard let run = generatedSubtitleRun else { return }
         run.task?.cancel()
         run.task = nil
+        run.castCancellable?.cancel()
+        run.castCancellable = nil
         if let id = run.subscription {
             sceneAudioTapBroker.unsubscribe(id: id)
             run.subscription = nil

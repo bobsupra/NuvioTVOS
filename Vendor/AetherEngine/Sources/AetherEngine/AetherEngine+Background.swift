@@ -486,7 +486,7 @@ extension AetherEngine {
         let teardownStart = DispatchTime.now()
         stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
         closeLiveIngestForBackground()
-        releaseSubtitleProxyForBackground()
+        releaseRemoteHLSStandInForBackground()
         // Session torn down; host will reload + repause on foreground return.
         state = .paused
         let teardownMs = Double(
@@ -508,16 +508,16 @@ extension AetherEngine {
     /// AE#597: `stopInternal` does not touch the proxy, so without this its loopback socket rides
     /// the suspension. Both background teardowns call it, the awaited one and the synchronous
     /// backstop the system takes when it reclaims the grace assertion early.
-    private func releaseSubtitleProxyForBackground() {
-        guard Self.shouldReleaseSubtitleProxyForBackground(
-            hasProxy: remoteHLSSubtitleProxy != nil, isCustomSource: isCustomSource) else { return }
-        remoteHLSSubtitleProxy?.tearDown()
-        remoteHLSSubtitleProxy = nil
+    private func releaseRemoteHLSStandInForBackground() {
+        guard Self.shouldReleaseRemoteHLSStandInForBackground(
+            hasProxy: remoteHLSStandIn != nil, isCustomSource: isCustomSource) else { return }
+        remoteHLSStandIn?.tearDown()
+        remoteHLSStandIn = nil
         injectedSubtitleRenditionNames = [:]
         detachRemoteHLSCueClock()   // AE#616
         detachTimelineGapObserver()
         EngineLog.emit(
-            "[AetherEngine] #597 background teardown: remote-HLS subtitle proxy released",
+            "[AetherEngine] #597 background teardown: remote-HLS stand-in released",
             category: .engine)
     }
 
@@ -624,7 +624,7 @@ extension AetherEngine {
             captureBackgroundTeardownSelection()   // #357, as in teardownVideoForBackground
             stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
             closeLiveIngestForBackground()
-            releaseSubtitleProxyForBackground()
+            releaseRemoteHLSStandInForBackground()
             state = .paused
         }
         endBackgroundGraceAssertion(assertion)

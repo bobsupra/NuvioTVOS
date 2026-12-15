@@ -560,6 +560,7 @@ enum SimklAuthStore {
             Key.cachedStats, Key.settingsWatermark, Key.tokenExpiresAt, Key.isV2Flow
         ].forEach { defaults.removeObject(forKey: $0) }
         RemoteLibraryStore.clear(source: .simkl, profileId: profileScope)
+        SimklRatingsService.invalidateCache()
         NotificationCenter.default.post(name: changedNotification, object: nil)
         RemoteTrackingState.normalizeWatchProgressSource(in: defaults)
         RemoteTrackingState.normalizeLibrarySource(in: defaults)
@@ -1639,7 +1640,7 @@ final class SimklSettingsViewModel: ObservableObject {
                 pinExpiresAtMillis = Date().timeIntervalSince1970 * 1000.0 + Double(response.expiresIn * 1000)
                 pollInterval = max(response.interval, 5)
                 mode = .awaitingApproval
-                statusMessage = "Waiting for approval…"
+                statusMessage = L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…")
                 isLoading = false
                 finishLoading(clearDebug: true)
                 startPolling()

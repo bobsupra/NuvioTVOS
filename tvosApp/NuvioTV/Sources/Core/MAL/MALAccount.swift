@@ -295,7 +295,8 @@ enum MALAccount {
     }
 
     /// 1–10; 0 takes the score away.
-    static func setScore(_ score: Int, mal: Int) async {
+    @discardableResult
+    static func setScore(_ score: Int, mal: Int) async -> Bool {
         await update(mal: mal, ["score": String(min(max(score, 0), 10))])
     }
 

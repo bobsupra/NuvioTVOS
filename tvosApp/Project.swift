@@ -49,8 +49,8 @@ let signingXCConfig: Path = .relativeToManifest("Configurations/Signing.xcconfig
 // MARK: - Shared values
 
 let bundleID = "com.pyksel.nuviotvos"
-let marketingVersion = "3.5.7"
-let projectVersion = "88"
+let marketingVersion = "3.5.8"
+let projectVersion = "89"
 // LibTrueHD 3.0.0 requires tvOS 18; APAC rendering itself is gated to tvOS 26+.
 let tvOSDeployment = "18.0"
 
@@ -147,11 +147,18 @@ let appTarget: Target = .target(
     resources: [
         "NuvioTV/Images.xcassets",
         "NuvioTV/Resources/AppLanguageCatalog.json",
+        // Search in Settings: built from SettingsView.swift by scripts/generate_settings_search_index.py.
+        "NuvioTV/Resources/SettingsSearchIndex.json",
+        // Settings' guides, found by the Settings search: Markdown kept current from GitHub.
+        .folderReference(path: "NuvioTV/Resources/SettingsGuides"),
         "NuvioTV/Resources/AppIcon.png",
         "NuvioTV/Resources/AudioLicenses/*.txt",
         "NuvioTV/Fonts/inter_variable.ttf",
         "NuvioTV/SplashScreen.storyboard",
         "NuvioTV/NuvioLaunchBanner.png",
+        // Nuvio's launch animation (LaunchSplashOverlay), its notice and Lottie's licence.
+        "NuvioTV/Resources/LaunchAnimation/NuvioLaunchAnimation.json",
+        "NuvioTV/Resources/LaunchAnimation/*.txt",
         "NuvioTV/Resources/SceneModels/SFace.mlpackage",
         "NuvioTV/Resources/SceneModels/YuNet.mlpackage",
         "NuvioTV/Resources/SceneModels/SFace-LICENSE.txt",
@@ -189,6 +196,8 @@ let appTarget: Target = .target(
         .package(product: "Realtime"),
         .package(product: "SwiftSoup"),
         .package(product: "FluidAudio"),
+        // Draws Nuvio's launch animation (LaunchSplashOverlay).
+        .package(product: "Lottie"),
         // Node.js 24 for tvOS (nodejs-mobile), for AIOStreams: Vendor/NodeMobile.
         .package(product: "NodeMobile"),
         // The OpenJDK Zero VM for CloudStream plugins (Core/CS3): Vendor/OpenJDKRuntime.
@@ -330,6 +339,8 @@ let project = Project(
         .package(url: "https://github.com/supabase/supabase-swift.git", .exact("2.55.4")),
         // HTML parsing for plugins' cheerio (jsoup on Android; SwiftSoup is its port).
         .package(url: "https://github.com/scinfu/SwiftSoup.git", .exact("2.14.3")),
+        // Lottie for iOS as a prebuilt framework, for Nuvio's launch animation.
+        .package(url: "https://github.com/airbnb/lottie-spm.git", .exact("4.6.1")),
         // On-device Parakeet TDT-CTC speech recognition for live English subtitles.
         .package(url: "https://github.com/FluidInference/FluidAudio", .revision("1b0ed50d686873128a4129b3510ce3914c849bab")),
     ],

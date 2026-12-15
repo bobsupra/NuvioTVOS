@@ -262,14 +262,15 @@ enum KitsuAccount {
     }
 
     /// A score out of 10 (Kitsu keeps it out of 20); 0 takes it off.
-    static func setScore(_ score: Int, kitsu: Int, current: Entry?) async {
+    @discardableResult
+    static func setScore(_ score: Int, kitsu: Int, current: Entry?) async -> Bool {
         var attributes: [String: Any] = [:]
         if score > 0 {
             attributes["ratingTwenty"] = score * 2
         } else {
             attributes["ratingTwenty"] = NSNull()
         }
-        await write(kitsu: kitsu, entry: current, attributes: attributes)
+        return await write(kitsu: kitsu, entry: current, attributes: attributes)
     }
 
     static func buttonTitle(_ entry: Entry?) -> String {

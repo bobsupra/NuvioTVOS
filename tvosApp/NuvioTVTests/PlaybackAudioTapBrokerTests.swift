@@ -52,4 +52,23 @@ final class PlaybackAudioTapBrokerTests: XCTestCase {
         XCTAssertEqual(firstTimes, [1, 2])
         XCTAssertEqual(secondTimes, [1, 2])
     }
+
+    @MainActor
+    func testBroadcastDeliversOffMainActorWithoutDroppingCurrentGeneration() async {
+        let broker = PlaybackAudioTapBroker(engine: nil)
+        let sub = broker.subscribe()
+        let currentGeneration = broker.consumerGeneration
+        let staleGeneration = currentGeneration &+ 99
+        let staleBuffer = buffer(at: 42)
+        let freshBuffer = buffer(at: 12)
+
+        await Task.detached(priority: .utility) {
+            XCTAssertFalse(Thread.isMainThread)
+            broker.broadcast(buffer: staleBuffer, generation: staleGeneration)
+            broker.broadcast(buffer: freshBuffer, generation: currentGeneration)
+        }.value
+
+        let times = await received(broker, id: sub.id, stream: sub.stream)
+        XCTAssertEqual(times, [12])
+    }
 }

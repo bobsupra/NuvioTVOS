@@ -141,6 +141,76 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertFalse(lowResDisabled.upscalesFullHDVideo)
     }
 
+    func testPlaybackRequestAnimeDetectionSelectsLineArtForSmartUpscaling() {
+        let requests = [
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/movie.mkv")!, isAnime: true),
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/movie.mkv")!, streamName: "[SubsPlease] Series - 01"),
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/movie.mkv")!, filename: "[SubsPlease] Series - 01.mkv"),
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/%5BJudas%5D/Series.mkv")!),
+            PlaybackLoadRequest(videoURL: URL(string: "https://anime.example/series/episode.mkv")!),
+            PlaybackLoadRequest(videoURL: URL(string: "https://video.example/anime/series/episode.mkv")!)
+        ]
+
+        for request in requests {
+            let upscale = AetherPlaybackController.resolvedUpscaleConfiguration(
+                choice: "smart", lowResEnabled: true, isAnime: request.isAnime
+            )
+            XCTAssertEqual(upscale.scaler, .lineArt)
+        }
+
+        let ordinaryRequest = PlaybackLoadRequest(
+            videoURL: URL(string: "https://video.example/movie.mkv?title=anime#anime")!
+        )
+        let ordinary = AetherPlaybackController.resolvedUpscaleConfiguration(
+            choice: "smart", lowResEnabled: true, isAnime: ordinaryRequest.isAnime
+        )
+        XCTAssertEqual(ordinary.scaler, .automatic)
+    }
+
+    func testEWALanczosSettingsAndUpscaleSummary() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleLanczosMode))
+
+        XCTAssertNil(AetherPlaybackController.resolvedEWALanczosSettings(choice: nil))
+        XCTAssertNil(AetherPlaybackController.resolvedEWALanczosSettings(choice: ""))
+        XCTAssertNil(AetherPlaybackController.resolvedEWALanczosSettings(choice: "off"))
+        XCTAssertNil(AetherPlaybackController.resolvedEWALanczosSettings(choice: "invalid"))
+
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedEWALanczosSettings(choice: "ewaLanczos"),
+            EWALanczosSettings(filter: .ewaLanczos)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedEWALanczosSettings(choice: "ewaLanczosSharp"),
+            EWALanczosSettings(filter: .ewaLanczosSharp)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedEWALanczosSettings(choice: "ewaLanczos4Sharpest"),
+            EWALanczosSettings(filter: .ewaLanczos4Sharpest)
+        )
+
+        let separable = AetherPlaybackController.formatUpscaleSummary(
+            scaler: .lanczos,
+            ewaLanczos: nil,
+            mlScale: nil,
+            sourceSize: CGSize(width: 1920, height: 1080),
+            targetSize: CGSize(width: 3840, height: 2160),
+            degraded: false,
+            disabledReason: nil
+        )
+        XCTAssertEqual(separable, "Lanczos-3 · 1920×1080 → 3840×2160")
+
+        let ewaSharp = AetherPlaybackController.formatUpscaleSummary(
+            scaler: .lanczos,
+            ewaLanczos: EWALanczosSettings(filter: .ewaLanczosSharp),
+            mlScale: nil,
+            sourceSize: CGSize(width: 1280, height: 720),
+            targetSize: CGSize(width: 3840, height: 2160),
+            degraded: false,
+            disabledReason: nil
+        )
+        XCTAssertEqual(ewaSharp, "EWA Lanczos Sharp · 1280×720 → 3840×2160")
+    }
+
     func testBinauralAudioSettingModesAndAudioShapingPrecedence() {
         XCTAssertEqual(AetherPlaybackController.defaultBinauralMode, "off")
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))
@@ -261,6 +331,46 @@ final class SpatialAudioSettingsTests: XCTestCase {
 
         let debug = PlaybackDebugInfo(videoToneMapping: masteringSummary)
         XCTAssertEqual(debug.videoToneMapping, masteringSummary)
+    }
+
+    func testDynamicRangeStateDebugAndSceneFormatting() {
+        let confirmedHDR10Plus = AetherPlaybackController.formattedDynamicRangeState(
+            .confirmed(.hdr10Plus),
+            sourceFormat: .hdr10Plus,
+            dolbyVisionProfile: nil
+        )
+        XCTAssertEqual(confirmedHDR10Plus.sourceLabel, "HDR10+")
+        XCTAssertEqual(confirmedHDR10Plus.range, "HDR10+")
+
+        let unconfirmedDVToHDR10Plus = AetherPlaybackController.formattedDynamicRangeState(
+            .unconfirmedSent(.hdr10Plus),
+            sourceFormat: .dolbyVision,
+            dolbyVisionProfile: 8,
+            compatID: 1
+        )
+        XCTAssertEqual(unconfirmedDVToHDR10Plus.sourceLabel, "Dolby Vision P8.1")
+        XCTAssertEqual(unconfirmedDVToHDR10Plus.range, "Dolby Vision P8.1 → HDR10+ (unconfirmed)")
+
+        let strippedP82ToSDR = AetherPlaybackController.formattedDynamicRangeState(
+            .confirmed(.sdr),
+            sourceFormat: .dolbyVision,
+            dolbyVisionProfile: 8,
+            compatID: 2
+        )
+        XCTAssertEqual(strippedP82ToSDR.range, "Dolby Vision P8.2 → SDR")
+
+        XCTAssertEqual(
+            AetherPlaybackController.sceneDynamicRangeLabel(.confirmed(.hdr10Plus), isDolbyVisionSource: false),
+            "HDR10+"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.sceneDynamicRangeLabel(.unconfirmedSent(.dolbyVision), isDolbyVisionSource: true),
+            "Dolby Vision (Unconfirmed)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.sceneDynamicRangeLabel(.confirmed(.sdr), isDolbyVisionSource: true),
+            "Dolby Vision → SDR"
+        )
     }
 
     func testDolbyVisionOnHDR10ModesFELDefaultAndMatchContentResolution() {

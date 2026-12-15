@@ -243,7 +243,10 @@ class PlayerViewModel: ObservableObject {
             if status == .playing {
                 tryPresentContentWarningsIfReady()
             }
-            if status != oldValue { reportTrackingAddonState() }
+            if status != oldValue {
+                reportTrackingAddonState()
+                watchSessionRecorder.setPlaying(status == .playing)
+            }
             if case .error = status, oldValue != status {
                 PlaybackTimelineRecorder.record(.playbackError, engine: activeEngineKind)
             }
@@ -267,6 +270,7 @@ class PlayerViewModel: ObservableObject {
     }
     private var scenePauseIntentPending = false
     private let trackingAddonReporter = TrackingAddonPlaybackReporter()
+    let watchSessionRecorder = ActiveWatchSessionRecorder()
 
     /// The item Stremio tracking add-ons receive events for: the episode's video
     /// id for series (e.g. `tt0898266:9:17`), the meta id for movies.
@@ -620,6 +624,8 @@ class PlayerViewModel: ObservableObject {
 
     private var pollTimer: Timer?
     private var controlsHideTimer: Timer?
+    private let isPlayerParentalGuideEnabled: @MainActor () -> Bool
+    private let contentWarningsLoader: (String) async -> [PlayerContentWarning]
     private var contentWarningsTask: Task<Void, Never>?
     private var contentWarningsIdentity: String?
     private var contentWarningsCandidateSignature: String?
@@ -668,7 +674,7 @@ class PlayerViewModel: ObservableObject {
     /// Episode being played, parsed from the subtitle line ("S1 · E3 · Title")
     /// DetailsScreen builds; nil for movies/trailers. Persisted with Continue
     /// Watching so the Home hero can say which episode is in progress.
-    private var activeEpisodeNumbers: (season: Int, episode: Int)?
+    private(set) var activeEpisodeNumbers: (season: Int, episode: Int)?
     private var pendingResumeSeconds: Double?
     private var didApplyResume = false
     var pendingExternalSubtitles: [NuvioSubtitle] = []
@@ -960,12 +966,18 @@ class PlayerViewModel: ObservableObject {
         scrubThumbnailProvider: (any ScrubThumbnailProviding)? = nil,
         pauseOverlayDelaySeconds: TimeInterval = 15,
         sceneCoordinator suppliedSceneCoordinator: SceneCoordinator? = nil,
-        postPlayController suppliedPostPlayController: PostPlayRecommendationController? = nil
+        postPlayController suppliedPostPlayController: PostPlayRecommendationController? = nil,
+        isPlayerParentalGuideEnabled: @escaping @MainActor () -> Bool = { PlayerParentalGuideSettings.isEnabled() },
+        contentWarningsLoader: @escaping (String) async -> [PlayerContentWarning] = { imdbID in
+            await ContentWarningsRepository.shared.warnings(for: imdbID)
+        }
     ) {
         self.adoptsPictureInPictureSession = adoptsPictureInPictureSession
         suppliedScrubThumbnailProvider = scrubThumbnailProvider
         self.suppliedSceneCoordinator = suppliedSceneCoordinator
         self.postPlayController = suppliedPostPlayController ?? PostPlayRecommendationController()
+        self.isPlayerParentalGuideEnabled = isPlayerParentalGuideEnabled
+        self.contentWarningsLoader = contentWarningsLoader
         self.pauseOverlayDelaySeconds = max(0, pauseOverlayDelaySeconds)
         // A PiP restore creates this view model after the app has already
         // dismissed the original PlayerView. Adopt the retained coordinator
@@ -997,9 +1009,12 @@ class PlayerViewModel: ObservableObject {
                 self.handleUsenetDamage(url)
             }
             .store(in: &cancellables)
-        speechModelStateCancellable = SpeechModelStore.shared.$state
+        speechModelStateCancellable = Publishers.CombineLatest(
+            SpeechModelStore.shared.$state,
+            SpeechModelStore.shared.$quality
+        )
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in
+            .sink { [weak self] state, _ in
                 guard let self else { return }
                 self.speechModelState = state
                 self.syncGeneratedSubtitleRecognition()
@@ -1104,6 +1119,12 @@ class PlayerViewModel: ObservableObject {
         }
         aetherController?.onAwaitingDisplaySwitchChanged = { [weak self] _ in
             self?.updateLoadingStepMessage()
+        }
+        aetherController?.onDynamicRangeStateChanged = { [weak self] in
+            guard let self else { return }
+            if self.isPlaybackDebugEnabled {
+                self.updatePlaybackDebugHUD(from: self.engine, force: true)
+            }
         }
         aetherController?.subtitleTranslationState.onFirstOutcome = { [weak self] outcome in
             self?.handleAISubtitleTranslationOutcome(outcome)
@@ -1631,8 +1652,6 @@ class PlayerViewModel: ObservableObject {
             fileIdentity: (cacheFileIdentity ?? activeCacheFileIdentity)?.cacheKey ?? filename,
             fallbackURL: url.absoluteString
         )
-        let isAnime = activeMeta?.isAnime == true
-            || NuvioMeta.isAnimeStream(filename: filename, streamName: streamName, streamDescription: streamDescription)
         let resolvedArtwork = artworkURL ?? resolveArtworkURL(for: activeMeta, episode: currentEpisodeVideo, isTrailer: isTrailerPlaybackSession)
         let nowPlaying = resolveNowPlayingLabels(for: activeMeta, episode: currentEpisodeVideo, isTrailer: isTrailerPlaybackSession)
         let request = PlaybackLoadRequest(
@@ -1652,9 +1671,9 @@ class PlayerViewModel: ObservableObject {
             assMode: PlaybackASSMode.fromSettings(
                 ProfileSettings.current.string(forKey: SettingsKey.assOverrideMode)
             ),
-            isAnime: isAnime,
+            isAnime: activeMeta?.isAnime == true,
             isLiveStream: isLiveStream,
-            isSports: activeMeta?.isSports ?? false,
+            isSports: isLiveStream && (activeMeta?.isSports ?? false),
             autoplay: watchPartyPlayerBridge == nil,
             playbackRate: playbackSpeed.rawValue,
             aspectMode: aspectMode,
@@ -1770,13 +1789,15 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    private static func isLiveStream(meta: NuvioMeta, url: URL?) -> Bool {
+    static func isLiveStream(meta: NuvioMeta, url: URL?) -> Bool {
         let lowerId = meta.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lowerId.hasPrefix("catchup:") { return false }
         if isLiveContentType(meta.type) { return true }
+        let typeLower = meta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let id = lowerId
-        if id.hasPrefix("iptv:") || id.hasPrefix("live:") || id.hasPrefix("channel:") || id.hasPrefix("stream:")
-            || id.hasPrefix("pp-live:") || id.contains("cdnlive") || id.contains("daddylive") || id.contains("streamed.pk") || id.contains("nuvio_sport") {
+        if (typeLower == "tv" && id.contains("sport"))
+            || id.hasPrefix("iptv:") || id.hasPrefix("live:") || id.hasPrefix("channel:") || id.hasPrefix("stream:")
+            || id.hasPrefix("streamed:") || id.hasPrefix("pp-live:") || id.contains("cdnlive") || id.contains("daddylive") || id.contains("streamed.pk") || id.contains("nuvio_sport") {
             return true
         }
         var name = meta.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1789,7 +1810,7 @@ class PlayerViewModel: ObservableObject {
         }
         // Only the resource path is a live hint. Hostnames, tokens and fragments are not.
         if let path = url?.path.lowercased() {
-            if path.contains("/live/") || path.contains("/iptv/") || path.contains("live.m3u8") || path.contains("cdnlive") {
+            if path.contains("/live/") || path.contains("/iptv/") || path.contains("live.m3u8") || path.contains("cdnlive") || path.contains("nuvio_sport") {
                 return true
             }
         }
@@ -1961,6 +1982,7 @@ class PlayerViewModel: ObservableObject {
             self.currentEpisodeVideo = nil
         }
         reconcileContentWarningsForCurrentItem()
+        beginWatchSessionRecordingIfTrackable(meta: meta, isStandalone: isStandalonePlaybackSession)
         if !isStandalonePlaybackSession {
             let completionIdentity = playbackCompletionIdentity(for: meta)
             if beginsNewPlaybackCompletionSession {
@@ -2324,16 +2346,20 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    private func reconcileContentWarningsForCurrentItem() {
-        guard !didShutdown, let meta = activeMeta else {
-            contentWarningsGeneration &+= 1
-            contentWarningsTask?.cancel()
-            contentWarningsTask = nil
-            contentWarningsIdentity = nil
-            contentWarningsCandidateSignature = nil
-            contentWarnings = []
-            showContentWarnings = false
-            didPresentContentWarningsForIdentity = false
+    private func resetContentWarningsState() {
+        contentWarningsGeneration &+= 1
+        contentWarningsTask?.cancel()
+        contentWarningsTask = nil
+        contentWarningsIdentity = nil
+        contentWarningsCandidateSignature = nil
+        contentWarnings = []
+        showContentWarnings = false
+        didPresentContentWarningsForIdentity = false
+    }
+
+    func reconcileContentWarningsForCurrentItem() {
+        guard !didShutdown, isPlayerParentalGuideEnabled(), let meta = activeMeta else {
+            resetContentWarningsState()
             return
         }
 
@@ -2379,6 +2405,7 @@ class PlayerViewModel: ObservableObject {
             didPresentContentWarningsForIdentity = false
         }
 
+        let loader = contentWarningsLoader
         contentWarningsTask = Task { [weak self] in
             guard let self else { return }
             var triedIMDbIDs = Set<String>()
@@ -2386,7 +2413,7 @@ class PlayerViewModel: ObservableObject {
             for imdbID in directIMDbIDs {
                 guard self.isCurrentContentWarningsRequest(identity: identity, generation: generation) else { return }
                 guard triedIMDbIDs.insert(imdbID).inserted else { continue }
-                let warnings = await ContentWarningsRepository.shared.warnings(for: imdbID)
+                let warnings = await loader(imdbID)
                 guard self.isCurrentContentWarningsRequest(identity: identity, generation: generation) else { return }
                 guard !warnings.isEmpty else { continue }
                 self.contentWarnings = warnings
@@ -2410,7 +2437,7 @@ class PlayerViewModel: ObservableObject {
                             continue
                         }
 
-                        let warnings = await ContentWarningsRepository.shared.warnings(for: imdbID)
+                        let warnings = await loader(imdbID)
                         guard self.isCurrentContentWarningsRequest(identity: identity, generation: generation) else { return }
                         guard !warnings.isEmpty else { continue }
                         self.contentWarnings = warnings
@@ -2458,6 +2485,7 @@ class PlayerViewModel: ObservableObject {
 
     private func tryPresentContentWarningsIfReady() {
         guard !didShutdown,
+              isPlayerParentalGuideEnabled(),
               !didPresentContentWarningsForIdentity,
               !contentWarnings.isEmpty,
               status == .playing,
@@ -3532,7 +3560,7 @@ class PlayerViewModel: ObservableObject {
         loadWatchdogTask?.cancel()
         loadWatchdogTask = nil
         guard !isStandalonePlaybackSession,
-              reloadCurrentStream != nil || isLiveStream || activeMeta?.isSports == true,
+              reloadCurrentStream != nil || isLiveStream,
               sessionCoordinator.lastLoadError == nil else { return }
         currentLoadStarted = false
         let targetURL = activeStreamURL
@@ -3601,7 +3629,7 @@ class PlayerViewModel: ObservableObject {
                 self.status = .error("The stream did not start within \(elapsedTimeout) seconds.")
                 return
             }
-            if (self.isLiveStream || self.activeMeta?.isSports == true),
+            if self.isLiveStream,
                self.sessionCoordinator.requestLiveStartupFallback(generation: targetGeneration) {
                 self.activeEngineKind = self.sessionCoordinator.activeBackend
                 self.currentLoadStarted = false
@@ -4780,6 +4808,7 @@ class PlayerViewModel: ObservableObject {
         }
 
         updatePlaybackDebugHUD(from: c)
+        updateWatchSessionProgress()
         if showScenePanel {
             let scenePlaybackInfo = buildScenePlaybackInfo()
             if sceneViewModel.playbackInfo != scenePlaybackInfo {
@@ -5564,6 +5593,7 @@ class PlayerViewModel: ObservableObject {
             return
         }
         trackingAddonReporter.stop(timingFor: trackingAddonItem, currentTime: time.current, duration: time.duration)
+        watchSessionRecorder.flush()
         PlexPlaybackSync.shared.report(.stopped, url: activeStreamURL, currentTime: time.current, duration: time.duration)
         rememberManualSourceIfReady(refreshTimestamp: true)
         detachWatchPartyPlayerBridge()
@@ -5571,14 +5601,7 @@ class PlayerViewModel: ObservableObject {
         didShutdown = true
         resetAudioSync()
         resetGeneratedSubtitles()
-        contentWarningsGeneration &+= 1
-        contentWarningsTask?.cancel()
-        contentWarningsTask = nil
-        contentWarningsIdentity = nil
-        contentWarningsCandidateSignature = nil
-        contentWarnings = []
-        showContentWarnings = false
-        didPresentContentWarningsForIdentity = false
+        resetContentWarningsState()
         PlaybackTimelineRecorder.record(.playbackStopRequested, engine: activeEngineKind)
         pollTimer?.invalidate()
         pollTimer = nil
@@ -5806,15 +5829,18 @@ class PlayerViewModel: ObservableObject {
     func togglePlayPause() {
         recordWatchPartyTransportIntent()
         if isScrubbing {
+            transportTrace("source=PlayerViewModel.toggle outcome=scrub-commit-and-play")
             commitScrub(andPlay: true)
             return
         }
         if watchPartyPlayerBridge != nil {
             // The transport may have changed since the last 250 ms sample (rapid remote taps).
+            transportTrace("source=PlayerViewModel.toggle outcome=watch-party-route")
             _ = routeWatchPartyControl(engine.isTransportPlaying ? .pause : .play)
             return
         }
         let dir = PlaybackToggleDirection(isTransportPlaying: engine.isTransportPlaying)
+        transportTrace("source=PlayerViewModel.toggle outcome=normal direction=\(dir)")
         screensaverDebugLog("[ScreensaverDebug][PlayerVM] togglePlayPause() called: isTransportPlaying=\(engine.isTransportPlaying), direction=\(dir), status=\(status), time=\(time.current)")
         switch dir {
         case .pause: pause()
@@ -6049,6 +6075,7 @@ class PlayerViewModel: ObservableObject {
         if showScenePanel {
             sceneCoordinator.handleSeek()
         }
+        handleSeekForGeneratedSubtitles(to: target, previous: previous)
         // A committed seek is explicit user intent and is a safer forced-save
         // checkpoint than the pre-seek sample. Without this, leaving while the
         // backend was settling wrote the old Trakt position back (for example,
@@ -7808,6 +7835,10 @@ class PlayerViewModel: ObservableObject {
         let normA = SubtitleLanguagePreferences.humanLanguageName(from: cleanA).lowercased()
         let normB = SubtitleLanguagePreferences.humanLanguageName(from: cleanB).lowercased()
         if !normA.isEmpty && normA == normB { return true }
+        let isPortugueseFamily: (String) -> Bool = {
+            $0 == "portuguese" || $0.hasPrefix("portuguese (")
+        }
+        if isPortugueseFamily(normA) && isPortugueseFamily(normB) { return true }
         return SubtitleLanguagePreferences.matches(cleanA, target: cleanB) ||
                SubtitleLanguagePreferences.matches(cleanB, target: cleanA)
     }
@@ -8193,7 +8224,14 @@ class PlayerViewModel: ObservableObject {
             didApplyAudioPreference = true
             return
         }
-        guard let matchingTrack = audioTracks.first(where: { audioTrack($0, matches: preferred) }) else { return }
+        guard let matchingTrack = audioTracks
+            .enumerated()
+            .compactMap({ offset, track -> (offset: Int, rank: Int, track: AudioTrack)? in
+                guard let rank = Self.audioTrackMatchRank(track, matches: preferred) else { return nil }
+                return (offset, rank, track)
+            })
+            .min(by: { ($0.rank, $0.offset) < ($1.rank, $1.offset) })?
+            .track else { return }
         didApplyAudioPreference = true
         let wasDifferent = audioTracks.first(where: { $0.isSelected })?.id != matchingTrack.id
         selectAudio(matchingTrack, persist: false)
@@ -8254,9 +8292,11 @@ class PlayerViewModel: ObservableObject {
     }
 
     private static func selectedAudioTrack(_ track: AudioTrack, matches language: String) -> Bool {
-        SubtitleLanguagePreferences.matches(track.language, target: language) ||
-        SubtitleLanguagePreferences.matches(track.languageName, target: language) ||
-        SubtitleLanguagePreferences.matches(track.name, target: language)
+        audioTrackMatchRank(track, matches: language) != nil
+    }
+
+    private static func audioTrackMatchRank(_ track: AudioTrack, matches language: String) -> Int? {
+        SubtitleLanguagePreferences.trackMatchRank([track.language, track.languageName, track.name], target: language)
     }
 
     private func selectFallbackTrackWhileWaitingForExternal(
@@ -8296,23 +8336,27 @@ class PlayerViewModel: ObservableObject {
         preferredFormat: SubtitleFormatPreference,
         loadedExternalURLs: Set<String>
     ) -> (pending: NuvioSubtitle?, available: NuvioSubtitle?) {
-        let matchesCandidate: (NuvioSubtitle) -> Bool = { subtitle in
-            !self.failedExternalSubtitleURLs.contains(subtitle.url) &&
-            (forcedOnly ? Self.isForcedSubtitleLabel(subtitle.label) : !Self.isForcedSubtitleLabel(subtitle.label)) &&
-            (SubtitleLanguagePreferences.matches(subtitle.language, target: language) ||
-             SubtitleLanguagePreferences.matches(subtitle.label, target: language))
+        let matchRank: (NuvioSubtitle) -> Int? = { subtitle in
+            guard !self.failedExternalSubtitleURLs.contains(subtitle.url),
+                  forcedOnly ? Self.isForcedSubtitleLabel(subtitle.label) : !Self.isForcedSubtitleLabel(subtitle.label) else {
+                return nil
+            }
+            return SubtitleLanguagePreferences.trackMatchRank([subtitle.language, subtitle.label], target: language)
         }
         let pickBest: ([NuvioSubtitle]) -> NuvioSubtitle? = { list in
-            guard preferredFormat != .auto else { return list.first }
-            return list.first(where: { preferredFormat.matches($0) }) ?? list.first
+            let ranked = list.enumerated().compactMap { offset, sub -> (offset: Int, rank: Int, formatMismatch: Int, sub: NuvioSubtitle)? in
+                guard let rank = matchRank(sub) else { return nil }
+                let formatMismatch = (preferredFormat != .auto && !preferredFormat.matches(sub)) ? 1 : 0
+                return (offset, rank, formatMismatch, sub)
+            }
+            return ranked.min(by: { ($0.rank, $0.formatMismatch, $0.offset) < ($1.rank, $1.formatMismatch, $1.offset) })?.sub
         }
         let pending = pickBest(pendingExternalSubtitles.filter {
-            !loadedExternalURLs.contains($0.url) && matchesCandidate($0)
+            !loadedExternalURLs.contains($0.url)
         })
         let available = pickBest(availableExternalSubtitles.filter {
             !loadedExternalURLs.contains($0.url) &&
-            !addedExternalSubtitleURLs.contains($0.url) &&
-            matchesCandidate($0)
+            !addedExternalSubtitleURLs.contains($0.url)
         })
         return (pending, available)
     }
@@ -8524,8 +8568,7 @@ class PlayerViewModel: ObservableObject {
         }
 
         return preferredLanguages.contains { language in
-            SubtitleLanguagePreferences.matches(selectedTrack.language, target: language) ||
-            SubtitleLanguagePreferences.matches(selectedTrack.name, target: language)
+            SubtitleLanguagePreferences.trackMatchRank([selectedTrack.language, selectedTrack.name], target: language) != nil
         }
     }
 
@@ -8584,37 +8627,15 @@ class PlayerViewModel: ObservableObject {
     }
 
     private func audioTrackMatches(_ audio: PlayerTrackSelection.Audio, language: String) -> Bool {
-        SubtitleLanguagePreferences.matches(audio.language, target: language) ||
-        SubtitleLanguagePreferences.matches(audio.languageName, target: language) ||
-        SubtitleLanguagePreferences.matches(audio.name, target: language)
+        SubtitleLanguagePreferences.trackMatchRank([audio.language, audio.languageName, audio.name], target: language) != nil
     }
 
     nonisolated static func detectedLanguage(for track: AudioTrack) -> String? {
         let langCode = track.language.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !langCode.isEmpty && langCode.lowercased() != "und" {
-            if let match = SubtitleLanguagePreferences.supportedLanguages.first(where: {
-                SubtitleLanguagePreferences.matches(langCode, target: $0)
-            }) {
-                return match
-            }
-        }
-
         let langName = track.languageName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !langName.isEmpty {
-            if let match = SubtitleLanguagePreferences.supportedLanguages.first(where: {
-                SubtitleLanguagePreferences.matches(langName, target: $0)
-            }) {
-                return match
-            }
-        }
-
         let trackTitle = track.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trackTitle.isEmpty {
-            if let match = SubtitleLanguagePreferences.supportedLanguages.first(where: {
-                SubtitleLanguagePreferences.matches(trackTitle, target: $0)
-            }) {
-                return match
-            }
+        if let resolved = SubtitleLanguagePreferences.detectedTrackLanguage(from: [langCode, langName, trackTitle]) {
+            return resolved
         }
 
         let fallbackCandidate = !langCode.isEmpty && langCode.lowercased() != "und"
@@ -8820,8 +8841,7 @@ class PlayerViewModel: ObservableObject {
     static func preferredSubtitleRank(of track: SubtitleTrack?, in languages: [String]) -> Int? {
         guard let track, track.id != "off", !isForcedSubtitle(track) else { return nil }
         return languages.firstIndex { language in
-            SubtitleLanguagePreferences.matches(track.language, target: language) ||
-            SubtitleLanguagePreferences.matches(track.name, target: language)
+            SubtitleLanguagePreferences.trackMatchRank([track.language, track.name], target: language) != nil
         }
     }
 
@@ -8829,8 +8849,7 @@ class PlayerViewModel: ObservableObject {
     static func preferredSubtitleRank(of subtitle: NuvioSubtitle, in languages: [String]) -> Int? {
         guard !isForcedSubtitleLabel(subtitle.label) else { return nil }
         return languages.firstIndex { language in
-            SubtitleLanguagePreferences.matches(subtitle.language, target: language) ||
-            SubtitleLanguagePreferences.matches(subtitle.label, target: language)
+            SubtitleLanguagePreferences.trackMatchRank([subtitle.language, subtitle.label], target: language) != nil
         }
     }
 
@@ -8893,17 +8912,16 @@ class PlayerViewModel: ObservableObject {
         language: String,
         preferredFormat: SubtitleFormatPreference = .auto
     ) -> SubtitleTrack? {
-        let matching = tracks.filter { track in
-            track.id != "off" &&
-            !isForcedSubtitle(track) &&
-            (SubtitleLanguagePreferences.matches(track.language, target: language) ||
-             SubtitleLanguagePreferences.matches(track.name, target: language))
+        let ranked = tracks.enumerated().compactMap { offset, track -> (offset: Int, rank: Int, formatMismatch: Int, track: SubtitleTrack)? in
+            guard track.id != "off",
+                  !isForcedSubtitle(track),
+                  let rank = SubtitleLanguagePreferences.trackMatchRank([track.language, track.name], target: language) else {
+                return nil
+            }
+            let formatMismatch = (preferredFormat != .auto && !preferredFormat.matches(track)) ? 1 : 0
+            return (offset, rank, formatMismatch, track)
         }
-        if preferredFormat != .auto,
-           let formatMatch = matching.first(where: { preferredFormat.matches($0) }) {
-            return formatMatch
-        }
-        return matching.first
+        return ranked.min(by: { ($0.rank, $0.formatMismatch, $0.offset) < ($1.rank, $1.formatMismatch, $1.offset) })?.track
     }
 
     static func matchingPreferredFullExternalSubtitle(
@@ -8923,17 +8941,16 @@ class PlayerViewModel: ObservableObject {
         language: String,
         preferredFormat: SubtitleFormatPreference = .auto
     ) -> SubtitleTrack? {
-        let matching = tracks.filter { track in
-            track.id != "off" &&
-            isForcedSubtitle(track) &&
-            (SubtitleLanguagePreferences.matches(track.language, target: language) ||
-             SubtitleLanguagePreferences.matches(track.name, target: language))
+        let ranked = tracks.enumerated().compactMap { offset, track -> (offset: Int, rank: Int, formatMismatch: Int, track: SubtitleTrack)? in
+            guard track.id != "off",
+                  isForcedSubtitle(track),
+                  let rank = SubtitleLanguagePreferences.trackMatchRank([track.language, track.name], target: language) else {
+                return nil
+            }
+            let formatMismatch = (preferredFormat != .auto && !preferredFormat.matches(track)) ? 1 : 0
+            return (offset, rank, formatMismatch, track)
         }
-        if preferredFormat != .auto,
-           let formatMatch = matching.first(where: { preferredFormat.matches($0) }) {
-            return formatMatch
-        }
-        return matching.first
+        return ranked.min(by: { ($0.rank, $0.formatMismatch, $0.offset) < ($1.rank, $1.formatMismatch, $1.offset) })?.track
     }
 
     static func matchingForcedExternalSubtitle(
@@ -8954,8 +8971,7 @@ class PlayerViewModel: ObservableObject {
         forcedOnly: Bool
     ) -> Bool {
         (!forcedOnly || isForcedSubtitleLabel(subtitle.label)) &&
-        (SubtitleLanguagePreferences.matches(subtitle.language, target: language) ||
-         SubtitleLanguagePreferences.matches(subtitle.label, target: language))
+        SubtitleLanguagePreferences.trackMatchRank([subtitle.language, subtitle.label], target: language) != nil
     }
 
     static var allowsAutomaticForcedSubtitles: Bool {
@@ -9623,7 +9639,7 @@ class PlayerViewModel: ObservableObject {
         return vm
     }()
 
-    private func buildSceneContext(
+    func buildSceneContext(
         meta: NuvioMeta? = nil,
         currentEpisode: NuvioVideo? = nil,
         sessionID: UUID? = nil
@@ -9796,26 +9812,18 @@ class PlayerViewModel: ObservableObject {
             tvSupportsHDR = false
         }
 
-        let engineOutputFormat = aether?.engine.videoFormat
+        let engineDynamicRangeState = aether?.engine.dynamicRangeState
         let dynamicRangeReport = reportedValue([debug?.dynamicRange, debug?.hdr]) ?? hdrRaw
         let effectiveHDRRaw = dynamicRangeReport
             .components(separatedBy: "→")
             .last?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? dynamicRangeReport
         let dynamicRange: String
-        if let engineOutputFormat {
-            switch engineOutputFormat {
-            case .hdr10Plus:
-                dynamicRange = isDV ? "Dolby Vision → HDR10+" : "HDR10+"
-            case .hdr10:
-                dynamicRange = isDV ? "Dolby Vision → HDR10" : "HDR10"
-            case .hlg:
-                dynamicRange = isDV ? "Dolby Vision → HLG" : "HLG"
-            case .sdr:
-                dynamicRange = isDV ? "Dolby Vision → SDR" : "SDR"
-            case .dolbyVision:
-                dynamicRange = "Dolby Vision"
-            }
+        if let engineDynamicRangeState {
+            dynamicRange = AetherPlaybackController.sceneDynamicRangeLabel(
+                engineDynamicRangeState,
+                isDolbyVisionSource: isDV
+            )
         } else if isDV {
             if effectiveHDRRaw.localizedCaseInsensitiveContains("HDR10+") {
                 dynamicRange = "Dolby Vision → HDR10+"

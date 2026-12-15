@@ -19,8 +19,8 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "NodeMobile",
-            url: "https://github.com/david325345/NuvioTVOS/releases/download/node-tvos-v24.20.0-0-r2/NodeMobile.xcframework.zip",
-            checksum: "6fa596d88a66a61ae2fe3c20364b7435efa0c9419ca740ca030afe1f85e9052e"
+            url: "https://github.com/david325345/NuvioTVOS/releases/download/node-tvos-v24.20.0-0-r3/NodeMobile.xcframework.zip",
+            checksum: "a823edbd150ac3de4c5bfc456e1df9824d02a64cb4dd8d9bf349e393b58e3a5b"
         ),
     ]
 )

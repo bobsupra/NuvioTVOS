@@ -101,6 +101,7 @@ struct LoginView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 300)
+                .overlay { SeasonalWordmarkHat(hat: .brand) }
 
             Text(auth.isAuthenticated
                  ? L10n.string("auth_signed_in", fallback: "You're signed in")

@@ -13,6 +13,13 @@ func screensaverDebugLog(_ message: @autoclosure () -> String) {
 }
 
 @inline(__always)
+func transportTrace(_ message: @autoclosure () -> String) {
+    if _isDebugAssertConfiguration() {
+        print("[TransportTrace] t=\(ProcessInfo.processInfo.systemUptime) \(message())")
+    }
+}
+
+@inline(__always)
 func seekWatchdogLog(_ message: @autoclosure () -> String) {
     #if DEBUG
     print(message())

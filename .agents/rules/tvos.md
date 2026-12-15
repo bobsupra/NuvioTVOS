@@ -23,3 +23,12 @@
 
 - **Playback & Engine Integration**:
   - Keep `AetherEngine` and AVPlayer lifecycle handshakes responsive on main thread; ensure demux/mux operations remain on background dispatch queues.
+
+## Settings Search & Guides
+
+Whenever adding, renaming, moving, or removing a setting in `tvosApp/NuvioTV/Sources/UI/Settings/SettingsView.swift`:
+
+- Add or update synonyms in `KEYWORDS` (and `SUBTITLE_OVERRIDES` if the row subtitle is computed via a helper) in `scripts/generate_settings_search_index.py`.
+- Regenerate `tvosApp/NuvioTV/Resources/SettingsSearchIndex.json` by running `python3 scripts/generate_settings_search_index.py` (and verify with `--check`).
+- Document the setting in the relevant guide(s) under `tvosApp/NuvioTV/Resources/SettingsGuides/*.md` using `[Setting Title](setting:<key>)` links and add discovery keywords to `tvosApp/NuvioTV/Resources/SettingsGuides/index.json` so both Settings Search and the Settings Assistant can find and explain it.
+- Verify with `python3 scripts/link_settings_guides.py --check` and run `SettingsSearchIndexTests`, `SettingsGuidesTests`, and `SettingsAssistantTests`.

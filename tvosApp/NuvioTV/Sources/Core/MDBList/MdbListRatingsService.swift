@@ -100,6 +100,10 @@ enum MdbListRatingsService {
         }?.rating
     }
 
+    static func canRate(_ meta: NuvioMeta) -> Bool {
+        !isEpisode(meta.type) && providerIDs(for: meta) != nil
+    }
+
     static func invalidate(
         store: UserDefaults = ProfileSettings.current,
         profileScope: String? = nil
@@ -144,7 +148,37 @@ enum MdbListRatingsService {
                 path: path, method: .post, body: try jsonData(body)
             )
             guard (200..<300).contains(response.statusCode), ProfileSettings.isActiveStore(store) else { return false }
-            cachedSnapshots.removeValue(forKey: cacheKey)
+            let stringIDs = ids.reduce(into: [String: String]()) { result, pair in
+                if let value = string(pair.value), !value.isEmpty {
+                    result[pair.key] = pair.key == "imdb"
+                        ? (NuvioMeta.canonicalImdbID(from: value) ?? value)
+                        : value
+                }
+            }
+            if let snapshot = cachedSnapshots[cacheKey] {
+                var updated = snapshot.values.filter { existing in
+                    !stringIDs.contains { key, expected in
+                        guard let actual = existing.providerIDs[key] else { return false }
+                        if key == "imdb" {
+                            return NuvioMeta.canonicalImdbID(from: expected)
+                                == NuvioMeta.canonicalImdbID(from: actual)
+                        }
+                        return expected == actual
+                    }
+                }
+                if let rating, let identity = identity(from: stringIDs) {
+                    updated.append(MdbListUserRating(
+                        contentID: identity,
+                        type: isShow ? "show" : "movie",
+                        rating: rating,
+                        ratedAt: Date(),
+                        season: nil,
+                        episode: nil,
+                        providerIDs: stringIDs
+                    ))
+                }
+                cachedSnapshots[cacheKey] = RatingSnapshot(values: updated, fetchedAt: Date())
+            }
             NotificationCenter.default.post(name: changedNotification, object: nil)
             return true
         } catch {
