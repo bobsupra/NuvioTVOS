@@ -35,15 +35,109 @@ struct NumericReleaseVersion: Comparable, Equatable {
     }
 }
 
+/// The notes of a GitHub release as headings and their items, in plain text.
+struct ReleaseChangeLog: Codable, Equatable {
+    struct Section: Codable, Equatable {
+        let title: String?
+        let items: [String]
+    }
+
+    /// Release notes are read up to this length. Upstream's run to about 6,000 characters.
+    static let maximumLength = 20_000
+
+    let sections: [Section]
+
+    /// Nil when the notes hold no items to show.
+    init?(markdown: String?) {
+        guard let markdown else { return nil }
+
+        var sections: [Section] = []
+        var title: String?
+        var items: [String] = []
+        var seenHeading = false
+        var canContinueItem = false
+
+        func closeSection() {
+            if !items.isEmpty { sections.append(Section(title: title, items: items)) }
+            title = nil
+            items = []
+        }
+
+        let lines = markdown.prefix(Self.maximumLength)
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            // Quoted lines are the install and community notes above the changes.
+            guard !line.isEmpty, !line.hasPrefix(">"), !Self.isRule(line) else {
+                canContinueItem = false
+                continue
+            }
+
+            if line.hasPrefix("#") {
+                let level = line.prefix(while: { $0 == "#" }).count
+                let text = Self.plainText(String(line.drop(while: { $0 == "#" })))
+                // The first heading names the release, which the notice already does.
+                let isReleaseTitle = !seenHeading && level <= 2 && sections.isEmpty && items.isEmpty
+                seenHeading = true
+                canContinueItem = false
+                closeSection()
+                if !isReleaseTitle, !text.isEmpty { title = text }
+                continue
+            }
+
+            if let marker = ["- ", "* ", "+ "].first(where: { line.hasPrefix($0) }) {
+                let text = Self.plainText(String(line.dropFirst(marker.count)))
+                if !text.isEmpty {
+                    items.append(text)
+                    canContinueItem = true
+                }
+                continue
+            }
+
+            let text = Self.plainText(line)
+            guard !text.isEmpty else { continue }
+            if canContinueItem, let last = items.popLast() {
+                items.append(last + " " + text)
+            } else {
+                items.append(text)
+                canContinueItem = true
+            }
+        }
+        closeSection()
+
+        guard !sections.isEmpty else { return nil }
+        self.sections = sections
+    }
+
+    /// The lines the update notice shows: the headings, or the first items when the notes have none.
+    var highlights: [String] {
+        let titles = sections.compactMap(\.title)
+        return titles.isEmpty ? sections.flatMap(\.items) : titles
+    }
+
+    private static func isRule(_ line: String) -> Bool {
+        line.count >= 3 && (line.allSatisfy { $0 == "-" } || line.allSatisfy { $0 == "*" } || line.allSatisfy { $0 == "_" })
+    }
+
+    private static func plainText(_ markdown: String) -> String {
+        let trimmed = markdown.trimmingCharacters(in: .whitespaces)
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        guard let attributed = try? AttributedString(markdown: trimmed, options: options) else { return trimmed }
+        return String(attributed.characters).trimmingCharacters(in: .whitespaces)
+    }
+}
+
 struct ReleaseUpdateMetadata: Codable, Equatable, Identifiable {
     let tagName: String
     let releaseURL: URL
+    /// Nil for a release without notes, and for one cached before the notes were read.
+    let changeLog: ReleaseChangeLog?
 
     var id: String { tagName }
     var version: NumericReleaseVersion { NumericReleaseVersion(tag: tagName)! }
     var displayVersion: String { version.displayValue }
 
-    init?(tagName: String, releaseURLString: String) {
+    init?(tagName: String, releaseURLString: String, changeLog: ReleaseChangeLog? = nil) {
         guard NumericReleaseVersion(tag: tagName) != nil,
               let url = URL(string: releaseURLString),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -59,6 +153,7 @@ struct ReleaseUpdateMetadata: Codable, Equatable, Identifiable {
         }
         self.tagName = tagName
         self.releaseURL = url
+        self.changeLog = changeLog
     }
 }
 
@@ -75,12 +170,14 @@ final class ReleaseUpdateService: ObservableObject {
         let htmlURL: String
         let prerelease: Bool
         let draft: Bool
+        let body: String?
 
         enum CodingKeys: String, CodingKey {
             case tagName = "tag_name"
             case htmlURL = "html_url"
             case prerelease
             case draft
+            case body
         }
     }
 
@@ -217,7 +314,11 @@ final class ReleaseUpdateService: ObservableObject {
                 finishCheck(requestID: requestID)
                 return
             }
-            validatedRelease = ReleaseUpdateMetadata(tagName: release.tagName, releaseURLString: release.htmlURL)
+            validatedRelease = ReleaseUpdateMetadata(
+                tagName: release.tagName,
+                releaseURLString: release.htmlURL,
+                changeLog: ReleaseChangeLog(markdown: release.body)
+            )
         } catch {
             finishCheck(requestID: requestID)
             return
@@ -251,6 +352,10 @@ final class ReleaseUpdateService: ObservableObject {
               let cached = try? JSONDecoder().decode(ReleaseUpdateMetadata.self, from: data) else {
             return nil
         }
-        return ReleaseUpdateMetadata(tagName: cached.tagName, releaseURLString: cached.releaseURL.absoluteString)
+        return ReleaseUpdateMetadata(
+            tagName: cached.tagName,
+            releaseURLString: cached.releaseURL.absoluteString,
+            changeLog: cached.changeLog
+        )
     }
 }
