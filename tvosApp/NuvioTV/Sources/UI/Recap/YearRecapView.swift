@@ -421,7 +421,9 @@ struct YearRecapView: View {
 
                         RecapStatTile(
                             title: L10n.string("recap_livetv_label", fallback: "Live TV"),
-                            primaryValue: data.hasLiveTVActivity ? "\(data.uniqueLiveChannelsCount) ch" : "Ready",
+                            primaryValue: data.hasLiveTVActivity
+                                ? L10n.format("recap_live_channels_short", fallback: "%d ch", data.uniqueLiveChannelsCount)
+                                : L10n.string("recap_ready", fallback: "Ready"),
                             secondaryValue: data.hasLiveTVActivity
                                 ? Self.formatDuration(data.liveTVWatchSeconds)
                                 : L10n.string("recap_livetv_ready_short", fallback: "Logging active"),
@@ -470,7 +472,11 @@ struct YearRecapView: View {
                                 .foregroundColor(.white)
                                 .lineLimit(3)
 
-                            Text("\(top.episodesWatched) \(top.episodesWatched == 1 ? "episode" : "episodes") · \(Self.formatDuration(top.watchSeconds))")
+                            Text(
+                                top.episodesWatched == 1
+                                    ? L10n.format("recap_top_series_one_episode", fallback: "1 episode · %@", Self.formatDuration(top.watchSeconds))
+                                    : L10n.format("recap_top_series_many_episodes", fallback: "%1$d episodes · %2$@", top.episodesWatched, Self.formatDuration(top.watchSeconds))
+                            )
                                 .font(.system(size: 24, weight: .semibold))
                                 .foregroundColor(.white.opacity(0.82))
 
@@ -503,7 +509,7 @@ struct YearRecapView: View {
                     RecapRankRow(
                         rank: idx + 1,
                         title: series.title,
-                        detail: "\(series.episodesWatched) eps · \(Self.formatDuration(series.watchSeconds))",
+                        detail: L10n.format("recap_series_row_detail", fallback: "%1$d eps · %2$@", series.episodesWatched, Self.formatDuration(series.watchSeconds)),
                         posterUrl: series.posterUrl,
                         fallbackPosterUrl: series.fallbackPosterUrl,
                         fallbackSymbol: "tv",
@@ -811,7 +817,7 @@ struct YearRecapView: View {
                     )
                     RecapMiniMetric(
                         label: L10n.string("recap_longest_streak", fallback: "Best Streak"),
-                        value: "\(data.longestStreakDays)d"
+                        value: L10n.format("recap_days_short", fallback: "%dd", data.longestStreakDays)
                     )
                     if let peak = data.peakMonth {
                         RecapMiniMetric(
@@ -892,7 +898,13 @@ struct YearRecapView: View {
                     )
                     summaryLine(
                         label: L10n.string("recap_summary_totals", fallback: "Watched"),
-                        value: "\(data.moviesWatchedCount) movies · \(data.episodesWatchedCount) eps · \(data.uniqueLiveChannelsCount) live ch"
+                        value: L10n.format(
+                            "recap_summary_totals_value",
+                            fallback: "%1$d movies · %2$d eps · %3$d live ch",
+                            data.moviesWatchedCount,
+                            data.episodesWatchedCount,
+                            data.uniqueLiveChannelsCount
+                        )
                     )
                     if let peak = data.peakMonth {
                         summaryLine(
@@ -934,7 +946,7 @@ struct YearRecapView: View {
                     if let topSeries = data.topSeries.first {
                         summaryLine(
                             label: L10n.string("recap_summary_top_series", fallback: "Top Series"),
-                            value: "\(topSeries.title) (\(topSeries.episodesWatched) eps)"
+                            value: L10n.format("recap_summary_series_value", fallback: "%1$@ (%2$d eps)", topSeries.title, topSeries.episodesWatched)
                         )
                     }
                     if let topMovie = data.topMovies.first {
@@ -1091,13 +1103,28 @@ struct YearRecapView: View {
         let hours = totalMinutes / 60
         let mins = totalMinutes % 60
         if hours > 0 {
-            return "\(hours)h \(mins)m"
+            return L10n.format("recap_duration_hours_minutes", fallback: "%1$dh %2$dm", hours, mins)
         }
-        return "\(mins)m"
+        return L10n.format("recap_duration_minutes", fallback: "%dm", mins)
     }
 
     static func formatHour(_ hour: Int) -> String {
         let normalized = ((hour % 24) + 24) % 24
+        var calendar = Calendar(identifier: .gregorian)
+        let locale = L10n.activeLocale
+        calendar.locale = locale
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 1
+        comps.day = 1
+        comps.hour = normalized
+        if let date = calendar.date(from: comps) {
+            let formatter = DateFormatter()
+            formatter.calendar = calendar
+            formatter.locale = locale
+            formatter.setLocalizedDateFormatFromTemplate("j")
+            return formatter.string(from: date)
+        }
         if normalized == 0 { return "12 AM" }
         if normalized < 12 { return "\(normalized) AM" }
         if normalized == 12 { return "12 PM" }
@@ -1118,9 +1145,9 @@ private struct RecapAnimatedMinutesText: View, Animatable {
         let hours = rounded / 60
         let mins = rounded % 60
         if hours > 0 {
-            Text("\(hours) hrs \(mins) mins")
+            Text(L10n.format("recap_animated_hours_minutes", fallback: "%1$d hrs %2$d mins", hours, mins))
         } else {
-            Text("\(mins) mins")
+            Text(L10n.format("recap_animated_minutes", fallback: "%d mins", mins))
         }
     }
 }

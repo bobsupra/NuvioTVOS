@@ -56,31 +56,47 @@ enum TVTabBarAppearanceConfigurator {
         appearance.compactInlineLayoutAppearance.focused.iconColor = .black
         appearance.compactInlineLayoutAppearance.focused.titleTextAttributes = [.foregroundColor: UIColor.black]
 
-        tabBar.standardAppearance = appearance
-        tabBar.scrollEdgeAppearance = appearance
+        // Avoid reassigning an identical appearance on every tab switch/attach, which
+        // causes UIKit's tvOS tab bar to refresh and blink.
+        if tabBar.standardAppearance != appearance {
+            tabBar.standardAppearance = appearance
+        }
+        if tabBar.scrollEdgeAppearance != appearance {
+            tabBar.scrollEdgeAppearance = appearance
+        }
 
         if let items = tabBar.items {
             for item in items {
-                if item.standardAppearance != nil {
+                if let current = item.standardAppearance, current != appearance {
                     item.standardAppearance = appearance
                 }
-                if item.scrollEdgeAppearance != nil {
+                if let current = item.scrollEdgeAppearance, current != appearance {
                     item.scrollEdgeAppearance = appearance
                 }
-                if let image = item.image, image.renderingMode != .alwaysTemplate {
-                    item.image = templateImage(from: image)
+                // Normalize SF Symbols to monochrome templates so focused tabs tint black,
+                // while keeping bitmap artwork (e.g. circular collection/studio logos) in
+                // .alwaysOriginal so UITabBar does not tint them into solid circles.
+                if let image = item.image {
+                    let normalized = templateImage(from: image)
+                    if normalized != image {
+                        item.image = normalized
+                    }
                 }
-                if let selected = item.selectedImage, selected.renderingMode != .alwaysTemplate {
-                    item.selectedImage = templateImage(from: selected)
+                if let selected = item.selectedImage {
+                    let normalized = templateImage(from: selected)
+                    if normalized != selected {
+                        item.selectedImage = normalized
+                    }
                 }
             }
         }
     }
 
-    private static func templateImage(from image: UIImage) -> UIImage {
-        let base = image.isSymbolImage
-            ? (image.applyingSymbolConfiguration(.preferringMonochrome()) ?? image)
-            : image
+    static func templateImage(from image: UIImage) -> UIImage {
+        guard image.isSymbolImage else {
+            return image.withRenderingMode(.alwaysOriginal)
+        }
+        let base = image.applyingSymbolConfiguration(.preferringMonochrome()) ?? image
         return base.withRenderingMode(.alwaysTemplate)
     }
 }
@@ -125,10 +141,13 @@ private struct NativeTopBarProfileMarker: UIViewRepresentable {
         private let container = PlaceholderContainer()
         private let avatarImageView = UIImageView()
         private let nameLabel = UILabel()
+        private weak var hostView: UIView?
         private weak var accessory: UIView?
+        private var attachedConstraints: [NSLayoutConstraint] = []
         private weak var observedTabBar: UITabBar?
         private var tabItemsObservation: NSKeyValueObservation?
         private var lastTabItemsSignature = ""
+        private var lastAvatarKey = ""
         private var wantsPlaceholder = false
         private var retryGeneration = 0
         private var isRetrying = false
@@ -184,13 +203,19 @@ private struct NativeTopBarProfileMarker: UIViewRepresentable {
             needsReauth: Bool,
             tabItemsSignature: String
         ) {
-            nameLabel.text = title
-            if needsReauth {
-                avatarImageView.image = UIImage(systemName: "person.crop.circle.badge.exclamationmark")
-            } else if let avatar {
-                avatarImageView.image = avatar
-            } else {
-                avatarImageView.image = UIImage(systemName: avatarSymbol)
+            if nameLabel.text != title {
+                nameLabel.text = title
+            }
+            let avatarKey = "\(needsReauth)|\(avatar.map { ObjectIdentifier($0).hashValue } ?? 0)|\(avatarSymbol)"
+            if lastAvatarKey != avatarKey {
+                lastAvatarKey = avatarKey
+                if needsReauth {
+                    avatarImageView.image = UIImage(systemName: "person.crop.circle.badge.exclamationmark")
+                } else if let avatar {
+                    avatarImageView.image = avatar
+                } else {
+                    avatarImageView.image = UIImage(systemName: avatarSymbol)
+                }
             }
 
             if wantsPlaceholder != enabled {
@@ -207,8 +232,10 @@ private struct NativeTopBarProfileMarker: UIViewRepresentable {
         }
 
         private var isAttached: Bool {
-            guard let accessory else { return false }
-            return container.superview === accessory && container.window != nil
+            guard let hostView, let accessory else { return false }
+            return container.superview === hostView
+                && container.window != nil
+                && (hostView === accessory || accessory.isDescendant(of: hostView))
         }
 
         override func layoutSubviews() {
@@ -230,7 +257,10 @@ private struct NativeTopBarProfileMarker: UIViewRepresentable {
             retryGeneration += 1
             tabItemsObservation = nil
             observedTabBar = nil
+            NSLayoutConstraint.deactivate(attachedConstraints)
+            attachedConstraints = []
             container.removeFromSuperview()
+            hostView = nil
             accessory = nil
         }
 
@@ -272,15 +302,24 @@ private struct NativeTopBarProfileMarker: UIViewRepresentable {
                 TVTabBarAppearanceConfigurator.configure(tabBar: bar)
                 observeTabBarItemsIfNeeded(for: bar)
                 let target = bar.leadingAccessoryView
-                if container.superview !== target || container.window == nil {
+                // SwiftUI empties bar.leadingAccessoryView's subviews on every tab switch,
+                // which made the profile blink out and reattach. Pinning directly to the
+                // UITabBar anchored to leadingAccessoryView keeps it stable across tabs.
+                let host: UIView = target.isDescendant(of: bar) ? bar : target
+                if container.superview !== host || accessory !== target || container.window == nil {
+                    NSLayoutConstraint.deactivate(attachedConstraints)
+                    attachedConstraints = []
                     container.removeFromSuperview()
-                    target.addSubview(container)
+                    host.addSubview(container)
                     container.translatesAutoresizingMaskIntoConstraints = false
-                    NSLayoutConstraint.activate([
+                    let constraints = [
                         container.leadingAnchor.constraint(equalTo: target.leadingAnchor, constant: 14),
                         container.centerYAnchor.constraint(equalTo: target.centerYAnchor),
                         container.trailingAnchor.constraint(lessThanOrEqualTo: target.trailingAnchor)
-                    ])
+                    ]
+                    NSLayoutConstraint.activate(constraints)
+                    attachedConstraints = constraints
+                    hostView = host
                     accessory = target
                 }
                 isRetrying = false
@@ -325,7 +364,9 @@ private struct NativeTopBarClockMarker: UIViewRepresentable {
 
     final class Marker: UIView {
         private let clockLabel = ClockLabel()
+        private weak var hostView: UIView?
         private weak var accessory: UIView?
+        private var attachedConstraints: [NSLayoutConstraint] = []
         private var wantsClock = false
         private var retryGeneration = 0
 
@@ -353,8 +394,10 @@ private struct NativeTopBarClockMarker: UIViewRepresentable {
         }
 
         func configure(text: String, enabled: Bool) {
-            clockLabel.text = text
-            clockLabel.accessibilityLabel = text
+            if clockLabel.text != text {
+                clockLabel.text = text
+                clockLabel.accessibilityLabel = text
+            }
             if wantsClock != enabled {
                 wantsClock = enabled
                 if !enabled { removeClock(); return }
@@ -362,12 +405,13 @@ private struct NativeTopBarClockMarker: UIViewRepresentable {
             if enabled && !isAttached { scheduleAttach() }
         }
 
-        /// The system can rebuild or empty the bar's accessory area (the bar hiding while
-        /// content scrolls, a tab change), which takes the label out of the window while the
-        /// weak reference to the old accessory may still be set. Attached means on screen.
+        /// The system can rebuild the bar across profile switches, which takes the label
+        /// out of the window while weak references may still be set. Attached means on screen.
         private var isAttached: Bool {
-            guard let accessory else { return false }
-            return clockLabel.superview === accessory && clockLabel.window != nil
+            guard let hostView, let accessory else { return false }
+            return clockLabel.superview === hostView
+                && clockLabel.window != nil
+                && (hostView === accessory || accessory.isDescendant(of: hostView))
         }
 
         private var isRetrying = false
@@ -392,7 +436,10 @@ private struct NativeTopBarClockMarker: UIViewRepresentable {
 
         func removeClock() {
             retryGeneration += 1
+            NSLayoutConstraint.deactivate(attachedConstraints)
+            attachedConstraints = []
             clockLabel.removeFromSuperview()
+            hostView = nil
             accessory = nil
         }
 
@@ -411,16 +458,25 @@ private struct NativeTopBarClockMarker: UIViewRepresentable {
             if bars.count == 1, let bar = bars.first {
                 TVTabBarAppearanceConfigurator.configure(tabBar: bar)
                 let target = bar.trailingAccessoryView
-                if clockLabel.superview !== target || clockLabel.window == nil {
+                // SwiftUI empties bar.trailingAccessoryView's subviews on every tab switch,
+                // which made the clock blink out and reattach. Pinning directly to the
+                // UITabBar anchored to trailingAccessoryView keeps it stable across tabs.
+                let host: UIView = target.isDescendant(of: bar) ? bar : target
+                if clockLabel.superview !== host || accessory !== target || clockLabel.window == nil {
+                    NSLayoutConstraint.deactivate(attachedConstraints)
+                    attachedConstraints = []
                     clockLabel.removeFromSuperview()
-                    target.addSubview(clockLabel)
+                    host.addSubview(clockLabel)
                     clockLabel.translatesAutoresizingMaskIntoConstraints = false
-                    NSLayoutConstraint.activate([
+                    let constraints = [
                         clockLabel.centerXAnchor.constraint(equalTo: target.centerXAnchor),
                         clockLabel.centerYAnchor.constraint(equalTo: target.centerYAnchor),
                         clockLabel.leadingAnchor.constraint(greaterThanOrEqualTo: target.leadingAnchor),
                         clockLabel.trailingAnchor.constraint(lessThanOrEqualTo: target.trailingAnchor)
-                    ])
+                    ]
+                    NSLayoutConstraint.activate(constraints)
+                    attachedConstraints = constraints
+                    hostView = host
                     accessory = target
                 }
                 isRetrying = false

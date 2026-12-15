@@ -1892,12 +1892,12 @@ struct PlayerControls: View {
         }
         let preferredLanguages = SubtitleLanguagePreferences.orderedFromDefaults()
         let sortedLanguages = order.sorted { lhs, rhs in
-            let lhsRank = preferredLanguages.firstIndex {
-                SubtitleLanguagePreferences.matches(lhs, target: $0)
-            }
-            let rhsRank = preferredLanguages.firstIndex {
-                SubtitleLanguagePreferences.matches(rhs, target: $0)
-            }
+            let lhsRank = preferredLanguages.enumerated().compactMap { idx, target in
+                SubtitleLanguagePreferences.matchRank(lhs, target: target).map { (idx, $0) }
+            }.min(by: <)
+            let rhsRank = preferredLanguages.enumerated().compactMap { idx, target in
+                SubtitleLanguagePreferences.matchRank(rhs, target: target).map { (idx, $0) }
+            }.min(by: <)
             switch (lhsRank, rhsRank) {
             case let (left?, right?) where left != right:
                 return left < right
@@ -1919,9 +1919,18 @@ struct PlayerControls: View {
     private var orderedAudioTracks: [AudioTrack] {
         let preferred = SubtitleLanguagePreferences.preferredAudioLanguage(meta: viewModel.activeMeta)
         return viewModel.audioTracks.enumerated().sorted { lhs, rhs in
-            let lhsPreferred = preferred.map { audioTrack(lhs.element, matches: $0) } ?? false
-            let rhsPreferred = preferred.map { audioTrack(rhs.element, matches: $0) } ?? false
-            if lhsPreferred != rhsPreferred { return lhsPreferred }
+            let lhsRank = preferred.flatMap { audioTrackMatchRank(lhs.element, matches: $0) }
+            let rhsRank = preferred.flatMap { audioTrackMatchRank(rhs.element, matches: $0) }
+            switch (lhsRank, rhsRank) {
+            case let (left?, right?) where left != right:
+                return left < right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                break
+            }
 
             let lhsLanguage = lhs.element.languageName.isEmpty ? lhs.element.name : lhs.element.languageName
             let rhsLanguage = rhs.element.languageName.isEmpty ? rhs.element.name : rhs.element.languageName
@@ -1933,9 +1942,11 @@ struct PlayerControls: View {
     }
 
     private func audioTrack(_ track: AudioTrack, matches language: String) -> Bool {
-        SubtitleLanguagePreferences.matches(track.language, target: language) ||
-        SubtitleLanguagePreferences.matches(track.languageName, target: language) ||
-        SubtitleLanguagePreferences.matches(track.name, target: language)
+        audioTrackMatchRank(track, matches: language) != nil
+    }
+
+    private func audioTrackMatchRank(_ track: AudioTrack, matches language: String) -> Int? {
+        SubtitleLanguagePreferences.trackMatchRank([track.language, track.languageName, track.name], target: language)
     }
 
     // MARK: - Timeline
@@ -4467,12 +4478,12 @@ struct PlayerSettingsPanel: View {
         return order
             .map { (name: $0, count: counts[$0] ?? 0) }
             .sorted { lhs, rhs in
-                let lhsRank = preferredLanguages.firstIndex {
-                    SubtitleLanguagePreferences.matches(lhs.name, target: $0)
-                }
-                let rhsRank = preferredLanguages.firstIndex {
-                    SubtitleLanguagePreferences.matches(rhs.name, target: $0)
-                }
+                let lhsRank = preferredLanguages.enumerated().compactMap { idx, target in
+                    SubtitleLanguagePreferences.matchRank(lhs.name, target: target).map { (idx, $0) }
+                }.min(by: <)
+                let rhsRank = preferredLanguages.enumerated().compactMap { idx, target in
+                    SubtitleLanguagePreferences.matchRank(rhs.name, target: target).map { (idx, $0) }
+                }.min(by: <)
                 switch (lhsRank, rhsRank) {
                 case let (left?, right?) where left != right:
                     return left < right
@@ -5441,9 +5452,18 @@ struct PlayerSettingsPanel: View {
     private var orderedAudioTracks: [AudioTrack] {
         let preferred = SubtitleLanguagePreferences.preferredAudioLanguage(meta: viewModel.activeMeta)
         return viewModel.audioTracks.enumerated().sorted { lhs, rhs in
-            let lhsPreferred = preferred.map { audioTrack(lhs.element, matches: $0) } ?? false
-            let rhsPreferred = preferred.map { audioTrack(rhs.element, matches: $0) } ?? false
-            if lhsPreferred != rhsPreferred { return lhsPreferred }
+            let lhsRank = preferred.flatMap { audioTrackMatchRank(lhs.element, matches: $0) }
+            let rhsRank = preferred.flatMap { audioTrackMatchRank(rhs.element, matches: $0) }
+            switch (lhsRank, rhsRank) {
+            case let (left?, right?) where left != right:
+                return left < right
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                break
+            }
 
             let lhsLanguage = lhs.element.languageName.isEmpty ? lhs.element.name : lhs.element.languageName
             let rhsLanguage = rhs.element.languageName.isEmpty ? rhs.element.name : rhs.element.languageName
@@ -5455,9 +5475,11 @@ struct PlayerSettingsPanel: View {
     }
 
     private func audioTrack(_ track: AudioTrack, matches language: String) -> Bool {
-        SubtitleLanguagePreferences.matches(track.language, target: language) ||
-        SubtitleLanguagePreferences.matches(track.languageName, target: language) ||
-        SubtitleLanguagePreferences.matches(track.name, target: language)
+        audioTrackMatchRank(track, matches: language) != nil
+    }
+
+    private func audioTrackMatchRank(_ track: AudioTrack, matches language: String) -> Int? {
+        SubtitleLanguagePreferences.trackMatchRank([track.language, track.languageName, track.name], target: language)
     }
 
     private func audioTrackCard(_ track: AudioTrack) -> some View {

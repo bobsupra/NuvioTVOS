@@ -5548,6 +5548,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         refreshSecondaryASSRenderer(for: tracks)
     }
 
+    private var activeASSDialogueFontScale: Double? {
+        guard activePlaybackRequest?.assMode == .scale else { return nil }
+        return SubtitleStyle.current.subScale
+    }
+
     private func refreshASSRenderer(for tracks: [TrackInfo]) {
         let selected = generatedSubtitleChannel == .primary
             ? nil
@@ -5575,7 +5580,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             activeASSHeader = header
             resetAISubtitleStartupHold()
             subtitleTranslationState.reset()
-            assCoordinator.activate(header: header, itemID: currentStreamKey)
+            assCoordinator.activate(
+                header: header,
+                itemID: currentStreamKey,
+                dialogueFontScale: activeASSDialogueFontScale
+            )
         }
         subtitleOverlayState.updateASS(renderer: assCoordinator.renderer, isActive: true)
     }
@@ -5605,7 +5614,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             secondaryASSCoordinator.deactivate()
             activeSecondaryASSTrackID = selected.id
             activeSecondaryASSHeader = header
-            secondaryASSCoordinator.activate(header: header, itemID: currentStreamKey)
+            secondaryASSCoordinator.activate(
+                header: header,
+                itemID: currentStreamKey,
+                dialogueFontScale: activeASSDialogueFontScale
+            )
         }
         subtitleOverlayState.updateSecondaryASS(renderer: secondaryASSCoordinator.renderer, isActive: true)
     }
@@ -6394,6 +6407,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         if pendingSeekTask != nil {
             shouldResumeAfterSeek = true
+            // The queued seek owns the next transport transition. Playing here would
+            // restart the pre-seek position before the asynchronous seek reaches its target.
+            return
         }
         engine.play()
         if needsPostWakePlaybackVerification && hasReloadableSession {
@@ -6456,6 +6472,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let gen = loadGeneration
         pendingSeekTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            guard !Task.isCancelled, self.loadGeneration == gen else { return }
             await self.engine.seek(to: Double(targetMs) / 1000.0, exact: exact)
             guard !Task.isCancelled, self.loadGeneration == gen else { return }
             let resume = self.shouldResumeAfterSeek
@@ -6793,7 +6810,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     func applySubtitleStyle() {
-        // Host overlay owns styling.
+        guard let dialogueFontScale = activeASSDialogueFontScale else { return }
+        assCoordinator.setDialogueFontScale(dialogueFontScale)
+        secondaryASSCoordinator.setDialogueFontScale(dialogueFontScale)
     }
 
     /// Detaches a healthy, running live `AetherEngine` without stopping its transport

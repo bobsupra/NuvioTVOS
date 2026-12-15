@@ -1126,6 +1126,8 @@ enum SettingsKey {
     static let subtitleAutoSyncToleranceMs = "nuvio.tv.settings.playback.subtitleAutoSyncToleranceMs"
     /// On-device English speech-to-text subtitles when English audio has no English dialogue track.
     static let generatedSubtitlesFallback = "nuvio.tv.settings.playback.generatedSubtitlesFallback"
+    /// Selected on-device speech recognition model quality ("standard" = 110M, "highAccuracy" = Ultra 0.6B).
+    static let generatedSubtitlesModelQuality = "nuvio.tv.settings.playback.generatedSubtitlesModelQuality"
     /// Where the secondary subtitle track renders during dual-subtitle playback.
     static let secondarySubtitlePosition = "nuvio.tv.settings.playback.secondarySubtitlePosition"
     static let showLoadingStatus = "nuvio.tv.settings.playback.showLoadingStatus"
@@ -1262,6 +1264,7 @@ enum SettingsKey {
         // have no such setting.
         doubleBackToExit,
         aniListClientID, malClientID, animeSkipClientID,
+        generatedSubtitlesModelQuality,
         // Keyed by this Apple TV's audio outputs.
         audioDelayByDevice
     ])
@@ -1336,7 +1339,7 @@ enum SettingsKey {
         playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowEngineSwitch, playerShowCurrentTime, playerShowFinishTime, playerShowParentalGuide, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
         subtitleAutoSync, subtitleAutoSyncToleranceMs,
-        generatedSubtitlesFallback, secondarySubtitlePosition,
+        generatedSubtitlesFallback, generatedSubtitlesModelQuality, secondarySubtitlePosition,
         landscapeAlwaysBackdropLogo, continueWatchingEpisodeThumbnails, continueWatchingClickAction,
         showLoadingOverlay, pauseOverlayEnabled, showChapters, showChapterTitle,
         trailerStartSeconds, skipIntroEnabled, preloadNextEpisodeSources,
@@ -2009,16 +2012,23 @@ enum SubtitleLanguagePreferences {
         "Chinese", "Croatian", "Czech", "Danish", "Dutch", "Finnish", "French",
         "German", "Greek", "Hebrew", "Hindi", "Hungarian", "Indonesian",
         "Italian", "Japanese", "Korean", "Lithuanian", "Norwegian", "Polish",
-        "Portuguese", "Romanian", "Russian", "Serbian", "Slovak", "Slovenian",
-        "Spanish", "Swedish", "Tamil", "Thai", "Turkish", "Ukrainian",
-        "Vietnamese"
+        "Portuguese (Brazil)", "Portuguese (Portugal)", "Romanian", "Russian",
+        "Serbian", "Slovak", "Slovenian", "Spanish", "Swedish", "Tamil", "Thai",
+        "Turkish", "Ukrainian", "Vietnamese"
     ]
+    static let legacyLanguageNames = ["Portuguese"]
     static let settingsOptions = ["System"] + supportedLanguages
     static let audioSettingsOptions = ["System", "Original"] + supportedLanguages
     /// Settings → Audio → Secondary Audio Language, the fallback when the preferred language has no track.
     static let audioLanguageSecondaryOptions = ["None", "Original"] + supportedLanguages
     static let secondaryAudioDefaultOption = "Preferred Audio"
     static let secondaryAudioSettingsOptions = [secondaryAudioDefaultOption] + supportedLanguages
+
+    static func isKnownLanguageName(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return supportedLanguages.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame })
+            || legacyLanguageNames.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame })
+    }
 
     private static let languageCodes: [String: [String]] = [
         "Albanian": ["alb", "sqi", "sq"],
@@ -2047,6 +2057,8 @@ enum SubtitleLanguagePreferences {
         "Norwegian": ["nor", "nb", "no"],
         "Polish": ["pol", "pl"],
         "Portuguese": ["por", "pt", "pob", "pb"],
+        "Portuguese (Brazil)": ["pt-br", "pt_br", "pob", "pb", "por", "pt"],
+        "Portuguese (Portugal)": ["pt-pt", "pt_pt", "por", "pt"],
         "Romanian": ["rum", "ron", "ro"],
         "Russian": ["rus", "ru"],
         "Serbian": ["srp", "sr"],
@@ -2061,6 +2073,52 @@ enum SubtitleLanguagePreferences {
         "Vietnamese": ["vie", "vi"]
     ]
 
+    /// Localized display label for a stored language preference option (`"System"`, `"Original"`,
+    /// `"Preferred Audio"`, or a canonical English language name like `"French"` or `"Portuguese (Brazil)"`).
+    /// Canonical English values remain stored in `UserDefaults` so sync and track matching stay stable.
+    static func localizedOptionName(_ option: String) -> String {
+        let trimmed = option.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return option }
+        if trimmed.caseInsensitiveCompare("System") == .orderedSame {
+            return L10n.string("tvos_settings_system", fallback: "System")
+        }
+        if trimmed.caseInsensitiveCompare("Original") == .orderedSame {
+            return L10n.string("tvos_settings_audio_original", fallback: "Original")
+        }
+        if trimmed.caseInsensitiveCompare(secondaryAudioDefaultOption) == .orderedSame {
+            return L10n.string("tvos_playback_preferred_audio", fallback: "Preferred Audio")
+        }
+        if trimmed.caseInsensitiveCompare("None") == .orderedSame {
+            return L10n.string("action_none", fallback: "None")
+        }
+        if trimmed.caseInsensitiveCompare("Portuguese (Brazil)") == .orderedSame {
+            if let localized = L10n.activeLocale.localizedString(forIdentifier: "pt-BR"), !localized.isEmpty {
+                return localized.localizedCapitalized
+            }
+            return option
+        }
+        if trimmed.caseInsensitiveCompare("Portuguese (Portugal)") == .orderedSame {
+            if let localized = L10n.activeLocale.localizedString(forIdentifier: "pt-PT"), !localized.isEmpty {
+                return localized.localizedCapitalized
+            }
+            return option
+        }
+        if trimmed.caseInsensitiveCompare("Portuguese") == .orderedSame {
+            if let localized = L10n.activeLocale.localizedString(forLanguageCode: "pt"), !localized.isEmpty {
+                return localized.localizedCapitalized
+            }
+            return option
+        }
+        if let key = supportedLanguages.first(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }),
+           let rawCode = languageCodes[key]?.last {
+            let isoCode = rawCode == "cn" ? "zh" : rawCode
+            if let localized = L10n.activeLocale.localizedString(forLanguageCode: isoCode), !localized.isEmpty {
+                return localized.localizedCapitalized
+            }
+        }
+        return option
+    }
+
     private static let languageAliases: [String: [String]] = [
         "Bengali": ["bangla"],
         "Chinese": ["chinese", "mandarin", "cantonese"],
@@ -2068,6 +2126,8 @@ enum SubtitleLanguagePreferences {
         "Greek": ["greek", "ellinika"],
         "Norwegian": ["norwegian", "norsk", "bokmal", "bokmaal"],
         "Portuguese": ["portuguese", "portugues", "português", "brazilian", "brasil"],
+        "Portuguese (Brazil)": ["portuguese", "portugues", "português", "brazilian", "brasil", "brazil", "brasileiro", "brasileira", "dublado", "pt-br", "ptbr"],
+        "Portuguese (Portugal)": ["portuguese", "portugues", "português", "portugal", "european", "europeu", "pt-pt", "ptpt"],
         "Russian": ["russian", "russkiy", "русский"],
         "Spanish": ["spanish", "espanol", "español", "castellano"],
         "Turkish": ["turkish", "turkce", "türkçe"]
@@ -2143,19 +2203,122 @@ enum SubtitleLanguagePreferences {
         (defaults.object(forKey: SettingsKey.smartSubtitleMatching) as? Bool) ?? true
     }
 
-    static func matches(_ languageText: String?, target: String) -> Bool {
-        guard let languageText else { return false }
+    private enum PortugueseVariant {
+        case brazil
+        case portugal
+    }
+
+    private static let brazilWordTokens: Set<String> = [
+        "ptbr", "pob", "pb", "brazil", "brazilian", "brasil", "brasileiro", "brasileira",
+        "bresil", "brasiliansk", "brasileño", "dublado", "pt-br", "pt_br"
+    ]
+    private static let portugalWordTokens: Set<String> = [
+        "ptpt", "eup", "pt-pt", "pt_pt", "portugal", "portugais-pt", "europeu", "europeia",
+        "iberico", "iberian"
+    ]
+
+    private static func portugueseVariant(in rawText: String, normalizedText: String, wordTokens: [String]) -> PortugueseVariant? {
+        if rawText.contains("🇧🇷") { return .brazil }
+        if rawText.contains("🇵🇹") { return .portugal }
+
+        let tokenSet = Set(wordTokens)
+        if !tokenSet.isDisjoint(with: brazilWordTokens) { return .brazil }
+        if !tokenSet.isDisjoint(with: portugalWordTokens) { return .portugal }
+
+        // Check compound codes preserved before punctuation splitting (e.g. pt-br, pt_pt)
+        let compact = normalizedText.replacingOccurrences(of: "_", with: "-")
+        if compact.range(of: #"(?<![a-z0-9])pt-br(?![a-z0-9])"#, options: .regularExpression) != nil {
+            return .brazil
+        }
+        if compact.range(of: #"(?<![a-z0-9])pt-pt(?![a-z0-9])"#, options: .regularExpression) != nil {
+            return .portugal
+        }
+
+        // Check separated pairs like "pt (BR)", "PT BR", "Portuguese (BR)", "Portuguese (PT)", "European Portuguese"
+        let hasPortugueseToken = !tokenSet.isDisjoint(with: ["pt", "por", "portuguese", "portugues", "portugais", "portugiesisch"])
+        if hasPortugueseToken {
+            if tokenSet.contains("br") { return .brazil }
+            if wordTokens.filter({ $0 == "pt" }).count >= 2 || tokenSet.contains("eu") || tokenSet.contains("european") || tokenSet.contains("europeenne") {
+                return .portugal
+            }
+        }
+        return nil
+    }
+
+    /// Specificity rank when matching `languageText` against `target`.
+    /// - `0`: Exact match (including exact Brazilian vs European Portuguese variant).
+    /// - `1`: Generic Portuguese fallback when a variant was requested and the candidate has no conflicting region.
+    /// - `nil`: Not a match (or an explicit opposite Portuguese variant).
+    static func matchRank(_ languageText: String?, target: String) -> Int? {
+        guard let languageText else { return nil }
         let text = normalized(languageText)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tokens = Set(trimmed.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
-        let codes = exactCodes(for: target)
-        if codes.contains(trimmed) { return true }
-        if let primaryCode = trimmed.components(separatedBy: CharacterSet(charactersIn: "-_")).first,
-           codes.contains(primaryCode) { return true }
-        if !tokens.isDisjoint(with: codes) { return true }
-        return aliases(for: target).contains { alias in
-            text.contains(normalized(alias))
+        guard !trimmed.isEmpty else { return nil }
+        let wordList = trimmed.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let tokens = Set(wordList)
+
+        let canonicalTarget = supportedLanguages.first { $0.caseInsensitiveCompare(target) == .orderedSame }
+            ?? legacyLanguageNames.first { $0.caseInsensitiveCompare(target) == .orderedSame }
+            ?? target
+
+        if canonicalTarget == "Portuguese (Brazil)" || canonicalTarget == "Portuguese (Portugal)" {
+            let detectedVariant = portugueseVariant(in: languageText, normalizedText: text, wordTokens: wordList)
+            if canonicalTarget == "Portuguese (Brazil)" {
+                if detectedVariant == .brazil { return 0 }
+                if detectedVariant == .portugal { return nil }
+            } else {
+                if detectedVariant == .portugal { return 0 }
+                if detectedVariant == .brazil { return nil }
+            }
+
+            let genericCodes: Set<String> = ["por", "pt"]
+            if genericCodes.contains(trimmed) { return 1 }
+            if let primary = trimmed.components(separatedBy: CharacterSet(charactersIn: "-_")).first,
+               genericCodes.contains(primary) { return 1 }
+            if !tokens.isDisjoint(with: genericCodes) { return 1 }
+            let genericAliases = ["portuguese", "portugues", "portugais", "portugiesisch"]
+            if genericAliases.contains(where: { text.contains($0) }) { return 1 }
+            return nil
         }
+
+        let codes = exactCodes(for: canonicalTarget)
+        if codes.contains(trimmed) { return 0 }
+        if let primaryCode = trimmed.components(separatedBy: CharacterSet(charactersIn: "-_")).first,
+           codes.contains(primaryCode) { return 0 }
+        if !tokens.isDisjoint(with: codes) { return 0 }
+        if aliases(for: canonicalTarget).contains(where: { alias in
+            text.contains(normalized(alias))
+        }) {
+            return 0
+        }
+        return nil
+    }
+
+    static func matches(_ languageText: String?, target: String) -> Bool {
+        matchRank(languageText, target: target) != nil
+    }
+
+    /// Evaluates multiple track/subtitle metadata fields (`language`, `languageName`, `name`/`label`) together.
+    /// Rejects tracks where another field explicitly names the opposite Portuguese region (e.g. `language="por"`
+    /// paired with `name="Portuguese (Portugal)"` when `target="Portuguese (Brazil)"`), and returns the best
+    /// (`min`) rank among matching fields (`0` exact region before `1` generic fallback).
+    static func trackMatchRank(_ fields: [String?], target: String) -> Int? {
+        let nonEmpty = fields.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !nonEmpty.isEmpty else { return nil }
+
+        let canonicalTarget = supportedLanguages.first { $0.caseInsensitiveCompare(target) == .orderedSame }
+            ?? legacyLanguageNames.first { $0.caseInsensitiveCompare(target) == .orderedSame }
+            ?? target
+
+        if canonicalTarget == "Portuguese (Brazil)" || canonicalTarget == "Portuguese (Portugal)" {
+            let oppositeTarget = canonicalTarget == "Portuguese (Brazil)"
+                ? "Portuguese (Portugal)"
+                : "Portuguese (Brazil)"
+            if nonEmpty.contains(where: { matchRank($0, target: oppositeTarget) == 0 }) {
+                return nil
+            }
+        }
+        return nonEmpty.compactMap { matchRank($0, target: canonicalTarget) }.min()
     }
 
     static func exactCodes(for language: String) -> [String] {
@@ -2166,12 +2329,43 @@ enum SubtitleLanguagePreferences {
         [normalized(language)] + (languageAliases[language] ?? [])
     }
 
+    /// Resolves the best canonical track language from multiple metadata candidates (code, languageName, title).
+    /// Prefers exact regional matches (`matchRank == 0`) before generic Portuguese (`"Portuguese"`).
+    static func detectedTrackLanguage(from candidates: [String]) -> String? {
+        let cleaned = candidates
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.lowercased() != "und" }
+        guard !cleaned.isEmpty else { return nil }
+
+        // First look for an exact match (rank 0) across any candidate.
+        for candidate in cleaned {
+            if let exact = supportedLanguages.first(where: { matchRank(candidate, target: $0) == 0 }) {
+                return exact
+            }
+        }
+        // Combined signal across all candidates handles e.g. language="por" + name="Portuguese (Portugal)".
+        let combined = cleaned.joined(separator: " ")
+        for lang in ["Portuguese (Brazil)", "Portuguese (Portugal)"] {
+            if matchRank(combined, target: lang) == 0 {
+                return lang
+            }
+        }
+        // Generic Portuguese without regional indicator.
+        if cleaned.contains(where: { matchRank($0, target: "Portuguese") != nil }) {
+            return "Portuguese"
+        }
+        return nil
+    }
+
     static func humanLanguageName(from codeOrName: String) -> String {
         let trimmed = codeOrName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
 
-        if let match = supportedLanguages.first(where: { matches(trimmed, target: $0) }) {
-            return match
+        if let exact = supportedLanguages.first(where: { matchRank(trimmed, target: $0) == 0 }) {
+            return exact
+        }
+        if matchRank(trimmed, target: "Portuguese") != nil {
+            return "Portuguese"
         }
 
         let lower = trimmed.lowercased()
@@ -2203,7 +2397,15 @@ enum SubtitleLanguagePreferences {
         for language in languages {
             let trimmed = language.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, !isDisabled(trimmed) else { continue }
-            for candidate in [trimmed] + exactCodes(for: trimmed) {
+            let candidates: [String]
+            if trimmed.caseInsensitiveCompare("Portuguese (Brazil)") == .orderedSame {
+                candidates = ["pt-BR", "pob", "pb"]
+            } else if trimmed.caseInsensitiveCompare("Portuguese (Portugal)") == .orderedSame {
+                candidates = ["pt-PT"]
+            } else {
+                candidates = [trimmed] + exactCodes(for: trimmed)
+            }
+            for candidate in candidates {
                 if seen.insert(candidate.lowercased()).inserted {
                     tags.append(candidate)
                 }
@@ -2225,7 +2427,9 @@ enum SubtitleLanguagePreferences {
         }
         if preferred.caseInsensitiveCompare("Original") == .orderedSame {
             if let metaLanguage = meta?.language?.trimmingCharacters(in: .whitespacesAndNewlines), !metaLanguage.isEmpty {
-                return supportedLanguages.first { matches(metaLanguage, target: $0) } ?? metaLanguage
+                return supportedLanguages.first { matchRank(metaLanguage, target: $0) == 0 }
+                    ?? legacyLanguageNames.first { matches(metaLanguage, target: $0) }
+                    ?? metaLanguage
             }
             if meta?.isAnime == true {
                 return "Japanese"
@@ -2236,12 +2440,15 @@ enum SubtitleLanguagePreferences {
 
         // App language is stored as a BCP-47 tag (or empty / "System" for device).
         let appLanguage = AppLanguage.fromStored(defaults.string(forKey: SettingsKey.language))
-        if let name = appLanguage.audioLanguageName, supportedLanguages.contains(name) {
+        if let name = appLanguage.audioLanguageName, isKnownLanguageName(name) {
             return name
         }
 
         return Locale.preferredLanguages.lazy.compactMap { identifier in
             let normalizedIdentifier = normalized(identifier)
+            if let exact = supportedLanguages.first(where: { matchRank(normalizedIdentifier, target: $0) == 0 }) {
+                return exact
+            }
             let pieces = normalizedIdentifier.components(separatedBy: CharacterSet(charactersIn: "-_"))
             let code = pieces.first ?? normalizedIdentifier
             return supportedLanguages.first { exactCodes(for: $0).contains(code) }
@@ -2270,7 +2477,8 @@ enum SubtitleLanguagePreferences {
     ) -> String? {
         let configured = defaults.string(forKey: SettingsKey.secondaryAudioLanguage)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? secondaryAudioDefaultOption
-        if let explicit = supportedLanguages.first(where: { $0.caseInsensitiveCompare(configured) == .orderedSame }) {
+        if let explicit = supportedLanguages.first(where: { $0.caseInsensitiveCompare(configured) == .orderedSame })
+            ?? legacyLanguageNames.first(where: { $0.caseInsensitiveCompare(configured) == .orderedSame }) {
             return explicit
         }
         return preferredAudioLanguage(meta: meta, defaults: defaults)
@@ -3086,7 +3294,7 @@ struct SettingsView: View {
     private var audioLanguageSelection: Binding<[String]> {
         Binding(
             get: {
-                (SubtitleLanguagePreferences.supportedLanguages.contains(audioLanguage) || audioLanguage.caseInsensitiveCompare("Original") == .orderedSame)
+                (SubtitleLanguagePreferences.isKnownLanguageName(audioLanguage) || audioLanguage.caseInsensitiveCompare("Original") == .orderedSame)
                     ? [audioLanguage]
                     : []
             },
@@ -3099,7 +3307,8 @@ struct SettingsView: View {
     private var secondaryAudioLanguageSelection: Binding<[String]> {
         Binding(
             get: {
-                [SubtitleLanguagePreferences.secondaryAudioSettingsOptions.contains(secondaryAudioLanguage)
+                [(SubtitleLanguagePreferences.secondaryAudioSettingsOptions.contains(secondaryAudioLanguage)
+                    || SubtitleLanguagePreferences.legacyLanguageNames.contains(where: { $0.caseInsensitiveCompare(secondaryAudioLanguage) == .orderedSame }))
                     ? secondaryAudioLanguage
                     : SubtitleLanguagePreferences.secondaryAudioDefaultOption]
             },
@@ -5714,7 +5923,7 @@ struct ProfilePinManagementView: View {
                 enteredPin = ""
             } else if pendingPin != completedPin {
                 enteredPin = ""
-                errorMessage = "PINs did not match. Try again."
+                errorMessage = L10n.string("profile_pin_mismatch_short", fallback: "PINs did not match. Try again.")
             } else {
                 savePin(completedPin, currentPin: nil)
             }
@@ -5733,7 +5942,7 @@ struct ProfilePinManagementView: View {
                 onDismiss()
             } else {
                 enteredPin = ""
-                errorMessage = "The PIN could not be saved. Check your connection and try again."
+                errorMessage = L10n.string("profile_pin_save_failed_network", fallback: "The PIN could not be saved. Check your connection and try again.")
             }
         }
     }
@@ -5744,7 +5953,7 @@ struct ProfilePinManagementView: View {
             guard await onVerify(currentPin) else {
                 isWorking = false
                 enteredPin = ""
-                errorMessage = "Incorrect PIN"
+                errorMessage = L10n.string("profile_pin_incorrect", fallback: "Incorrect PIN")
                 return
             }
 
@@ -5754,7 +5963,7 @@ struct ProfilePinManagementView: View {
                 onDismiss()
             } else {
                 enteredPin = ""
-                errorMessage = "PIN protection could not be turned off. Check your connection and try again."
+                errorMessage = L10n.string("profile_pin_disable_failed_network", fallback: "PIN protection could not be turned off. Check your connection and try again.")
             }
         }
     }
@@ -5831,6 +6040,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.doubleBackToExit) private var doubleBackToExit = false
     @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
     // Kept on this Apple TV, outside profiles and sync (`NuvioBranding`).
+    @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = false
     @AppStorage(NuvioBranding.key, store: .standard) private var nuvioBranding = false
     @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.original.rawValue
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
@@ -6136,6 +6346,17 @@ private struct AppearanceSettingsView: View {
                     accentColor: accentColor
                 )
                 .onChange(of: nuvioBranding) { _, _ in NuvioBranding.applyIcon() }
+                .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_seasonal_effects", fallback: "Seasonal Effects"),
+                    subtitle: L10n.string(
+                        "tvos_settings_seasonal_effects_subtitle",
+                        fallback: "A Christmas hat on the Nuvio logo and light snow on Home, from 1 December to 6 January. Kept on this Apple TV."
+                    ),
+                    isOn: $seasonalEffects,
+                    accentColor: accentColor
+                )
                 .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
 
                 SettingsAppIconRow(
@@ -11818,8 +12039,8 @@ private struct IntegrationSettingsView: View {
                 SettingsActionRow(
                     title: L10n.string("tvos_settings_premiumize", fallback: "Premiumize"),
                     subtitle: PremiumizeOAuthConfiguration.isDeviceOAuthConfigured
-                        ? "Link with QR when a client ID is configured"
-                        : "Paste API key from premiumize.me/account",
+                        ? L10n.string("tvos_settings_premiumize_qr_configured", fallback: "Link with QR when a client ID is configured")
+                        : L10n.string("tvos_settings_premiumize_paste_key", fallback: "Paste API key from premiumize.me/account"),
                     value: isConnected(.premiumize) ? L10n.string("debrid_connected", fallback: "Connected") : L10n.string("debrid_not_set", fallback: "Not set"),
                     accentColor: accentColor
                 ) {
@@ -15737,13 +15958,13 @@ private struct PremiumizeApiKeySheet: View {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
             validationFailed = true
-            statusMessage = "Paste your Premiumize API key first."
+            statusMessage = L10n.string("tvos_settings_premiumize_enter_key_first", fallback: "Paste your Premiumize API key first.")
             return
         }
 
         isValidating = true
         validationFailed = false
-        statusMessage = "Checking key…"
+        statusMessage = L10n.string("tvos_settings_premiumize_checking_key", fallback: "Checking key…")
         defer { isValidating = false }
 
         var request = URLRequest(url: URL(string: "https://www.premiumize.me/api/account/info")!)
@@ -15753,17 +15974,17 @@ private struct PremiumizeApiKeySheet: View {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 validationFailed = true
-                statusMessage = "Could not reach Premiumize."
+                statusMessage = L10n.string("tvos_settings_premiumize_unreachable", fallback: "Could not reach Premiumize.")
                 return
             }
             if http.statusCode == 401 || http.statusCode == 403 {
                 validationFailed = true
-                statusMessage = "Invalid API key."
+                statusMessage = L10n.string("tvos_settings_premiumize_invalid_key", fallback: "Invalid API key.")
                 return
             }
             guard (200...299).contains(http.statusCode) else {
                 validationFailed = true
-                statusMessage = "Premiumize returned HTTP \(http.statusCode)."
+                statusMessage = L10n.format("tvos_settings_premiumize_http_error", fallback: "Premiumize returned HTTP %d.", http.statusCode)
                 return
             }
             // Soft-check status field when present.
@@ -15771,17 +15992,17 @@ private struct PremiumizeApiKeySheet: View {
                let status = (json["status"] as? String)?.lowercased(),
                status == "error" {
                 validationFailed = true
-                statusMessage = (json["message"] as? String) ?? "Premiumize rejected this key."
+                statusMessage = (json["message"] as? String) ?? L10n.string("tvos_settings_premiumize_rejected", fallback: "Premiumize rejected this key.")
                 return
             }
 
             guard DebridCredentials.save(key, for: .premiumize, store: ProfileSettings.current) else {
                 validationFailed = true
-                statusMessage = "This Apple TV could not save the key securely."
+                statusMessage = L10n.string("tvos_settings_premiumize_save_failed", fallback: "This Apple TV could not save the key securely.")
                 return
             }
             validationFailed = false
-            statusMessage = "Premiumize connected."
+            statusMessage = L10n.string("tvos_settings_premiumize_connected_msg", fallback: "Premiumize connected.")
             dismiss()
         } catch {
             validationFailed = true
@@ -16060,7 +16281,7 @@ private struct TraktConnectedSettingsSheet: View {
                             }
                             SettingsInfoRow(
                                 title: L10n.string("tvos_settings_auth_protocol", fallback: "Auth Protocol"),
-                                value: "OAuth 2.0 (Device Flow)"
+                                value: L10n.string("tvos_settings_oauth_device_flow", fallback: "OAuth 2.0 (Device Flow)")
                             )
                             if let expiresAt = viewModel.tokenExpiresAtMillis {
                                 let seconds = max(Int((expiresAt - now.timeIntervalSince1970 * 1000) / 1000), 0)
@@ -16468,7 +16689,7 @@ private struct SimklConnectionSettingsCard: View {
             }
 
             if viewModel.mode == .connected && viewModel.isLegacyV1 {
-                Text("Using legacy V1 Client ID. Register a V2 app at simkl.com/settings/developer and enter its Client ID above to enable OAuth 2.0.")
+                Text(L10n.string("tvos_settings_simkl_legacy_v1_notice", fallback: "Using legacy V1 Client ID. Register a V2 app at simkl.com/settings/developer and enter its Client ID above to enable OAuth 2.0."))
                     .font(.system(size: 16, weight: .medium))
                     .foregroundColor(Color(red: 1.0, green: 0.75, blue: 0.2))
             }
@@ -16531,12 +16752,14 @@ private struct MdbListConnectionSettingsCard: View {
             case .disconnected, .awaitingApproval:
                 SettingsActionRow(
                     title: viewModel.mode == .awaitingApproval
-                        ? "Continue MDBList Login"
-                        : "Connect MDBList Account",
+                        ? L10n.string("tvos_settings_continue_mdblist_login", fallback: "Continue MDBList Login")
+                        : L10n.string("tvos_settings_connect_mdblist_account", fallback: "Connect MDBList Account"),
                     subtitle: viewModel.hasAPIKey
-                        ? "An API key is available for playback; account login adds account status and renewable access."
-                        : "Scan the QR code and approve MDBList on your phone.",
-                    value: viewModel.mode == .awaitingApproval ? "Resume" : "Connect",
+                        ? L10n.string("tvos_settings_mdblist_api_key_note", fallback: "An API key is available for playback; account login adds account status and renewable access.")
+                        : L10n.string("tvos_settings_mdblist_scan_qr_prompt", fallback: "Scan the QR code and approve MDBList on your phone."),
+                    value: viewModel.mode == .awaitingApproval
+                        ? L10n.string("tvos_settings_resume", fallback: "Resume")
+                        : L10n.string("tvos_settings_connect", fallback: "Connect"),
                     accentColor: accentColor
                 ) {
                     onStartLogin()
@@ -16563,25 +16786,27 @@ private struct MdbListConnectionSettingsCard: View {
     private var statusTitle: String {
         switch viewModel.mode {
         case .disconnected:
-            return viewModel.hasAPIKey ? "API key ready" : "Not connected"
+            return viewModel.hasAPIKey
+                ? L10n.string("tvos_settings_mdblist_api_key_ready", fallback: "API key ready")
+                : L10n.string("tvos_settings_not_connected", fallback: "Not connected")
         case .awaitingApproval:
-            return "Waiting for approval"
+            return L10n.string("tvos_settings_waiting_for_approval", fallback: "Waiting for approval")
         case .connected:
             let name = viewModel.displayName?.isEmpty == false
-                ? (viewModel.displayName ?? "MDBList User")
-                : (viewModel.username ?? "MDBList User")
-            return "Connected as \(name)"
+                ? (viewModel.displayName ?? L10n.string("tvos_settings_mdblist_user", fallback: "MDBList User"))
+                : (viewModel.username ?? L10n.string("tvos_settings_mdblist_user", fallback: "MDBList User"))
+            return L10n.format("tvos_settings_connected_as_user", fallback: "Connected as %@", name)
         }
     }
 
     private var statusSubtitle: String {
         switch viewModel.mode {
         case .disconnected:
-            return "MDBList can provide remote Continue Watching and watched-state sync."
+            return L10n.string("tvos_settings_mdblist_disconnected_subtitle", fallback: "MDBList can provide remote Continue Watching and watched-state sync.")
         case .awaitingApproval:
-            return "Finish approving this Apple TV in MDBList, or resume the login sheet."
+            return L10n.string("tvos_settings_mdblist_finish_approving", fallback: "Finish approving this Apple TV in MDBList, or resume the login sheet.")
         case .connected:
-            return "This profile can use MDBList-backed playback and watched history."
+            return L10n.string("tvos_settings_mdblist_connected_profile", fallback: "This profile can use MDBList-backed playback and watched history.")
         }
     }
 }
@@ -16635,7 +16860,9 @@ private struct MdbListConnectedSettingsSheet: View {
                             }
                             SettingsInfoRow(
                                 title: L10n.string("tvos_settings_auth_protocol", fallback: "Auth Protocol"),
-                                value: viewModel.hasAPIKey && viewModel.mode != .connected ? "API Key" : "OAuth 2.0 (Device Flow)"
+                                value: viewModel.hasAPIKey && viewModel.mode != .connected
+                                    ? L10n.string("mdblist_api_key_title", fallback: "API Key")
+                                    : L10n.string("tvos_settings_oauth_device_flow", fallback: "OAuth 2.0 (Device Flow)")
                             )
                         }
 
@@ -16701,7 +16928,7 @@ private struct MdbListConnectedSettingsSheet: View {
             if mode != .connected { dismiss() }
         }
         .confirmationDialog(
-            "Disconnect MDBList?",
+            L10n.string("tvos_settings_mdblist_disconnect_confirm", fallback: "Disconnect MDBList?"),
             isPresented: $showingDisconnectConfirmation,
             titleVisibility: .visible
         ) {
@@ -16715,7 +16942,7 @@ private struct MdbListConnectedSettingsSheet: View {
     private var connectedUsername: String {
         let username = (viewModel.displayName ?? viewModel.username ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return username.isEmpty ? "MDBList User" : username
+        return username.isEmpty ? L10n.string("tvos_settings_mdblist_user", fallback: "MDBList User") : username
     }
 
     private var watchProgressSelection: Binding<String> {
@@ -16753,12 +16980,16 @@ private struct MdbListDeviceLoginSheet: View {
 
     var body: some View {
         VStack(spacing: 28) {
-            Text(viewModel.mode == .connected ? "MDBList Connected" : "Connect MDBList")
+            Text(viewModel.mode == .connected
+                ? L10n.string("tvos_settings_mdblist_connected_title", fallback: "MDBList Connected")
+                : L10n.string("tvos_settings_connect_mdblist_title", fallback: "Connect MDBList"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
             if viewModel.mode == .connected {
-                Text((viewModel.displayName ?? viewModel.username).map { "Signed in as \($0)" } ?? "This Apple TV is linked to MDBList.")
+                Text((viewModel.displayName ?? viewModel.username).map {
+                    L10n.format("tvos_settings_signed_in_as", fallback: "Signed in as %@", $0)
+                } ?? L10n.string("tvos_settings_linked_to_mdblist", fallback: "This Apple TV is linked to MDBList."))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
@@ -16784,7 +17015,7 @@ private struct MdbListDeviceLoginSheet: View {
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .tracking(4)
                         .foregroundColor(.white)
-                        .accessibilityLabel("MDBList activation code \(code)")
+                        .accessibilityLabel(L10n.format("tvos_settings_mdblist_activation_code_a11y", fallback: "MDBList activation code %@", code))
                     Text(activationURL)
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.54))
@@ -16793,7 +17024,7 @@ private struct MdbListDeviceLoginSheet: View {
 
                 HStack(spacing: 10) {
                     if viewModel.isPolling { ProgressView().tint(.white) }
-                    Text(viewModel.statusMessage ?? "Waiting for approval…")
+                    Text(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.64))
                 }
@@ -16916,12 +17147,14 @@ private struct SimklConnectedSettingsSheet: View {
                             }
                             SettingsInfoRow(
                                 title: L10n.string("tvos_settings_auth_protocol", fallback: "Auth Protocol"),
-                                value: viewModel.isLegacyV1 ? "OAuth 1.0 (Legacy)" : "OAuth 2.0 (RFC 8628)"
+                                value: viewModel.isLegacyV1
+                                    ? L10n.string("tvos_settings_oauth_legacy", fallback: "OAuth 1.0 (Legacy)")
+                                    : L10n.string("tvos_settings_oauth_rfc8628", fallback: "OAuth 2.0 (RFC 8628)")
                             )
                             if viewModel.isLegacyV1 {
                                 SettingsInfoRow(
-                                    title: "V1 Client ID",
-                                    value: "Simkl requires a new V2 Client ID (simkl.com/settings/developer) to upgrade."
+                                    title: L10n.string("tvos_settings_simkl_v1_client_id", fallback: "V1 Client ID"),
+                                    value: L10n.string("tvos_settings_simkl_v2_upgrade_note", fallback: "Simkl requires a new V2 Client ID (simkl.com/settings/developer) to upgrade.")
                                 )
                             }
                         }
@@ -17102,9 +17335,9 @@ private struct SimklConnectedSettingsSheet: View {
                         ) {
                             if viewModel.isLegacyV1, let onReconnect {
                                 SettingsActionRow(
-                                    title: "Upgrade to OAuth 2.0",
-                                    subtitle: "Reconnect your Simkl account using the new QR device flow",
-                                    value: "Reconnect",
+                                    title: L10n.string("tvos_settings_simkl_upgrade_oauth2", fallback: "Upgrade to OAuth 2.0"),
+                                    subtitle: L10n.string("tvos_settings_simkl_upgrade_oauth2_subtitle", fallback: "Reconnect your Simkl account using the new QR device flow"),
+                                    value: L10n.string("tvos_settings_reconnect", fallback: "Reconnect"),
                                     accentColor: accentColor
                                 ) {
                                     viewModel.disconnect()
@@ -17396,7 +17629,7 @@ private struct SimklPINLoginSheet: View {
 
                 HStack(spacing: 10) {
                     if viewModel.isPolling { ProgressView().tint(.white) }
-                    Text(viewModel.statusMessage ?? "Waiting for approval…")
+                    Text(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.64))
                 }
@@ -17528,14 +17761,14 @@ private struct WeTrakrConnectionSettingsCard: View {
             case .disconnected, .awaitingApproval:
                 SettingsActionRow(
                     title: viewModel.mode == .awaitingApproval
-                        ? "Continue WeTrakr Login"
-                        : "Connect with WeTrakr",
+                        ? L10n.string("tvos_settings_continue_wetrakr_login", fallback: "Continue WeTrakr Login")
+                        : L10n.string("tvos_settings_connect_with_wetrakr", fallback: "Connect with WeTrakr"),
                     subtitle: credentialsReady
-                        ? "Scan the QR or enter the PIN at wetrakr.com/activate"
-                        : "Enter your WeTrakr Client ID first",
+                        ? L10n.string("tvos_settings_wetrakr_qr_hint", fallback: "Scan the QR or enter the PIN at wetrakr.com/activate")
+                        : L10n.string("tvos_settings_wetrakr_enter_client_first", fallback: "Enter your WeTrakr Client ID first"),
                     value: viewModel.mode == .awaitingApproval
-                        ? "Resume"
-                        : "Connect",
+                        ? L10n.string("tvos_settings_resume", fallback: "Resume")
+                        : L10n.string("tvos_settings_connect", fallback: "Connect"),
                     accentColor: accentColor
                 ) {
                     onStartLogin()
@@ -17563,24 +17796,26 @@ private struct WeTrakrConnectionSettingsCard: View {
         switch viewModel.mode {
         case .connected:
             let name = (viewModel.displayName ?? viewModel.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return name.isEmpty ? "Connected" : "Connected as \(name)"
+            return name.isEmpty
+                ? L10n.string("debrid_connected", fallback: "Connected")
+                : L10n.format("tvos_settings_connected_as_user", fallback: "Connected as %@", name)
         case .awaitingApproval:
-            return "Approval Pending"
+            return L10n.string("tvos_settings_approval_pending", fallback: "Approval Pending")
         case .disconnected:
-            return "Not Connected"
+            return L10n.string("tvos_settings_not_connected", fallback: "Not connected")
         }
     }
 
     private var statusSubtitle: String {
         switch viewModel.mode {
         case .connected:
-            return "Tracks watch progress, scrobbling, and history seamlessly across devices."
+            return L10n.string("tvos_settings_wetrakr_connected_profile", fallback: "Tracks watch progress, scrobbling, and history seamlessly across devices.")
         case .awaitingApproval:
-            return "Authorization code active. Scan the QR or visit wetrakr.com/activate to finish."
+            return L10n.string("tvos_settings_wetrakr_finish_approving", fallback: "Authorization code active. Scan the QR or visit wetrakr.com/activate to finish.")
         case .disconnected:
             return credentialsReady
-                ? "Start the device pairing flow to sign in with your WeTrakr account."
-                : "Enter your WeTrakr Client ID above to enable connection."
+                ? L10n.string("tvos_settings_wetrakr_pairing_subtitle", fallback: "Start the device pairing flow to sign in with your WeTrakr account.")
+                : L10n.string("tvos_settings_wetrakr_enable_hint", fallback: "Enter your WeTrakr Client ID above to enable connection.")
         }
     }
 }
@@ -17597,12 +17832,16 @@ private struct WeTrakrDeviceLoginSheet: View {
 
     var body: some View {
         VStack(spacing: 28) {
-            Text(viewModel.mode == .connected ? "WeTrakr Connected" : "Connect WeTrakr")
+            Text(viewModel.mode == .connected
+                ? L10n.string("tvos_settings_wetrakr_connected_title", fallback: "WeTrakr Connected")
+                : L10n.string("tvos_settings_connect_wetrakr_title", fallback: "Connect WeTrakr"))
                 .font(.system(size: 42, weight: .regular))
                 .foregroundColor(.white)
 
             if viewModel.mode == .connected {
-                Text((viewModel.displayName ?? viewModel.username).map { "Signed in as \($0)" } ?? "This Apple TV is linked to WeTrakr.")
+                Text((viewModel.displayName ?? viewModel.username).map {
+                    L10n.format("tvos_settings_signed_in_as", fallback: "Signed in as %@", $0)
+                } ?? L10n.string("tvos_settings_linked_to_wetrakr", fallback: "This Apple TV is linked to WeTrakr."))
                     .font(.system(size: 23, weight: .medium))
                     .foregroundColor(.white.opacity(0.66))
                     .multilineTextAlignment(.center)
@@ -17628,7 +17867,7 @@ private struct WeTrakrDeviceLoginSheet: View {
                         .font(.system(size: 54, weight: .bold, design: .rounded))
                         .tracking(4)
                         .foregroundColor(.white)
-                        .accessibilityLabel("WeTrakr activation code \(code)")
+                        .accessibilityLabel(L10n.format("tvos_settings_wetrakr_activation_code_a11y", fallback: "WeTrakr activation code %@", code))
                     Text(activationURL)
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.54))
@@ -17637,7 +17876,7 @@ private struct WeTrakrDeviceLoginSheet: View {
 
                 HStack(spacing: 10) {
                     if viewModel.isPolling { ProgressView().tint(.white) }
-                    Text(viewModel.statusMessage ?? "Waiting for approval…")
+                    Text(viewModel.statusMessage ?? L10n.string("trakt_waiting_approval", fallback: "Waiting for approval…"))
                         .font(.system(size: 20, weight: .medium))
                         .foregroundColor(.white.opacity(0.64))
                 }
@@ -17733,7 +17972,7 @@ private struct WeTrakrConnectedSettingsSheet: View {
                                 .foregroundColor(.white)
 
                             Text(viewModel.username?.isEmpty == false
-                                ? L10n.format("tvos_settings_simkl_manage_user_desc", fallback: "Connected as %@. Manage sync and account options.", viewModel.displayName ?? viewModel.username ?? "WeTrakr User")
+                                ? L10n.format("tvos_settings_simkl_manage_user_desc", fallback: "Connected as %@. Manage sync and account options.", viewModel.displayName ?? viewModel.username ?? L10n.string("tvos_settings_wetrakr_user", fallback: "WeTrakr User"))
                                 : L10n.string("tvos_settings_simkl_manage_desc", fallback: "Manage WeTrakr sync and account options."))
                                 .font(.system(size: 20, weight: .medium))
                                 .foregroundColor(.white.opacity(0.62))
@@ -17758,7 +17997,7 @@ private struct WeTrakrConnectedSettingsSheet: View {
                             }
                             SettingsInfoRow(
                                 title: L10n.string("tvos_settings_auth_protocol", fallback: "Auth Protocol"),
-                                value: "OAuth 2.0 (Device Flow)"
+                                value: L10n.string("tvos_settings_oauth_device_flow", fallback: "OAuth 2.0 (Device Flow)")
                             )
                         }
 
@@ -17824,7 +18063,7 @@ private struct WeTrakrConnectedSettingsSheet: View {
             if mode != .connected { dismiss() }
         }
         .confirmationDialog(
-            "Disconnect WeTrakr?",
+            L10n.string("tvos_settings_wetrakr_disconnect_confirm", fallback: "Disconnect WeTrakr?"),
             isPresented: $showingDisconnectConfirmation,
             titleVisibility: .visible
         ) {
@@ -19652,15 +19891,19 @@ private struct PlaybackSettingsView: View {
     }
 
     private var audioLanguageSummary: String {
-        SubtitleLanguagePreferences.audioSettingsOptions.contains(audioLanguage)
+        let resolved = (SubtitleLanguagePreferences.audioSettingsOptions.contains(audioLanguage)
+            || SubtitleLanguagePreferences.legacyLanguageNames.contains(where: { $0.caseInsensitiveCompare(audioLanguage) == .orderedSame }))
             ? audioLanguage
             : "System"
+        return SubtitleLanguagePreferences.localizedOptionName(resolved)
     }
 
     private var secondaryAudioLanguageSummary: String {
-        SubtitleLanguagePreferences.secondaryAudioSettingsOptions.contains(secondaryAudioLanguage)
+        let resolved = (SubtitleLanguagePreferences.secondaryAudioSettingsOptions.contains(secondaryAudioLanguage)
+            || SubtitleLanguagePreferences.legacyLanguageNames.contains(where: { $0.caseInsensitiveCompare(secondaryAudioLanguage) == .orderedSame }))
             ? secondaryAudioLanguage
             : SubtitleLanguagePreferences.secondaryAudioDefaultOption
+        return SubtitleLanguagePreferences.localizedOptionName(resolved)
     }
 
     private var trailerSourceOptions: [String] {
@@ -19721,7 +19964,7 @@ private struct PlaybackSettingsView: View {
             primary: subtitleLanguage,
             secondary: subtitleLanguageSecondary,
             tertiary: subtitleLanguageTertiary
-        )
+        ).map(SubtitleLanguagePreferences.localizedOptionName)
         guard !ordered.isEmpty else { return L10n.string("tvos_settings_system", fallback: "System") }
         guard ordered.count > 2 else { return ordered.joined(separator: ", ") }
         return "\(ordered[0]), \(ordered[1]) +\(ordered.count - 2)"
@@ -19734,31 +19977,61 @@ private struct GeneratedSubtitlesSettingsRow: View {
 
     @ObservedObject private var modelStore = SpeechModelStore.shared
     @AppStorage(SettingsKey.generatedSubtitlesFallback) private var generatedSubtitlesFallback = false
+    @AppStorage(SettingsKey.generatedSubtitlesModelQuality) private var modelQualityRaw = SpeechModelQuality.standard.rawValue
+
+    private var selectedQuality: SpeechModelQuality {
+        SpeechModelQuality(rawValue: modelQualityRaw) ?? .standard
+    }
 
     private var subtitleText: String {
-        let base = L10n.string(
-            "tvos_settings_generated_subtitles_subtitle",
-            fallback: "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB download on first use, AetherEngine only)."
+        let base = L10n.format(
+            "tvos_settings_generated_subtitles_subtitle_sized",
+            fallback: "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (%@ download on first use, AetherEngine only).",
+            selectedQuality.approxDownloadSizeLabel
         )
-        guard generatedSubtitlesFallback else { return base }
-        return "\(base) Status: \(modelStore.statusText)"
+        guard generatedSubtitlesFallback || modelStore.state != .absent else { return base }
+        return "\(base) " + L10n.format("tvos_settings_generated_subtitles_status", fallback: "Status: %@", modelStore.statusText)
     }
 
     var body: some View {
-        SettingsToggleRow(
-            title: L10n.string("tvos_settings_generated_subtitles", fallback: "Generated Subtitles (English)"),
-            subtitle: subtitleText,
-            isOn: Binding(
-                get: { generatedSubtitlesFallback },
-                set: { newValue in
-                    generatedSubtitlesFallback = newValue
-                    if newValue {
-                        SpeechModelStore.shared.prepare()
+        Group {
+            SettingsToggleRow(
+                title: L10n.string("tvos_settings_generated_subtitles", fallback: "Generated Subtitles (English)"),
+                subtitle: subtitleText,
+                isOn: Binding(
+                    get: { generatedSubtitlesFallback },
+                    set: { newValue in
+                        generatedSubtitlesFallback = newValue
+                        SpeechModelStore.shared.setQuality(selectedQuality, prepareIfNeeded: newValue)
                     }
-                }
-            ),
-            accentColor: accentColor
-        )
+                ),
+                accentColor: accentColor
+            )
+
+            SettingsChoiceRow(
+                title: L10n.string("tvos_settings_generated_subtitles_model", fallback: "Generated Subtitles Model"),
+                subtitle: L10n.string(
+                    "tvos_settings_generated_subtitles_model_subtitle",
+                    fallback: "Standard (110M, ~230 MB) is fastest and uses less memory. High Accuracy (Ultra, ~630 MB) reduces misheard words on Apple TV 4K."
+                ),
+                selection: Binding(
+                    get: { selectedQuality.rawValue },
+                    set: { newValue in
+                        modelQualityRaw = newValue
+                        let quality = SpeechModelQuality(rawValue: newValue) ?? .standard
+                        SpeechModelStore.shared.setQuality(quality, prepareIfNeeded: generatedSubtitlesFallback)
+                    }
+                ),
+                options: SpeechModelQuality.allCases.map(\.rawValue),
+                optionLabels: Dictionary(
+                    uniqueKeysWithValues: SpeechModelQuality.allCases.map { ($0.rawValue, $0.displayTitle) }
+                ),
+                accentColor: accentColor
+            )
+        }
+        .onAppear {
+            SpeechModelStore.shared.setQuality(selectedQuality, prepareIfNeeded: false)
+        }
     }
 }
 
@@ -21706,7 +21979,7 @@ private struct LanguagePickerListRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Text(language)
+                Text(SubtitleLanguagePreferences.localizedOptionName(language))
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(.white)
                     .lineLimit(1)
@@ -22484,7 +22757,7 @@ private struct LicensesAttributionsSheet: View {
         LicenseEntry(
             id: "mpvkit",
             title: L10n.string("tvos_settings_mpvkit_libmpv", fallback: "MPVKit / libmpv"),
-            body: "One-way compatibility fallback for dual-URL media, audio controls, ASS Scale, and streams AetherEngine cannot open.",
+            body: "One-way compatibility fallback for separate audio, audio amplification, and streams AetherEngine cannot open.",
             license: "GPL-2.0-or-later (libmpv) / project licenses"
         ),
         LicenseEntry(
@@ -24586,7 +24859,7 @@ private struct PlexCollectionsManagerSheet: View {
             ScrollViewReader { scrollProxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
-                        Text("Personal Plex Collections")
+                        Text(L10n.string("tvos_plex_personal_collections_title", fallback: "Personal Plex Collections"))
                             .font(.system(size: 36, weight: .bold))
                             .foregroundColor(.white)
 
@@ -24594,7 +24867,7 @@ private struct PlexCollectionsManagerSheet: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 14) {
                                     CollectionChipButton(
-                                        title: "All Servers",
+                                        title: L10n.string("tvos_plex_all_servers", fallback: "All Servers"),
                                         isSelected: selectedServerID == nil
                                     ) {
                                         selectedServerID = nil
@@ -24638,16 +24911,18 @@ private struct PlexCollectionsManagerSheet: View {
     @ViewBuilder
     private func homeRowsSection(scrollProxy: ScrollViewProxy) -> some View {
         SettingsGroup(
-            title: "Home Screen Rows",
-            subtitle: "Customize titles and order. Synced collections also appear in Layout › Home Catalogs."
+            title: L10n.string("tvos_plex_home_rows_title", fallback: "Home Screen Rows"),
+            subtitle: L10n.string("tvos_plex_home_rows_subtitle", fallback: "Customize titles and order. Synced collections also appear in Layout › Home Catalogs.")
         ) {
             if !visibleHomeCollections.isEmpty {
                 let anySyncing = !syncingCollectionIDs.isEmpty
                     || browsableServers.contains { sessionManager.isSyncingCollections[$0.id] == true }
                 SettingsActionRow(
-                    title: anySyncing ? "Syncing Collections…" : "Sync Collections Now",
-                    subtitle: "Check Plex for added, removed, or updated collection items",
-                    value: anySyncing ? "Syncing…" : L10n.string("jellyfin_sync", fallback: "Sync"),
+                    title: anySyncing
+                        ? L10n.string("tvos_plex_syncing_collections", fallback: "Syncing Collections…")
+                        : L10n.string("tvos_plex_sync_collections_now", fallback: "Sync Collections Now"),
+                    subtitle: L10n.string("tvos_plex_sync_collections_subtitle", fallback: "Check Plex for added, removed, or updated collection items"),
+                    value: anySyncing ? L10n.string("action_syncing", fallback: "Syncing…") : L10n.string("jellyfin_sync", fallback: "Sync"),
                     accentColor: accentColor
                 ) {
                     Task { await syncVisibleHomeCollections() }
@@ -24658,8 +24933,8 @@ private struct PlexCollectionsManagerSheet: View {
 
             if visibleHomeCollections.isEmpty {
                 SettingsInfoRow(
-                    title: "No Collections Added Yet",
-                    value: "Select any collection below to add it to Home"
+                    title: L10n.string("tvos_plex_no_collections_added", fallback: "No Collections Added Yet"),
+                    value: L10n.string("tvos_plex_select_collection_below", fallback: "Select any collection below to add it to Home")
                 )
             } else {
                 let allCollections = collectionStore.collections
@@ -24709,8 +24984,8 @@ private struct PlexCollectionsManagerSheet: View {
                         if renamingCollectionID == config.id {
                             HStack(spacing: 14) {
                                 SettingsTextFieldRow(
-                                    title: "Rename Collection Row",
-                                    subtitle: "Custom title shown on Home",
+                                    title: L10n.string("tvos_plex_rename_collection_row", fallback: "Rename Collection Row"),
+                                    subtitle: L10n.string("tvos_plex_custom_title_home", fallback: "Custom title shown on Home"),
                                     placeholder: config.plexTitle,
                                     text: $renamingText,
                                     fieldWidth: 460,
@@ -24743,15 +25018,15 @@ private struct PlexCollectionsManagerSheet: View {
     @ViewBuilder
     private var browseSection: some View {
         SettingsGroup(
-            title: "Browse Server Collections",
-            subtitle: "Select collections from your connected Plex servers to display on Home"
+            title: L10n.string("tvos_plex_browse_server_collections", fallback: "Browse Server Collections"),
+            subtitle: L10n.string("tvos_plex_browse_server_collections_subtitle", fallback: "Select collections from your connected Plex servers to display on Home")
         ) {
             SettingsActionRow(
-                title: "Refresh Server Collections",
-                subtitle: "Reload collection lists from connected Plex servers",
+                title: L10n.string("tvos_plex_refresh_server_collections", fallback: "Refresh Server Collections"),
+                subtitle: L10n.string("tvos_plex_refresh_server_collections_subtitle", fallback: "Reload collection lists from connected Plex servers"),
                 value: loadingServers.isEmpty
                     ? L10n.string("settings_refresh_action", fallback: "Refresh")
-                    : "Loading…",
+                    : L10n.string("tvos_common_loading", fallback: "Loading…"),
                 accentColor: accentColor
             ) {
                 Task { await loadAllCollections() }
@@ -24760,8 +25035,8 @@ private struct PlexCollectionsManagerSheet: View {
 
             if browsableServers.isEmpty {
                 SettingsInfoRow(
-                    title: "No Plex Servers",
-                    value: "Sign in and connect a server first"
+                    title: L10n.string("tvos_plex_no_servers", fallback: "No Plex Servers"),
+                    value: L10n.string("tvos_plex_sign_in_first", fallback: "Sign in and connect a server first")
                 )
             } else {
                 ForEach(browsableServers) { server in
@@ -24777,7 +25052,7 @@ private struct PlexCollectionsManagerSheet: View {
         if !state.isConnected {
             SettingsActionRow(
                 title: server.displayName,
-                subtitle: "Server is not connected. Connect to browse its collections.",
+                subtitle: L10n.string("tvos_plex_server_not_connected", fallback: "Server is not connected. Connect to browse its collections."),
                 value: state == .connecting
                     ? L10n.string("smb_connecting", fallback: "Connecting…")
                     : L10n.string("smb_connect", fallback: "Connect"),
@@ -24791,13 +25066,13 @@ private struct PlexCollectionsManagerSheet: View {
         } else if loadingServers.contains(server.id) && remoteCollectionsByServer[server.id] == nil {
             SettingsInfoRow(
                 title: server.displayName,
-                value: "Loading collections…"
+                value: L10n.string("tvos_plex_loading_collections", fallback: "Loading collections…")
             )
         } else if let error = errorByServer[server.id], remoteCollectionsByServer[server.id] == nil {
             SettingsActionRow(
                 title: server.displayName,
                 subtitle: error,
-                value: "Retry",
+                value: L10n.string("action_retry", fallback: "Retry"),
                 accentColor: accentColor
             ) {
                 Task { await loadCollections(for: server) }
@@ -24807,7 +25082,7 @@ private struct PlexCollectionsManagerSheet: View {
             if collections.isEmpty {
                 SettingsInfoRow(
                     title: server.displayName,
-                    value: "No collections found"
+                    value: L10n.string("tvos_plex_no_collections_found", fallback: "No collections found")
                 )
             } else {
                 ForEach(collections) { collection in
@@ -24817,7 +25092,9 @@ private struct PlexCollectionsManagerSheet: View {
                     SettingsActionRow(
                         title: collection.title,
                         subtitle: browseSubtitle(for: collection, server: server),
-                        value: isSyncing ? "Syncing…" : (isAdded ? "Added" : "Add"),
+                        value: isSyncing
+                            ? L10n.string("action_syncing", fallback: "Syncing…")
+                            : (isAdded ? L10n.string("tvos_common_added", fallback: "Added") : L10n.string("action_add", fallback: "Add")),
                         accentColor: accentColor
                     ) {
                         toggleCollection(collection, server: server, currentlyAdded: isAdded)

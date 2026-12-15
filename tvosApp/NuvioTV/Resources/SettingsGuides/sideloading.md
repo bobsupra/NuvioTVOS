@@ -2,7 +2,7 @@
 
 Install Nuvio on Windows, Linux or macOS with **Top Shelf** working on the Apple TV Home Screen.
 
-## How Top Shelf works when sideloading
+## Home Screen extensions when sideloading
 Nuvio's Top Shelf is an extension (`TopShelf.appex`) inside the app that reads Continue Watching, Today and Library rows through a shared **App Group**. Each release build (`NuvioTV-*-unsigned-release.ipa`) includes that extension and declares the App Group so your signing tool can enable it on both the app and the extension.
 
 Top Shelf only works after sideloading when **both** hold:
@@ -52,7 +52,7 @@ docker run --security-opt seccomp:unconfined -d --name=atvloadly --restart=alway
 2. Copy `tvosApp/Configurations/Signing.local.example.xcconfig` to `tvosApp/Configurations/Signing.local.xcconfig` and set `DEVELOPMENT_TEAM` to your Team ID (free Personal Team or paid Apple Developer).
 3. If you use a free Personal Team (or if the default identifiers are already claimed), set a unique Bundle ID prefix and matching App Group on **both** the `NuvioTV` and `TopShelf` targets in Xcode **Signing & Capabilities**. Pair your Apple TV in **Window › Devices and Simulators** and run from Xcode.
 
-## Turn on Top Shelf and Sideload Updates
+## Enable Home Screen cards and Sideload Updates
 1. On the Apple TV Home Screen, hold **Select** on the **Nuvio** icon and move it into the **top row** of the Dock.
 
 ![Settings › Layout › Top Shelf › Home Screen Cards](images/layout-discovery-top-shelf-home-screen-cards.jpg)

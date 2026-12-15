@@ -785,13 +785,15 @@ enum YearRecapBuilder {
                 )
             }
 
-        let shortSymbols = calendar.shortMonthSymbols
-        let fullSymbols = calendar.monthSymbols
+        var localizedCalendar = calendar
+        localizedCalendar.locale = L10n.activeLocale
+        let shortSymbols = localizedCalendar.shortMonthSymbols
+        let fullSymbols = localizedCalendar.monthSymbols
         let monthlyBreakdown: [RecapMonthStat] = (0..<12).map { index in
             RecapMonthStat(
                 month: index + 1,
-                shortLabel: index < shortSymbols.count ? shortSymbols[index] : "\(index + 1)",
-                fullLabel: index < fullSymbols.count ? fullSymbols[index] : "\(index + 1)",
+                shortLabel: index < shortSymbols.count ? shortSymbols[index].localizedCapitalized : "\(index + 1)",
+                fullLabel: index < fullSymbols.count ? fullSymbols[index].localizedCapitalized : "\(index + 1)",
                 movieSeconds: monthMovieSeconds[index],
                 seriesSeconds: monthSeriesSeconds[index],
                 liveTVSeconds: monthLiveSeconds[index]

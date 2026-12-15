@@ -172,4 +172,19 @@ struct LanguageTagMatchingTests {
         #expect(AetherEngine.bestLanguageMatchIndex(
             languages: ["en", "de"], preferredLanguages: [], kind: .audio) == nil)
     }
+
+    @Test("Portuguese variant selection prefers pt-BR/pob vs pt-PT accurately")
+    func portugueseVariantMatching() {
+        #expect(LanguageTag("pob")?.canonical == "por")
+        #expect(LanguageTag("pob")?.region == "br")
+        #expect(LanguageTag("pb")?.region == "br")
+
+        let tracks = [track(0, "pt-PT"), track(1, "por"), track(2, "pob")]
+        #expect(AetherEngine.selectAudioIndex(
+            tracks: tracks, override: nil, preferredLanguages: ["pt-BR", "pob", "pb"]) == 2)
+        #expect(AetherEngine.selectAudioIndex(
+            tracks: tracks, override: nil, preferredLanguages: ["pt-PT"]) == 0)
+        #expect(AetherEngine.selectSubtitleIndex(
+            tracks: tracks, preferredLanguages: ["pt-BR", "pob", "pb"]) == 2)
+    }
 }

@@ -254,6 +254,9 @@ main { max-width: 1376px; margin: 0 auto; padding: 36px clamp(22px, 5.5vw, 84px)
 .results { max-width: 900px; margin: 0 auto; padding-top: 8px; }
 .results h2 { font-size: 27px; letter-spacing: -.035em; }
 .hit { background: linear-gradient(145deg, rgba(255,255,255,.055), rgba(255,255,255,.025)); border-color: rgba(255,255,255,.08); }
+.results .results-sub { margin: 22px 0 10px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--text-3); }
+.hit.hit-setting { width: 100%; text-align: left; font: inherit; color: var(--text); font-weight: 400; padding: 14px 16px; border: 1px solid rgba(255,255,255,.08); border-radius: var(--radius); }
+.hit.hit-setting:hover { border-color: var(--accent); color: var(--text); }
 .guide-head h1 { letter-spacing: -.045em; }
 .chapter h2, .chapter h3 { letter-spacing: -.025em; }
 .ai { z-index: 60; background: rgba(20,22,25,.94); backdrop-filter: blur(26px); -webkit-backdrop-filter: blur(26px); }
@@ -423,7 +426,7 @@ const GROUPS = [
   ['More', ['advanced-about']],
 ];
 
-const state = { index: null, guides: [], byId: {}, settings: [], pictures: {}, chat: [], busy: false };
+const state = { index: null, guides: [], byId: {}, settings: [], settingItems: [], pictures: {}, chat: [], busy: false };
 const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------------------
@@ -556,9 +559,86 @@ function search(query, limit = 30) {
   return hits.slice(0, limit);
 }
 
+function searchSettings(query, limit = 15) {
+  let ws = words(query);
+  const meaningful = ws.filter((w) => !IGNORED.has(w));
+  if (meaningful.length) ws = meaningful;
+  if (!ws.length) return [];
+  const hits = [];
+  for (const s of state.settingItems) {
+    let score = 0, missing = 0;
+    for (const w of ws) {
+      let best = 0;
+      if (s.titleWords.includes(w)) best = 120;
+      else if (s.titleWords.some((t) => t.startsWith(w))) best = 100;
+      else if (s.keywordWords.some((k) => k === w || k.startsWith(w) || k.includes(' ' + w))) best = 80;
+      else if (s.pathWords.some((t) => t.startsWith(w))) best = 60;
+      else if (s.subWords.some((t) => t.startsWith(w))) best = 35;
+      else if (w.length >= 4 && s.subWords.some((t) => t.includes(w))) best = 15;
+      else if (w.length >= 5 && s.titleWords.concat(s.keywordWords, s.subWords).some((t) => oneOff(w, t))) best = 10;
+      if (!best) missing++;
+      score += best;
+    }
+    if (!(missing === 0 || (ws.length >= 3 && missing === 1))) continue;
+    if (score <= 0) continue;
+    hits.push({ s, score: score - missing * 40 });
+  }
+  hits.sort((a, b) => b.score - a.score || a.s.name.length - b.s.name.length || a.s.path.length - b.s.path.length);
+  return hits.slice(0, limit).map((x) => x.s);
+}
+
 // ---------------------------------------------------------------------------
 // Settings the guides link to: [Name](setting:key;group=…;page=…;editor=…;focus=…;category=…)
 // ---------------------------------------------------------------------------
+function encodeVal(key, text) {
+  return key != null ? key : '=' + encodeURIComponent(text || '');
+}
+function settingTarget(e) {
+  let t = encodeVal(e.title, e.titleText);
+  if (e.group != null || e.groupText) t += ';group=' + encodeVal(e.group, e.groupText);
+  if (e.pages && e.pages.length) t += ';page=' + encodeURIComponent(e.pages.join('>'));
+  else if (e.editor) t += ';page=';
+  if (e.editor) t += ';editor=' + encodeVal(e.editor.title, e.editor.titleText);
+  if (e.focus && (e.focus.group != null || e.focus.groupText)) t += ';focus=' + encodeVal(e.focus.group, e.focus.groupText);
+  if (e.category) t += ';category=' + encodeURIComponent(e.category);
+  return t;
+}
+function entryPathParts(e, pages) {
+  const parts = ['Settings', e.category];
+  for (const p of e.pages || []) { const info = pages[p]; if (info && info.titleText) parts.push(info.titleText); }
+  if (e.editor) {
+    const section = e.focus && e.focus.groupText;
+    if (section && parts[parts.length - 1] !== section) parts.push(section);
+    if (e.editor.titleText) parts.push(e.editor.titleText);
+  }
+  if (e.groupText && parts[parts.length - 1] !== e.groupText) parts.push(e.groupText);
+  return parts;
+}
+function prepareSettingsIndex() {
+  const seen = new Set();
+  const items = [];
+  for (const source of state.settings) {
+    for (const e of source.entries) {
+      if (e.kind === 'group' || e.kind === 'info' || !e.titleText) continue;
+      const target = settingTarget(e);
+      if (seen.has(target)) continue;
+      seen.add(target);
+      const parts = entryPathParts(e, source.pages);
+      items.push({
+        target,
+        entry: e,
+        name: e.titleText,
+        path: parts.join(' › '),
+        subtitle: e.subtitleText || '',
+        titleWords: words(e.titleText),
+        pathWords: words(parts.slice(1).join(' ')),
+        keywordWords: (e.keywords || []).map((k) => words(k).join(' ')).filter(Boolean),
+        subWords: words(e.subtitleText || ''),
+      });
+    }
+  }
+  state.settingItems = items;
+}
 function decode(value) { try { return decodeURIComponent(value); } catch { return value; } }
 function matchesValue(value, key, text) {
   if (value === '') return key == null && !text;
@@ -597,15 +677,7 @@ function settingPath(target) {
   let path = null;
   if (hit) {
     const e = hit.entry;
-    const parts = ['Settings', e.category];
-    for (const p of e.pages || []) { const info = hit.pages[p]; if (info && info.titleText) parts.push(info.titleText); }
-    if (e.editor) {
-      const section = e.focus && e.focus.groupText;
-      if (section && parts[parts.length - 1] !== section) parts.push(section);
-      if (e.editor.titleText) parts.push(e.editor.titleText);
-    }
-    if (e.groupText && parts[parts.length - 1] !== e.groupText) parts.push(e.groupText);
-    path = { parts, name: e.titleText };
+    path = { parts: entryPathParts(e, hit.pages), name: e.titleText };
   }
   pathCache.set(target, path);
   return path;
@@ -788,19 +860,30 @@ function viewSearch(query) {
   setSearchPlacement(false);
   renderSide(null);
   const hits = search(query);
+  const settings = searchSettings(query, 15);
   document.title = `${query} · Nuvio Guides`;
   if ($('q').value !== query) $('q').value = query;
-  $('main').innerHTML = `
-    <section class="results">
-      <h2>Results for “${escapeHTML(query)}”</h2>
-      <div class="count">${hits.length ? `${hits.length} chapter${hits.length === 1 ? '' : 's'}` : 'Nothing found'}</div>
-      ${hits.length ? hits.map(({ ch }) => `
+  const parts = [];
+  if (hits.length) parts.push(`${hits.length} chapter${hits.length === 1 ? '' : 's'}`);
+  if (settings.length) parts.push(`${settings.length} setting${settings.length === 1 ? '' : 's'}`);
+  const chapterHTML = hits.length ? `${settings.length ? '<h3 class="results-sub">Chapters</h3>' : ''}${hits.map(({ ch }) => `
         <a class="hit" href="#/g/${encodeURIComponent(ch.guide.id)}/${ch.n}">
           <small>${escapeHTML(ch.guide.title)}${ch.parent ? ' › ' + escapeHTML(ch.parent) : ''}</small>
           <b>${escapeHTML(ch.n === 0 ? ch.guide.title : ch.title)}</b>
           <span>${escapeHTML(ch.text.slice(0, 220))}${ch.text.length > 220 ? '…' : ''}</span>
-        </a>`).join('') : `
-        <div class="empty">No chapter matches every word. Try fewer or other words, or <a href="#" data-act="ask-query">ask AI</a> in your own words.</div>`}
+        </a>`).join('')}` : '';
+  const settingHTML = settings.length ? `<h3 class="results-sub">Settings</h3>${settings.map((s) => `
+        <button type="button" class="hit hit-setting setting" data-setting="${escapeHTML(s.target)}">
+          <small>${escapeHTML(s.path)}</small>
+          <b>${escapeHTML(s.name)}</b>
+          ${s.subtitle ? `<span>${escapeHTML(s.subtitle)}</span>` : ''}
+        </button>`).join('')}` : '';
+  $('main').innerHTML = `
+    <section class="results">
+      <h2>Results for “${escapeHTML(query)}”</h2>
+      <div class="count">${parts.length ? parts.join(' · ') : 'Nothing found'}</div>
+      ${parts.length ? chapterHTML + settingHTML : `
+        <div class="empty">No chapter or setting matches every word. Try fewer or other words, or <a href="#" data-act="ask-query">ask AI</a> in your own words.</div>`}
     </section>`;
   window.scrollTo(0, 0);
 }
@@ -859,15 +942,40 @@ function route() {
 // ---------------------------------------------------------------------------
 // Setting popover
 // ---------------------------------------------------------------------------
+function findPicture(target, hit) {
+  if (state.pictures[target]) return state.pictures[target];
+  const e = hit && hit.entry;
+  if (!e) return null;
+  const k = encodeVal(e.title, e.titleText);
+  const g = (e.group != null || e.groupText) ? encodeVal(e.group, e.groupText) : null;
+  const p = (e.pages && e.pages.length) ? encodeURIComponent(e.pages.join('>')) : (e.editor ? '' : null);
+  const ed = e.editor ? encodeVal(e.editor.title, e.editor.titleText) : null;
+  const f = (e.focus && (e.focus.group != null || e.focus.groupText)) ? encodeVal(e.focus.group, e.focus.groupText) : null;
+  const candidates = [];
+  if (ed != null && f != null && g != null && p != null) candidates.push(`${k};group=${g};page=${p};editor=${ed};focus=${f}`);
+  if (ed != null && g != null && p != null) candidates.push(`${k};group=${g};page=${p};editor=${ed}`);
+  if (g != null && p != null) candidates.push(`${k};group=${g};page=${p}`);
+  if (g != null) candidates.push(`${k};group=${g}`);
+  candidates.push(k);
+  for (const cand of candidates) {
+    if (state.pictures[cand]) {
+      const resolved = findEntry(cand);
+      if (resolved && resolved.entry === e) return state.pictures[cand];
+    }
+  }
+  return null;
+}
+
 let popTarget = null;
 function showPop(el) {
   const target = el.dataset.setting;
+  const hit = findEntry(target);
   const p = settingPath(target);
   const pop = $('pop');
   const full = p ? p.parts.concat(p.name).join(' › ') : null;
   // The setting's picture (images/index.json: setting link → picture): its row and what's round it
   // (images/zoom/), the whole screen on a click.
-  const picture = state.pictures[target];
+  const picture = findPicture(target, hit);
   const img = picture ? `<img class="pic" src="${escapeHTML(CONFIG.pictures + 'images/zoom/' + picture)}" data-full="${escapeHTML(CONFIG.pictures + 'images/' + picture)}" alt="${escapeHTML(full || el.textContent)}">` : '';
   pop.classList.toggle('has-pic', !!picture);
   pop.innerHTML = img + (full
@@ -1034,13 +1142,18 @@ function chooseGuides(question) {
   }
   return chosen;
 }
-function systemPrompt(chosen) {
+function systemPrompt(chosen, question = '') {
   const list = state.guides.map((g) => `- ${g.id}: ${g.title}`).join('\n');
   const guides = chosen.length ? chosen.map((t) => `=== Guide: ${t.g.title} (${t.g.id}) ===\n${t.text}`).join('\n\n') : '(no guide matched the question)';
+  const ctx = [...state.chat.filter((m) => m.role === 'user').slice(-CONFIG.aiHistory).map((m) => m.text), question].join(' ');
+  const matchedSettings = question ? searchSettings(ctx, 12) : [];
+  const settingsBlock = matchedSettings.length
+    ? `\n\nIndexed settings matching the question:\n` + matchedSettings.map((s) => `- ${s.name} (${s.path})${s.subtitle ? ': ' + s.subtitle : ''}`).join('\n')
+    : '';
   return `You are the help assistant for Nuvio, a movie and series app on Apple TV. Answer the user's questions about setting Nuvio up and using it.
 
 Rules:
-- Use only the guides below. When they don't cover the question, say so in one sentence and name the closest guide from the list of all guides.
+- Use only the guides and indexed settings below. When they don't cover the question, say so in one sentence and name the closest guide from the list of all guides.
 - Answer in the language of the user's question.
 - Name settings exactly as the guides do, with their path in Settings as shown in brackets after a setting's name (Settings › …).
 - Steps outside the app (a website, an add-on, a provider) come from the guides only; never make up a website, a menu or a setting.
@@ -1053,7 +1166,7 @@ All guides (id: title):
 ${list}
 
 Guides for this question:
-${guides}`;
+${guides}${settingsBlock}`;
 }
 
 async function callAI(config, system, history, question, signal) {
@@ -1141,7 +1254,7 @@ async function ask() {
   chatAbort = controller;
   renderAI();
   try {
-    const raw = await callAI(config, systemPrompt(chosen), recent, question, controller && controller.signal);
+    const raw = await callAI(config, systemPrompt(chosen, question), recent, question, controller && controller.signal);
     if (gen !== chatGeneration) return;
     const { answer, sources } = parseAnswer(raw);
     state.chat.push({ role: 'assistant', text: answer || 'No answer came back. Try again.', raw: answer, sources });
@@ -1274,6 +1387,7 @@ async function start() {
     state.index = index;
     state.pictures = (pictures && pictures.pictures) || {};
     state.settings = settings.filter(Boolean).map((s) => ({ entries: s.entries || [], pages: s.pages || {} }));
+    prepareSettingsIndex();
     const texts = await Promise.all(index.guides.map((g) =>
       fetch(CONFIG.guides + g.file, { cache: 'no-cache' }).then((r) => (r.ok ? r.text() : ''))));
     state.guides = index.guides.map((g, i) => parseGuide(g, texts[i] || '')).filter((g) => g.md);

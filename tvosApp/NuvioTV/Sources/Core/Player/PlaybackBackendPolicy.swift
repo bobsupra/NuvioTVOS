@@ -193,20 +193,6 @@ enum PlaybackBackendPolicy {
             )
         }
 
-        let isAnime = input.isAnime
-            || NuvioMeta.isAnimeStream(filename: input.filename, streamName: input.streamName, streamDescription: input.streamDescription)
-            || input.urlString.lowercased().contains("anime")
-
-        // Authored ASS Scale uses MPV for anime content where complex ASS typesetting is present.
-        if input.assMode == .scale && isAnime {
-            return Result(
-                backend: .mpv,
-                allowAutomaticFallback: false,
-                reason: "ASS Scale uses MPV for anime content",
-                statusMessage: nil
-            )
-        }
-
         let hasSegmentHeaders = input.httpHeaders.keys.contains { key in
             let lower = key.lowercased()
             return lower == "referer" || lower == "origin" || lower == "user-agent"
@@ -254,14 +240,6 @@ enum PlaybackBackendPolicy {
                     statusMessage: nil
                 )
             }
-            if isAnime {
-                return Result(
-                    backend: .mpv,
-                    allowAutomaticFallback: true,
-                    reason: "Auto: Anime content detected, routing to MPVKit for ASS/typesetting support",
-                    statusMessage: nil
-                )
-            }
             if isLiveOrSports {
                 return Result(
                     backend: .aether,
@@ -300,8 +278,6 @@ enum PlaybackBackendPolicy {
         let ass = PlaybackASSMode.fromSettings(
             ProfileSettings.current.string(forKey: SettingsKey.assOverrideMode)
         )
-        let detectedAnime = isAnime
-            || NuvioMeta.isAnimeStream(filename: filename, streamName: streamName, streamDescription: streamDescription)
         return resolve(
             Input(
                 urlString: url.absoluteString,
@@ -312,7 +288,7 @@ enum PlaybackBackendPolicy {
                 engineSetting: setting,
                 requiresMPVAudioControls: requiresMPVAudioControls,
                 assMode: ass,
-                isAnime: detectedAnime,
+                isAnime: isAnime,
                 isLiveStream: isLiveStream,
                 isSports: isSports,
                 httpHeaders: httpHeaders

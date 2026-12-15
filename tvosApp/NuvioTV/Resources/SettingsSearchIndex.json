@@ -488,6 +488,19 @@
    "category": "Appearance",
    "group": "appearance_nuvio_android_tv_styling",
    "groupText": "Nuvio Android TV Styling",
+   "kind": "toggle",
+   "leaf": "app",
+   "pages": [],
+   "section": "NUVIO ANDROID TV STYLING",
+   "subtitle": "tvos_settings_seasonal_effects_subtitle",
+   "subtitleText": "A Christmas hat on the Nuvio logo and light snow on Home, from 1 December to 6 January. Kept on this Apple TV.",
+   "title": "tvos_settings_seasonal_effects",
+   "titleText": "Seasonal Effects"
+  },
+  {
+   "category": "Appearance",
+   "group": "appearance_nuvio_android_tv_styling",
+   "groupText": "Nuvio Android TV Styling",
    "kind": "option",
    "leaf": "app",
    "pages": [],
@@ -4483,7 +4496,7 @@
    "kind": "info",
    "leaf": "simklManage",
    "pages": [],
-   "title": null,
+   "title": "tvos_settings_simkl_v1_client_id",
    "titleText": "V1 Client ID"
   },
   {
@@ -4553,12 +4566,20 @@
    "category": "Integrations",
    "group": "account_login",
    "groupText": "Account Login",
+   "keywords": [
+    "simkl",
+    "oauth",
+    "oauth2",
+    "v1",
+    "migrate",
+    "token"
+   ],
    "kind": "action",
    "leaf": "simklManage",
    "pages": [],
-   "subtitle": null,
+   "subtitle": "tvos_settings_simkl_upgrade_oauth2_subtitle",
    "subtitleText": "Reconnect your Simkl account using the new QR device flow",
-   "title": null,
+   "title": "tvos_settings_simkl_upgrade_oauth2",
    "titleText": "Upgrade to OAuth 2.0"
   },
   {
@@ -5785,6 +5806,11 @@
    "category": "Playback",
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
+   "keywords": [
+    "dub",
+    "secondary language",
+    "backup audio"
+   ],
    "kind": "action",
    "leaf": "pbAudio",
    "pages": [],
@@ -5798,6 +5824,11 @@
    "category": "Playback",
    "group": "tvos_playback_audio_subtitles",
    "groupText": "Audio & Subtitle Languages",
+   "keywords": [
+    "dub",
+    "secondary language",
+    "secondary source"
+   ],
    "kind": "toggle",
    "leaf": "pbAudio",
    "pages": [],
@@ -6043,9 +6074,30 @@
    "pages": [],
    "section": "SUBTITLES",
    "subtitle": "tvos_settings_generated_subtitles_subtitle",
-   "subtitleText": "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB download on first use, AetherEngine only).",
+   "subtitleText": "On-device English speech-to-text subtitles for English audio when no English dialogue track exists (~230 MB–630 MB download on first use, AetherEngine only).",
    "title": "tvos_settings_generated_subtitles",
    "titleText": "Generated Subtitles (English)"
+  },
+  {
+   "category": "Playback",
+   "keywords": [
+    "parakeet",
+    "ultra",
+    "110m",
+    "accuracy",
+    "stt",
+    "whisper",
+    "transcribe",
+    "aetherengine"
+   ],
+   "kind": "choice",
+   "leaf": "pbSubs",
+   "pages": [],
+   "section": "SUBTITLES",
+   "subtitle": "tvos_settings_generated_subtitles_model_subtitle",
+   "subtitleText": "Standard (110M, ~230 MB) is fastest and uses less memory. High Accuracy (Ultra, ~630 MB) reduces misheard words on Apple TV 4K.",
+   "title": "tvos_settings_generated_subtitles_model",
+   "titleText": "Generated Subtitles Model"
   },
   {
    "category": "Playback",
@@ -6251,6 +6303,16 @@
    "category": "Playback",
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
+   "keywords": [
+    "ewa",
+    "lanczos",
+    "4-tap",
+    "radial",
+    "upscaling",
+    "sharpen",
+    "aliasing",
+    "stair stepping"
+   ],
    "kind": "option",
    "leaf": "pbVideo",
    "pages": [],
@@ -6767,7 +6829,8 @@
     "nerd stats",
     "bitrate",
     "codec",
-    "telemetry"
+    "telemetry",
+    "runway"
    ],
    "kind": "toggle",
    "leaf": "adv",
@@ -7357,7 +7420,6 @@
    "groupText": "Jellyfin",
    "keywords": [
     "jellyfin",
-    "emby",
     "media server",
     "self-hosted"
    ],
@@ -7375,7 +7437,6 @@
    "group": "emby_group_title",
    "groupText": "Emby",
    "keywords": [
-    "jellyfin",
     "emby",
     "media server",
     "self-hosted"
@@ -10570,6 +10631,12 @@
   "smb_shares",
   "smb_skipped",
   "smb_unmatched",
+  "tvos_plex_browse_server_collections",
+  "tvos_plex_home_rows_title",
+  "tvos_plex_no_collections_added",
+  "tvos_plex_no_servers",
+  "tvos_plex_refresh_server_collections",
+  "tvos_plex_rename_collection_row",
   "tvos_settings_add",
   "tvos_settings_debrid_rules_clear",
   "tvos_settings_debrid_rules_release_groups",

@@ -338,4 +338,39 @@ final class AppLanguageTests: XCTestCase {
             XCTAssertEqual(L10n.string(key, fallback: ""), expectedValue, "\(tag).\(key)")
         }
     }
+
+    func testUserReportedFrenchFixesAndWatchRecap() {
+        defer { L10n.reload(languageTag: nil) }
+
+        L10n.reload(languageTag: "fr")
+        XCTAssertEqual(L10n.string("tvos_common_done", fallback: "Done"), "Terminé")
+        XCTAssertEqual(L10n.string("tvos_settings_search_placeholder", fallback: "Search settings"), "Paramètres de recherche")
+        XCTAssertEqual(String(format: L10n.string("recap_header_title", fallback: "%d Watch Recap"), 2026), "Rétrospective 2026")
+        XCTAssertEqual(String(format: L10n.string("recap_settings_title", fallback: "%d Watch Recap"), 2026), "Rétrospective 2026")
+        XCTAssertEqual(String(format: L10n.string("recap_year_badge", fallback: "%d WRAPPED"), 2026), "RÉCAP 2026")
+        XCTAssertEqual(L10n.string("tvos_settings_not_connected", fallback: "Not connected"), "Non connecté")
+        XCTAssertEqual(L10n.string("tvos_settings_connect", fallback: "Connect"), "Se connecter")
+        XCTAssertEqual(L10n.string("tvos_settings_connect_mdblist_account", fallback: "Connect MDBList Account"), "Connecter le compte MDBList")
+        XCTAssertEqual(L10n.string("tvos_settings_connect_with_wetrakr", fallback: "Connect with WeTrakr"), "Se connecter avec WeTrakr")
+        XCTAssertEqual(L10n.string("tvos_settings_premiumize_paste_key", fallback: "Paste API key from premiumize.me/account"), "Coller la clé API de premiumize.me/account")
+        XCTAssertEqual(L10n.string("player_show_parental_guide", fallback: "Show parental guide"), "Afficher le guide parental")
+        XCTAssertEqual(L10n.string("tvos_playback_preferred_audio", fallback: "Preferred Audio"), "Audio préféré")
+        XCTAssertEqual(L10n.string("tvos_playback_preferred_secondary_audio", fallback: "Preferred Secondary Audio"), "Audio secondaire préféré")
+
+        XCTAssertEqual(SubtitleLanguagePreferences.localizedOptionName("French"), "Français")
+        XCTAssertEqual(SubtitleLanguagePreferences.localizedOptionName("System"), "Système")
+        XCTAssertEqual(SubtitleLanguagePreferences.localizedOptionName("Original"), "Originale")
+        XCTAssertEqual(SubtitleLanguagePreferences.localizedOptionName("Preferred Audio"), "Audio préféré")
+
+        let formattedHour = YearRecapView.formatHour(21)
+        XCTAssertFalse(formattedHour.contains("PM"), "Unexpected AM/PM format in French: \(formattedHour)")
+
+        let recap = YearRecapBuilder.build(
+            year: 2026,
+            watchedItems: [],
+            ledgerRecords: [],
+            sessionEvents: []
+        )
+        XCTAssertEqual(recap.monthlyBreakdown.first?.fullLabel, "Janvier")
+    }
 }
