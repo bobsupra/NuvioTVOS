@@ -363,17 +363,6 @@ struct PosterCard: View {
             .modifier(ExternalFocusBinding(binding: externalFocus, id: externalFocusValue ?? meta.id))
             .nuvioFocusEffectDisabledIfAvailable()
             .modifier(OptionalMoveCommandHandler(handler: onMove))
-            .titleActionsContextMenu(
-                meta: meta,
-                onOpenDetails: onOpenDetails ?? onClick,
-                continueProgress: continueProgress,
-                continueIsUpNext: continueIsUpNext,
-                onPlayManually: onPlayManually,
-                onStartFromBeginning: onStartFromBeginning,
-                onRemoveFromContinueWatching: onRemoveFromContinueWatching,
-                onRefreshCatalog: onRefreshCatalog,
-                isEnabled: !isEffectivelyAlwaysLandscape
-            )
             .onChange(of: isFocused) { _, focused in
                 if focused {
                     didFinishTrailerPreview = false
@@ -420,6 +409,10 @@ struct PosterCard: View {
             .frame(width: layoutWidth, height: totalCardHeight, alignment: .topLeading)
         }
         .frame(width: cardWidth, height: totalCardHeight, alignment: .topLeading)
+        // The menu is on the card's whole frame, not on the button inside it. A card that
+        // opens into its backdrop keeps a poster-wide button, so that the row's layout stays
+        // put, and tvOS opens the menu beside the view it is on: on the button, the menu
+        // covered the right half of the open card.
         .titleActionsContextMenu(
             meta: meta,
             onOpenDetails: onOpenDetails ?? onClick,
@@ -428,8 +421,7 @@ struct PosterCard: View {
             onPlayManually: onPlayManually,
             onStartFromBeginning: onStartFromBeginning,
             onRemoveFromContinueWatching: onRemoveFromContinueWatching,
-            onRefreshCatalog: onRefreshCatalog,
-            isEnabled: isEffectivelyAlwaysLandscape
+            onRefreshCatalog: onRefreshCatalog
         )
         .zIndex(showsFocusedAppearance ? 1 : 0)
         // Critically damped, no overshoot, and the row's own curve for the same change.
