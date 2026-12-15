@@ -6130,6 +6130,13 @@ private struct TVMainTabView: View {
             .id(activeProfile?.id ?? "none")
         )
         .equatable()
+        .overlay {
+            if selectedTab == .home && !isFullScreenOverlayPresented && !isVisibleCardMenuPresented {
+                SeasonalHomeSnow()
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         // tvOS 27.2+ TabView(.sidebarAdaptable) injects isEnabled=false into tab
         // content while the sidebar starts open, preventing @FocusState from
         // moving focus to Home. Forward tabViewIsEnabled instead so ContentView's

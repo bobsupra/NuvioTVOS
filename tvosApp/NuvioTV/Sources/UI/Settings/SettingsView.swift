@@ -4923,6 +4923,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.doubleBackToExit) private var doubleBackToExit = false
     @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
     // Kept on this Apple TV, outside profiles and sync (`NuvioBranding`).
+    @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = false
     @AppStorage(NuvioBranding.key, store: .standard) private var nuvioBranding = false
     @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.original.rawValue
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
@@ -5137,6 +5138,16 @@ private struct AppearanceSettingsView: View {
                     accentColor: accentColor
                 )
                 .onChange(of: nuvioBranding) { _, _ in NuvioBranding.applyIcon() }
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_seasonal_effects", fallback: "Seasonal Effects"),
+                    subtitle: L10n.string(
+                        "tvos_settings_seasonal_effects_subtitle",
+                        fallback: "A Christmas hat on the Nuvio logo and light snow on Home, from 1 December to 6 January. Kept on this Apple TV."
+                    ),
+                    isOn: $seasonalEffects,
+                    accentColor: accentColor
+                )
 
                 SettingsAppIconRow(
                     selection: $appIcon,
