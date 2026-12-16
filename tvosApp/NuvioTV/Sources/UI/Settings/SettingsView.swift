@@ -19652,10 +19652,10 @@ private struct LicensesAttributionsSheet: View {
             license: "LGPL-2.1-or-later; dav1d BSD-2; zimg WTFPL"
         ),
         LicenseEntry(
-            id: "swift-ass-renderer",
-            title: "SwiftAssRenderer 1.3.1",
-            body: "Renders authored ASS/SSA subtitles during AetherEngine playback. Source: github.com/mihai8804858/swift-ass-renderer.",
-            license: "MIT (renderer); libass ISC"
+            id: "swift-libass",
+            title: "SwiftLibass 1.5.0 (libass 0.17.3)",
+            body: "libass and its libraries, which draw authored ASS/SSA subtitles during AetherEngine playback. Source: github.com/mihai8804858/swift-libass. Nuvio's subtitle compositing is ported from SwiftAssRenderer (github.com/mihai8804858/swift-ass-renderer).",
+            license: "MIT (SwiftLibass, SwiftAssRenderer compositing); libass ISC"
         ),
         LicenseEntry(
             id: "mpvkit",
