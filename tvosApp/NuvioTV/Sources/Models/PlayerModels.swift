@@ -834,7 +834,7 @@ extension ExternalPlaybackCallback {
     private static let overrunAllowance: Double = 120
     /// A position this close to where the player was asked to start means it
     /// closed before anything played.
-    private static let startTolerance: Double = 2
+    static let startTolerance: Double = 2
 
     /// Reads the link. `listedDuration` is the title's listed runtime, or the
     /// length Plex has for a Plex stream, and `startPosition` where the player
@@ -885,6 +885,146 @@ extension ExternalPlaybackCallback {
         // nothing is recorded.
         guard played <= listed + Self.overrunAllowance, !isAtStart else { return nil }
         return make(1, played, played, fromPlayer: false)
+    }
+}
+
+enum ExternalPlaybackCallbackOutcome: Equatable {
+    case ignored
+    case progress
+    case complete
+}
+
+/// Separates a callback's measured media timeline from the normalized values
+/// used only when a player supplies a percentage without a duration.
+struct ExternalPlaybackCallbackDecision: Equatable {
+    let outcome: ExternalPlaybackCallbackOutcome
+    /// Position and duration suitable for local persistence. Duration stays nil
+    /// when the player did not provide or imply one.
+    let position: Double?
+    let duration: Double?
+    /// Position and duration for provider scrobbles. A duration of 100 is used
+    /// only here when the player supplied a percentage without a timeline.
+    let providerPosition: Double?
+    let providerDuration: Double?
+    let shouldSaveNuvioSync: Bool
+    let shouldReportRemoteProgress: Bool
+    let shouldNotifyRemoteCheckpoint: Bool
+
+    private static let maxPositionOnlySeconds: Double = 24 * 60 * 60
+
+    static func resolve(
+        report: ExternalPlaybackReport?,
+        positionOnlySeconds: Double?,
+        startPosition: Double?,
+        completionFraction: Double,
+        selectedSource: TraktWatchProgressSource,
+        scrobbleSources: [TraktWatchProgressSource],
+        shouldSaveNuvioSync: Bool
+    ) -> ExternalPlaybackCallbackDecision {
+        func ignored() -> ExternalPlaybackCallbackDecision {
+            ExternalPlaybackCallbackDecision(
+                outcome: .ignored,
+                position: nil,
+                duration: nil,
+                providerPosition: nil,
+                providerDuration: nil,
+                shouldSaveNuvioSync: false,
+                shouldReportRemoteProgress: false,
+                shouldNotifyRemoteCheckpoint: false
+            )
+        }
+
+        guard completionFraction.isFinite, (0...1).contains(completionFraction) else {
+            return ignored()
+        }
+
+        if let report {
+            guard report.progress.isFinite,
+                  report.progress > 0,
+                  report.progress <= 1,
+                  !report.isAtStart else {
+                return ignored()
+            }
+
+            let duration = report.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            let position = report.position.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                ?? duration.map { $0 * report.progress }
+            let cutoff = duration.map {
+                max(0.80, completionFraction - 120 / $0)
+            } ?? completionFraction
+            let outcome: ExternalPlaybackCallbackOutcome = report.progress >= cutoff ? .complete : .progress
+            let providerDuration = duration ?? 100
+            let providerPosition = outcome == .complete
+                ? providerDuration
+                : (duration.map { position ?? $0 * report.progress } ?? (100 * report.progress))
+            let hasScrobbleTargets = !scrobbleSources.isEmpty
+
+            return ExternalPlaybackCallbackDecision(
+                outcome: outcome,
+                position: position,
+                duration: duration,
+                providerPosition: providerPosition,
+                providerDuration: providerDuration,
+                shouldSaveNuvioSync: shouldSaveNuvioSync,
+                shouldReportRemoteProgress: outcome == .progress && hasScrobbleTargets,
+                shouldNotifyRemoteCheckpoint: outcome == .progress
+                    && hasScrobbleTargets
+                    && selectedSource != .nuvioSync
+            )
+        }
+
+        guard let position = positionOnlySeconds,
+              position.isFinite,
+              position > ExternalPlaybackCallback.startTolerance,
+              position <= Self.maxPositionOnlySeconds,
+              abs(position - (startPosition ?? 0)) > ExternalPlaybackCallback.startTolerance else {
+            return ignored()
+        }
+
+        return ExternalPlaybackCallbackDecision(
+            outcome: .progress,
+            position: position,
+            duration: nil,
+            providerPosition: nil,
+            providerDuration: nil,
+            shouldSaveNuvioSync: shouldSaveNuvioSync,
+            shouldReportRemoteProgress: false,
+            shouldNotifyRemoteCheckpoint: false
+        )
+    }
+}
+
+enum ExternalPlaybackDuration {
+    static func resolve(
+        player: ExternalPlayer,
+        plexDuration: Double?,
+        listedDuration: Double?,
+        meta: NuvioMeta,
+        season: Int?,
+        episode: Int?,
+        ledgerRecord: WatchProgressRecord?
+    ) -> Double? {
+        if let plexDuration, plexDuration.isFinite, plexDuration > 0 {
+            return plexDuration
+        }
+        if let listedDuration, listedDuration.isFinite, listedDuration > 0 {
+            return listedDuration
+        }
+        guard player == .infuse,
+              !meta.isSeries || (season != nil && episode != nil),
+              let ledgerRecord,
+              ledgerRecord.duration.isFinite,
+              ledgerRecord.duration > 0 else {
+            return nil
+        }
+
+        if meta.isSeries {
+            guard ledgerRecord.season == season,
+                  ledgerRecord.episode == episode else { return nil }
+        } else {
+            guard !ledgerRecord.isEpisode else { return nil }
+        }
+        return ledgerRecord.duration
     }
 }
 

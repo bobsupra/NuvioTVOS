@@ -1735,132 +1735,166 @@ struct ContentView: View {
         // session still makes retries/idempotent duplicate callbacks harmless.
         guard !callback.isError else { return }
 
-        guard let report = callback.report(
+        let store = ProfileSettings.current
+        guard ProfileSettings.isActiveStore(store),
+              ProfileSettings.activeProfileID == profileID,
+              WatchedStore.activeProfileId == profileID else { return }
+
+        let selectedSource = TraktSettingsStore.watchProgressSource(in: store)
+        let usesRemoteProgress = RemoteTrackingState.isProgressSourceAuthenticated(in: store)
+        let scrobbleSources = RemoteTrackingState.playbackScrobbleSources(in: store)
+        let shouldSaveNuvioSync = RemoteTrackingState.shouldSaveNuvioSyncPlayback(
+            usesRemoteProgress: usesRemoteProgress,
+            in: store
+        )
+        let completionFraction = usesRemoteProgress && selectedSource == .mdblist
+            ? MdbListProgressService.completionPercent / 100
+            : WatchProgressLedger.completionFraction
+        let report = callback.report(
             listedDuration: session.duration,
             startPosition: session.startPosition
-        ) else { return }
-        let progress = report.progress
-        let duration = report.duration
+        )
+        // Infuse sends only a position. When there is no listed or recovered
+        // runtime, preserve a moved position as an unknown-duration checkpoint;
+        // never use this fallback to accept an invalid overrun against a known length.
+        let positionOnlySeconds = session.duration == nil
+            && callback.progress == nil
+            && callback.duration == nil
+            ? callback.position
+            : nil
+        let decision = ExternalPlaybackCallbackDecision.resolve(
+            report: report,
+            positionOnlySeconds: positionOnlySeconds,
+            startPosition: session.startPosition,
+            completionFraction: completionFraction,
+            selectedSource: selectedSource,
+            scrobbleSources: scrobbleSources,
+            shouldSaveNuvioSync: shouldSaveNuvioSync
+        )
+        guard decision.outcome != .ignored else { return }
+        let duration = decision.duration
+        let position = decision.position
+
         // Plex hears about built-in playback while it plays, and nothing while
         // another app plays. Tell it where that app stopped, so its resume
         // point and watched state match. A player closed before anything
         // played says nothing new, and Plex may have a later position from
         // another Plex app.
-        if progress > 0, !report.isAtStart, let position = report.position {
+        if let position {
             let sourceURL = session.sourceURL
-            let reportedDuration = report.duration
             Task { @MainActor in
                 await PlexPlaybackSync.shared.externalPlaybackEnded(
                     url: sourceURL,
                     position: position,
-                    duration: reportedDuration
+                    duration: duration
                 )
             }
-        }
-
-        // External callbacks can underreport EOF position; allow up to two minutes of grace,
-        // with an 80% floor, while built-in playback keeps its stream-timed threshold.
-        let callbackCompletionCutoff: (Double) -> Double = { completionFraction in
-            guard let duration else { return completionFraction }
-            return max(0.80, completionFraction - 120 / duration)
         }
 
         let isEpisode = session.meta.isSeries && session.season != nil && session.episode != nil
         guard !session.meta.isSeries || isEpisode else { return }
 
-        if progress > 0, let context = session.collectionContext {
+        if let context = session.collectionContext {
             CollectionPlaybackOriginStore.recordStarted(
                 meta: session.meta, context: context,
                 activeProfileID: profileID
             )
         }
 
-        if RemoteTrackingState.isProgressSourceAuthenticated {
-            // Keep the provider-backed path aligned with built-in playback:
-            // optimistic local state plus one pause/stop report. A zero
-            // fraction is an Infuse close-before-play signal, not playback.
-            let completionFraction = TraktSettingsStore.watchProgressSource == .mdblist
-                ? MdbListProgressService.completionPercent / 100
-                : WatchProgressLedger.completionFraction
-            let isComplete = progress >= callbackCompletionCutoff(completionFraction)
-            if progress > 0 {
-                let reportDuration = duration ?? 100
-                let reportPosition = isComplete
-                    ? reportDuration
-                    : (duration.map { report.position ?? $0 * progress } ?? (100 * progress))
-                let action: TraktScrobbleAction = isComplete ? .stop : .pause
-                let store = ProfileSettings.current
-                if let localCheckpointDuration = duration ?? (isComplete ? reportDuration : nil) {
-                    TraktProgressService.recordLocalPlayback(
-                        meta: session.meta,
-                        position: reportPosition,
-                        duration: localCheckpointDuration,
-                        season: session.season,
-                        episode: session.episode,
-                        notify: action == .stop
-                    )
-                }
-                Task {
+        if decision.outcome == .progress {
+            if decision.shouldReportRemoteProgress,
+               let duration, duration > 0,
+               let position, position > 0 {
+                TraktProgressService.recordLocalPlaybackForScrobbleSources(
+                    meta: session.meta,
+                    position: position,
+                    duration: duration,
+                    season: session.season,
+                    episode: session.episode,
+                    primarySource: selectedSource,
+                    scrobbleSources: scrobbleSources,
+                    notify: decision.shouldNotifyRemoteCheckpoint
+                )
+            }
+
+            if decision.shouldReportRemoteProgress,
+               let reportPosition = decision.providerPosition,
+               let reportDuration = decision.providerDuration {
+                Task { @MainActor in
+                    guard ProfileSettings.isActiveStore(store),
+                          ProfileSettings.activeProfileID == profileID,
+                          WatchedStore.activeProfileId == profileID else { return }
                     _ = await TraktProgressService.reportPlayback(
                         meta: session.meta,
                         position: reportPosition,
                         duration: reportDuration,
                         season: session.season,
                         episode: session.episode,
-                        action: action,
-                        store: store
-                    )
-                }
-                if isComplete,
-                   RemoteTrackingState.shouldSaveNuvioSyncPlayback(
-                       usesRemoteProgress: true,
-                       in: store
-                   ),
-                   let duration {
-                    ContinueWatchingStore.markPlaybackCompleted(
-                        meta: session.meta,
-                        duration: duration,
-                        season: session.season,
-                        episode: session.episode
+                        action: .pause,
+                        store: store,
+                        profileId: profileID
                     )
                 }
             }
-            if isComplete {
-                _ = WatchedStore.markWatched(
-                    session.meta,
+
+            if decision.shouldSaveNuvioSync, let position, position > 0 {
+                if position >= WatchProgressLedger.minimumTrackableSeconds {
+                    ContinueWatchingDismissStore.clear(contentId: session.meta.id)
+                }
+                ContinueWatchingStore.save(
+                    meta: session.meta,
+                    streamUrl: session.sourceURL,
+                    position: position,
+                    duration: duration ?? 0,
                     season: session.season,
-                    episode: session.episode
+                    episode: session.episode,
+                    allowUnknownDuration: duration == nil
                 )
+                syncManager.schedulePush(scope: .progress, delay: 0)
             }
             return
         }
 
-        if progress >= callbackCompletionCutoff(WatchProgressLedger.completionFraction) {
-            if let duration {
-                ContinueWatchingStore.markPlaybackCompleted(
-                    meta: session.meta,
-                    duration: duration,
-                    season: session.season,
-                    episode: session.episode
-                )
-            }
-            _ = WatchedStore.markWatched(
-                session.meta,
-                season: session.season,
-                episode: session.episode
-            )
-        } else if let duration, progress > 0 {
-            let position = report.position ?? duration * progress
-            if position >= WatchProgressLedger.minimumTrackableSeconds {
-                ContinueWatchingDismissStore.clear(contentId: session.meta.id)
-            }
-            ContinueWatchingStore.save(
+        guard decision.outcome == .complete,
+              let reportPosition = decision.providerPosition,
+              let reportDuration = decision.providerDuration,
+              ProfileSettings.isActiveStore(store),
+              ProfileSettings.activeProfileID == profileID,
+              WatchedStore.activeProfileId == profileID else { return }
+
+        if decision.shouldSaveNuvioSync, let duration {
+            ContinueWatchingStore.markPlaybackCompleted(
                 meta: session.meta,
-                streamUrl: session.sourceURL,
-                position: position,
                 duration: duration,
                 season: session.season,
                 episode: session.episode
+            )
+            syncManager.schedulePush(scope: .progress, delay: 0)
+        }
+
+        guard WatchedStore.recordPlaybackCompletion(
+            session.meta,
+            season: session.season,
+            episode: session.episode,
+            completionID: session.id,
+            source: selectedSource
+        ) else { return }
+        Task { @MainActor in
+            guard ProfileSettings.isActiveStore(store),
+                  ProfileSettings.activeProfileID == profileID,
+                  WatchedStore.activeProfileId == profileID else { return }
+            _ = await TraktProgressService.finishPlaybackForHistory(
+                meta: session.meta,
+                position: reportPosition,
+                duration: reportDuration,
+                season: session.season,
+                episode: session.episode,
+                store: store,
+                profileId: profileID,
+                completionID: session.id,
+                source: selectedSource,
+                expectedAccountID: nil,
+                traktMirrorAccountID: nil
             )
         }
     }
@@ -2508,15 +2542,39 @@ struct ContentView: View {
         if !isActionPlaybackSession && (player == .infuse || player == .senplayer || player == .nativePlayer) {
             let id = UUID().uuidString
             let profileID = profileViewModel.activeProfile?.id ?? WatchedStore.activeProfileId
+            let listedRuntime = Self.runtimeSeconds(meta.runtime)
+            let plexDuration = PlexPlaybackSync.shared.duration(for: url)
+                .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            let season = meta.isSeries ? numbers?.season : nil
+            let episode = meta.isSeries ? numbers?.episode : nil
+            let ledgerRecord = player == .infuse
+                && listedRuntime == nil
+                && (!meta.isSeries || (season != nil && episode != nil))
+                ? WatchProgressLedger.candidateRecord(
+                    for: meta,
+                    season: season,
+                    episode: episode,
+                    profileId: profileID
+                )
+                : nil
+            let sessionDuration = ExternalPlaybackDuration.resolve(
+                player: player,
+                plexDuration: plexDuration,
+                listedDuration: listedRuntime,
+                meta: meta,
+                season: season,
+                episode: episode,
+                ledgerRecord: ledgerRecord
+            )
             externalSession = ExternalPlaybackSession(
                 id: id,
                 meta: meta.persistenceSnapshot,
                 sourceURL: url.absoluteString,
-                season: meta.isSeries ? numbers?.season : nil,
-                episode: meta.isSeries ? numbers?.episode : nil,
+                season: season,
+                episode: episode,
                 // Plex has a Plex stream's exact length. A listed runtime
                 // can be minutes off.
-                duration: PlexPlaybackSync.shared.duration(for: url) ?? Self.runtimeSeconds(meta.runtime),
+                duration: sessionDuration,
                 profileID: profileID,
                 collectionContext: provenance,
                 startPosition: resumeFrom

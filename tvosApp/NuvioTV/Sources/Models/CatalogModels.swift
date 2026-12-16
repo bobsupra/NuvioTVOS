@@ -3843,7 +3843,8 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
     }
 
     var resumePosition: Double {
-        max(0, min(position, max(duration - 5, 0)))
+        guard duration > 0 else { return max(0, position) }
+        return max(0, min(position, max(duration - 5, 0)))
     }
 
     var remainingText: String {
@@ -4411,7 +4412,8 @@ enum ContinueWatchingStore {
         duration: Double,
         season: Int? = nil,
         episode: Int? = nil,
-        episodeId: String? = nil
+        episodeId: String? = nil,
+        allowUnknownDuration: Bool = false
     ) {
         // A temporarily unavailable MPV time-pos must not erase a valid resume
         // point. Only a coherent, started sample is allowed to replace/remove
@@ -4419,7 +4421,7 @@ enum ContinueWatchingStore {
         guard position.isFinite,
               duration.isFinite,
               position > 0,
-              duration >= 60 else {
+              (duration >= 60 || (allowUnknownDuration && duration == 0)) else {
             print("[ContinueWatching][Store] save rejected: meta=\(meta.id), pos=\(position), dur=\(duration)")
             return
         }
