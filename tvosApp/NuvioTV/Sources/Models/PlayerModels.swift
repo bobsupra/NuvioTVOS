@@ -428,12 +428,10 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
     static var settingsOptions: [String] { allCases.map(\.rawValue) }
 
     /// The player's app icon in Images.xcassets. The built-in player shows
-    /// Nuvio's Home Screen icon: the chosen Nuvio icon with Nuvio Branding on,
-    /// the app's own icon with it off.
+    /// Nuvio's Home Screen icon, the one chosen under App Icon.
     var iconAssetName: String {
         switch self {
         case .builtIn:
-            guard NuvioBranding.isOn else { return "player_nuvio" }
             return Self.builtInIconAssetName(for: NuvioBranding.appIcon)
         case .infuse: return "player_infuse"
         case .nativePlayer: return "player_nativeplayer"
@@ -445,10 +443,11 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The built-in player's icon tile for a Nuvio app icon, such as
-    /// `player_nuvio_arcticblue` for Arctic Blue.
+    /// The built-in player's icon tile for an app icon, such as
+    /// `player_nuvio_arcticblue` for Arctic Blue. The app's own icon is `player_nuvio`.
     static func builtInIconAssetName(for icon: NuvioAppIcon) -> String {
-        "player_nuvio_" + icon.rawValue.replacingOccurrences(of: "_", with: "")
+        if icon == .classic { return "player_nuvio" }
+        return "player_nuvio_" + icon.rawValue.replacingOccurrences(of: "_", with: "")
     }
 
     /// A URL scheme the player's app registers, used to check whether the app

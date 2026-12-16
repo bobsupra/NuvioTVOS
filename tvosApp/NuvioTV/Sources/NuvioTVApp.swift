@@ -19,6 +19,7 @@ import AetherEngine
 @main
 struct NuvioTVApp: App {
     init() {
+        NuvioBranding.migrateAppIconIfNeeded()
         TVHomeDebugTrace.enabled = ProcessInfo.processInfo.arguments.contains("-TVHomeDebugTrace")
         let totalRam = ProcessInfo.processInfo.physicalMemory
         let isLegacyDevice = totalRam <= 2_500_000_000 // <= 2.5 GB (Apple TV HD)

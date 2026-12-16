@@ -3975,12 +3975,24 @@ final class ExternalPlayerTests: XCTestCase {
         XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened, defaults: defaults))
     }
 
-    /// With Nuvio Branding on, the built-in player shows the chosen Nuvio icon.
+    /// The built-in player shows the icon chosen under App Icon, whatever Nuvio Branding is.
     func testEveryNuvioAppIconHasABuiltInPlayerTile() {
         for icon in NuvioAppIcon.allCases {
             let name = ExternalPlayer.builtInIconAssetName(for: icon)
             XCTAssertNotNil(UIImage(named: name), name)
         }
+        XCTAssertEqual(ExternalPlayer.builtInIconAssetName(for: .classic), "player_nuvio")
+        XCTAssertEqual(ExternalPlayer.builtInIconAssetName(for: .liquidGlass), "player_nuvio_liquidglass")
+
+        let defaults = UserDefaults.standard
+        let saved = (defaults.object(forKey: NuvioBranding.key), defaults.object(forKey: NuvioBranding.appIconKey))
+        defer {
+            defaults.set(saved.0, forKey: NuvioBranding.key)
+            defaults.set(saved.1, forKey: NuvioBranding.appIconKey)
+        }
+        defaults.set(false, forKey: NuvioBranding.key)
+        defaults.set(NuvioAppIcon.emerald.rawValue, forKey: NuvioBranding.appIconKey)
+        XCTAssertEqual(ExternalPlayer.builtIn.iconAssetName, "player_nuvio_emerald")
     }
 
     func testSubtitleMenuFormatterExternalLabels() {
