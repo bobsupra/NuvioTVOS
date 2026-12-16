@@ -328,6 +328,25 @@ func collectionFolderUsesHomeEngine(_ folder: TVCollectionFolderItem) -> Bool {
     return folder.showsFocusedHero(homeLayout: homeLayout) || cinematic
 }
 
+enum CollectionDestinationRoute {
+    case transient(CollectionHomeDestination)
+    case configured(CollectionHomeDestination)
+}
+
+func collectionDestinationRoute(
+    for id: CollectionHomeID,
+    transient: [CollectionHomeDestination],
+    configured: [CollectionHomeDestination]
+) -> CollectionDestinationRoute? {
+    if let destination = transient.first(where: { $0.id == id }) {
+        return .transient(destination)
+    }
+    if let destination = configured.first(where: { $0.id == id }) {
+        return .configured(destination)
+    }
+    return nil
+}
+
 enum TVScreen: Equatable, CustomStringConvertible {
     case login
     case profileSelection
@@ -6070,8 +6089,8 @@ private struct TVMainTabView: View {
         directCollectionDestinations = collectionDestinations.filter { !$0.isGenreDestination }
         genreCollectionDestinations = collectionDestinations.filter(\.isGenreDestination)
         if case .collection(let id) = selectedTab,
-           !collectionDestinations.contains(where: { $0.id == id }),
-           !transientFolderStack.contains(where: { $0.id == id }) {
+           collectionDestinationRoute(for: id, transient: transientFolderStack,
+                                      configured: collectionDestinations) == nil {
             selectedTab = .home
         }
     }
@@ -6678,8 +6697,12 @@ private struct TVMainTabView: View {
         case .surprise: surpriseMeTabContent
         case .settings: settingsTabContent
         case .collection(let id):
-            if let destination = collectionDestinations.first(where: { $0.id == id }) {
-                collectionTabContent(destination)
+            if let route = collectionDestinationRoute(for: id, transient: transientFolderStack,
+                                                      configured: collectionDestinations) {
+                switch route {
+                case .transient(let destination): transientFolderTabContent(destination)
+                case .configured(let destination): collectionTabContent(destination)
+                }
             }
         }
     }
