@@ -886,16 +886,11 @@ struct PlayerControls: View {
             }
 
         case .audioDialogue:
-            for mode in EnhanceDialogueMode.allCases {
-                builder.addRow(
-                    id: "audio.dialogue.\(mode.rawValue)",
-                    title: mode.title,
-                    isSelected: viewModel.enhanceDialogueMode == mode,
-                    closesMenu: true
-                ) {
-                    viewModel.setEnhanceDialogueMode(mode)
-                }
+            let dialogue = Self.dialogueMenuItems(selectedMode: viewModel.enhanceDialogueMode) { [weak viewModel] in
+                viewModel?.setEnhanceDialogueMode($0)
             }
+            builder.items = dialogue.items
+            builder.actions = dialogue.actions
 
         case .audioLoudness:
             for preset in ["standard", "night", "boost"] {
@@ -921,6 +916,24 @@ struct PlayerControls: View {
             ),
             actions: builder.actions
         )
+    }
+
+    static func dialogueMenuItems(
+        selectedMode: EnhanceDialogueMode,
+        onSelect: @escaping (EnhanceDialogueMode) -> Void
+    ) -> (items: [PlayerQuickMenuItem], actions: [String: () -> Void]) {
+        var builder = QuickMenuBuilder()
+        for mode in EnhanceDialogueMode.allCases {
+            builder.addRow(
+                id: "audio.dialogue.\(mode.rawValue)",
+                title: mode.title,
+                isSelected: selectedMode == mode,
+                closesMenu: false
+            ) {
+                onSelect(mode)
+            }
+        }
+        return (builder.items, builder.actions)
     }
 
     private func appendSubtitleRootItems(into builder: inout QuickMenuBuilder) {

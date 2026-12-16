@@ -430,8 +430,8 @@
   },
   {
    "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
    "keywords": [
     "rail",
     "dock",
@@ -451,26 +451,9 @@
   },
   {
    "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
-   "kind": "toggle",
-   "leaf": "app",
-   "pages": [],
-   "quickToggle": true,
-   "section": "NUVIO ANDROID TV STYLING",
-   "subtitle": "appearance_cw_perish_animation_subtitle",
-   "subtitleText": "Dissolve a card into drifting particles when removing it from Continue Watching",
-   "title": "appearance_cw_perish_animation",
-   "titleText": "Continue Watching Perish Animation",
-   "valueDefault": false,
-   "valueKey": "nuvio.tv.settings.appearance.continueWatchingPerishAnimation"
-  },
-  {
-   "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
    "keywords": [
-    "app icon",
     "launch screen",
     "splash",
     "logo"
@@ -479,15 +462,24 @@
    "leaf": "app",
    "pages": [],
    "section": "NUVIO ANDROID TV STYLING",
-   "subtitle": "tvos_settings_nuvio_branding_subtitle",
-   "subtitleText": "The Nuvio app icon, launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV.",
+   "subtitle": "tvos_settings_nuvio_branding_look_subtitle",
+   "subtitleText": "The Nuvio launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV.",
    "title": "tvos_settings_nuvio_branding",
    "titleText": "Nuvio Branding"
   },
   {
    "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
+   "keywords": [
+    "christmas",
+    "santa",
+    "hat",
+    "snow",
+    "holiday",
+    "winter",
+    "festive"
+   ],
    "kind": "toggle",
    "leaf": "app",
    "pages": [],
@@ -499,8 +491,8 @@
   },
   {
    "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
    "kind": "option",
    "leaf": "app",
    "pages": [],
@@ -1645,6 +1637,22 @@
    "subtitleText": "What opens when you select a Continue Watching item",
    "title": "settings_continue_watching_click_action_title",
    "titleText": "On Select"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "layout_section_continue_watching",
+   "groupText": "Continue Watching",
+   "kind": "toggle",
+   "leaf": "cw",
+   "pages": [],
+   "quickToggle": true,
+   "section": "POSTER CARD STYLE",
+   "subtitle": "appearance_cw_perish_animation_subtitle",
+   "subtitleText": "Dissolve a card into drifting particles when removing it from Continue Watching",
+   "title": "layout_dissolve_removed_cards",
+   "titleText": "Dissolve Removed Cards",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.appearance.continueWatchingPerishAnimation"
   },
   {
    "category": "Layout & Discovery",
@@ -9002,10 +9010,10 @@
    "leaf": "app",
    "pages": [],
    "section": "NUVIO ANDROID TV STYLING",
-   "subtitle": "appearance_nuvio_android_tv_styling_subtitle",
-   "subtitleText": "Android TV and desktop appearance options for navigation, animations, and layouts",
-   "title": "appearance_nuvio_android_tv_styling",
-   "titleText": "Nuvio Android TV Styling"
+   "subtitle": "tvos_appearance_styling_subtitle",
+   "subtitleText": "The Nuvio look, the icon sidebar and the app's icon",
+   "title": "tvos_appearance_styling",
+   "titleText": "Styling"
   },
   {
    "category": "Appearance",

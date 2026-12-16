@@ -6038,11 +6038,10 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
     @AppStorage(SettingsKey.doubleBackToExit) private var doubleBackToExit = false
-    @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
     // Kept on this Apple TV, outside profiles and sync (`NuvioBranding`).
-    @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = false
+    @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = NuvioSeason.defaultEnabled
     @AppStorage(NuvioBranding.key, store: .standard) private var nuvioBranding = false
-    @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.original.rawValue
+    @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.classic.rawValue
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
     @AppStorage(SettingsKey.showSurpriseMeTab) private var showSurpriseMeTab = false
     @State private var confirmingSurpriseMeTab = false
@@ -6307,10 +6306,10 @@ private struct AppearanceSettingsView: View {
             .settingsPlaces([SettingsPlace(.lay, "NAVIGATION BAR")])
 
             SettingsGroup(
-                title: L10n.string("appearance_nuvio_android_tv_styling", fallback: "Nuvio Android TV Styling"),
+                title: L10n.string("tvos_appearance_styling", fallback: "Styling"),
                 subtitle: L10n.string(
-                    "appearance_nuvio_android_tv_styling_subtitle",
-                    fallback: "Android TV and desktop appearance options for navigation, animations, and layouts"
+                    "tvos_appearance_styling_subtitle",
+                    fallback: "The Nuvio look, the icon sidebar and the app's icon"
                 )
             ) {
                 SettingsToggleRow(
@@ -6326,26 +6325,14 @@ private struct AppearanceSettingsView: View {
                 .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
 
                 SettingsToggleRow(
-                    title: L10n.string("appearance_cw_perish_animation", fallback: "Continue Watching Perish Animation"),
-                    subtitle: L10n.string(
-                        "appearance_cw_perish_animation_subtitle",
-                        fallback: "Dissolve a card into drifting particles when removing it from Continue Watching"
-                    ),
-                    isOn: $continueWatchingPerishAnimation,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
-
-                SettingsToggleRow(
                     title: L10n.string("tvos_settings_nuvio_branding", fallback: "Nuvio Branding"),
                     subtitle: L10n.string(
-                        "tvos_settings_nuvio_branding_subtitle",
-                        fallback: "The Nuvio app icon, launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV."
+                        "tvos_settings_nuvio_branding_look_subtitle",
+                        fallback: "The Nuvio launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV."
                     ),
                     isOn: $nuvioBranding,
                     accentColor: accentColor
                 )
-                .onChange(of: nuvioBranding) { _, _ in NuvioBranding.applyIcon() }
                 .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
 
                 SettingsToggleRow(
@@ -6357,21 +6344,15 @@ private struct AppearanceSettingsView: View {
                     isOn: $seasonalEffects,
                     accentColor: accentColor
                 )
+                .onChange(of: seasonalEffects) { _, _ in NuvioBranding.applyIcon() }
                 .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
 
                 SettingsAppIconRow(
                     selection: $appIcon,
                     accentColor: accentColor,
                     title: L10n.string("tvos_settings_app_icon", fallback: "App Icon"),
-                    subtitle: nuvioBranding
-                        ? (NuvioAppIcon(rawValue: appIcon) ?? .original).label
-                        : L10n.string(
-                            "tvos_settings_app_icon_branding_off",
-                            fallback: "Turn on Nuvio Branding to use one of the Nuvio icons"
-                        )
+                    subtitle: (NuvioAppIcon(rawValue: appIcon) ?? .classic).label
                 )
-                .disabled(!nuvioBranding)
-                .opacity(nuvioBranding ? 1 : 0.46)
                 .onChange(of: appIcon) { _, _ in NuvioBranding.applyIcon() }
                 .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
             }
@@ -9578,6 +9559,7 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.preferAddonArtworkInSearch) private var preferAddonArtworkInSearch = true
     @AppStorage(SettingsKey.recentSearchesEnabled) private var recentSearchesEnabled = true
     @AppStorage(SettingsKey.continueWatchingVisible) private var continueWatchingVisible = true
+    @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
     @AppStorage(SettingsKey.continueWatchingLandscape) private var continueWatchingLandscape = false
     @AppStorage(SettingsKey.continueWatchingSort) private var continueWatchingSort = "Default"
     @AppStorage(SettingsKey.upNextFromFurthestEpisode) private var upNextFromFurthestEpisode = true
@@ -10033,6 +10015,18 @@ private struct LayoutDiscoverySettingsView: View {
                     }
                 }
                 .settingsLeaf(.cw, section: "NEXT UP BEHAVIOR")
+
+                SettingsToggleRow(
+                    title: L10n.string("layout_dissolve_removed_cards", fallback: "Dissolve Removed Cards"),
+                    subtitle: L10n.string(
+                        "appearance_cw_perish_animation_subtitle",
+                        fallback: "Dissolve a card into drifting particles when removing it from Continue Watching"
+                    ),
+                    isOn: $continueWatchingPerishAnimation,
+                    accentColor: accentColor
+                )
+                .disabled(!continueWatchingVisible)
+                .settingsLeaf(.cw, section: "POSTER CARD STYLE")
             }
             .settingsPlaces([SettingsPlace(.cw, "VISIBILITY"), SettingsPlace(.cw, "POSTER CARD STYLE"), SettingsPlace(.cw, "SORT ORDER"), SettingsPlace(.cw, "NEXT UP BEHAVIOR")])
 
@@ -27099,6 +27093,9 @@ private struct PluginScraperSettingsSheet: View {
     @State private var canVerify = false
     @State private var status: String?
     @State private var isWorking = false
+    /// Counts the times the form was asked for again (`relayout()`); only the newest answer is used.
+    @State private var layoutGeneration = 0
+    @State private var layoutProblem: String?
 
     var body: some View {
         SettingsFeatureSettingsSheet(
@@ -27188,7 +27185,11 @@ private struct PluginScraperSettingsSheet: View {
                 subtitle: field.description ?? "",
                 selection: Binding(
                     get: { texts[field.key] ?? options.first?.value ?? "" },
-                    set: { texts[field.key] = $0 }
+                    set: { value in
+                        let changed = value != (texts[field.key] ?? options.first?.value ?? "")
+                        texts[field.key] = value
+                        if changed, field.refreshOnChange { relayout() }
+                    }
                 ),
                 options: options.map(\.value),
                 optionLabels: Dictionary(options.map { ($0.value, $0.label) }, uniquingKeysWith: { first, _ in first }),
@@ -27200,7 +27201,11 @@ private struct PluginScraperSettingsSheet: View {
                 subtitle: field.description ?? "",
                 isOn: Binding(
                     get: { toggles[field.key] ?? false },
-                    set: { toggles[field.key] = $0 }
+                    set: { value in
+                        let changed = value != (toggles[field.key] ?? false)
+                        toggles[field.key] = value
+                        if changed, field.refreshOnChange { relayout() }
+                    }
                 ),
                 accentColor: accentColor
             )
@@ -27231,12 +27236,11 @@ private struct PluginScraperSettingsSheet: View {
             var nextTexts: [String: String] = [:]
             var nextToggles: [String: Bool] = [:]
             for field in layout where !field.key.isEmpty {
-                let value = saved[field.key]
                 switch field.kind {
                 case .toggle:
-                    nextToggles[field.key] = (value as? Bool) ?? field.defaultBool ?? false
+                    nextToggles[field.key] = initialToggle(field, in: saved)
                 case .text, .select:
-                    nextTexts[field.key] = value.flatMap(PluginJSON.text) ?? field.defaultText ?? ""
+                    nextTexts[field.key] = initialText(field, in: saved)
                 case .info:
                     break
                 }
@@ -27252,6 +27256,48 @@ private struct PluginScraperSettingsSheet: View {
             loadError = error.localizedDescription
         }
         isLoading = false
+    }
+
+    /// A field's first value in the form: the one in `values` (saved, or typed before it was
+    /// hidden), else its default.
+    private func initialText(_ field: PluginSettingField, in values: [String: Any]) -> String {
+        values[field.key].flatMap(PluginJSON.text) ?? field.defaultText ?? ""
+    }
+
+    private func initialToggle(_ field: PluginSettingField, in values: [String: Any]) -> Bool {
+        (values[field.key] as? Bool) ?? field.defaultBool ?? false
+    }
+
+    /// A field with `refreshOnChange` changed: the provider's form again, for the values on
+    /// screen (saved or not), so fields that depend on it come and go at once. What was typed
+    /// stays; a new field starts from its saved value or its default. Save works meanwhile.
+    private func relayout() {
+        layoutGeneration += 1
+        let generation = layoutGeneration
+        let values = currentValues
+        Task { @MainActor in
+            do {
+                let layout = try await PluginSettingsService.layout(for: scraper, settings: values)
+                guard generation == layoutGeneration else { return }
+                for field in layout where !field.key.isEmpty {
+                    switch field.kind {
+                    case .toggle:
+                        if toggles[field.key] == nil { toggles[field.key] = initialToggle(field, in: values) }
+                    case .text, .select:
+                        if texts[field.key] == nil { texts[field.key] = initialText(field, in: values) }
+                    case .info:
+                        break
+                    }
+                }
+                fields = layout
+                if let layoutProblem, status == layoutProblem { status = nil }
+                layoutProblem = nil
+            } catch {
+                guard generation == layoutGeneration else { return }
+                layoutProblem = "✕ " + error.localizedDescription
+                status = layoutProblem
+            }
+        }
     }
 
     private var currentValues: [String: Any] {

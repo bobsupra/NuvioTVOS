@@ -624,12 +624,27 @@ public enum TopShelfFeedStore {
         guard isAvailable, let writeCoordinator = writeCoordinators[section] else { return }
         let generation = writeCoordinator.beginWrite()
         Task.detached(priority: .utility) {
-            let feed = await enriched(makeFeed())
+            let initialFeed = makeFeed()
+            let shouldPreflightRemoval = section == .continueWatching || section == .upNext
+            let removesEntries = shouldPreflightRemoval && membershipRemovesEntries(from: read(section), to: initialFeed)
+            if removesEntries {
+                guard writeCoordinator.commitIfCurrent(generation, commit: {
+                    writeFeed(initialFeed, section: section)
+                }) else { return }
+                notifyTopShelfContentChanged()
+            }
+            let feed = await enriched(initialFeed)
             guard writeCoordinator.commitIfCurrent(generation, commit: {
                 writeFeed(feed, section: section)
             }) else { return }
             await refreshArtworkNow()
         }
+    }
+
+    static func membershipRemovesEntries(from old: TopShelfFeed?, to new: TopShelfFeed) -> Bool {
+        guard let old else { return false }
+        let newIDs = Set(new.entries.map(\.contentId))
+        return old.entries.contains { !newIDs.contains($0.contentId) }
     }
 
     /// `feed` with the app's `entryEnricher` applied to every entry (a few at a time), the render

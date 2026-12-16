@@ -206,9 +206,9 @@ let appTarget: Target = .target(
     settings: .settings(
         base: [
             "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
-            // Settings > Look > Appearance > App Icon: the six Nuvio icons, used
-            // while Nuvio Branding is on (`NuvioAppIcon`).
-            "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES": "NuvioIconOriginal NuvioIconArcticBlue NuvioIconEmerald NuvioIconRoseGold NuvioIconCopper NuvioIconGraphite",
+            // Settings > Look > Appearance > App Icon: every `NuvioAppIcon` except
+            // `.classic` (primary), plus all eight Seasonal Effects variants.
+            "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES": "BrandIconSeasonal NuvioIconOriginal NuvioIconOriginalSeasonal NuvioIconArcticBlue NuvioIconArcticBlueSeasonal NuvioIconEmerald NuvioIconEmeraldSeasonal NuvioIconRoseGold NuvioIconRoseGoldSeasonal NuvioIconCopper NuvioIconCopperSeasonal NuvioIconGraphite NuvioIconGraphiteSeasonal NuvioIconLiquidGlass NuvioIconLiquidGlassSeasonal",
             "FRAMEWORK_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/../Vendor/LibTorrent"],
             "HEADER_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/../Vendor/LibTorrent"],
             "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],

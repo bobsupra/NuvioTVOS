@@ -607,40 +607,17 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
       panel.textContent = '';
       if (!result.ok) { panel.appendChild(el('p', { class: 'error', text: result.error || 'Failed' })); return; }
       if (!result.fields.length) { panel.appendChild(el('p', { class: 'muted', text: 'This provider has no settings.' })); return; }
+      var form = el('div');
       var inputs = {};
-      result.fields.forEach(function (field) {
-        if (field.type === 'info') {
-          panel.appendChild(el('div', { class: 'field' }, [
-            field.label ? el('b', { text: field.label }) : null,
-            field.description ? el('div', { class: 'muted', text: field.description }) : null
-          ]));
-          return;
-        }
-        var input;
-        var value = result.values[field.key];
-        if (field.type === 'select') {
-          input = el('select', {}, field.options.map(function (o) { return el('option', { value: o.value, text: o.label }); }));
-          input.value = value;
-        } else if (field.type === 'toggle') {
-          input = el('input', { type: 'checkbox' });
-          input.checked = !!value;
-        } else {
-          input = el('input', { type: field.type === 'password' ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false' });
-          input.value = value || '';
-          var saved = result.saved && result.saved[field.key];
-          input.placeholder = field.type === 'password' && saved ? 'Saved ' + saved + ' · leave empty to keep' : (field.placeholder || '');
-        }
-        inputs[field.key] = { field: field, input: input };
-        var label = field.type === 'toggle'
-          ? el('label', { class: 'switch' }, [input, document.createTextNode(field.label)])
-          : el('label', { text: field.label });
-        panel.appendChild(el('div', { class: 'field' }, [
-          label,
-          field.type === 'toggle' ? null : input,
-          field.description ? el('div', { class: 'muted', text: field.description }) : null
-        ]));
-      });
+      // Everything typed so far, by key, also in fields a newer form hides; they get it back.
+      var typed = {};
+      var generation = 0;
+      var layoutFailed = false;
       var status = el('p', { class: 'muted' });
+      function passwordHint(field, hints) {
+        var hint = hints && hints[field.key];
+        return hint ? 'Saved ' + hint + ' · leave empty to keep' : (field.placeholder || '');
+      }
       function values() {
         var out = {};
         Object.keys(inputs).forEach(function (key) {
@@ -649,9 +626,80 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
         });
         return out;
       }
+      // The fields; a value in `keep` wins over the one from the Apple TV.
+      function draw(fields, vals, hints, keep) {
+        form.textContent = '';
+        inputs = {};
+        fields.forEach(function (field) {
+          if (field.type === 'info') {
+            form.appendChild(el('div', { class: 'field' }, [
+              field.label ? el('b', { text: field.label }) : null,
+              field.description ? el('div', { class: 'muted', text: field.description }) : null
+            ]));
+            return;
+          }
+          var input;
+          var value = keep && Object.prototype.hasOwnProperty.call(keep, field.key) ? keep[field.key] : vals[field.key];
+          if (field.type === 'select') {
+            input = el('select', {}, field.options.map(function (o) { return el('option', { value: o.value, text: o.label }); }));
+            input.value = value;
+            if (input.selectedIndex < 0) input.value = vals[field.key];
+          } else if (field.type === 'toggle') {
+            input = el('input', { type: 'checkbox' });
+            input.checked = !!value;
+          } else {
+            input = el('input', { type: field.type === 'password' ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false' });
+            input.value = value || '';
+            input.placeholder = field.type === 'password' ? passwordHint(field, hints) : (field.placeholder || '');
+          }
+          input.setAttribute('data-key', field.key);
+          // The form depends on this one: ask the provider for it again.
+          if (field.refreshOnChange && (field.type === 'select' || field.type === 'toggle')) input.addEventListener('change', relayout);
+          inputs[field.key] = { field: field, input: input };
+          var label = field.type === 'toggle'
+            ? el('label', { class: 'switch' }, [input, document.createTextNode(field.label)])
+            : el('label', { text: field.label });
+          form.appendChild(el('div', { class: 'field' }, [
+            label,
+            field.type === 'toggle' ? null : input,
+            field.description ? el('div', { class: 'muted', text: field.description }) : null
+          ]));
+        });
+      }
+      function remember() {
+        var now = values();
+        Object.keys(now).forEach(function (key) { typed[key] = now[key]; });
+      }
+      function relayout() {
+        remember();
+        var mine = ++generation;
+        api('scrapers/layout', { id: scraper.id, values: typed }).then(function (r) {
+          if (mine !== generation) return;
+          if (!r.ok) {
+            layoutFailed = true;
+            status.textContent = '✕ ' + (r.error || 'Failed'); status.className = 'muted error';
+            return;
+          }
+          if (layoutFailed) { layoutFailed = false; status.textContent = ''; status.className = 'muted'; }
+          // Kept as it is now: focus, the cursor, and what was typed while the provider answered.
+          var active = document.activeElement;
+          var focusKey = active && form.contains(active) ? active.getAttribute('data-key') : null;
+          var cursor = focusKey && active.tagName === 'INPUT' && typeof active.selectionStart === 'number'
+            ? { start: active.selectionStart, end: active.selectionEnd } : null;
+          remember();
+          draw(r.fields, r.values, r.saved, typed);
+          var again = focusKey && inputs[focusKey] ? inputs[focusKey].input : null;
+          if (again) {
+            again.focus();
+            if (cursor && again.setSelectionRange) { try { again.setSelectionRange(cursor.start, cursor.end); } catch (e) {} }
+          }
+        });
+      }
+      draw(result.fields, result.values, result.saved, null);
       var actions = el('div', { class: 'row' }, [
         button('Save', function () {
           status.textContent = 'Saving…'; status.className = 'muted';
+          layoutFailed = false;
           api('scrapers/settings', { id: scraper.id, values: values() }).then(function (r) {
             if (r.ok) {
               status.textContent = '✓ Saved on the Apple TV'; status.className = 'muted okText';
@@ -659,8 +707,8 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
                 var item = inputs[key];
                 if (item.field.type !== 'password') return;
                 item.input.value = '';
-                var hint = r.saved && r.saved[key];
-                item.input.placeholder = hint ? 'Saved ' + hint + ' · leave empty to keep' : (item.field.placeholder || '');
+                typed[key] = '';
+                item.input.placeholder = passwordHint(item.field, r.saved);
               });
             }
             else { status.textContent = '✕ ' + (r.error || 'Failed'); status.className = 'muted error'; }
@@ -668,12 +716,14 @@ h3.section { margin: 14px 0 4px; font-size: 14px; color: var(--muted); }
         }, 'primary'),
         result.canVerify ? button('Verify', function () {
           status.textContent = 'Checking…'; status.className = 'muted';
+          layoutFailed = false;
           api('scrapers/verify', { id: scraper.id, values: values() }).then(function (r) {
             status.textContent = (r.ok ? '✓ ' : '✕ ') + (r.message || r.error || '');
             status.className = 'muted ' + (r.ok ? 'okText' : 'error');
           });
         }) : null
       ]);
+      panel.appendChild(form);
       panel.appendChild(actions);
       panel.appendChild(status);
     });

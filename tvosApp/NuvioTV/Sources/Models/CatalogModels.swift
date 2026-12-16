@@ -3843,7 +3843,8 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
     }
 
     var resumePosition: Double {
-        max(0, min(position, max(duration - 5, 0)))
+        guard duration > 0 else { return max(0, position) }
+        return max(0, min(position, max(duration - 5, 0)))
     }
 
     var remainingText: String {
@@ -4411,7 +4412,8 @@ enum ContinueWatchingStore {
         duration: Double,
         season: Int? = nil,
         episode: Int? = nil,
-        episodeId: String? = nil
+        episodeId: String? = nil,
+        allowUnknownDuration: Bool = false
     ) {
         // A temporarily unavailable MPV time-pos must not erase a valid resume
         // point. Only a coherent, started sample is allowed to replace/remove
@@ -4419,7 +4421,7 @@ enum ContinueWatchingStore {
         guard position.isFinite,
               duration.isFinite,
               position > 0,
-              duration >= 60 else {
+              (duration >= 60 || (allowUnknownDuration && duration == 0)) else {
             print("[ContinueWatching][Store] save rejected: meta=\(meta.id), pos=\(position), dur=\(duration)")
             return
         }
@@ -5100,6 +5102,8 @@ enum ContinueWatchingStore {
             let preference = ProfileSettings.current.string(forKey: SettingsKey.continueWatchingSort) ?? "Default"
             selectedItems = ContinueWatchingSortPolicy.sorted(withPlex, preference: preference)
         }
+        let dismissals = ContinueWatchingDismissStore.keys()
+        selectedItems = selectedItems.filter { !ContinueWatchingDismissStore.isDismissed($0, keys: dismissals) }
         // Each entry keeps its place on Home's row, so the shelf can show both
         // sections as one row in that order.
         let allItems = Array(selectedItems.enumerated())
@@ -5570,13 +5574,20 @@ enum ContinueWatchingDismissStore {
     }
 
     static func isDismissed(_ item: ContinueWatchingItem) -> Bool {
-        let current = keys()
-        guard !current.isEmpty else { return false }
+        isDismissed(item, keys: keys())
+    }
+
+    static func isDismissed(_ item: ContinueWatchingItem, keys current: Set<String>) -> Bool {
         let numbers = item.episodeNumbers
         let id = item.meta.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        let exact = key(contentId: id, season: numbers?.season, episode: numbers?.episode)
+        return isDismissed(contentID: id, season: numbers?.season, episode: numbers?.episode, keys: current)
+    }
+
+    static func isDismissed(contentID id: String, season: Int?, episode: Int?, keys current: Set<String>) -> Bool {
+        guard !current.isEmpty else { return false }
+        let exact = key(contentId: id, season: season, episode: episode)
         let wildcard = "\(id)\(separator)-1\(separator)-1"
-        let legacyExact = legacyKey(contentId: id, season: numbers?.season, episode: numbers?.episode)
+        let legacyExact = legacyKey(contentId: id, season: season, episode: episode)
         let legacyWildcard = "\(id)\(legacySeparator)-1\(legacySeparator)-1"
         return current.contains(id)
             || current.contains(exact)
@@ -5762,11 +5773,19 @@ enum ContinueWatchingDismissStore {
     }
 
     private static func postChangedNotification() {
+        let profile = activeProfileId
+        let rewrite: () -> Void = {
+            guard TraktSettingsStore.watchProgressSource == .nuvioSync,
+                  activeProfileId == profile else { return }
+            ContinueWatchingStore.writeTopShelfFeed()
+        }
         if Thread.isMainThread {
             NotificationCenter.default.post(name: changedNotification, object: nil)
+            rewrite()
         } else {
             DispatchQueue.main.async {
                 NotificationCenter.default.post(name: changedNotification, object: nil)
+                rewrite()
             }
         }
     }

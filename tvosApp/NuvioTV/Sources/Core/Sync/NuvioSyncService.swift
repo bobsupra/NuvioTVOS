@@ -1167,6 +1167,58 @@ final class NuvioSyncManager: ObservableObject {
         }
     }
 
+    /// Reads a short-lived account snapshot for a Top Shelf resume. This does
+    /// not reconcile or mutate the local ledger; the caller selects the newest
+    /// matching item-local, ledger, or account checkpoint.
+    func pullTopShelfResumeWatchProgress(profileId: String) async -> [WatchProgressRecord]? {
+        guard canReadTopShelfResumeWatchProgress(profileId: profileId) else { return nil }
+
+        do {
+            return try await withThrowingTaskGroup(of: [WatchProgressRecord]?.self) { group in
+                group.addTask {
+                    try await self.fetchTopShelfResumeWatchProgress(profileId: profileId)
+                }
+                group.addTask {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                    return nil
+                }
+
+                let result = try await group.next() ?? nil
+                group.cancelAll()
+                return result
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    private func fetchTopShelfResumeWatchProgress(profileId: String) async throws -> [WatchProgressRecord]? {
+        guard canReadTopShelfResumeWatchProgress(profileId: profileId),
+              let target = await currentSyncTarget(for: profileId) else { return nil }
+
+        try ensureStillSyncing(profileId: profileId, accountId: target.session.userId)
+        guard canReadTopShelfResumeWatchProgress(profileId: profileId) else { return nil }
+
+        let records = try await client.pullWatchProgress(
+            session: target.session,
+            remoteProfileId: target.remoteProfileId
+        )
+
+        try ensureStillSyncing(profileId: profileId, accountId: target.session.userId)
+        guard canReadTopShelfResumeWatchProgress(profileId: profileId) else { return nil }
+        return records
+    }
+
+    private func canReadTopShelfResumeWatchProgress(profileId: String) -> Bool {
+        guard WatchedStore.activeProfileId == profileId,
+              ProfileSettings.activeProfileID == profileId,
+              Self.watchStateSyncEnabled(for: profileId),
+              TraktSettingsStore.watchProgressSource(in: ProfileSettings.store(for: profileId)) == .nuvioSync else {
+            return false
+        }
+        return true
+    }
+
     /// Retires specific progress rows on the account.
     ///
     /// Deleting locally is not enough once rows have been uploaded — the next
