@@ -1098,10 +1098,13 @@ struct ContentView: View {
                 // Choose Profile on Return keeps the stop: tvOS often closes
                 // Nuvio while it is in the background, so coming back is
                 // often a fresh launch.
-                // Asked before Remember Last Profile is read, so a launch
-                // always uses up the return an external player left.
-                let asksOnReturn = Self.asksWhoIsWatchingOnReturn()
-                let autoSelectLast = Self.remembersLastProfile && !asksOnReturn
+                // Every launch uses up the return an external player left.
+                let fromExternalPlayer = ExternalPlayerReturn.consumeRecentReturn()
+                let autoSelectLast = ProfileStartupSettings.opensLastProfileAtLaunch(
+                    remembers: Self.remembersLastProfile,
+                    choosesOnReturn: Self.requiresProfileSelectionOnEveryReturn,
+                    returnsFromExternalPlayer: fromExternalPlayer
+                )
                 // Signed in with the startup pull still running, so real
                 // profiles are expected to land shortly and the local
                 // placeholder must not be mistaken for the account.
@@ -1209,48 +1212,36 @@ struct ContentView: View {
     /// compiler will check.
     private static var remembersLastProfile: Bool {
         (UserDefaults.standard.object(forKey: SettingsKey.profileAutoSelectLast) as? Bool)
-            ?? (ProfileSettings.current.object(forKey: SettingsKey.profileAutoSelectLast) as? Bool)
-            ?? true
-    }
-
-    /// Choose Profile on Return, except on the first return after an external
-    /// player that Nuvio opened. A call uses that return up, so call it once
-    /// per launch or return.
-    private static func asksWhoIsWatchingOnReturn() -> Bool {
-        let fromExternalPlayer = ExternalPlayerReturn.consumeRecentReturn()
-        return requiresProfileSelectionOnEveryReturn && !fromExternalPlayer
+            ?? ProfileStartupSettings.remembersLastProfileFallback(in: ProfileSettings.current)
     }
 
     private static var requiresProfileSelectionOnEveryReturn: Bool {
         (UserDefaults.standard.object(forKey: SettingsKey.profileRequireSelectionAfterBackground) as? Bool)
-            ?? (ProfileSettings.current.object(forKey: SettingsKey.profileRequireSelectionAfterBackground) as? Bool)
-            ?? false
+            ?? ProfileStartupSettings.choosesOnReturnFallback(in: ProfileSettings.current)
     }
 
-    /// Mirrors the cold-start profile decision when returning to the foreground.
-    /// Normally, the who's-watching screen appears after a ten-minute background
-    /// grace period. When remembering the last profile is disabled, the profile
-    /// setting can instead require a choice on every return.
+    /// Mirrors the cold-start profile decision when returning to the foreground
+    /// (`ProfileStartupSettings.asksAfterBackground`). Choose Profile on Return
+    /// asks every time, except on the first return after an external player.
+    /// Remember Last Profile opens a profile without a PIN straight away, and
+    /// one with a PIN within the ten-minute grace period. With neither, every
+    /// return asks.
     private func presentProfileSelectionAfterBackgroundIfNeeded() {
         guard let backgroundedAt else { return }
         self.backgroundedAt = nil
         guard resolvedInitialScreen, !isOnProfileSelection else { return }
         if case .login = activeScreen { return }
 
-        let autoSelectLast = Self.remembersLastProfile
-        let requireSelectionOnEveryReturn = Self.asksWhoIsWatchingOnReturn()
-        let shouldRequireSelection: Bool
-        if requireSelectionOnEveryReturn {
-            shouldRequireSelection = true
-        } else {
-            let hasExceededGracePeriod = Date().timeIntervalSince(backgroundedAt)
-                >= Self.profileSelectionBackgroundGracePeriod
-            if autoSelectLast && profileViewModel.activeProfile?.isPinProtected == false {
-                shouldRequireSelection = false
-            } else {
-                shouldRequireSelection = hasExceededGracePeriod || !autoSelectLast
-            }
-        }
+        // Every return that gets this far uses up the return an external player left.
+        let fromExternalPlayer = ExternalPlayerReturn.consumeRecentReturn()
+        let shouldRequireSelection = ProfileStartupSettings.asksAfterBackground(
+            remembers: Self.remembersLastProfile,
+            choosesOnReturn: Self.requiresProfileSelectionOnEveryReturn,
+            returnsFromExternalPlayer: fromExternalPlayer,
+            pinProtected: profileViewModel.activeProfile?.isPinProtected,
+            awayFor: Date().timeIntervalSince(backgroundedAt),
+            pinGracePeriod: Self.profileSelectionBackgroundGracePeriod
+        )
         guard shouldRequireSelection else { return }
 
         // Revoke transient Party work before a privacy gate, even if the selected ID stays equal.

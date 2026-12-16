@@ -38628,7 +38628,7 @@
     "profile_save": "Save",
     "profile_saving": "Saving…",
     "profile_select_on_return": "Choose Profile on Return",
-    "profile_select_on_return_subtitle": "Ask who's watching whenever Nuvio returns from the background",
+    "profile_select_on_return_subtitle": "Ask who's watching each time Nuvio opens or returns, instead of opening the last profile",
     "profile_selection_empty": "No profiles found",
     "profile_selection_hint": "Hold to manage profile",
     "profile_selection_options_title": "Profile Options",
