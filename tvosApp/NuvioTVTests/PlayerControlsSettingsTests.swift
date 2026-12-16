@@ -171,6 +171,13 @@ final class PlayerAudioProcessingTests: XCTestCase {
         XCTAssertFalse(model.supportsAudioProcessing)
         XCTAssertEqual(controller.audioProcessingCalls.count, 1)
     }
+
+    @MainActor
+    func testTransientAudioShapingCapabilityIsNarrowAndExcludesRemoteBypass() {
+        XCTAssertTrue(AetherPlaybackController.supportsAudioProcessing(route: .none, backendAvailable: false, shapingRebuildInFlight: true))
+        XCTAssertFalse(AetherPlaybackController.supportsAudioProcessing(route: .none, backendAvailable: false, shapingRebuildInFlight: false))
+        XCTAssertFalse(AetherPlaybackController.supportsAudioProcessing(route: .remoteBypass, backendAvailable: false, shapingRebuildInFlight: true))
+    }
 }
 
 final class ActionPlaybackSessionTests: XCTestCase {
