@@ -136,14 +136,39 @@ enum PluginWebAPI {
                 return .error(error.localizedDescription)
             }
 
+        // The form again, for the values typed so far (a field with `refreshOnChange` changed).
+        case ("POST", "/api/scrapers/layout"):
+            guard let id = body["id"] as? String, let scraper = store.scraper(id: id) else {
+                return .error("Unknown provider", status: 404)
+            }
+            let input = (body["values"] as? [String: Any]) ?? [:]
+            let saved = PluginSettingsVault.settings(scraperID: scraper.id)
+            do {
+                let form = try await PluginSettingsService.layout(input: input, saved: saved) {
+                    try await PluginSettingsService.layout(for: scraper, settings: $0)
+                }
+                return .json([
+                    "ok": true,
+                    "fields": form.fields.map(fieldJSON),
+                    "values": PluginSettingsService.formValues(fields: form.fields, saved: form.values),
+                    "saved": PluginSettingsService.passwordHints(fields: form.fields, saved: saved)
+                ])
+            } catch {
+                return .error(error.localizedDescription)
+            }
+
         case ("POST", "/api/scrapers/settings"), ("POST", "/api/scrapers/verify"):
             guard let id = body["id"] as? String, let scraper = store.scraper(id: id) else {
                 return .error("Unknown provider", status: 404)
             }
             let input = (body["values"] as? [String: Any]) ?? [:]
-            let fields = (try? await PluginSettingsService.layout(for: scraper)) ?? []
             let saved = PluginSettingsVault.settings(scraperID: scraper.id)
-            let merged = PluginSettingsService.merged(fields: fields, input: input, saved: saved)
+            // The form as the page last drew it, so fields that showed up after a change are kept.
+            let form = (try? await PluginSettingsService.layout(input: input, saved: saved) {
+                try await PluginSettingsService.layout(for: scraper, settings: $0)
+            }) ?? (fields: [], values: saved)
+            let fields = form.fields
+            let merged = form.values
             if request.path.hasSuffix("/verify") {
                 guard let result = await PluginSettingsService.verify(scraper: scraper, settings: merged) else {
                     return .json(["ok": false, "message": "This provider cannot check its settings."])
@@ -304,6 +329,7 @@ enum PluginWebAPI {
         case .info:
             object["type"] = "info"
         }
+        if field.refreshOnChange { object["refreshOnChange"] = true }
         return object
     }
 
@@ -348,6 +374,28 @@ extension PluginSettingsService {
             hints[field.key] = "••••" + String(value.suffix(4))
         }
         return hints
+    }
+
+    /// The form for `input` typed over `saved`, and the values it would save. A form with a
+    /// `refreshOnChange` field can depend on its own values, so it is asked for again with the
+    /// merged values until its keys stop changing (three times at most); a field that showed up
+    /// only after a change keeps what was typed in it. Other forms are asked for once, as before.
+    static func layout(
+        input: [String: Any],
+        saved: [String: Any],
+        layout makeLayout: ([String: Any]) async throws -> [PluginSettingField]
+    ) async throws -> (fields: [PluginSettingField], values: [String: Any]) {
+        var fields = try await makeLayout(saved)
+        var values = merged(fields: fields, input: input, saved: saved)
+        guard fields.contains(where: \.refreshOnChange) else { return (fields, values) }
+        for _ in 0..<2 {
+            guard let next = try? await makeLayout(values) else { break }
+            let settled = Set(next.map(\.key)) == Set(fields.map(\.key))
+            fields = next
+            values = merged(fields: next, input: input, saved: saved)
+            if settled { break }
+        }
+        return (fields, values)
     }
 
     /// The saved settings updated with form input. An empty password keeps
