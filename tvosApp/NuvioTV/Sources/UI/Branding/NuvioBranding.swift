@@ -198,7 +198,7 @@ struct LaunchSplashOverlay: View {
     private let nuvioBranding = NuvioBranding.isOn
     private let icon = NuvioBranding.appIcon
     private let seasonalHat = NuvioSeason.showsHat(
-        enabled: UserDefaults.standard.bool(forKey: NuvioSeason.key),
+        enabled: NuvioSeason.isEnabled(),
         date: Date()
     )
 
@@ -444,6 +444,14 @@ struct LaunchSplashOverlay: View {
 
 enum NuvioSeason {
     static let key = "nuvio.tv.device.seasonalEffects"
+    static let defaultEnabled = true
+
+    /// Reads the switch like `@AppStorage(wrappedValue: defaultEnabled)`: on until turned off,
+    /// while still honouring `-nuvio.tv.device.seasonalEffects NO`.
+    static func isEnabled(in defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: key) != nil else { return defaultEnabled }
+        return defaults.bool(forKey: key)
+    }
 
     static func isChristmas(_ date: Date, timeZone: TimeZone = .autoupdatingCurrent) -> Bool {
         var calendar = Calendar(identifier: .gregorian)
@@ -618,7 +626,7 @@ private struct StillChristmasHat: View {
 /// screens. Lay it over the image after its frame, so it gets the image's size.
 struct SeasonalWordmarkHat: View {
     var hat: NuvioSeason.WordmarkHat = .nuvio
-    @AppStorage(NuvioSeason.key, store: .standard) private var enabled = false
+    @AppStorage(NuvioSeason.key, store: .standard) private var enabled = NuvioSeason.defaultEnabled
 
     var body: some View {
         if NuvioSeason.showsHat(enabled: enabled, date: Date()) {
@@ -636,7 +644,7 @@ struct SeasonalWordmarkHat: View {
 }
 
 struct SeasonalHomeSnow: View {
-    @AppStorage(NuvioSeason.key, store: .standard) private var enabled = false
+    @AppStorage(NuvioSeason.key, store: .standard) private var enabled = NuvioSeason.defaultEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
 

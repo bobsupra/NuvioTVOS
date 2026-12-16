@@ -4922,7 +4922,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
     @AppStorage(SettingsKey.doubleBackToExit) private var doubleBackToExit = false
     // Kept on this Apple TV, outside profiles and sync (`NuvioBranding`).
-    @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = false
+    @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = NuvioSeason.defaultEnabled
     @AppStorage(NuvioBranding.key, store: .standard) private var nuvioBranding = false
     @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.classic.rawValue
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
