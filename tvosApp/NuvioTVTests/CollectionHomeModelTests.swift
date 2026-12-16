@@ -37,6 +37,43 @@ final class CollectionHomeModelTests: XCTestCase {
         XCTAssertNotEqual(id1.key, id3.key)
     }
 
+    func testCollectionDestinationRoutingUsesFullIDAndFindsTransientAndConfigured() throws {
+        let transient = try makeDestination(profile: "p", collection: "browse:1:child", folder: "child")
+        let parent = try makeDestination(profile: "p", collection: "browse:0:parent", folder: "parent")
+        let pinned = try makeDestination(profile: "p", collection: "pinned", folder: "root")
+        let transientStack = [parent, transient]
+
+        guard case .transient(let routedTransient)? = collectionDestinationRoute(
+            for: transient.id, transient: transientStack, configured: [pinned]
+        ) else { return XCTFail("Expected transient destination") }
+        XCTAssertEqual(routedTransient.id, transient.id)
+
+        guard case .configured(let routedPinned)? = collectionDestinationRoute(
+            for: pinned.id, transient: transientStack, configured: [pinned]
+        ) else { return XCTFail("Expected configured destination") }
+        XCTAssertEqual(routedPinned.id, pinned.id)
+
+        let sameFolderDifferentCollection = CollectionHomeID(
+            profileID: "p", collectionID: "another", folderID: "child"
+        )
+        XCTAssertNil(collectionDestinationRoute(
+            for: sameFolderDifferentCollection, transient: transientStack, configured: [pinned]
+        ))
+    }
+
+    private func makeDestination(profile: String, collection: String, folder folderID: String) throws -> CollectionHomeDestination {
+        let json = Data("{\"id\": \"\(folderID)\", \"title\": \"Folder\"}".utf8)
+        let folder = try JSONDecoder().decode(NuvioCollectionFolder.self, from: json)
+        return CollectionHomeDestination(
+            id: CollectionHomeID(profileID: profile, collectionID: collection, folderID: folderID),
+            collectionTitle: "Collection",
+            folder: TVCollectionFolderItem(
+                collectionId: collection, folder: folder, sources: [], viewMode: .followLayout,
+                showAllTab: false
+            )
+        )
+    }
+
     func testCollectionHomeModelLifecycle() {
         let profileID = "test-profile-\(UUID().uuidString)"
         let folderJSON = """

@@ -19,6 +19,7 @@ import AetherEngine
 @main
 struct NuvioTVApp: App {
     init() {
+        NuvioBranding.migrateAppIconIfNeeded()
         TVHomeDebugTrace.enabled = ProcessInfo.processInfo.arguments.contains("-TVHomeDebugTrace")
         let totalRam = ProcessInfo.processInfo.physicalMemory
         let isLegacyDevice = totalRam <= 2_500_000_000 // <= 2.5 GB (Apple TV HD)
@@ -325,6 +326,25 @@ func collectionFolderUsesHomeEngine(_ folder: TVCollectionFolderItem) -> Bool {
         folder.presentationStyle?.uppercased() ?? ""
     )
     return folder.showsFocusedHero(homeLayout: homeLayout) || cinematic
+}
+
+enum CollectionDestinationRoute {
+    case transient(CollectionHomeDestination)
+    case configured(CollectionHomeDestination)
+}
+
+func collectionDestinationRoute(
+    for id: CollectionHomeID,
+    transient: [CollectionHomeDestination],
+    configured: [CollectionHomeDestination]
+) -> CollectionDestinationRoute? {
+    if let destination = transient.first(where: { $0.id == id }) {
+        return .transient(destination)
+    }
+    if let destination = configured.first(where: { $0.id == id }) {
+        return .configured(destination)
+    }
+    return nil
 }
 
 enum TVScreen: Equatable, CustomStringConvertible {
@@ -639,7 +659,118 @@ struct DetailsNavigationContextTransition {
     }
 }
 
+enum TopShelfContinueWatchingResumeSelection: Equatable {
+    case resume(Double?)
+    case openDetails
+
+    private struct Candidate {
+        let timestamp: Date
+        let position: Double
+        let isComplete: Bool
+        let priority: Int
+    }
+
+    static func select(
+        item: ContinueWatchingItem,
+        remoteRecords: [WatchProgressRecord],
+        localRecords: [WatchProgressRecord]
+    ) -> Self {
+        var candidates = [Candidate]()
+        let itemKeys = Set(LastPlaybackStreamStore.candidateKeys(for: item.meta.id, meta: item.meta))
+
+        if !item.isUpNextEntry,
+           let candidate = makeCandidate(
+               position: item.position,
+               duration: item.duration,
+               timestamp: item.lastWatchedAt,
+               priority: 0
+           ) {
+            candidates.append(candidate)
+        }
+
+        for record in remoteRecords where matches(record, item: item, itemKeys: itemKeys) {
+            guard !item.isUpNextEntry || record.lastWatchedAt >= item.lastWatchedAt else { continue }
+            if let candidate = makeCandidate(
+                position: record.position,
+                duration: record.duration,
+                timestamp: record.lastWatchedAt,
+                priority: 1
+            ) {
+                candidates.append(candidate)
+            }
+        }
+
+        for record in localRecords where matches(record, item: item, itemKeys: itemKeys) {
+            guard !item.isUpNextEntry || record.lastWatchedAt >= item.lastWatchedAt else { continue }
+            if let candidate = makeCandidate(
+                position: record.position,
+                duration: record.duration,
+                timestamp: record.lastWatchedAt,
+                priority: 2
+            ) {
+                candidates.append(candidate)
+            }
+        }
+
+        guard let newest = candidates.max(by: { lhs, rhs in
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp < rhs.timestamp }
+            if lhs.isComplete != rhs.isComplete { return !lhs.isComplete && rhs.isComplete }
+            return lhs.priority < rhs.priority
+        }) else {
+            return .resume(nil)
+        }
+
+        return newest.isComplete ? .openDetails : .resume(newest.position)
+    }
+
+    private static func makeCandidate(
+        position: Double,
+        duration: Double,
+        timestamp: Date,
+        priority: Int
+    ) -> Candidate? {
+        guard position.isFinite,
+              position > 0,
+              duration.isFinite,
+              duration >= 0,
+              timestamp.timeIntervalSince1970.isFinite else { return nil }
+
+        let isComplete = duration > 0
+            && position / duration >= WatchProgressLedger.completionFraction
+        let resumePosition = duration > 0
+            ? min(max(position, 0), max(duration - 5, 0))
+            : max(0, position)
+        return Candidate(
+            timestamp: timestamp,
+            position: resumePosition,
+            isComplete: isComplete,
+            priority: priority
+        )
+    }
+
+    private static func matches(
+        _ record: WatchProgressRecord,
+        item: ContinueWatchingItem,
+        itemKeys: Set<String>
+    ) -> Bool {
+        let recordKeys = Set(LastPlaybackStreamStore.candidateKeys(for: record.contentId))
+        guard !itemKeys.isDisjoint(with: recordKeys), record.isSeries == item.meta.isSeries else { return false }
+
+        if item.meta.isSeries {
+            guard let episode = item.episodeNumbers else { return false }
+            return record.season == episode.season && record.episode == episode.episode
+        }
+        return (record.season == nil || record.season == 0)
+            && (record.episode == nil || record.episode == 0)
+    }
+}
+
 struct ContentView: View {
+    private enum ContinueWatchingResumePositionMode: Sendable {
+        case currentItem
+        case explicit(Double?)
+    }
+
     private enum DetailsBackDestination {
         case details(DetailsNavigationEntry)
         case personBrowse(TmdbPersonMetadata)
@@ -754,6 +885,8 @@ struct ContentView: View {
     @State private var resolvingContinueWatchingItem: ContinueWatchingItem?
     @State private var continueWatchingLoadingMessage: String = L10n.string("player_searching_sources", fallback: "Searching sources…")
     @State private var continueWatchingPlaybackTask: Task<Void, Never>?
+    @State private var isRefreshingTopShelfResumeProgress = false
+    @State private var topShelfResumeRequestGeneration: UInt = 0
     @State private var pendingDeepLinkURL: URL?
     /// Details title to restore when leaving a production company browse.
     @State private var productionBrowseReturn: DetailsNavigationEntry?
@@ -969,6 +1102,7 @@ struct ContentView: View {
         // Apply selected app language (locale + L10n catalog) and refresh UI on change.
         .appliesAppLocale()
         .onChange(of: profileViewModel.activeProfile?.id) { _, newID in
+            cancelTopShelfResumeProgressRefresh()
             AppLocaleManager.shared.reloadFromProfileStore()
             AppFontManager.shared.reloadFromProfileStore()
             if newID != nil, activeScreen == .main {
@@ -985,6 +1119,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: selectedTab) { oldTab, tab in
+            cancelTopShelfResumeProgressRefresh()
             partySourceNavigationRevision &+= 1
             // CloudStream searches stop once the search screen is left: nobody waits for them (CS3Bridge).
             if oldTab == .search, tab != .search { CS3Runtime.shared.stop([.search]) }
@@ -1000,6 +1135,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: activeScreen) { oldScreen, newScreen in
+            if oldScreen != newScreen { cancelTopShelfResumeProgressRefresh() }
             TVHomeDebugTrace.log("app.activeScreen changed from \(oldScreen) to \(newScreen)")
             // A title opened from the search screen covers it: its CloudStream searches stop too.
             if oldScreen == .main, newScreen != .main, selectedTab == .search { CS3Runtime.shared.stop([.search]) }
@@ -1256,6 +1392,7 @@ struct ContentView: View {
         // Revoke transient Party work before a privacy gate, even if the selected ID stays equal.
         watchPartyOwner.invalidateContext()
 
+        cancelTopShelfResumeProgressRefresh()
         continueWatchingPlaybackTask?.cancel()
         continueWatchingPlaybackTask = nil
         isResolvingContinueWatchingStream = false
@@ -1402,6 +1539,7 @@ struct ContentView: View {
     /// tears the overlay down, so Player's `onDisappear` cleanup still runs.
     private func dismissOverlay() {
         if isResolvingContinueWatchingStream {
+            cancelTopShelfResumeProgressRefresh()
             PlaybackStartupTiming.cancel(token: continueWatchingStartupBenchmarkToken)
             continueWatchingStartupBenchmarkToken = nil
             continueWatchingPlaybackTask?.cancel()
@@ -1634,6 +1772,161 @@ struct ContentView: View {
             .first { $0.meta.id == id } ?? stored
     }
 
+    private func cancelTopShelfResumeProgressRefresh() {
+        guard isRefreshingTopShelfResumeProgress else { return }
+        topShelfResumeRequestGeneration &+= 1
+        continueWatchingPlaybackTask?.cancel()
+        continueWatchingPlaybackTask = nil
+        isRefreshingTopShelfResumeProgress = false
+        isResolvingContinueWatchingStream = false
+        resolvingContinueWatchingItem = nil
+    }
+
+    private func resumeTopShelfContinueWatching(_ initialItem: ContinueWatchingItem, shelfID: String) {
+        cancelTopShelfResumeProgressRefresh()
+
+        guard !ContinueWatchingDismissStore.isDismissed(initialItem) else {
+            withAnimation(.easeInOut(duration: 0.28)) {
+                openDetailsRoot(id: initialItem.meta.id, type: initialItem.meta.type)
+            }
+            return
+        }
+
+        guard let profileID = profileViewModel.activeProfile?.id,
+              TraktSettingsStore.watchProgressSource(in: ProfileSettings.store(for: profileID)) == .nuvioSync,
+              NuvioSyncManager.watchStateSyncEnabled(for: profileID) else {
+            resumePlayback(initialItem)
+            return
+        }
+
+        PlaybackStartupTiming.cancel(token: continueWatchingStartupBenchmarkToken)
+        continueWatchingStartupBenchmarkToken = nil
+        continueWatchingPlaybackTask?.cancel()
+        continueWatchingPlaybackTask = nil
+        topShelfResumeRequestGeneration &+= 1
+        let requestGeneration = topShelfResumeRequestGeneration
+        let requestedScreen = activeScreen
+        let requestedTab = selectedTab
+        isRefreshingTopShelfResumeProgress = true
+        isResolvingContinueWatchingStream = true
+        resolvingContinueWatchingItem = initialItem
+        continueWatchingLoadingMessage = L10n.string(
+            "player_checking_latest_progress",
+            fallback: "Checking latest progress…"
+        )
+
+        continueWatchingPlaybackTask = Task { @MainActor in
+            let remoteRecords = await syncManager.pullTopShelfResumeWatchProgress(profileId: profileID)
+
+            guard !Task.isCancelled,
+                  topShelfResumeRequestGeneration == requestGeneration else { return }
+
+            guard profileViewModel.activeProfile?.id == profileID,
+                  ProfileSettings.activeProfileID == profileID,
+                  activeScreen == requestedScreen,
+                  selectedTab == requestedTab else {
+                cancelTopShelfResumeProgressRefresh()
+                return
+            }
+
+            guard TraktSettingsStore.watchProgressSource(in: ProfileSettings.store(for: profileID)) == .nuvioSync else {
+                finishTopShelfResumeProgressRefresh()
+                if let currentItem = Self.continueWatchingItem(forShelfID: shelfID),
+                   !ContinueWatchingDismissStore.isDismissed(currentItem) {
+                    resumePlayback(currentItem)
+                }
+                return
+            }
+
+            guard let currentItem = Self.continueWatchingItem(forShelfID: shelfID),
+                  currentItem.meta.id == shelfID,
+                  !ContinueWatchingDismissStore.isDismissed(currentItem) else {
+                finishTopShelfResumeProgressRefresh()
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    openDetailsRoot(id: initialItem.meta.id, type: initialItem.meta.type)
+                }
+                return
+            }
+
+            let remoteSnapshot = remoteRecords ?? []
+            let (selection, localRecords) = await Task.detached(priority: .userInitiated) {
+                let localRecords = WatchProgressLedger.records(profileId: profileID)
+                return (
+                    TopShelfContinueWatchingResumeSelection.select(
+                        item: currentItem,
+                        remoteRecords: remoteSnapshot,
+                        localRecords: localRecords
+                    ),
+                    localRecords
+                )
+            }.value
+            guard !Task.isCancelled,
+                  topShelfResumeRequestGeneration == requestGeneration else { return }
+
+            guard profileViewModel.activeProfile?.id == profileID,
+                  ProfileSettings.activeProfileID == profileID,
+                  activeScreen == requestedScreen,
+                  selectedTab == requestedTab else {
+                cancelTopShelfResumeProgressRefresh()
+                return
+            }
+            guard let latestItem = Self.continueWatchingItem(forShelfID: shelfID),
+                  latestItem.meta.id == shelfID,
+                  !ContinueWatchingDismissStore.isDismissed(latestItem) else {
+                finishTopShelfResumeProgressRefresh()
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    openDetailsRoot(id: initialItem.meta.id, type: initialItem.meta.type)
+                }
+                return
+            }
+            let finalSelection: TopShelfContinueWatchingResumeSelection
+            if latestItem.isContentEqual(to: currentItem) {
+                finalSelection = selection
+            } else {
+                finalSelection = await Task.detached(priority: .userInitiated) {
+                    TopShelfContinueWatchingResumeSelection.select(
+                        item: latestItem,
+                        remoteRecords: remoteSnapshot,
+                        localRecords: localRecords
+                    )
+                }.value
+            }
+            guard !Task.isCancelled,
+                  topShelfResumeRequestGeneration == requestGeneration else { return }
+            guard profileViewModel.activeProfile?.id == profileID,
+                  ProfileSettings.activeProfileID == profileID,
+                  activeScreen == requestedScreen,
+                  selectedTab == requestedTab else {
+                cancelTopShelfResumeProgressRefresh()
+                return
+            }
+            guard !ContinueWatchingDismissStore.isDismissed(latestItem) else {
+                finishTopShelfResumeProgressRefresh()
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    openDetailsRoot(id: initialItem.meta.id, type: initialItem.meta.type)
+                }
+                return
+            }
+            finishTopShelfResumeProgressRefresh()
+
+            switch finalSelection {
+            case .resume(let seconds):
+                resumePlayback(latestItem, resumePositionMode: .explicit(seconds))
+            case .openDetails:
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    openDetailsRoot(id: latestItem.meta.id, type: latestItem.meta.type)
+                }
+            }
+        }
+    }
+
+    private func finishTopShelfResumeProgressRefresh() {
+        isRefreshingTopShelfResumeProgress = false
+        continueWatchingPlaybackTask = nil
+        isResolvingContinueWatchingStream = false
+        resolvingContinueWatchingItem = nil
+    }
+
     /// Handles Top Shelf, `nuvio://` / `nuvio-tv://` title open, and
     /// `stremio://` add-on install deep links. Deferred while login/profile gate
     /// is up so Top Shelf cold-launch still works.
@@ -1697,7 +1990,7 @@ struct ContentView: View {
 
         if host == "continue-watching" || pathParts.first == "continue-watching",
            let item = Self.continueWatchingItem(forShelfID: id) {
-            resumePlayback(item)
+            resumeTopShelfContinueWatching(item, shelfID: id)
             return
         }
 
@@ -1715,132 +2008,166 @@ struct ContentView: View {
         // session still makes retries/idempotent duplicate callbacks harmless.
         guard !callback.isError else { return }
 
-        guard let report = callback.report(
+        let store = ProfileSettings.current
+        guard ProfileSettings.isActiveStore(store),
+              ProfileSettings.activeProfileID == profileID,
+              WatchedStore.activeProfileId == profileID else { return }
+
+        let selectedSource = TraktSettingsStore.watchProgressSource(in: store)
+        let usesRemoteProgress = RemoteTrackingState.isProgressSourceAuthenticated(in: store)
+        let scrobbleSources = RemoteTrackingState.playbackScrobbleSources(in: store)
+        let shouldSaveNuvioSync = RemoteTrackingState.shouldSaveNuvioSyncPlayback(
+            usesRemoteProgress: usesRemoteProgress,
+            in: store
+        )
+        let completionFraction = usesRemoteProgress && selectedSource == .mdblist
+            ? MdbListProgressService.completionPercent / 100
+            : WatchProgressLedger.completionFraction
+        let report = callback.report(
             listedDuration: session.duration,
             startPosition: session.startPosition
-        ) else { return }
-        let progress = report.progress
-        let duration = report.duration
+        )
+        // Infuse sends only a position. When there is no listed or recovered
+        // runtime, preserve a moved position as an unknown-duration checkpoint;
+        // never use this fallback to accept an invalid overrun against a known length.
+        let positionOnlySeconds = session.duration == nil
+            && callback.progress == nil
+            && callback.duration == nil
+            ? callback.position
+            : nil
+        let decision = ExternalPlaybackCallbackDecision.resolve(
+            report: report,
+            positionOnlySeconds: positionOnlySeconds,
+            startPosition: session.startPosition,
+            completionFraction: completionFraction,
+            selectedSource: selectedSource,
+            scrobbleSources: scrobbleSources,
+            shouldSaveNuvioSync: shouldSaveNuvioSync
+        )
+        guard decision.outcome != .ignored else { return }
+        let duration = decision.duration
+        let position = decision.position
+
         // Plex hears about built-in playback while it plays, and nothing while
         // another app plays. Tell it where that app stopped, so its resume
         // point and watched state match. A player closed before anything
         // played says nothing new, and Plex may have a later position from
         // another Plex app.
-        if progress > 0, !report.isAtStart, let position = report.position {
+        if let position {
             let sourceURL = session.sourceURL
-            let reportedDuration = report.duration
             Task { @MainActor in
                 await PlexPlaybackSync.shared.externalPlaybackEnded(
                     url: sourceURL,
                     position: position,
-                    duration: reportedDuration
+                    duration: duration
                 )
             }
-        }
-
-        // External callbacks can underreport EOF position; allow up to two minutes of grace,
-        // with an 80% floor, while built-in playback keeps its stream-timed threshold.
-        let callbackCompletionCutoff: (Double) -> Double = { completionFraction in
-            guard let duration else { return completionFraction }
-            return max(0.80, completionFraction - 120 / duration)
         }
 
         let isEpisode = session.meta.isSeries && session.season != nil && session.episode != nil
         guard !session.meta.isSeries || isEpisode else { return }
 
-        if progress > 0, let context = session.collectionContext {
+        if let context = session.collectionContext {
             CollectionPlaybackOriginStore.recordStarted(
                 meta: session.meta, context: context,
                 activeProfileID: profileID
             )
         }
 
-        if RemoteTrackingState.isProgressSourceAuthenticated {
-            // Keep the provider-backed path aligned with built-in playback:
-            // optimistic local state plus one pause/stop report. A zero
-            // fraction is an Infuse close-before-play signal, not playback.
-            let completionFraction = TraktSettingsStore.watchProgressSource == .mdblist
-                ? MdbListProgressService.completionPercent / 100
-                : WatchProgressLedger.completionFraction
-            let isComplete = progress >= callbackCompletionCutoff(completionFraction)
-            if progress > 0 {
-                let reportDuration = duration ?? 100
-                let reportPosition = isComplete
-                    ? reportDuration
-                    : (duration.map { report.position ?? $0 * progress } ?? (100 * progress))
-                let action: TraktScrobbleAction = isComplete ? .stop : .pause
-                let store = ProfileSettings.current
-                if let localCheckpointDuration = duration ?? (isComplete ? reportDuration : nil) {
-                    TraktProgressService.recordLocalPlayback(
-                        meta: session.meta,
-                        position: reportPosition,
-                        duration: localCheckpointDuration,
-                        season: session.season,
-                        episode: session.episode,
-                        notify: action == .stop
-                    )
-                }
-                Task {
+        if decision.outcome == .progress {
+            if decision.shouldReportRemoteProgress,
+               let duration, duration > 0,
+               let position, position > 0 {
+                TraktProgressService.recordLocalPlaybackForScrobbleSources(
+                    meta: session.meta,
+                    position: position,
+                    duration: duration,
+                    season: session.season,
+                    episode: session.episode,
+                    primarySource: selectedSource,
+                    scrobbleSources: scrobbleSources,
+                    notify: decision.shouldNotifyRemoteCheckpoint
+                )
+            }
+
+            if decision.shouldReportRemoteProgress,
+               let reportPosition = decision.providerPosition,
+               let reportDuration = decision.providerDuration {
+                Task { @MainActor in
+                    guard ProfileSettings.isActiveStore(store),
+                          ProfileSettings.activeProfileID == profileID,
+                          WatchedStore.activeProfileId == profileID else { return }
                     _ = await TraktProgressService.reportPlayback(
                         meta: session.meta,
                         position: reportPosition,
                         duration: reportDuration,
                         season: session.season,
                         episode: session.episode,
-                        action: action,
-                        store: store
-                    )
-                }
-                if isComplete,
-                   RemoteTrackingState.shouldSaveNuvioSyncPlayback(
-                       usesRemoteProgress: true,
-                       in: store
-                   ),
-                   let duration {
-                    ContinueWatchingStore.markPlaybackCompleted(
-                        meta: session.meta,
-                        duration: duration,
-                        season: session.season,
-                        episode: session.episode
+                        action: .pause,
+                        store: store,
+                        profileId: profileID
                     )
                 }
             }
-            if isComplete {
-                _ = WatchedStore.markWatched(
-                    session.meta,
+
+            if decision.shouldSaveNuvioSync, let position, position > 0 {
+                if position >= WatchProgressLedger.minimumTrackableSeconds {
+                    ContinueWatchingDismissStore.clear(contentId: session.meta.id)
+                }
+                ContinueWatchingStore.save(
+                    meta: session.meta,
+                    streamUrl: session.sourceURL,
+                    position: position,
+                    duration: duration ?? 0,
                     season: session.season,
-                    episode: session.episode
+                    episode: session.episode,
+                    allowUnknownDuration: duration == nil
                 )
+                syncManager.schedulePush(scope: .progress, delay: 0)
             }
             return
         }
 
-        if progress >= callbackCompletionCutoff(WatchProgressLedger.completionFraction) {
-            if let duration {
-                ContinueWatchingStore.markPlaybackCompleted(
-                    meta: session.meta,
-                    duration: duration,
-                    season: session.season,
-                    episode: session.episode
-                )
-            }
-            _ = WatchedStore.markWatched(
-                session.meta,
-                season: session.season,
-                episode: session.episode
-            )
-        } else if let duration, progress > 0 {
-            let position = report.position ?? duration * progress
-            if position >= WatchProgressLedger.minimumTrackableSeconds {
-                ContinueWatchingDismissStore.clear(contentId: session.meta.id)
-            }
-            ContinueWatchingStore.save(
+        guard decision.outcome == .complete,
+              let reportPosition = decision.providerPosition,
+              let reportDuration = decision.providerDuration,
+              ProfileSettings.isActiveStore(store),
+              ProfileSettings.activeProfileID == profileID,
+              WatchedStore.activeProfileId == profileID else { return }
+
+        if decision.shouldSaveNuvioSync, let duration {
+            ContinueWatchingStore.markPlaybackCompleted(
                 meta: session.meta,
-                streamUrl: session.sourceURL,
-                position: position,
                 duration: duration,
                 season: session.season,
                 episode: session.episode
+            )
+            syncManager.schedulePush(scope: .progress, delay: 0)
+        }
+
+        guard WatchedStore.recordPlaybackCompletion(
+            session.meta,
+            season: session.season,
+            episode: session.episode,
+            completionID: session.id,
+            source: selectedSource
+        ) else { return }
+        Task { @MainActor in
+            guard ProfileSettings.isActiveStore(store),
+                  ProfileSettings.activeProfileID == profileID,
+                  WatchedStore.activeProfileId == profileID else { return }
+            _ = await TraktProgressService.finishPlaybackForHistory(
+                meta: session.meta,
+                position: reportPosition,
+                duration: reportDuration,
+                season: session.season,
+                episode: session.episode,
+                store: store,
+                profileId: profileID,
+                completionID: session.id,
+                source: selectedSource,
+                expectedAccountID: nil,
+                traktMirrorAccountID: nil
             )
         }
     }
@@ -2139,6 +2466,18 @@ struct ContentView: View {
         return isWatched ? nil : fallback()
     }
 
+    private func selectedResumePosition(
+        for item: ContinueWatchingItem,
+        mode: ContinueWatchingResumePositionMode
+    ) -> Double? {
+        switch mode {
+        case .currentItem:
+            return Self.resumePosition(for: item)
+        case .explicit(let seconds):
+            return seconds
+        }
+    }
+
     private static func seasonSortKey(_ season: Int) -> Int {
         season <= 0 ? Int.max : season
     }
@@ -2149,14 +2488,21 @@ struct ContentView: View {
     ///
     /// `startFromBeginning` plays the same episode with no resume point, for the
     /// card menu's "Start from beginning".
-    private func resumePlayback(_ item: ContinueWatchingItem, startFromBeginning: Bool = false) {
+    private func resumePlayback(
+        _ item: ContinueWatchingItem,
+        startFromBeginning: Bool = false,
+        resumePositionMode: ContinueWatchingResumePositionMode = .currentItem
+    ) {
         continueWatchingPlaybackTask?.cancel()
         continueWatchingPlaybackTask = nil
+        topShelfResumeRequestGeneration &+= 1
+        isRefreshingTopShelfResumeProgress = false
         isResolvingContinueWatchingStream = false
 
         let item = RemoteTrackingState.isProgressSourceAuthenticated
             ? (TraktProgressService.currentContinueWatchingItem(for: item.meta) ?? item)
             : item
+        let selectedResumePositionMode = startFromBeginning ? .explicit(nil) : resumePositionMode
 
         let profileId = profileViewModel.activeProfile?.id
         let profileStore = ProfileSettings.store(for: profileId)
@@ -2168,7 +2514,7 @@ struct ContentView: View {
         // Start from beginning deliberately keeps its existing
         // direct/resolve path so it still starts at zero.
         if !startFromBeginning, !smartStreamSelection, !reuseLastLink {
-            playContinueWatchingManually(item)
+            playContinueWatchingManually(item, resumePositionMode: selectedResumePositionMode)
             return
         }
 
@@ -2209,7 +2555,7 @@ struct ContentView: View {
                     meta: item.meta,
                     subtitle: item.episodeSubtitle ?? "",
                     externalSubtitles: [],
-                    resumeFrom: startFromBeginning ? nil : Self.resumePosition(for: item),
+                    resumeFrom: selectedResumePosition(for: item, mode: selectedResumePositionMode),
                     httpHeaders: httpHeaders,
                     // The saved link is the resolved one, which matches no source, so
                     // without this the player's Sources panel can't mark the source playing.
@@ -2228,7 +2574,7 @@ struct ContentView: View {
 
         // If no cached stream is available and Auto Select Stream is off, open manual picker
         if !startFromBeginning, !smartStreamSelection {
-            playContinueWatchingManually(item)
+            playContinueWatchingManually(item, resumePositionMode: selectedResumePositionMode)
             return
         }
 
@@ -2281,7 +2627,7 @@ struct ContentView: View {
                     meta: item.meta,
                     subtitle: prepared.subtitleLine,
                     externalSubtitles: prepared.subtitles,
-                    resumeFrom: startFromBeginning ? nil : Self.resumePosition(for: item),
+                    resumeFrom: selectedResumePosition(for: item, mode: selectedResumePositionMode),
                     httpHeaders: prepared.httpHeaders,
                     filename: prepared.filename,
                     videoSize: prepared.videoSize,
@@ -2308,7 +2654,7 @@ struct ContentView: View {
                     resolvingContinueWatchingItem = nil
                     reopenStreamPickerOnDetails = true
                     reopenStreamPickerEpisode = context.current ?? Self.manualPlaybackEpisode(for: item)
-                    reopenStreamPickerResumePosition = startFromBeginning ? nil : Self.resumePosition(for: item)
+                    reopenStreamPickerResumePosition = selectedResumePosition(for: item, mode: selectedResumePositionMode)
                     openDetailsRoot(id: item.meta.id, type: item.meta.type, collectionContext: provenance)
                 }
             }
@@ -2319,14 +2665,18 @@ struct ContentView: View {
     /// card would resume, so the user chooses the source by hand instead of
     /// taking the smart-selected one that pressing the card plays. The resume
     /// point still applies — Details' play path looks it up per episode.
-    private func playContinueWatchingManually(_ item: ContinueWatchingItem) {
+    private func playContinueWatchingManually(
+        _ item: ContinueWatchingItem,
+        resumePositionMode: ContinueWatchingResumePositionMode = .currentItem
+    ) {
         let episode = Self.manualPlaybackEpisode(for: item)
         let targetId = item.meta.id.lowercased().hasPrefix("cloud:") ? item.meta.streamId : item.meta.id
+        let resumePosition = selectedResumePosition(for: item, mode: resumePositionMode)
         withAnimation(.easeInOut(duration: 0.28)) {
             continueWatchingMenuItem = nil
             reopenStreamPickerOnDetails = true
             reopenStreamPickerEpisode = episode
-            reopenStreamPickerResumePosition = Self.resumePosition(for: item)
+            reopenStreamPickerResumePosition = resumePosition
             openDetailsRoot(
                 id: targetId, type: item.meta.type,
                 collectionContext: collectionContext(id: targetId, type: item.meta.type, resuming: true)
@@ -2488,15 +2838,39 @@ struct ContentView: View {
         if !isActionPlaybackSession && (player == .infuse || player == .senplayer || player == .nativePlayer) {
             let id = UUID().uuidString
             let profileID = profileViewModel.activeProfile?.id ?? WatchedStore.activeProfileId
+            let listedRuntime = Self.runtimeSeconds(meta.runtime)
+            let plexDuration = PlexPlaybackSync.shared.duration(for: url)
+                .flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            let season = meta.isSeries ? numbers?.season : nil
+            let episode = meta.isSeries ? numbers?.episode : nil
+            let ledgerRecord = player == .infuse
+                && listedRuntime == nil
+                && (!meta.isSeries || (season != nil && episode != nil))
+                ? WatchProgressLedger.candidateRecord(
+                    for: meta,
+                    season: season,
+                    episode: episode,
+                    profileId: profileID
+                )
+                : nil
+            let sessionDuration = ExternalPlaybackDuration.resolve(
+                player: player,
+                plexDuration: plexDuration,
+                listedDuration: listedRuntime,
+                meta: meta,
+                season: season,
+                episode: episode,
+                ledgerRecord: ledgerRecord
+            )
             externalSession = ExternalPlaybackSession(
                 id: id,
                 meta: meta.persistenceSnapshot,
                 sourceURL: url.absoluteString,
-                season: meta.isSeries ? numbers?.season : nil,
-                episode: meta.isSeries ? numbers?.episode : nil,
+                season: season,
+                episode: episode,
                 // Plex has a Plex stream's exact length. A listed runtime
                 // can be minutes off.
-                duration: PlexPlaybackSync.shared.duration(for: url) ?? Self.runtimeSeconds(meta.runtime),
+                duration: sessionDuration,
                 profileID: profileID,
                 collectionContext: provenance,
                 startPosition: resumeFrom
@@ -6069,8 +6443,8 @@ private struct TVMainTabView: View {
         directCollectionDestinations = collectionDestinations.filter { !$0.isGenreDestination }
         genreCollectionDestinations = collectionDestinations.filter(\.isGenreDestination)
         if case .collection(let id) = selectedTab,
-           !collectionDestinations.contains(where: { $0.id == id }),
-           !transientFolderStack.contains(where: { $0.id == id }) {
+           collectionDestinationRoute(for: id, transient: transientFolderStack,
+                                      configured: collectionDestinations) == nil {
             selectedTab = .home
         }
     }
@@ -6677,8 +7051,12 @@ private struct TVMainTabView: View {
         case .surprise: surpriseMeTabContent
         case .settings: settingsTabContent
         case .collection(let id):
-            if let destination = collectionDestinations.first(where: { $0.id == id }) {
-                collectionTabContent(destination)
+            if let route = collectionDestinationRoute(for: id, transient: transientFolderStack,
+                                                      configured: collectionDestinations) {
+                switch route {
+                case .transient(let destination): transientFolderTabContent(destination)
+                case .configured(let destination): collectionTabContent(destination)
+                }
             }
         }
     }

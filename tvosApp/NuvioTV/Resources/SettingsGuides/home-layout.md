@@ -36,6 +36,7 @@ Selecting a Continue Watching card resumes it. Hold Select on the card for more:
 - [Show Unaired Next Up](setting:tvos_layout_show_unaired) (on): keeps upcoming episodes in the row with their air date.
 - [Episode Ratings](setting:tvos_layout_episode_ratings): an episode's own rating instead of the series' on in-progress and upcoming titles.
 - [Blur Next Up Artwork](setting:settings_continue_watching_blur_next_up_title) (off): blurs thumbnails of episodes not started yet.
+- [Dissolve Removed Cards](setting:layout_dissolve_removed_cards) (off): a card dissolves into particles when removed from Continue Watching.
 Which service fills Continue Watching (Nuvio Sync, Trakt, Simkl, MDBList, WeTrakr) is chosen in Settings › Integrations › Continue Watching & Scrobbling (see the trackers guide).
 
 ## Cards on Home

@@ -4280,7 +4280,15 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     var supportsAudioProcessing: Bool {
-        engine.videoRoute != .remoteBypass && engine.playbackBackend != .none
+        Self.supportsAudioProcessing(
+            route: engine.videoRoute,
+            backendAvailable: engine.playbackBackend != .none,
+            shapingRebuildInFlight: engine.isAudioShapingRebuildInFlight
+        )
+    }
+
+    static func supportsAudioProcessing(route: VideoRoute, backendAvailable: Bool, shapingRebuildInFlight: Bool) -> Bool {
+        route != .remoteBypass && (backendAvailable || shapingRebuildInFlight)
     }
 
     var playbackDebugInfo: PlaybackDebugInfo {
