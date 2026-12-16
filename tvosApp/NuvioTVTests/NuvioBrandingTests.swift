@@ -191,22 +191,59 @@ final class NuvioBrandingTests: XCTestCase {
         // The switch and the icon belong to this Apple TV, not to the synced settings.
         XCTAssertFalse(SettingsKey.all.contains(NuvioBranding.key))
         XCTAssertFalse(SettingsKey.all.contains(NuvioBranding.appIconKey))
+        XCTAssertFalse(SettingsKey.all.contains(NuvioBranding.legacyAppIconKey))
     }
 
-    func testAnUnknownSavedIconFallsBackToOriginal() {
+    func testAnUnknownSavedIconFallsBackToTheAppsOwnIcon() {
         withSavedValue(for: NuvioBranding.appIconKey) { defaults in
             defaults.set("no-such-icon", forKey: NuvioBranding.appIconKey)
-            XCTAssertEqual(NuvioBranding.appIcon, .original)
+            XCTAssertEqual(NuvioBranding.appIcon, .classic)
             defaults.set(NuvioAppIcon.copper.rawValue, forKey: NuvioBranding.appIconKey)
             XCTAssertEqual(NuvioBranding.appIcon, .copper)
         }
     }
 
-    func testTheDesktopAppsSixIconsInItsOrder() {
+    /// The desktop app's six icons in its order, then Liquid Glass, then the app's own icon.
+    func testThePickerListsTheSevenMarksThenTheAppsOwnIcon() {
         XCTAssertEqual(
             NuvioAppIcon.allCases.map(\.label),
-            ["Original", "Arctic Blue", "Emerald", "Rose Gold", "Copper", "Graphite"]
+            ["Original", "Arctic Blue", "Emerald", "Rose Gold", "Copper", "Graphite", "Liquid Glass", "NuvioTVOS"]
         )
+    }
+
+    /// The app's own icon is the primary one, so choosing it clears the alternate icon.
+    func testTheAppsOwnIconIsThePrimaryIconAndTheOthersAreAlternates() {
+        XCTAssertNil(NuvioAppIcon.classic.homeScreenIconName)
+        for icon in NuvioAppIcon.allCases where icon != .classic {
+            XCTAssertEqual(icon.homeScreenIconName, icon.alternateIconName, icon.rawValue)
+        }
+    }
+
+    /// App Icon no longer depends on Nuvio Branding. The first launch after that keeps the icon
+    /// that was showing: the app's own where the switch was off, the chosen Nuvio icon otherwise.
+    func testTheFirstLaunchKeepsTheIconThatWasShowing() throws {
+        func migrated(branding: Any?, legacy: String?, current: String? = nil) throws -> String? {
+            let name = "NuvioBrandingTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+            defer { defaults.removePersistentDomain(forName: name) }
+            if let branding { defaults.set(branding, forKey: NuvioBranding.key) }
+            if let legacy { defaults.set(legacy, forKey: NuvioBranding.legacyAppIconKey) }
+            if let current { defaults.set(current, forKey: NuvioBranding.appIconKey) }
+            NuvioBranding.migrateAppIconIfNeeded(defaults: defaults)
+            return defaults.string(forKey: NuvioBranding.appIconKey)
+        }
+        XCTAssertEqual(try migrated(branding: nil, legacy: nil), "classic")
+        XCTAssertEqual(try migrated(branding: false, legacy: "copper"), "classic")
+        XCTAssertEqual(try migrated(branding: true, legacy: "copper"), "copper")
+        XCTAssertEqual(try migrated(branding: true, legacy: nil), "original")
+        XCTAssertEqual(try migrated(branding: true, legacy: "no-such-icon"), "original")
+        // A choice made after the change is left alone.
+        XCTAssertEqual(try migrated(branding: false, legacy: "copper", current: "emerald"), "emerald")
+    }
+
+    func testLiquidGlassAndTheAppsOwnIconKeepTheAnimationsOwnColours() {
+        XCTAssertNil(LaunchSplashOverlay.symbolColours(for: .liquidGlass))
+        XCTAssertNil(LaunchSplashOverlay.symbolColours(for: .classic))
     }
 
     func testEveryNuvioIconIsBuiltAsAnAlternateIcon() {
@@ -220,7 +257,7 @@ final class NuvioBrandingTests: XCTestCase {
         case let byName as [String: Any]: built = Set(byName.keys)
         default: built = []
         }
-        XCTAssertEqual(built, Set(NuvioAppIcon.allCases.map(\.alternateIconName)))
+        XCTAssertEqual(built, Set(NuvioAppIcon.allCases.compactMap(\.homeScreenIconName)))
         // The app's own icon stays the primary one.
         let primary = icons?["CFBundlePrimaryIcon"]
         XCTAssertNotNil(primary)

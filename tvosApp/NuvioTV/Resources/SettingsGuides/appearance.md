@@ -21,14 +21,13 @@ Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, l
   To set up Live TV (IPTV): turn on Live TV here, open Live TV in the navigation and add a source: an **M3U playlist** (its URL), **Xtream Codes** or a **Stalker Portal** (address and login), or import channels from an installed add-on that has Live TV. With Xtream Codes or a Stalker portal, the portal's Movies and Series can be browsed too. Everything about it is in the Live TV guide.
 - [Press Back Twice to Exit](setting:tvos_settings_double_back_to_exit) (off): when Back would leave Nuvio, the first press shows a reminder and a second press within 3 seconds leaves.
 
-## Nuvio Android TV Styling
+## Styling
 
 ![Settings › Appearance › Nuvio Android TV Styling › Nuvio Icon Sidebar](images/appearance-nuvio-android-tv-styling-nuvio-icon-sidebar.jpg)
 
 - [Nuvio Icon Sidebar](setting:settings_nuvio_rail) (off): a slim icon rail like Nuvio on Android TV, desktop and mobile, instead of the Apple TV sidebar. Collection pages aren't listed in it.
-- [Continue Watching Perish Animation](setting:appearance_cw_perish_animation) (off): a card dissolves into particles when removed from Continue Watching.
-- [Nuvio Branding](setting:tvos_settings_nuvio_branding) (off): the Nuvio app icon, launch banner, sign-in and profile loading screens as on Android TV. Kept on this Apple TV only.
-- [App Icon](setting:tvos_settings_app_icon): the icon of Nuvio on the Apple TV Home Screen; select one of the icons in the row.
+- [Nuvio Branding](setting:tvos_settings_nuvio_branding) (off): the Nuvio launch banner, sign-in and profile loading screens as on Android TV. Kept on this Apple TV only.
+- [App Icon](setting:tvos_settings_app_icon): the icon of Nuvio on the Apple TV Home Screen, with Nuvio Branding on or off; select one of the eight icons in the row. NuvioTVOS is the app's own icon.
 
 ## Focus Outline
 The accent color of focused cards and controls (White, Sky, Emerald, Rose, Amber, Violet): select one of the swatches.

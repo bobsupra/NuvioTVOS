@@ -4921,11 +4921,10 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
     @AppStorage(SettingsKey.doubleBackToExit) private var doubleBackToExit = false
-    @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
     // Kept on this Apple TV, outside profiles and sync (`NuvioBranding`).
     @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = false
     @AppStorage(NuvioBranding.key, store: .standard) private var nuvioBranding = false
-    @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.original.rawValue
+    @AppStorage(NuvioBranding.appIconKey, store: .standard) private var appIcon = NuvioAppIcon.classic.rawValue
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
     @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
@@ -5100,10 +5099,10 @@ private struct AppearanceSettingsView: View {
             }
 
             SettingsGroup(
-                title: L10n.string("appearance_nuvio_android_tv_styling", fallback: "Nuvio Android TV Styling"),
+                title: L10n.string("tvos_appearance_styling", fallback: "Styling"),
                 subtitle: L10n.string(
-                    "appearance_nuvio_android_tv_styling_subtitle",
-                    fallback: "Android TV and desktop appearance options for navigation, animations, and layouts"
+                    "tvos_appearance_styling_subtitle",
+                    fallback: "The Nuvio look, the icon sidebar and the app's icon"
                 )
             ) {
                 SettingsToggleRow(
@@ -5119,25 +5118,14 @@ private struct AppearanceSettingsView: View {
                 .disabled(useTopNavigation)
 
                 SettingsToggleRow(
-                    title: L10n.string("appearance_cw_perish_animation", fallback: "Continue Watching Perish Animation"),
-                    subtitle: L10n.string(
-                        "appearance_cw_perish_animation_subtitle",
-                        fallback: "Dissolve a card into drifting particles when removing it from Continue Watching"
-                    ),
-                    isOn: $continueWatchingPerishAnimation,
-                    accentColor: accentColor
-                )
-
-                SettingsToggleRow(
                     title: L10n.string("tvos_settings_nuvio_branding", fallback: "Nuvio Branding"),
                     subtitle: L10n.string(
-                        "tvos_settings_nuvio_branding_subtitle",
-                        fallback: "The Nuvio app icon, launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV."
+                        "tvos_settings_nuvio_branding_look_subtitle",
+                        fallback: "The Nuvio launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV."
                     ),
                     isOn: $nuvioBranding,
                     accentColor: accentColor
                 )
-                .onChange(of: nuvioBranding) { _, _ in NuvioBranding.applyIcon() }
 
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_seasonal_effects", fallback: "Seasonal Effects"),
@@ -5153,15 +5141,8 @@ private struct AppearanceSettingsView: View {
                     selection: $appIcon,
                     accentColor: accentColor,
                     title: L10n.string("tvos_settings_app_icon", fallback: "App Icon"),
-                    subtitle: nuvioBranding
-                        ? (NuvioAppIcon(rawValue: appIcon) ?? .original).label
-                        : L10n.string(
-                            "tvos_settings_app_icon_branding_off",
-                            fallback: "Turn on Nuvio Branding to use one of the Nuvio icons"
-                        )
+                    subtitle: (NuvioAppIcon(rawValue: appIcon) ?? .classic).label
                 )
-                .disabled(!nuvioBranding)
-                .opacity(nuvioBranding ? 1 : 0.46)
                 .onChange(of: appIcon) { _, _ in NuvioBranding.applyIcon() }
             }
 
@@ -7534,6 +7515,7 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.searchStyle) private var searchStyle = "Netflix"
     @AppStorage(SettingsKey.preferAddonArtworkInSearch) private var preferAddonArtworkInSearch = true
     @AppStorage(SettingsKey.continueWatchingVisible) private var continueWatchingVisible = true
+    @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
     @AppStorage(SettingsKey.continueWatchingLandscape) private var continueWatchingLandscape = false
     @AppStorage(SettingsKey.continueWatchingSort) private var continueWatchingSort = "Default"
     @AppStorage(SettingsKey.upNextFromFurthestEpisode) private var upNextFromFurthestEpisode = true
@@ -7924,6 +7906,18 @@ private struct LayoutDiscoverySettingsView: View {
                         fallback: "Blur episode thumbnails in Continue Watching for episodes you haven't started yet"
                     ),
                     isOn: $continueWatchingBlurNextUp,
+                    accentColor: accentColor
+                )
+                .opacity(continueWatchingVisible ? 1 : 0.46)
+                .disabled(!continueWatchingVisible)
+
+                SettingsToggleRow(
+                    title: L10n.string("layout_dissolve_removed_cards", fallback: "Dissolve Removed Cards"),
+                    subtitle: L10n.string(
+                        "appearance_cw_perish_animation_subtitle",
+                        fallback: "Dissolve a card into drifting particles when removing it from Continue Watching"
+                    ),
+                    isOn: $continueWatchingPerishAnimation,
                     accentColor: accentColor
                 )
                 .opacity(continueWatchingVisible ? 1 : 0.46)
