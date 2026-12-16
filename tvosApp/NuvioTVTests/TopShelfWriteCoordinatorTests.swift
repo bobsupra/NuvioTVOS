@@ -50,4 +50,17 @@ final class TopShelfWriteCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(feed.isEmpty)
     }
+
+    func testMembershipRemovalPublishesBeforeEnrichmentIncludingEmptyFeed() {
+        let old = TopShelfFeed(entries: [
+            TopShelfEntry(contentId: "one", contentType: "movie", title: "One", subtitle: nil, imageURL: nil, progress: nil),
+            TopShelfEntry(contentId: "two", contentType: "movie", title: "Two", subtitle: nil, imageURL: nil, progress: nil)
+        ])
+        XCTAssertTrue(TopShelfFeedStore.membershipRemovesEntries(from: old, to: TopShelfFeed(entries: [])))
+        XCTAssertTrue(TopShelfFeedStore.membershipRemovesEntries(from: old, to: TopShelfFeed(entries: [
+            TopShelfEntry(contentId: "two", contentType: "movie", title: "Two", subtitle: nil, imageURL: nil, progress: nil)
+        ])))
+        XCTAssertFalse(TopShelfFeedStore.membershipRemovesEntries(from: old, to: old))
+        XCTAssertFalse(TopShelfFeedStore.membershipRemovesEntries(from: nil, to: old))
+    }
 }
