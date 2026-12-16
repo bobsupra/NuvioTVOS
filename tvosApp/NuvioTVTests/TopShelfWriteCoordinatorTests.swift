@@ -63,4 +63,13 @@ final class TopShelfWriteCoordinatorTests: XCTestCase {
         XCTAssertFalse(TopShelfFeedStore.membershipRemovesEntries(from: old, to: old))
         XCTAssertFalse(TopShelfFeedStore.membershipRemovesEntries(from: nil, to: old))
     }
+
+    func testDismissalMatchingSupportsWildcardAndExactEpisodes() {
+        let episodeKeys: Set<String> = ["show|1|2"]
+        XCTAssertTrue(ContinueWatchingDismissStore.isDismissed(contentID: "show", season: 1, episode: 2, keys: episodeKeys))
+        XCTAssertFalse(ContinueWatchingDismissStore.isDismissed(contentID: "show", season: 1, episode: 3, keys: episodeKeys))
+        let wildcardKeys: Set<String> = ["show|-1|-1"]
+        XCTAssertTrue(ContinueWatchingDismissStore.isDismissed(contentID: "show", season: 4, episode: 8, keys: wildcardKeys))
+        XCTAssertFalse(ContinueWatchingDismissStore.isDismissed(contentID: "other", season: 4, episode: 8, keys: wildcardKeys))
+    }
 }
