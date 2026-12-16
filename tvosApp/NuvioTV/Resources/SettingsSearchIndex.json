@@ -391,6 +391,15 @@
    "category": "Appearance",
    "group": "tvos_appearance_styling",
    "groupText": "Styling",
+   "keywords": [
+    "christmas",
+    "santa",
+    "hat",
+    "snow",
+    "holiday",
+    "winter",
+    "festive"
+   ],
    "kind": "toggle",
    "pages": [],
    "subtitle": "tvos_settings_seasonal_effects_subtitle",

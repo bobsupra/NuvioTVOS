@@ -127,6 +127,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "settings_nuvio_rail": ["rail", "dock", "navigation"],
     "tvos_settings_custom_poster_url": ["rpdb", "top posters", "pictorium", "artwork"],
     "tvos_settings_nuvio_branding": ["launch screen", "splash", "logo"],
+    "tvos_settings_seasonal_effects": ["christmas", "santa", "hat", "snow", "holiday", "winter", "festive"],
     "tvos_settings_double_back_to_exit": ["quit", "exit app", "confirm exit"],
     # Layout & Discovery
     "tvos_layout_layout": ["home screen", "grid view", "modern", "compact"],
