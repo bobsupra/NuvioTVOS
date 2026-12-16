@@ -659,7 +659,118 @@ struct DetailsNavigationContextTransition {
     }
 }
 
+enum TopShelfContinueWatchingResumeSelection: Equatable {
+    case resume(Double?)
+    case openDetails
+
+    private struct Candidate {
+        let timestamp: Date
+        let position: Double
+        let isComplete: Bool
+        let priority: Int
+    }
+
+    static func select(
+        item: ContinueWatchingItem,
+        remoteRecords: [WatchProgressRecord],
+        localRecords: [WatchProgressRecord]
+    ) -> Self {
+        var candidates = [Candidate]()
+        let itemKeys = Set(LastPlaybackStreamStore.candidateKeys(for: item.meta.id, meta: item.meta))
+
+        if !item.isUpNextEntry,
+           let candidate = makeCandidate(
+               position: item.position,
+               duration: item.duration,
+               timestamp: item.lastWatchedAt,
+               priority: 0
+           ) {
+            candidates.append(candidate)
+        }
+
+        for record in remoteRecords where matches(record, item: item, itemKeys: itemKeys) {
+            guard !item.isUpNextEntry || record.lastWatchedAt >= item.lastWatchedAt else { continue }
+            if let candidate = makeCandidate(
+                position: record.position,
+                duration: record.duration,
+                timestamp: record.lastWatchedAt,
+                priority: 1
+            ) {
+                candidates.append(candidate)
+            }
+        }
+
+        for record in localRecords where matches(record, item: item, itemKeys: itemKeys) {
+            guard !item.isUpNextEntry || record.lastWatchedAt >= item.lastWatchedAt else { continue }
+            if let candidate = makeCandidate(
+                position: record.position,
+                duration: record.duration,
+                timestamp: record.lastWatchedAt,
+                priority: 2
+            ) {
+                candidates.append(candidate)
+            }
+        }
+
+        guard let newest = candidates.max(by: { lhs, rhs in
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp < rhs.timestamp }
+            if lhs.isComplete != rhs.isComplete { return !lhs.isComplete && rhs.isComplete }
+            return lhs.priority < rhs.priority
+        }) else {
+            return .resume(nil)
+        }
+
+        return newest.isComplete ? .openDetails : .resume(newest.position)
+    }
+
+    private static func makeCandidate(
+        position: Double,
+        duration: Double,
+        timestamp: Date,
+        priority: Int
+    ) -> Candidate? {
+        guard position.isFinite,
+              position > 0,
+              duration.isFinite,
+              duration >= 0,
+              timestamp.timeIntervalSince1970.isFinite else { return nil }
+
+        let isComplete = duration > 0
+            && position / duration >= WatchProgressLedger.completionFraction
+        let resumePosition = duration > 0
+            ? min(max(position, 0), max(duration - 5, 0))
+            : max(0, position)
+        return Candidate(
+            timestamp: timestamp,
+            position: resumePosition,
+            isComplete: isComplete,
+            priority: priority
+        )
+    }
+
+    private static func matches(
+        _ record: WatchProgressRecord,
+        item: ContinueWatchingItem,
+        itemKeys: Set<String>
+    ) -> Bool {
+        let recordKeys = Set(LastPlaybackStreamStore.candidateKeys(for: record.contentId))
+        guard !itemKeys.isDisjoint(with: recordKeys), record.isSeries == item.meta.isSeries else { return false }
+
+        if item.meta.isSeries {
+            guard let episode = item.episodeNumbers else { return false }
+            return record.season == episode.season && record.episode == episode.episode
+        }
+        return (record.season == nil || record.season == 0)
+            && (record.episode == nil || record.episode == 0)
+    }
+}
+
 struct ContentView: View {
+    private enum ContinueWatchingResumePositionMode: Sendable {
+        case currentItem
+        case explicit(Double?)
+    }
+
     private enum DetailsBackDestination {
         case details(DetailsNavigationEntry)
         case personBrowse(TmdbPersonMetadata)
@@ -774,6 +885,8 @@ struct ContentView: View {
     @State private var resolvingContinueWatchingItem: ContinueWatchingItem?
     @State private var continueWatchingLoadingMessage: String = L10n.string("player_searching_sources", fallback: "Searching sources…")
     @State private var continueWatchingPlaybackTask: Task<Void, Never>?
+    @State private var isRefreshingTopShelfResumeProgress = false
+    @State private var topShelfResumeRequestGeneration: UInt = 0
     @State private var pendingDeepLinkURL: URL?
     /// Details title to restore when leaving a production company browse.
     @State private var productionBrowseReturn: DetailsNavigationEntry?
@@ -989,6 +1102,7 @@ struct ContentView: View {
         // Apply selected app language (locale + L10n catalog) and refresh UI on change.
         .appliesAppLocale()
         .onChange(of: profileViewModel.activeProfile?.id) { _, newID in
+            cancelTopShelfResumeProgressRefresh()
             AppLocaleManager.shared.reloadFromProfileStore()
             AppFontManager.shared.reloadFromProfileStore()
             if newID != nil, activeScreen == .main {
@@ -1005,6 +1119,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: selectedTab) { oldTab, tab in
+            cancelTopShelfResumeProgressRefresh()
             partySourceNavigationRevision &+= 1
             // CloudStream searches stop once the search screen is left: nobody waits for them (CS3Bridge).
             if oldTab == .search, tab != .search { CS3Runtime.shared.stop([.search]) }
@@ -1020,6 +1135,7 @@ struct ContentView: View {
             }
         }
         .onChange(of: activeScreen) { oldScreen, newScreen in
+            if oldScreen != newScreen { cancelTopShelfResumeProgressRefresh() }
             TVHomeDebugTrace.log("app.activeScreen changed from \(oldScreen) to \(newScreen)")
             // A title opened from the search screen covers it: its CloudStream searches stop too.
             if oldScreen == .main, newScreen != .main, selectedTab == .search { CS3Runtime.shared.stop([.search]) }
@@ -1276,6 +1392,7 @@ struct ContentView: View {
         // Revoke transient Party work before a privacy gate, even if the selected ID stays equal.
         watchPartyOwner.invalidateContext()
 
+        cancelTopShelfResumeProgressRefresh()
         continueWatchingPlaybackTask?.cancel()
         continueWatchingPlaybackTask = nil
         isResolvingContinueWatchingStream = false
@@ -1422,6 +1539,7 @@ struct ContentView: View {
     /// tears the overlay down, so Player's `onDisappear` cleanup still runs.
     private func dismissOverlay() {
         if isResolvingContinueWatchingStream {
+            cancelTopShelfResumeProgressRefresh()
             PlaybackStartupTiming.cancel(token: continueWatchingStartupBenchmarkToken)
             continueWatchingStartupBenchmarkToken = nil
             continueWatchingPlaybackTask?.cancel()
@@ -1654,6 +1772,161 @@ struct ContentView: View {
             .first { $0.meta.id == id } ?? stored
     }
 
+    private func cancelTopShelfResumeProgressRefresh() {
+        guard isRefreshingTopShelfResumeProgress else { return }
+        topShelfResumeRequestGeneration &+= 1
+        continueWatchingPlaybackTask?.cancel()
+        continueWatchingPlaybackTask = nil
+        isRefreshingTopShelfResumeProgress = false
+        isResolvingContinueWatchingStream = false
+        resolvingContinueWatchingItem = nil
+    }
+
+    private func resumeTopShelfContinueWatching(_ initialItem: ContinueWatchingItem, shelfID: String) {
+        cancelTopShelfResumeProgressRefresh()
+
+        guard !ContinueWatchingDismissStore.isDismissed(initialItem) else {
+            withAnimation(.easeInOut(duration: 0.28)) {
+                openDetailsRoot(id: initialItem.meta.id, type: initialItem.meta.type)
+            }
+            return
+        }
+
+        guard let profileID = profileViewModel.activeProfile?.id,
+              TraktSettingsStore.watchProgressSource(in: ProfileSettings.store(for: profileID)) == .nuvioSync,
+              NuvioSyncManager.watchStateSyncEnabled(for: profileID) else {
+            resumePlayback(initialItem)
+            return
+        }
+
+        PlaybackStartupTiming.cancel(token: continueWatchingStartupBenchmarkToken)
+        continueWatchingStartupBenchmarkToken = nil
+        continueWatchingPlaybackTask?.cancel()
+        continueWatchingPlaybackTask = nil
+        topShelfResumeRequestGeneration &+= 1
+        let requestGeneration = topShelfResumeRequestGeneration
+        let requestedScreen = activeScreen
+        let requestedTab = selectedTab
+        isRefreshingTopShelfResumeProgress = true
+        isResolvingContinueWatchingStream = true
+        resolvingContinueWatchingItem = initialItem
+        continueWatchingLoadingMessage = L10n.string(
+            "player_checking_latest_progress",
+            fallback: "Checking latest progress…"
+        )
+
+        continueWatchingPlaybackTask = Task { @MainActor in
+            let remoteRecords = await syncManager.pullTopShelfResumeWatchProgress(profileId: profileID)
+
+            guard !Task.isCancelled,
+                  topShelfResumeRequestGeneration == requestGeneration else { return }
+
+            guard profileViewModel.activeProfile?.id == profileID,
+                  ProfileSettings.activeProfileID == profileID,
+                  activeScreen == requestedScreen,
+                  selectedTab == requestedTab else {
+                cancelTopShelfResumeProgressRefresh()
+                return
+            }
+
+            guard TraktSettingsStore.watchProgressSource(in: ProfileSettings.store(for: profileID)) == .nuvioSync else {
+                finishTopShelfResumeProgressRefresh()
+                if let currentItem = Self.continueWatchingItem(forShelfID: shelfID),
+                   !ContinueWatchingDismissStore.isDismissed(currentItem) {
+                    resumePlayback(currentItem)
+                }
+                return
+            }
+
+            guard let currentItem = Self.continueWatchingItem(forShelfID: shelfID),
+                  currentItem.meta.id == shelfID,
+                  !ContinueWatchingDismissStore.isDismissed(currentItem) else {
+                finishTopShelfResumeProgressRefresh()
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    openDetailsRoot(id: initialItem.meta.id, type: initialItem.meta.type)
+                }
+                return
+            }
+
+            let remoteSnapshot = remoteRecords ?? []
+            let (selection, localRecords) = await Task.detached(priority: .userInitiated) {
+                let localRecords = WatchProgressLedger.records(profileId: profileID)
+                return (
+                    TopShelfContinueWatchingResumeSelection.select(
+                        item: currentItem,
+                        remoteRecords: remoteSnapshot,
+                        localRecords: localRecords
+                    ),
+                    localRecords
+                )
+            }.value
+            guard !Task.isCancelled,
+                  topShelfResumeRequestGeneration == requestGeneration else { return }
+
+            guard profileViewModel.activeProfile?.id == profileID,
+                  ProfileSettings.activeProfileID == profileID,
+                  activeScreen == requestedScreen,
+                  selectedTab == requestedTab else {
+                cancelTopShelfResumeProgressRefresh()
+                return
+            }
+            guard let latestItem = Self.continueWatchingItem(forShelfID: shelfID),
+                  latestItem.meta.id == shelfID,
+                  !ContinueWatchingDismissStore.isDismissed(latestItem) else {
+                finishTopShelfResumeProgressRefresh()
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    openDetailsRoot(id: initialItem.meta.id, type: initialItem.meta.type)
+                }
+                return
+            }
+            let finalSelection: TopShelfContinueWatchingResumeSelection
+            if latestItem.isContentEqual(to: currentItem) {
+                finalSelection = selection
+            } else {
+                finalSelection = await Task.detached(priority: .userInitiated) {
+                    TopShelfContinueWatchingResumeSelection.select(
+                        item: latestItem,
+                        remoteRecords: remoteSnapshot,
+                        localRecords: localRecords
+                    )
+                }.value
+            }
+            guard !Task.isCancelled,
+                  topShelfResumeRequestGeneration == requestGeneration else { return }
+            guard profileViewModel.activeProfile?.id == profileID,
+                  ProfileSettings.activeProfileID == profileID,
+                  activeScreen == requestedScreen,
+                  selectedTab == requestedTab else {
+                cancelTopShelfResumeProgressRefresh()
+                return
+            }
+            guard !ContinueWatchingDismissStore.isDismissed(latestItem) else {
+                finishTopShelfResumeProgressRefresh()
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    openDetailsRoot(id: initialItem.meta.id, type: initialItem.meta.type)
+                }
+                return
+            }
+            finishTopShelfResumeProgressRefresh()
+
+            switch finalSelection {
+            case .resume(let seconds):
+                resumePlayback(latestItem, resumePositionMode: .explicit(seconds))
+            case .openDetails:
+                withAnimation(.easeInOut(duration: 0.28)) {
+                    openDetailsRoot(id: latestItem.meta.id, type: latestItem.meta.type)
+                }
+            }
+        }
+    }
+
+    private func finishTopShelfResumeProgressRefresh() {
+        isRefreshingTopShelfResumeProgress = false
+        continueWatchingPlaybackTask = nil
+        isResolvingContinueWatchingStream = false
+        resolvingContinueWatchingItem = nil
+    }
+
     /// Handles Top Shelf, `nuvio://` / `nuvio-tv://` title open, and
     /// `stremio://` add-on install deep links. Deferred while login/profile gate
     /// is up so Top Shelf cold-launch still works.
@@ -1717,7 +1990,7 @@ struct ContentView: View {
 
         if host == "continue-watching" || pathParts.first == "continue-watching",
            let item = Self.continueWatchingItem(forShelfID: id) {
-            resumePlayback(item)
+            resumeTopShelfContinueWatching(item, shelfID: id)
             return
         }
 
@@ -2193,6 +2466,18 @@ struct ContentView: View {
         return isWatched ? nil : fallback()
     }
 
+    private func selectedResumePosition(
+        for item: ContinueWatchingItem,
+        mode: ContinueWatchingResumePositionMode
+    ) -> Double? {
+        switch mode {
+        case .currentItem:
+            return Self.resumePosition(for: item)
+        case .explicit(let seconds):
+            return seconds
+        }
+    }
+
     private static func seasonSortKey(_ season: Int) -> Int {
         season <= 0 ? Int.max : season
     }
@@ -2203,14 +2488,21 @@ struct ContentView: View {
     ///
     /// `startFromBeginning` plays the same episode with no resume point, for the
     /// card menu's "Start from beginning".
-    private func resumePlayback(_ item: ContinueWatchingItem, startFromBeginning: Bool = false) {
+    private func resumePlayback(
+        _ item: ContinueWatchingItem,
+        startFromBeginning: Bool = false,
+        resumePositionMode: ContinueWatchingResumePositionMode = .currentItem
+    ) {
         continueWatchingPlaybackTask?.cancel()
         continueWatchingPlaybackTask = nil
+        topShelfResumeRequestGeneration &+= 1
+        isRefreshingTopShelfResumeProgress = false
         isResolvingContinueWatchingStream = false
 
         let item = RemoteTrackingState.isProgressSourceAuthenticated
             ? (TraktProgressService.currentContinueWatchingItem(for: item.meta) ?? item)
             : item
+        let selectedResumePositionMode = startFromBeginning ? .explicit(nil) : resumePositionMode
 
         let profileId = profileViewModel.activeProfile?.id
         let profileStore = ProfileSettings.store(for: profileId)
@@ -2222,7 +2514,7 @@ struct ContentView: View {
         // Start from beginning deliberately keeps its existing
         // direct/resolve path so it still starts at zero.
         if !startFromBeginning, !smartStreamSelection, !reuseLastLink {
-            playContinueWatchingManually(item)
+            playContinueWatchingManually(item, resumePositionMode: selectedResumePositionMode)
             return
         }
 
@@ -2263,7 +2555,7 @@ struct ContentView: View {
                     meta: item.meta,
                     subtitle: item.episodeSubtitle ?? "",
                     externalSubtitles: [],
-                    resumeFrom: startFromBeginning ? nil : Self.resumePosition(for: item),
+                    resumeFrom: selectedResumePosition(for: item, mode: selectedResumePositionMode),
                     httpHeaders: httpHeaders,
                     // The saved link is the resolved one, which matches no source, so
                     // without this the player's Sources panel can't mark the source playing.
@@ -2282,7 +2574,7 @@ struct ContentView: View {
 
         // If no cached stream is available and Auto Select Stream is off, open manual picker
         if !startFromBeginning, !smartStreamSelection {
-            playContinueWatchingManually(item)
+            playContinueWatchingManually(item, resumePositionMode: selectedResumePositionMode)
             return
         }
 
@@ -2335,7 +2627,7 @@ struct ContentView: View {
                     meta: item.meta,
                     subtitle: prepared.subtitleLine,
                     externalSubtitles: prepared.subtitles,
-                    resumeFrom: startFromBeginning ? nil : Self.resumePosition(for: item),
+                    resumeFrom: selectedResumePosition(for: item, mode: selectedResumePositionMode),
                     httpHeaders: prepared.httpHeaders,
                     filename: prepared.filename,
                     videoSize: prepared.videoSize,
@@ -2362,7 +2654,7 @@ struct ContentView: View {
                     resolvingContinueWatchingItem = nil
                     reopenStreamPickerOnDetails = true
                     reopenStreamPickerEpisode = context.current ?? Self.manualPlaybackEpisode(for: item)
-                    reopenStreamPickerResumePosition = startFromBeginning ? nil : Self.resumePosition(for: item)
+                    reopenStreamPickerResumePosition = selectedResumePosition(for: item, mode: selectedResumePositionMode)
                     openDetailsRoot(id: item.meta.id, type: item.meta.type, collectionContext: provenance)
                 }
             }
@@ -2373,14 +2665,18 @@ struct ContentView: View {
     /// card would resume, so the user chooses the source by hand instead of
     /// taking the smart-selected one that pressing the card plays. The resume
     /// point still applies — Details' play path looks it up per episode.
-    private func playContinueWatchingManually(_ item: ContinueWatchingItem) {
+    private func playContinueWatchingManually(
+        _ item: ContinueWatchingItem,
+        resumePositionMode: ContinueWatchingResumePositionMode = .currentItem
+    ) {
         let episode = Self.manualPlaybackEpisode(for: item)
         let targetId = item.meta.id.lowercased().hasPrefix("cloud:") ? item.meta.streamId : item.meta.id
+        let resumePosition = selectedResumePosition(for: item, mode: resumePositionMode)
         withAnimation(.easeInOut(duration: 0.28)) {
             continueWatchingMenuItem = nil
             reopenStreamPickerOnDetails = true
             reopenStreamPickerEpisode = episode
-            reopenStreamPickerResumePosition = Self.resumePosition(for: item)
+            reopenStreamPickerResumePosition = resumePosition
             openDetailsRoot(
                 id: targetId, type: item.meta.type,
                 collectionContext: collectionContext(id: targetId, type: item.meta.type, resuming: true)
