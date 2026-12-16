@@ -179,6 +179,25 @@ final class SurpriseMeAITests: XCTestCase {
         }
     }
 
+    func testAIMLAPIClaudeHaikuRequestOmitsTemperature() throws {
+        for model in SurpriseMeAIProvider.aimlApi.suggestedModels.map(\.id) {
+            let request = try XCTUnwrap(SurpriseMeAI.request(
+                for: "hi", configuration: SurpriseMeAIConfiguration(provider: .aimlApi, apiKey: "k", model: model)
+            ))
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            if model == "anthropic/claude-haiku-5.5" {
+                XCTAssertNil(body["temperature"])
+            } else {
+                XCTAssertEqual(body["temperature"] as? Double, 0.9)
+            }
+        }
+        let openRouter = try XCTUnwrap(SurpriseMeAI.request(
+            for: "hi", configuration: SurpriseMeAIConfiguration(provider: .openRouter, apiKey: "k", model: "anthropic/claude-haiku-4.5")
+        ))
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(openRouter.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["temperature"] as? Double, 0.9)
+    }
+
     func testAIMLAPIUsesItsOwnModelsAndChatAnswers() {
         XCTAssertEqual(SurpriseMeAIProvider(rawValue: "AI/ML API"), .aimlApi)
         XCTAssertEqual(SurpriseMeAIConfiguration.normalizedModel(nil, for: .aimlApi), "alibaba/qwen3.8-flash")
