@@ -210,6 +210,23 @@ final class SettingsAssistantTests: XCTestCase {
         defaults.set("an-old-model", forKey: SettingsKey.settingsAssistantModel)
         XCTAssertEqual(SettingsAssistantSettings.configuration(defaults: defaults).model, SurpriseMeAIProvider.gemini.defaultModel)
     }
+
+    func testAIMLAPIAsksItsOwnChatEndpoint() throws {
+        let request = try XCTUnwrap(SettingsAssistantPrompt.request(
+            for: "hi", configuration: SurpriseMeAIConfiguration(provider: .aimlApi, apiKey: "k", model: "alibaba/qwen3.8-flash")
+        ))
+        XCTAssertEqual(request.url?.absoluteString, "https://api.aimlapi.com/v1/chat/completions")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer k")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+        XCTAssertEqual(body["model"] as? String, "alibaba/qwen3.8-flash")
+        XCTAssertEqual(body["temperature"] as? Double, 0.2)
+
+        let haiku = try XCTUnwrap(SettingsAssistantPrompt.request(
+            for: "hi", configuration: SurpriseMeAIConfiguration(provider: .aimlApi, apiKey: "k", model: "anthropic/claude-haiku-5.5")
+        ))
+        let haikuBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(haiku.httpBody)) as? [String: Any])
+        XCTAssertNil(haikuBody["temperature"])
+    }
 }
 
 /// Answers the guide store's requests by file name; an unknown file fails like no connection.
