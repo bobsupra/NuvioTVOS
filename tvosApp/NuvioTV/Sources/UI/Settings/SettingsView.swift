@@ -5136,6 +5136,7 @@ private struct AppearanceSettingsView: View {
                     isOn: $seasonalEffects,
                     accentColor: accentColor
                 )
+                .onChange(of: seasonalEffects) { _, _ in NuvioBranding.applyIcon() }
 
                 SettingsAppIconRow(
                     selection: $appIcon,

@@ -257,6 +257,22 @@ final class NuvioBrandingTests: XCTestCase {
         XCTAssertNil(LaunchSplashOverlay.symbolColours(for: .classic))
     }
 
+    func testWantedIconNameFollowsIconAndSeasonalHat() {
+        XCTAssertNil(NuvioBranding.wantedIconName(appIcon: .classic, seasonalHat: false))
+        XCTAssertEqual(
+            NuvioBranding.wantedIconName(appIcon: .classic, seasonalHat: true),
+            NuvioBranding.brandSeasonalIconName
+        )
+        XCTAssertEqual(
+            NuvioBranding.wantedIconName(appIcon: .liquidGlass, seasonalHat: false),
+            "NuvioIconLiquidGlass"
+        )
+        XCTAssertEqual(
+            NuvioBranding.wantedIconName(appIcon: .liquidGlass, seasonalHat: true),
+            "NuvioIconLiquidGlassSeasonal"
+        )
+    }
+
     func testEveryNuvioIconIsBuiltAsAnAlternateIcon() {
         // The asset catalog compiler lists each alternate icon it built here,
         // from ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES in Project.swift:
@@ -268,7 +284,11 @@ final class NuvioBrandingTests: XCTestCase {
         case let byName as [String: Any]: built = Set(byName.keys)
         default: built = []
         }
-        XCTAssertEqual(built, Set(NuvioAppIcon.allCases.compactMap(\.homeScreenIconName)))
+        let expected = Set(
+            NuvioAppIcon.allCases.compactMap(\.homeScreenIconName)
+            + NuvioAppIcon.allCases.map(\.seasonalHomeScreenIconName)
+        )
+        XCTAssertEqual(built, expected)
         // The app's own icon stays the primary one.
         let primary = icons?["CFBundlePrimaryIcon"]
         XCTAssertNotNil(primary)

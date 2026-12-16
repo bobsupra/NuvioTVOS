@@ -19,6 +19,8 @@ enum NuvioBranding {
     static let appIconKey = "nuvio.tv.device.appIcon.v2"
     /// Where the icon was stored while App Icon depended on the switch.
     static let legacyAppIconKey = "nuvio.tv.device.appIcon"
+    /// Alternate primary watermark icon wearing the Christmas hat in season.
+    static let brandSeasonalIconName = "BrandIconSeasonal"
 
     /// App Icon used to work only while Nuvio Branding was on. The first launch without that
     /// rule keeps the icon that was showing: the app's own icon where the switch was off, the
@@ -40,13 +42,18 @@ enum NuvioBranding {
         NuvioAppIcon(rawValue: UserDefaults.standard.string(forKey: appIconKey) ?? "") ?? .classic
     }
 
-    /// Puts the Home Screen icon in line with the chosen icon. tvOS shows its
-    /// own notice when the icon changes.
+    static func wantedIconName(appIcon: NuvioAppIcon, seasonalHat: Bool) -> String? {
+        seasonalHat ? appIcon.seasonalHomeScreenIconName : appIcon.homeScreenIconName
+    }
+
+    /// Puts the Home Screen icon in line with the chosen icon and Seasonal Effects.
+    /// tvOS shows its own notice when the icon changes.
     @MainActor
-    static func applyIcon() {
+    static func applyIcon(date: Date = Date()) {
         let app = UIApplication.shared
         guard app.supportsAlternateIcons else { return }
-        let wanted = appIcon.homeScreenIconName
+        let seasonalHat = NuvioSeason.showsHat(enabled: NuvioSeason.isEnabled(), date: date)
+        let wanted = wantedIconName(appIcon: appIcon, seasonalHat: seasonalHat)
         guard app.alternateIconName != wanted else { return }
         app.setAlternateIconName(wanted) { error in
             if let error {
@@ -104,6 +111,11 @@ enum NuvioAppIcon: String, CaseIterable, Identifiable {
 
     /// What `setAlternateIconName` takes for this icon: nil for the app's own, the primary icon.
     var homeScreenIconName: String? { self == .classic ? nil : alternateIconName }
+
+    /// What `setAlternateIconName` takes while Seasonal Effects wears the hat.
+    var seasonalHomeScreenIconName: String {
+        self == .classic ? NuvioBranding.brandSeasonalIconName : "\(alternateIconName)Seasonal"
+    }
 
     var previewImageName: String { "NuvioIconPreview\(assetSuffix)" }
 }
@@ -193,7 +205,9 @@ struct LaunchSplashOverlay: View {
     }
 
     @State private var visible = true
+    @State private var hasAppliedLaunchIcon = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     /// Read once: the splash belongs to this launch.
     private let nuvioBranding = NuvioBranding.isOn
     private let icon = NuvioBranding.appIcon
@@ -377,8 +391,9 @@ struct LaunchSplashOverlay: View {
     private static let wordmarkOffsetX: CGFloat = -151
 
     var body: some View {
-        if visible {
-            Group {
+        Group {
+            if visible {
+                Group {
                 switch kind {
                 case .logoAnimation:
                     ZStack {
@@ -437,6 +452,15 @@ struct LaunchSplashOverlay: View {
                 }
                 if waitedForApp { try? await Task.sleep(for: LaunchSplashGate.settleAfterCover) }
                 withAnimation(.easeOut(duration: 0.35)) { visible = false }
+                try? await Task.sleep(for: .milliseconds(400))
+                hasAppliedLaunchIcon = true
+                NuvioBranding.applyIcon()
+            }
+        }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, hasAppliedLaunchIcon {
+                NuvioBranding.applyIcon()
             }
         }
     }
