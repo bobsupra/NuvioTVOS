@@ -15,7 +15,7 @@ Filters along the top:
 "No matching titles": "Try changing or clearing your filters."
 
 ## Year Recap
-At the top of the Library: the year's **Recap** ("Movies, Series & Live TV"), your year in review in slides:
+Open **Watch Recap** in Settings › Account & Profiles for your year in review in slides:
 - **Total watch time** across movies, episodes and Live TV.
 - **#1 Series of the Year** and **#1 Movie of the Year**, with how many shows, episodes and movies you watched.
 - **Your Top Genres**, **Live TV & Broadcasts** (top channels, categories and programmes).
