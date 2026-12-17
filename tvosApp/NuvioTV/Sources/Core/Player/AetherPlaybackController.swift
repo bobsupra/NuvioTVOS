@@ -8,7 +8,6 @@ import ImageIO
 import CryptoKit
 import AetherEngine
 import AetherEngineSMB
-import SwiftAssRenderer
 
 @MainActor
 private final class SceneFrameAnalysisResultBox {
@@ -69,14 +68,14 @@ final class AetherSubtitleOverlayState: ObservableObject {
     private(set) var sourceTime: Double = 0
     @Published private(set) var nativeVideoRect: CGRect?
     @Published private(set) var fillPictureArea: CGRect?
-    @Published private(set) var assRenderer: AssSubtitlesRenderer?
+    @Published private(set) var assRenderer: LibassSubtitleRenderer?
     @Published private(set) var isASSActive = false
-    @Published private(set) var secondaryASSRenderer: AssSubtitlesRenderer?
+    @Published private(set) var secondaryASSRenderer: LibassSubtitleRenderer?
     @Published private(set) var isSecondaryASSActive = false
     let assReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
     let secondaryASSReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
-    var onASSCanvasSizeChanged: ((AssSubtitlesRenderer) -> Void)?
-    var onSecondaryASSCanvasSizeChanged: ((AssSubtitlesRenderer) -> Void)?
+    var onASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
+    var onSecondaryASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
 
     /// Whether each channel's cues shift by `subtitleDelaySeconds`.
     /// On-device generated captions are already aligned to decoded audio and ignore manual offset.
@@ -146,12 +145,12 @@ final class AetherSubtitleOverlayState: ObservableObject {
         fillPictureArea = area
     }
 
-    func updateASS(renderer: AssSubtitlesRenderer?, isActive: Bool) {
+    func updateASS(renderer: LibassSubtitleRenderer?, isActive: Bool) {
         assRenderer = renderer
         isASSActive = isActive
     }
 
-    func updateSecondaryASS(renderer: AssSubtitlesRenderer?, isActive: Bool) {
+    func updateSecondaryASS(renderer: LibassSubtitleRenderer?, isActive: Bool) {
         secondaryASSRenderer = renderer
         isSecondaryASSActive = isActive
     }
@@ -4632,11 +4631,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         self.engine = resolvedEngine
         super.init(nibName: nil, bundle: nil)
-        subtitleOverlayState.onASSCanvasSizeChanged = { [weak self] renderer in
-            self?.assCoordinator.canvasDidChange(for: renderer)
+        subtitleOverlayState.onASSCanvasSizeChanged = { [weak self] renderer, size, scale in
+            self?.assCoordinator.canvasDidChange(for: renderer, size: size, scale: scale)
         }
-        subtitleOverlayState.onSecondaryASSCanvasSizeChanged = { [weak self] renderer in
-            self?.secondaryASSCoordinator.canvasDidChange(for: renderer)
+        subtitleOverlayState.onSecondaryASSCanvasSizeChanged = { [weak self] renderer, size, scale in
+            self?.secondaryASSCoordinator.canvasDidChange(for: renderer, size: size, scale: scale)
         }
         assCoordinator.onRendererChanged = { [weak self] renderer in
             guard let self else { return }

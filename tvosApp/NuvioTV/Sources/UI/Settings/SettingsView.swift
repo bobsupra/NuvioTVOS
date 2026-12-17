@@ -5347,6 +5347,72 @@ private struct SettingsCategoryPillBackground: ViewModifier {
     }
 }
 
+/// Settings > Account > Remember Last Profile and Choose Profile on Return. Remember Last Profile
+/// opens the last profile when Nuvio starts or comes back. Choose Profile on Return overrides it
+/// and asks who's watching each time, except on the first return after an external player that
+/// Nuvio opened.
+enum ProfileStartupSettings {
+    static let remembersLastProfileByDefault = true
+    static let choosesOnReturnByDefault = false
+
+    /// Remember Last Profile when the standard defaults hold no value: the one an older build
+    /// saved in the active profile's settings, or else the default. The app and Settings both
+    /// use it, so the switch shows what the app does.
+    static func remembersLastProfileFallback(in profileSettings: UserDefaults) -> Bool {
+        (profileSettings.object(forKey: SettingsKey.profileAutoSelectLast) as? Bool)
+            ?? remembersLastProfileByDefault
+    }
+
+    /// Choose Profile on Return when the standard defaults hold no value, as above.
+    static func choosesOnReturnFallback(in profileSettings: UserDefaults) -> Bool {
+        (profileSettings.object(forKey: SettingsKey.profileRequireSelectionAfterBackground) as? Bool)
+            ?? choosesOnReturnByDefault
+    }
+
+    /// Remember Last Profile's switch is on only while it applies, since Choose Profile on Return
+    /// overrides it.
+    static func showsRemembersLastProfile(remembers: Bool, choosesOnReturn: Bool) -> Bool {
+        remembers && !choosesOnReturn
+    }
+
+    /// What Remember Last Profile's switch stores. Turning it on also turns Choose Profile on
+    /// Return off, which would otherwise override it.
+    static func settingRemembersLastProfile(
+        _ on: Bool,
+        choosesOnReturn: Bool
+    ) -> (remembers: Bool, choosesOnReturn: Bool) {
+        (on, on ? false : choosesOnReturn)
+    }
+
+    /// Whether a launch opens the last profile, before the checks for a PIN and for real profiles.
+    /// With Choose Profile on Return, only on the first return after an external player.
+    static func opensLastProfileAtLaunch(
+        remembers: Bool,
+        choosesOnReturn: Bool,
+        returnsFromExternalPlayer: Bool
+    ) -> Bool {
+        choosesOnReturn ? returnsFromExternalPlayer : remembers
+    }
+
+    /// Whether coming back from the background shows Who's Watching. Choose Profile on Return
+    /// asks, except on the first return after an external player. Otherwise, with Remember Last
+    /// Profile or after that external player, a profile without a PIN opens straight away and
+    /// one with a PIN opens after less than `pinGracePeriod` away. No active profile (nil)
+    /// counts as one with a PIN.
+    static func asksAfterBackground(
+        remembers: Bool,
+        choosesOnReturn: Bool,
+        returnsFromExternalPlayer: Bool,
+        pinProtected: Bool?,
+        awayFor: TimeInterval,
+        pinGracePeriod: TimeInterval
+    ) -> Bool {
+        if choosesOnReturn && !returnsFromExternalPlayer { return true }
+        guard remembers || choosesOnReturn else { return true }
+        return (pinProtected ?? true) && awayFor >= pinGracePeriod
+    }
+}
+
 private struct AccountSettingsView: View {
     let accentColor: Color
     @Environment(\.settingsPlace) private var settingsPlace
@@ -5365,9 +5431,33 @@ private struct AccountSettingsView: View {
     let onPresentPin: (ProfilePinSheetMode) -> Void
 
     @AppStorage(SettingsKey.profileName) private var profileName = "Nuvio User"
-    @AppStorage(SettingsKey.profileAutoSelectLast, store: .standard) private var autoSelectLastProfile = true
+    // Without a standard value, the same fallback the app reads (`ProfileStartupSettings`).
+    @AppStorage(SettingsKey.profileAutoSelectLast, store: .standard)
+    private var autoSelectLastProfile = ProfileStartupSettings.remembersLastProfileFallback(in: ProfileSettings.current)
     @AppStorage(SettingsKey.profileRequireSelectionAfterBackground, store: .standard)
-    private var requireProfileSelectionAfterBackground = false
+    private var requireProfileSelectionAfterBackground = ProfileStartupSettings.choosesOnReturnFallback(in: ProfileSettings.current)
+
+    /// On only while Remember Last Profile applies. Turning it on turns Choose Profile on Return
+    /// off, which would otherwise override it.
+    private var remembersLastProfileBinding: Binding<Bool> {
+        Binding(
+            get: {
+                ProfileStartupSettings.showsRemembersLastProfile(
+                    remembers: autoSelectLastProfile,
+                    choosesOnReturn: requireProfileSelectionAfterBackground
+                )
+            },
+            set: { on in
+                let stored = ProfileStartupSettings.settingRemembersLastProfile(
+                    on, choosesOnReturn: requireProfileSelectionAfterBackground
+                )
+                autoSelectLastProfile = stored.remembers
+                if requireProfileSelectionAfterBackground != stored.choosesOnReturn {
+                    requireProfileSelectionAfterBackground = stored.choosesOnReturn
+                }
+            }
+        )
+    }
     @AppStorage(SettingsKey.accountSyncWatchState) private var syncWatchState = true
     @AppStorage(SettingsKey.iCloudSyncEnabled, store: .standard) private var iCloudSyncEnabled = false
     @ObservedObject private var iCloudSyncManager = ICloudSettingsSyncManager.shared
@@ -5519,7 +5609,7 @@ private struct AccountSettingsView: View {
                         "advanced_remember_last_profile_subtitle",
                         fallback: "Remember last selected profile at startup"
                     ),
-                    isOn: $autoSelectLastProfile,
+                    isOn: remembersLastProfileBinding,
                     accentColor: accentColor
                 )
                 .settingsLeaf(.adv, section: "STARTUP")
@@ -5531,7 +5621,7 @@ private struct AccountSettingsView: View {
                     ),
                     subtitle: L10n.string(
                         "profile_select_on_return_subtitle",
-                        fallback: "Ask who's watching whenever Nuvio returns from the background"
+                        fallback: "Ask who's watching each time Nuvio opens or returns, instead of opening the last profile"
                     ),
                     isOn: $requireProfileSelectionAfterBackground,
                     accentColor: accentColor
@@ -22743,10 +22833,10 @@ private struct LicensesAttributionsSheet: View {
             license: "LGPL-2.1-or-later; dav1d BSD-2; zimg WTFPL"
         ),
         LicenseEntry(
-            id: "swift-ass-renderer",
-            title: "SwiftAssRenderer 1.3.1",
-            body: "Renders authored ASS/SSA subtitles during AetherEngine playback. Source: github.com/mihai8804858/swift-ass-renderer.",
-            license: "MIT (renderer); libass ISC"
+            id: "swift-libass",
+            title: "SwiftLibass 1.5.0 (libass 0.17.3)",
+            body: "libass and its libraries, which draw authored ASS/SSA subtitles during AetherEngine playback. Source: github.com/mihai8804858/swift-libass. Nuvio's subtitle compositing is ported from SwiftAssRenderer (github.com/mihai8804858/swift-ass-renderer).",
+            license: "MIT (SwiftLibass, SwiftAssRenderer compositing); libass ISC"
         ),
         LicenseEntry(
             id: "mpvkit",

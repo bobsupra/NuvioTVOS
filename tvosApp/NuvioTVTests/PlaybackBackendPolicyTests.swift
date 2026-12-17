@@ -2,7 +2,6 @@ import Foundation
 import Combine
 import XCTest
 import AetherEngine
-import SwiftAssRenderer
 @testable import NuvioTV
 
 private func erasePlaybackTestProfileSettings(_ profileID: String) {
@@ -3513,10 +3512,10 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     private func makeASSFrameTestRenderer(
         dialogueFontScale: Double? = nil,
         includesPositionedSign: Bool = false
-    ) -> (renderer: AssSubtitlesRenderer, builder: ASSScriptBuilder) {
-        let renderer = AssSubtitlesRenderer(fontConfig: FontConfig(
-            fontsPath: URL(fileURLWithPath: NSTemporaryDirectory()), fontProvider: .coreText),
-            rendererSetup: ASSRenderCoordinator.rendererSetup(dialogueFontScale: dialogueFontScale))
+    ) -> (renderer: LibassSubtitleRenderer, builder: ASSScriptBuilder) {
+        let renderer = LibassSubtitleRenderer(
+            fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()),
+            dialogueFontScale: dialogueFontScale)
         let header = """
         [Script Info]
         ScriptType: v4.00+
@@ -3586,9 +3585,9 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     }
 
     @MainActor
-    private func renderedASSnapshot(_ renderer: AssSubtitlesRenderer, builder: ASSScriptBuilder,
+    private func renderedASSnapshot(_ renderer: LibassSubtitleRenderer, builder: ASSScriptBuilder,
                                     at offset: TimeInterval) -> ASSRenderSnapshot {
-        var image: ProcessedImage?
+        var image: ASSFrameImage?
         let loadedExpectation = expectation(description: "loadFrame_\(offset)")
         renderer.loadFrame(offset: offset) { rendered in
             image = rendered
@@ -3604,7 +3603,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     }
 
     @MainActor
-    private func nilASSnapshot(_ renderer: AssSubtitlesRenderer, builder: ASSScriptBuilder,
+    private func nilASSnapshot(_ renderer: LibassSubtitleRenderer, builder: ASSScriptBuilder,
                                at offset: TimeInterval) -> ASSRenderSnapshot {
         ASSRenderSnapshot(
             offset: offset,
@@ -3708,6 +3707,96 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         reloadSignal.send(.finished(nilASSnapshot(renderer, builder: builder, at: 2.5)))
         XCTAssertNil(subview?.image)
         XCTAssertTrue(subview?.isHidden ?? false)
+    }
+
+    private var libassTestHeader: String {
+        """
+        [Script Info]
+        ScriptType: v4.00+
+        PlayResX: 1920
+        PlayResY: 1080
+
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        Style: Default,Arial,40,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,2,2,10,10,10,1
+        """
+    }
+
+    @MainActor
+    private func loadedLibassRenderer(script: String) -> LibassSubtitleRenderer {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        renderer.setCanvasSize(CGSize(width: 1920, height: 1080), scale: 1)
+        renderer.loadTrack(content: script)
+        return renderer
+    }
+
+    @MainActor
+    private func libassFrame(_ renderer: LibassSubtitleRenderer, at offset: TimeInterval) -> ASSFrameImage? {
+        var image: ASSFrameImage?
+        let rendered = expectation(description: "libass frame at \(offset)")
+        renderer.loadFrame(offset: offset) { frame in
+            image = frame
+            rendered.fulfill()
+        }
+        wait(for: [rendered], timeout: 2.0)
+        return image
+    }
+
+    /// A line arriving while another shows (cues come about a second ahead) used to reload the
+    /// whole script and hide the line on screen until the next one started.
+    @MainActor
+    func testLibassLineAddedLaterKeepsTheLineOnScreen() throws {
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(rawEventText: "0,0,Default,,0,0,0,,First line", start: 1, end: 3))
+        let renderer = loadedLibassRenderer(script: builder.script())
+        let before = try XCTUnwrap(libassFrame(renderer, at: 2.0))
+
+        XCTAssertTrue(builder.add(rawEventText: "0,0,Default,,0,0,0,,Second line", start: 3.1, end: 5))
+        let added = try XCTUnwrap(builder.eventIdentitySnapshot().last?.identity)
+        renderer.appendEvents([added])
+
+        let after = try XCTUnwrap(libassFrame(renderer, at: 2.2))
+        XCTAssertTrue(after.image === before.image)
+        XCTAssertNil(libassFrame(renderer, at: 3.05))
+        XCTAssertNotNil(libassFrame(renderer, at: 4.0))
+    }
+
+    @MainActor
+    func testLibassWholeScriptReloadKeepsAnUnchangedLine() throws {
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(rawEventText: "0,0,Default,,0,0,0,,Line", start: 1, end: 3))
+        let renderer = loadedLibassRenderer(script: builder.script())
+        XCTAssertNotNil(libassFrame(renderer, at: 2.0))
+
+        renderer.loadTrack(content: builder.script())
+        XCTAssertNotNil(libassFrame(renderer, at: 2.1))
+    }
+
+    /// libass stacks overlapping lines of a layer by ReadOrder; lines added later are numbered
+    /// as a whole script numbers them (by start, then arrival).
+    @MainActor
+    func testLibassLinesAddedLaterStackLikeAWholeScript() throws {
+        let early = "0,0,Default,,0,0,0,,Earlier start that arrived later"
+        let late = "0,0,Default,,0,0,0,,Later start"
+        let whole = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(whole.add(rawEventText: late, start: 2, end: 5))
+        XCTAssertTrue(whole.add(rawEventText: early, start: 1, end: 5))
+        let wholeRenderer = loadedLibassRenderer(script: whole.script())
+
+        let partial = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(partial.add(rawEventText: late, start: 2, end: 5))
+        let appendedRenderer = loadedLibassRenderer(script: partial.script())
+        XCTAssertTrue(partial.add(rawEventText: early, start: 1, end: 5))
+        let earlyLine = try XCTUnwrap(partial.eventIdentitySnapshot().first?.identity)
+        appendedRenderer.appendEvents([earlyLine])
+
+        let wholeFrame = try XCTUnwrap(libassFrame(wholeRenderer, at: 3))
+        let appendedFrame = try XCTUnwrap(libassFrame(appendedRenderer, at: 3))
+        XCTAssertEqual(appendedFrame.imageRect, wholeFrame.imageRect)
+        XCTAssertEqual(
+            appendedFrame.image.dataProvider?.data as Data?,
+            wholeFrame.image.dataProvider?.data as Data?
+        )
     }
 
     @MainActor

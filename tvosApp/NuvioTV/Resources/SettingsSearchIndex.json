@@ -91,7 +91,7 @@
    "pages": [],
    "section": "STARTUP",
    "subtitle": "profile_select_on_return_subtitle",
-   "subtitleText": "Ask who's watching whenever Nuvio returns from the background",
+   "subtitleText": "Ask who's watching each time Nuvio opens or returns, instead of opening the last profile",
    "title": "profile_select_on_return",
    "titleText": "Choose Profile on Return"
   },
