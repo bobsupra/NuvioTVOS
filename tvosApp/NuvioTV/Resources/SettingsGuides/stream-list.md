@@ -4,9 +4,9 @@ Where: Settings › Layout & Discovery › Stream List (Manage). How the list of
 
 ## Text and cards
 
-![Settings › Subtitle Style › Text › Text Size](images/subtitle-style-text-text-size.jpg)
+![Settings › Layout & Discovery › Stream List › Text Size](images/layout-discovery-stream-list-text-size.jpg)
 
-- [Text Size](setting:tvos_settings_text_size) (default 100 %; 50 % to 150 %): everything in the list.
+- [Text Size](setting:tvos_settings_stream_list_text_size) (default 100 %; 50 % to 150 %): everything in the list.
 
 ![Settings › Layout › Stream List › Title Size](images/layout-discovery-stream-list-title-size.jpg)
 
