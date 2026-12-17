@@ -97,6 +97,7 @@ Where: Settings › Layout & Discovery › Home Catalogs (Manage). Every catalog
 - [Refresh All Catalogs](setting:settings_refresh_all_catalogs_now): reloads every catalog now.
 - [Auto-Refresh Catalogs](setting:settings_catalog_auto_refresh) (default 30 Minutes; choices Disabled, 15 Minutes, 30 Minutes, 1 Hour, Always): reloads catalogs after a while away when you come back to Home.
 - [Catalog Order](setting:tvos_settings_catalog_order_mode) (choices Custom Order, Addon Order): Addon Order follows each add-on's own order; Custom Order keeps your arrangement.
+- [Show Add-on Catalogs](setting:home_addon_catalogs_visible) (on): off leaves your add-ons' catalog rows out of Home. Continue Watching, your media server rows and your collections stay, and the catalogs' own settings in this list are kept.
 - "No rows recorded yet" or "No catalogs recorded yet": open Home once so Nuvio sees the catalogs.
 
 ## Collections

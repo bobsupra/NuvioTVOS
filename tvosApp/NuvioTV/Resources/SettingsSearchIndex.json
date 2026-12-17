@@ -6329,6 +6329,34 @@
   },
   {
    "category": "Integrations",
+   "group": "jellyfin_group_title",
+   "groupText": "Jellyfin",
+   "kind": "toggle",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "jellyfin_show_on_home_subtitle",
+   "subtitleText": "Show your Jellyfin and Emby libraries as rows on Home. Their streams keep working when this is off.",
+   "title": "jellyfin_show_on_home",
+   "titleText": "Show on Home",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.integrations.jellyfinLocalRowEnabled"
+  },
+  {
+   "category": "Integrations",
+   "group": "emby_group_title",
+   "groupText": "Emby",
+   "kind": "toggle",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "jellyfin_show_on_home_subtitle",
+   "subtitleText": "Show your Jellyfin and Emby libraries as rows on Home. Their streams keep working when this is off.",
+   "title": "jellyfin_show_on_home",
+   "titleText": "Show on Home",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.integrations.jellyfinLocalRowEnabled"
+  },
+  {
+   "category": "Integrations",
    "editor": {
     "title": "jellyfin_edit_server",
     "titleText": "Edit Server"
@@ -6969,6 +6997,22 @@
    "subtitleText": "Addon Order follows each add-on's manifest order; Custom Order restores your saved arrangement",
    "title": "tvos_settings_catalog_order_mode",
    "titleText": "Catalog Order"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_home_catalogs",
+   "groupText": "Home Catalogs",
+   "kind": "toggle",
+   "pages": [
+    "homeCatalogOrder"
+   ],
+   "quickToggle": true,
+   "subtitle": "home_addon_catalogs_visible_subtitle",
+   "subtitleText": "Show your add-ons' catalog rows on Home. When this is off, Home keeps Continue Watching, your media server libraries and your collections. Add-ons keep working for Search, Details and streams.",
+   "title": "home_addon_catalogs_visible",
+   "titleText": "Show Add-on Catalogs",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.layout.homeAddonCatalogsVisible"
   },
   {
    "category": "Layout & Discovery",
