@@ -130,4 +130,106 @@ final class CardAppearanceTests: XCTestCase {
         }
         XCTAssertEqual(TvDetailsPoster.cornerRadius(for: nil), CardCornerRadiusOption.classic.radius)
     }
+
+    @MainActor
+    func testCenteredPosterGridProducesSymmetricMarginsForAllCardSizes() {
+        let containerWidth: CGFloat = 1662
+        let horizontalInset: CGFloat = 12
+        let baseWidth: CGFloat = 210
+        let gap: CGFloat = 28
+
+        for option in CardSizeOption.allCases {
+            let scale = option.scale
+            let cardWidth = AppCardStyle.scaled(baseWidth, by: scale)
+            let count = AppCardStyle.columnsFitting(
+                standardCount: 7,
+                baseWidth: baseWidth,
+                gap: gap,
+                scale: scale
+            )
+
+            let fixedFrames = measureLazyVGridRowFrames(
+                columns: Array(
+                    repeating: GridItem(.fixed(cardWidth), spacing: gap, alignment: .top),
+                    count: count
+                ),
+                cardWidth: cardWidth,
+                gap: gap,
+                containerWidth: containerWidth,
+                horizontalInset: horizontalInset,
+                itemCount: count + 2
+            )
+            XCTAssertEqual(fixedFrames.count, count + 2, "Expected all items measured for \(option.rawValue)")
+            let fixedFirstRow = fixedFrames.prefix(count)
+            let fixedLeftMargin = fixedFirstRow.first!.minX
+            let fixedRightMargin = containerWidth - fixedFirstRow.last!.maxX
+            XCTAssertEqual(
+                fixedLeftMargin,
+                fixedRightMargin,
+                accuracy: 1.0,
+                "Expected symmetric margins for fixed \(option.rawValue) grid"
+            )
+
+            let adaptiveFrames = measureLazyVGridRowFrames(
+                columns: [GridItem(.adaptive(minimum: cardWidth, maximum: cardWidth), spacing: gap, alignment: .top)],
+                cardWidth: cardWidth,
+                gap: gap,
+                containerWidth: containerWidth,
+                horizontalInset: horizontalInset,
+                itemCount: count + 2
+            )
+            XCTAssertEqual(adaptiveFrames.count, count + 2, "Expected all items measured for adaptive \(option.rawValue)")
+            let adaptiveFirstRow = adaptiveFrames.prefix(count)
+            let adaptiveLeftMargin = adaptiveFirstRow.first!.minX
+            let adaptiveRightMargin = containerWidth - adaptiveFirstRow.last!.maxX
+            XCTAssertEqual(
+                adaptiveLeftMargin,
+                adaptiveRightMargin,
+                accuracy: 1.0,
+                "Expected symmetric margins for adaptive \(option.rawValue) grid"
+            )
+        }
+    }
+
+    @MainActor
+    private func measureLazyVGridRowFrames(
+        columns: [GridItem],
+        cardWidth: CGFloat,
+        gap: CGFloat,
+        containerWidth: CGFloat,
+        horizontalInset: CGFloat,
+        itemCount: Int
+    ) -> [CGRect] {
+        var frames: [Int: CGRect] = [:]
+        let spaceName = "centeredGridTestSpace"
+        let rootView = ScrollView {
+            LazyVGrid(columns: columns, alignment: .center, spacing: gap) {
+                ForEach(0..<itemCount, id: \.self) { index in
+                    Color.clear
+                        .frame(width: cardWidth, height: 120)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.onAppear {
+                                    frames[index] = geo.frame(in: .named(spaceName))
+                                }
+                            }
+                        )
+                }
+            }
+            .padding(.horizontal, horizontalInset)
+        }
+        .coordinateSpace(name: spaceName)
+        .frame(width: containerWidth, height: 600)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: containerWidth, height: 600))
+        let host = UIHostingController(rootView: rootView)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        window.isHidden = true
+
+        return (0..<itemCount).compactMap { frames[$0] }
+    }
 }

@@ -12,6 +12,7 @@ struct IPTVSportsHubView: View {
     let isActive: Bool
     let focusRequestID: UUID
     let sportsPreferences: IPTVSportsPreferences
+    let onUpdateSportsPreferences: (IPTVSportsPreferences) -> Void
     let onOpenSettings: () -> Void
     let onTuneChannel: (IPTVBaseChannel) -> Void
     let onExitToSidebar: () -> Void
@@ -21,10 +22,12 @@ struct IPTVSportsHubView: View {
     @State private var matchedEvents: [IPTVSportsMatchedEvent] = []
     @State private var isLoading = false
     @State private var selectedDetailEvent: IPTVSportsMatchedEvent?
+    @State private var showingCustomizeSheet = false
     @State private var lastOpenedEventID: String?
     @State private var pendingTuneChannel: IPTVBaseChannel?
     @State private var pendingOpenSettingsAfterDetailDismiss = false
     @FocusState private var liveOnlyFocused: Bool
+    @FocusState private var customizeFocused: Bool
     @FocusState private var focusedEventID: String?
     @FocusState private var focusedEPGChannelID: String?
     @State private var pendingInitialFocus = false
@@ -124,12 +127,14 @@ struct IPTVSportsHubView: View {
                             VStack(alignment: .leading, spacing: 14) {
                                 Text(L10n.string(
                                     "iptv_sports_all_disabled",
-                                    fallback: "All sports leagues are disabled in Live TV Settings."
+                                    fallback: "All sports leagues are disabled. Choose Customize to turn them back on."
                                 ))
                                 .font(.system(size: 21, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.72))
 
-                                Button(action: onOpenSettings) {
+                                Button {
+                                    showingCustomizeSheet = true
+                                } label: {
                                     Label(
                                         L10n.string("iptv_sports_customize", fallback: "Customize"),
                                         systemImage: "slider.horizontal.3"
@@ -177,7 +182,7 @@ struct IPTVSportsHubView: View {
             guard isActive else { return }
             await loadAndMatch(forceRefresh: false)
         }
-        .sheet(item: $selectedDetailEvent, onDismiss: handleDetailDismiss) { eventItem in
+        .fullScreenCover(item: $selectedDetailEvent, onDismiss: handleDetailDismiss) { eventItem in
             IPTVSportsEventDetailView(
                 matched: eventItem,
                 allChannels: channels,
@@ -195,6 +200,22 @@ struct IPTVSportsHubView: View {
                 },
                 onDismiss: {
                     selectedDetailEvent = nil
+                }
+            )
+            .modifier(IPTVSportsClearPresentationBackground())
+        }
+        .fullScreenCover(isPresented: $showingCustomizeSheet, onDismiss: {
+            Task { @MainActor in
+                await Task.yield()
+                customizeFocused = true
+            }
+        }) {
+            IPTVSportsCustomizeSheet(
+                sportsPreferences: sportsPreferences,
+                cardSurfaceFill: cardSurfaceFill,
+                onUpdatePreferences: onUpdateSportsPreferences,
+                onDismiss: {
+                    showingCustomizeSheet = false
                 }
             )
             .modifier(IPTVSportsClearPresentationBackground())
@@ -237,7 +258,7 @@ struct IPTVSportsHubView: View {
             .focused($liveOnlyFocused)
 
             Button {
-                onOpenSettings()
+                showingCustomizeSheet = true
             } label: {
                 Label(
                     L10n.string("iptv_sports_customize", fallback: "Customize"),
@@ -251,6 +272,7 @@ struct IPTVSportsHubView: View {
                 .overlay(IPTVFocusOutline(shape: Capsule()))
             }
             .buttonStyle(PosterCardButtonStyle())
+            .focused($customizeFocused)
 
             Button {
                 Task { await loadAndMatch(forceRefresh: true) }
@@ -332,7 +354,20 @@ struct IPTVSportsHubView: View {
             handleEventTap(item)
         } label: {
             ZStack {
-                if isHeadToHead {
+                if let artworkURL = event.artworkURL {
+                    promotionalCardBackdrop(url: artworkURL, event: event)
+
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color.black.opacity(0.62), location: 0.0),
+                            .init(color: Color.black.opacity(0.08), location: 0.36),
+                            .init(color: Color.black.opacity(0.32), location: 0.62),
+                            .init(color: Color.black.opacity(0.88), location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                } else if isHeadToHead {
                     let splitColors = IPTVSportsTeamColorResolver.resolveSplitColors(
                         awayPrimaryHex: event.awayColorHex,
                         awayAlternateHex: event.awayAlternateColorHex,
@@ -353,14 +388,16 @@ struct IPTVSportsHubView: View {
                             abbrev: event.awayAbbrev,
                             fullName: event.awayTeam,
                             score: event.awayScore,
-                            hasScores: hasScores
+                            hasScores: hasScores,
+                            isCombatPortrait: event.league.isCombat
                         )
                         teamColumn(
                             logoURL: event.homeLogoURL,
                             abbrev: event.homeAbbrev,
                             fullName: event.homeTeam,
                             score: event.homeScore,
-                            hasScores: hasScores
+                            hasScores: hasScores,
+                            isCombatPortrait: event.league.isCombat
                         )
                     }
 
@@ -384,7 +421,7 @@ struct IPTVSportsHubView: View {
                         .fill(Self.leaguePosterGradient(for: event.league))
 
                     VStack(spacing: 14) {
-                        matchupTeamLogo(url: event.homeLogoURL, abbrev: event.homeAbbrev, hasScores: false)
+                        matchupTeamLogo(url: event.homeLogoURL, abbrev: event.homeAbbrev, hasScores: false, isCombatPortrait: event.league.isCombat)
                         Text(event.name)
                             .font(.system(size: 26, weight: .bold))
                             .foregroundStyle(.white)
@@ -397,10 +434,19 @@ struct IPTVSportsHubView: View {
                     .padding(.bottom, 42)
                 }
 
-                VStack {
+                VStack(spacing: 6) {
                     cardStatusOverlay(event: event, isLive: isLive)
                         .padding(.top, 14)
                     Spacer()
+                    if event.artworkURL != nil {
+                        Text(event.name)
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 22)
+                            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
+                    }
                     cardFooterOverlay(item: item, topMatch: topMatch)
                         .padding(.bottom, 13)
                 }
@@ -474,17 +520,43 @@ struct IPTVSportsHubView: View {
         .shadow(color: .black.opacity(0.42), radius: 3, y: 1)
     }
 
+    private func promotionalCardBackdrop(url: URL, event: IPTVSportsEvent) -> some View {
+        GeometryReader { proxy in
+            ZStack {
+                Self.leaguePosterGradient(for: event.league)
+
+                AsyncImage(url: url) { phase in
+                    if case .success(let image) = phase {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .clipped()
+                    }
+                }
+            }
+            .frame(width: proxy.size.width, height: proxy.size.height)
+            .clipped()
+        }
+    }
+
     private func teamColumn(
         logoURL: URL?,
         abbrev: String,
         fullName: String,
         score: String?,
-        hasScores: Bool
+        hasScores: Bool,
+        isCombatPortrait: Bool = false
     ) -> some View {
         VStack(spacing: 0) {
-            matchupTeamLogo(url: logoURL, abbrev: abbrev, hasScores: hasScores)
+            matchupTeamLogo(
+                url: logoURL,
+                abbrev: abbrev,
+                hasScores: hasScores,
+                isCombatPortrait: isCombatPortrait
+            )
 
-            Spacer().frame(height: hasScores ? 8 : 14)
+            Spacer().frame(height: hasScores ? 8 : (isCombatPortrait ? 10 : 14))
 
             Text(fullName.isEmpty ? abbrev : fullName)
                 .font(.system(size: 22, weight: .bold))
@@ -507,25 +579,48 @@ struct IPTVSportsHubView: View {
                     .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
             }
         }
-        .padding(.top, 46)
+        .padding(.top, isCombatPortrait && !hasScores ? 38 : 46)
         .padding(.bottom, 42)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
-    private func matchupTeamLogo(url: URL?, abbrev: String, hasScores: Bool) -> some View {
-        let width: CGFloat = hasScores ? 120 : 132
-        let height: CGFloat = hasScores ? 104 : 114
+    private func matchupTeamLogo(
+        url: URL?,
+        abbrev: String,
+        hasScores: Bool,
+        isCombatPortrait: Bool = false
+    ) -> some View {
+        let width: CGFloat = isCombatPortrait ? 148 : (hasScores ? 120 : 132)
+        let height: CGFloat = isCombatPortrait ? 132 : (hasScores ? 104 : 114)
         let fallbackText = String((abbrev.isEmpty ? "TV" : abbrev).prefix(4)).uppercased()
 
         if let url {
             AsyncImage(url: url) { phase in
                 switch phase {
                 case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                        .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
+                    if isCombatPortrait {
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .mask(
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .white, location: 0.0),
+                                        .init(color: .white, location: 0.78),
+                                        .init(color: .clear, location: 1.0)
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                            )
+                            .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 4)
+                    } else {
+                        image
+                            .resizable()
+                            .scaledToFit()
+                            .shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 4)
+                    }
                 default:
                     monogramBadge(text: fallbackText)
                 }
@@ -586,8 +681,14 @@ struct IPTVSportsHubView: View {
             colors = [Color(red: 0.58, green: 0.12, blue: 0.18).opacity(0.88), Color(red: 0.18, green: 0.12, blue: 0.20).opacity(0.94)]
         case .mls:
             colors = [Color(red: 0.12, green: 0.42, blue: 0.40).opacity(0.88), Color(red: 0.12, green: 0.16, blue: 0.30).opacity(0.94)]
+        case .superLig:
+            colors = [Color(red: 0.60, green: 0.12, blue: 0.16).opacity(0.88), Color(red: 0.22, green: 0.10, blue: 0.16).opacity(0.95)]
+        case .saudiProLeague:
+            colors = [Color(red: 0.10, green: 0.44, blue: 0.26).opacity(0.88), Color(red: 0.08, green: 0.18, blue: 0.20).opacity(0.95)]
         case .ufc:
             colors = [Color(red: 0.54, green: 0.12, blue: 0.14).opacity(0.90), Color(red: 0.16, green: 0.11, blue: 0.16).opacity(0.95)]
+        case .boxing:
+            colors = [Color(red: 0.54, green: 0.12, blue: 0.20).opacity(0.90), Color(red: 0.16, green: 0.16, blue: 0.32).opacity(0.95)]
         case .f1:
             colors = [Color(red: 0.60, green: 0.14, blue: 0.16).opacity(0.88), Color(red: 0.18, green: 0.14, blue: 0.22).opacity(0.95)]
         case .all:
@@ -649,7 +750,7 @@ struct IPTVSportsHubView: View {
         Task { @MainActor in
             await Task.yield()
             await Task.yield()
-            guard isActive, selectedDetailEvent == nil, focusRequestID == requestID else { return }
+            guard isActive, selectedDetailEvent == nil, !showingCustomizeSheet, focusRequestID == requestID else { return }
             if let firstEventID = (liveMatchedEvents.first ?? upcomingMatchedEvents.first)?.id {
                 pendingInitialFocus = false
                 focusedEventID = firstEventID
@@ -711,6 +812,7 @@ struct IPTVSportsHubView: View {
 private struct IPTVSportsEventDetailView: View {
     enum DetailTab: String, CaseIterable, Hashable {
         case sources = "Sources"
+        case formation = "Formation"
         case stats = "Stats"
         case playByPlay = "Play-by-play"
     }
@@ -724,6 +826,7 @@ private struct IPTVSportsEventDetailView: View {
         case openSettings
         case statRow(String)
         case playRow(String)
+        case formationPlayer(String)
     }
 
     let matched: IPTVSportsMatchedEvent
@@ -829,6 +932,7 @@ private struct IPTVSportsEventDetailView: View {
             .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
         .onAppear {
             Task { @MainActor in
                 await Task.yield()
@@ -865,7 +969,56 @@ private struct IPTVSportsEventDetailView: View {
         let isHeadToHead = !event.awayTeam.isEmpty
 
         return ZStack {
-            if isHeadToHead {
+            if let artworkURL = event.artworkURL {
+                GeometryReader { proxy in
+                    ZStack {
+                        IPTVSportsHubView.leaguePosterGradient(for: event.league)
+                        AsyncImage(url: artworkURL) { phase in
+                            if case .success(let image) = phase {
+                                image
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: proxy.size.width, height: proxy.size.height)
+                                    .clipped()
+                            }
+                        }
+                    }
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+                }
+
+                LinearGradient(
+                    stops: [
+                        .init(color: Color.black.opacity(0.84), location: 0.0),
+                        .init(color: Color.black.opacity(0.56), location: 0.45),
+                        .init(color: Color.black.opacity(0.22), location: 1.0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+
+                HStack(spacing: 20) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(event.league.displayName.uppercased())
+                            .font(.system(size: 14, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundStyle(.white.opacity(0.92))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.white.opacity(0.16)))
+
+                        Text(event.name)
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
+
+                        statusCapsule
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 28)
+            } else if isHeadToHead {
                 let splitColors = IPTVSportsTeamColorResolver.resolveSplitColors(
                     awayPrimaryHex: event.awayColorHex,
                     awayAlternateHex: event.awayAlternateColorHex,
@@ -1020,9 +1173,15 @@ private struct IPTVSportsEventDetailView: View {
         .frame(width: 76, height: 76)
     }
 
+    private var availableTabs: [DetailTab] {
+        event.league.isSoccer
+            ? [.sources, .formation, .stats, .playByPlay]
+            : [.sources, .stats, .playByPlay]
+    }
+
     private var tabPillsRow: some View {
         HStack(spacing: 12) {
-            ForEach(DetailTab.allCases, id: \.self) { tab in
+            ForEach(availableTabs, id: \.self) { tab in
                 let isSelected = selectedTab == tab
                 Button {
                     selectedTab = tab
@@ -1053,6 +1212,8 @@ private struct IPTVSportsEventDetailView: View {
         switch selectedTab {
         case .sources:
             sourcesTabBody
+        case .formation:
+            formationTabBody
         case .stats:
             statsTabBody
         case .playByPlay:
@@ -1527,6 +1688,746 @@ private struct IPTVSportsEventDetailView: View {
         }
         .buttonStyle(PosterCardButtonStyle())
         .focused($focusedTarget, equals: .playRow(play.id))
+    }
+
+    private var focusedFormationPlayerSummary: String? {
+        guard case .formationPlayer(let focusID) = focusedTarget else { return nil }
+        let candidates: [(side: String, player: IPTVSportsFormationPlayer)] =
+            (summary?.awayFormation?.starters ?? []).map { ("away", $0) }
+            + (summary?.awayFormation?.substitutes ?? []).map { ("away", $0) }
+            + (summary?.homeFormation?.starters ?? []).map { ("home", $0) }
+            + (summary?.homeFormation?.substitutes ?? []).map { ("home", $0) }
+
+        guard let matchedPlayer = candidates.first(where: {
+            focusID == "pitch:\($0.side):\($0.player.id)"
+                || focusID == "list:sub:\($0.side):\($0.player.id)"
+                || focusID == "list:xi:\($0.side):\($0.player.id)"
+        })?.player else {
+            return nil
+        }
+
+        var parts: [String] = []
+        let numberPrefix = matchedPlayer.jersey.isEmpty ? "" : "#\(matchedPlayer.jersey) "
+        parts.append("\(numberPrefix)\(matchedPlayer.displayName)")
+        if !matchedPlayer.positionName.isEmpty {
+            parts.append(matchedPlayer.positionName)
+        }
+        parts.append(contentsOf: matchedPlayer.statHighlights)
+        if matchedPlayer.yellowCards > 0 {
+            parts.append("Yellow card")
+        }
+        if matchedPlayer.redCards > 0 {
+            parts.append("Red card")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var formationTabBody: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let awayFormation = summary?.awayFormation
+        let homeFormation = summary?.homeFormation
+
+        return Group {
+            if isLoadingSummary && summary == nil {
+                VStack(spacing: 14) {
+                    ProgressView()
+                    Text(L10n.string("tvos_sports_loading_formation", fallback: "Loading lineups & formations…"))
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if awayFormation == nil && homeFormation == nil {
+                Text(L10n.string("tvos_sports_formation_empty", fallback: "Lineups and formations will appear once announced before kickoff."))
+                    .font(.system(size: 21, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(32)
+            } else {
+                let splitColors = IPTVSportsTeamColorResolver.resolveSplitColors(
+                    awayPrimaryHex: event.awayColorHex,
+                    awayAlternateHex: event.awayAlternateColorHex,
+                    homePrimaryHex: event.homeColorHex,
+                    homeAlternateHex: event.homeAlternateColorHex,
+                    league: event.league
+                )
+                let awayColor = Color(red: splitColors.away.red, green: splitColors.away.green, blue: splitColors.away.blue)
+                let homeColor = Color(red: splitColors.home.red, green: splitColors.home.green, blue: splitColors.home.blue)
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        formationHeaderBar(
+                            awayFormation: awayFormation,
+                            homeFormation: homeFormation,
+                            awayColor: awayColor,
+                            homeColor: homeColor
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+
+                        soccerPitchView(
+                            awayFormation: awayFormation,
+                            homeFormation: homeFormation,
+                            awayColor: awayColor,
+                            homeColor: homeColor
+                        )
+                        .frame(height: 364)
+                        .padding(.horizontal, 14)
+                        .focusSection()
+
+                        if (awayFormation?.substitutes.isEmpty == false) || (homeFormation?.substitutes.isEmpty == false) {
+                            formationSquadSection(
+                                title: L10n.string("tvos_sports_substitutes", fallback: "Substitutes"),
+                                awayPlayers: awayFormation?.substitutes ?? [],
+                                homePlayers: homeFormation?.substitutes ?? [],
+                                awayColor: awayColor,
+                                homeColor: homeColor,
+                                prefix: "sub"
+                            )
+                            .padding(.horizontal, 14)
+                        }
+
+                        if (awayFormation?.starters.isEmpty == false) || (homeFormation?.starters.isEmpty == false) {
+                            formationSquadSection(
+                                title: L10n.string("tvos_sports_starting_xi", fallback: "Starting XI"),
+                                awayPlayers: awayFormation?.starters ?? [],
+                                homePlayers: homeFormation?.starters ?? [],
+                                awayColor: awayColor,
+                                homeColor: homeColor,
+                                prefix: "xi"
+                            )
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, 16)
+                        }
+                    }
+                }
+            }
+        }
+        .background(
+            shape.fill(Color.white.opacity(0.075))
+        )
+        .overlay(
+            shape.stroke(Color.white.opacity(0.10), lineWidth: 1)
+        )
+        .clipShape(shape)
+    }
+
+    private func formationHeaderBar(
+        awayFormation: IPTVSportsTeamFormation?,
+        homeFormation: IPTVSportsTeamFormation?,
+        awayColor: Color,
+        homeColor: Color
+    ) -> some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Text(event.awayAbbrev.isEmpty ? (awayFormation?.teamAbbrev ?? event.awayTeam) : event.awayAbbrev)
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                if let formationText = awayFormation?.formation, !formationText.isEmpty {
+                    Text(formationText)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(awayColor.opacity(0.85)))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Text(focusedFormationPlayerSummary ?? L10n.string("tvos_sports_starting_xi", fallback: "Starting XI"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white.opacity(focusedFormationPlayerSummary == nil ? 0.62 : 0.92))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+                .background(
+                    Capsule()
+                        .fill(Color.white.opacity(focusedFormationPlayerSummary == nil ? 0.06 : 0.14))
+                )
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 10) {
+                if let formationText = homeFormation?.formation, !formationText.isEmpty {
+                    Text(formationText)
+                        .font(.system(size: 16, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(homeColor.opacity(0.85)))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
+                }
+
+                Text(event.homeAbbrev.isEmpty ? (homeFormation?.teamAbbrev ?? event.homeTeam) : event.homeAbbrev)
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+        }
+        .frame(height: 36)
+    }
+
+    private func soccerPitchView(
+        awayFormation: IPTVSportsTeamFormation?,
+        homeFormation: IPTVSportsTeamFormation?,
+        awayColor: Color,
+        homeColor: Color
+    ) -> some View {
+        let pitchShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        return GeometryReader { proxy in
+            let w = proxy.size.width
+            let h = proxy.size.height
+            let halfW = w * 0.5
+            let verticalPad: CGFloat = 28
+            let usableH = max(1, h - verticalPad * 2)
+
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.07, green: 0.25, blue: 0.14),
+                        Color(red: 0.05, green: 0.19, blue: 0.11)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                // Alternating mowed pitch stripes
+                HStack(spacing: 0) {
+                    ForEach(0..<10, id: \.self) { index in
+                        Rectangle()
+                            .fill(index.isMultiple(of: 2) ? Color.white.opacity(0.025) : Color.clear)
+                    }
+                }
+
+                // Pitch markings
+                Canvas { context, size in
+                    let lineColor = Color.white.opacity(0.24)
+                    let strokeStyle = StrokeStyle(lineWidth: 1.5)
+                    let inset: CGFloat = 10
+                    let fieldRect = CGRect(
+                        x: inset,
+                        y: inset,
+                        width: max(0, size.width - inset * 2),
+                        height: max(0, size.height - inset * 2)
+                    )
+                    context.stroke(Path(roundedRect: fieldRect, cornerRadius: 8), with: .color(lineColor), style: strokeStyle)
+
+                    // Halfway line
+                    var halfLine = Path()
+                    halfLine.move(to: CGPoint(x: size.width / 2, y: fieldRect.minY))
+                    halfLine.addLine(to: CGPoint(x: size.width / 2, y: fieldRect.maxY))
+                    context.stroke(halfLine, with: .color(lineColor), style: strokeStyle)
+
+                    // Center circle & spot
+                    let centerRadius = min(size.height * 0.14, 46)
+                    let centerCircle = Path(ellipseIn: CGRect(
+                        x: size.width / 2 - centerRadius,
+                        y: size.height / 2 - centerRadius,
+                        width: centerRadius * 2,
+                        height: centerRadius * 2
+                    ))
+                    context.stroke(centerCircle, with: .color(lineColor), style: strokeStyle)
+                    context.fill(Path(ellipseIn: CGRect(x: size.width / 2 - 3, y: size.height / 2 - 3, width: 6, height: 6)), with: .color(lineColor))
+
+                    // Penalty boxes & 6-yard boxes (left and right)
+                    let penW = fieldRect.width * 0.14
+                    let penH = fieldRect.height * 0.54
+                    let goalW = fieldRect.width * 0.052
+                    let goalH = fieldRect.height * 0.26
+
+                    let leftPen = CGRect(x: fieldRect.minX, y: size.height / 2 - penH / 2, width: penW, height: penH)
+                    let rightPen = CGRect(x: fieldRect.maxX - penW, y: size.height / 2 - penH / 2, width: penW, height: penH)
+                    let leftGoal = CGRect(x: fieldRect.minX, y: size.height / 2 - goalH / 2, width: goalW, height: goalH)
+                    let rightGoal = CGRect(x: fieldRect.maxX - goalW, y: size.height / 2 - goalH / 2, width: goalW, height: goalH)
+
+                    context.stroke(Path(leftPen), with: .color(lineColor), style: strokeStyle)
+                    context.stroke(Path(rightPen), with: .color(lineColor), style: strokeStyle)
+                    context.stroke(Path(leftGoal), with: .color(lineColor), style: strokeStyle)
+                    context.stroke(Path(rightGoal), with: .color(lineColor), style: strokeStyle)
+
+                    // Penalty arcs
+                    var leftArc = Path()
+                    leftArc.addArc(
+                        center: CGPoint(x: fieldRect.minX + penW * 0.68, y: size.height / 2),
+                        radius: centerRadius * 0.85,
+                        startAngle: .degrees(-52),
+                        endAngle: .degrees(52),
+                        clockwise: false
+                    )
+                    context.stroke(leftArc, with: .color(lineColor), style: strokeStyle)
+
+                    var rightArc = Path()
+                    rightArc.addArc(
+                        center: CGPoint(x: fieldRect.maxX - penW * 0.68, y: size.height / 2),
+                        radius: centerRadius * 0.85,
+                        startAngle: .degrees(128),
+                        endAngle: .degrees(232),
+                        clockwise: false
+                    )
+                    context.stroke(rightArc, with: .color(lineColor), style: strokeStyle)
+                }
+
+                // Away team starters (left half, attacking right)
+                if let awayStarters = awayFormation?.starters {
+                    ForEach(awayStarters) { player in
+                        let px = 16 + (halfW - 26) * player.pitchX
+                        let py = verticalPad + usableH * player.pitchY
+                        pitchPlayerNode(
+                            player: player,
+                            kitColor: awayColor,
+                            focusID: "pitch:away:\(player.id)"
+                        )
+                        .position(x: px, y: py)
+                    }
+                }
+
+                // Home team starters (right half, attacking left; lateral wings mirrored)
+                if let homeStarters = homeFormation?.starters {
+                    ForEach(homeStarters) { player in
+                        let px = w - (16 + (halfW - 26) * player.pitchX)
+                        let py = verticalPad + usableH * (1.0 - player.pitchY)
+                        pitchPlayerNode(
+                            player: player,
+                            kitColor: homeColor,
+                            focusID: "pitch:home:\(player.id)"
+                        )
+                        .position(x: px, y: py)
+                    }
+                }
+            }
+            .clipShape(pitchShape)
+            .overlay(pitchShape.stroke(Color.white.opacity(0.16), lineWidth: 1))
+        }
+    }
+
+    private func pitchPlayerNode(
+        player: IPTVSportsFormationPlayer,
+        kitColor: Color,
+        focusID: String
+    ) -> some View {
+        let isFocused = focusedTarget == .formationPlayer(focusID)
+        return Button {} label: {
+            VStack(spacing: 3) {
+                ZStack {
+                    Circle()
+                        .fill(kitColor)
+                        .frame(width: 34, height: 34)
+                        .overlay(
+                            Circle()
+                                .stroke(isFocused ? Color.white : Color.white.opacity(0.75), lineWidth: isFocused ? 2.5 : 1.5)
+                        )
+                        .shadow(color: isFocused ? Color.white.opacity(0.45) : Color.black.opacity(0.45), radius: isFocused ? 8 : 3, y: 1)
+
+                    Text(player.jersey.isEmpty ? player.positionAbbrev : player.jersey)
+                        .font(.system(size: 14, weight: .heavy, design: .rounded))
+                        .foregroundStyle(.white)
+                        .minimumScaleFactor(0.7)
+                        .lineLimit(1)
+
+                    // Goal badge (top-left)
+                    if player.goalCount > 0 {
+                        Circle()
+                            .fill(Color(red: 0.25, green: 0.88, blue: 0.48))
+                            .frame(width: 11, height: 11)
+                            .overlay(Circle().stroke(Color.black.opacity(0.7), lineWidth: 1))
+                            .offset(x: -13, y: -12)
+                    }
+
+                    // Card badge (top-right)
+                    if player.redCards > 0 || player.yellowCards > 0 {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(player.redCards > 0 ? Color(red: 0.96, green: 0.24, blue: 0.28) : Color(red: 0.98, green: 0.82, blue: 0.16))
+                            .frame(width: 7, height: 10)
+                            .overlay(RoundedRectangle(cornerRadius: 2, style: .continuous).stroke(Color.black.opacity(0.65), lineWidth: 0.8))
+                            .offset(x: 13, y: -12)
+                    }
+
+                    // Subbed out badge (bottom-right)
+                    if player.subbedOut {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(Color.black.opacity(0.7), lineWidth: 1))
+                            .offset(x: 13, y: 12)
+                    }
+                }
+
+                Text(player.shortName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule()
+                            .fill(Color.black.opacity(isFocused ? 0.86 : 0.56))
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(isFocused ? Color.white.opacity(0.9) : Color.clear, lineWidth: 1)
+                    )
+                    .frame(maxWidth: 94)
+            }
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($focusedTarget, equals: .formationPlayer(focusID))
+    }
+
+    private func formationSquadSection(
+        title: String,
+        awayPlayers: [IPTVSportsFormationPlayer],
+        homePlayers: [IPTVSportsFormationPlayer],
+        awayColor: Color,
+        homeColor: Color,
+        prefix: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(.white.opacity(0.78))
+                .padding(.horizontal, 6)
+
+            HStack(alignment: .top, spacing: 14) {
+                VStack(spacing: 8) {
+                    ForEach(awayPlayers) { player in
+                        formationSquadRow(
+                            player: player,
+                            kitColor: awayColor,
+                            focusID: "list:\(prefix):away:\(player.id)"
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .top)
+
+                VStack(spacing: 8) {
+                    ForEach(homePlayers) { player in
+                        formationSquadRow(
+                            player: player,
+                            kitColor: homeColor,
+                            focusID: "list:\(prefix):home:\(player.id)"
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .top)
+            }
+        }
+    }
+
+    private func formationSquadRow(
+        player: IPTVSportsFormationPlayer,
+        kitColor: Color,
+        focusID: String
+    ) -> some View {
+        let isFocused = focusedTarget == .formationPlayer(focusID)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+
+        return Button {} label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(kitColor.opacity(0.88))
+                        .frame(width: 30, height: 30)
+                        .overlay(Circle().stroke(Color.white.opacity(0.35), lineWidth: 1))
+                    Text(player.jersey.isEmpty ? "-" : player.jersey)
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(player.displayName)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    if !player.positionAbbrev.isEmpty {
+                        Text(player.positionAbbrev)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.58))
+                    }
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    if player.goalCount > 0 {
+                        Text(player.goalCount > 1 ? "⚽️ ×\(player.goalCount)" : "⚽️")
+                            .font(.system(size: 13, weight: .bold))
+                    }
+                    if player.assistCount > 0 {
+                        Text("A\(player.assistCount > 1 ? "×\(player.assistCount)" : "")")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.white.opacity(0.16)))
+                    }
+                    if player.yellowCards > 0 {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(Color(red: 0.98, green: 0.82, blue: 0.16))
+                            .frame(width: 9, height: 13)
+                    }
+                    if player.redCards > 0 {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(Color(red: 0.96, green: 0.24, blue: 0.28))
+                            .frame(width: 9, height: 13)
+                    }
+                    if player.subbedIn {
+                        Text("↑ \(player.subClock ?? "IN")")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color(red: 0.45, green: 0.94, blue: 0.62))
+                    } else if player.subbedOut {
+                        Text("↓ \(player.subClock ?? "OUT")")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.orange)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                shape.fill(Color.white.opacity(isFocused ? 0.14 : 0.06))
+            )
+            .overlay(IPTVFocusOutline(shape: shape))
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .focused($focusedTarget, equals: .formationPlayer(focusID))
+    }
+}
+
+private struct IPTVSportsCustomizeSheet: View {
+    enum CustomizeFocus: Hashable {
+        case done
+        case reset
+        case toggle(IPTVSportsLeague)
+    }
+
+    let sportsPreferences: IPTVSportsPreferences
+    let cardSurfaceFill: Color
+    let onUpdatePreferences: (IPTVSportsPreferences) -> Void
+    let onDismiss: () -> Void
+
+    @FocusState private var focusedTarget: CustomizeFocus?
+
+    var body: some View {
+        let enabledLeagues = sportsPreferences.enabledRankedLeagues
+        let displayOrder = sportsPreferences.settingsDisplayOrder
+
+        ZStack {
+            Color.black.opacity(0.62)
+                .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(L10n.string("iptv_sports_settings_title", fallback: "Sports Hub"))
+                            .font(.system(size: 32, weight: .bold))
+                            .foregroundStyle(.white)
+                        Text(L10n.string(
+                            "iptv_sports_settings_subtitle",
+                            fallback: "Disable sports you don't watch and rank your favorites from most to least watched."
+                        ))
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Spacer()
+
+                    if sportsPreferences != .defaults {
+                        Button {
+                            onUpdatePreferences(.defaults)
+                        } label: {
+                            Text(L10n.string("iptv_sports_reset", fallback: "Reset sports order"))
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 11)
+                                .background(Capsule().fill(Color.white.opacity(0.14)))
+                                .overlay(IPTVFocusOutline(shape: Capsule()))
+                        }
+                        .buttonStyle(PosterCardButtonStyle())
+                        .focused($focusedTarget, equals: .reset)
+                    }
+
+                    Button(action: onDismiss) {
+                        Text(L10n.string("action_done", fallback: "Done"))
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 11)
+                            .background(Capsule().fill(Color.white))
+                            .overlay(IPTVFocusOutline(shape: Capsule()))
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .focused($focusedTarget, equals: .done)
+                }
+
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(spacing: 12) {
+                        ForEach(displayOrder, id: \.self) { league in
+                            let rankIndex = enabledLeagues.firstIndex(of: league)
+                            customizeRow(
+                                league: league,
+                                rankNumber: rankIndex.map { $0 + 1 },
+                                canMoveUp: rankIndex.map { $0 > 0 } ?? false,
+                                canMoveDown: rankIndex.map { $0 < enabledLeagues.count - 1 } ?? false
+                            )
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            .padding(34)
+            .frame(width: 960, height: 780, alignment: .topLeading)
+            .clipShape(AppPanelStyle.shape())
+            .modifier(IPTVSportsPanelGlassBackground(cardSurfaceFill: cardSurfaceFill))
+            .overlay(
+                AppPanelStyle.shape()
+                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
+        .onAppear {
+            Task { @MainActor in
+                await Task.yield()
+                await Task.yield()
+                if let first = displayOrder.first {
+                    focusedTarget = .toggle(first)
+                } else {
+                    focusedTarget = .done
+                }
+            }
+        }
+        .onExitCommand(perform: onDismiss)
+    }
+
+    private func customizeRow(
+        league: IPTVSportsLeague,
+        rankNumber: Int?,
+        canMoveUp: Bool,
+        canMoveDown: Bool
+    ) -> some View {
+        let isEnabled = rankNumber != nil
+        let isRowFocused = focusedTarget == .toggle(league)
+        let accentColor = AppFocusOutline.color
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+
+        return HStack(spacing: 14) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    let updated = IPTVSportsPreferencesStore.toggling(league, in: sportsPreferences)
+                    onUpdatePreferences(updated)
+                }
+            } label: {
+                HStack(spacing: 16) {
+                    Image(systemName: "sportscourt.fill")
+                        .font(.system(size: 24))
+                        .foregroundColor(isEnabled ? accentColor : .white.opacity(0.4))
+                        .frame(width: 44, height: 44)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(league.displayName)
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(isEnabled ? .white : .white.opacity(0.88))
+                                .lineLimit(1)
+                            if isEnabled {
+                                Text(L10n.string("settings_fusion_badge_url_active", fallback: "Active"))
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(accentColor)
+                            }
+                        }
+
+                        Text(rankNumber.map { "#\($0)" } ?? L10n.string("iptv_source_disabled", fallback: "Disabled"))
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.white.opacity(isEnabled ? 0.6 : 0.38))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 20)
+
+                    Text(isEnabled
+                        ? L10n.string("settings_fusion_badge_url_active", fallback: "Active")
+                        : L10n.string("iptv_source_disabled", fallback: "Disabled"))
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(isEnabled ? accentColor : .white.opacity(0.42))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(minHeight: 74)
+                .background(Color.white.opacity(0.07), in: shape)
+                .overlay(
+                    shape.strokeBorder(
+                        isRowFocused ? AppFocusOutline.color : Color.white.opacity(0.10),
+                        lineWidth: isRowFocused ? AppFocusOutline.width : 1
+                    )
+                )
+                .animation(.easeOut(duration: 0.18), value: isRowFocused)
+            }
+            .buttonStyle(PosterCardButtonStyle())
+            .focused($focusedTarget, equals: .toggle(league))
+            .focusEffectDisabledIfAvailable()
+
+            IPTVCircleActionButton(
+                systemImage: "chevron.up",
+                disabled: !canMoveUp,
+                accessibilityLabelText: L10n.string("iptv_move_up", fallback: "Move up")
+            ) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    let updated = IPTVSportsPreferencesStore.moving(league, delta: -1, in: sportsPreferences)
+                    onUpdatePreferences(updated)
+                }
+            }
+
+            IPTVCircleActionButton(
+                systemImage: "chevron.down",
+                disabled: !canMoveDown,
+                accessibilityLabelText: L10n.string("iptv_move_down", fallback: "Move down")
+            ) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    let updated = IPTVSportsPreferencesStore.moving(league, delta: 1, in: sportsPreferences)
+                    onUpdatePreferences(updated)
+                }
+            }
+        }
+    }
+}
+
+struct IPTVCircleActionButton: View {
+    let systemImage: String
+    let disabled: Bool
+    let accessibilityLabelText: String
+    let action: () -> Void
+
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundColor(focused ? .black : .white.opacity(0.8))
+                .frame(width: 52, height: 52)
+                .background(focused ? Color.white : Color.white.opacity(0.1))
+                .clipShape(Circle())
+                .opacity(disabled ? 0.35 : 1)
+                .scaleEffect(focused && !disabled ? 1.08 : 1)
+        }
+        .buttonStyle(PosterCardButtonStyle())
+        .disabled(disabled)
+        .focused($focused)
+        .focusEffectDisabledIfAvailable()
+        .animation(.easeOut(duration: 0.12), value: focused)
+        .accessibilityLabel(accessibilityLabelText)
     }
 }
 

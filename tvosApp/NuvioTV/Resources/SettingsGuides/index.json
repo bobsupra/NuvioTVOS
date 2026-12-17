@@ -330,6 +330,7 @@
         "katalog",
         "hero",
         "continue watching",
+        "dissolve",
         "pokračovat",
         "pokracovat",
         "rozkoukan",
@@ -846,7 +847,10 @@
         "skip this version",
         "new version",
         "nová verze",
-        "nova verze"
+        "nova verze",
+        "changelog",
+        "release notes",
+        "what's new"
       ]
     },
     {

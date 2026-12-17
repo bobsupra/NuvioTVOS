@@ -6724,6 +6724,8 @@ private struct TVMainTabView: View {
         SurpriseMeView(
             homeStore: homeStore,
             isActive: selectedTab == .surprise,
+            isCovered: isFullScreenOverlayPresented,
+            detailsClosedGeneration: detailsDidDisappearGeneration,
             onOpenDetails: { meta in onNavigateToDetails(meta.id, meta.type) }
         )
             .id(activeProfile?.id ?? "none")
@@ -7867,6 +7869,7 @@ private final class TVHomeFocusWork {
         let iptvVODCount: Int
         let iptvLiveHomeCount: Int
         let storeRevision: UInt
+        let addonCatalogs: Bool
         let hideUnreleased: Bool
         let cwLandscape: Bool
         let landscapePosters: Bool
@@ -8605,6 +8608,7 @@ private struct TVHomeSettingsSnapshot: Equatable {
     let fastNavigation: Bool
     let hideUnreleased: Bool
     let continueWatchingVisible: Bool
+    let homeAddonCatalogsVisible: Bool
     let revealNextEpisodeSpoilers: Bool
     let continueWatchingSort: String
     let upNextFromFurthestEpisode: Bool
@@ -8652,6 +8656,7 @@ private struct TVHomeSettingsSnapshot: Equatable {
             fastNavigation: bool(SettingsKey.fastNavigation, false),
             hideUnreleased: bool(SettingsKey.hideUnreleased, false),
             continueWatchingVisible: bool(SettingsKey.continueWatchingVisible, true),
+            homeAddonCatalogsVisible: bool(SettingsKey.homeAddonCatalogsVisible, true),
             revealNextEpisodeSpoilers: bool(SettingsKey.revealNextEpisodeSpoilers, false),
             continueWatchingSort: string(SettingsKey.continueWatchingSort, "Default"),
             upNextFromFurthestEpisode: bool(SettingsKey.upNextFromFurthestEpisode, true),
@@ -8706,6 +8711,7 @@ private struct TVHomeSettingsObserver: View {
     @AppStorage(SettingsKey.fastNavigation) private var fastNavigation = false
     @AppStorage(SettingsKey.hideUnreleased) private var hideUnreleased = false
     @AppStorage(SettingsKey.continueWatchingVisible) private var continueWatchingVisible = true
+    @AppStorage(SettingsKey.homeAddonCatalogsVisible) private var homeAddonCatalogsVisible = true
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
     @AppStorage(SettingsKey.continueWatchingSort) private var continueWatchingSort = "Default"
     @AppStorage(SettingsKey.upNextFromFurthestEpisode) private var upNextFromFurthestEpisode = true
@@ -8746,6 +8752,7 @@ private struct TVHomeSettingsObserver: View {
             fastNavigation: fastNavigation,
             hideUnreleased: hideUnreleased,
             continueWatchingVisible: continueWatchingVisible,
+            homeAddonCatalogsVisible: homeAddonCatalogsVisible,
             revealNextEpisodeSpoilers: revealNextEpisodeSpoilers,
             continueWatchingSort: continueWatchingSort,
             upNextFromFurthestEpisode: upNextFromFurthestEpisode,
@@ -8867,6 +8874,7 @@ struct TVHomeView: View {
     private var fastNavigation: Bool { homeSettings.fastNavigation }
     private var hideUnreleased: Bool { homeSettings.hideUnreleased }
     private var continueWatchingVisible: Bool { homeSettings.continueWatchingVisible }
+    private var homeAddonCatalogsVisible: Bool { homeSettings.homeAddonCatalogsVisible }
     private var revealNextEpisodeSpoilers: Bool { homeSettings.revealNextEpisodeSpoilers }
     private var continueWatchingSort: String { homeSettings.continueWatchingSort }
     private var upNextFromFurthestEpisode: Bool { homeSettings.upNextFromFurthestEpisode }
@@ -9822,6 +9830,10 @@ struct TVHomeView: View {
             } else {
                 refreshContinueWatching()
             }
+        }
+        .onChange(of: homeAddonCatalogsVisible) { _, isOn in
+            // The hero may still hold a title from a catalog row that just left Home.
+            if !isOn, collectionHome == nil { focusedMeta = nil }
         }
         .onChange(of: hideUnreleased) { _, _ in
             if usesRemoteProgress {
@@ -12847,6 +12859,7 @@ struct TVHomeView: View {
             iptvVODCount: (nativeIPTVEnabled && showLiveTVHomeRow) ? iptvVODSections.reduce(0) { $0 + $1.items.count } : 0,
             iptvLiveHomeCount: (nativeIPTVEnabled && showLiveTVHomeRow) ? (iptvLiveHomeSection?.items.count ?? 0) : 0,
             storeRevision: store.sectionsRevision,
+            addonCatalogs: homeAddonCatalogsVisible,
             hideUnreleased: hideUnreleased,
             cwLandscape: continueWatchingLandscape,
             landscapePosters: landscapePosters,
@@ -12885,7 +12898,10 @@ struct TVHomeView: View {
             + plexSections
             + ((nativeIPTVEnabled && showLiveTVHomeRow) ? iptvVODSections : [])
             + ((nativeIPTVEnabled && showLiveTVHomeRow) ? [iptvLiveHomeSection].compactMap { $0 } : [])
-        let allSections = collectionHome == nil ? pinnedSections + store.sections : store.sections
+        // Inside a collection, the store's rows are that collection's own catalogs.
+        let allSections = collectionHome == nil
+            ? TVHomeSection.homeRows(pinned: pinnedSections, store: store.sections, showsAddonCatalogs: showsAddonCatalogRows)
+            : store.sections
 
         let result: [TVHomeSection]
         if !hideUnreleased {
@@ -12973,10 +12989,16 @@ struct TVHomeView: View {
     }
 
     private var visibleHero: NuvioMeta? {
-        guard let hero = store.hero, isVisible(hero) else { return visibleSections.first?.items.first }
-        return hero
+        TVHomeSection.homeHero(
+            storeHero: store.hero.flatMap { isVisible($0) ? $0 : nil },
+            rows: visibleSections,
+            showsAddonCatalogs: showsAddonCatalogRows
+        )
     }
 
+
+    /// Inside a collection the store's rows are the collection's own, so they always show.
+    private var showsAddonCatalogRows: Bool { collectionHome != nil || homeAddonCatalogsVisible }
 
     private var visibleFocusedMeta: NuvioMeta? {
         guard let focusedMeta, isVisible(focusedMeta) else { return nil }
@@ -13430,7 +13452,7 @@ struct TVHomeView: View {
         guard store.mainHomePublicationNeedsFocusSeed,
               focusedSectionId == nil,
               store.lastFocusedCardID == nil else { return }
-        focusedMeta = store.hero
+        focusedMeta = showsAddonCatalogRows ? store.hero : nil
         focusedCollectionFolder = nil
         heroBackdropEnrichmentPendingMetaID = nil
         focusWork.pendingFocusedMeta = focusedMeta
@@ -15744,6 +15766,30 @@ struct TVHomeSection: Identifiable, Sendable {
             contentType: contentType,
             catalogId: catalogId
         )
+    }
+}
+
+extension TVHomeSection {
+    /// A row of the catalog store that an add-on's catalog fills. The store's other rows are
+    /// the user's collections and Plex collections.
+    var isAddonCatalogRow: Bool {
+        collectionFolders.isEmpty
+            && !id.hasPrefix(Self.collectionIdPrefix)
+            && !id.hasPrefix(Self.plexCollectionIdPrefix)
+    }
+
+    /// Home's rows: its own and the media server rows first, then the catalog store's.
+    /// With `showsAddonCatalogs` off, the store's add-on catalog rows are left out.
+    static func homeRows(pinned: [TVHomeSection], store: [TVHomeSection], showsAddonCatalogs: Bool) -> [TVHomeSection] {
+        pinned + (showsAddonCatalogs ? store : store.filter { !$0.isAddonCatalogRow })
+    }
+
+    /// The title Home's hero shows before a card is focused. The catalog store's hero comes
+    /// from an add-on catalog, so with `showsAddonCatalogs` off the hero is the first title
+    /// of the rows that are left, and there is none when those rows are empty.
+    static func homeHero(storeHero: NuvioMeta?, rows: [TVHomeSection], showsAddonCatalogs: Bool) -> NuvioMeta? {
+        guard !showsAddonCatalogs else { return storeHero ?? rows.first?.items.first }
+        return rows.lazy.compactMap(\.items.first).first
     }
 }
 
