@@ -1,0 +1,68 @@
+# Standalone tvOS device host + XCTest project for HDMIBitstreamProbe.
+# Mirrors Probes/TransportProbe and Probes/FloorSmoke so the probe runs directly on a physical
+# Apple TV 4K connected to an AVR or HDMI audio analyzer.
+name: HDMIBitstreamProbe
+options:
+  bundleIdPrefix: dev.aetherengine.hdmibitstreamprobe
+  createIntermediateGroups: true
+  deploymentTarget:
+    tvOS: "17.4"
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "3"
+    CODE_SIGN_STYLE: Automatic
+    PROBE_BUNDLE_PREFIX: dev.aetherengine.hdmibitstreamprobe
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+packages:
+  HDMIBitstreamProbe:
+    path: ..
+
+targets:
+  HDMIBitstreamProbeHost:
+    type: application
+    platform: tvOS
+    sources:
+      - path: Host
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: HDMIBitstreamProbe
+        product: HDMIBitstreamProbeCore
+    info:
+      path: Host/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_PREFIX).host
+        GENERATE_INFOPLIST_FILE: NO
+
+  HDMIBitstreamProbeTests:
+    type: bundle.unit-test
+    platform: tvOS
+    sources:
+      - path: ../Tests/HDMIBitstreamProbeTests
+    dependencies:
+      - target: HDMIBitstreamProbeHost
+      - package: HDMIBitstreamProbe
+        product: HDMIBitstreamProbeCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PROBE_BUNDLE_PREFIX).tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/HDMIBitstreamProbeHost.app/HDMIBitstreamProbeHost
+        BUNDLE_LOADER: $(TEST_HOST)
+
+schemes:
+  HDMIBitstreamProbe:
+    build:
+      targets:
+        HDMIBitstreamProbeHost: all
+        HDMIBitstreamProbeTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - HDMIBitstreamProbeTests
