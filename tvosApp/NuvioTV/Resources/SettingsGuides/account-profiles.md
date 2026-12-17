@@ -24,8 +24,8 @@ The "Who's watching?" screen lists the account's profiles (the primary one marke
 - [Choose Avatar](setting:profile_choose_avatar): the profile picture shown across Nuvio.
 - [Profile Background](setting:profile_background_title): the background of the profile picker: supporter animated backgrounds or an image from a URL.
 - [Profile PIN lock](setting:profile_pin_title): asks a 4-digit PIN before switching to this profile.
-- [Remember Last Profile](setting:advanced_remember_last_profile) (on by default): Nuvio starts in the last used profile instead of asking.
-- [Choose Profile on Return](setting:profile_select_on_return) (off by default): asks "who's watching" every time Nuvio comes back from the background.
+- [Remember Last Profile](setting:advanced_remember_last_profile) (on by default): Nuvio starts in the last used profile instead of asking. It shows off while Choose Profile on Return is on, and turning it on turns that switch off.
+- [Choose Profile on Return](setting:profile_select_on_return) (off by default): asks "who's watching" every time Nuvio opens or comes back from the background, instead of opening the last profile.
 
 ## Profiles set on nuvio.tv
 On nuvio.tv › Account › Profiles (in a browser) each profile can be set to **Use primary profile's addons** and **Use primary profile's plugins**. Such a profile shows the primary profile's add-on or plugin list, and on the Apple TV Settings › Integrations › Add-ons then reads **Using Primary Profile Add-ons: Read-only** (no Add-on URL field). To give a profile its own add-ons or plugins, turn that option off on nuvio.tv and install them in that profile.

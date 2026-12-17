@@ -343,45 +343,7 @@ enum SettingsAssistantPrompt {
     }
 
     static func request(for prompt: String, configuration: SurpriseMeAIConfiguration) -> URLRequest? {
-        let url: URL?
-        var body: [String: Any]
-        switch configuration.provider {
-        case .off:
-            return nil
-        case .gemini:
-            url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(configuration.model):generateContent")
-            body = [
-                "contents": [["parts": [["text": prompt]]]],
-                "generationConfig": ["responseMimeType": "application/json", "temperature": 0.2],
-            ]
-        case .deepSeek, .openRouter, .aimlApi:
-            switch configuration.provider {
-            case .deepSeek: url = URL(string: "https://api.deepseek.com/chat/completions")
-            case .aimlApi: url = URL(string: "https://api.aimlapi.com/v1/chat/completions")
-            default: url = URL(string: "https://openrouter.ai/api/v1/chat/completions")
-            }
-            body = [
-                "model": configuration.model,
-                "messages": [["role": "user", "content": prompt]],
-                "response_format": ["type": "json_object"],
-            ]
-            // Claude Haiku 5.5 on AI/ML API takes no temperature.
-            if !(configuration.provider == .aimlApi && configuration.model == "anthropic/claude-haiku-5.5") {
-                body["temperature"] = 0.2
-            }
-        }
-        guard let url, let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 45
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if configuration.provider == .gemini {
-            request.setValue(configuration.apiKey, forHTTPHeaderField: "x-goog-api-key")
-        } else {
-            request.setValue("Bearer \(configuration.apiKey)", forHTTPHeaderField: "Authorization")
-        }
-        request.httpBody = data
-        return request
+        SurpriseMeAI.request(for: prompt, configuration: configuration, temperature: 0.2, timeoutInterval: 45)
     }
 }
 

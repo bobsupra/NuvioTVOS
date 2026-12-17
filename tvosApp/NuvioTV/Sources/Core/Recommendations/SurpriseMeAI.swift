@@ -370,7 +370,12 @@ enum SurpriseMeAI {
         }
     }
 
-    static func request(for prompt: String, configuration: SurpriseMeAIConfiguration) -> URLRequest? {
+    static func request(
+        for prompt: String,
+        configuration: SurpriseMeAIConfiguration,
+        temperature: Double = 0.9,
+        timeoutInterval: TimeInterval = 25
+    ) -> URLRequest? {
         let url: URL?
         var body: [String: Any]
         switch configuration.provider {
@@ -380,7 +385,7 @@ enum SurpriseMeAI {
             url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(configuration.model):generateContent")
             body = [
                 "contents": [["parts": [["text": prompt]]]],
-                "generationConfig": ["responseMimeType": "application/json", "temperature": 0.9],
+                "generationConfig": ["responseMimeType": "application/json", "temperature": temperature],
             ]
         case .deepSeek, .openRouter, .aimlApi:
             switch configuration.provider {
@@ -395,13 +400,13 @@ enum SurpriseMeAI {
             ]
             // Claude Haiku 5.5 on AI/ML API takes no temperature.
             if !(configuration.provider == .aimlApi && configuration.model == "anthropic/claude-haiku-5.5") {
-                body["temperature"] = 0.9
+                body["temperature"] = temperature
             }
         }
         guard let url, let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 25
+        request.timeoutInterval = timeoutInterval
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if configuration.provider == .gemini {
             request.setValue(configuration.apiKey, forHTTPHeaderField: "x-goog-api-key")

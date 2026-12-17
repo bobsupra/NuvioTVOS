@@ -1,12 +1,11 @@
 import Combine
-import SwiftAssRenderer
 import SwiftUI
 
 /// Renders authored ASS/SSA frames over Aether's video surface.
 struct ASSRenderedSubtitles: UIViewRepresentable {
-    let renderer: AssSubtitlesRenderer
+    let renderer: LibassSubtitleRenderer
     let reloadSignal: PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>
-    let onCanvasSizeChanged: ((AssSubtitlesRenderer) -> Void)?
+    let onCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
 
     func makeUIView(context: Context) -> ASSFrameHostView {
         ASSFrameHostView(
@@ -19,12 +18,12 @@ struct ASSRenderedSubtitles: UIViewRepresentable {
     func updateUIView(_ view: ASSFrameHostView, context: Context) {}
 }
 
-/// Keeps the last frame during a track reload; libass briefly publishes nil
-/// while reparsing even when a visible cue has not ended.
+/// Keeps the last frame while the renderer reloads (a new canvas size or a whole script),
+/// when a nil frame can come even though the line on screen has not ended.
 @MainActor
 final class ASSFrameHostView: UIView {
-    private let renderer: AssSubtitlesRenderer
-    private let onCanvasSizeChanged: ((AssSubtitlesRenderer) -> Void)?
+    private let renderer: LibassSubtitleRenderer
+    private let onCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
     private let imageView = UIImageView()
     private var displayScale: CGFloat {
         let scale = window?.screen.scale ?? traitCollection.displayScale
@@ -42,9 +41,9 @@ final class ASSFrameHostView: UIView {
     private var previousDisplayScale: CGFloat = 0
 
     init(
-        renderer: AssSubtitlesRenderer,
+        renderer: LibassSubtitleRenderer,
         reloadSignal: PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>,
-        onCanvasSizeChanged: ((AssSubtitlesRenderer) -> Void)?
+        onCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
     ) {
         self.renderer = renderer
         self.onCanvasSizeChanged = onCanvasSizeChanged
@@ -94,7 +93,7 @@ final class ASSFrameHostView: UIView {
         if canvasChanged {
             previousCanvasSize = bounds.size
             previousDisplayScale = scale
-            onCanvasSizeChanged?(renderer)
+            onCanvasSizeChanged?(renderer, bounds.size, scale)
         }
     }
 
@@ -116,7 +115,7 @@ final class ASSFrameHostView: UIView {
             return
         }
 
-        // libass can publish nil while a reload reparses an unchanged active line.
+        // A nil frame right after a reload can still mean an unchanged active line.
         // Preserve only when the final rendered offset still resolves to the same
         // active dialogue on the same track generation.
         guard displayedImage != nil,
@@ -128,7 +127,7 @@ final class ASSFrameHostView: UIView {
         }
     }
 
-    private func display(_ image: ProcessedImage, dialogueIdentity: [String],
+    private func display(_ image: ASSFrameImage, dialogueIdentity: [String],
                          rendererGeneration: Int) {
         let scale = displayScale
         let imageUnchanged = displayedImage === image.image

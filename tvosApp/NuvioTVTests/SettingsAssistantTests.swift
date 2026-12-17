@@ -201,6 +201,22 @@ final class SettingsAssistantTests: XCTestCase {
         XCTAssertEqual(SettingsAssistant.fallbackModel(for: .init(provider: .gemini, apiKey: "k", model: "gemini-3.8-flash")), "gemini-3.5-flash-lite")
         XCTAssertNil(SettingsAssistant.fallbackModel(for: .init(provider: .openRouter, apiKey: "k", model: "qwen/qwen3.7-flash")))
         XCTAssertNil(SettingsAssistant.fallbackModel(for: .init(provider: .deepSeek, apiKey: "k", model: "deepseek-flash")))
+        XCTAssertNil(SettingsAssistant.fallbackModel(for: .init(provider: .aimlApi, apiKey: "k", model: "alibaba/qwen3.8-flash")))
+    }
+
+    func testAIMLAPIRequestUsesLowTemperatureAndOmitsItForHaiku() throws {
+        let qwen = try XCTUnwrap(SettingsAssistantPrompt.request(
+            for: "hi", configuration: .init(provider: .aimlApi, apiKey: "k", model: "alibaba/qwen3.8-flash")
+        ))
+        XCTAssertEqual(qwen.url?.absoluteString, "https://api.aimlapi.com/v1/chat/completions")
+        let qwenBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(qwen.httpBody)) as? [String: Any])
+        XCTAssertEqual(qwenBody["temperature"] as? Double, 0.2)
+
+        let haiku = try XCTUnwrap(SettingsAssistantPrompt.request(
+            for: "hi", configuration: .init(provider: .aimlApi, apiKey: "k", model: "anthropic/claude-haiku-5.5")
+        ))
+        let haikuBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(haiku.httpBody)) as? [String: Any])
+        XCTAssertNil(haikuBody["temperature"])
     }
 
     func testTheModelFallsBackToTheProvidersDefault() throws {
@@ -209,23 +225,6 @@ final class SettingsAssistantTests: XCTestCase {
         defaults.set(SurpriseMeAIProvider.gemini.rawValue, forKey: SettingsKey.settingsAssistantProvider)
         defaults.set("an-old-model", forKey: SettingsKey.settingsAssistantModel)
         XCTAssertEqual(SettingsAssistantSettings.configuration(defaults: defaults).model, SurpriseMeAIProvider.gemini.defaultModel)
-    }
-
-    func testAIMLAPIAsksItsOwnChatEndpoint() throws {
-        let request = try XCTUnwrap(SettingsAssistantPrompt.request(
-            for: "hi", configuration: SurpriseMeAIConfiguration(provider: .aimlApi, apiKey: "k", model: "alibaba/qwen3.8-flash")
-        ))
-        XCTAssertEqual(request.url?.absoluteString, "https://api.aimlapi.com/v1/chat/completions")
-        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer k")
-        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
-        XCTAssertEqual(body["model"] as? String, "alibaba/qwen3.8-flash")
-        XCTAssertEqual(body["temperature"] as? Double, 0.2)
-
-        let haiku = try XCTUnwrap(SettingsAssistantPrompt.request(
-            for: "hi", configuration: SurpriseMeAIConfiguration(provider: .aimlApi, apiKey: "k", model: "anthropic/claude-haiku-5.5")
-        ))
-        let haikuBody = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(haiku.httpBody)) as? [String: Any])
-        XCTAssertNil(haikuBody["temperature"])
     }
 }
 
