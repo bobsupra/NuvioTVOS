@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreMedia
 import XCTest
 import AetherEngine
 @testable import NuvioTV
@@ -3800,8 +3801,49 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     }
 
     @MainActor
-    func testASSRenderCoordinatorPresentationPipelineLeadIs150ms() {
-        XCTAssertEqual(ASSRenderCoordinator.presentationPipelineLeadSeconds, 0.150, accuracy: 0.001)
+    func testASSPresentationTimebaseUsesTargetHostTimeAndPausesAtItsCurrentPosition() throws {
+        var optionalTimebase: CMTimebase?
+        XCTAssertEqual(
+            CMTimebaseCreateWithSourceClock(
+                allocator: kCFAllocatorDefault,
+                sourceClock: CMClockGetHostTimeClock(),
+                timebaseOut: &optionalTimebase
+            ),
+            noErr
+        )
+        let timebase = try XCTUnwrap(optionalTimebase)
+        let anchor = CMClockGetTime(CMClockGetHostTimeClock())
+        XCTAssertEqual(
+            CMTimebaseSetRateAndAnchorTime(
+                timebase,
+                rate: 2,
+                anchorTime: CMTime(seconds: 10, preferredTimescale: 1_000),
+                immediateSourceTime: anchor
+            ),
+            noErr
+        )
+
+        let target = anchor.seconds + 0.25
+        let targetTime = try XCTUnwrap(ASSRenderCoordinator.timebaseTime(timebase, atHostTime: target))
+        XCTAssertEqual(targetTime, 10.5, accuracy: 0.01)
+
+        XCTAssertEqual(CMTimebaseSetRate(timebase, rate: 0), noErr)
+        let pausedAnchor = CMClockGetTime(CMClockGetHostTimeClock()).seconds
+        let pausedNow = try XCTUnwrap(ASSRenderCoordinator.timebaseTime(timebase, atHostTime: pausedAnchor))
+        let pausedFuture = try XCTUnwrap(ASSRenderCoordinator.timebaseTime(timebase, atHostTime: pausedAnchor + 5))
+        XCTAssertEqual(pausedFuture, pausedNow, accuracy: 0.001)
+        XCTAssertEqual(
+            ASSRenderCoordinator.timeAtTarget(currentTime: 4, rate: 0, now: 10, target: 10.5),
+            4,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.timeAtTarget(currentTime: 4, rate: 1.5, now: 10, target: 10.2),
+            4.3,
+            accuracy: 0.001
+        )
+    }
+
     }
 
     @MainActor

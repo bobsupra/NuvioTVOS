@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import CoreText
+import CoreMedia
 import QuartzCore
 import AetherEngine
 
@@ -54,10 +55,11 @@ final class ASSRenderCoordinator {
     private var reloadRevision = 0
     private var reloadInFlightRevision: Int?
     private var requiredReloadPasses = 0
-    private var lastSnapshotDialogueIdentity: [String]?
-    private var lastSnapshotIdentityValidity: Range<Double>?
-    private var lastSnapshotRendererGeneration: Int?
-    private var lastSnapshotRendererID: ObjectIdentifier?
+    private var timelineRevision = 0
+    private var playbackRevision = 0
+    private var latestRequestedTarget: RenderTarget?
+    private var lastPublishedSnapshot: ASSRenderSnapshot?
+    private var lastPublishedTarget: RenderTarget?
     private var loadedDialogueTimeline: [(start: Double, end: Double, identity: String)] = []
     private var installedFontKeys = Set<String>()
     private var dialogueFontScale: Double?
@@ -79,6 +81,24 @@ final class ASSRenderCoordinator {
         let id: Int
         let endTime: Double
     }
+
+    struct RenderTarget {
+        let offset: TimeInterval
+        let identity: [String]
+        let validity: Range<Double>
+        let rendererGeneration: Int
+        let rendererID: ObjectIdentifier
+        let timelineRevision: Int
+        let playbackRevision: Int
+    }
+
+    enum RenderTransitionDecision: Equatable {
+        case current
+        case adjacentSuccessor
+        case stale
+    }
+
+    nonisolated static let adjacentTransitionGraceSeconds = 0.05
 
     init(player: AetherEngine, channel: SubtitleChannel = .primary) {
         self.player = player
@@ -198,6 +218,7 @@ final class ASSRenderCoordinator {
         preparedRenderer = nil
         preparedReadyAt = nil
         lastJump = nil
+        resetPublishedSnapshot()
         resetSnapshotCache()
     }
 
@@ -285,6 +306,7 @@ final class ASSRenderCoordinator {
             requiredReloadPasses = 0
             isRendering = false
             pendingRender = nil
+            resetPublishedSnapshot()
             resetSnapshotCache()
         }
         // A new renderer gets the whole script once (`flushIfDue`), then later lines appended.
@@ -323,45 +345,94 @@ final class ASSRenderCoordinator {
         requestRender(at: targetTime - subtitleDelaySeconds)
     }
 
-    /// Pipeline compensation lead (seconds). Compensates for AVPlayerLayer video presentation lead
-    /// over audio currentTime (~100ms) plus asynchronous libass rasterization on the renderer's
-    /// queue, image blending, main-thread hop, and CoreAnimation commit (~50ms).
-    static let presentationPipelineLeadSeconds: TimeInterval = 0.150
-
-    /// Evaluates the true presentation time of the playing media.
-    /// When AVPlayer is playing, reads its exact hardware timebase directly,
-    /// eliminating the 50-150ms quantization and queue delay of periodic observer hops.
+    /// Evaluates the media time at the display link's host-time target. The software path's
+    /// presentation timebase is already on the subtitle source axis; AVPlayer's item timebase
+    /// is mapped back through the engine's presentation-axis map.
     private func currentPlaybackTime(targetTimestamp: CFTimeInterval? = nil) -> Double {
+        let now = CACurrentMediaTime()
+        let targetHostTime = targetTimestamp.flatMap { $0.isFinite ? $0 : nil } ?? now
+
+        if let timebase = player.softwarePresentationTimebase,
+           let sourceTime = Self.timebaseTime(timebase, atHostTime: targetHostTime) {
+            return sourceTime
+        }
+
         if let avPlayer = player.currentAVPlayer {
+            if let timebase = avPlayer.currentItem?.timebase,
+               let itemTime = Self.timebaseTime(timebase, atHostTime: targetHostTime) {
+                return sourceTime(forItemSeconds: itemTime)
+            }
+
             let t = avPlayer.currentTime()
             if t.isValid && !t.isIndefinite && t.seconds.isFinite && t.seconds >= 0 {
-                // The playlist shift is piecewise constant across producer seams. Use the
-                // shift attached to this item-time position so buffered frames on either side
-                // of a seam stay aligned with source-PTS subtitle cues.
-                if player.state == .playing {
-                    // Compensate for:
-                    // 1. Display scanout lead (targetTimestamp is when the prepared frame will physically be scanned out).
-                    // 2. Async render pipeline latency (libass queue -> blending -> main hop -> CA commit: ~50ms).
-                    // 3. AVPlayerLayer video presentation lead over audio currentTime (~100ms).
-                    let rate = Double(avPlayer.rate)
-                    let playbackRate = rate.isFinite ? max(0, rate) : 0
-                    let vsyncLead = targetTimestamp.map { max(0, min(0.08, $0 - CACurrentMediaTime())) } ?? 0
-                    let totalLead = (vsyncLead + Self.presentationPipelineLeadSeconds) * playbackRate
-                    let ledItemTime = t.seconds + totalLead
-                    return player.presentationAxisMap.sourceSeconds(forItemSeconds: ledItemTime)
-                        ?? (ledItemTime + player.playlistShiftSeconds)
-                }
-                return player.presentationAxisMap.sourceSeconds(forItemSeconds: t.seconds)
-                    ?? (t.seconds + player.playlistShiftSeconds)
+                let rate = player.state == .playing ? Double(avPlayer.rate) : 0
+                let itemTime = targetTimestamp == nil
+                    ? t.seconds
+                    : Self.timeAtTarget(currentTime: t.seconds, rate: rate, now: now, target: targetHostTime)
+                return sourceTime(forItemSeconds: itemTime)
             }
         }
-        let elapsed = CACurrentMediaTime() - lastSourceTimeWallClock
-        var base = lastSourceTime + (elapsed >= 0 && elapsed < 0.5 ? elapsed : 0)
-        if player.state == .playing {
-            let vsyncLead = targetTimestamp.map { max(0, min(0.08, $0 - CACurrentMediaTime())) } ?? 0
-            base += vsyncLead + Self.presentationPipelineLeadSeconds
+
+        let elapsed = targetHostTime - lastSourceTimeWallClock
+        let canAdvance = player.state == .playing && player.sourceTimeFollowsPicture
+        let runningElapsed = canAdvance && elapsed >= 0 && elapsed < 0.5 ? elapsed : 0
+        return lastSourceTime + runningElapsed
+    }
+
+    private func sourceTime(forItemSeconds itemSeconds: Double) -> Double {
+        player.presentationAxisMap.sourceSeconds(forItemSeconds: itemSeconds)
+            ?? (itemSeconds + player.playlistShiftSeconds)
+    }
+
+    nonisolated static func timebaseTime(_ timebase: CMTimebase, atHostTime hostTime: CFTimeInterval) -> Double? {
+        guard hostTime.isFinite, hostTime >= 0 else { return nil }
+        let hostClockTime = CMTime(seconds: hostTime, preferredTimescale: 1_000_000_000)
+        let time = CMSyncConvertTime(hostClockTime, from: CMClockGetHostTimeClock(), to: timebase)
+        guard time.isValid, !time.isIndefinite, time.seconds.isFinite else { return nil }
+        return time.seconds
+    }
+
+    nonisolated static func timeAtTarget(
+        currentTime: Double,
+        rate: Double,
+        now: CFTimeInterval,
+        target: CFTimeInterval
+    ) -> Double {
+        guard currentTime.isFinite else { return 0 }
+        let runningRate = rate.isFinite ? max(0, rate) : 0
+        let lead = now.isFinite && target.isFinite ? max(0, target - now) : 0
+        return currentTime + lead * runningRate
+    }
+
+    nonisolated static func renderTransitionDecision(
+        from snapshot: RenderTarget,
+        to latest: RenderTarget,
+        isSeeking: Bool
+    ) -> RenderTransitionDecision {
+        guard snapshot.playbackRevision == latest.playbackRevision else { return .stale }
+        if snapshot.timelineRevision == latest.timelineRevision,
+           snapshot.identity == latest.identity,
+           snapshot.validity.contains(latest.offset) {
+            return .current
         }
-        return base
+
+        let snapshotEvents = Set(snapshot.identity)
+        let latestEvents = Set(latest.identity)
+        guard snapshot.timelineRevision == latest.timelineRevision,
+              !isSeeking,
+              !snapshotEvents.isEmpty,
+              !latestEvents.isEmpty,
+              !latestEvents.isSubset(of: snapshotEvents),
+              latest.offset > snapshot.offset,
+              latest.validity.lowerBound.isFinite,
+              snapshot.validity.upperBound.isFinite,
+              latest.offset >= snapshot.validity.upperBound else { return .stale }
+        let overdue = latest.offset - snapshot.validity.upperBound
+        guard overdue <= adjacentTransitionGraceSeconds,
+              abs(latest.validity.lowerBound - snapshot.validity.upperBound) <= 0.000_001 else {
+            return .stale
+        }
+        return .adjacentSuccessor
     }
 
     /// Single-in-flight queue gating:
@@ -375,6 +446,9 @@ final class ASSRenderCoordinator {
     ) {
         guard let renderer else { return }
         let offset = settledOffset(requestedOffset)
+        let target = renderTarget(at: offset, for: renderer)
+        latestRequestedTarget = target
+        invalidatePublishedFrameIfNeeded(for: target)
         if isRendering {
             if let pendingRender {
                 self.pendingRender = (
@@ -394,31 +468,27 @@ final class ASSRenderCoordinator {
         pendingRender = nil
         let captureGeneration = generation
         let captureRendererID = ObjectIdentifier(renderer)
-        let previousSnapshotDialogueIdentity = lastSnapshotDialogueIdentity
-        let previousSnapshotIdentityValidity = lastSnapshotIdentityValidity
-        let previousSnapshotRendererGeneration = lastSnapshotRendererGeneration
-        let previousSnapshotRendererID = lastSnapshotRendererID
-        let dialogueTimeline = loadedDialogueTimeline
         renderer.loadFrame(offset: offset) { [weak self] image in
-            // `loadFrame` completes on the renderer's serial queue. Keep the
-            // exact requested offset beside its image and resolve identities from
-            // the loaded script snapshot before another render can be queued.
-            let canReuseIdentity = !isRequiredReloadRender
-                && previousSnapshotRendererGeneration == captureGeneration
-                && previousSnapshotRendererID == captureRendererID
-                && previousSnapshotIdentityValidity?.contains(offset) == true
-            let identityState = canReuseIdentity
-                ? (identity: previousSnapshotDialogueIdentity ?? [],
-                   validity: previousSnapshotIdentityValidity ?? (-Double.infinity..<Double.infinity))
-                : Self.dialogueIdentityState(in: dialogueTimeline, at: offset)
             let snapshot = ASSRenderSnapshot(
                 offset: offset,
                 image: image,
-                dialogueIdentity: identityState.identity,
+                dialogueIdentity: target.identity,
                 rendererGeneration: captureGeneration,
                 rendererID: captureRendererID)
             DispatchQueue.main.async {
-                guard let self, self.generation == captureGeneration else { return }
+                guard let self,
+                      self.generation == captureGeneration,
+                      self.renderer === renderer else { return }
+                let latestTarget = self.latestRequestedTarget ?? target
+                let transition = Self.renderTransitionDecision(
+                    from: target,
+                    to: latestTarget,
+                    isSeeking: self.isSettlingJump
+                )
+                let canPublishSnapshot = latestTarget.rendererID == captureRendererID
+                    && latestTarget.rendererGeneration == captureGeneration
+                    && target.timelineRevision == latestTarget.timelineRevision
+                    && (image == nil ? transition == .current : transition != .stale)
                 if isRequiredReloadRender, let reloadRevision,
                    self.reloadInFlightRevision == reloadRevision {
                     self.requiredReloadPasses = max(0, self.requiredReloadPasses - 1)
@@ -437,13 +507,32 @@ final class ASSRenderCoordinator {
                    self.reloadInFlightRevision == reloadRevision,
                    self.requiredReloadPasses == 0,
                    !hasPendingReloadRender {
+                    // Finish the reload even when this pass crossed a cue boundary while
+                    // rasterizing. Publishing nil at the newest position clears an expired
+                    // line; a queued ordinary pass can draw the new cue without stranding reload.
+                    let finishedSnapshot = canPublishSnapshot
+                        ? snapshot
+                        : ASSRenderSnapshot(
+                            offset: latestTarget.offset,
+                            image: nil,
+                            dialogueIdentity: latestTarget.identity,
+                            rendererGeneration: latestTarget.rendererGeneration,
+                            rendererID: latestTarget.rendererID
+                        )
                     self.reloadInFlightRevision = nil
-                    self.cacheAcceptedSnapshot(snapshot, validity: identityState.validity)
-                    self.reloadSignal.send(.finished(snapshot))
+                    self.rememberPublishedSnapshot(
+                        finishedSnapshot,
+                        target: canPublishSnapshot ? target : latestTarget
+                    )
+                    self.reloadSignal.send(.finished(finishedSnapshot))
                 } else if reloadRevision == nil, self.reloadInFlightRevision == nil,
                           !isRequiredReloadRender {
-                    self.cacheAcceptedSnapshot(snapshot, validity: identityState.validity)
-                    self.reloadSignal.send(.frameRendered(snapshot))
+                    if canPublishSnapshot {
+                        self.rememberPublishedSnapshot(snapshot, target: target)
+                        self.reloadSignal.send(.frameRendered(snapshot))
+                    } else {
+                        self.invalidatePublishedFrameIfNeeded(for: latestTarget)
+                    }
                 }
                 self.isRendering = false
                 if let next = self.pendingRender {
@@ -459,18 +548,63 @@ final class ASSRenderCoordinator {
         }
     }
 
-    private func cacheAcceptedSnapshot(_ snapshot: ASSRenderSnapshot, validity: Range<Double>) {
-        lastSnapshotDialogueIdentity = snapshot.dialogueIdentity
-        lastSnapshotIdentityValidity = validity
-        lastSnapshotRendererGeneration = snapshot.rendererGeneration
-        lastSnapshotRendererID = snapshot.rendererID
+    private func renderTarget(at offset: TimeInterval, for renderer: LibassSubtitleRenderer) -> RenderTarget {
+        let rendererID = ObjectIdentifier(renderer)
+        if let latestRequestedTarget,
+           latestRequestedTarget.rendererGeneration == generation,
+           latestRequestedTarget.rendererID == rendererID,
+           latestRequestedTarget.timelineRevision == timelineRevision,
+           latestRequestedTarget.validity.contains(offset) {
+            return RenderTarget(
+                offset: offset,
+                identity: latestRequestedTarget.identity,
+                validity: latestRequestedTarget.validity,
+                rendererGeneration: generation,
+                rendererID: rendererID,
+                timelineRevision: timelineRevision
+            )
+        }
+
+        let state = Self.dialogueIdentityState(in: loadedDialogueTimeline, at: offset)
+        return RenderTarget(
+            offset: offset,
+            identity: state.identity,
+            validity: state.validity,
+            rendererGeneration: generation,
+            rendererID: rendererID,
+            timelineRevision: timelineRevision
+        )
+    }
+
+    private func invalidatePublishedFrameIfNeeded(for target: RenderTarget) {
+        guard reloadInFlightRevision == nil,
+              let published = lastPublishedSnapshot,
+              published.image != nil,
+              published.rendererID == target.rendererID,
+              published.rendererGeneration == target.rendererGeneration else { return }
+        let identityStillApplies: Bool
+        if published.dialogueIdentity == target.identity {
+            identityStillApplies = true
+        } else if !published.dialogueIdentity.isEmpty {
+            identityStillApplies = Set(published.dialogueIdentity).isSubset(of: Set(target.identity))
+        } else {
+            identityStillApplies = false
+        }
+        guard !identityStillApplies else { return }
+
+        let cleared = ASSRenderSnapshot(
+            offset: target.offset,
+            image: nil,
+            dialogueIdentity: target.identity,
+            rendererGeneration: target.rendererGeneration,
+            rendererID: target.rendererID
+        )
+        lastPublishedSnapshot = cleared
+        reloadSignal.send(.frameRendered(cleared))
     }
 
     private func resetSnapshotCache() {
-        lastSnapshotDialogueIdentity = nil
-        lastSnapshotIdentityValidity = nil
-        lastSnapshotRendererGeneration = nil
-        lastSnapshotRendererID = nil
+        latestRequestedTarget = nil
     }
 
     nonisolated static func activeDialogueIdentity(
@@ -571,6 +705,8 @@ final class ASSRenderCoordinator {
         requiredReloadPasses = 1
         let timeline = builder.eventIdentitySnapshot()
         loadedDialogueTimeline = timeline
+        timelineRevision &+= 1
+        resetSnapshotCache()
         loadedEventKeys = Set(timeline.map { Self.eventKey($0) })
         reloadSignal.send(.began)
         renderer.loadTrack(content: builder.script())
@@ -586,7 +722,10 @@ final class ASSRenderCoordinator {
         }
         loadedDialogueTimeline = timeline
         guard !lines.isEmpty else { return }
+        timelineRevision &+= 1
+        resetSnapshotCache()
         renderer.appendEvents(lines)
+        requestRender(at: currentPlaybackTime() - subtitleDelaySeconds)
     }
 
     /// A frame for a time on the other side of the last skip, while the picture settles there,
@@ -595,7 +734,12 @@ final class ASSRenderCoordinator {
     private func settledOffset(_ offset: TimeInterval) -> TimeInterval {
         guard let jump = lastJump, CACurrentMediaTime() - jump.at < Self.jumpSettleSeconds else { return offset }
         let elapsed = CACurrentMediaTime() - lastSourceTimeWallClock
-        let running = player.state == .playing && elapsed >= 0 && elapsed < 0.5 ? elapsed : 0
+        let running = player.state == .playing
+            && player.sourceTimeFollowsPicture
+            && elapsed >= 0
+            && elapsed < 0.5
+            ? elapsed
+            : 0
         let clock = lastSourceTime + running - subtitleDelaySeconds
         let forward = jump.to > jump.from
         guard forward ? offset < clock - 0.5 : offset > clock + 0.5 else { return offset }
