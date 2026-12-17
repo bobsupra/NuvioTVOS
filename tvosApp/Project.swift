@@ -191,7 +191,8 @@ let appTarget: Target = .target(
         .package(product: "AetherEngine"),
         .package(product: "AetherEngineSMB"),
         .package(product: "LibTorrent"),
-        .package(product: "SwiftAssRenderer"),
+        // libass for authored ASS/SSA subtitles (Core/Player/LibassSubtitleRenderer.swift).
+        .package(product: "SwiftLibass"),
         .package(product: "MPVKitDynamic"),
         .package(product: "Realtime"),
         .package(product: "SwiftSoup"),
@@ -335,7 +336,7 @@ let project = Project(
         .local(path: "../MPVKit"),
         .local(path: "../Vendor/NodeMobile"),
         .local(path: "../Vendor/OpenJDKRuntime"),
-        .package(url: "https://github.com/mihai8804858/swift-ass-renderer.git", from: "1.3.1"),
+        .package(url: "https://github.com/mihai8804858/swift-libass.git", from: "1.5.0"),
         .package(url: "https://github.com/supabase/supabase-swift.git", .exact("2.55.4")),
         // HTML parsing for plugins' cheerio (jsoup on Android; SwiftSoup is its port).
         .package(url: "https://github.com/scinfu/SwiftSoup.git", .exact("2.14.3")),
