@@ -680,7 +680,7 @@ public struct LibraryView: View {
                             .foregroundColor(.white.opacity(0.85))
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: LibraryGridMetrics.posterGap) {
+                        LazyVGrid(columns: gridColumns, alignment: .center, spacing: LibraryGridMetrics.posterGap) {
                             ForEach(group.items, id: \.id) { meta in
                                 LibraryItemButton(
                                     item: LibraryStoreItem(meta: meta, addedAt: .distantPast).stremioMeta,
@@ -799,7 +799,7 @@ public struct LibraryView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: LibraryGridMetrics.posterGap) {
+                        LazyVGrid(columns: gridColumns, alignment: .center, spacing: LibraryGridMetrics.posterGap) {
                             ForEach(viewModel.sortedAndGroupedItems[group] ?? [], id: \.id) { item in
                                 LibraryItemButton(
                                     item: item,

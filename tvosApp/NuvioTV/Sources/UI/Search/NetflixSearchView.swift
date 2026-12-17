@@ -1014,7 +1014,7 @@ struct NetflixSearchView: View {
                     .frame(height: 1)
                     .id("netflix-search-grid-top")
 
-                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: NetflixSearchMetrics.posterGap) {
+                LazyVGrid(columns: gridColumns, alignment: .center, spacing: NetflixSearchMetrics.posterGap) {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         let focusID = "grid:\(item.id)"
                         let colCount = detectedKeyboardMode == .grid ? effectiveGridColumnCount : gridColumns.count

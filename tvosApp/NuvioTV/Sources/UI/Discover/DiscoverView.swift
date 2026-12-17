@@ -255,6 +255,8 @@ struct DiscoverSection: View {
                 }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
         .onMoveCommand { direction in
             guard isBesideKeyboard else { return }
             let isTypeFilter = focusedFilterID == "filter:type" || focusedElementID == "filter:type"
@@ -308,7 +310,7 @@ struct DiscoverSection: View {
                     .frame(height: 1)
                     .id("discover-grid-top")
 
-                LazyVGrid(columns: columns, alignment: .leading, spacing: posterGap) {
+                LazyVGrid(columns: columns, alignment: .center, spacing: posterGap) {
                     ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
                         DiscoverCard(
                             posterWidth: posterWidth,
