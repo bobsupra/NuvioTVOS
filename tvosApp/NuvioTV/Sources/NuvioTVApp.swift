@@ -6551,6 +6551,8 @@ private struct TVMainTabView: View {
         SurpriseMeView(
             homeStore: homeStore,
             isActive: selectedTab == .surprise,
+            isCovered: isFullScreenOverlayPresented,
+            detailsClosedGeneration: detailsDidDisappearGeneration,
             onOpenDetails: { meta in onNavigateToDetails(meta.id, meta.type) }
         )
             .id(activeProfile?.id ?? "none")
