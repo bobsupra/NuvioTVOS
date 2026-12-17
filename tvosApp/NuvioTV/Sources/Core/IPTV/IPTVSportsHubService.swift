@@ -12,7 +12,10 @@ enum IPTVSportsLeague: String, CaseIterable, Identifiable, Codable, Sendable {
     case laLiga
     case serieA
     case bundesliga
+    case superLig
+    case saudiProLeague
     case ufc
+    case boxing
     case f1
 
     var id: String { rawValue }
@@ -30,7 +33,10 @@ enum IPTVSportsLeague: String, CaseIterable, Identifiable, Codable, Sendable {
         case .laLiga: return "LaLiga"
         case .serieA: return "Serie A"
         case .bundesliga: return "Bundesliga"
+        case .superLig: return "Süper Lig"
+        case .saudiProLeague: return "Saudi Pro League"
         case .ufc: return "UFC"
+        case .boxing: return "Boxing"
         case .f1: return "F1"
         }
     }
@@ -48,9 +54,26 @@ enum IPTVSportsLeague: String, CaseIterable, Identifiable, Codable, Sendable {
         case .laLiga: return "soccer/esp.1"
         case .serieA: return "soccer/ita.1"
         case .bundesliga: return "soccer/ger.1"
+        case .superLig: return "soccer/tur.1"
+        case .saudiProLeague: return "soccer/ksa.1"
         case .ufc: return "mma/ufc"
+        case .boxing: return nil
         case .f1: return "racing/f1"
         }
+    }
+
+    var isSoccer: Bool {
+        switch self {
+        case .mls, .premierLeague, .championsLeague, .laLiga,
+             .serieA, .bundesliga, .superLig, .saudiProLeague:
+            return true
+        default:
+            return false
+        }
+    }
+
+    var isCombat: Bool {
+        self == .ufc || self == .boxing
     }
 
     static var fetchableLeagues: [IPTVSportsLeague] {
@@ -238,6 +261,7 @@ struct IPTVSportsEvent: Identifiable, Equatable, Sendable {
     let homeAlternateColorHex: String?
     let awayColorHex: String?
     let awayAlternateColorHex: String?
+    let artworkURL: URL?
     let statusText: String
     let state: State
     let startDate: Date
@@ -260,6 +284,7 @@ struct IPTVSportsEvent: Identifiable, Equatable, Sendable {
         homeAlternateColorHex: String? = nil,
         awayColorHex: String? = nil,
         awayAlternateColorHex: String? = nil,
+        artworkURL: URL? = nil,
         statusText: String,
         state: State,
         startDate: Date,
@@ -281,10 +306,37 @@ struct IPTVSportsEvent: Identifiable, Equatable, Sendable {
         self.homeAlternateColorHex = homeAlternateColorHex
         self.awayColorHex = awayColorHex
         self.awayAlternateColorHex = awayAlternateColorHex
+        self.artworkURL = artworkURL
         self.statusText = statusText
         self.state = state
         self.startDate = startDate
         self.broadcasts = broadcasts
+    }
+
+    func updating(artworkURL: URL? = nil, statusText: String? = nil) -> IPTVSportsEvent {
+        IPTVSportsEvent(
+            id: id,
+            league: league,
+            name: name,
+            shortName: shortName,
+            homeTeam: homeTeam,
+            awayTeam: awayTeam,
+            homeAbbrev: homeAbbrev,
+            awayAbbrev: awayAbbrev,
+            homeScore: homeScore,
+            awayScore: awayScore,
+            homeLogoURL: homeLogoURL,
+            awayLogoURL: awayLogoURL,
+            homeColorHex: homeColorHex,
+            homeAlternateColorHex: homeAlternateColorHex,
+            awayColorHex: awayColorHex,
+            awayAlternateColorHex: awayAlternateColorHex,
+            artworkURL: artworkURL ?? self.artworkURL,
+            statusText: statusText ?? self.statusText,
+            state: state,
+            startDate: startDate,
+            broadcasts: broadcasts
+        )
     }
 
     var espnEventID: String {
@@ -311,16 +363,70 @@ struct IPTVSportsPlayItem: Identifiable, Equatable, Sendable {
     let teamAbbrev: String?
 }
 
+struct IPTVSportsFormationPlayer: Identifiable, Equatable, Sendable {
+    let id: String
+    let displayName: String
+    let shortName: String
+    let jersey: String
+    let positionAbbrev: String
+    let positionName: String
+    let isStarter: Bool
+    let formationPlace: Int?
+    let subbedIn: Bool
+    let subbedOut: Bool
+    let subClock: String?
+    let goalCount: Int
+    let assistCount: Int
+    let yellowCards: Int
+    let redCards: Int
+    let statHighlights: [String]
+    /// Normalized pitch coordinates in team's attacking half:
+    /// `pitchX` in [0, 1] runs from own goal line (0) to halfway line (1).
+    /// `pitchY` in [0, 1] runs from the team's left touchline (0) to right touchline (1).
+    let pitchX: Double
+    let pitchY: Double
+}
+
+struct IPTVSportsTeamFormation: Equatable, Sendable {
+    let teamName: String
+    let teamAbbrev: String
+    let formation: String
+    let starters: [IPTVSportsFormationPlayer]
+    let substitutes: [IPTVSportsFormationPlayer]
+}
+
 struct IPTVSportsGameSummary: Equatable, Sendable {
     let stats: [IPTVSportsStatRow]
     let plays: [IPTVSportsPlayItem]
+    let awayFormation: IPTVSportsTeamFormation?
+    let homeFormation: IPTVSportsTeamFormation?
     let liveAwayScore: String?
     let liveHomeScore: String?
     let liveStatusText: String?
 
+    init(
+        stats: [IPTVSportsStatRow],
+        plays: [IPTVSportsPlayItem],
+        awayFormation: IPTVSportsTeamFormation? = nil,
+        homeFormation: IPTVSportsTeamFormation? = nil,
+        liveAwayScore: String?,
+        liveHomeScore: String?,
+        liveStatusText: String?
+    ) {
+        self.stats = stats
+        self.plays = plays
+        self.awayFormation = awayFormation
+        self.homeFormation = homeFormation
+        self.liveAwayScore = liveAwayScore
+        self.liveHomeScore = liveHomeScore
+        self.liveStatusText = liveStatusText
+    }
+
     static let empty = IPTVSportsGameSummary(
         stats: [],
         plays: [],
+        awayFormation: nil,
+        homeFormation: nil,
         liveAwayScore: nil,
         liveHomeScore: nil,
         liveStatusText: nil
@@ -516,8 +622,14 @@ enum IPTVSportsTeamColorResolver {
             return (RGBColor(red: 0.48, green: 0.12, blue: 0.18), RGBColor(red: 0.20, green: 0.16, blue: 0.22))
         case .mls:
             return (RGBColor(red: 0.10, green: 0.36, blue: 0.36), RGBColor(red: 0.14, green: 0.20, blue: 0.34))
+        case .superLig:
+            return (RGBColor(red: 0.56, green: 0.12, blue: 0.16), RGBColor(red: 0.20, green: 0.12, blue: 0.18))
+        case .saudiProLeague:
+            return (RGBColor(red: 0.09, green: 0.40, blue: 0.24), RGBColor(red: 0.10, green: 0.20, blue: 0.24))
         case .ufc:
             return (RGBColor(red: 0.46, green: 0.12, blue: 0.14), RGBColor(red: 0.18, green: 0.14, blue: 0.18))
+        case .boxing:
+            return (RGBColor(red: 0.52, green: 0.12, blue: 0.20), RGBColor(red: 0.16, green: 0.16, blue: 0.32))
         case .f1:
             return (RGBColor(red: 0.50, green: 0.14, blue: 0.16), RGBColor(red: 0.18, green: 0.16, blue: 0.24))
         case .all:
@@ -677,7 +789,24 @@ enum IPTVSportsChannelMatcher {
             let shortName = (rawEvent["shortName"] as? String) ?? name
 
             let competitions = rawEvent["competitions"] as? [[String: Any]] ?? []
-            let comp = competitions.first ?? [:]
+            let comp: [String: Any]
+            if league == .ufc, competitions.count > 1 {
+                let lowerEventName = name.lowercased()
+                let titleMatched = competitions.last { candidate in
+                    let candidateCompetitors = candidate["competitors"] as? [[String: Any]] ?? []
+                    let surnames = candidateCompetitors.compactMap { entry -> String? in
+                        let athlete = entry["athlete"] as? [String: Any]
+                        let full = ((athlete?["displayName"] as? String) ?? (athlete?["fullName"] as? String) ?? "")
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard let last = wordTokens(full).last, last.count >= 3 else { return nil }
+                        return last
+                    }
+                    return surnames.count >= 2 && surnames.allSatisfy { lowerEventName.contains($0) }
+                }
+                comp = titleMatched ?? competitions.last ?? [:]
+            } else {
+                comp = competitions.first ?? [:]
+            }
 
             let dateString = (rawEvent["date"] as? String)
                 ?? (comp["date"] as? String)
@@ -693,9 +822,17 @@ enum IPTVSportsChannelMatcher {
             case "post": state = .final
             default: state = .upcoming
             }
-            let statusText = (statusType["shortDetail"] as? String)
+            var statusText = (statusType["shortDetail"] as? String)
                 ?? (statusType["description"] as? String)
                 ?? ""
+            if league == .ufc {
+                let weightClass = ((comp["type"] as? [String: Any])?["abbreviation"] as? String ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let lowerStatus = statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !weightClass.isEmpty && (lowerStatus.isEmpty || lowerStatus == "scheduled") {
+                    statusText = weightClass
+                }
+            }
 
             let competitors = comp["competitors"] as? [[String: Any]] ?? []
             var homeComp: [String: Any]?
@@ -712,20 +849,37 @@ enum IPTVSportsChannelMatcher {
 
             func teamFields(_ entry: [String: Any]?, fallbackName: String, fallbackAbbrev: String) -> (name: String, abbrev: String, score: String?, logoURL: URL?, colorHex: String?, alternateColorHex: String?) {
                 guard let entry else { return (fallbackName, fallbackAbbrev, nil, nil, nil, nil) }
-                let team = entry["team"] as? [String: Any] ?? [:]
-                let display = (team["displayName"] as? String)
-                    ?? (team["shortDisplayName"] as? String)
-                    ?? (team["name"] as? String)
-                    ?? fallbackName
-                let abbrev = (team["abbreviation"] as? String) ?? fallbackAbbrev
-                let score = entry["score"] as? String
-                let logoStr = (team["logo"] as? String) ?? (team["logos"] as? [[String: Any]])?.first?["href"] as? String
-                let logoURL = logoStr.flatMap(URL.init(string:))
-                let rawColor = (team["color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let colorHex = (rawColor?.isEmpty == false) ? rawColor : nil
-                let rawAltColor = (team["alternateColor"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let alternateColorHex = (rawAltColor?.isEmpty == false) ? rawAltColor : nil
-                return (display, abbrev, score, logoURL, colorHex, alternateColorHex)
+                if let team = entry["team"] as? [String: Any], !team.isEmpty {
+                    let display = (team["displayName"] as? String)
+                        ?? (team["shortDisplayName"] as? String)
+                        ?? (team["name"] as? String)
+                        ?? fallbackName
+                    let abbrev = (team["abbreviation"] as? String) ?? fallbackAbbrev
+                    let score = entry["score"] as? String
+                    let logoStr = (team["logo"] as? String) ?? (team["logos"] as? [[String: Any]])?.first?["href"] as? String
+                    let logoURL = logoStr.flatMap(URL.init(string:))
+                    let rawColor = (team["color"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let colorHex = (rawColor?.isEmpty == false) ? rawColor : nil
+                    let rawAltColor = (team["alternateColor"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let alternateColorHex = (rawAltColor?.isEmpty == false) ? rawAltColor : nil
+                    return (display, abbrev, score, logoURL, colorHex, alternateColorHex)
+                }
+                if let athlete = entry["athlete"] as? [String: Any] {
+                    let display = (athlete["displayName"] as? String)
+                        ?? (athlete["fullName"] as? String)
+                        ?? (athlete["shortName"] as? String)
+                        ?? fallbackName
+                    let shortName = (athlete["shortName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let abbrev = fighterAbbrev(display, fallbackShort: shortName)
+                    let athleteID = ((entry["id"] as? String) ?? (athlete["id"] as? String) ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let headshotStr = ((athlete["headshot"] as? [String: Any])?["href"] as? String)
+                        ?? (!athleteID.isEmpty ? "https://a.espncdn.com/i/headshots/mma/players/full/\(athleteID).png" : nil)
+                    let logoURL = headshotStr.flatMap(URL.init(string:))
+                    let score: String? = (entry["winner"] as? Bool) == true && state == .final ? "W" : nil
+                    return (display, abbrev, score, logoURL, nil, nil)
+                }
+                return (fallbackName, fallbackAbbrev, nil, nil, nil, nil)
             }
 
             let home = teamFields(homeComp, fallbackName: name, fallbackAbbrev: String(shortName.prefix(4)).uppercased())
@@ -739,22 +893,30 @@ enum IPTVSportsChannelMatcher {
                       seenBroadcasts.insert(trimmed.lowercased()).inserted else { return }
                 broadcasts.append(trimmed)
             }
-            if let geoBroadcasts = comp["geoBroadcasts"] as? [[String: Any]] {
-                for b in geoBroadcasts {
-                    if let media = b["media"] as? [String: Any] {
-                        appendBroadcast(media["shortName"] as? String)
+            func collectBroadcasts(from competition: [String: Any]) {
+                if let geoBroadcasts = competition["geoBroadcasts"] as? [[String: Any]] {
+                    for b in geoBroadcasts {
+                        if let media = b["media"] as? [String: Any] {
+                            appendBroadcast(media["shortName"] as? String)
+                        }
+                        if let market = b["type"] as? [String: Any], broadcasts.isEmpty {
+                            appendBroadcast(market["shortName"] as? String)
+                        }
                     }
-                    if let market = b["type"] as? [String: Any], broadcasts.isEmpty {
-                        appendBroadcast(market["shortName"] as? String)
+                }
+                if let rawBroadcasts = competition["broadcasts"] as? [[String: Any]] {
+                    for b in rawBroadcasts {
+                        if let names = b["names"] as? [String] {
+                            for n in names { appendBroadcast(n) }
+                        }
+                        appendBroadcast(b["market"] as? String)
                     }
                 }
             }
-            if let rawBroadcasts = comp["broadcasts"] as? [[String: Any]] {
-                for b in rawBroadcasts {
-                    if let names = b["names"] as? [String] {
-                        for n in names { appendBroadcast(n) }
-                    }
-                    appendBroadcast(b["market"] as? String)
+            collectBroadcasts(from: comp)
+            if broadcasts.isEmpty {
+                for extraComp in competitions {
+                    collectBroadcasts(from: extraComp)
                 }
             }
 
@@ -849,7 +1011,7 @@ enum IPTVSportsChannelMatcher {
                         epgMatched = true
                         matchedProgrammeTitle = programme.title
                     } else if matchesHomeEPG || matchesAwayEPG {
-                        score += (event.league == .ufc || event.league == .f1 || awayTokenSequences.isEmpty) ? 70 : 35
+                        score += (event.league == .ufc || event.league == .boxing || event.league == .f1 || awayTokenSequences.isEmpty) ? 70 : 35
                         epgMatched = true
                         matchedProgrammeTitle = programme.title
                     }
@@ -863,7 +1025,8 @@ enum IPTVSportsChannelMatcher {
                 if matchesHomeChannel && matchesAwayChannel {
                     score += 85
                     guideMatched = true
-                } else if (matchesHomeChannel || matchesAwayChannel), event.league == .ufc || event.league == .f1 {
+                } else if (matchesHomeChannel || matchesAwayChannel),
+                          event.league == .ufc || event.league == .boxing || event.league == .f1 {
                     score += 55
                     guideMatched = true
                 }
@@ -994,7 +1157,10 @@ enum IPTVSportsChannelMatcher {
     private static let americanFootballTags: Set<String> = ["nfl", "ncaaf", "cfb", "cfl"]
     private static let hockeyTags: Set<String> = ["hockey", "nhl", "khl", "ahl"]
     private static let baseballTags: Set<String> = ["baseball", "mlb", "npb"]
-    private static let soccerTags: Set<String> = ["soccer", "epl", "mls", "laliga", "bundesliga", "seriea", "ucl", "fifa", "uefa"]
+    private static let soccerTags: Set<String> = [
+        "soccer", "epl", "mls", "laliga", "bundesliga", "seriea",
+        "ucl", "fifa", "uefa", "superlig", "turkish", "saudi", "spl", "roshn"
+    ]
     private static let combatTags: Set<String> = ["ufc", "mma", "boxing", "bellator", "pfl"]
     private static let motorsportTags: Set<String> = ["f1", "formula1", "motorsport", "nascar", "motogp", "indycar", "racing"]
     private static let otherDisjointSportTags: Set<String> = [
@@ -1026,11 +1192,10 @@ enum IPTVSportsChannelMatcher {
         if league != .mlb && !combined.isDisjoint(with: baseballTags) {
             return true
         }
-        let isSoccerLeague = [.mls, .premierLeague, .championsLeague, .laLiga, .serieA, .bundesliga].contains(league)
-        if !isSoccerLeague && !combined.isDisjoint(with: soccerTags) {
+        if !league.isSoccer && !combined.isDisjoint(with: soccerTags) {
             return true
         }
-        if league != .ufc && !combined.isDisjoint(with: combatTags) {
+        if league != .ufc && league != .boxing && !combined.isDisjoint(with: combatTags) {
             return true
         }
         if league != .f1 && !combined.isDisjoint(with: motorsportTags) {
@@ -1295,7 +1460,7 @@ enum IPTVSportsChannelMatcher {
                     CuratedStatSpec(key: "blocks", title: "Blocks", transform: .none),
                     CuratedStatSpec(key: "turnovers", title: "Turnovers", transform: .none)
                 ]
-            case .premierLeague, .championsLeague, .laLiga, .serieA, .bundesliga, .mls:
+            case .premierLeague, .championsLeague, .laLiga, .serieA, .bundesliga, .mls, .superLig, .saudiProLeague:
                 curatedSpecs = [
                     CuratedStatSpec(key: "possessionPct", title: "Possession", transform: .percentSuffix),
                     CuratedStatSpec(key: "totalShots", title: "Shots", transform: .none),
@@ -1318,7 +1483,7 @@ enum IPTVSportsChannelMatcher {
                     CuratedStatSpec(key: "faceoffPercent", title: "Faceoff %", transform: .none),
                     CuratedStatSpec(key: "penaltyMinutes", title: "Penalty minutes", transform: .none)
                 ]
-            case .mlb, .ufc, .f1, .all:
+            case .mlb, .ufc, .boxing, .f1, .all:
                 curatedSpecs = []
             }
 
@@ -1484,13 +1649,464 @@ enum IPTVSportsChannelMatcher {
 
         let orderedPlays = Array(collectedPlays.reversed().prefix(80))
 
+        // 4. Soccer Formations & Lineups
+        let formations = league.isSoccer
+            ? parseESPNSoccerFormations(
+                rosters: root["rosters"] as? [[String: Any]],
+                awayAbbrev: awayAbbrev,
+                homeAbbrev: homeAbbrev
+            )
+            : (away: nil, home: nil)
+
         return IPTVSportsGameSummary(
             stats: statRows,
             plays: orderedPlays,
+            awayFormation: formations.away,
+            homeFormation: formations.home,
             liveAwayScore: liveAwayScore,
             liveHomeScore: liveHomeScore,
             liveStatusText: liveStatusText
         )
+    }
+
+    static func parseESPNSoccerFormations(
+        rosters: [[String: Any]]?,
+        awayAbbrev: String,
+        homeAbbrev: String
+    ) -> (away: IPTVSportsTeamFormation?, home: IPTVSportsTeamFormation?) {
+        guard let rosters, !rosters.isEmpty else {
+            return (nil, nil)
+        }
+
+        var awayDict: [String: Any]?
+        var homeDict: [String: Any]?
+        for rosterDict in rosters {
+            let side = (rosterDict["homeAway"] as? String)?.lowercased()
+            let abbrev = ((rosterDict["team"] as? [String: Any])?["abbreviation"] as? String ?? "").lowercased()
+            if awayDict == nil && (side == "away" || (!awayAbbrev.isEmpty && abbrev == awayAbbrev.lowercased())) {
+                awayDict = rosterDict
+            } else if homeDict == nil && (side == "home" || (!homeAbbrev.isEmpty && abbrev == homeAbbrev.lowercased())) {
+                homeDict = rosterDict
+            }
+        }
+        if awayDict == nil, rosters.indices.contains(0) {
+            let candidate = rosters[0]
+            let side = (candidate["homeAway"] as? String)?.lowercased()
+            if side != "home" { awayDict = candidate }
+        }
+        if homeDict == nil, rosters.indices.contains(1) {
+            let candidate = rosters[1]
+            let side = (candidate["homeAway"] as? String)?.lowercased()
+            if side != "away" { homeDict = candidate }
+        }
+
+        return (
+            parseSingleSoccerRoster(awayDict, fallbackAbbrev: awayAbbrev),
+            parseSingleSoccerRoster(homeDict, fallbackAbbrev: homeAbbrev)
+        )
+    }
+
+    private struct RawFormationPlayer {
+        let index: Int
+        let id: String
+        let displayName: String
+        let shortName: String
+        let jersey: String
+        let positionAbbrev: String
+        let positionName: String
+        let isStarter: Bool
+        let formationPlace: Int?
+        let subbedIn: Bool
+        let subbedOut: Bool
+        let subClock: String?
+        let goalCount: Int
+        let assistCount: Int
+        let yellowCards: Int
+        let redCards: Int
+        let statHighlights: [String]
+    }
+
+    private static func parseSingleSoccerRoster(
+        _ rosterDict: [String: Any]?,
+        fallbackAbbrev: String
+    ) -> IPTVSportsTeamFormation? {
+        guard let rosterDict,
+              let entries = rosterDict["roster"] as? [[String: Any]],
+              !entries.isEmpty else {
+            return nil
+        }
+
+        let teamDict = rosterDict["team"] as? [String: Any]
+        let teamName = ((teamDict?["displayName"] as? String) ?? (teamDict?["name"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let teamAbbrevRaw = (teamDict?["abbreviation"] as? String ?? fallbackAbbrev)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let declaredFormation = (rosterDict["formation"] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        func parseIntValue(_ raw: Any?) -> Int? {
+            if let num = raw as? NSNumber {
+                if CFBooleanGetTypeID() == CFGetTypeID(num) { return nil }
+                return num.intValue
+            }
+            if let str = raw as? String {
+                return Int(str.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            return nil
+        }
+
+        var rawStarters: [RawFormationPlayer] = []
+        var substitutes: [IPTVSportsFormationPlayer] = []
+
+        for (index, item) in entries.enumerated() {
+            let athlete = item["athlete"] as? [String: Any] ?? [:]
+            let displayName = ((athlete["displayName"] as? String) ?? (athlete["fullName"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let shortNameRaw = (athlete["shortName"] as? String ?? displayName)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !displayName.isEmpty || !shortNameRaw.isEmpty else { continue }
+
+            let resolvedDisplayName = displayName.isEmpty ? shortNameRaw : displayName
+            let resolvedShortName = shortNameRaw.isEmpty ? displayName : shortNameRaw
+
+            let athleteID = (athlete["id"] as? String)
+                ?? (athlete["id"] as? NSNumber)?.stringValue
+                ?? "\(resolvedShortName)-\(index)"
+
+            let jersey: String
+            if let jStr = item["jersey"] as? String {
+                jersey = jStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if let jNum = item["jersey"] as? NSNumber {
+                jersey = jNum.stringValue
+            } else {
+                jersey = ""
+            }
+
+            let posDict = item["position"] as? [String: Any] ?? [:]
+            let posAbbrev = (posDict["abbreviation"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let posName = ((posDict["displayName"] as? String) ?? (posDict["name"] as? String) ?? posAbbrev)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let isStarter = (item["starter"] as? Bool) ?? false
+            let placeParsed = parseIntValue(item["formationPlace"])
+            let formationPlace = (placeParsed ?? 0) > 0 ? placeParsed : nil
+            let subbedIn = (item["subbedIn"] as? Bool) ?? false
+            let subbedOut = (item["subbedOut"] as? Bool) ?? false
+
+            var statsByName: [String: Int] = [:]
+            if let statItems = item["stats"] as? [[String: Any]] {
+                for stat in statItems {
+                    guard let name = stat["name"] as? String else { continue }
+                    if let val = stat["value"] as? NSNumber {
+                        statsByName[name] = Int(val.doubleValue.rounded())
+                    } else if let displayVal = stat["displayValue"] as? String,
+                              let parsed = Int(displayVal.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        statsByName[name] = parsed
+                    }
+                }
+            }
+
+            var playGoalCount = 0
+            var playAssistCount = 0
+            var playYellowCount = 0
+            var playRedCount = 0
+            var subClock: String?
+
+            if let playerPlays = item["plays"] as? [[String: Any]] {
+                for play in playerPlays {
+                    let clockText = ((play["clock"] as? [String: Any])?["displayValue"] as? String ?? "")
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if (play["didScore"] as? Bool) == true && (play["ownGoal"] as? Bool) != true {
+                        playGoalCount += 1
+                    }
+                    if (play["didAssist"] as? Bool) == true {
+                        playAssistCount += 1
+                    }
+                    if (play["yellowCard"] as? Bool) == true {
+                        playYellowCount += 1
+                    }
+                    if (play["redCard"] as? Bool) == true {
+                        playRedCount += 1
+                    }
+                    if (play["substitution"] as? Bool) == true, subClock == nil, !clockText.isEmpty {
+                        subClock = clockText
+                    }
+                }
+            }
+
+            let goals = max(statsByName["totalGoals"] ?? 0, playGoalCount)
+            let assists = max(statsByName["goalAssists"] ?? 0, playAssistCount)
+            let yellows = max(statsByName["yellowCards"] ?? 0, playYellowCount)
+            let reds = max(statsByName["redCards"] ?? 0, playRedCount)
+
+            var highlights: [String] = []
+            if goals > 0 { highlights.append(goals == 1 ? "1 goal" : "\(goals) goals") }
+            if assists > 0 { highlights.append(assists == 1 ? "1 assist" : "\(assists) assists") }
+            if let saves = statsByName["saves"], saves > 0 {
+                highlights.append(saves == 1 ? "1 save" : "\(saves) saves")
+            }
+            if let shots = statsByName["totalShots"], shots > 0 {
+                let onTarget = statsByName["shotsOnTarget"] ?? 0
+                if onTarget > 0 {
+                    highlights.append("\(shots) shots (\(onTarget) on target)")
+                } else {
+                    highlights.append(shots == 1 ? "1 shot" : "\(shots) shots")
+                }
+            }
+            if subbedIn, let subClock {
+                highlights.append("Sub in \(subClock)")
+            } else if subbedOut, let subClock {
+                highlights.append("Sub out \(subClock)")
+            }
+
+            let rawPlayer = RawFormationPlayer(
+                index: index,
+                id: athleteID,
+                displayName: resolvedDisplayName,
+                shortName: resolvedShortName,
+                jersey: jersey,
+                positionAbbrev: posAbbrev,
+                positionName: posName,
+                isStarter: isStarter,
+                formationPlace: formationPlace,
+                subbedIn: subbedIn,
+                subbedOut: subbedOut,
+                subClock: subClock,
+                goalCount: goals,
+                assistCount: assists,
+                yellowCards: yellows,
+                redCards: reds,
+                statHighlights: highlights
+            )
+
+            if isStarter {
+                rawStarters.append(rawPlayer)
+            } else {
+                substitutes.append(IPTVSportsFormationPlayer(
+                    id: rawPlayer.id,
+                    displayName: rawPlayer.displayName,
+                    shortName: rawPlayer.shortName,
+                    jersey: rawPlayer.jersey,
+                    positionAbbrev: rawPlayer.positionAbbrev,
+                    positionName: rawPlayer.positionName,
+                    isStarter: false,
+                    formationPlace: nil,
+                    subbedIn: rawPlayer.subbedIn,
+                    subbedOut: rawPlayer.subbedOut,
+                    subClock: rawPlayer.subClock,
+                    goalCount: rawPlayer.goalCount,
+                    assistCount: rawPlayer.assistCount,
+                    yellowCards: rawPlayer.yellowCards,
+                    redCards: rawPlayer.redCards,
+                    statHighlights: rawPlayer.statHighlights,
+                    pitchX: 0,
+                    pitchY: 0
+                ))
+            }
+        }
+
+        guard !rawStarters.isEmpty else { return nil }
+
+        let layoutResult = layoutSoccerStarters(rawStarters, declaredFormation: declaredFormation)
+        let sortedSubs = substitutes.sorted { lhs, rhs in
+            if lhs.subbedIn != rhs.subbedIn {
+                return lhs.subbedIn
+            }
+            let leftNum = Int(lhs.jersey) ?? Int.max
+            let rightNum = Int(rhs.jersey) ?? Int.max
+            if leftNum != rightNum { return leftNum < rightNum }
+            return lhs.displayName < rhs.displayName
+        }
+
+        return IPTVSportsTeamFormation(
+            teamName: teamName,
+            teamAbbrev: teamAbbrevRaw,
+            formation: layoutResult.formationLabel,
+            starters: layoutResult.players,
+            substitutes: sortedSubs
+        )
+    }
+
+    private static func soccerPositionDepthRank(_ posAbbrev: String) -> Int {
+        let pos = posAbbrev.uppercased()
+        if pos == "G" || pos == "GK" { return 0 }
+        if ["LB", "RB", "CD", "CD-L", "CD-R", "CB", "LCB", "RCB", "SW", "D", "D-L", "D-R", "LWB", "RWB"].contains(pos) {
+            return 10
+        }
+        if pos.hasPrefix("DM") || pos.hasPrefix("CDM") {
+            return 20
+        }
+        if ["CM", "CM-L", "CM-R", "LCM", "RCM", "LM", "RM", "M", "M-L", "M-R"].contains(pos) {
+            return 30
+        }
+        if pos.hasPrefix("AM") || pos.hasPrefix("CAM") {
+            return 40
+        }
+        if ["F", "CF", "CF-L", "CF-R", "ST", "LF", "RF", "LW", "RW", "LCF", "RCF", "FW"].contains(pos) {
+            return 50
+        }
+        return 35
+    }
+
+    private static func soccerPositionLateralRank(_ posAbbrev: String) -> Double {
+        let pos = posAbbrev.uppercased()
+        if ["LB", "LWB", "LM", "LW", "LF", "AM-L", "AML", "WL"].contains(pos) {
+            return -2.0
+        }
+        if pos.hasSuffix("-L") || pos.hasPrefix("LC") || pos.hasPrefix("LD") {
+            return -0.8
+        }
+        if ["RB", "RWB", "RM", "RW", "RF", "AM-R", "AMR", "WR"].contains(pos) {
+            return 2.0
+        }
+        if pos.hasSuffix("-R") || pos.hasPrefix("RC") || pos.hasPrefix("RD") {
+            return 0.8
+        }
+        return 0.0
+    }
+
+    private static func layoutSoccerStarters(
+        _ rawStarters: [RawFormationPlayer],
+        declaredFormation: String
+    ) -> (players: [IPTVSportsFormationPlayer], formationLabel: String) {
+        let keepers = rawStarters.filter {
+            let p = $0.positionAbbrev.uppercased()
+            return p == "G" || p == "GK" || ($0.formationPlace == 1 && soccerPositionDepthRank(p) == 0)
+        }
+        let goalkeeper = keepers.first ?? rawStarters.min {
+            ($0.formationPlace ?? Int.max, $0.index) < ($1.formationPlace ?? Int.max, $1.index)
+        }
+
+        let outfield = rawStarters.filter { $0.id != goalkeeper?.id }
+            .sorted { lhs, rhs in
+                let dL = soccerPositionDepthRank(lhs.positionAbbrev)
+                let dR = soccerPositionDepthRank(rhs.positionAbbrev)
+                if dL != dR { return dL < dR }
+                let latL = soccerPositionLateralRank(lhs.positionAbbrev)
+                let latR = soccerPositionLateralRank(rhs.positionAbbrev)
+                if latL != latR { return latL < latR }
+                let fpL = lhs.formationPlace ?? Int.max
+                let fpR = rhs.formationPlace ?? Int.max
+                if fpL != fpR { return fpL < fpR }
+                return lhs.index < rhs.index
+            }
+
+        let parsedCounts = declaredFormation
+            .split(separator: "-")
+            .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+            .filter { $0 > 0 }
+
+        var lines: [[RawFormationPlayer]] = []
+        if !parsedCounts.isEmpty && parsedCounts.reduce(0, +) == outfield.count {
+            var cursor = 0
+            for count in parsedCounts {
+                let end = cursor + count
+                lines.append(Array(outfield[cursor..<end]))
+                cursor = end
+            }
+        } else {
+            // Infer tactical lines from position depths
+            var grouped: [Int: [RawFormationPlayer]] = [:]
+            for player in outfield {
+                let depth = soccerPositionDepthRank(player.positionAbbrev)
+                grouped[depth, default: []].append(player)
+            }
+            for depth in grouped.keys.sorted() {
+                if let group = grouped[depth], !group.isEmpty {
+                    lines.append(group)
+                }
+            }
+        }
+
+        let formationLabel = !declaredFormation.isEmpty
+            ? declaredFormation
+            : lines.map { String($0.count) }.joined(separator: "-")
+
+        var laidOut: [IPTVSportsFormationPlayer] = []
+        if let gk = goalkeeper {
+            let gkX = lines.count >= 4 ? 0.095 : 0.105
+            laidOut.append(IPTVSportsFormationPlayer(
+                id: gk.id,
+                displayName: gk.displayName,
+                shortName: gk.shortName,
+                jersey: gk.jersey,
+                positionAbbrev: gk.positionAbbrev.isEmpty ? "G" : gk.positionAbbrev,
+                positionName: gk.positionName.isEmpty ? "Goalkeeper" : gk.positionName,
+                isStarter: true,
+                formationPlace: gk.formationPlace,
+                subbedIn: gk.subbedIn,
+                subbedOut: gk.subbedOut,
+                subClock: gk.subClock,
+                goalCount: gk.goalCount,
+                assistCount: gk.assistCount,
+                yellowCards: gk.yellowCards,
+                redCards: gk.redCards,
+                statHighlights: gk.statHighlights,
+                pitchX: gkX,
+                pitchY: 0.5
+            ))
+        }
+
+        let lineCount = lines.count
+        let minOutfieldX = lineCount >= 4 ? 0.285 : 0.32
+        let maxOutfieldX = 0.87
+
+        for (lineIdx, rawLine) in lines.enumerated() {
+            let sortedLine = rawLine.sorted { lhs, rhs in
+                let latL = soccerPositionLateralRank(lhs.positionAbbrev)
+                let latR = soccerPositionLateralRank(rhs.positionAbbrev)
+                if latL != latR { return latL < latR }
+                let fpL = lhs.formationPlace ?? Int.max
+                let fpR = rhs.formationPlace ?? Int.max
+                if fpL != fpR { return fpL < fpR }
+                return lhs.index < rhs.index
+            }
+
+            let lineX: Double
+            if lineCount <= 1 {
+                lineX = 0.58
+            } else {
+                let t = Double(lineIdx) / Double(lineCount - 1)
+                lineX = minOutfieldX + t * (maxOutfieldX - minOutfieldX)
+            }
+
+            let count = sortedLine.count
+            for (slotIdx, player) in sortedLine.enumerated() {
+                let y: Double
+                if count <= 1 {
+                    y = 0.5
+                } else {
+                    let span = min(0.76, 0.19 * Double(count))
+                    let startY = 0.5 - span * 0.5
+                    let step = span / Double(count - 1)
+                    y = startY + Double(slotIdx) * step
+                }
+
+                laidOut.append(IPTVSportsFormationPlayer(
+                    id: player.id,
+                    displayName: player.displayName,
+                    shortName: player.shortName,
+                    jersey: player.jersey,
+                    positionAbbrev: player.positionAbbrev,
+                    positionName: player.positionName,
+                    isStarter: true,
+                    formationPlace: player.formationPlace,
+                    subbedIn: player.subbedIn,
+                    subbedOut: player.subbedOut,
+                    subClock: player.subClock,
+                    goalCount: player.goalCount,
+                    assistCount: player.assistCount,
+                    yellowCards: player.yellowCards,
+                    redCards: player.redCards,
+                    statHighlights: player.statHighlights,
+                    pitchX: lineX,
+                    pitchY: y
+                ))
+            }
+        }
+
+        return (laidOut, formationLabel)
     }
 
     static func searchChannels(
@@ -1554,6 +2170,346 @@ enum IPTVSportsChannelMatcher {
         }
         return Array(scored.prefix(limit).map(\.channel))
     }
+
+    private static let boxingTimestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return f
+    }()
+
+    private static let boxingDateOnlyFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static func fighterAbbrev(_ fullName: String, fallbackShort: String? = nil) -> String {
+        if let short = fallbackShort?.trimmingCharacters(in: .whitespacesAndNewlines), !short.isEmpty {
+            return String(short.prefix(4)).uppercased()
+        }
+        let words = fullName.split(whereSeparator: { $0.isWhitespace })
+        if let last = words.last, !last.isEmpty {
+            return String(last.prefix(4)).uppercased()
+        }
+        return "BOX"
+    }
+
+    private static func splitMatchupTitle(_ rawTitle: String) -> (away: String, home: String)? {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        for separator in [" vs. ", " vs ", " VS ", " v "] {
+            if let range = trimmed.range(of: separator) {
+                let left = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let right = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !left.isEmpty && !right.isEmpty {
+                    return (left, right)
+                }
+            }
+        }
+        return nil
+    }
+
+    static func extractTheSportsDBArtworkURL(from rawEvent: [String: Any]) -> URL? {
+        // Landscape promo artwork works best in 16:10 hub cards and detail banners.
+        for key in ["strThumb", "strFanart", "strBanner", "strSquare", "strPoster"] {
+            if let rawString = rawEvent[key] as? String {
+                let trimmed = rawString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty,
+                   let url = URL(string: trimmed),
+                   let scheme = url.scheme?.lowercased(),
+                   scheme == "http" || scheme == "https" {
+                    return url
+                }
+            }
+        }
+        return nil
+    }
+
+    static func parseTheSportsDBBoxing(data: Data) -> [IPTVSportsEvent] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawEvents = root["events"] as? [[String: Any]] else {
+            return []
+        }
+
+        var events: [IPTVSportsEvent] = []
+        events.reserveCapacity(rawEvents.count)
+
+        for raw in rawEvents {
+            guard let id = raw["idEvent"] as? String,
+                  let name = raw["strEvent"] as? String else { continue }
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { continue }
+
+            let timestampStr = (raw["strTimestamp"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let datePart = (raw["dateEvent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let timePart = (raw["strTime"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            let startDate: Date = {
+                if let timestampStr, !timestampStr.isEmpty {
+                    if let parsed = parseESPNDate(timestampStr) ?? boxingTimestampFormatter.date(from: timestampStr) {
+                        return parsed
+                    }
+                }
+                if !datePart.isEmpty && !timePart.isEmpty {
+                    let combined = "\(datePart)T\(timePart)"
+                    if let parsed = boxingTimestampFormatter.date(from: combined) {
+                        return parsed
+                    }
+                }
+                if !datePart.isEmpty, let dateOnly = boxingDateOnlyFormatter.date(from: datePart) {
+                    return dateOnly.addingTimeInterval(21 * 3600)
+                }
+                return Date()
+            }()
+
+            let statusRaw = ((raw["strStatus"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let statusLower = statusRaw.lowercased()
+            let state: IPTVSportsEvent.State
+            if ["ft", "aot", "finished", "final", "post"].contains(statusLower) {
+                state = .final
+            } else if ["live", "in play", "in progress"].contains(statusLower) {
+                state = .live
+            } else {
+                state = .upcoming
+            }
+
+            let matchup = splitMatchupTitle(trimmedName)
+            let awayName = matchup?.away ?? ""
+            let homeName = matchup?.home ?? trimmedName
+            let awayAbbrev = awayName.isEmpty ? "" : fighterAbbrev(awayName)
+            let homeAbbrev = fighterAbbrev(homeName)
+
+            let artworkURL = extractTheSportsDBArtworkURL(from: raw)
+
+            events.append(IPTVSportsEvent(
+                id: "boxing:tsdb:\(id)",
+                league: .boxing,
+                name: trimmedName,
+                shortName: trimmedName,
+                homeTeam: homeName,
+                awayTeam: awayName,
+                homeAbbrev: homeAbbrev,
+                awayAbbrev: awayAbbrev,
+                homeScore: nil,
+                awayScore: nil,
+                homeLogoURL: nil,
+                awayLogoURL: nil,
+                artworkURL: artworkURL,
+                statusText: statusRaw,
+                state: state,
+                startDate: startDate,
+                broadcasts: []
+            ))
+        }
+        return events
+    }
+
+    static func parseOpenBoxingScheduled(data: Data) -> [IPTVSportsEvent] {
+        guard let rawBouts = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            return []
+        }
+
+        func extractBoxer(_ boxerDict: [String: Any]?) -> (full: String, short: String?)? {
+            guard let boxerDict else { return nil }
+            if let nameDict = boxerDict["name"] as? [String: Any] {
+                let first = (nameDict["first"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let last = (nameDict["last"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let short = (nameDict["short"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let full = [first, last].filter { !$0.isEmpty }.joined(separator: " ")
+                return full.isEmpty ? nil : (full, short)
+            }
+            if let full = (boxerDict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !full.isEmpty {
+                return (full, nil)
+            }
+            return nil
+        }
+
+        var events: [IPTVSportsEvent] = []
+        events.reserveCapacity(rawBouts.count)
+
+        for bout in rawBouts {
+            guard let boutID = (bout["boutId"] as? NSNumber)?.intValue,
+                  let boxers = bout["boxers"] as? [String: Any],
+                  let boxerA = extractBoxer(boxers["boxerA"] as? [String: Any]),
+                  let boxerB = extractBoxer(boxers["boxerB"] as? [String: Any]) else {
+                continue
+            }
+
+            let dateStr = (bout["date"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let startDate = boxingDateOnlyFormatter.date(from: dateStr)?.addingTimeInterval(21 * 3600) ?? Date()
+
+            let statusRaw = (bout["status"] as? String ?? "SCHEDULED").trimmingCharacters(in: .whitespacesAndNewlines)
+            let state: IPTVSportsEvent.State
+            switch statusRaw.uppercased() {
+            case "LIVE", "IN_PROGRESS": state = .live
+            case "COMPLETED", "FINISHED", "FINAL": state = .final
+            default: state = .upcoming
+            }
+
+            let weightClass = ((bout["weight"] as? [String: Any])?["class"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let titleOrg = ((bout["titles"] as? [[String: Any]])?.first?["org"] as? [String: Any])?["name"] as? [String: Any]
+            let orgShort = ((titleOrg?["short"] as? String) ?? (titleOrg?["abbreviation"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let statusText = [orgShort, weightClass].filter { !$0.isEmpty }.joined(separator: " · ")
+
+            let name = "\(boxerA.full) vs \(boxerB.full)"
+            events.append(IPTVSportsEvent(
+                id: "boxing:ob:\(boutID)",
+                league: .boxing,
+                name: name,
+                shortName: name,
+                homeTeam: boxerB.full,
+                awayTeam: boxerA.full,
+                homeAbbrev: fighterAbbrev(boxerB.full, fallbackShort: boxerB.short),
+                awayAbbrev: fighterAbbrev(boxerA.full, fallbackShort: boxerA.short),
+                homeScore: nil,
+                awayScore: nil,
+                homeLogoURL: nil,
+                awayLogoURL: nil,
+                statusText: statusText,
+                state: state,
+                startDate: startDate,
+                broadcasts: []
+            ))
+        }
+        return events
+    }
+
+    static func mergeBoxingEvents(
+        tsdb: [IPTVSportsEvent],
+        openBoxing: [IPTVSportsEvent]
+    ) -> [IPTVSportsEvent] {
+        func matchupSignature(_ event: IPTVSportsEvent) -> String {
+            let day = boxingDateOnlyFormatter.string(from: event.startDate)
+            let awayKey = wordTokens(event.awayTeam).last ?? ""
+            let homeKey = wordTokens(event.homeTeam).last ?? ""
+            let sortedPair = [awayKey, homeKey].sorted().joined(separator: "|")
+            return "\(day)#\(sortedPair)"
+        }
+
+        var merged: [IPTVSportsEvent] = []
+        merged.reserveCapacity(tsdb.count + openBoxing.count)
+
+        var obBySignature: [String: IPTVSportsEvent] = [:]
+        for event in openBoxing {
+            let sig = matchupSignature(event)
+            if obBySignature[sig] == nil {
+                obBySignature[sig] = event
+            }
+        }
+
+        var seenSignatures = Set<String>()
+        for event in tsdb {
+            let sig = matchupSignature(event)
+            seenSignatures.insert(sig)
+            let normalizedStatus = event.statusText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if (normalizedStatus.isEmpty || normalizedStatus == "ns" || normalizedStatus == "not started"),
+               let openBout = obBySignature[sig],
+               !openBout.statusText.isEmpty {
+                merged.append(event.updating(statusText: openBout.statusText))
+            } else {
+                merged.append(event)
+            }
+        }
+        for event in openBoxing {
+            if seenSignatures.insert(matchupSignature(event)).inserted {
+                merged.append(event)
+            }
+        }
+        return merged
+    }
+
+    static func enrichUFCEvents(
+        _ events: [IPTVSportsEvent],
+        tsdbData: Data?,
+        newsData: Data?
+    ) -> [IPTVSportsEvent] {
+        guard !events.isEmpty else { return events }
+
+        struct TSDBArtworkCandidate {
+            let titleTokens: Set<String>
+            let dayString: String
+            let artworkURL: URL
+        }
+
+        struct NewsArtworkCandidate {
+            let headlineTokens: Set<String>
+            let imageURL: URL
+        }
+
+        var tsdbCandidates: [TSDBArtworkCandidate] = []
+        if let tsdbData,
+           let root = try? JSONSerialization.jsonObject(with: tsdbData) as? [String: Any],
+           let rawEvents = root["events"] as? [[String: Any]] {
+            for raw in rawEvents {
+                guard let name = raw["strEvent"] as? String,
+                      let artURL = extractTheSportsDBArtworkURL(from: raw) else { continue }
+                let tokens = Set(wordTokens(name))
+                let day = (raw["dateEvent"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                tsdbCandidates.append(TSDBArtworkCandidate(titleTokens: tokens, dayString: day, artworkURL: artURL))
+            }
+        }
+
+        var newsCandidates: [NewsArtworkCandidate] = []
+        if let newsData,
+           let root = try? JSONSerialization.jsonObject(with: newsData) as? [String: Any],
+           let articles = root["articles"] as? [[String: Any]] {
+            for article in articles {
+                guard let images = article["images"] as? [[String: Any]] else { continue }
+                let imageURL = images.compactMap { img -> URL? in
+                    guard let raw = img["url"] as? String else { return nil }
+                    return URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines))
+                }.first
+                guard let imageURL else { continue }
+                let headline = (article["headline"] as? String ?? "") + " " + (article["description"] as? String ?? "")
+                let tokens = Set(wordTokens(headline))
+                if !tokens.isEmpty {
+                    newsCandidates.append(NewsArtworkCandidate(headlineTokens: tokens, imageURL: imageURL))
+                }
+            }
+        }
+
+        return events.map { event in
+            guard event.artworkURL == nil else { return event }
+            let awaySurname = wordTokens(event.awayTeam).last
+            let homeSurname = wordTokens(event.homeTeam).last
+            let eventDay = boxingDateOnlyFormatter.string(from: event.startDate)
+            let fighterSurnames = [awaySurname, homeSurname].compactMap { $0 }.filter { $0.count >= 3 }
+            let eventTitleTokens = Set(wordTokens(event.name))
+            let ufcNumbers = Set(eventTitleTokens.filter { $0.allSatisfy(\.isNumber) && $0.count >= 2 })
+
+            // 1. Check TSDB official promotional poster / thumb / fanart
+            if !tsdbCandidates.isEmpty {
+                if let match = tsdbCandidates.first(where: { candidate in
+                    let fighterMatch = !fighterSurnames.isEmpty && fighterSurnames.allSatisfy { candidate.titleTokens.contains($0) }
+                    let ppvNumberMatch = !ufcNumbers.isEmpty && candidate.titleTokens.contains("ufc") && !candidate.titleTokens.isDisjoint(with: ufcNumbers)
+                    let sameDay = candidate.dayString == eventDay
+                    return fighterMatch || ppvNumberMatch || (sameDay && !candidate.titleTokens.intersection(eventTitleTokens).subtracting(["ufc", "fight", "night", "vs"]).isEmpty)
+                }) {
+                    return event.updating(artworkURL: match.artworkURL)
+                }
+            }
+
+            // 2. Fallback to ESPN UFC News 16:9 promo/preview photo mentioning both main event fighters or numbered PPV
+            if !newsCandidates.isEmpty {
+                if let match = newsCandidates.first(where: { candidate in
+                    let fighterMatch = fighterSurnames.count >= 2 && fighterSurnames.allSatisfy { candidate.headlineTokens.contains($0) }
+                    let ppvMatch = !ufcNumbers.isEmpty && candidate.headlineTokens.contains("ufc") && !candidate.headlineTokens.isDisjoint(with: ufcNumbers)
+                    return fighterMatch || ppvMatch
+                }) {
+                    return event.updating(artworkURL: match.imageURL)
+                }
+            }
+
+            return event
+        }
+    }
 }
 
 actor IPTVSportsHubService {
@@ -1607,6 +2563,12 @@ actor IPTVSportsHubService {
 
                 func enqueue(_ league: IPTVSportsLeague) {
                     group.addTask { [session] in
+                        if league == .boxing {
+                            return (.boxing, await Self.fetchBoxingEvents(using: session))
+                        }
+                        if league == .ufc {
+                            return (.ufc, await Self.fetchUFCEvents(using: session))
+                        }
                         guard let path = league.espnPath,
                               let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/\(path)/scoreboard") else {
                             return (league, nil)
@@ -1693,5 +2655,95 @@ actor IPTVSportsHubService {
         )
         cachedSummaryByEventID[event.id] = CachedGameSummary(fetchedAt: Date(), summary: summary)
         return summary
+    }
+
+    private static func fetchBoxingEvents(using session: URLSession) async -> [IPTVSportsEvent]? {
+        async let tsdbData: Data? = {
+            guard let url = URL(string: "https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=4445") else {
+                return nil
+            }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return data
+        }()
+
+        async let openBoxingData: Data? = {
+            guard let url = URL(string: "https://openboxing.org/api/bouts/scheduled/index.json") else {
+                return nil
+            }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return data
+        }()
+
+        let (resolvedTSDB, resolvedOpenBoxing) = await (tsdbData, openBoxingData)
+        guard resolvedTSDB != nil || resolvedOpenBoxing != nil else { return nil }
+
+        let tsdbEvents = resolvedTSDB.map(IPTVSportsChannelMatcher.parseTheSportsDBBoxing(data:)) ?? []
+        let obEvents = resolvedOpenBoxing.map(IPTVSportsChannelMatcher.parseOpenBoxingScheduled(data:)) ?? []
+        return IPTVSportsChannelMatcher.mergeBoxingEvents(tsdb: tsdbEvents, openBoxing: obEvents)
+    }
+
+    private static func fetchUFCEvents(using session: URLSession) async -> [IPTVSportsEvent]? {
+        async let scoreboardData: Data? = {
+            guard let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard") else {
+                return nil
+            }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return data
+        }()
+
+        async let newsData: Data? = {
+            guard let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/mma/ufc/news?limit=25") else {
+                return nil
+            }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+            request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return data
+        }()
+
+        async let tsdbData: Data? = {
+            guard let url = URL(string: "https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=4443") else {
+                return nil
+            }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+            request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return data
+        }()
+
+        guard let resolvedScoreboard = await scoreboardData else { return nil }
+        let baseEvents = IPTVSportsChannelMatcher.parseESPNScoreboard(data: resolvedScoreboard, league: .ufc)
+        let (resolvedNews, resolvedTSDB) = await (newsData, tsdbData)
+        return IPTVSportsChannelMatcher.enrichUFCEvents(
+            baseEvents,
+            tsdbData: resolvedTSDB,
+            newsData: resolvedNews
+        )
     }
 }
