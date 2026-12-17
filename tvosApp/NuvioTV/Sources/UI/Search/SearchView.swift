@@ -307,7 +307,7 @@ struct SearchView: View {
 
     private var resultsGrid: some View {
         ScrollView {
-            LazyVGrid(columns: gridColumns, alignment: .leading, spacing: SearchGridMetrics.posterGap) {
+            LazyVGrid(columns: gridColumns, alignment: .center, spacing: SearchGridMetrics.posterGap) {
                 ForEach(visibleResults) { item in
                     PosterGridCard(
                         meta: item,

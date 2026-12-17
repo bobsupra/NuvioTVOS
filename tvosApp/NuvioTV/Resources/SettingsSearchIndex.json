@@ -469,6 +469,16 @@
    "category": "Appearance",
    "group": "tvos_appearance_styling",
    "groupText": "Styling",
+   "keywords": [
+    "liquid glass",
+    "arctic blue",
+    "emerald",
+    "rose gold",
+    "copper",
+    "graphite",
+    "nuviotvos",
+    "home screen icon"
+   ],
    "kind": "option",
    "leaf": "app",
    "pages": [],
@@ -6739,6 +6749,11 @@
    "category": "About",
    "group": "tvos_settings_nuviotv",
    "groupText": "NuvioTV",
+   "keywords": [
+    "changelog",
+    "release notes",
+    "what's new"
+   ],
    "kind": "action",
    "leaf": "about",
    "pages": [],
@@ -7150,6 +7165,36 @@
    "subtitleText": "Connect a server by URL",
    "title": "jellyfin_add_server",
    "titleText": "Add Server"
+  },
+  {
+   "category": "Integrations",
+   "group": "jellyfin_group_title",
+   "groupText": "Jellyfin",
+   "kind": "toggle",
+   "leaf": "servers",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "jellyfin_show_on_home_subtitle",
+   "subtitleText": "Show your Jellyfin and Emby libraries as rows on Home. Their streams keep working when this is off.",
+   "title": "jellyfin_show_on_home",
+   "titleText": "Show on Home",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.integrations.jellyfinLocalRowEnabled"
+  },
+  {
+   "category": "Integrations",
+   "group": "emby_group_title",
+   "groupText": "Emby",
+   "kind": "toggle",
+   "leaf": "servers",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "jellyfin_show_on_home_subtitle",
+   "subtitleText": "Show your Jellyfin and Emby libraries as rows on Home. Their streams keep working when this is off.",
+   "title": "jellyfin_show_on_home",
+   "titleText": "Show on Home",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.integrations.jellyfinLocalRowEnabled"
   },
   {
    "category": "Integrations",
@@ -7857,6 +7902,24 @@
    "subtitleText": "Addon Order follows each add-on's manifest order; Custom Order restores your saved arrangement",
    "title": "tvos_settings_catalog_order_mode",
    "titleText": "Catalog Order"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_home_catalogs",
+   "groupText": "Home Catalogs",
+   "kind": "toggle",
+   "leaf": "home",
+   "pages": [
+    "homeCatalogOrder"
+   ],
+   "quickToggle": true,
+   "section": "CATALOGS",
+   "subtitle": "home_addon_catalogs_visible_subtitle",
+   "subtitleText": "Show your add-ons' catalog rows on Home. When this is off, Home keeps Continue Watching, your media server libraries and your collections. Add-ons keep working for Search, Details and streams.",
+   "title": "home_addon_catalogs_visible",
+   "titleText": "Show Add-on Catalogs",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.layout.homeAddonCatalogsVisible"
   },
   {
    "category": "Layout & Discovery",

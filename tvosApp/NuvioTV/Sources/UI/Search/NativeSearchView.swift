@@ -988,7 +988,7 @@ struct NativeSearchView: View {
                     .frame(height: 1)
                     .id("native-search-results-top")
 
-                LazyVGrid(columns: cols, alignment: .leading, spacing: NativeSearchGridMetrics.linearPosterGap) {
+                LazyVGrid(columns: cols, alignment: .center, spacing: NativeSearchGridMetrics.linearPosterGap) {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         PosterGridCard(
                             meta: item,
@@ -1056,6 +1056,9 @@ struct NativeSearchView: View {
                             .onAppear { updateNativeGridColumnCount(for: geometry.size.width) }
                             .onChange(of: geometry.size.width) { _, width in
                                 updateNativeGridColumnCount(for: width)
+                            }
+                            .onChange(of: cardSizeScale) { _, _ in
+                                updateNativeGridColumnCount(for: geometry.size.width)
                             }
                     }
                 }

@@ -27,7 +27,7 @@ Trakt Features:
 - [Scrobble Playback](setting:tvos_settings_trakt_scrobble;group=tvos_settings_trakt_features): playback progress and watched updates to Trakt.
 - [Library Source](setting:trakt_library_source_dialog_title;group=tvos_settings_trakt_features), [Watch Progress](setting:trakt_watch_progress_dialog_title;group=tvos_settings_trakt_features): use Trakt's lists and progress in Nuvio.
 - [Comments](setting:trakt_comments_dialog_title) (on or off): Trakt reviews on details pages.
-- **More Like This**: where details pages take recommendations from (Trakt or TMDB).
+- [More Like This](setting:tmdb_more_like_this_title): where details pages take recommendations from (Trakt or TMDB).
 - [Continue Watching Window](setting:trakt_continue_watching_window) (14, 30, 60, 90, 180, 365 days or all): how far back Trakt activity appears in Continue Watching.
 
 ## Simkl

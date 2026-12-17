@@ -536,6 +536,9 @@ enum SettingsKey {
     /// `"Classic"` (system-keyboard search bar over a full-width poster grid).
     static let searchStyle = "nuvio.tv.settings.layout.searchStyle"
     static let preferAddonArtworkInSearch = "nuvio.tv.settings.search.preferAddonArtwork"
+    /// Off leaves the add-on catalog rows out of Home. Home's own rows, the media server
+    /// rows and collections stay, and add-ons keep serving Search, Details and streams.
+    static let homeAddonCatalogsVisible = "nuvio.tv.settings.layout.homeAddonCatalogsVisible"
     static let continueWatchingVisible = "nuvio.tv.settings.layout.continueWatchingVisible"
     static let continueWatchingLandscape = "nuvio.tv.settings.layout.continueWatchingLandscape"
     static let continueWatchingSort = "nuvio.tv.settings.layout.continueWatchingSort"
@@ -882,6 +885,7 @@ enum SettingsKey {
         theme, bodyColor, font, language, amoled, amoledSurfaces, reduceMotion,
         homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
         searchStyle, preferAddonArtworkInSearch,
+        homeAddonCatalogsVisible,
         continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
         showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, settingsAssistantProvider, settingsAssistantModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
         cardCornerRadius, cardSize, liquidGlassCards,
@@ -21005,6 +21009,7 @@ private struct JellyfinSettingsSection: View {
     @State private var editingServer: JellyfinServerConfig?
     @State private var isAddingServer = false
     @State private var syncingServer: JellyfinServerConfig?
+    @AppStorage(SettingsKey.jellyfinLocalRowEnabled) private var showsOnHome = true
 
     init(serverKind: JellyfinServerKind = .jellyfin, accentColor: Color) {
         self.serverKind = serverKind
@@ -21068,6 +21073,19 @@ private struct JellyfinSettingsSection: View {
                 accentColor: accentColor
             ) {
                 isAddingServer = true
+            }
+
+            if !filteredServers.isEmpty {
+                // One switch for both kinds: Home builds the Jellyfin and Emby rows together.
+                SettingsToggleRow(
+                    title: L10n.string("jellyfin_show_on_home", fallback: "Show on Home"),
+                    subtitle: L10n.string(
+                        "jellyfin_show_on_home_subtitle",
+                        fallback: "Show your Jellyfin and Emby libraries as rows on Home. Their streams keep working when this is off."
+                    ),
+                    isOn: $showsOnHome,
+                    accentColor: accentColor
+                )
             }
 
             ForEach(filteredServers) { server in
@@ -25824,6 +25842,7 @@ private struct HomeCatalogOrderSection: View {
     let accentColor: Color
     var scrollProxy: ScrollViewProxy? = nil
     @AppStorage(SettingsKey.catalogAutoRefreshInterval) private var catalogAutoRefreshInterval = "30 Minutes"
+    @AppStorage(SettingsKey.homeAddonCatalogsVisible) private var showsAddonCatalogs = true
     private let catalogAutoRefreshOptions = ["Disabled", "15 Minutes", "30 Minutes", "1 Hour", "Always"]
     private let catalogOrderModeOptions = ["Custom Order", "Addon Order"]
     @State private var followAddonCatalogOrder = TVHomeCatalogOrder.isFollowAddonOrderEnabled()
@@ -25889,6 +25908,16 @@ private struct HomeCatalogOrderSection: View {
                         return L10n.string("tvos_settings_catalog_order_custom", fallback: "Custom Order")
                     }
                 }
+            )
+
+            SettingsToggleRow(
+                title: L10n.string("home_addon_catalogs_visible", fallback: "Show Add-on Catalogs"),
+                subtitle: L10n.string(
+                    "home_addon_catalogs_visible_subtitle",
+                    fallback: "Show your add-ons' catalog rows on Home. When this is off, Home keeps Continue Watching, your media server libraries and your collections. Add-ons keep working for Search, Details and streams."
+                ),
+                isOn: $showsAddonCatalogs,
+                accentColor: accentColor
             )
 
             if rows.isEmpty {
