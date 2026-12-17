@@ -128,6 +128,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_settings_custom_poster_url": ["rpdb", "top posters", "pictorium", "artwork"],
     "tvos_settings_nuvio_branding": ["launch screen", "splash", "logo"],
     "tvos_settings_seasonal_effects": ["christmas", "santa", "hat", "snow", "holiday", "winter", "festive"],
+    "tvos_settings_app_icon": ["liquid glass", "arctic blue", "emerald", "rose gold", "copper", "graphite", "nuviotvos", "home screen icon"],
     "tvos_settings_double_back_to_exit": ["quit", "exit app", "confirm exit"],
     # Layout & Discovery
     "tvos_layout_layout": ["home screen", "grid view", "modern", "compact"],
@@ -206,6 +207,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_settings_text_size": ["font size", "subtitle size", "caption size"],
     # Advanced & About
     "tvos_settings_playback_debug_overlay": ["stats", "hud", "nerd stats", "bitrate", "codec", "telemetry", "runway"],
+    "release_update_details": ["changelog", "release notes", "what's new"],
     "settings_clear_cache": ["storage", "reset cache"],
     "sideload_updates_title": ["ota", "ipa", "sideload", "atvloadly"],
     "atvloadly": ["ota", "ipa", "sideload", "update"],

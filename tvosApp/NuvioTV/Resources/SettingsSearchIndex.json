@@ -411,6 +411,16 @@
    "category": "Appearance",
    "group": "tvos_appearance_styling",
    "groupText": "Styling",
+   "keywords": [
+    "liquid glass",
+    "arctic blue",
+    "emerald",
+    "rose gold",
+    "copper",
+    "graphite",
+    "nuviotvos",
+    "home screen icon"
+   ],
    "kind": "option",
    "pages": [],
    "title": "tvos_settings_app_icon",
@@ -5939,6 +5949,11 @@
    "category": "About",
    "group": "tvos_settings_nuviotv",
    "groupText": "NuvioTV",
+   "keywords": [
+    "changelog",
+    "release notes",
+    "what's new"
+   ],
    "kind": "action",
    "pages": [],
    "title": "release_update_details",
