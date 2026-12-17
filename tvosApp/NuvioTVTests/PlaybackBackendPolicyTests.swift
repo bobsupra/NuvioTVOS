@@ -3616,6 +3616,26 @@ final class PlaybackBackendPolicyTests: XCTestCase {
     }
 
     @MainActor
+    private func assRenderTarget(
+        identity: [String],
+        validity: Range<Double>,
+        at offset: TimeInterval,
+        renderer: LibassSubtitleRenderer,
+        timelineRevision: Int = 3,
+        playbackRevision: Int = 7
+    ) -> ASSRenderCoordinator.RenderTarget {
+        ASSRenderCoordinator.RenderTarget(
+            offset: offset,
+            identity: identity,
+            validity: validity,
+            rendererGeneration: 1,
+            rendererID: ObjectIdentifier(renderer),
+            timelineRevision: timelineRevision,
+            playbackRevision: playbackRevision
+        )
+    }
+
+    @MainActor
     func testASSFrameHostFollowsRenderedOffsetsAcrossClockLagSeekAndExpiry() {
         let (renderer, builder) = makeASSFrameTestRenderer()
         let reloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
@@ -3856,47 +3876,284 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertTrue(builder.add(
             rawEventText: "0,0,Default,,0,0,0,,Next sign",
             start: 1.12,
-            end: 1.24
+            end: 1.32
         ))
         let timeline = builder.eventIdentitySnapshot()
         let first = ASSRenderCoordinator.dialogueIdentityState(in: timeline, at: 1.06)
         let adjacent = ASSRenderCoordinator.dialogueIdentityState(in: timeline, at: 1.18)
-        let expired = ASSRenderCoordinator.dialogueIdentityState(in: timeline, at: 1.24)
+        let expired = ASSRenderCoordinator.dialogueIdentityState(in: timeline, at: 1.32)
 
         XCTAssertEqual(first.validity, 1.0..<1.12)
-        XCTAssertEqual(adjacent.validity, 1.12..<1.24)
+        XCTAssertEqual(adjacent.validity, 1.12..<1.32)
         XCTAssertTrue(expired.identity.isEmpty)
-        XCTAssertFalse(ASSRenderCoordinator.canPublishRender(
-            snapshotIdentity: first.identity,
-            snapshotValidity: first.validity,
-            snapshotTimelineRevision: 3,
-            latestIdentity: adjacent.identity,
-            latestOffset: 1.18,
-            latestTimelineRevision: 3
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        let firstFrame = assRenderTarget(
+            identity: first.identity, validity: first.validity, at: 1.06, renderer: renderer
+        )
+        let adjacentAt60ms = assRenderTarget(
+            identity: adjacent.identity, validity: adjacent.validity, at: 1.18, renderer: renderer
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(
+                from: firstFrame, to: adjacentAt60ms, isSeeking: false
+            ),
+            .stale,
+            "The prior 60 ms case remains outside the adjacent-event grace window."
+        )
+        let adjacentAt120ms = assRenderTarget(
+            identity: adjacent.identity, validity: adjacent.validity, at: 1.24, renderer: renderer
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(
+                from: firstFrame, to: adjacentAt120ms, isSeeking: false
+            ),
+            .stale,
+            "A completion 120 ms beyond its validity remains rejected."
+        )
+
+        let adjacentAt30ms = assRenderTarget(
+            identity: adjacent.identity, validity: adjacent.validity, at: 1.15, renderer: renderer
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(
+                from: firstFrame, to: adjacentAt30ms, isSeeking: false
+            ),
+            .adjacentSuccessor
+        )
+        let expiredTarget = assRenderTarget(
+            identity: expired.identity, validity: expired.validity, at: 1.32, renderer: renderer
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(
+                from: adjacentAt30ms, to: expiredTarget, isSeeking: false
+            ),
+            .stale
+        )
+        let nextRevision = assRenderTarget(
+            identity: adjacent.identity,
+            validity: adjacent.validity,
+            at: 1.15,
+            renderer: renderer,
+            timelineRevision: 4
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(
+                from: firstFrame, to: nextRevision, isSeeking: false
+            ),
+            .stale,
+            "A completion from an obsolete timeline revision cannot be accepted."
+        )
+        let afterSeek = assRenderTarget(
+            identity: adjacent.identity,
+            validity: adjacent.validity,
+            at: 1.15,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(
+                from: firstFrame, to: afterSeek, isSeeking: true
+            ),
+            .stale,
+            "A cut/seek cannot use the adjacent-event allowance."
+        )
+    }
+
+    @MainActor
+    func testASS24FPSLateAdjacentSignsProgressWithoutBlankingAndClearAtEnd() throws {
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        let frameInterval = 1.0 / 24.0
+        let firstStart = 1.0
+        let layerColors = ["&H000000FF&", "&H0000FF00&", "&H00FF0000&", "&H0000FFFF&"]
+        for cue in 0..<18 {
+            let start = firstStart + Double(cue) * frameInterval
+            let end = start + frameInterval
+            for layer in 0..<layerColors.count {
+                let x = 100 + cue * 36 + layer * 5
+                let y = 100 + layer * 36
+                let raw = "0,0,Default,,0,0,0,,{\\an7\\pos(\(x),\(y))\\p1\\bord0\\shad0\\1c\(layerColors[layer])}m 0 0 l 24 0 24 12 0 12{\\p0}"
+                XCTAssertTrue(builder.add(rawEventText: raw, start: start, end: end))
+            }
+        }
+
+        let renderer = loadedLibassRenderer(script: builder.script())
+        let reloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
+        let host = ASSFrameHostView(renderer: renderer, reloadSignal: reloadSignal, onCanvasSizeChanged: nil)
+        let imageView = try XCTUnwrap(host.subviews.first(where: { $0 is UIImageView }) as? UIImageView)
+
+        var completedSnapshot = renderedASSnapshot(
+            renderer, builder: builder, at: firstStart + frameInterval / 2
+        )
+        var completedTarget = assRenderTarget(
+            identity: completedSnapshot.dialogueIdentity,
+            validity: ASSRenderCoordinator.dialogueIdentityState(
+                in: builder.eventIdentitySnapshot(), at: completedSnapshot.offset
+            ).validity,
+            at: completedSnapshot.offset,
+            renderer: renderer
+        )
+        var publishedTarget: ASSRenderCoordinator.RenderTarget?
+        var visibleImageOrigins = Set<Int>()
+        var clearCount = 0
+
+        for cue in 1..<18 {
+            let latestOffset = firstStart + Double(cue) * frameInterval + frameInterval / 2
+            let latestState = ASSRenderCoordinator.dialogueIdentityState(
+                in: builder.eventIdentitySnapshot(), at: latestOffset
+            )
+            let latestTarget = assRenderTarget(
+                identity: latestState.identity,
+                validity: latestState.validity,
+                at: latestOffset,
+                renderer: renderer
+            )
+
+            if let publishedTarget {
+                let shouldClear = ASSRenderCoordinator.shouldClearVisibleFrame(
+                    from: publishedTarget,
+                    to: latestTarget,
+                    replacement: completedTarget,
+                    isSeeking: false
+                )
+                XCTAssertFalse(shouldClear, "A queued one-frame-late replacement keeps the current sign visible.")
+                if shouldClear {
+                    clearCount += 1
+                    reloadSignal.send(.frameRendered(ASSRenderSnapshot(
+                        offset: latestOffset,
+                        image: nil,
+                        dialogueIdentity: latestState.identity,
+                        rendererGeneration: 1,
+                        rendererID: ObjectIdentifier(renderer)
+                    )))
+                }
+            }
+
+            let completion = ASSRenderCoordinator.renderTransitionDecision(
+                from: completedTarget,
+                to: latestTarget,
+                isSeeking: false
+            )
+            XCTAssertNotEqual(completion, .stale, "Each queued render completes only one adjacent cue late.")
+            XCTAssertNotNil(completedSnapshot.image)
+            reloadSignal.send(.frameRendered(completedSnapshot))
+            publishedTarget = completedTarget
+            let visibleRect = try XCTUnwrap(completedSnapshot.image?.imageRect)
+            visibleImageOrigins.insert(Int(visibleRect.origin.x.rounded()))
+            XCTAssertFalse(imageView.isHidden)
+
+            completedSnapshot = renderedASSnapshot(renderer, builder: builder, at: latestOffset)
+            let completedState = ASSRenderCoordinator.dialogueIdentityState(
+                in: builder.eventIdentitySnapshot(), at: latestOffset
+            )
+            completedTarget = assRenderTarget(
+                identity: completedState.identity,
+                validity: completedState.validity,
+                at: latestOffset,
+                renderer: renderer
+            )
+        }
+
+        XCTAssertGreaterThan(visibleImageOrigins.count, 10, "Visible positioned signs should progress across the sequence.")
+        XCTAssertEqual(clearCount, 0, "Touching short cues must not receive intermediate nil frames.")
+
+        let endOffset = firstStart + 18 * frameInterval
+        let expiredState = ASSRenderCoordinator.dialogueIdentityState(
+            in: builder.eventIdentitySnapshot(), at: endOffset
+        )
+        let expiredTarget = assRenderTarget(
+            identity: expiredState.identity,
+            validity: expiredState.validity,
+            at: endOffset,
+            renderer: renderer
+        )
+        XCTAssertTrue(expiredState.identity.isEmpty)
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: try XCTUnwrap(publishedTarget),
+            to: expiredTarget,
+            replacement: completedTarget,
+            isSeeking: false
         ))
-        XCTAssertFalse(ASSRenderCoordinator.canPublishRender(
-            snapshotIdentity: adjacent.identity,
-            snapshotValidity: adjacent.validity,
-            snapshotTimelineRevision: 3,
-            latestIdentity: expired.identity,
-            latestOffset: 1.24,
-            latestTimelineRevision: 3
+        reloadSignal.send(.frameRendered(ASSRenderSnapshot(
+            offset: endOffset,
+            image: nil,
+            dialogueIdentity: [],
+            rendererGeneration: 1,
+            rendererID: ObjectIdentifier(renderer)
+        )))
+        XCTAssertNil(imageView.image)
+        XCTAssertTrue(imageView.isHidden)
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(
+                from: completedTarget,
+                to: expiredTarget,
+                isSeeking: false
+            ),
+            .stale,
+            "A late callback after expiry cannot revive the last sign."
+        )
+    }
+
+    @MainActor
+    func testASSFrameTransitionPolicyClearsPureRemovalGapAndSeek() throws {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        let oldSign = assRenderTarget(
+            identity: ["dialogue", "sign-old"],
+            validity: 1.0..<1.1,
+            at: 1.05,
+            renderer: renderer
+        )
+        let nextSign = assRenderTarget(
+            identity: ["dialogue", "sign-next"],
+            validity: 1.1..<1.2,
+            at: 1.12,
+            renderer: renderer
+        )
+        XCTAssertFalse(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: oldSign, to: nextSign, replacement: nextSign, isSeeking: false
         ))
-        XCTAssertFalse(ASSRenderCoordinator.canPublishRender(
-            snapshotIdentity: first.identity,
-            snapshotValidity: first.validity,
-            snapshotTimelineRevision: 3,
-            latestIdentity: first.identity,
-            latestOffset: 1.06,
-            latestTimelineRevision: 4
+
+        let replacementAfterGap = assRenderTarget(
+            identity: ["dialogue", "sign-after-gap"],
+            validity: 1.15..<1.25,
+            at: 1.16,
+            renderer: renderer
+        )
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: oldSign, to: replacementAfterGap, replacement: replacementAfterGap, isSeeking: false
+        ), "A delayed replacement cannot bridge an actual gap between signs.")
+
+        let dialogueOnly = assRenderTarget(
+            identity: ["dialogue"],
+            validity: 1.1..<2.0,
+            at: 1.12,
+            renderer: renderer
+        )
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: oldSign, to: dialogueOnly, replacement: dialogueOnly, isSeeking: false
+        ), "Pure sign removal clears immediately even while dialogue remains active.")
+
+        let gap = assRenderTarget(identity: [], validity: 1.1..<1.3, at: 1.15, renderer: renderer)
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: oldSign, to: gap, replacement: nextSign, isSeeking: false
         ))
-        XCTAssertTrue(ASSRenderCoordinator.canPublishRender(
-            snapshotIdentity: adjacent.identity,
-            snapshotValidity: adjacent.validity,
-            snapshotTimelineRevision: 3,
-            latestIdentity: adjacent.identity,
-            latestOffset: 1.18,
-            latestTimelineRevision: 3
+
+        let afterGap = assRenderTarget(
+            identity: ["sign-after-gap"], validity: 1.3..<1.4, at: 1.31, renderer: renderer
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(from: oldSign, to: afterGap, isSeeking: false),
+            .stale
+        )
+
+        let afterSeek = assRenderTarget(
+            identity: ["sign-next"],
+            validity: 1.1..<1.2,
+            at: 1.12,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: oldSign, to: afterSeek, replacement: afterSeek, isSeeking: true
         ))
     }
 

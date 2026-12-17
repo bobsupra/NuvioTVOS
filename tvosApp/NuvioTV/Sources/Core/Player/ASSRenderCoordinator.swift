@@ -51,6 +51,7 @@ final class ASSRenderCoordinator {
     private var subtitleDelaySeconds = 0.0
     private var displayLink: CADisplayLink?
     private var isRendering = false
+    private var inFlightTarget: RenderTarget?
     private var pendingRender: (offset: TimeInterval, reloadRevision: Int?, isRequiredReloadRender: Bool)?
     private var reloadRevision = 0
     private var reloadInFlightRevision: Int?
@@ -99,6 +100,7 @@ final class ASSRenderCoordinator {
     }
 
     nonisolated static let adjacentTransitionGraceSeconds = 0.05
+    nonisolated static let visibleReplacementHoldSeconds = 0.12
 
     init(player: AetherEngine, channel: SubtitleChannel = .primary) {
         self.player = player
@@ -208,6 +210,7 @@ final class ASSRenderCoordinator {
         hasLoadedInitialTrack = false
         loadedEventKeys.removeAll(keepingCapacity: false)
         isRendering = false
+        inFlightTarget = nil
         pendingRender = nil
         reloadRevision &+= 1
         reloadInFlightRevision = nil
@@ -305,6 +308,7 @@ final class ASSRenderCoordinator {
             reloadInFlightRevision = nil
             requiredReloadPasses = 0
             isRendering = false
+            inFlightTarget = nil
             pendingRender = nil
             resetPublishedSnapshot()
             resetSnapshotCache()
@@ -415,6 +419,7 @@ final class ASSRenderCoordinator {
            snapshot.validity.contains(latest.offset) {
             return .current
         }
+        guard snapshot.identity != latest.identity else { return .stale }
 
         let snapshotEvents = Set(snapshot.identity)
         let latestEvents = Set(latest.identity)
@@ -433,6 +438,49 @@ final class ASSRenderCoordinator {
             return .stale
         }
         return .adjacentSuccessor
+    }
+
+    nonisolated static func shouldClearVisibleFrame(
+        from published: RenderTarget,
+        to latest: RenderTarget,
+        replacement: RenderTarget?,
+        isSeeking: Bool
+    ) -> Bool {
+        if published.playbackRevision == latest.playbackRevision,
+           published.identity == latest.identity {
+            return false
+        }
+        let publishedEvents = Set(published.identity)
+        let latestEvents = Set(latest.identity)
+        if published.playbackRevision == latest.playbackRevision,
+           !publishedEvents.isEmpty,
+           publishedEvents.isSubset(of: latestEvents) {
+            return false
+        }
+        if renderTransitionDecision(from: published, to: latest, isSeeking: isSeeking) != .stale {
+            return false
+        }
+        // A gap or a pure removal (for example a sign ending over dialogue) must clear now.
+        guard !publishedEvents.isEmpty,
+              !latestEvents.isEmpty,
+              !latestEvents.isSubset(of: publishedEvents),
+              !isSeeking,
+              published.timelineRevision == latest.timelineRevision,
+              published.playbackRevision == latest.playbackRevision,
+              published.validity.upperBound.isFinite,
+              latest.offset >= published.validity.upperBound,
+              latest.offset - published.validity.upperBound <= visibleReplacementHoldSeconds,
+              let replacement,
+              replacement.validity.lowerBound.isFinite,
+              replacement.validity.upperBound.isFinite,
+              replacement.validity.lowerBound <= published.validity.upperBound + 0.000_001,
+              replacement.validity.upperBound >= published.validity.upperBound - 0.000_001,
+              replacement.rendererID == latest.rendererID,
+              replacement.rendererGeneration == latest.rendererGeneration,
+              renderTransitionDecision(from: replacement, to: latest, isSeeking: false) != .stale else {
+            return true
+        }
+        return false
     }
 
     /// Single-in-flight queue gating:
@@ -466,6 +514,7 @@ final class ASSRenderCoordinator {
 
         isRendering = true
         pendingRender = nil
+        inFlightTarget = target
         let captureGeneration = generation
         let captureRendererID = ObjectIdentifier(renderer)
         renderer.loadFrame(offset: offset) { [weak self] image in
@@ -479,6 +528,8 @@ final class ASSRenderCoordinator {
                 guard let self,
                       self.generation == captureGeneration,
                       self.renderer === renderer else { return }
+                self.isRendering = false
+                self.inFlightTarget = nil
                 let latestTarget = self.latestRequestedTarget ?? target
                 let transition = Self.renderTransitionDecision(
                     from: target,
@@ -534,7 +585,6 @@ final class ASSRenderCoordinator {
                         self.invalidatePublishedFrameIfNeeded(for: latestTarget)
                     }
                 }
-                self.isRendering = false
                 if let next = self.pendingRender {
                     self.pendingRender = nil
                     self.requestRender(
@@ -554,6 +604,7 @@ final class ASSRenderCoordinator {
            latestRequestedTarget.rendererGeneration == generation,
            latestRequestedTarget.rendererID == rendererID,
            latestRequestedTarget.timelineRevision == timelineRevision,
+           latestRequestedTarget.playbackRevision == playbackRevision,
            latestRequestedTarget.validity.contains(offset) {
             return RenderTarget(
                 offset: offset,
@@ -561,7 +612,8 @@ final class ASSRenderCoordinator {
                 validity: latestRequestedTarget.validity,
                 rendererGeneration: generation,
                 rendererID: rendererID,
-                timelineRevision: timelineRevision
+                timelineRevision: timelineRevision,
+                playbackRevision: playbackRevision
             )
         }
 
@@ -572,25 +624,29 @@ final class ASSRenderCoordinator {
             validity: state.validity,
             rendererGeneration: generation,
             rendererID: rendererID,
-            timelineRevision: timelineRevision
+            timelineRevision: timelineRevision,
+            playbackRevision: playbackRevision
         )
     }
 
     private func invalidatePublishedFrameIfNeeded(for target: RenderTarget) {
         guard reloadInFlightRevision == nil,
               let published = lastPublishedSnapshot,
+              let publishedTarget = lastPublishedTarget,
+              let renderer,
               published.image != nil,
               published.rendererID == target.rendererID,
               published.rendererGeneration == target.rendererGeneration else { return }
-        let identityStillApplies: Bool
-        if published.dialogueIdentity == target.identity {
-            identityStillApplies = true
-        } else if !published.dialogueIdentity.isEmpty {
-            identityStillApplies = Set(published.dialogueIdentity).isSubset(of: Set(target.identity))
-        } else {
-            identityStillApplies = false
+        let queuedReplacement = pendingRender.map { next in
+            renderTarget(at: settledOffset(next.offset), for: renderer)
         }
-        guard !identityStillApplies else { return }
+        let replacement = inFlightTarget ?? queuedReplacement
+        guard Self.shouldClearVisibleFrame(
+            from: publishedTarget,
+            to: target,
+            replacement: replacement,
+            isSeeking: isSettlingJump
+        ) else { return }
 
         let cleared = ASSRenderSnapshot(
             offset: target.offset,
@@ -599,8 +655,23 @@ final class ASSRenderCoordinator {
             rendererGeneration: target.rendererGeneration,
             rendererID: target.rendererID
         )
-        lastPublishedSnapshot = cleared
+        rememberPublishedSnapshot(cleared, target: target)
         reloadSignal.send(.frameRendered(cleared))
+    }
+
+    private var isSettlingJump: Bool {
+        guard let lastJump else { return false }
+        return CACurrentMediaTime() - lastJump.at < Self.jumpSettleSeconds
+    }
+
+    private func rememberPublishedSnapshot(_ snapshot: ASSRenderSnapshot, target: RenderTarget) {
+        lastPublishedSnapshot = snapshot
+        lastPublishedTarget = target
+    }
+
+    private func resetPublishedSnapshot() {
+        lastPublishedSnapshot = nil
+        lastPublishedTarget = nil
     }
 
     private func resetSnapshotCache() {
@@ -748,6 +819,7 @@ final class ASSRenderCoordinator {
 
     private func recordJump(from: Double, to: Double) {
         lastJump = (from, to, CACurrentMediaTime())
+        playbackRevision &+= 1
     }
 
     private static func fontsDirectory(itemID: String) -> URL {
