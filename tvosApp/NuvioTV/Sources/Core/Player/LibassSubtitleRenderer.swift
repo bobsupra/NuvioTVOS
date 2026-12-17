@@ -233,14 +233,14 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
 
     // MARK: - Compositing
 
+#if !NUVIO_ASS_CORE_GRAPHICS
     private static let minimumChannel = Float(0.9 / 255)
     private static let maximumChannel = Float(255.9 / 255)
+#endif
 
     /// One picture from libass's layers (each an alpha mask with one color), blended in order as
-    /// SwiftAssRenderer's BlendImagePipeline does (RenderBlend.c, MIT). The output is premultiplied
-    /// BGRA, Core Animation's own format, so the picture goes on screen without being converted
-    /// (straight-alpha RGBA, as before, was converted for every new picture). Edges can differ
-    /// from the old output by 1/255 at most.
+    /// SwiftAssRenderer's BlendImagePipeline does (RenderBlend.c, MIT). Debug uses Core Graphics
+    /// mask drawing; Release keeps the optimized Swift blend used by the original renderer.
     private static func compose(_ first: UnsafeMutablePointer<ASS_Image>, pixelScale: CGFloat) -> ASSFrameImage? {
         var minX = Int.max
         var minY = Int.max
@@ -260,8 +260,103 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
         guard minX < maxX, minY < maxY else { return nil }
         let width = maxX - minX
         let height = maxY - minY
-        let pixelCount = width * height
+        let (pixelCount, pixelCountOverflow) = width.multipliedReportingOverflow(by: height)
+        guard !pixelCountOverflow,
+              width <= Int.max / 4,
+              pixelCount <= Int.max / 4 else { return nil }
 
+        let image: CGImage
+#if NUVIO_ASS_CORE_GRAPHICS
+        let bytesPerRow = width * 4
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(
+                rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ).rawValue
+        ) else {
+            return nil
+        }
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        // libass destinations use a top-left origin. A bitmap CGContext has a bottom-left origin.
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+        // CGImage masks use inverse coverage for clipping; this decode maps mask samples back to
+        // ordinary coverage values.
+        let maskDecode: [CGFloat] = [1, 0]
+
+        node = first
+        while let current = node {
+            let layer = current.pointee
+            node = layer.next
+            let layerWidth = Int(layer.w)
+            let layerHeight = Int(layer.h)
+            guard layerWidth > 0, layerHeight > 0, let bitmap = layer.bitmap else { continue }
+            let alpha = 255 - Int(layer.color & 0xFF)
+            guard alpha > 0 else { continue }
+            let stride = Int(layer.stride)
+            guard stride >= layerWidth else { continue }
+            let (lastRowOffset, rowOffsetOverflow) = stride.multipliedReportingOverflow(by: layerHeight - 1)
+            let (_, maskLengthOverflow) = lastRowOffset.addingReportingOverflow(layerWidth)
+            let (maskLength, maskSizeOverflow) = layerWidth.multipliedReportingOverflow(by: layerHeight)
+            guard !rowOffsetOverflow, !maskLengthOverflow, !maskSizeOverflow else { continue }
+
+            // libass guarantees only stride * (height - 1) + width bytes. Pack each visible row
+            // bottom-up because Core Graphics applies mask images bottom-up, so Core Graphics
+            // never reads unspecified padding after the final row and the top-left image stays
+            // aligned with libass's top-left destinations.
+            let maskBytes = UnsafeMutablePointer<UInt8>.allocate(capacity: maskLength)
+            for row in 0..<layerHeight {
+                let packedRow = layerHeight - 1 - row
+                UnsafeMutableRawPointer(maskBytes + packedRow * layerWidth).copyMemory(
+                    from: UnsafeRawPointer(bitmap + row * stride),
+                    byteCount: layerWidth
+                )
+            }
+            guard let provider = CGDataProvider(
+                dataInfo: nil,
+                data: UnsafeRawPointer(maskBytes),
+                size: maskLength,
+                releaseData: { _, data, _ in
+                    UnsafeMutableRawPointer(mutating: data).deallocate()
+                }
+            ) else {
+                maskBytes.deallocate()
+                continue
+            }
+            guard let mask = maskDecode.withUnsafeBufferPointer({ decode in
+                CGImage(
+                    maskWidth: layerWidth,
+                    height: layerHeight,
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 8,
+                    bytesPerRow: layerWidth,
+                    provider: provider,
+                    decode: decode.baseAddress,
+                    shouldInterpolate: false
+                )
+            }) else { continue }
+
+            let originX = Int(layer.dst_x) - minX
+            let originY = Int(layer.dst_y) - minY
+            let rect = CGRect(x: originX, y: originY, width: layerWidth, height: layerHeight)
+            let red = CGFloat((layer.color >> 24) & 0xFF) / 255
+            let green = CGFloat((layer.color >> 16) & 0xFF) / 255
+            let blue = CGFloat((layer.color >> 8) & 0xFF) / 255
+            context.saveGState()
+            context.clip(to: rect, mask: mask)
+            context.setFillColor(red: red, green: green, blue: blue, alpha: CGFloat(alpha) / 255)
+            context.fill(rect)
+            context.restoreGState()
+        }
+
+        guard let renderedImage = context.makeImage() else { return nil }
+        image = renderedImage
+#else
         // Premultiplied RGBA in floats while blending.
         let blended = UnsafeMutablePointer<Float>.allocate(capacity: pixelCount * 4)
         blended.initialize(repeating: 0, count: pixelCount * 4)
@@ -307,16 +402,16 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
         for index in 0..<pixelCount {
             let source = blended + index * 4
             let target = bytes + index * 4
-            let coverage = channel(source[3])
+            let coverage = Self.channel(source[3])
             if coverage == 0 {
                 target[0] = 0
                 target[1] = 0
                 target[2] = 0
                 target[3] = 0
             } else {
-                target[0] = min(channel(source[2]), coverage)
-                target[1] = min(channel(source[1]), coverage)
-                target[2] = min(channel(source[0]), coverage)
+                target[0] = min(Self.channel(source[2]), coverage)
+                target[1] = min(Self.channel(source[1]), coverage)
+                target[2] = min(Self.channel(source[0]), coverage)
                 target[3] = coverage
             }
         }
@@ -330,7 +425,7 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
             bytes.deallocate()
             return nil
         }
-        guard let image = CGImage(
+        guard let renderedImage = CGImage(
             width: width,
             height: height,
             bitsPerComponent: 8,
@@ -345,6 +440,8 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
             shouldInterpolate: false,
             intent: .defaultIntent
         ) else { return nil }
+        image = renderedImage
+#endif
 
         let scale = pixelScale > 0 ? pixelScale : 1
         let rect = CGRect(
@@ -356,8 +453,10 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
         return ASSFrameImage(image: image, imageRect: rect)
     }
 
+#if !NUVIO_ASS_CORE_GRAPHICS
     @inline(__always)
     private static func channel(_ value: Float) -> UInt8 {
         value > minimumChannel ? (value < maximumChannel ? UInt8(Int(value * 255)) : 255) : 0
     }
+#endif
 }

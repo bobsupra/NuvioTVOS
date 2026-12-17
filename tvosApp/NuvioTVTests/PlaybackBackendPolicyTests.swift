@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import CoreGraphics
 import CoreMedia
 import XCTest
 import AetherEngine
@@ -3844,6 +3845,117 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
     }
 
+    @MainActor
+    func testASSLateFrameIsRejectedAcrossShortAdjacentCueAndExpiryBoundaries() {
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(
+            rawEventText: "0,0,Default,,0,0,0,,First sign",
+            start: 1,
+            end: 1.12
+        ))
+        XCTAssertTrue(builder.add(
+            rawEventText: "0,0,Default,,0,0,0,,Next sign",
+            start: 1.12,
+            end: 1.24
+        ))
+        let timeline = builder.eventIdentitySnapshot()
+        let first = ASSRenderCoordinator.dialogueIdentityState(in: timeline, at: 1.06)
+        let adjacent = ASSRenderCoordinator.dialogueIdentityState(in: timeline, at: 1.18)
+        let expired = ASSRenderCoordinator.dialogueIdentityState(in: timeline, at: 1.24)
+
+        XCTAssertEqual(first.validity, 1.0..<1.12)
+        XCTAssertEqual(adjacent.validity, 1.12..<1.24)
+        XCTAssertTrue(expired.identity.isEmpty)
+        XCTAssertFalse(ASSRenderCoordinator.canPublishRender(
+            snapshotIdentity: first.identity,
+            snapshotValidity: first.validity,
+            snapshotTimelineRevision: 3,
+            latestIdentity: adjacent.identity,
+            latestOffset: 1.18,
+            latestTimelineRevision: 3
+        ))
+        XCTAssertFalse(ASSRenderCoordinator.canPublishRender(
+            snapshotIdentity: adjacent.identity,
+            snapshotValidity: adjacent.validity,
+            snapshotTimelineRevision: 3,
+            latestIdentity: expired.identity,
+            latestOffset: 1.24,
+            latestTimelineRevision: 3
+        ))
+        XCTAssertFalse(ASSRenderCoordinator.canPublishRender(
+            snapshotIdentity: first.identity,
+            snapshotValidity: first.validity,
+            snapshotTimelineRevision: 3,
+            latestIdentity: first.identity,
+            latestOffset: 1.06,
+            latestTimelineRevision: 4
+        ))
+        XCTAssertTrue(ASSRenderCoordinator.canPublishRender(
+            snapshotIdentity: adjacent.identity,
+            snapshotValidity: adjacent.validity,
+            snapshotTimelineRevision: 3,
+            latestIdentity: adjacent.identity,
+            latestOffset: 1.18,
+            latestTimelineRevision: 3
+        ))
+    }
+
+    @MainActor
+    func testLibassShortAdjacentVectorSignsSwitchPositionColorAndExpire() throws {
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(
+            rawEventText: "0,0,Default,,0,0,0,,{\\an7\\pos(120,100)\\p1\\bord0\\shad0\\1c&H000000FF&}m 0 0 l 80 0 80 40 0 40{\\p0}",
+            start: 1,
+            end: 1.12
+        ))
+        XCTAssertTrue(builder.add(
+            rawEventText: "0,0,Default,,0,0,0,,{\\an7\\pos(420,280)\\p1\\bord0\\shad0\\1c&H00FF0000&}m 0 0 l 80 0 80 40 0 40{\\p0}",
+            start: 1.12,
+            end: 1.24
+        ))
+        let renderer = loadedLibassRenderer(script: builder.script())
+        let first = try XCTUnwrap(libassFrame(renderer, at: 1.06))
+        let second = try XCTUnwrap(libassFrame(renderer, at: 1.18))
+
+        XCTAssertEqual(first.imageRect.origin.x, 120, accuracy: 3)
+        XCTAssertEqual(first.imageRect.origin.y, 100, accuracy: 3)
+        XCTAssertEqual(second.imageRect.origin.x, 420, accuracy: 3)
+        XCTAssertEqual(second.imageRect.origin.y, 280, accuracy: 3)
+        let firstPixel = try XCTUnwrap(centerPixel(in: first.image))
+        let secondPixel = try XCTUnwrap(centerPixel(in: second.image))
+        XCTAssertGreaterThan(firstPixel.red, firstPixel.blue)
+        XCTAssertGreaterThan(secondPixel.blue, secondPixel.red)
+        XCTAssertGreaterThan(firstPixel.alpha, 240)
+        XCTAssertGreaterThan(secondPixel.alpha, 240)
+        XCTAssertNil(libassFrame(renderer, at: 1.24))
+    }
+
+    private func centerPixel(in image: CGImage) -> (red: Int, green: Int, blue: Int, alpha: Int)? {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return nil }
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let rendered = bytes.withUnsafeMutableBufferPointer { pixels -> Bool in
+            guard let context = CGContext(
+                data: pixels.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard rendered else { return nil }
+        let index = ((height / 2) * width + width / 2) * 4
+        return (
+            Int(bytes[index]),
+            Int(bytes[index + 1]),
+            Int(bytes[index + 2]),
+            Int(bytes[index + 3])
+        )
     }
 
     @MainActor
