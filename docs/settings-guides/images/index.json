@@ -442,6 +442,7 @@
   "tvos_settings_stream_list_detail_size": "layout-discovery-stream-list-details-size.jpg",
   "tvos_settings_stream_list_episode_header": "layout-discovery-stream-list-episode-info-above-the-list.jpg",
   "tvos_settings_stream_list_expand_focused": "layout-discovery-stream-list-expand-focused-card-experimental.jpg",
+  "tvos_settings_stream_list_filter_counts": "layout-discovery-stream-list-show-result-counts.jpg",
   "tvos_settings_stream_list_height": "layout-discovery-stream-list-list-height.jpg",
   "tvos_settings_stream_list_hide_addon_name": "layout-discovery-stream-list-hide-add-on-name.jpg",
   "tvos_settings_stream_list_hide_description": "layout-discovery-stream-list-hide-description.jpg",
