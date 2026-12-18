@@ -82,6 +82,42 @@ struct SimklSyncIDs: Codable, Equatable {
             || mal != nil || anidb != nil || anilist != nil || kitsu != nil
     }
 
+    var hasCrossCatalogID: Bool {
+        simkl != nil || imdb != nil || tmdb != nil || tvdb != nil
+    }
+
+    /// Franchise-level cross-catalog identifiers that Simkl can resolve across
+    /// consolidated TVDB/TMDB seasons (as opposed to per-season/per-cour anime
+    /// entry identifiers such as MAL, Kitsu, AniDB, AniList, or Simkl).
+    var hasFranchiseID: Bool {
+        imdb != nil || tmdb != nil || tvdb != nil
+    }
+
+    var hasAnimeNativeID: Bool {
+        mal != nil || anidb != nil || anilist != nil || kitsu != nil
+    }
+
+    /// Strips per-season anime entry IDs (`mal`, `kitsu`, `anidb`, `anilist`, `simkl`)
+    /// when a franchise-level ID (`imdb`, `tmdb`, or `tvdb`) is present so Simkl
+    /// routes TVDB-style season coordinates across the full franchise instead of
+    /// matching a single cour/season entry.
+    func strippingAnimeEntryIDs() -> SimklSyncIDs {
+        guard hasFranchiseID,
+              simkl != nil || mal != nil || anidb != nil || anilist != nil || kitsu != nil else {
+            return self
+        }
+        return SimklSyncIDs(
+            simkl: nil,
+            imdb: imdb,
+            tmdb: tmdb,
+            tvdb: tvdb,
+            mal: nil,
+            anidb: nil,
+            anilist: nil,
+            kitsu: nil
+        )
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         simkl = Self.flexibleInt(in: container, forKey: .simkl)
@@ -108,17 +144,103 @@ struct SimklSyncIDs: Codable, Equatable {
     }
 }
 
+struct SimklTVDBEpisodeMapping: Codable, Equatable {
+    let season: Int?
+    let episode: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case season, episode
+    }
+
+    init(season: Int?, episode: Int?) {
+        self.season = season
+        self.episode = episode
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        season = Self.flexibleInt(in: container, forKey: .season)
+        episode = Self.flexibleInt(in: container, forKey: .episode)
+    }
+
+    private static func flexibleInt(
+        in container: KeyedDecodingContainer<CodingKeys>,
+        forKey key: CodingKeys
+    ) -> Int? {
+        if let value = try? container.decode(Int.self, forKey: key) {
+            return value
+        }
+        if let value = try? container.decode(String.self, forKey: key) {
+            return Int(value)
+        }
+        return nil
+    }
+}
+
+struct SimklSyncEpisodeIDs: Codable, Equatable {
+    let tvdbID: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case tvdbID = "tvdb_id"
+    }
+
+    init(tvdbID: Int? = nil) {
+        self.tvdbID = tvdbID
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let value = try? container.decode(Int.self, forKey: .tvdbID) {
+            tvdbID = value
+        } else if let value = try? container.decode(String.self, forKey: .tvdbID) {
+            tvdbID = Int(value)
+        } else {
+            tvdbID = nil
+        }
+    }
+}
+
 struct SimklSyncEpisode: Codable {
     let number: Int?
     let episode: Int?
     let watchedAt: String?
+    /// Consolidated TVDB season/episode coordinates attached by Simkl when
+    /// requesting `extended=full_anime_seasons`.
+    let tvdb: SimklTVDBEpisodeMapping?
+    /// Per-episode external identifiers (e.g. `tvdb_id`) attached when
+    /// requesting `episode_tvdb_id=yes`.
+    let ids: SimklSyncEpisodeIDs?
 
     enum CodingKeys: String, CodingKey {
-        case number, episode
+        case number, episode, tvdb, ids
         case watchedAt = "watched_at"
     }
 
+    init(
+        number: Int?,
+        episode: Int? = nil,
+        watchedAt: String? = nil,
+        tvdb: SimklTVDBEpisodeMapping? = nil,
+        ids: SimklSyncEpisodeIDs? = nil
+    ) {
+        self.number = number
+        self.episode = episode
+        self.watchedAt = watchedAt
+        self.tvdb = tvdb
+        self.ids = ids
+    }
+
     var resolvedNumber: Int? { number ?? episode }
+
+    /// Prefers Simkl's TVDB episode mapping (`tvdb.season`, `tvdb.episode`)
+    /// when present so cour-split and absolute-numbered anime entries map cleanly
+    /// onto consolidated TVDB/TMDB season and episode coordinates.
+    func resolvedCoordinates(fallbackSeason: Int?) -> (season: Int, episode: Int)? {
+        let seasonNumber = tvdb?.season ?? fallbackSeason
+        let episodeNumber = tvdb?.episode ?? resolvedNumber
+        guard let seasonNumber, let episodeNumber else { return nil }
+        return (seasonNumber, episodeNumber)
+    }
 }
 
 struct SimklSyncSeason: Codable {
@@ -170,6 +292,8 @@ struct SimklSyncItem: Codable {
     let watchedEpisodesCount: Int?
     let totalEpisodesCount: Int?
     let notAiredEpisodesCount: Int?
+    let animeType: String?
+    let mappedTvdbSeasons: [Int]?
     let seasons: [SimklSyncSeason]?
 
     enum CodingKeys: String, CodingKey {
@@ -184,6 +308,8 @@ struct SimklSyncItem: Codable {
         case watchedEpisodesCount = "watched_episodes_count"
         case totalEpisodesCount = "total_episodes_count"
         case notAiredEpisodesCount = "not_aired_episodes_count"
+        case animeType = "anime_type"
+        case mappedTvdbSeasons = "mapped_tvdb_seasons"
     }
 
     private struct Media: Decodable {
@@ -205,7 +331,9 @@ struct SimklSyncItem: Codable {
         nextToWatchInfo: SimklNextToWatchInfo? = nil,
         watchedEpisodesCount: Int? = nil,
         totalEpisodesCount: Int? = nil,
-        notAiredEpisodesCount: Int? = nil
+        notAiredEpisodesCount: Int? = nil,
+        animeType: String? = nil,
+        mappedTvdbSeasons: [Int]? = nil
     ) {
         self.title = title
         self.year = year
@@ -220,6 +348,8 @@ struct SimklSyncItem: Codable {
         self.watchedEpisodesCount = watchedEpisodesCount
         self.totalEpisodesCount = totalEpisodesCount
         self.notAiredEpisodesCount = notAiredEpisodesCount
+        self.animeType = animeType
+        self.mappedTvdbSeasons = mappedTvdbSeasons
     }
 
     init(from decoder: Decoder) throws {
@@ -237,6 +367,15 @@ struct SimklSyncItem: Codable {
         watchedEpisodesCount = try container.decodeIfPresent(Int.self, forKey: .watchedEpisodesCount)
         totalEpisodesCount = try container.decodeIfPresent(Int.self, forKey: .totalEpisodesCount)
         notAiredEpisodesCount = try container.decodeIfPresent(Int.self, forKey: .notAiredEpisodesCount)
+        animeType = try container.decodeIfPresent(String.self, forKey: .animeType)
+        if let intSeasons = try? container.decodeIfPresent([Int].self, forKey: .mappedTvdbSeasons) {
+            mappedTvdbSeasons = intSeasons
+        } else if let stringSeasons = try? container.decodeIfPresent([String].self, forKey: .mappedTvdbSeasons) {
+            let parsed = stringSeasons.compactMap(Int.init)
+            mappedTvdbSeasons = parsed.isEmpty ? nil : parsed
+        } else {
+            mappedTvdbSeasons = nil
+        }
         seasons = try container.decodeIfPresent([SimklSyncSeason].self, forKey: .seasons)
 
         let media = try [CodingKeys.movie, .show, .anime]
@@ -269,12 +408,33 @@ struct SimklSyncItem: Codable {
         try container.encodeIfPresent(watchedEpisodesCount, forKey: .watchedEpisodesCount)
         try container.encodeIfPresent(totalEpisodesCount, forKey: .totalEpisodesCount)
         try container.encodeIfPresent(notAiredEpisodesCount, forKey: .notAiredEpisodesCount)
+        try container.encodeIfPresent(animeType, forKey: .animeType)
+        try container.encodeIfPresent(mappedTvdbSeasons, forKey: .mappedTvdbSeasons)
         try container.encodeIfPresent(seasons, forKey: .seasons)
     }
 
+    var isAnimeMovie: Bool {
+        animeType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "movie"
+    }
+
+    var hasTVDBEpisodeMapping: Bool {
+        (seasons ?? []).contains { season in
+            (season.episodes ?? []).contains { $0.tvdb?.season != nil && $0.tvdb?.episode != nil }
+        }
+    }
+
     var resolvedNextToWatch: (season: Int, episode: Int)? {
+        let positiveMappedSeasons = (mappedTvdbSeasons ?? []).filter { $0 > 0 }
+        let singleMappedSeason = positiveMappedSeasons.count == 1 ? positiveMappedSeasons.first : nil
+
         if let info = nextToWatchInfo, let ep = info.episode, ep > 0 {
-            return (info.season ?? 1, ep)
+            let resolvedSeason: Int
+            if let mapped = singleMappedSeason, info.season == nil || info.season == 1 {
+                resolvedSeason = mapped
+            } else {
+                resolvedSeason = info.season ?? 1
+            }
+            return (resolvedSeason, ep)
         }
         guard let next = nextToWatch?.trimmingCharacters(in: .whitespacesAndNewlines), !next.isEmpty else {
             return nil
@@ -283,17 +443,18 @@ struct SimklSyncItem: Codable {
             let text = String(next[match])
             let parts = text.lowercased().dropFirst().split(separator: "e")
             if parts.count == 2, let s = Int(parts[0]), let e = Int(parts[1]), s > 0, e > 0 {
-                return (s, e)
+                let resolvedSeason = (s == 1 ? singleMappedSeason : nil) ?? s
+                return (resolvedSeason, e)
             }
         }
         if let match = next.range(of: #"[eE](\d+)"#, options: .regularExpression) {
             let text = String(next[match])
             if let e = Int(text.dropFirst()), e > 0 {
-                return (1, e)
+                return (singleMappedSeason ?? 1, e)
             }
         }
         if let e = Int(next), e > 0 {
-            return (1, e)
+            return (singleMappedSeason ?? 1, e)
         }
         return nil
     }
@@ -301,15 +462,17 @@ struct SimklSyncItem: Codable {
     var latestWatchedEpisode: (season: Int, episode: Int)? {
         var highest: (season: Int, episode: Int)? = nil
         for season in seasons ?? [] {
-            guard let s = season.number, s > 0 else { continue }
             for ep in season.episodes ?? [] {
-                guard let e = ep.resolvedNumber, e > 0 else { continue }
+                guard let coords = ep.resolvedCoordinates(fallbackSeason: season.number),
+                      coords.season > 0,
+                      coords.episode > 0 else { continue }
                 if let current = highest {
-                    if s > current.season || (s == current.season && e > current.episode) {
-                        highest = (s, e)
+                    if coords.season > current.season
+                        || (coords.season == current.season && coords.episode > current.episode) {
+                        highest = coords
                     }
                 } else {
-                    highest = (s, e)
+                    highest = coords
                 }
             }
         }
@@ -379,6 +542,11 @@ struct SimklAllItemsResponse: Codable {
         if let simkl = item.ids?.simkl { return "simkl:\(simkl)" }
         if let imdb = item.ids?.imdb, !imdb.isEmpty { return "imdb:\(imdb.lowercased())" }
         if let tmdb = item.ids?.tmdb { return "tmdb:\(tmdb)" }
+        if let tvdb = item.ids?.tvdb { return "tvdb:\(tvdb)" }
+        if let mal = item.ids?.mal { return "mal:\(mal)" }
+        if let anidb = item.ids?.anidb { return "anidb:\(anidb)" }
+        if let anilist = item.ids?.anilist { return "anilist:\(anilist)" }
+        if let kitsu = item.ids?.kitsu { return "kitsu:\(kitsu)" }
         return "title:\(item.title?.lowercased() ?? ""):\(item.year ?? 0)"
     }
 }
@@ -432,8 +600,36 @@ struct SimklPlaybackDTO: Codable {
         let number: Int?
         let episode: Int?
         let title: String?
+        let tvdbSeason: Int?
+        let tvdbNumber: Int?
+        let tvdb: SimklTVDBEpisodeMapping?
 
-        var resolvedNumber: Int? { number ?? episode }
+        enum CodingKeys: String, CodingKey {
+            case season, number, episode, title, tvdb
+            case tvdbSeason = "tvdb_season"
+            case tvdbNumber = "tvdb_number"
+        }
+
+        init(
+            season: Int?,
+            number: Int?,
+            episode: Int? = nil,
+            title: String? = nil,
+            tvdbSeason: Int? = nil,
+            tvdbNumber: Int? = nil,
+            tvdb: SimklTVDBEpisodeMapping? = nil
+        ) {
+            self.season = season
+            self.number = number
+            self.episode = episode
+            self.title = title
+            self.tvdbSeason = tvdbSeason
+            self.tvdbNumber = tvdbNumber
+            self.tvdb = tvdb
+        }
+
+        var resolvedSeason: Int? { tvdbSeason ?? tvdb?.season ?? season }
+        var resolvedNumber: Int? { tvdbNumber ?? tvdb?.episode ?? number ?? episode }
     }
 
     struct Media: Codable {
@@ -470,15 +666,20 @@ enum SimklSyncCache {
     private static let itemCacheKey = "nuvio.tv.simkl.sync.items.v2"
     private static let itemActivityKey = "nuvio.tv.simkl.sync.items.activities.v2"
     private static let historyCacheKey = "nuvio.tv.simkl.sync.history.v2"
-    private static let historySnapshotKey = "nuvio.tv.simkl.sync.history.snapshot.v3"
+    private static let legacyHistorySnapshotV3Key = "nuvio.tv.simkl.sync.history.snapshot.v3"
+    // v4: v3 history snapshots were pulled with `extended=full`, which omitted
+    // `tvdb.season`/`tvdb.episode` coordinates for anime entries. Moving the
+    // key forces one clean full re-pull with `extended=full_anime_seasons`.
+    private static let historySnapshotKey = "nuvio.tv.simkl.sync.history.snapshot.v4"
     private static let playbackCacheKey = "nuvio.tv.simkl.sync.playback"
     private static let playbackSnapshotKey = "nuvio.tv.simkl.sync.playback.snapshot.v3"
     private static let playbackInvalidatedKey = "nuvio.tv.simkl.sync.playback.invalidated.v3"
     private static let storageDirectoryName = "SimklSyncCache"
 
-    // v4: v3 snapshots may be incomplete if a category request failed during
-    // bootstrap. Start a fresh namespace and bootstrap once.
-    private static let itemSnapshotKey = "nuvio.tv.simkl.sync.items.snapshot.v4"
+    // v5: v4 item snapshots did not request `extended=full_anime_seasons` and
+    // `episode_tvdb_id=yes`, so anime rows lacked `mapped_tvdb_seasons` and
+    // per-episode `tvdb` coordinates. Start a fresh namespace to bootstrap once.
+    private static let itemSnapshotKey = "nuvio.tv.simkl.sync.items.snapshot.v5"
     struct ItemSnapshot: Codable {
         let items: SimklAllItemsResponse
         let activities: SimklActivitiesResponse?
@@ -569,6 +770,12 @@ enum SimklSyncCache {
         if let snapshot = decode(HistorySnapshot.self, key: historySnapshotKey, store: store) {
             return snapshot
         }
+        // Carry forward v3 records solely so watched-state reconciliation can
+        // diff away stale pre-anime-mapping rows on the upgrade pull; drop the
+        // watermark so the next sync performs a full `full_anime_seasons` pull.
+        if let legacyV3 = decode(HistorySnapshot.self, key: legacyHistorySnapshotV3Key, store: store) {
+            return HistorySnapshot(records: legacyV3.records, watermark: nil, activities: nil)
+        }
         // Keep legacy records for watched-state reconciliation, but do not trust
         // separately saved watermarks or activities. A nil watermark forces a
         // full reload before the cache can be used for incremental history sync.
@@ -620,8 +827,28 @@ enum SimklSyncCache {
             return true
         }
         if let tmdb = ids.tmdb, meta.tmdbId == tmdb { return true }
+        if let tvdb = ids.tvdb,
+           meta.id.caseInsensitiveCompare("tvdb:\(tvdb)") == .orderedSame {
+            return true
+        }
         if let simkl = ids.simkl,
            meta.id.caseInsensitiveCompare("simkl:\(simkl)") == .orderedSame {
+            return true
+        }
+        if let mal = ids.mal,
+           meta.id.caseInsensitiveCompare("mal:\(mal)") == .orderedSame {
+            return true
+        }
+        if let anidb = ids.anidb,
+           meta.id.caseInsensitiveCompare("anidb:\(anidb)") == .orderedSame {
+            return true
+        }
+        if let anilist = ids.anilist,
+           meta.id.caseInsensitiveCompare("anilist:\(anilist)") == .orderedSame {
+            return true
+        }
+        if let kitsu = ids.kitsu,
+           meta.id.caseInsensitiveCompare("kitsu:\(kitsu)") == .orderedSame {
             return true
         }
         return false
@@ -735,7 +962,7 @@ enum SimklSyncCache {
         return [
             playback.movie == nil ? "series" : "movie",
             SimklAllItemsResponse.identity(item),
-            String(playback.episode?.season ?? -1),
+            String(playback.episode?.resolvedSeason ?? -1),
             String(playback.episode?.resolvedNumber ?? -1)
         ].joined(separator: ":")
     }
@@ -1104,6 +1331,7 @@ private enum SimklSyncLoader {
 
         if shouldBootstrap {
             result = SimklAllItemsResponse()
+            let bootstrapQuery = SimklHistoryService.syncQueryItems()
             // Fetch shows first so an expired token triggers a single 401 refresh
             // before fanning out movies and anime concurrently.
             guard service.isCurrentAuthorization(),
@@ -1111,6 +1339,7 @@ private enum SimklSyncLoader {
                   let showsResponse = await service.getOptional(
                       SimklAllItemsResponse.self,
                       path: "sync/all-items/shows",
+                      query: bootstrapQuery,
                       noContentValue: SimklAllItemsResponse()
                   ) else {
                 return nil
@@ -1126,6 +1355,7 @@ private enum SimklSyncLoader {
                         let response = await service.getOptional(
                             SimklAllItemsResponse.self,
                             path: "sync/all-items/\(type)",
+                            query: bootstrapQuery,
                             noContentValue: SimklAllItemsResponse()
                         )
                         return (index, response)
@@ -1143,10 +1373,12 @@ private enum SimklSyncLoader {
                 result.merge(response)
             }
         } else if let watermark = previousWatermark {
+            var deltaQuery = SimklHistoryService.syncQueryItems()
+            deltaQuery.append(URLQueryItem(name: "date_from", value: watermark))
             guard let delta = await service.getOptional(
                 SimklAllItemsResponse.self,
                 path: "sync/all-items",
-                query: [URLQueryItem(name: "date_from", value: watermark)],
+                query: deltaQuery,
                 noContentValue: SimklAllItemsResponse()
             ) else {
                 return nil
@@ -1330,6 +1562,12 @@ struct SimklHistoryService {
                 query: query
             ) {
                 records = mergeHistory(records, response: delta)
+                if let cachedItemsSnapshot = SimklSyncCache.itemSnapshot(in: store),
+                   cachedItemsSnapshot.activities?.all == oldWatermark {
+                    var updatedItems = cachedItemsSnapshot.items
+                    updatedItems.merge(delta)
+                    SimklSyncCache.saveItems(updatedItems, activities: activities, store: store)
+                }
             } else {
                 return false
             }
@@ -1666,12 +1904,17 @@ struct SimklHistoryService {
             ) != nil
     }
 
-    private static func historyQuery() -> [URLQueryItem] {
+    static func syncQueryItems() -> [URLQueryItem] {
         [
-            URLQueryItem(name: "extended", value: "full"),
+            URLQueryItem(name: "extended", value: "full_anime_seasons"),
             URLQueryItem(name: "episode_watched_at", value: "yes"),
+            URLQueryItem(name: "episode_tvdb_id", value: "yes"),
             URLQueryItem(name: "include_all_episodes", value: "yes")
         ]
+    }
+
+    private static func historyQuery() -> [URLQueryItem] {
+        syncQueryItems()
     }
 
     private static func mergeHistory(
@@ -1683,7 +1926,7 @@ struct SimklHistoryService {
         let typedItems: [(String, String, SimklSyncItem)] =
             (response.movies ?? []).map { ("movies", "movie", $0) }
             + (response.shows ?? []).map { ("shows", "series", $0) }
-            + (response.anime ?? []).map { ("anime", "series", $0) }
+            + (response.anime ?? []).map { ("anime", $0.isAnimeMovie ? "movie" : "series", $0) }
 
         for (category, type, item) in typedItems where onlyCategory == nil || onlyCategory == category {
             let key = "\(type):\(SimklAllItemsResponse.identity(item))"
@@ -1721,8 +1964,9 @@ struct SimklHistoryService {
         from item: SimklSyncItem,
         type: String
     ) -> [WatchedStoreItem] {
-        guard let meta = placeholderMeta(item: item, type: type) else { return [] }
-        if type == "movie" {
+        let effectiveType = (type == "movie" || item.isAnimeMovie) ? "movie" : type
+        guard let meta = placeholderMeta(item: item, type: effectiveType) else { return [] }
+        if effectiveType == "movie" {
             guard item.status?.lowercased() == "completed"
                     || item.lastWatchedAt != nil else { return [] }
             // A movie marked watched in one action can come back completed with
@@ -1740,15 +1984,16 @@ struct SimklHistoryService {
             ?? .distantPast
 
         return (item.seasons ?? []).flatMap { season -> [WatchedStoreItem] in
-            guard let seasonNumber = season.number else { return [] }
             return (season.episodes ?? []).compactMap { episode in
-                guard let episodeNumber = episode.resolvedNumber else { return nil }
+                guard let coords = episode.resolvedCoordinates(fallbackSeason: season.number) else {
+                    return nil
+                }
                 let watchedAt = episode.watchedAt.flatMap(parseDate) ?? fallbackWatchedAt
                 return WatchedStoreItem(
                     meta: meta,
                     watchedAt: watchedAt,
-                    season: seasonNumber,
-                    episode: episodeNumber
+                    season: coords.season,
+                    episode: coords.episode
                 )
             }
         }
@@ -1935,6 +2180,11 @@ struct SimklHistoryTransferService {
             return "imdb:\(imdb.lowercased())"
         }
         if let tmdb = intValue(ids?["tmdb"]) { return "tmdb:\(tmdb)" }
+        if let tvdb = intValue(ids?["tvdb"]) { return "tvdb:\(tvdb)" }
+        if let mal = intValue(ids?["mal"]) { return "mal:\(mal)" }
+        if let anidb = intValue(ids?["anidb"]) { return "anidb:\(anidb)" }
+        if let anilist = intValue(ids?["anilist"]) { return "anilist:\(anilist)" }
+        if let kitsu = intValue(ids?["kitsu"]) { return "kitsu:\(kitsu)" }
         if let simkl = intValue(ids?["simkl"]) { return "simkl:\(simkl)" }
         return nil
     }
@@ -1972,6 +2222,11 @@ struct SimklHistoryTransferService {
     private static func transferKey(_ media: SimklWriteMedia) -> String? {
         if let imdb = media.ids.imdb, !imdb.isEmpty { return "imdb:\(imdb.lowercased())" }
         if let tmdb = media.ids.tmdb { return "tmdb:\(tmdb)" }
+        if let tvdb = media.ids.tvdb { return "tvdb:\(tvdb)" }
+        if let mal = media.ids.mal { return "mal:\(mal)" }
+        if let anidb = media.ids.anidb { return "anidb:\(anidb)" }
+        if let anilist = media.ids.anilist { return "anilist:\(anilist)" }
+        if let kitsu = media.ids.kitsu { return "kitsu:\(kitsu)" }
         if let simkl = media.ids.simkl { return "simkl:\(simkl)" }
         return nil
     }
@@ -1980,6 +2235,16 @@ struct SimklHistoryTransferService {
         _ lhs: SimklWriteMedia,
         _ rhs: SimklWriteMedia
     ) -> SimklWriteMedia {
+        var flatEpisodes: [Int: SimklWriteEpisode] = [:]
+        for episode in (lhs.episodes ?? []) + (rhs.episodes ?? []) {
+            if let existing = flatEpisodes[episode.number] {
+                flatEpisodes[episode.number] = newest(existing, episode)
+            } else {
+                flatEpisodes[episode.number] = episode
+            }
+        }
+        let mergedFlatEpisodes = flatEpisodes.values.sorted { $0.number < $1.number }
+
         var seasons: [Int: [Int: SimklWriteEpisode]] = [:]
         for season in (lhs.seasons ?? []) + (rhs.seasons ?? []) {
             var episodes = seasons[season.number] ?? [:]
@@ -1998,13 +2263,17 @@ struct SimklHistoryTransferService {
                 episodes: (seasons[number] ?? [:]).values.sorted { $0.number < $1.number }
             )
         }
+        let useTvdb = (lhs.useTvdbAnimeSeasons == true || rhs.useTvdbAnimeSeasons == true)
+            && !mergedSeasons.isEmpty
         return SimklWriteMedia(
             to: nil,
             title: lhs.title,
             year: lhs.year ?? rhs.year,
             ids: lhs.ids,
             watchedAt: newest(lhs.watchedAt, rhs.watchedAt),
-            seasons: mergedSeasons.isEmpty ? nil : mergedSeasons
+            episodes: mergedFlatEpisodes.isEmpty ? nil : mergedFlatEpisodes,
+            seasons: mergedSeasons.isEmpty ? nil : mergedSeasons,
+            useTvdbAnimeSeasons: useTvdb ? true : nil
         )
     }
 
@@ -2263,7 +2532,7 @@ struct SimklLibraryService {
         let seeds: [(String, SimklSyncItem)] =
             (response.movies ?? []).filter(isLibraryItem).map { ("movie", $0) }
             + (response.shows ?? []).filter(isLibraryItem).map { ("series", $0) }
-            + (response.anime ?? []).filter(isLibraryItem).map { ("series", $0) }
+            + (response.anime ?? []).filter(isLibraryItem).map { ($0.isAnimeMovie ? "movie" : "series", $0) }
 
         var results: [LibraryStoreItem] = []
         var seen = Set<String>()
@@ -2319,9 +2588,10 @@ struct SimklLibraryService {
         let items: [SimklSyncItem]
         if isMovie {
             items = (response.movies ?? []).filter(isLibraryItem)
+                + (response.anime ?? []).filter { isLibraryItem($0) && $0.isAnimeMovie }
         } else {
             items = (response.shows ?? []).filter(isLibraryItem)
-                + (response.anime ?? []).filter(isLibraryItem)
+                + (response.anime ?? []).filter { isLibraryItem($0) && !$0.isAnimeMovie }
         }
 
         let sortedItems = items.sorted {
@@ -2711,7 +2981,7 @@ struct SimklProgressTransferService {
             let percentage = item.duration > 0
                 ? item.position / item.duration * 100
                 : 0
-            guard let media = scrobbleMedia(item.meta),
+            guard let media = scrobbleMedia(item.meta, season: item.season, episode: item.episode),
                   !item.meta.isSeries
                     || (item.season != nil && item.episode != nil) else {
                 skipped += 1
@@ -2963,7 +3233,7 @@ struct SimklProgressService {
                     seed: seed,
                     placeholder: placeholder,
                     pausedAt: parseDate(playback.pausedAt),
-                    season: playback.episode?.season,
+                    season: playback.episode?.resolvedSeason,
                     episode: playback.episode?.resolvedNumber,
                     episodeTitle: playback.episode?.title
                 )
@@ -3033,15 +3303,18 @@ struct SimklProgressService {
         var candidateKeys = Set<String>()
         var libraryMetas: [NuvioMeta] = []
 
-        let allShows: [(String, SimklSyncItem)] = (libraryResponse?.shows ?? []).map { ("series", $0) }
-        let allAnime: [(String, SimklSyncItem)] = (libraryResponse?.anime ?? []).map { ("series", $0) }
-        let allMovies: [(String, SimklSyncItem)] = (libraryResponse?.movies ?? []).map { ("movie", $0) }
+        let allShows: [(isAnime: Bool, type: String, item: SimklSyncItem)] =
+            (libraryResponse?.shows ?? []).map { (false, "series", $0) }
+        let allAnime: [(isAnime: Bool, type: String, item: SimklSyncItem)] =
+            (libraryResponse?.anime ?? []).map { (true, $0.isAnimeMovie ? "movie" : "series", $0) }
+        let allMovies: [(isAnime: Bool, type: String, item: SimklSyncItem)] =
+            (libraryResponse?.movies ?? []).map { (false, "movie", $0) }
         let allLibraryItems = allShows + allAnime + allMovies
 
         // Register all titles in user's Simkl account so seeds from history cannot
         // resurrect series that are already completed, dropped, on-hold, plan to watch,
         // or caught up.
-        for (type, item) in allLibraryItems {
+        for (_, type, item) in allLibraryItems {
             if let placeholder = placeholderMeta(item: item, type: type) {
                 libraryMetas.append(placeholder)
                 candidateKeys.insert("\(type):\(placeholder.id.lowercased())")
@@ -3059,10 +3332,16 @@ struct SimklProgressService {
             }
         }
 
-        // 1. Titles in user's active Simkl Watching list (shows, anime, movies)
-        let watchingItems = allLibraryItems.filter { $0.1.status?.lowercased() == "watching" }
+        // 1. Titles in user's active Simkl Watching list (shows, anime, movies).
+        // Cour-split anime can have multiple entries sharing one consolidated
+        // franchise ID (e.g. Attack on Titan S1–3 completed + S4 watching, or
+        // two cours marked watching). Map anime entries via TVDB coordinates and
+        // deduplicate by consolidated content identity.
+        let preferFurthest = UpNextEpisodeSelectionPolicy.prefersFurthestEpisode
+        let watchingItems = allLibraryItems.filter { $0.item.status?.lowercased() == "watching" }
+        var watchingSeeds: [SimklProgressItemSeed] = []
 
-        for (type, item) in watchingItems {
+        for (isAnime, type, item) in watchingItems {
             guard let placeholder = placeholderMeta(item: item, type: type) else { continue }
             guard !playbackMetas.contains(where: { WatchedStore.sameContent($0, placeholder) }) else { continue }
 
@@ -3070,8 +3349,9 @@ struct SimklProgressService {
                 ?? parseDate(item.addedToWatchlistAt)
                 ?? .distantPast
 
+            let seed: SimklProgressItemSeed?
             if type == "movie" {
-                candidateSeeds.append(SimklProgressItemSeed(
+                seed = SimklProgressItemSeed(
                     meta: placeholder,
                     type: "movie",
                     season: nil,
@@ -3079,37 +3359,30 @@ struct SimklProgressService {
                     watchedAt: date,
                     isWatchingList: true,
                     upNextWatchedSeason: nil
-                ))
+                )
             } else {
-                let target: (season: Int, episode: Int)?
-                if let next = item.resolvedNextToWatch {
-                    target = (next.season, next.episode)
-                } else if let latest = item.latestWatchedEpisode {
-                    if let watched = item.watchedEpisodesCount,
-                       let total = item.totalEpisodesCount,
-                       total > 0, watched >= total {
-                        target = nil // caught up
-                    } else {
-                        target = (latest.season, latest.episode + 1)
-                    }
-                } else if (item.watchedEpisodesCount ?? 0) == 0 {
-                    target = (1, 1)
-                } else {
-                    target = nil
-                }
+                seed = resolveWatchingSeriesSeed(
+                    item: item,
+                    isAnime: isAnime,
+                    placeholder: placeholder,
+                    watchedItems: watchedItems,
+                    watchedAt: date
+                )
+            }
 
-                guard let target else { continue }
-                candidateSeeds.append(SimklProgressItemSeed(
-                    meta: placeholder,
-                    type: "series",
-                    season: target.season,
-                    episode: target.episode,
-                    watchedAt: date,
-                    isWatchingList: true,
-                    upNextWatchedSeason: item.latestWatchedEpisode?.season ?? target.season
-                ))
+            guard let seed else { continue }
+            if let existingIndex = watchingSeeds.firstIndex(where: {
+                $0.type == seed.type && WatchedStore.sameContent($0.meta, seed.meta)
+            }) {
+                let existing = watchingSeeds[existingIndex]
+                if shouldPreferWatchingSeed(seed, over: existing, preferFurthestEpisode: preferFurthest) {
+                    watchingSeeds[existingIndex] = seed
+                }
+            } else {
+                watchingSeeds.append(seed)
             }
         }
+        candidateSeeds.append(contentsOf: watchingSeeds)
 
         // 2. Up Next seeds from Watched History (only for titles not in library response)
         for seed in upNextSeeds {
@@ -3199,6 +3472,192 @@ struct SimklProgressService {
         let watchedAt: Date
         let isWatchingList: Bool
         let upNextWatchedSeason: Int?
+        /// Used when an anime TVDB-mapped seed resolves via `nextEpisode(after:)`
+        /// and the metadata provider returns no video guide.
+        let fallbackNextEpisode: (season: Int, episode: Int)?
+
+        init(
+            meta: NuvioMeta,
+            type: String,
+            season: Int?,
+            episode: Int?,
+            watchedAt: Date,
+            isWatchingList: Bool,
+            upNextWatchedSeason: Int?,
+            fallbackNextEpisode: (season: Int, episode: Int)? = nil
+        ) {
+            self.meta = meta
+            self.type = type
+            self.season = season
+            self.episode = episode
+            self.watchedAt = watchedAt
+            self.isWatchingList = isWatchingList
+            self.upNextWatchedSeason = upNextWatchedSeason
+            self.fallbackNextEpisode = fallbackNextEpisode
+        }
+
+        var comparisonCoordinates: (season: Int, episode: Int) {
+            if let season, let episode { return (season, episode) }
+            if let fallback = fallbackNextEpisode { return fallback }
+            return (upNextWatchedSeason ?? 1, episode ?? 1)
+        }
+    }
+
+    private static func resolveWatchingSeriesSeed(
+        item: SimklSyncItem,
+        isAnime: Bool,
+        placeholder: NuvioMeta,
+        watchedItems: [WatchedStoreItem],
+        watchedAt: Date
+    ) -> SimklProgressItemSeed? {
+        if isAnime {
+            if let watched = item.watchedEpisodesCount,
+               let total = item.totalEpisodesCount,
+               total > 0, watched >= total {
+                return nil // caught up
+            }
+
+            let mappedSeasons = (item.mappedTvdbSeasons ?? []).filter { $0 > 0 }.sorted()
+            let hasTVDBMapping = item.hasTVDBEpisodeMapping || !mappedSeasons.isEmpty
+
+            if let latest = item.latestWatchedEpisode {
+                if hasTVDBMapping {
+                    // `latest` is already in TVDB coordinates (from `episode.tvdb`).
+                    // Advance through `nextEpisode(after:in:)` so season rollovers
+                    // (e.g. One Piece) and split-cour offsets (e.g. AOT S4P2) resolve
+                    // against the consolidated series guide.
+                    return SimklProgressItemSeed(
+                        meta: placeholder,
+                        type: "series",
+                        season: nil,
+                        episode: latest.episode,
+                        watchedAt: watchedAt,
+                        isWatchingList: false,
+                        upNextWatchedSeason: latest.season,
+                        fallbackNextEpisode: (latest.season, latest.episode + 1)
+                    )
+                }
+                if let next = item.resolvedNextToWatch {
+                    return SimklProgressItemSeed(
+                        meta: placeholder,
+                        type: "series",
+                        season: next.season,
+                        episode: next.episode,
+                        watchedAt: watchedAt,
+                        isWatchingList: true,
+                        upNextWatchedSeason: latest.season
+                    )
+                }
+                return SimklProgressItemSeed(
+                    meta: placeholder,
+                    type: "series",
+                    season: latest.season,
+                    episode: latest.episode + 1,
+                    watchedAt: watchedAt,
+                    isWatchingList: true,
+                    upNextWatchedSeason: latest.season
+                )
+            }
+
+            if !mappedSeasons.isEmpty {
+                let mappedSeasonSet = Set(mappedSeasons)
+                let highestWatchedInMappedSeasons = watchedItems
+                    .filter { watched in
+                        WatchedStore.sameContent(watched.meta, placeholder)
+                            && watched.season.map(mappedSeasonSet.contains) == true
+                            && (watched.episode ?? 0) > 0
+                    }
+                    .compactMap { watched -> (season: Int, episode: Int)? in
+                        guard let season = watched.season, let episode = watched.episode else { return nil }
+                        return (season, episode)
+                    }
+                    .max { ($0.season, $0.episode) < ($1.season, $1.episode) }
+
+                if let highest = highestWatchedInMappedSeasons {
+                    // Split-cour case (e.g. S4P1 completed S4E1–16, S4P2 watching with 0 watched):
+                    // advance from S4E16 to S4E17 rather than resetting to S4E1.
+                    return SimklProgressItemSeed(
+                        meta: placeholder,
+                        type: "series",
+                        season: nil,
+                        episode: highest.episode,
+                        watchedAt: watchedAt,
+                        isWatchingList: false,
+                        upNextWatchedSeason: highest.season,
+                        fallbackNextEpisode: (highest.season, highest.episode + 1)
+                    )
+                }
+
+                // Freshly started mapped season (e.g. AOT S1–3 completed, S4 watching with 0 watched).
+                let targetSeason = mappedSeasons[0]
+                let targetEpisode: Int
+                if (item.watchedEpisodesCount ?? 0) == 0 {
+                    targetEpisode = 1
+                } else if mappedSeasons.count == 1, let next = item.resolvedNextToWatch {
+                    targetEpisode = next.episode
+                } else {
+                    return nil
+                }
+                return SimklProgressItemSeed(
+                    meta: placeholder,
+                    type: "series",
+                    season: targetSeason,
+                    episode: targetEpisode,
+                    watchedAt: watchedAt,
+                    isWatchingList: true,
+                    upNextWatchedSeason: targetSeason
+                )
+            }
+        }
+
+        let target: (season: Int, episode: Int)?
+        if let next = item.resolvedNextToWatch {
+            target = (next.season, next.episode)
+        } else if let latest = item.latestWatchedEpisode {
+            if let watched = item.watchedEpisodesCount,
+               let total = item.totalEpisodesCount,
+               total > 0, watched >= total {
+                target = nil // caught up
+            } else {
+                target = (latest.season, latest.episode + 1)
+            }
+        } else if (item.watchedEpisodesCount ?? 0) == 0 {
+            target = (1, 1)
+        } else {
+            target = nil
+        }
+
+        guard let target else { return nil }
+        return SimklProgressItemSeed(
+            meta: placeholder,
+            type: "series",
+            season: target.season,
+            episode: target.episode,
+            watchedAt: watchedAt,
+            isWatchingList: true,
+            upNextWatchedSeason: item.latestWatchedEpisode?.season ?? target.season
+        )
+    }
+
+    private static func shouldPreferWatchingSeed(
+        _ candidate: SimklProgressItemSeed,
+        over current: SimklProgressItemSeed,
+        preferFurthestEpisode: Bool
+    ) -> Bool {
+        if candidate.type == "movie" || current.type == "movie" {
+            return candidate.watchedAt > current.watchedAt
+        }
+        let candidateCoords = candidate.comparisonCoordinates
+        let currentCoords = current.comparisonCoordinates
+        return UpNextEpisodeSelectionPolicy.prefers(
+            candidateSeason: candidateCoords.season,
+            candidateEpisode: candidateCoords.episode,
+            candidateWatchedAt: candidate.watchedAt,
+            over: currentCoords.season,
+            currentEpisode: currentCoords.episode,
+            currentWatchedAt: current.watchedAt,
+            preferFurthestEpisode: preferFurthestEpisode
+        )
     }
 
     private struct UpNextSeed {
@@ -3374,10 +3833,17 @@ struct SimklProgressService {
                     seedWatchedAt: seed.watchedAt
                 )
             }
-            guard let next else { return nil }
-            targetSeason = next.season
-            targetEpisode = next.episode
-            matchedVideo = next
+            if let next {
+                targetSeason = next.season
+                targetEpisode = next.episode
+                matchedVideo = next
+            } else if (meta.videos?.isEmpty ?? true), let fallback = seed.fallbackNextEpisode {
+                targetSeason = fallback.season
+                targetEpisode = fallback.episode
+                matchedVideo = nil
+            } else {
+                return nil
+            }
         }
 
         let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
@@ -3489,11 +3955,10 @@ struct SimklProgressService {
             scrobbleDiagnostic = "skipped: no usable playback timeline"
             return false
         }
-        guard let media = scrobbleMedia(meta) else {
-            // Simkl matches on simkl/imdb/tmdb ids. Content carrying only an id
-            // space Simkl does not accept (kitsu, for example) cannot be
-            // scrobbled at all, so say so rather than failing mutely.
-            scrobbleDiagnostic = "skipped: \(meta.id) has no Simkl-usable id (needs simkl, imdb, or tmdb)"
+        guard let media = scrobbleMedia(meta, season: season, episode: episode) else {
+            // Simkl matches on simkl/imdb/tmdb/tvdb/anime ids. Content carrying
+            // only an id space Simkl does not accept cannot be scrobbled.
+            scrobbleDiagnostic = "skipped: \(meta.id) has no Simkl-usable id (needs simkl, imdb, tmdb, tvdb, or anime id)"
             return false
         }
         if meta.isSeries {
@@ -3639,7 +4104,7 @@ struct SimklProgressService {
         // A card that never named its episode cannot be narrowed any further;
         // removing every paused row for the title is what the user asked for.
         guard let season = card.season, let episode = card.episode else { return true }
-        return playback.episode?.season == season
+        return playback.episode?.resolvedSeason == season
             && playback.episode?.resolvedNumber == episode
     }
 
@@ -3661,7 +4126,7 @@ struct SimklProgressService {
             imdbId: meta.imdbId,
             tmdbId: meta.tmdbId,
             contentType: type,
-            season: playback.episode?.season,
+            season: playback.episode?.resolvedSeason,
             episode: playback.episode?.resolvedNumber
         )
         return keys.contains { key in
@@ -3698,11 +4163,38 @@ private struct SimklWriteMedia: Encodable {
     let year: Int?
     let ids: SimklSyncIDs
     let watchedAt: String?
+    /// Flat/absolute episodes for anime-native (Path B) writes where each
+    /// MAL/Kitsu/AniDB/AniList entry is its own single-season record.
+    let episodes: [SimklWriteEpisode]?
     let seasons: [SimklWriteSeason]?
+    /// Tells Simkl to interpret `seasons[].episodes[]` using TVDB's
+    /// consolidated anime season/episode coordinates (safe no-op for non-anime).
+    let useTvdbAnimeSeasons: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case to, title, year, ids, seasons
+        case to, title, year, ids, episodes, seasons
         case watchedAt = "watched_at"
+        case useTvdbAnimeSeasons = "use_tvdb_anime_seasons"
+    }
+
+    init(
+        to: String?,
+        title: String,
+        year: Int?,
+        ids: SimklSyncIDs,
+        watchedAt: String?,
+        episodes: [SimklWriteEpisode]? = nil,
+        seasons: [SimklWriteSeason]? = nil,
+        useTvdbAnimeSeasons: Bool? = nil
+    ) {
+        self.to = to
+        self.title = title
+        self.year = year
+        self.ids = ids
+        self.watchedAt = watchedAt
+        self.episodes = episodes
+        self.seasons = seasons
+        self.useTvdbAnimeSeasons = useTvdbAnimeSeasons
     }
 }
 
@@ -3742,14 +4234,59 @@ private struct SimklScrobbleRequest: Encodable {
     let episode: SimklScrobbleEpisode?
 }
 
+private struct SimklResolvedAnimeVideoID: Equatable {
+    let ids: SimklSyncIDs
+    let episodeNumber: Int
+    let key: String
+}
+
+/// Parses a per-season anime video ID such as `"mal:42203:7"` or `"kitsu:1376:3"`
+/// into its anime-native entry ID and flat episode number (Simkl Path B).
+private func parseSimklAnimeVideoID(_ videoID: String) -> SimklResolvedAnimeVideoID? {
+    let trimmed = videoID.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count >= 3 else { return nil }
+    let prefix = parts[0].lowercased()
+    guard let idValue = Int(parts[1]), idValue > 0,
+          let episodeNumber = Int(parts[2]), episodeNumber > 0 else {
+        return nil
+    }
+    let ids: SimklSyncIDs
+    switch prefix {
+    case "mal": ids = SimklSyncIDs(mal: idValue)
+    case "anidb": ids = SimklSyncIDs(anidb: idValue)
+    case "anilist": ids = SimklSyncIDs(anilist: idValue)
+    case "kitsu": ids = SimklSyncIDs(kitsu: idValue)
+    default: return nil
+    }
+    return SimklResolvedAnimeVideoID(ids: ids, episodeNumber: episodeNumber, key: "\(prefix):\(idValue)")
+}
+
+private func resolvedAnimeVideo(
+    in meta: NuvioMeta,
+    season: Int?,
+    episode: Int?
+) -> SimklResolvedAnimeVideoID? {
+    guard let season, let episode, let videos = meta.videos else { return nil }
+    guard let video = videos.first(where: { $0.season == season && $0.episode == episode }) else {
+        return nil
+    }
+    return parseSimklAnimeVideoID(video.id)
+}
+
 /// Builds a `/scrobble/*` body with the item under the container Simkl keys on.
 ///
-/// `mal` / `anidb` / `anilist` / `kitsu` exist only on the `anime` object — sent
-/// under `show` they ride along as extra properties the matcher never looks at,
-/// so a title carrying nothing but an anime-catalog id silently fails to
-/// resolve. Anything with a cross-catalog id (simkl / imdb / tmdb / tvdb) stays
-/// under `show` or `movie`, which is what Simkl recommends when the caller
-/// can't tell whether a title is anime.
+/// - When the episode carries a per-season anime `videoId` (e.g. `mal:42203:7`),
+///   use Path B: send ONLY that anime entry's ID under `anime` with the flat
+///   episode number and no `season`.
+/// - When sending TVDB-style season coordinates (`season > 0`) with a
+///   franchise-level ID (`imdb`, `tmdb`, or `tvdb`), strip per-season anime
+///   entry IDs (`mal`, `kitsu`, `anidb`, `anilist`, `simkl`) so Simkl routes
+///   the season coordinate across the full franchise under `show`.
+/// - When the title carries only anime-native IDs (`mal`/`anidb`/`anilist`/
+///   `kitsu`) with no cross-catalog ID, send under `anime` with flat episode
+///   numbering.
 private func scrobbleRequest(
     meta: NuvioMeta,
     media: SimklScrobbleMedia,
@@ -3757,21 +4294,47 @@ private func scrobbleRequest(
     season: Int?,
     episode: Int?
 ) -> SimklScrobbleRequest {
-    let ids = media.ids
-    let hasCrossCatalogID = ids.simkl != nil || ids.imdb != nil
-        || ids.tmdb != nil || ids.tvdb != nil
-    // The `anime` container is only valid paired with an episode, so an anime
-    // *film* known solely by a MAL id still goes out as a movie — best effort.
-    let useAnimeContainer = meta.isSeries && !hasCrossCatalogID
+    guard meta.isSeries else {
+        return SimklScrobbleRequest(
+            progress: progress,
+            movie: media,
+            show: nil,
+            anime: nil,
+            episode: nil
+        )
+    }
+
+    if let animeVideo = resolvedAnimeVideo(in: meta, season: season, episode: episode) {
+        let animeMedia = SimklScrobbleMedia(title: media.title, year: media.year, ids: animeVideo.ids)
+        return SimklScrobbleRequest(
+            progress: progress,
+            movie: nil,
+            show: nil,
+            anime: animeMedia,
+            episode: SimklScrobbleEpisode(season: nil, number: animeVideo.episodeNumber)
+        )
+    }
+
+    let baseIDs = media.ids
+    let useAnimeContainer = !baseIDs.hasCrossCatalogID
+    let resolvedIDs: SimklSyncIDs
+    if !useAnimeContainer, let season, season > 0 {
+        resolvedIDs = baseIDs.strippingAnimeEntryIDs()
+    } else {
+        resolvedIDs = baseIDs
+    }
+    let resolvedMedia = SimklScrobbleMedia(title: media.title, year: media.year, ids: resolvedIDs)
+    let resolvedEpisode = SimklScrobbleEpisode(
+        season: useAnimeContainer ? nil : season,
+        number: episode
+    )
 
     return SimklScrobbleRequest(
         progress: progress,
-        movie: meta.isSeries ? nil : media,
-        show: meta.isSeries && !useAnimeContainer ? media : nil,
-        anime: useAnimeContainer ? media : nil,
-        episode: meta.isSeries
-            ? SimklScrobbleEpisode(season: season, number: episode)
-            : nil
+        movie: nil,
+        show: useAnimeContainer ? nil : resolvedMedia,
+        anime: useAnimeContainer ? resolvedMedia : nil,
+        episode: resolvedEpisode
     )
 }
 
@@ -3800,6 +4363,92 @@ private func syncMedia(_ meta: NuvioMeta, to: String?) -> SimklWriteMedia? {
     )
 }
 
+/// Builds show entries for `/sync/history` and `/sync/history/remove` for a
+/// concrete season + episode list.
+///
+/// Episodes whose catalog `video.id` names a per-season anime entry (e.g.
+/// `mal:42203:7`) are routed via Path B (grouped by anime entry ID, flat
+/// `episodes[]`, no `season`, no franchise IDs). All other episodes with
+/// TVDB-style season coordinates use Path A: franchise IDs (stripping
+/// per-season anime IDs when `imdb`/`tmdb`/`tvdb` is present), `seasons[]`,
+/// and `use_tvdb_anime_seasons: true`.
+private func seriesEpisodeWriteEntries(
+    meta: NuvioMeta,
+    season: Int,
+    episodes: [Int],
+    watchedAt: String?
+) -> [SimklWriteMedia] {
+    var animeOrder: [String] = []
+    var animeGroups: [String: (ids: SimklSyncIDs, episodes: [SimklWriteEpisode])] = [:]
+    var standardEpisodes: [Int] = []
+
+    for episode in episodes {
+        if let animeVideo = resolvedAnimeVideo(in: meta, season: season, episode: episode) {
+            if animeGroups[animeVideo.key] == nil {
+                animeOrder.append(animeVideo.key)
+                animeGroups[animeVideo.key] = (ids: animeVideo.ids, episodes: [])
+            }
+            animeGroups[animeVideo.key]?.episodes.append(
+                SimklWriteEpisode(number: animeVideo.episodeNumber, watchedAt: watchedAt)
+            )
+        } else {
+            standardEpisodes.append(episode)
+        }
+    }
+
+    var entries: [SimklWriteMedia] = animeOrder.compactMap { key in
+        guard let group = animeGroups[key], !group.episodes.isEmpty else { return nil }
+        return SimklWriteMedia(
+            to: nil,
+            title: meta.name,
+            year: meta.year,
+            ids: group.ids,
+            watchedAt: watchedAt,
+            episodes: group.episodes,
+            seasons: nil,
+            useTvdbAnimeSeasons: nil
+        )
+    }
+
+    if !standardEpisodes.isEmpty, let baseIDs = simklIDs(meta) {
+        if !baseIDs.hasCrossCatalogID {
+            entries.append(
+                SimklWriteMedia(
+                    to: nil,
+                    title: meta.name,
+                    year: meta.year,
+                    ids: baseIDs,
+                    watchedAt: watchedAt,
+                    episodes: standardEpisodes.map { SimklWriteEpisode(number: $0, watchedAt: watchedAt) },
+                    seasons: nil,
+                    useTvdbAnimeSeasons: nil
+                )
+            )
+        } else {
+            let resolvedIDs = season > 0 ? baseIDs.strippingAnimeEntryIDs() : baseIDs
+            entries.append(
+                SimklWriteMedia(
+                    to: nil,
+                    title: meta.name,
+                    year: meta.year,
+                    ids: resolvedIDs,
+                    watchedAt: watchedAt,
+                    episodes: nil,
+                    seasons: [
+                        SimklWriteSeason(
+                            number: season,
+                            episodes: standardEpisodes.map { SimklWriteEpisode(number: $0, watchedAt: watchedAt) }
+                        )
+                    ],
+                    useTvdbAnimeSeasons: true
+                )
+            )
+        }
+    }
+
+    return entries
+}
+
 /// `episodes` carries every episode being marked in one season, so a whole
 /// season is one request rather than one per episode.
 private func historyMutation(
@@ -3808,19 +4457,19 @@ private func historyMutation(
     episodes: [Int],
     watchedAt: String?
 ) -> SimklHistoryMutation? {
+    if meta.isSeries, let season, !episodes.isEmpty {
+        let entries = seriesEpisodeWriteEntries(
+            meta: meta,
+            season: season,
+            episodes: episodes,
+            watchedAt: watchedAt
+        )
+        guard !entries.isEmpty else { return nil }
+        return SimklHistoryMutation(movies: nil, shows: entries)
+    }
+
     guard let ids = simklIDs(meta) else {
         return nil
-    }
-    let seasons: [SimklWriteSeason]?
-    if meta.isSeries, let season, !episodes.isEmpty {
-        seasons = [
-            SimklWriteSeason(
-                number: season,
-                episodes: episodes.map { SimklWriteEpisode(number: $0, watchedAt: watchedAt) }
-            )
-        ]
-    } else {
-        seasons = nil
     }
     let media = SimklWriteMedia(
         to: nil,
@@ -3828,7 +4477,7 @@ private func historyMutation(
         year: meta.year,
         ids: ids,
         watchedAt: watchedAt,
-        seasons: seasons
+        seasons: nil
     )
     return meta.isSeries
         ? SimklHistoryMutation(movies: nil, shows: [media])
@@ -3852,35 +4501,29 @@ private func historyRemoval(
     episodes: [Int],
     store: UserDefaults
 ) -> SimklHistoryMutation? {
+    if meta.isSeries, let season, !episodes.isEmpty {
+        let entries = seriesEpisodeWriteEntries(
+            meta: meta,
+            season: season,
+            episodes: episodes,
+            watchedAt: nil
+        )
+        guard !entries.isEmpty else { return nil }
+        return SimklHistoryMutation(movies: nil, shows: entries)
+    }
+
     guard let ids = simklIDs(meta) else { return nil }
 
-    func media(_ seasons: [SimklWriteSeason]?) -> SimklWriteMedia {
-        SimklWriteMedia(
+    guard meta.isSeries else {
+        let movie = SimklWriteMedia(
             to: nil,
             title: meta.name,
             year: meta.year,
             ids: ids,
             watchedAt: nil,
-            seasons: seasons
+            seasons: nil
         )
-    }
-
-    guard meta.isSeries else {
-        return SimklHistoryMutation(movies: [media(nil)], shows: nil)
-    }
-
-    if let season, !episodes.isEmpty {
-        return SimklHistoryMutation(
-            movies: nil,
-            shows: [
-                media([
-                    SimklWriteSeason(
-                        number: season,
-                        episodes: episodes.map { SimklWriteEpisode(number: $0, watchedAt: nil) }
-                    )
-                ])
-            ]
-        )
+        return SimklHistoryMutation(movies: [movie], shows: nil)
     }
 
     var seasonNumbers = SimklSyncCache.watchedSeasons(matching: ids, in: store)
@@ -3896,10 +4539,17 @@ private func historyRemoval(
     }
     guard !seasonNumbers.isEmpty else { return nil }
 
-    return SimklHistoryMutation(
-        movies: nil,
-        shows: [media(seasonNumbers.map { SimklWriteSeason(number: $0, episodes: nil) })]
+    let resolvedIDs = ids.strippingAnimeEntryIDs()
+    let media = SimklWriteMedia(
+        to: nil,
+        title: meta.name,
+        year: meta.year,
+        ids: resolvedIDs,
+        watchedAt: nil,
+        seasons: seasonNumbers.map { SimklWriteSeason(number: $0, episodes: nil) },
+        useTvdbAnimeSeasons: true
     )
+    return SimklHistoryMutation(movies: nil, shows: [media])
 }
 
 /// Simkl reports its 20-second per-user write lock as `400 rate_limit` rather
@@ -3913,7 +4563,14 @@ private func isLockCollision(status: Int, data: Data) -> Bool {
     return error.caseInsensitiveCompare("rate_limit") == .orderedSame
 }
 
-private func scrobbleMedia(_ meta: NuvioMeta) -> SimklScrobbleMedia? {
+private func scrobbleMedia(
+    _ meta: NuvioMeta,
+    season: Int? = nil,
+    episode: Int? = nil
+) -> SimklScrobbleMedia? {
+    if meta.isSeries, let animeVideo = resolvedAnimeVideo(in: meta, season: season, episode: episode) {
+        return SimklScrobbleMedia(title: meta.name, year: meta.year, ids: animeVideo.ids)
+    }
     guard let ids = simklIDs(meta) else {
         return nil
     }
@@ -3926,10 +4583,11 @@ func simklSyncIDs(for meta: NuvioMeta) -> SimklSyncIDs? {
 
 private func simklIDs(_ meta: NuvioMeta) -> SimklSyncIDs? {
     let first = meta.id.split(separator: ":", maxSplits: 1).first.map(String.init) ?? meta.id
+    let loweredID = meta.id.lowercased()
     /// Leading numeric id for a `prefix:1234` style meta id, e.g. `kitsu:42` → 42.
     func prefixedInt(_ prefix: String) -> Int? {
-        guard meta.id.hasPrefix("\(prefix):") else { return nil }
-        let value = meta.id.dropFirst(prefix.count + 1)
+        guard loweredID.hasPrefix("\(prefix):") else { return nil }
+        let value = loweredID.dropFirst(prefix.count + 1)
         // Some spaces append an episode segment (`kitsu:42:7`); keep the title id.
         return Int(value.split(separator: ":").first ?? "")
     }
@@ -3937,7 +4595,7 @@ private func simklIDs(_ meta: NuvioMeta) -> SimklSyncIDs? {
     let ids = SimklSyncIDs(
         simkl: prefixedInt("simkl"),
         imdb: meta.imdbId
-            ?? (first.hasPrefix("tt") ? first : nil)
+            ?? (first.lowercased().hasPrefix("tt") ? first : nil)
             ?? NuvioMeta.imdbIDAfterAddonPrefix(in: meta.id),
         tmdb: meta.tmdbId ?? prefixedInt("tmdb"),
         tvdb: prefixedInt("tvdb"),
@@ -3981,6 +4639,11 @@ private func contentID(_ ids: SimklSyncIDs?) -> String? {
         return imdb
     }
     if let tmdb = ids?.tmdb { return "tmdb:\(tmdb)" }
+    if let tvdb = ids?.tvdb { return "tvdb:\(tvdb)" }
+    if let kitsu = ids?.kitsu { return "kitsu:\(kitsu)" }
+    if let mal = ids?.mal { return "mal:\(mal)" }
+    if let anidb = ids?.anidb { return "anidb:\(anidb)" }
+    if let anilist = ids?.anilist { return "anilist:\(anilist)" }
     if let simkl = ids?.simkl { return "simkl:\(simkl)" }
     return nil
 }
