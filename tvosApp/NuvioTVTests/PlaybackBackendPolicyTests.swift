@@ -3821,6 +3821,49 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
     }
 
+    /// Lines added in start order, as playback brings them, are numbered by continuing the count;
+    /// they stack the same as in a whole script.
+    @MainActor
+    func testLibassLinesAddedInStartOrderStackLikeAWholeScript() throws {
+        let lines = (0..<6).map { "0,0,Default,,0,0,0,,Line \($0)" }
+        let whole = ASSScriptBuilder(header: libassTestHeader)
+        for (index, line) in lines.enumerated() {
+            XCTAssertTrue(whole.add(rawEventText: line, start: 1 + Double(index) * 0.1, end: 5))
+        }
+        let wholeRenderer = loadedLibassRenderer(script: whole.script())
+
+        let partial = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(partial.add(rawEventText: lines[0], start: 1, end: 5))
+        let appendedRenderer = loadedLibassRenderer(script: partial.script())
+        for (index, line) in lines.enumerated().dropFirst() {
+            let start = 1 + Double(index) * 0.1
+            XCTAssertTrue(partial.add(rawEventText: line, start: start, end: 5))
+            let event = try XCTUnwrap(ASSRenderCoordinator.scriptEvent(line, start: start, end: 5))
+            appendedRenderer.appendEvents([event.identity])
+        }
+
+        let wholeFrame = try XCTUnwrap(libassFrame(wholeRenderer, at: 3))
+        let appendedFrame = try XCTUnwrap(libassFrame(appendedRenderer, at: 3))
+        XCTAssertEqual(appendedFrame.imageRect, wholeFrame.imageRect)
+        XCTAssertEqual(
+            appendedFrame.image.dataProvider?.data as Data?,
+            wholeFrame.image.dataProvider?.data as Data?
+        )
+    }
+
+    /// The coordinator keeps the lines it adds itself; they must be the builder's own lines.
+    func testASSScriptEventIsTheBuilderLine() throws {
+        let raw = "12,3,Sign,Name,0,0,0,,{\\pos(10,20)}Text, with, commas"
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(rawEventText: raw, start: 61.234, end: 62.006))
+        let built = try XCTUnwrap(builder.eventIdentitySnapshot().first)
+        let event = try XCTUnwrap(ASSRenderCoordinator.scriptEvent(raw, start: 61.234, end: 62.006))
+        XCTAssertEqual(event.identity, built.identity)
+        XCTAssertEqual(event.start, built.start)
+        XCTAssertEqual(event.end, built.end)
+        XCTAssertNil(ASSRenderCoordinator.scriptEvent("not an event line", start: 1, end: 2))
+    }
+
     @MainActor
     func testASSPresentationTimebaseUsesTargetHostTimeAndPausesAtItsCurrentPosition() throws {
         var optionalTimebase: CMTimebase?
