@@ -403,7 +403,9 @@ enum SettingsKey {
     static let upscaleScaler = "nuvio.tv.settings.playback.upscaleScaler"
     static let upscaleLanczosMode = "nuvio.tv.settings.playback.upscaleLanczosMode"
     static let hdr10ToneMapTargetPeakNits = "nuvio.tv.settings.playback.hdr10ToneMapTargetPeakNits"
+    static let progressiveDeinterlacing = "nuvio.tv.settings.playback.progressiveDeinterlacing"
     static let losslessAudioBridge = "nuvio.tv.settings.playback.losslessAudioBridge"
+    static let hdmiBitstreamPassthrough = "nuvio.tv.settings.playback.hdmiBitstreamPassthrough"
     static let preserveSubwooferBassInStereo = "nuvio.tv.settings.playback.preserveSubwooferBassInStereo"
     static let loudnessNormalizer = "nuvio.tv.settings.playback.loudnessNormalizer"
     static let loudnessTargetPreset = "nuvio.tv.settings.playback.loudnessTargetPreset"
@@ -483,6 +485,7 @@ enum SettingsKey {
     static let subtitleSize = "nuvio.tv.settings.playback.subtitleSize"
     static let frameRateMatching = "nuvio.tv.settings.playback.frameRateMatching"
     static let networkCache = "nuvio.tv.settings.playback.networkCache"
+    static let fastVODStart = "nuvio.tv.settings.playback.fastVODStart"
     static let hybridDiskCacheEnabled = "nuvio.tv.settings.playback.hybridDiskCacheEnabled"
     static let hybridDiskCacheLimitGB = "nuvio.tv.settings.playback.hybridDiskCacheLimitGB"
     static let playbackTrackSelections = "nuvio.tv.settings.playback.trackSelections"
@@ -620,7 +623,7 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
@@ -629,7 +632,7 @@ enum SettingsKey {
         autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage, secondaryAudioLanguage, prioritizeSecondaryAudioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
-        forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
+        forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, fastVODStart, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
         externalPlayerForwardSubtitles, assOverrideMode,
         playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowEngineSwitch, playerShowCurrentTime, playerShowFinishTime, playerShowParentalGuide, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
@@ -16149,6 +16152,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.preferredSubtitleFormat) private var preferredSubtitleFormat = SubtitleFormatPreference.auto.rawValue
     @AppStorage(SettingsKey.frameRateMatching) private var frameRateMatching = "Always"
     @AppStorage(SettingsKey.networkCache) private var networkCache = "Auto"
+    @AppStorage(SettingsKey.fastVODStart) private var fastVODStart = AetherPlaybackController.defaultFastVODStartEnabled
     @AppStorage(SettingsKey.assOverrideMode) private var assOverrideMode = "Off"
     @AppStorage(SettingsKey.secondarySubtitlePosition) private var secondarySubtitlePosition = DualSubtitlePosition.auto.rawValue
     @AppStorage(SettingsKey.playerShowPiP) private var playerShowPiP = true
@@ -16339,6 +16343,16 @@ private struct PlaybackSettingsView: View {
                     ),
                     selection: $networkCache,
                     options: cacheModes,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_fast_vod_start", fallback: "Fast VOD Start & Seeking"),
+                    subtitle: L10n.string(
+                        "tvos_settings_fast_vod_start_subtitle",
+                        fallback: "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only)."
+                    ),
+                    isOn: $fastVODStart,
                     accentColor: accentColor
                 )
 
@@ -17262,6 +17276,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.trueHDSpatialAudio) private var trueHDSpatialAudio = SpatialAudioSettings.defaultEnabled
     @AppStorage(SettingsKey.trueHDSpatialAudioLayout) private var trueHDSpatialAudioLayout = SpatialAudioSettings.defaultLayout.rawValue
     @AppStorage(SettingsKey.losslessAudioBridge) private var losslessAudioBridge = false
+    @AppStorage(SettingsKey.hdmiBitstreamPassthrough) private var hdmiBitstreamPassthrough = "off"
     @AppStorage(SettingsKey.preserveSubwooferBassInStereo) private var preserveSubwooferBassInStereo = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
@@ -17275,6 +17290,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
     @AppStorage(SettingsKey.upscaleLanczosMode) private var upscaleLanczosMode = "off"
     @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
+    @AppStorage(SettingsKey.progressiveDeinterlacing) private var progressiveDeinterlacing = AetherPlaybackController.defaultProgressiveDeinterlacingEnabled
     @AppStorage(SettingsKey.softwarePathHardwareDecode) private var softwarePathHardwareDecode = false
     @AppStorage(SettingsKey.hybridDiskCacheEnabled) private var hybridDiskCacheEnabled = false
     @AppStorage(SettingsKey.hybridDiskCacheLimitGB) private var hybridDiskCacheLimitGB = 20
@@ -17285,6 +17301,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @State private var videoCacheSizeBytes: Int64?
 
     private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
+    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "lossless"]
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
     private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
@@ -17348,6 +17365,45 @@ private struct AudioVideoProcessingSettingsSection: View {
                     ),
                     isOn: $losslessAudioBridge,
                     accentColor: accentColor
+                )
+
+                SettingsOptionRow(
+                    title: L10n.string(
+                        "tvos_settings_hdmi_bitstream_passthrough",
+                        fallback: "HDMI Bitstream Passthrough (Experimental)"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_settings_hdmi_bitstream_passthrough_subtitle",
+                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed covers AC-3, E-AC-3 Atmos, and DTS core (works via TV/eARC); Lossless adds TrueHD and DTS-HD MA for AVRs connected directly to Apple TV. Applies next playback."
+                    ),
+                    selection: Binding(
+                        get: {
+                            hdmiBitstreamPassthroughModes.contains(hdmiBitstreamPassthrough)
+                                ? hdmiBitstreamPassthrough
+                                : "off"
+                        },
+                        set: { newValue in
+                            hdmiBitstreamPassthrough = newValue
+                        }
+                    ),
+                    options: hdmiBitstreamPassthroughModes,
+                    accentColor: accentColor,
+                    optionLabel: { mode in
+                        switch mode {
+                        case "compressed":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_compressed",
+                                fallback: "Compressed (AC-3 / E-AC-3 / DTS)"
+                            )
+                        case "lossless":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_lossless",
+                                fallback: "Lossless (+ TrueHD / DTS-HD)"
+                            )
+                        default:
+                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
+                        }
+                    }
                 )
 
                 SettingsToggleRow(
@@ -17645,6 +17701,19 @@ private struct AudioVideoProcessingSettingsSection: View {
                 )
                 .disabled(!AetherPlaybackController.supportsHDR10ToneMapping)
                 .opacity(AetherPlaybackController.supportsHDR10ToneMapping ? 1 : 0.46)
+
+                SettingsToggleRow(
+                    title: L10n.string(
+                        "tvos_settings_progressive_deinterlacing",
+                        fallback: "Progressive-Aware Deinterlacing"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_settings_progressive_deinterlacing_subtitle",
+                        fallback: "Weaves progressive frames carried inside 1080i or 480i interlaced streams to keep full vertical detail on A14+ Apple TVs, while still deinterlacing true motion. Applies next playback."
+                    ),
+                    isOn: $progressiveDeinterlacing,
+                    accentColor: accentColor
+                )
 
                 SettingsToggleRow(
                     title: L10n.string(

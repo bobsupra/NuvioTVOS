@@ -6138,6 +6138,20 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let hdr10ToneMapChoice = ProfileSettings.current.string(forKey: SettingsKey.hdr10ToneMapTargetPeakNits)
         let videoProcessing = Self.resolvedVideoProcessingOptions(choice: hdr10ToneMapChoice)
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
+        let bitstreamChoice = ProfileSettings.current.string(forKey: SettingsKey.hdmiBitstreamPassthrough)
+        let bitstreamPassthrough = Self.resolvedBitstreamPassthrough(choice: bitstreamChoice)
+        let progressiveDeinterlacing = Self.isProgressiveDeinterlacingEnabled(
+            storedValue: ProfileSettings.current.object(forKey: SettingsKey.progressiveDeinterlacing) as? Bool
+        )
+        let fastVODStartEnabled = Self.isFastVODStartEnabled(
+            storedValue: ProfileSettings.current.object(forKey: SettingsKey.fastVODStart) as? Bool
+        )
+        let effectiveSequentialOrigin = forceSequentialOrigin || request.forceSequentialOrigin
+        let fastVODOptions = Self.resolvedFastVODStartOptions(
+            enabled: fastVODStartEnabled,
+            isLive: isLive,
+            sequentialOrigin: effectiveSequentialOrigin
+        )
         let initialAudioShaping = currentAudioShaping()
         // Bound find_stream_info probe budget for remote VOD streams (#68, #461).
         // The 50 MiB default reads over the network to completion for sparse attachments (fonts, cover art),
@@ -6239,6 +6253,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             // nudge/reload hitch whenever the sampler misreads a healthy picture.
             nativeVideoFrameRecovery: isLive
         )
+        builtOptions.audioBitstreamPassthrough = bitstreamPassthrough.standard
+        builtOptions.audioBitstreamPassthroughLossless = bitstreamPassthrough.lossless
+        builtOptions.deinterlaceDecomb = progressiveDeinterlacing
+        builtOptions.sourceTailPrefetchBytes = fastVODOptions.sourceTailPrefetchBytes
+        builtOptions.boundsResumedHeadFetch = fastVODOptions.boundsResumedHeadFetch
+        builtOptions.vodSegmentDuration = fastVODOptions.vodSegmentDuration
+        builtOptions.vodStartsPromptly = fastVODOptions.vodStartsPromptly
         builtOptions.softwarePathHardwareDecode = softwarePathHardwareDecode
         let options = builtOptions
 
@@ -7354,6 +7375,54 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     /// Upscaling stays enabled by default; users can opt out in Settings.
     nonisolated static let defaultUpscalingEnabled = true
+    nonisolated static let defaultProgressiveDeinterlacingEnabled = true
+    nonisolated static let defaultFastVODStartEnabled = true
+
+    nonisolated static func isProgressiveDeinterlacingEnabled(
+        storedValue: Bool? = ProfileSettings.current.object(forKey: SettingsKey.progressiveDeinterlacing) as? Bool
+    ) -> Bool {
+        storedValue ?? defaultProgressiveDeinterlacingEnabled
+    }
+
+    nonisolated static func isFastVODStartEnabled(
+        storedValue: Bool? = ProfileSettings.current.object(forKey: SettingsKey.fastVODStart) as? Bool
+    ) -> Bool {
+        storedValue ?? defaultFastVODStartEnabled
+    }
+
+    nonisolated static func resolvedBitstreamPassthrough(
+        choice: String?
+    ) -> (standard: Bool, lossless: Bool) {
+        switch choice?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "compressed":
+            return (true, false)
+        case "lossless":
+            return (true, true)
+        default:
+            return (false, false)
+        }
+    }
+
+    nonisolated static func resolvedFastVODStartOptions(
+        enabled: Bool,
+        isLive: Bool,
+        sequentialOrigin: Bool
+    ) -> (
+        sourceTailPrefetchBytes: Int?,
+        boundsResumedHeadFetch: Bool,
+        vodSegmentDuration: Double?,
+        vodStartsPromptly: Bool
+    ) {
+        guard enabled, !isLive else {
+            return (nil, false, nil, false)
+        }
+        return (
+            sourceTailPrefetchBytes: sequentialOrigin ? nil : 512 * 1024,
+            boundsResumedHeadFetch: true,
+            vodSegmentDuration: 2.0,
+            vodStartsPromptly: true
+        )
+    }
 
     nonisolated static func resolvedUpscaleConfiguration(
         choice: String?,
