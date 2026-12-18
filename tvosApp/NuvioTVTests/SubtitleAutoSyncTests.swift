@@ -683,4 +683,145 @@ final class SubtitleAutoSyncTests: XCTestCase {
         let fit = try XCTUnwrap(alignment.fit)
         XCTAssertEqual(fit.mapping.offset, -240.0, accuracy: 0.1)
     }
+
+    func testCachedSubtitleAutoSyncRunRestoresSyncedAndInSyncOnly() throws {
+        let token = UUID().uuidString
+        let fileKey = "SubtitleAutoSyncTests.cache.\(token)"
+        let syncedURL = "https://addon.example/\(token)-synced.srt"
+        let inSyncURL = "https://addon.example/\(token)-insync.srt"
+        let noMatchURL = "https://addon.example/\(token)-nomatch.srt"
+
+        let syncedKey = SubtitleAutoSync.cacheKey(fileKey: fileKey, subtitleURL: syncedURL)
+        let inSyncKey = SubtitleAutoSync.cacheKey(fileKey: fileKey, subtitleURL: inSyncURL)
+        let noMatchKey = SubtitleAutoSync.cacheKey(fileKey: fileKey, subtitleURL: noMatchURL)
+
+        let plan = SubtitleSyncPlan.single(SubtitleSyncMapping(scale: 1, offset: 2.4))
+        let copyURL = try XCTUnwrap(SubtitleAutoSync.writeCopy("1\n00:00:01,000 --> 00:00:02,000\nHi\n", key: syncedKey, plan: plan, format: .srt))
+        defer {
+            let dir = SubtitleAutoSync.cacheDirectory
+            try? FileManager.default.removeItem(at: copyURL)
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(syncedKey).json"))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(inSyncKey).json"))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(noMatchKey).json"))
+        }
+
+        var syncedResult = SubtitleAutoSyncResult(
+            mapping: plan.main,
+            coverage: 0.92,
+            reference: "SRT eng",
+            elapsedMs: 120
+        )
+        syncedResult.partNotes = ["0:00–1:00: +2.4 s"]
+        syncedResult.notes = ["match 92%"]
+        syncedResult.warnings = ["1 line near start"]
+
+        SubtitleAutoSync.store(
+            key: syncedKey,
+            entry: SubtitleAutoSync.CacheEntry(issue: nil, result: syncedResult, file: copyURL.lastPathComponent, span: [0, 60])
+        )
+        SubtitleAutoSync.store(
+            key: inSyncKey,
+            entry: SubtitleAutoSync.CacheEntry(issue: .inSync, result: nil, file: nil, span: nil)
+        )
+        SubtitleAutoSync.store(
+            key: noMatchKey,
+            entry: SubtitleAutoSync.CacheEntry(issue: .noMatch, result: nil, file: nil, span: nil)
+        )
+
+        let restoredSynced = try XCTUnwrap(PlayerViewModel.cachedSubtitleAutoSyncRun(
+            fileKey: fileKey,
+            subtitleURL: syncedURL,
+            toleranceMs: 0,
+            sourceDescription: "cdn.example"
+        ))
+        guard case .synced(let restoredFileURL, let restoredResult) = restoredSynced.outcome else {
+            return XCTFail("Expected .synced outcome, got \(restoredSynced.outcome)")
+        }
+        XCTAssertEqual(restoredFileURL.lastPathComponent, copyURL.lastPathComponent)
+        XCTAssertTrue(restoredResult.fromCache)
+        XCTAssertTrue(restoredSynced.report.fromCache)
+        XCTAssertEqual(restoredSynced.report.source, "cdn.example")
+        XCTAssertEqual(restoredSynced.report.parts, ["0:00–1:00: +2.4 s"])
+        XCTAssertEqual(restoredSynced.report.notes, ["match 92%"])
+        XCTAssertEqual(restoredSynced.report.warnings, ["1 line near start"])
+
+        let restoredInSync = try XCTUnwrap(PlayerViewModel.cachedSubtitleAutoSyncRun(
+            fileKey: fileKey,
+            subtitleURL: inSyncURL,
+            toleranceMs: 0,
+            sourceDescription: "cdn.example"
+        ))
+        XCTAssertEqual(restoredInSync.outcome, .kept(.inSync))
+        XCTAssertTrue(restoredInSync.report.fromCache)
+
+        XCTAssertNil(PlayerViewModel.cachedSubtitleAutoSyncRun(
+            fileKey: fileKey,
+            subtitleURL: noMatchURL,
+            toleranceMs: 0,
+            sourceDescription: "cdn.example"
+        ))
+    }
+
+    func testSavedAudioSyncMatchingUsesFileKeySubtitleAndCopyFilename() {
+        let subtitleURL = "https://addon.example/sub.srt"
+        let copyURLA = "file:///var/mobile/Containers/OldUUID/Library/Caches/SubtitleAutoSync/abc-123.srt"
+        let copyURLB = "file:///var/mobile/Containers/NewUUID/Library/Caches/SubtitleAutoSync/abc-123.srt"
+        let otherCopyURL = "file:///var/mobile/Containers/NewUUID/Library/Caches/SubtitleAutoSync/abc-999.srt"
+
+        XCTAssertNil(PlayerViewModel.audioSyncCopyFilename(for: subtitleURL, subtitleURL: subtitleURL))
+        XCTAssertNil(PlayerViewModel.audioSyncCopyFilename(for: nil, subtitleURL: subtitleURL))
+        XCTAssertEqual(PlayerViewModel.audioSyncCopyFilename(for: copyURLA, subtitleURL: subtitleURL), "abc-123.srt")
+
+        // Matches original subtitle without copy
+        XCTAssertTrue(PlayerViewModel.matchesSavedAudioSync(
+            savedFileKey: "file-1",
+            savedSubtitleURL: subtitleURL,
+            savedCopyFilename: nil,
+            fileKey: "file-1",
+            subtitleURL: subtitleURL,
+            loadedURL: subtitleURL
+        ))
+        // Matches same retimed copy even if sandbox container path changed
+        XCTAssertTrue(PlayerViewModel.matchesSavedAudioSync(
+            savedFileKey: "file-1",
+            savedSubtitleURL: subtitleURL,
+            savedCopyFilename: "abc-123.srt",
+            fileKey: "file-1",
+            subtitleURL: subtitleURL,
+            loadedURL: copyURLB
+        ))
+        // Rejects different file, different subtitle, or different copy
+        XCTAssertFalse(PlayerViewModel.matchesSavedAudioSync(
+            savedFileKey: "file-1",
+            savedSubtitleURL: subtitleURL,
+            savedCopyFilename: nil,
+            fileKey: "file-2",
+            subtitleURL: subtitleURL,
+            loadedURL: subtitleURL
+        ))
+        XCTAssertFalse(PlayerViewModel.matchesSavedAudioSync(
+            savedFileKey: "file-1",
+            savedSubtitleURL: subtitleURL,
+            savedCopyFilename: nil,
+            fileKey: "file-1",
+            subtitleURL: "https://addon.example/other.srt",
+            loadedURL: "https://addon.example/other.srt"
+        ))
+        XCTAssertFalse(PlayerViewModel.matchesSavedAudioSync(
+            savedFileKey: "file-1",
+            savedSubtitleURL: subtitleURL,
+            savedCopyFilename: "abc-123.srt",
+            fileKey: "file-1",
+            subtitleURL: subtitleURL,
+            loadedURL: otherCopyURL
+        ))
+        XCTAssertFalse(PlayerViewModel.matchesSavedAudioSync(
+            savedFileKey: "file-1",
+            savedSubtitleURL: subtitleURL,
+            savedCopyFilename: "abc-123.srt",
+            fileKey: "file-1",
+            subtitleURL: subtitleURL,
+            loadedURL: subtitleURL
+        ))
+    }
 }

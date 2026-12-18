@@ -112,7 +112,7 @@ final class AudioSyncRun {
 extension PlayerViewModel {
     var isAudioSyncRunning: Bool { audioSyncRun != nil }
 
-    private var selectedAudioSyncExternalSubtitleURL: String? {
+    var selectedAudioSyncExternalSubtitleURL: String? {
         aetherController?.subtitleTracks.first(where: {
             $0.selected && !$0.externalFilename.isEmpty
         })?.externalFilename
@@ -154,7 +154,17 @@ extension PlayerViewModel {
         }
 
         audioSyncStatus?.isOriginalTimingSelected = selectingOriginal
-        setSubtitleDelayMs(targetDelayMs)
+        setSubtitleDelayMs(targetDelayMs, fromAudioSync: true)
+        if selectingOriginal {
+            clearSavedAudioSyncDelay(for: status.subtitleURL)
+        } else {
+            saveAudioSyncDelay(
+                subtitleURL: status.subtitleURL,
+                loadedURL: status.loadedURL,
+                delayMs: targetDelayMs,
+                originalDelayMs: originalDelayMs
+            )
+        }
 
         // Keep pending estimates while original timing is selected. When synced timing is
         // restored, let the normal quiet-gap check decide whether a pending follow can apply.
@@ -220,6 +230,7 @@ extension PlayerViewModel {
         stopAudioSync(reason: nil)
         audioSyncStatus = nil
         audioSyncHeard = nil
+        didRestoreAudioSyncDelay = false
     }
 
     private static func audioSyncCues(_ url: String, language: String?) async -> [SubtitleTimingCue]? {
@@ -357,7 +368,13 @@ extension PlayerViewModel {
         run.expectedDelayMs = ms
         run.pending = nil
         run.tracker.didApply(shift)
-        setSubtitleDelayMs(ms)
+        setSubtitleDelayMs(ms, fromAudioSync: true)
+        saveAudioSyncDelay(
+            subtitleURL: run.subtitleURL,
+            loadedURL: run.loadedURL,
+            delayMs: ms,
+            originalDelayMs: audioSyncStatus?.originalDelayMs ?? 0
+        )
         audioSyncStatus?.phase = .following
         audioSyncStatus?.applied = shift
         audioSyncStatus?.syncedDelayMs = ms

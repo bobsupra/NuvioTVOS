@@ -417,6 +417,7 @@ class PlayerViewModel: ObservableObject {
     @Published var audioSyncStatus: AudioSyncStatus?
     var audioSyncRun: AudioSyncRun?
     var audioSyncHeard: (generation: UInt64, listener: AudioSyncListener)?
+    var didRestoreAudioSyncDelay = false
     /// True while installed subtitle add-ons are still returning results.
     @Published var isLoadingExternalSubtitles: Bool = false
     /// Current mpv `sub-delay`, in milliseconds. Per-session, not persisted.
@@ -7652,11 +7653,14 @@ class PlayerViewModel: ObservableObject {
     }
 
     /// Shifts subtitle timing; positive shows captions later.
-    func setSubtitleDelayMs(_ ms: Int) {
+    func setSubtitleDelayMs(_ ms: Int, fromAudioSync: Bool = false) {
         let clamped = min(max(ms, -30_000), 30_000)
         subtitleDelayMs = clamped
         sessionCoordinator.updateSubtitleDelay(Double(clamped) / 1_000)
         engine.setSubtitleDelay(Double(clamped) / 1000.0)
+        if !fromAudioSync {
+            clearSavedAudioSyncDelayIfMatchingCurrentSubtitle()
+        }
     }
 
     /// Shifts audio timing; positive delays the audio.
@@ -7760,8 +7764,10 @@ class PlayerViewModel: ObservableObject {
         return task
     }
 
-    /// Lines the add-on subtitle up once per file, when AutoSubSync is on. `force` (the
-    /// AutoSubSync tab's button) runs it anyway; pressed again, without the remembered answer.
+    /// Lines the add-on subtitle up once per file, when AutoSubSync is on. When AutoSubSync is
+    /// off, a previously synced copy (or in-sync result) cached for this file is still restored so
+    /// manual Sync Now results survive leaving and reopening the video. `force` (the AutoSubSync
+    /// tab's button) runs it anyway; pressed again, without the remembered answer.
     private func startSubtitleAutoSyncIfNeeded(
         for subtitle: NuvioSubtitle,
         force: Bool = false,
@@ -7769,8 +7775,12 @@ class PlayerViewModel: ObservableObject {
     ) {
         guard subtitleAutoSyncCopies[subtitle.url] == nil, !subtitle.url.hasPrefix("file:") else { return }
         if !force {
-            guard SubtitleAutoSyncSettings.isEnabled(in: ProfileSettings.current),
-                  subtitleAutoSyncStates[subtitle.url] == nil else { return }
+            guard subtitleAutoSyncStates[subtitle.url] == nil else { return }
+            if !SubtitleAutoSyncSettings.isEnabled(in: ProfileSettings.current) {
+                guard let playback = subtitleAutoSyncPlayback else { return }
+                restoreCachedSubtitleAutoSyncIfNeeded(for: subtitle, playback: playback)
+                return
+            }
         }
         guard let sourceTask = subtitleAutoSyncSource(prefetch: false) else { return }
         // Sync Now always checks again (a remembered answer has no details to show).
@@ -7812,6 +7822,66 @@ class PlayerViewModel: ObservableObject {
             guard !Task.isCancelled, let self, self.sessionCoordinator.loadGeneration == generation else { return }
             self.finishSubtitleAutoSync(subtitle, run: run, announce: force)
         }
+    }
+
+    /// Restores a cached `.synced` or `.kept(.inSync)` AutoSubSync run without touching the network
+    /// or hunting alternatives. Dispatched onto the next main-actor turn so calling this from
+    /// `selectSubtitle` inside `syncTracks()` never re-enters `syncTracks()`.
+    private func restoreCachedSubtitleAutoSyncIfNeeded(
+        for subtitle: NuvioSubtitle,
+        playback: (url: URL, headers: [String: String], fileKey: String, isLive: Bool)
+    ) {
+        let toleranceMs = SubtitleAutoSyncSettings.toleranceMs(in: ProfileSettings.current)
+        let sourceDescription = UsenetStreamServer.isStreamURL(playback.url)
+            ? "Usenet (preview connection)"
+            : (playback.url.host ?? playback.url.absoluteString)
+        guard let run = Self.cachedSubtitleAutoSyncRun(
+            fileKey: playback.fileKey,
+            subtitleURL: subtitle.url,
+            toleranceMs: toleranceMs,
+            sourceDescription: sourceDescription
+        ) else { return }
+        let generation = sessionCoordinator.loadGeneration
+        let started = Date()
+        subtitleAutoSyncTasks[subtitle.url]?.cancel()
+        subtitleAutoSyncTasks[subtitle.url] = Task { @MainActor [weak self] in
+            guard !Task.isCancelled,
+                  let self,
+                  self.sessionCoordinator.loadGeneration == generation,
+                  self.subtitleAutoSyncStates[subtitle.url] == nil else { return }
+            await SubtitleAutoSync.reportLine(SubtitleAutoSync.hudLine(run.outcome, started: started, cached: true))
+            guard !Task.isCancelled,
+                  self.sessionCoordinator.loadGeneration == generation,
+                  self.subtitleAutoSyncStates[subtitle.url] == nil else { return }
+            self.finishSubtitleAutoSync(subtitle, run: run, announce: false)
+        }
+    }
+
+    nonisolated static func cachedSubtitleAutoSyncRun(
+        fileKey: String,
+        subtitleURL: String,
+        toleranceMs: Int,
+        sourceDescription: String,
+        started: Date = Date()
+    ) -> SubtitleAutoSyncRun? {
+        let key = SubtitleAutoSync.cacheKey(fileKey: fileKey, subtitleURL: subtitleURL)
+        let tolerance = max(Double(toleranceMs) / 1000, SubtitleAutoSyncSettings.minimumCorrection)
+        guard let cached = SubtitleAutoSync.cachedOutcome(key: key, tolerance: tolerance) else { return nil }
+        switch cached {
+        case .synced, .kept(.inSync):
+            break
+        case .kept:
+            return nil
+        }
+        var report = SubtitleAutoSyncReport(source: sourceDescription)
+        report.fromCache = true
+        report.result = SubtitleAutoSync.describe(cached, elapsed: started)
+        if case .synced(_, let result) = cached {
+            report.parts = result.partNotes ?? []
+            report.notes = result.notes ?? []
+            report.warnings = result.warnings ?? []
+        }
+        return SubtitleAutoSyncRun(outcome: cached, report: report)
     }
 
     /// Same-language external subtitles that can be tried as alternatives when the selected one fails.
@@ -7867,10 +7937,27 @@ class PlayerViewModel: ObservableObject {
         subtitleAutoSyncReports[originalSubtitle.url] = originalReport
 
         let isOriginalSelected = isExternalSubtitleSelected(originalSubtitle) || activeAddonSubtitle?.url == originalSubtitle.url
-        finishSubtitleAutoSync(matchedSubtitle, run: run, announce: false)
-
         if isOriginalSelected {
-            selectExternalSubtitle(matchedSubtitle)
+            if case .synced = run.outcome {
+                isPrimaryGeneratedSubtitleSelected = false
+                if pendingSelectedSecondaryExternalSubtitleURL == matchedSubtitle.url {
+                    pendingSelectedSecondaryExternalSubtitleURL = nil
+                }
+                saveSubtitleSelection(matchedSubtitle)
+                didApplySavedSubtitleSelection = true
+                didApplySubtitlePreference = true
+                hasExplicitSubtitleSelection = true
+                pendingSelectedExternalSubtitleURL = matchedSubtitle.url
+                finishSubtitleAutoSync(matchedSubtitle, run: run, announce: false)
+                aetherController?.setGeneratedSubtitleChannel(
+                    activeGeneratedSubtitleChannel,
+                    cues: currentGeneratedSubtitleCues()
+                )
+                syncGeneratedSubtitleRecognition()
+            } else {
+                finishSubtitleAutoSync(matchedSubtitle, run: run, announce: false)
+                selectExternalSubtitle(matchedSubtitle)
+            }
             let shift: String
             if case .synced(_, let res) = run.outcome {
                 shift = " (\(res.shortLabel))"
@@ -7884,6 +7971,8 @@ class PlayerViewModel: ObservableObject {
                     matchedName,
                     shift))
             }
+        } else {
+            finishSubtitleAutoSync(matchedSubtitle, run: run, announce: false)
         }
     }
 
@@ -7908,6 +7997,9 @@ class PlayerViewModel: ObservableObject {
                 addedExternalSubtitleURLs.insert(copy.url)
             }
             syncTracks()
+            if isSelected {
+                restoreAudioSyncDelayIfNeeded(for: subtitle)
+            }
             if announce {
                 showPlayerToast(L10n.format(
                     "subtitle_autosync_synced_toast", fallback: "Subtitles synced (%@)", result.shortLabel))
@@ -8004,9 +8096,20 @@ class PlayerViewModel: ObservableObject {
             cues: currentGeneratedSubtitleCues()
         )
         syncGeneratedSubtitleRecognition()
-        if !track.externalFilename.isEmpty,
-           let subtitle = availableExternalSubtitles.first(where: { $0.url == track.externalFilename }) {
-            startSubtitleAutoSyncIfNeeded(for: subtitle)
+        if !track.externalFilename.isEmpty {
+            let subtitle = availableExternalSubtitles.first(where: { $0.url == track.externalFilename })
+                ?? (pendingTrackSelection?.subtitle?.externalURL == track.externalFilename
+                    ? NuvioSubtitle(
+                        url: track.externalFilename,
+                        language: track.language,
+                        label: track.name,
+                        source: "Saved"
+                    )
+                    : nil)
+            if let subtitle {
+                startSubtitleAutoSyncIfNeeded(for: subtitle)
+                restoreAudioSyncDelayIfNeeded(for: subtitle)
+            }
         }
         if persist {
             saveSubtitleSelection(track)
@@ -8707,6 +8810,91 @@ class PlayerViewModel: ObservableObject {
         pendingTrackSelection = selection
     }
 
+    func saveAudioSyncDelay(subtitleURL: String, loadedURL: String?, delayMs: Int, originalDelayMs: Int) {
+        guard let fileKey = subtitleAutoSyncPlayback?.fileKey,
+              !fileKey.isEmpty,
+              !subtitleURL.isEmpty else { return }
+        let entry = PlayerTrackSelection.AudioSync(
+            fileKey: fileKey,
+            subtitleURL: subtitleURL,
+            copyFilename: Self.audioSyncCopyFilename(for: loadedURL, subtitleURL: subtitleURL),
+            delayMs: delayMs,
+            originalDelayMs: originalDelayMs
+        )
+        var selection = pendingTrackSelection ?? PlayerTrackSelection()
+        selection.audioSync = entry
+        selection.updatedAt = Date()
+        pendingTrackSelection = selection
+        guard let activeTrackSelectionKey else { return }
+        PlayerTrackSelectionStore.saveAudioSync(entry, for: activeTrackSelectionKey)
+    }
+
+    func clearSavedAudioSyncDelay(for subtitleURL: String) {
+        if pendingTrackSelection?.audioSync?.subtitleURL == subtitleURL {
+            pendingTrackSelection?.audioSync = nil
+            pendingTrackSelection?.updatedAt = Date()
+        }
+        guard let activeTrackSelectionKey else { return }
+        guard PlayerTrackSelectionStore.selection(for: activeTrackSelectionKey)?.audioSync?.subtitleURL == subtitleURL else {
+            return
+        }
+        PlayerTrackSelectionStore.saveAudioSync(nil, for: activeTrackSelectionKey)
+    }
+
+    private func clearSavedAudioSyncDelayIfMatchingCurrentSubtitle() {
+        guard let saved = pendingTrackSelection?.audioSync else { return }
+        if activeAddonSubtitle?.url == saved.subtitleURL || audioSyncStatus?.subtitleURL == saved.subtitleURL {
+            clearSavedAudioSyncDelay(for: saved.subtitleURL)
+        }
+    }
+
+    func restoreAudioSyncDelayIfNeeded(for subtitle: NuvioSubtitle) {
+        guard !didRestoreAudioSyncDelay,
+              audioSyncRun == nil,
+              activeEngineKind == .aether,
+              let saved = pendingTrackSelection?.audioSync,
+              let playback = subtitleAutoSyncPlayback else { return }
+        let currentLoadedURL = selectedAudioSyncExternalSubtitleURL ?? subtitle.url
+        guard Self.matchesSavedAudioSync(
+            savedFileKey: saved.fileKey,
+            savedSubtitleURL: saved.subtitleURL,
+            savedCopyFilename: saved.copyFilename,
+            fileKey: playback.fileKey,
+            subtitleURL: subtitle.url,
+            loadedURL: currentLoadedURL
+        ) else { return }
+        didRestoreAudioSyncDelay = true
+        guard subtitleDelayMs == 0 else { return }
+        setSubtitleDelayMs(saved.delayMs, fromAudioSync: true)
+        audioSyncStatus = AudioSyncStatus(
+            phase: .stopped(L10n.string("player_autosync_audio_restored", fallback: "Restored")),
+            subtitleURL: subtitle.url,
+            loadedURL: currentLoadedURL,
+            originalDelayMs: saved.originalDelayMs,
+            syncedDelayMs: saved.delayMs,
+            isOriginalTimingSelected: false,
+            applied: Double(saved.delayMs) / 1000.0
+        )
+    }
+
+    nonisolated static func audioSyncCopyFilename(for loadedURL: String?, subtitleURL: String) -> String? {
+        guard let loadedURL, !loadedURL.isEmpty, loadedURL != subtitleURL else { return nil }
+        return URL(string: loadedURL)?.lastPathComponent ?? loadedURL
+    }
+
+    nonisolated static func matchesSavedAudioSync(
+        savedFileKey: String,
+        savedSubtitleURL: String,
+        savedCopyFilename: String?,
+        fileKey: String,
+        subtitleURL: String,
+        loadedURL: String?
+    ) -> Bool {
+        savedFileKey == fileKey
+            && savedSubtitleURL == subtitleURL
+            && savedCopyFilename == audioSyncCopyFilename(for: loadedURL, subtitleURL: subtitleURL)
+    }
+
     private static func effectiveTrackSelection(
         stored: PlayerTrackSelection?,
         session: PlayerTrackSelection?,
@@ -8715,6 +8903,7 @@ class PlayerViewModel: ObservableObject {
         guard stored != nil || session != nil else { return nil }
         var effective = stored ?? PlayerTrackSelection()
         if let audio = session?.audio { effective.audio = audio }
+        effective.audioSync = stored?.audioSync
         if let subtitle = session?.subtitle {
             switch subtitle.kind {
             case .off, .embedded:
@@ -8735,7 +8924,7 @@ class PlayerViewModel: ObservableObject {
                 }
             }
         }
-        return effective.audio == nil && effective.subtitle == nil ? nil : effective
+        return effective.audio == nil && effective.subtitle == nil && effective.audioSync == nil ? nil : effective
     }
 
     private static func matchingExternalSubtitle(
@@ -10989,8 +11178,17 @@ private struct PlayerTrackSelection: Codable {
         var externalURL: String?
     }
 
+    struct AudioSync: Codable, Equatable {
+        var fileKey: String
+        var subtitleURL: String
+        var copyFilename: String?
+        var delayMs: Int
+        var originalDelayMs: Int
+    }
+
     var audio: Audio?
     var subtitle: Subtitle?
+    var audioSync: AudioSync?
     var updatedAt: Date = Date()
 }
 
@@ -11021,6 +11219,15 @@ private enum PlayerTrackSelectionStore {
         var all = selections()
         var selection = all[key] ?? PlayerTrackSelection()
         selection.subtitle = subtitle
+        selection.updatedAt = Date()
+        all[key] = selection
+        persist(all)
+    }
+
+    static func saveAudioSync(_ audioSync: PlayerTrackSelection.AudioSync?, for key: String) {
+        var all = selections()
+        var selection = all[key] ?? PlayerTrackSelection()
+        selection.audioSync = audioSync
         selection.updatedAt = Date()
         all[key] = selection
         persist(all)
