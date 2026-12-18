@@ -729,6 +729,20 @@
     "streamList"
    ],
    "quickToggle": true,
+   "subtitle": "tvos_settings_stream_list_filter_counts_subtitle",
+   "subtitleText": "Show how many streams each add-on returned in the filters, e.g. Torrentio (393)",
+   "title": "tvos_settings_stream_list_filter_counts",
+   "titleText": "Show Result Counts",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.playback.streamListFilterCounts"
+  },
+  {
+   "category": "Layout & Discovery",
+   "kind": "toggle",
+   "pages": [
+    "streamList"
+   ],
+   "quickToggle": true,
    "subtitle": "tvos_settings_stream_list_expand_focused_subtitle",
    "subtitleText": "The selected stream shows its whole name and description",
    "title": "tvos_settings_stream_list_expand_focused",
