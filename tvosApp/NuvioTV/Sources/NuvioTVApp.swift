@@ -17677,7 +17677,8 @@ final class TVHomeStore: ObservableObject {
         guard TopShelfFeedStore.isAvailable else { return }
         TopShelfConfigurationStore.setLabels(
             starring: L10n.string("details_cast", fallback: "Cast"),
-            director: L10n.string("details_director", fallback: "Director"))
+            director: L10n.string("details_director", fallback: "Director"),
+            featured: L10n.string("tvos_topshelf_featured", fallback: "Featured"))
         TopShelfFeedStore.writeCatalogRows(Self.topShelfCatalogRows(from: sections))
     }
 
