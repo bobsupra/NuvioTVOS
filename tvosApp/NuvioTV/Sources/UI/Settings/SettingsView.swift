@@ -2294,6 +2294,7 @@ struct SettingsView: View {
     /// that, re-entry stays unlocked so the detail's own focus restoration can
     /// return to the last row instead of being blocked by the lock.
     @State private var detailVisited = false
+    @State private var isSettingsVisible = false
     @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -2519,14 +2520,42 @@ struct SettingsView: View {
             }
         }
         .background(Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea())
+        .background {
+            TopBarEntryFocusObserver(
+                isEnabled: isTopBarEntryObserverEnabled,
+                onEnterFromTopBar: redirectTopBarEntryToSelectedCategory
+            )
+            .frame(width: 0, height: 0)
+        }
         .animation(.easeOut(duration: 0.16), value: presentedLanguagePicker != nil)
         .animation(.easeInOut(duration: 0.18), value: presentedProfilePinMode != nil)
         .onAppear {
+            isSettingsVisible = true
             TVHomeDebugTrace.log("settings.appear category=\(selectedCategory.rawValue)")
         }
         .onDisappear {
+            isSettingsVisible = false
             TVHomeDebugTrace.log("settings.disappear")
             NuvioSyncManager.current?.flushPendingPushes()
+        }
+    }
+
+    private var isTopBarEntryObserverEnabled: Bool {
+        usesTopNavigation
+            && isSettingsVisible
+            && !search.isOpen
+            && !pageOpening
+            && !searchNavigator.isNavigating
+            && presentedLanguagePicker == nil
+            && presentedProfilePinMode == nil
+    }
+
+    private func redirectTopBarEntryToSelectedCategory() {
+        let target = selectedCategory
+        Task { @MainActor in
+            await Task.yield()
+            guard isTopBarEntryObserverEnabled else { return }
+            focusedCategory = target
         }
     }
 
