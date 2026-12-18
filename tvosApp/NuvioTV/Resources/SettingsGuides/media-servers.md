@@ -56,7 +56,7 @@ Titles are matched by the IMDb and TMDB ids Jellyfin's own metadata gives them, 
 
 ![Settings › Integrations › Emby › Add Server](images/integrations-emby-add-server.jpg)
 
-The same as Jellyfin, in its own **Emby** group: [Add Server](setting:jellyfin_add_server;group=emby_group_title), the server's URL, and your Emby username and password or an API key. Emby titles show on Home and in the stream list as Emby.
+The same as Jellyfin, in its own **Emby** group: [Add Server](setting:jellyfin_add_server;group=emby_group_title), the server's URL, and your Emby username and password or an API key. [Show on Home](setting:jellyfin_show_on_home;group=emby_group_title) (on) is shared with Jellyfin and toggles both servers' Home rows. Emby titles show on Home and in the stream list as Emby.
 
 Jellyfin and Emby are read-only: Nuvio plays their files, but doesn't send your progress or watched state back to the server. Your progress is kept by Nuvio (and your trackers) as for any other stream.
 
