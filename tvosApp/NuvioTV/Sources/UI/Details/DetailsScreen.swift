@@ -4172,6 +4172,15 @@ enum StreamPickerListBuilder {
         return streams
     }
 
+    /// A filter pill's title with how many streams it holds, e.g. "Torrentio (393)", so a
+    /// self-hosted add-on that returned nothing stands out (#948). An add-on still loading
+    /// keeps its ellipsis and no count, since its number isn't final yet. With the counts
+    /// off in Settings › Stream List (`showsCount`), the title is the name alone, as before.
+    static func filterTitle(_ name: String, count: Int, isLoading: Bool = false, showsCount: Bool = true) -> String {
+        if isLoading { return "\(name)…" }
+        return showsCount ? "\(name) (\(count))" : name
+    }
+
     /// Default page batch size for lazy-loading stream lists.
     static let defaultPageSize = 20
 
@@ -13478,6 +13487,7 @@ private struct TvStreamPickerOverlay: View {
     @AppStorage(SettingsKey.streamListHideTitle) private var streamListHideTitle = false
     @AppStorage(SettingsKey.streamListHideDescription) private var streamListHideDescription = false
     @AppStorage(SettingsKey.streamListSymbolIcons) private var streamListSymbolIcons = false
+    @AppStorage(SettingsKey.streamListFilterCounts) private var streamListFilterCounts = true
     @AppStorage(SettingsKey.streamListTitleSize) private var streamListTitleSize = StreamListStyle.TitleSize.standard.rawValue
     @AppStorage(SettingsKey.streamListTitleWeight) private var streamListTitleWeight = StreamListStyle.TitleWeight.standard.rawValue
     @AppStorage(SettingsKey.streamListDetailSize) private var streamListDetailSize = StreamListStyle.Step.standard.rawValue
@@ -13601,6 +13611,7 @@ private struct TvStreamPickerOverlay: View {
             hideTitle: streamListHideTitle,
             hideDescription: streamListHideDescription,
             symbolIcons: streamListSymbolIcons,
+            showFilterCounts: streamListFilterCounts,
             titleSize: streamListTitleSize,
             titleWeight: streamListTitleWeight,
             detailSize: streamListDetailSize,
@@ -14316,7 +14327,15 @@ private struct TvStreamPickerOverlay: View {
                 GlassControlsContainer(spacing: 8) {
                     HStack(spacing: 18) {
                         TvStreamFilterButton(
-                            title: L10n.string("action_all", fallback: "All"),
+                            title: StreamPickerListBuilder.filterTitle(
+                                L10n.string("action_all", fallback: "All"),
+                                count: StreamPickerListBuilder.sourceStreams(
+                                    streams: streams,
+                                    groups: groups,
+                                    selectedAddonId: nil
+                                ).count,
+                                showsCount: streamListFilterCounts
+                            ),
                             isSelected: selectedAddonId == nil,
                             focusBinding: $focusedItem,
                             focusValue: filterAllKey,
@@ -14326,7 +14345,12 @@ private struct TvStreamPickerOverlay: View {
                         // Preserve configured add-on order from discovery groups.
                         ForEach(filterGroups) { group in
                             TvStreamFilterButton(
-                                title: group.isLoading ? "\(group.displayName)…" : group.displayName,
+                                title: StreamPickerListBuilder.filterTitle(
+                                    group.displayName,
+                                    count: group.streams.count,
+                                    isLoading: group.isLoading,
+                                    showsCount: streamListFilterCounts
+                                ),
                                 isSelected: selectedAddonId == group.addonId,
                                 focusBinding: $focusedItem,
                                 focusValue: filterKey(group.addonId),
@@ -15270,7 +15294,7 @@ struct StreamListPreview: View {
         HStack(spacing: 18) {
             ForEach(["All", "Torrentio"], id: \.self) { name in
                 let selected = name == "All"
-                Text(name)
+                Text(StreamPickerListBuilder.filterTitle(name, count: Self.samples.count, showsCount: style.showFilterCounts))
                     .font(.system(size: 26, weight: .medium))
                     .foregroundColor(selected ? .black : .white)
                     .padding(.horizontal, 26)

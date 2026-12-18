@@ -443,6 +443,7 @@ enum SettingsKey {
     static let streamListHideTitle = "nuvio.tv.settings.playback.streamListHideTitle"
     static let streamListHideDescription = "nuvio.tv.settings.playback.streamListHideDescription"
     static let streamListSymbolIcons = "nuvio.tv.settings.playback.streamListSymbolIcons"
+    static let streamListFilterCounts = "nuvio.tv.settings.playback.streamListFilterCounts"
     static let streamListTitleSize = "nuvio.tv.settings.playback.streamListTitleSize"
     static let streamListTitleWeight = "nuvio.tv.settings.playback.streamListTitleWeight"
     static let streamListDetailSize = "nuvio.tv.settings.playback.streamListDetailSize"
@@ -623,7 +624,7 @@ enum SettingsKey {
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
-        streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons,
+        streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons, streamListFilterCounts,
         streamListTitleSize, streamListTitleWeight, streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
         autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage, secondaryAudioLanguage, prioritizeSecondaryAudioLanguage,
@@ -6289,6 +6290,7 @@ private struct StreamListStyleEditor: View {
     @AppStorage(SettingsKey.streamListHideTitle) private var hideTitle = false
     @AppStorage(SettingsKey.streamListHideDescription) private var hideDescription = false
     @AppStorage(SettingsKey.streamListSymbolIcons) private var symbolIcons = false
+    @AppStorage(SettingsKey.streamListFilterCounts) private var filterCounts = true
 
     @State private var streamBadgeSettingsRevision = 0
     @State private var showingBadgeManager = false
@@ -6303,6 +6305,7 @@ private struct StreamListStyleEditor: View {
             hideTitle: hideTitle,
             hideDescription: hideDescription,
             symbolIcons: symbolIcons,
+            showFilterCounts: filterCounts,
             titleSize: titleSize,
             titleWeight: titleWeight,
             detailSize: detailSize, badgeSize: badgeSize, logoSize: logoSize,
@@ -6341,7 +6344,7 @@ private struct StreamListStyleEditor: View {
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(.white.opacity(0.55))
                         StreamListPreview(style: style, showAddonLogo: showAddonLogo, width: previewWidth)
-                            .id("\(streamBadgeSettingsRevision)_\(showAddonLogo)_\(hideAddonName)_\(hideTitle)_\(hideDescription)_\(hideFileSize)_\(titleSize)_\(titleWeight)_\(nuvioBadges)_\(symbolIcons)")
+                            .id("\(streamBadgeSettingsRevision)_\(showAddonLogo)_\(hideAddonName)_\(hideTitle)_\(hideDescription)_\(hideFileSize)_\(titleSize)_\(titleWeight)_\(nuvioBadges)_\(symbolIcons)_\(filterCounts)")
                     }
                     .padding(.top, 110)
                 }
@@ -6491,6 +6494,13 @@ private struct StreamListStyleEditor: View {
         )
 
         SettingsToggleRow(
+            title: L10n.string("tvos_settings_stream_list_filter_counts", fallback: "Show Result Counts"),
+            subtitle: L10n.string("tvos_settings_stream_list_filter_counts_subtitle", fallback: "Show how many streams each add-on returned in the filters, e.g. Torrentio (393)"),
+            isOn: $filterCounts,
+            accentColor: accentColor
+        )
+
+        SettingsToggleRow(
             title: L10n.string("tvos_settings_stream_list_expand_focused", fallback: "Expand Focused Card (Experimental)"),
             subtitle: L10n.string("tvos_settings_stream_list_expand_focused_subtitle", fallback: "The selected stream shows its whole name and description"),
             isOn: $expandFocused,
@@ -6567,6 +6577,7 @@ private struct StreamListStyleEditor: View {
         hideTitle = false
         hideDescription = false
         symbolIcons = false
+        filterCounts = true
     }
 }
 
