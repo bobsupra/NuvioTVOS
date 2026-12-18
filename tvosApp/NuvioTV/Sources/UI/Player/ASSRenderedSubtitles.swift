@@ -6,6 +6,10 @@ struct ASSRenderedSubtitles: UIViewRepresentable {
     let renderer: LibassSubtitleRenderer
     let reloadSignal: PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>
     let onCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
+    /// How far libass lifts the bottom lines (points), with `onBottomLiftChanged` to apply it.
+    /// Unlike moving the whole picture, lines at the top stay on screen.
+    var bottomLift: CGFloat = 0
+    var onBottomLiftChanged: ((CGFloat) -> Void)?
 
     func makeUIView(context: Context) -> ASSFrameHostView {
         ASSFrameHostView(
@@ -15,7 +19,9 @@ struct ASSRenderedSubtitles: UIViewRepresentable {
         )
     }
 
-    func updateUIView(_ view: ASSFrameHostView, context: Context) {}
+    func updateUIView(_ view: ASSFrameHostView, context: Context) {
+        view.setBottomLift(bottomLift, onChange: onBottomLiftChanged)
+    }
 }
 
 /// Keeps the last frame while the renderer reloads (a new canvas size or a whole script),
@@ -39,6 +45,7 @@ final class ASSFrameHostView: UIView {
     private var displayedRendererGeneration: Int?
     private var previousCanvasSize = CGSize.zero
     private var previousDisplayScale: CGFloat = 0
+    private var appliedBottomLift: CGFloat?
 
     init(
         renderer: LibassSubtitleRenderer,
@@ -95,6 +102,12 @@ final class ASSFrameHostView: UIView {
             previousDisplayScale = scale
             onCanvasSizeChanged?(renderer, bounds.size, scale)
         }
+    }
+
+    func setBottomLift(_ points: CGFloat, onChange: ((CGFloat) -> Void)?) {
+        guard appliedBottomLift != points else { return }
+        appliedBottomLift = points
+        onChange?(points)
     }
 
     private func acceptFrame(_ snapshot: ASSRenderSnapshot) {

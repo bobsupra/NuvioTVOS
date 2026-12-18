@@ -119,6 +119,18 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
         }
     }
 
+    /// Lifts bottom-aligned lines by `percent` of the way to the top (libass's line position;
+    /// 0 is where the script puts them). Lines at the top or in the middle, and lines placed
+    /// with `\pos` or `\move` (signs), stay where they are, as in mpv's `sub-pos`.
+    func setLinePosition(_ percent: Double) {
+        queue.async { [weak self] in
+            guard let self, let renderer = self.renderer else { return }
+            Self.libassLock.withLock {
+                ass_set_line_position(renderer, percent)
+            }
+        }
+    }
+
     // MARK: - Canvas
 
     /// The overlay's size in points and the screen scale; libass draws at size × scale pixels.

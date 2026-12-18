@@ -76,6 +76,9 @@ final class AetherSubtitleOverlayState: ObservableObject {
     let secondaryASSReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
     var onASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
     var onSecondaryASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
+    /// The points the ASS renderers lift their bottom lines by, over the player controls.
+    var onASSBottomLiftChanged: ((CGFloat) -> Void)?
+    var onSecondaryASSBottomLiftChanged: ((CGFloat) -> Void)?
 
     /// Whether each channel's cues shift by `subtitleDelaySeconds`.
     /// On-device generated captions are already aligned to decoded audio and ignore manual offset.
@@ -4636,6 +4639,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         subtitleOverlayState.onSecondaryASSCanvasSizeChanged = { [weak self] renderer, size, scale in
             self?.secondaryASSCoordinator.canvasDidChange(for: renderer, size: size, scale: scale)
+        }
+        subtitleOverlayState.onASSBottomLiftChanged = { [weak self] points in
+            self?.assCoordinator.setBottomLift(points)
+        }
+        subtitleOverlayState.onSecondaryASSBottomLiftChanged = { [weak self] points in
+            self?.secondaryASSCoordinator.setBottomLift(points)
         }
         assCoordinator.onRendererChanged = { [weak self] renderer in
             guard let self else { return }
