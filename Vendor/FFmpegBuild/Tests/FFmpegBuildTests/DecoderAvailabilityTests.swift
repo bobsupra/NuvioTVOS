@@ -107,6 +107,47 @@ struct DecoderAvailabilityTests {
         }
     }
 
+    @Test("RealVideo B pictures take their presentation time from the slice header")
+    func realVideoPresentationTimes() throws {
+        for id in [AV_CODEC_ID_RV30, AV_CODEC_ID_RV40] {
+            guard let parser = parserInit(id) else {
+                Issue.record("rv34 parser missing for codec \(id.rawValue)")
+                continue
+            }
+            defer { av_parser_close(parser) }
+            let decoder = try #require(avcodec_find_decoder(id))
+            var context = avcodec_alloc_context3(decoder)
+            defer { avcodec_free_context(&context) }
+            let ctx = try #require(context)
+
+            // One slice per packet. The reference at 160 ms comes first in decode
+            // order. The B picture arrives at 161 ms but belongs at 120 ms.
+            var position: Int64 = 0
+            func parse(type: UInt32, clock: UInt32, stamp: Int64) throws -> Int64 {
+                let header = id == AV_CODEC_ID_RV40
+                    ? (type << 29) | (clock << 6)
+                    : (type << 27) | (clock << 7)
+                var bytes: [UInt8] = [0, 1, 0, 0, 0, 0, 0, 0, 0]
+                withUnsafeBytes(of: header.bigEndian) { bytes.append(contentsOf: $0) }
+                let size = Int32(bytes.count)
+                bytes += [UInt8](repeating: 0, count: Int(AV_INPUT_BUFFER_PADDING_SIZE))
+                var output: UnsafeMutablePointer<UInt8>?
+                var length: Int32 = 0
+                let consumed = bytes.withUnsafeBufferPointer { input in
+                    av_parser_parse2(parser, ctx, &output, &length, input.baseAddress,
+                                     size, stamp, Int64.min, position)
+                }
+                try #require(consumed == size && length == size)
+                position += Int64(consumed)
+                return parser.pointee.pts
+            }
+            let reference = try parse(type: 2, clock: 160, stamp: 160)
+            let bPicture = try parse(type: 3, clock: 120, stamp: 161)
+            #expect(reference == 160)
+            #expect(bPicture == 120)
+        }
+    }
+
     /// Every integer and float PCM shape the mov, wav and matroska demuxers can hand over, and
     /// MPEG-1 Layer I. Camera MOVs record 24-bit big-endian (`in24`); one shape left out is a
     /// track that plays silent in AetherEngine, because its bridge finds no decoder.

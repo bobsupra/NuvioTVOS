@@ -720,6 +720,12 @@ COMMON_FLAGS=(
     --enable-parser=mpegaudio --enable-parser=mpeg4video
     --enable-parser=mpegvideo --enable-parser=opus --enable-parser=vorbis
     --enable-parser=vp8 --enable-parser=vp9 --enable-parser=av1
+    # rmdec requests timestamp parsing for RealVideo. Without rv34, B pictures
+    # can carry the following reference picture's time plus 1-3 ms. Matroska
+    # RV30/RV40 goes through it too (PARSE_HEADERS still takes parser->pts);
+    # the slice clock is in ms, so only the default 1 ms TimestampScale is exact,
+    # same as stock FFmpeg.
+    --enable-parser=rv34
     # dca parser coalesces a DTS core frame and the following DTS-HD extension
     # substream (EXSS) into one packet. Without it, the MPEG-TS demuxer hands the
     # decoder the core (0x7FFE8001) and the EXSS (0x64582025) as SEPARATE packets,
@@ -755,6 +761,10 @@ COMMON_FLAGS=(
     # libavformat's hlsenc.c verbatim, byte-identical to
     # `ffmpeg -f hls -hls_segment_type fmp4`.
     --enable-muxer=mp4 --enable-muxer=mov --enable-muxer=hls
+    # spdif wraps AC-3, E-AC-3, DTS (core and DTS-HD) and TrueHD (as Dolby MAT)
+    # into IEC 61937 bursts, so AetherEngine can hand an HDMI receiver the
+    # undecoded stream disguised as two-channel PCM (bitstream passthrough).
+    --enable-muxer=spdif
     # FLAC encoder kept for stereo / lossless paths and CLI tools.
     --enable-encoder=flac
     # EAC3 encoder for the multichannel bridge. AVPlayer decodes FLAC
