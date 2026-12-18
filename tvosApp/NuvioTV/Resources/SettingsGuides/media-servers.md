@@ -24,11 +24,11 @@ The scan reports **Matched Titles**, **Matched Episodes**, **Unmatched** files a
 
 ![Settings › Integrations › SMB › Test](images/integrations-smb-test.jpg)
 
-[Test](setting:smb_test) checks whether the share can be reached. A successful check shows, for example, "Reachable · 12 ms".
+[Test](setting:smb_test;leaf=servers) checks whether the share can be reached. A successful check shows, for example, "Reachable · 12 ms".
 
 ![Settings › Integrations › SMB › Disconnect](images/integrations-smb-disconnect.jpg)
 
-[Disconnect](setting:smb_disconnect) closes the connection to the server.
+**Disconnect** closes the connection to the server.
 
 ### How SMB files are matched
 There's no media server to ask, so Nuvio reads the file names and looks each title up (Cinemeta, like search), then fills in the details from TMDB. Name your files the usual way:

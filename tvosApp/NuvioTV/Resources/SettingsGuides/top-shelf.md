@@ -24,5 +24,5 @@ Where: Settings › Layout & Discovery › Top Shelf. What the Apple TV Home Scr
 
 ![Settings › Advanced › Diagnostics › Top Shelf](images/advanced-diagnostics-top-shelf.jpg)
 
-- A sideloaded Nuvio needs its Top Shelf extension installed and signed with an App Group shared with the app. When something is wrong, Settings shows [Top Shelf](setting:tvos_settings_topshelf_status) and **What's Missing** with the reason (also in Settings › Advanced › Diagnostics): the installer left the extension out, the app has no App Group, or the extension's profile doesn't allow the app's group. Sign and install the app again with its extension and an App Group in your signing tool.
+- A sideloaded Nuvio needs its Top Shelf extension installed and signed with an App Group shared with the app. When something is wrong, Settings shows **Top Shelf** and **What's Missing** with the reason (also in Settings › Advanced › Diagnostics): the installer left the extension out, the app has no App Group, or the extension's profile doesn't allow the app's group. Sign and install the app again with its extension and an App Group in your signing tool.
 - **Home Catalogs** shows "no catalogs" until Home was opened once.

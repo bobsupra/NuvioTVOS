@@ -34,7 +34,7 @@ With [Enable InSight](setting:tvos_settings_enable_insight) on (Settings › Pla
 
 ![Settings › Playback › Player Buttons](images/playback-player-buttons.jpg)
 
-With the **Picture in Picture** button on (Settings › Playback › [Player Buttons](setting:tvos_playback_player_buttons)), the video keeps playing in a small window while you browse.
+With the **Picture in Picture** button on (Settings › Playback › **Player Buttons**), the video keeps playing in a small window while you browse.
 
 ## When it ends
 
@@ -87,7 +87,7 @@ Extra Siri Remote touchpad gestures for the player, off until you turn them on h
 **Expert mode** lets you change them, give other actions (Jump +30 s, Play / pause, Playback speed…) a gesture, draw your own shapes ("Draw a shape on the touchpad three times, the same way each time") and tune the **Sensitivity**. **Gesture overview** shows every gesture and what it does now. With the controls hidden, a gesture with an action replaces what the player would do; with the controls shown, it does it on top.
 
 ### Options
-**Show loading status**, **Seeking Preview**, **Playback Debug Overlay**, and **Export diagnostics**: scan the QR code with a phone on the same network to download a report of recent playback events, with credentials and tokens removed. Send it with a bug report.
+[Show loading status](setting:playback_show_loading_status), **Seeking Preview**, **Playback Debug Overlay**, and **Export diagnostics**: scan the QR code with a phone on the same network to download a report of recent playback events, with credentials and tokens removed. Send it with a bug report.
 
 ## Problems
 - **A file won't play or stutters**: switch to the other engine in Playback Engine (MPVKit), or another stream (Sources). For Plex, the Convert stream.

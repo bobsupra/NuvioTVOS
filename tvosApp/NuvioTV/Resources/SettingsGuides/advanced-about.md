@@ -8,11 +8,11 @@ Where: Settings › Advanced.
 - [Fast Horizontal Navigation](setting:advanced_fast_horizontal_navigation) (off): moves through long poster rows faster.
 - Diagnostics:
   - [Playback Issue Reports](setting:tvos_settings_playback_issue_reports) (off): keeps diagnostic snapshots after failed playback attempts.
-  - [Persistent Playback History](setting:tvos_settings_persistent_playback_history) (off): saves recent playback actions on this Apple TV for troubleshooting; nothing is uploaded. [View / Export Diagnostic History](setting:tvos_settings_view_playback_history): look at, delete or download it (to send to the developers).
+  - [Persistent Playback History](setting:tvos_settings_persistent_playback_history) (off): saves recent playback actions on this Apple TV for troubleshooting; nothing is uploaded. **View / Export Diagnostic History**: look at, delete or download it (to send to the developers).
   - [Playback Debug Overlay](setting:tvos_settings_playback_debug_overlay) (off): live engine, pipeline, codec, HDR, resolution, frame rate, audio, buffered reader runway (`Runway`) and the Usenet speed while playing.
   - [Focus Highlighter](setting:tvos_settings_focus_highlighter) (off): extra focus outlines, for layout debugging.
   - Account Sync, Add-on Sync, Watch Progress Sync, Continue Watching Row and Last Trailer: status of syncing and of the last trailer, for troubleshooting.
-  - [Top Shelf](setting:tvos_settings_topshelf_status): shown when the Top Shelf extension isn't signed right (see the Top Shelf guide).
+  - **Top Shelf**: shown when the Top Shelf extension isn't signed right (see the Top Shelf guide).
 - [Clear Cache](setting:settings_clear_cache): keeps your settings and logins, wipes cached posters, catalog order and rows, then pulls fresh data from your account. Try it when Home shows stale or broken rows.
 - [Reset Settings](setting:tvos_settings_reset_settings): restores the core settings to their defaults.
 
@@ -22,7 +22,7 @@ Where: Settings › About.
 
 ![Settings › About › NuvioTV › Check for Updates](images/about-nuviotv-check-for-updates.jpg)
 
-- [Check for Updates](setting:release_update_check_toggle): looks on GitHub for a newer NuvioTV release. [Check Now](setting:release_update_check_now) checks right away; [Release Details](setting:release_update_details) shows the release notes and a QR code to download it.
+- **Check for Updates**: looks on GitHub for a newer NuvioTV release. [Check Now](setting:release_update_check_now) checks right away; [Release Details](setting:release_update_details) shows the release notes and a QR code to download it.
 - When a new version is out, Nuvio says so ("NuvioTV 1.x is available") and previews its **What's New** headings: **View Release** shows the full changelog beside a QR code to open the release page on your phone (download the tvOS build and install it with your sideloading tool), **Skip This Version** stops asking about that version, **Don't Show Again** stops asking. Nuvio doesn't update itself; the atvloadly section below can install it for you.
 - **Engine Core**, **Playback Stack**, **Catalog Protocol**: what Nuvio is built on.
 - Announcements: [Check for Announcements](setting:announcements_check_toggle) (notices from the maintainers), **Message Status**, [Read Message](setting:announcement_read_message).

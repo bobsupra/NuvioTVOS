@@ -865,6 +865,8 @@ struct ProductionBrowseCard: View {
                         coveredByArtwork: true
                     )
                 )
+                // Settings → Poster Card Style → Card depth effect.
+                .modifier(CardDepthEffect(style: cardAppearance.cardDepth, surface: .posters, shape: shape))
                 .overlay(
                     shape.stroke(
                         isFocused ? AppFocusOutline.color : .clear,
