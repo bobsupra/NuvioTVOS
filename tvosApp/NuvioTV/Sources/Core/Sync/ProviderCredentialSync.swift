@@ -81,6 +81,18 @@ enum ProviderCredentialStore {
     private static var cachedValues: [String: String] = [:]
     private static var missingAccounts: Set<String> = []
     private static var inProgressAccounts: Set<String> = []
+    // UserDefaults is written, and changes announced, only after the outermost unlock (as the
+    // stores in #837 do). A write runs its observers, SwiftUI's @AppStorage among them, at once
+    // on the writing thread, and they wait for SwiftUI's update lock: an account sync importing
+    // a key in the background while a view body on the main thread reads one (Home's hero
+    // ratings) waited on each other, and Nuvio froze on its launch screen.
+    private static var lockDepth = 0
+    private static var afterUnlock: [() -> Void] = []
+    private static var writeSequence = 0
+    /// Writes queued and not made yet, by store and key (`true`, or `nil` for a removal):
+    /// reads under the lock see them first, so a marker or a removed legacy mirror is never
+    /// read stale in the meantime.
+    private static var pendingWrites: [PendingKey: (value: Bool?, sequence: Int)] = [:]
     static let keys: Set<String> = [
         SettingsKey.tmdbApiKey,
         SettingsKey.mdbListApiKey,
@@ -106,8 +118,8 @@ enum ProviderCredentialStore {
         keychain: ProviderCredentialKeychain
     ) -> String? {
         guard keys.contains(key) else { return store.string(forKey: key) }
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let account = account(forKey: key, in: store, profileScope: profileScope)
         let missingKey = missingCacheKey(account: account, keychain: keychain)
         if inProgressAccounts.contains(account) { return cachedValues[account] }
@@ -117,9 +129,9 @@ enum ProviderCredentialStore {
         let isPrimaryProfile = ProfileSettings.isPrimaryCredentialScope(resolvedScope)
         let deletionMarker = pendingDeletionMarker(for: account)
         let clearMarker = explicitClearMarker(for: account)
-        if standardDefaults.bool(forKey: clearMarker) {
+        if flag(clearMarker) {
             cachedValues.removeValue(forKey: account)
-            if standardDefaults.bool(forKey: deletionMarker) {
+            if flag(deletionMarker) {
                 if keychain.delete(service: service, account: account) {
                     removeDefaultsValue(forKey: deletionMarker, from: standardDefaults)
                     removeLegacyMirrors(forKey: key, in: store, isPrimaryProfile: isPrimaryProfile)
@@ -129,7 +141,7 @@ enum ProviderCredentialStore {
             }
             return nil
         }
-        if standardDefaults.bool(forKey: deletionMarker) {
+        if flag(deletionMarker) {
             cachedValues.removeValue(forKey: account)
             if keychain.delete(service: service, account: account) {
                 removeDefaultsValue(forKey: deletionMarker, from: standardDefaults)
@@ -141,9 +153,9 @@ enum ProviderCredentialStore {
             removeLegacyMirrors(forKey: key, in: store, isPrimaryProfile: isPrimaryProfile)
             return cachedValue
         }
-        let legacyValue = store.string(forKey: key)
+        let legacyValue = defaultsString(forKey: key, in: store)
             ?? ((isPrimaryProfile && store !== standardDefaults)
-                ? standardDefaults.string(forKey: key)
+                ? defaultsString(forKey: key, in: standardDefaults)
                 : nil)
         if legacyValue == nil && missingAccounts.contains(missingKey) {
             return nil
@@ -183,11 +195,11 @@ enum ProviderCredentialStore {
         keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
     ) -> Bool {
         guard keys.contains(key) else { return true }
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let account = account(forKey: key, in: store, profileScope: profileScope)
-        if standardDefaults.bool(forKey: explicitClearMarker(for: account))
-            || standardDefaults.bool(forKey: pendingDeletionMarker(for: account)) {
+        if flag(explicitClearMarker(for: account))
+            || flag(pendingDeletionMarker(for: account)) {
             return true
         }
         if case .failed = keychain.read(service: service, account: account) { return false }
@@ -221,8 +233,8 @@ enum ProviderCredentialStore {
         notifyChange: Bool = true
     ) -> Bool {
         guard keys.contains(key) else { return false }
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let account = account(forKey: key, in: store, profileScope: profileScope)
         let missingKey = missingCacheKey(account: account, keychain: keychain)
         guard !inProgressAccounts.contains(account) else { return false }
@@ -236,8 +248,8 @@ enum ProviderCredentialStore {
             if case .value(let value) = keychain.read(service: service, account: account) { return value }
             return nil
         }()
-        let hadLegacyValue = store.object(forKey: key) != nil
-            || (isPrimaryProfile && store !== standardDefaults && standardDefaults.object(forKey: key) != nil)
+        let hadLegacyValue = defaultsHasValue(forKey: key, in: store)
+            || (isPrimaryProfile && store !== standardDefaults && defaultsHasValue(forKey: key, in: standardDefaults))
         if let value, !value.isEmpty {
             guard keychain.write(value, service: service, account: account),
                   case .value(let persistedValue) = keychain.read(service: service, account: account),
@@ -261,7 +273,7 @@ enum ProviderCredentialStore {
         }
         removeLegacyMirrors(forKey: key, in: store, isPrimaryProfile: isPrimaryProfile)
         if notifyChange && (previousValue != (value?.isEmpty == true ? nil : value) || hadLegacyValue) {
-            notifyChanged()
+            afterUnlock.append(notifyChanged)
         }
         return true
     }
@@ -286,18 +298,18 @@ enum ProviderCredentialStore {
     ) -> Bool {
         guard keys.contains(key),
               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let account = account(forKey: key, in: store, profileScope: profileScope)
-        guard !standardDefaults.bool(forKey: explicitClearMarker(for: account)) else { return false }
+        guard !flag(explicitClearMarker(for: account)) else { return false }
         switch keychain.read(service: service, account: account) {
         case .value, .failed:
             return false
         case .missing:
-            let hasLegacyValue = store.string(forKey: key) != nil
+            let hasLegacyValue = defaultsString(forKey: key, in: store) != nil
                 || (ProfileSettings.isPrimaryCredentialScope(profileScope)
                     && store !== standardDefaults
-                    && standardDefaults.string(forKey: key) != nil)
+                    && defaultsString(forKey: key, in: standardDefaults) != nil)
             guard !hasLegacyValue else { return false }
             return set(
                 value,
@@ -313,8 +325,8 @@ enum ProviderCredentialStore {
     /// Keychain is temporarily unavailable so a reused profile ID stays signed out.
     @discardableResult
     static func removeAll(in store: UserDefaults, profileScope: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         var succeeded = true
         var changed = false
         for key in keys {
@@ -325,10 +337,10 @@ enum ProviderCredentialStore {
                 }
                 return false
             }()
-            let hadLegacyValue = store.object(forKey: key) != nil
+            let hadLegacyValue = defaultsHasValue(forKey: key, in: store)
                 || (ProfileSettings.isPrimaryCredentialScope(profileScope)
                     && store !== standardDefaults
-                    && standardDefaults.object(forKey: key) != nil)
+                    && defaultsHasValue(forKey: key, in: standardDefaults))
             if set(
                 nil,
                 forKey: key,
@@ -342,7 +354,7 @@ enum ProviderCredentialStore {
                 changed = true
             }
         }
-        if changed { notifyChanged() }
+        if changed { afterUnlock.append(notifyChanged) }
         return succeeded
     }
 
@@ -359,8 +371,8 @@ enum ProviderCredentialStore {
     }
 
     private static func setFlagIfNeeded(_ key: String) {
-        guard !standardDefaults.bool(forKey: key) else { return }
-        standardDefaults.set(true, forKey: key)
+        guard !flag(key) else { return }
+        queueWrite(true, forKey: key, in: standardDefaults)
     }
 
     private static func removeLegacyMirrors(
@@ -375,8 +387,76 @@ enum ProviderCredentialStore {
     }
 
     private static func removeDefaultsValue(forKey key: String, from store: UserDefaults) {
-        guard store.object(forKey: key) != nil else { return }
-        store.removeObject(forKey: key)
+        guard defaultsHasValue(forKey: key, in: store) else { return }
+        queueWrite(nil, forKey: key, in: store)
+    }
+
+    // MARK: - The lock and the UserDefaults writes it holds back
+
+    private struct PendingKey: Hashable {
+        let store: ObjectIdentifier
+        let key: String
+    }
+
+    private static func enter() {
+        lock.lock()
+        lockDepth += 1
+    }
+
+    private static func leave() {
+        lockDepth -= 1
+        var actions: [() -> Void] = []
+        if lockDepth == 0 {
+            actions = afterUnlock
+            afterUnlock.removeAll()
+        }
+        lock.unlock()
+        actions.forEach { $0() }
+    }
+
+    /// Writes `true` (or removes `key` when `value` is nil) once the lock is released.
+    /// Call with the lock held.
+    private static func queueWrite(_ value: Bool?, forKey key: String, in store: UserDefaults) {
+        writeSequence += 1
+        let sequence = writeSequence
+        let pendingKey = PendingKey(store: ObjectIdentifier(store), key: key)
+        pendingWrites[pendingKey] = (value, sequence)
+        afterUnlock.append {
+            if let value {
+                store.set(value, forKey: key)
+            } else {
+                store.removeObject(forKey: key)
+            }
+            lock.lock()
+            if pendingWrites[pendingKey]?.sequence == sequence {
+                pendingWrites.removeValue(forKey: pendingKey)
+            }
+            lock.unlock()
+        }
+    }
+
+    /// A marker in the standard defaults, a queued write included. Call with the lock held.
+    private static func flag(_ key: String) -> Bool {
+        if let pending = pendingWrites[PendingKey(store: ObjectIdentifier(standardDefaults), key: key)] {
+            return pending.value ?? false
+        }
+        return standardDefaults.bool(forKey: key)
+    }
+
+    /// A legacy mirror, unless its removal is queued. Call with the lock held.
+    private static func defaultsString(forKey key: String, in store: UserDefaults) -> String? {
+        if let pending = pendingWrites[PendingKey(store: ObjectIdentifier(store), key: key)], pending.value == nil {
+            return nil
+        }
+        return store.string(forKey: key)
+    }
+
+    /// Whether `store` has `key`, a queued write included. Call with the lock held.
+    private static func defaultsHasValue(forKey key: String, in store: UserDefaults) -> Bool {
+        if let pending = pendingWrites[PendingKey(store: ObjectIdentifier(store), key: key)] {
+            return pending.value != nil
+        }
+        return store.object(forKey: key) != nil
     }
 
     private static func missingCacheKey(account: String, keychain: ProviderCredentialKeychain) -> String {
