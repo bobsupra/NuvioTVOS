@@ -396,4 +396,33 @@ final class AppLanguageTests: XCTestCase {
         XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "anilist:999999", season: 1, seasonCount: 1), "Episodes")
         XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "anilist:999999", season: 2, seasonCount: 2), "Part 2")
     }
+
+    func testWhatsNewTabPlacementDismissalAndLocalization() {
+        defer { L10n.reload(languageTag: nil) }
+
+        let suiteName = "test.whatsNew.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(SettingsCategory.allCases.first, .whatsNew)
+        XCTAssertEqual(SettingsCategory.allCases.dropFirst().first, .account)
+        XCTAssertEqual(SettingsPageGroup.allCases.first, .whatsNew)
+        XCTAssertEqual(SettingsPageGroup.allCases.dropFirst().first, .you)
+
+        XCTAssertFalse(WhatsNewSettings.isDismissed(defaults: defaults))
+        XCTAssertTrue(WhatsNewSettings.visibleCategories(isDismissed: false).contains(.whatsNew))
+        XCTAssertTrue(WhatsNewSettings.visibleGroups(isDismissed: false).contains(.whatsNew))
+
+        WhatsNewSettings.dismiss(defaults: defaults)
+        XCTAssertTrue(WhatsNewSettings.isDismissed(defaults: defaults))
+        XCTAssertFalse(WhatsNewSettings.visibleCategories(isDismissed: true).contains(.whatsNew))
+        XCTAssertEqual(WhatsNewSettings.visibleCategories(isDismissed: true).first, .account)
+        XCTAssertFalse(WhatsNewSettings.visibleGroups(isDismissed: true).contains(.whatsNew))
+        XCTAssertEqual(WhatsNewSettings.visibleGroups(isDismissed: true).first, .you)
+
+        L10n.reload(languageTag: "en")
+        XCTAssertEqual(SettingsCategory.whatsNew.title, "What's New")
+        L10n.reload(languageTag: "fr")
+        XCTAssertEqual(SettingsCategory.whatsNew.title, "Nouveautés")
+    }
 }

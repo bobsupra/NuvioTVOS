@@ -17,6 +17,7 @@ enum AppFocusOutline {
 }
 
 enum SettingsCategory: String, CaseIterable, Identifiable {
+    case whatsNew = "What's New"
     case account = "Account & Profiles"
     case appearance = "Appearance"
     case layout = "Layout & Discovery"
@@ -31,6 +32,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     /// Localized category title. `rawValue` stays English for stable identity.
     var title: String {
         switch self {
+        case .whatsNew:
+            return L10n.string("tvos_settings_whats_new", fallback: "What's New")
         case .account:
             return L10n.string("settings_account", fallback: "Account")
         case .appearance:
@@ -52,6 +55,11 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .whatsNew:
+            return L10n.string(
+                "tvos_settings_whats_new_subtitle",
+                fallback: "Explore new features and turn on the ones you want"
+            )
         case .account:
             return L10n.string(
                 "settings_account_subtitle",
@@ -97,6 +105,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
     var iconName: String {
         switch self {
+        case .whatsNew: return "sparkles"
         case .account: return "person.crop.circle"
         case .appearance: return "paintpalette"
         case .layout: return "rectangle.grid.2x2"
@@ -112,12 +121,13 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 /// The desktop app's Settings groups. Settings shows these instead of the
 /// flat category list while the Nuvio sidebar is on.
 enum SettingsPageGroup: String, CaseIterable, Identifiable {
-    case you, look, media, services, system
+    case whatsNew, you, look, media, services, system
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .whatsNew: return L10n.string("tvos_settings_whats_new", fallback: "What's New")
         case .you: return L10n.string("tvos_settings_group_you", fallback: "You")
         case .look: return L10n.string("tvos_settings_group_look", fallback: "Look")
         case .media: return L10n.string("tvos_settings_group_media", fallback: "Media")
@@ -128,6 +138,7 @@ enum SettingsPageGroup: String, CaseIterable, Identifiable {
 
     var iconName: String {
         switch self {
+        case .whatsNew: return "sparkles"
         case .you: return "person.fill"
         case .look: return "paintpalette.fill"
         case .media: return "play.fill"
@@ -138,6 +149,7 @@ enum SettingsPageGroup: String, CaseIterable, Identifiable {
 
     var categories: [SettingsCategory] {
         switch self {
+        case .whatsNew: return [.whatsNew]
         case .you: return [.account]
         case .look: return [.appearance, .layout]
         case .media: return [.playback, .subtitles]
@@ -2265,6 +2277,10 @@ struct SettingsView: View {
     @Environment(\.nuvioRailExitCount) private var nuvioRailExitCount
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
     @AppStorage(SettingsKey.useTopNavigation) private var usesTopNavigation = false
+    @AppStorage(WhatsNewSettings.dismissedVersionKey, store: .standard) private var whatsNewDismissedVersion = ""
+    private var isWhatsNewDismissed: Bool { whatsNewDismissedVersion == WhatsNewSettings.currentVersion }
+    private var visibleCategories: [SettingsCategory] { WhatsNewSettings.visibleCategories(isDismissed: isWhatsNewDismissed) }
+    private var visibleGroups: [SettingsPageGroup] { WhatsNewSettings.visibleGroups(isDismissed: isWhatsNewDismissed) }
     /// A page of the selected group is open in the detail pane. Closed, the
     /// pane lists the group's pages.
     @State private var groupPageOpen = false
@@ -2365,7 +2381,7 @@ struct SettingsView: View {
                             guideReturn: $search.guideReturn,
                             onOpen: openSearchResult
                         )
-                    } else if usesGroups && !groupPageOpen {
+                    } else if usesGroups && !groupPageOpen && selectedCategory != .whatsNew {
                         groupPageList
                     } else if selectedCategory == .subtitles {
                         VStack(alignment: .leading, spacing: 28) {
@@ -2423,7 +2439,7 @@ struct SettingsView: View {
                         returnToSearchResults()
                         return
                     }
-                    guard usesGroups, groupPageOpen else {
+                    guard usesGroups, groupPageOpen, selectedCategory != .whatsNew else {
                         focusedCategory = selectedCategory
                         return
                     }
@@ -2777,7 +2793,7 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 if usesGroups {
-                    ForEach(SettingsPageGroup.allCases) { group in
+                    ForEach(visibleGroups) { group in
                         let isSelectedGroup = group == selectedGroup
                         // A group's pill stands for its open page, or its first.
                         let page = isSelectedGroup ? selectedCategory : group.categories[0]
@@ -2788,15 +2804,20 @@ struct SettingsView: View {
                             isFocused: focusedCategory == page,
                             accentColor: accentColor
                         ) {
-                            if !isSelectedGroup { selectedCategory = group.categories[0] }
-                            groupPageOpen = false
+                            if group == .whatsNew {
+                                selectedCategory = .whatsNew
+                                groupPageOpen = true
+                            } else {
+                                if !isSelectedGroup { selectedCategory = group.categories[0] }
+                                groupPageOpen = false
+                            }
                             leaveSearch()
                         }
                         .focused($focusedCategory, equals: page)
                         .disabled(!(isSelectedGroup || focusedCategory != nil))
                     }
                 } else {
-                ForEach(SettingsCategory.allCases) { category in
+                ForEach(visibleCategories) { category in
                     let isSelectedCategory = selectedCategory == category
                     let isFocusedCategory = focusedCategory == category
                     // Fixes "left out of the detail pane flashes the wrong pill":
@@ -2910,6 +2931,23 @@ struct SettingsView: View {
     @ViewBuilder
     private var selectedCategoryContent: some View {
         switch selectedCategory {
+        case .whatsNew:
+            WhatsNewSettingsView(
+                accentColor: accentColor,
+                onOpenCategory: { category in
+                    selectedCategory = category
+                    groupPageOpen = false
+                    detailVisited = false
+                    DispatchQueue.main.async { focusedCategory = category }
+                },
+                onDismiss: {
+                    whatsNewDismissedVersion = WhatsNewSettings.currentVersion
+                    selectedCategory = .account
+                    groupPageOpen = false
+                    detailVisited = false
+                    DispatchQueue.main.async { focusedCategory = .account }
+                }
+            )
         case .account:
             AccountSettingsView(
                 accentColor: accentColor,
@@ -17235,7 +17273,7 @@ private struct PlaybackSettingsView: View {
 }
 
 @MainActor
-private struct GeneratedSubtitlesSettingsRow: View {
+struct GeneratedSubtitlesSettingsRow: View {
     let accentColor: Color
 
     @ObservedObject private var modelStore = SpeechModelStore.shared
@@ -29864,7 +29902,7 @@ private struct SettingsDetailHeader: View {
     }
 }
 
-private struct SettingsGroup<Content: View>: View {
+struct SettingsGroup<Content: View>: View {
     let title: String
     let subtitle: String
     @ViewBuilder let content: Content
@@ -29876,10 +29914,12 @@ private struct SettingsGroup<Content: View>: View {
                     .font(.appFont(size: 28, weight: .bold))
                     .foregroundColor(.white)
 
-                Text(subtitle)
-                    .font(.appFont(size: 18, weight: .medium))
-                    .foregroundColor(.white.opacity(0.56))
-                    .fixedSize(horizontal: false, vertical: true)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.appFont(size: 18, weight: .medium))
+                        .foregroundColor(.white.opacity(0.56))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             VStack(spacing: 12) {
@@ -29897,7 +29937,7 @@ private struct SettingsGroup<Content: View>: View {
     }
 }
 
-private struct SettingsToggleRow: View {
+struct SettingsToggleRow: View {
     let title: String
     let subtitle: String
     @Binding var isOn: Bool
@@ -29944,7 +29984,7 @@ private struct SettingsToggleRow: View {
     }
 }
 
-private struct SettingsOptionRow: View {
+struct SettingsOptionRow: View {
     let title: String
     let subtitle: String
     @Binding var selection: String
@@ -30006,7 +30046,7 @@ private struct SettingsOptionRow: View {
 /// Like `SettingsOptionRow` but presents all options in a dropdown-style picker
 /// (the app's confirmation-dialog pattern) instead of cycling one-by-one — nicer
 /// when a list has several entries, e.g. Preferred Audio.
-private struct SettingsChoiceRow: View {
+struct SettingsChoiceRow: View {
     let title: String
     let subtitle: String
     @Binding var selection: String
@@ -30381,7 +30421,7 @@ private final class HiddenSettingsUITextField: UITextField {
     override var canBecomeFocused: Bool { false }
 }
 
-private struct SettingsActionRow: View {
+struct SettingsActionRow: View {
     let title: String
     let subtitle: String
     let value: String
@@ -30477,7 +30517,7 @@ private struct SettingsSwatchRow: View {
 }
 
 /// The App Icon choices as a row of icon tiles, drawn like the theme swatches.
-private struct SettingsAppIconRow: View {
+struct SettingsAppIconRow: View {
     @Binding var selection: String
     let accentColor: Color
     let title: String
