@@ -16007,10 +16007,12 @@ enum TVHomeCatalogOrder {
     }
 
     /// Settings → Home Catalogs → Reset to Default. Shows hidden catalog and
-    /// collection rows again, brings back deleted rows and drops the row
-    /// order saved on this Apple TV. Add-ons, collections, the account's own
-    /// order and custom names are kept.
+    /// collection rows again, turns Show Add-on Catalogs back on, brings back
+    /// deleted rows and drops the row order saved on this Apple TV. Add-ons,
+    /// collections, the account's own order and custom names are kept.
     static func resetToDefaults() {
+        // Off, this switch hides every add-on catalog row at once.
+        ProfileSettings.current.removeObject(forKey: SettingsKey.homeAddonCatalogsVisible)
         // Collections go through the pending journal, so an account pull
         // that lands before the push cannot hide them again.
         for id in disabledCollectionIds() {

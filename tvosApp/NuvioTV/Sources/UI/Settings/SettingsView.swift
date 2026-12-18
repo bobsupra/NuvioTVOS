@@ -28665,7 +28665,7 @@ private struct HomeCatalogOrderSection: View {
                 title: L10n.string("action_reset", fallback: "Reset to Default"),
                 subtitle: L10n.string(
                     "tvos_settings_home_catalogs_reset_subtitle",
-                    fallback: "Show hidden rows again, bring back deleted rows and drop the row order saved on this Apple TV. Add-ons, collections and custom names are kept."
+                    fallback: "Show hidden rows again, turn Show Add-on Catalogs back on, bring back deleted rows and drop the row order saved on this Apple TV. Add-ons, collections and custom names are kept."
                 ),
                 value: L10n.string("subtitle_style_reset", fallback: "Reset"),
                 accentColor: accentColor

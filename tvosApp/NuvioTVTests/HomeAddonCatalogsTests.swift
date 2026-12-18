@@ -72,4 +72,27 @@ final class HomeAddonCatalogsTests: XCTestCase {
         XCTAssertEqual(Set(entries.compactMap(\.group)), ["jellyfin_group_title", "emby_group_title"])
         XCTAssertEqual(Set(entries.compactMap(\.valueKey)), [SettingsKey.jellyfinLocalRowEnabled])
     }
+
+    func testResetToDefaultTurnsAddonCatalogsBackOn() {
+        let id = "home-addon-catalogs-\(UUID().uuidString)"
+        let suiteName = "nuvio.tv.profile.settings.\(id)"
+        let suite = UserDefaults(suiteName: suiteName)!
+        ProfileSettings.setActiveProfile(id, isPrimary: false)
+        CollectionsStore.setActiveProfile(id)
+        TVHomeCatalogOrder.invalidateSnapshotCache()
+        defer {
+            HomeCatalogPayloadStore.removeAll(in: suite, profileID: id)
+            TVHomeCatalogOrder.invalidateSnapshotCache()
+            CollectionsStore.setActiveProfile(nil)
+            ProfileSettings.clearActiveProfile()
+            suite.removePersistentDomain(forName: suiteName)
+        }
+        ProfileSettings.current.set(false, forKey: SettingsKey.homeAddonCatalogsVisible)
+        XCTAssertEqual(suite.object(forKey: SettingsKey.homeAddonCatalogsVisible) as? Bool, false)
+
+        TVHomeCatalogOrder.resetToDefaults()
+
+        // No stored value: the switch shows its default, on.
+        XCTAssertNil(ProfileSettings.current.object(forKey: SettingsKey.homeAddonCatalogsVisible))
+    }
 }
