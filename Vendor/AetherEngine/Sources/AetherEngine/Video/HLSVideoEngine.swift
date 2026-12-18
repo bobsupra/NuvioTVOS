@@ -510,7 +510,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// #112 rework: build an overlay decoder for any embedded subtitle stream (text or
     /// bitmap), seeded exactly like the tap routes. The drainer owns the returned decoder.
     func makeOverlayDecoder(streamIndex: Int32) -> EmbeddedSubtitleDecoder? {
-        guard let dem = demuxer else { return nil }
+        guard let dem = demuxer else {
+            SubtitleDecoderOpenLog.note(stream: streamIndex, codec: nil, reason: "noSessionDemuxer")
+            return nil
+        }
         let w = savedVideoConfig.map { Int32($0.codecpar.pointee.width) } ?? 1920
         let h = savedVideoConfig.map { Int32($0.codecpar.pointee.height) } ?? 1080
         let pq = savedVideoConfig?.codecpar.pointee.color_trc == AVCOL_TRC_SMPTE2084
@@ -523,6 +526,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
                                     sourceIsPQ: pq,
                                     preserveASSMarkup: preserveASSMarkupForSubtitleTap,
                                     teletextPage: teletextPageForSubtitleTap)
+        }
+        if made == nil {
+            SubtitleDecoderOpenLog.note(stream: streamIndex, codec: nil, reason: "noStreamAtIndex")
         }
         return made ?? nil
     }
@@ -1064,7 +1070,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let silentBridgeSurfaceLock = NSLock()
     private var silentBridgeFailureSurfaced = false
     /// Session-long FLAC bridge for codecs illegal in fMP4. Engine-owned (not producer-owned) so
-    /// encoder state survives producer restarts; `startSegment()` rebases PTS on each restart.
+    /// its configuration survives producer restarts; `startSegment()` reopens the encoder and rebases
+    /// PTS on each restart (AE#1265).
     var audioBridge: (any AudioTranscodingBridge)?
     var segmentPlan: [Segment] = []
 
@@ -1546,6 +1553,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         liveJoinProfile: LiveJoinProfile = .standard,
         sourceOpenPolicy: SourceOpenPolicy = .init(),
         detourBlockBudgetSeconds: TimeInterval? = nil,
+        sourceTailPrefetchBytes: Int? = nil,
         untaggedVideoColor: UntaggedVideoColor = .standard,
         decryption: ClearKeyDecryption? = nil,
         diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
@@ -1576,6 +1584,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         heldSourceConnection: Bool = false,
         declaredDurationSeconds: Double? = nil,
         forwardBufferSegments: Int? = nil,
+        vodSegmentDuration: Double? = nil,
         sessionCacheByteBudget: Int? = nil,
         sessionCacheHardLimitBytes: Int? = nil,
         sessionCacheFreeReserveBytes: Int = 0,
@@ -1603,6 +1612,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
             .withDetourBlockCap(detourBlockBudgetSeconds)
+            .withTailPrefetchBytes(sourceTailPrefetchBytes)
             .withUntaggedVideoColor(untaggedVideoColor)
             .withDecryption(decryption)
             .withDiagnosticContext(diagnosticContext)
@@ -1616,6 +1626,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
             .withDetourBlockCap(detourBlockBudgetSeconds)
+            .withTailPrefetchBytes(sourceTailPrefetchBytes)
             .withUntaggedVideoColor(untaggedVideoColor)
             .withDecryption(decryption)
             .withDiagnosticContext(diagnosticContext)
@@ -1678,6 +1689,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.companionAudioReader = companionAudioReader
         self.externalAudioSource = externalAudioSource
         self.liveSourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
+        self.requestedForwardBufferSegments = forwardBufferSegments
+        self.requestedVODCut = isLiveSession ? .standard : VODSegmentCut(requestedSeconds: vodSegmentDuration)
         self.forwardWindowSegments = Self.clampedForwardWindow(forwardBufferSegments)
         self.requestedSessionCacheBudgetBytes = sessionCacheByteBudget.map { max(0, $0) }
         self.sessionCacheHardLimitBytes = sessionCacheHardLimitBytes
@@ -1688,7 +1701,24 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// (`HLSSegmentProducer.bufferAheadSegments`) and the cache's forward window
     /// (`SegmentCache.forwardWindow`); the two MUST stay identical (a drift is exactly what stalls
     /// AVPlayer, see `SegmentCache`). From `LoadOptions.forwardBufferSegments`; nil -> historical 10.
-    let forwardWindowSegments: Int
+    ///
+    /// Sized again in `start()` once the plan is cut, before the cache and the first producer exist:
+    /// a plan finer than the engine's own needs more segments for the same seconds. Guarded by
+    /// `restartLock` (the status getter reads it from the host's thread).
+    private(set) var forwardWindowSegments: Int
+    /// How far behind the playhead the cache keeps segments whatever the budget says. Sized with
+    /// `forwardWindowSegments`, for the same reason.
+    private(set) var backwardWindowSegments = SegmentCache.defaultBackwardWindow
+    /// `KeyframeStillLadder.iFrameWindowSegments`, sized with the windows above: two minutes either way
+    /// whatever the cut. Guarded by `restartLock`.
+    private var iFrameWindowSegments = KeyframeStillLadder.iFrameWindowSegments
+    private let requestedForwardBufferSegments: Int?
+
+    /// `LoadOptions.vodSegmentDuration` for this session, resolved once. Live never follows it.
+    let requestedVODCut: VODSegmentCut
+    /// The cut `segmentPlan` was really made with: `requestedVODCut` for a keyframe-aligned plan, the
+    /// engine's own for every other. Written in `start()` before the first producer is built.
+    private(set) var plannedVODCut: VODSegmentCut = .standard
 
     /// Session retention budget resolved in `start()`; also bounds the producer's race-ahead on disk
     /// (#207, see `PrefetchDiskBudget`). Live resolves the same budget, so the DVR history the
@@ -1714,8 +1744,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// feature film, so a host's "buffer without limit" option can pass `Int.max` (#207). The disk cost
     /// is bounded in bytes rather than segments, by the session retention budget the producer parks on
     /// (`PrefetchDiskBudget`, `sessionRetentionBudgetBytes`). nil keeps the historical default of 10.
-    static func clampedForwardWindow(_ requested: Int?) -> Int {
-        min(max(requested ?? 10, 4), 2700)
+    ///
+    /// `scale` is `VODSegmentCut.windowScale`: the default and the ceiling are lengths of time written in
+    /// 4 s segments, so a finer plan multiplies both. A count the host gave is taken as it is.
+    static func clampedForwardWindow(_ requested: Int?, scale: Double = 1) -> Int {
+        let ceiling = scaledSegments(2700, by: scale)
+        return min(max(requested ?? scaledSegments(10, by: scale), 4), ceiling)
+    }
+
+    /// A segment count sized for the engine's own cut, as a count of segments `scale` times finer.
+    static func scaledSegments(_ count: Int, by scale: Double) -> Int {
+        guard scale.isFinite, scale > 1 else { return count }
+        return Int((Double(count) * scale).rounded(.up))
     }
 
     /// When true, `start()` skips the VOD duration guard / cue prewarm / precomputed plan and
@@ -2011,6 +2051,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .withDiscImageHint(openProfile.discImageHint)
             .withSourceOpenPolicy(openProfile.sourceOpenPolicy)
             .withDetourBlockCap(openProfile.avioDetourBlockCap)
+            .withTailPrefetchBytes(openProfile.avioTailPrefetchBytes)
             .withUntaggedVideoColor(openProfile.untaggedVideoColor)
             .withDecryption(openProfile.decryption)
             .withDiagnosticContext(openProfile.diagnosticContext)
@@ -2409,8 +2450,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 plan = Self.buildKeyframeSegmentPlan(
                     keyframes: keyframes,
                     videoTimeBase: videoTimeBase,
-                    sourceDurationSeconds: durationSeconds
+                    sourceDurationSeconds: durationSeconds,
+                    targetSeconds: requestedVODCut.targetSeconds
                 )
+                plannedVODCut = requestedVODCut
                 planBoundariesClaimRandomAccess = true
                 keyframeBytePositions = Dictionary(keyframeEntries.map { ($0.pts, $0.pos) },
                                                    uniquingKeysWith: { first, _ in first })
@@ -2629,13 +2672,59 @@ public final class HLSVideoEngine: @unchecked Sendable {
             videoExtradataOverride = nil
         }
 
+        // Fold degenerate sub-frame segments and resolve the initial producer anchor BEFORE step 6
+        // so a resume start (`initialProducerBaseIndex > 0`) can skip the redundant seek back to 0.
+        // The windows are sized on the plan as cut: a folded tail is a keyframe-cluster leftover, and
+        // on a short source it would shrink the scale (`VODSegmentDurationTests`).
+        let windowScale = plannedVODCut.windowScale(plan: plan)
+        (plan, planKeyframeReachTicks) = Self.finalizedPlan(
+            plan, minDurationSeconds: plannedVODCut.shortSegmentFloorSeconds,
+            keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
+        self.segmentPlan = plan
+        if !keyframeBytePositions.isEmpty {
+            sourcePeakBitrate = Self.peakSegmentBitrate(plan: plan, keyframeBytePositions: keyframeBytePositions)
+            EngineLog.emit(
+                "[HLSVideoEngine] peak segment bitrate: "
+                + (sourcePeakBitrate.map { "\($0) bps (source average \(sourceBitrate) bps)" }
+                   ?? "not measurable from the index byte positions"),
+                category: .session
+            )
+        }
+
+        // #93 residual: anchor the FIRST producer at the session's start position instead of seg0.
+        // A resume start otherwise produces seg0 (torn down and discarded seconds later when
+        // AVPlayer's initial seek fetches the resume segment), restarts, and the fetch/restart race
+        // can 404 the item into a host reload (device: double spinner). The baseIndex > 0 anchor is
+        // the battle-tested restart path (gate at plan[base].startPts, tfdt continuity per 4.9.1).
+        if !isLiveSession, let startSeconds = initialStartSeconds, startSeconds > 0 {
+            // A sequential origin cannot honour a resume anchor: the first producer would read
+            // from byte 0 (the only addressable offset) while labelling those bytes segment
+            // idx > 0, and the append playlist (which requires reports contiguous from 0)
+            // would drop every one of them and serve an empty asset. Produce from 0 and say so;
+            // seeking into an archive means re-requesting it with a shifted start timestamp.
+            if sequentialOriginPinsProducerToZero {
+                EngineLog.emit(
+                    "[HLSVideoEngine] sequential origin ignores startPosition="
+                    + "\(String(format: "%.2f", startSeconds))s: only byte 0 is addressable, "
+                    + "producing from the beginning",
+                    category: .session
+                )
+            } else {
+                initialProducerBaseIndex = segmentIndexForPlaylistTime(startSeconds)
+                EngineLog.emit(
+                    "[HLSVideoEngine] initial producer anchored at idx=\(initialProducerBaseIndex) "
+                    + "(startPosition=\(String(format: "%.2f", startSeconds))s)",
+                    category: .session
+                )
+            }
+        }
+
         // 6. Reset demuxer cursor to 0 (the cue prewarm moved it to the index). Skipped for live
-        //    (no prewarm, forward-only feed), and for a forward-only VOD source: the prewarm did not
-        //    run there, so the cursor never left the head, and a seek on a pb that cannot rewind
-        //    drops the probe's buffered packets and leaves matroskadec resyncing from wherever the
-        //    stream has got to (a remote MKV lost its first second, on the software path 30 s).
+        //    (no prewarm, forward-only feed), for a forward-only VOD source, and for a resume start
+        //    (`initialProducerBaseIndex > 0`) where step 8 (or the audio verdict) seeks directly to
+        //    the resume anchor and no head-packet scan below needs byte 0.
         if !isLiveSession {
-            if dem.isSourceSeekable { dem.seek(to: 0) }
+            if dem.isSourceSeekable, initialProducerBaseIndex == 0 { dem.seek(to: 0) }
             dem.endIndexPass()      // AE#585: the next read that lands outside a span is playback's
             // The prewarm left the streaming connection at the index, so playback's first miss past the
             // retained head was a 4 MB detour block, which on a one-request origin waited its full
@@ -2657,7 +2746,23 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .volumeAvailableCapacityForImportantUsage
         #endif
         let availableBytes = measuredAvailableBytes.map { $0 + Int64(parkedCandidate?.totalBytes ?? 0) }
-        let capRelaxed = Self.retentionCapRelaxed(forwardWindowSegments: forwardWindowSegments)
+        // `windowScale` came from the cut plan above. Read by the cache below and by every producer,
+        // which have to agree (see `forwardWindowSegments`).
+        restartLock.lock()
+        forwardWindowSegments = Self.clampedForwardWindow(requestedForwardBufferSegments, scale: windowScale)
+        backwardWindowSegments = Self.scaledSegments(SegmentCache.defaultBackwardWindow, by: windowScale)
+        iFrameWindowSegments = Self.scaledSegments(KeyframeStillLadder.iFrameWindowSegments, by: windowScale)
+        restartLock.unlock()
+        let minAheadSegments = Self.scaledSegments(PrefetchDiskBudget.minAheadSegments, by: windowScale)
+        if plannedVODCut != .standard {
+            EngineLog.emit(
+                "[HLSVideoEngine] VOD cut target \(String(format: "%.2f", plannedVODCut.targetSeconds))s: "
+                + "\(plan.count) segments, window -\(backwardWindowSegments)/+\(forwardWindowSegments)",
+                category: .session
+            )
+        }
+        let capRelaxed = Self.retentionCapRelaxed(
+            forwardWindowSegments: Int((Double(forwardWindowSegments) / windowScale).rounded(.up)))
         // Size the custom byte ceiling against capacity left by other running sessions.
         var resolvedBudget: SessionCacheBudgetResolution?
         let claim = RetentionClaims.shared.claim(volumeAvailableBytes: availableBytes) { remaining in
@@ -2673,6 +2778,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let retentionBudget = claim.bytes
         let segmentCache = SegmentCache(
             forwardWindow: forwardWindowSegments,
+            backwardWindow: backwardWindowSegments,
+            minAheadSegments: minAheadSegments,
             retentionBudgetBytes: retentionBudget,
             hardDiskLimitBytes: isLiveSession ? nil : sessionCacheHardLimitBytes,
             freeDiskReserveBytes: sessionCacheFreeReserveBytes,
@@ -2829,50 +2936,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.savedVideoConfig = videoConfig
         let aperture = Self.declaredCleanAperture(for: videoConfig)
         declaredCleanApertureBox.withLock { $0 = aperture }
-        // Fold degenerate sub-frame segments (keyframe clusters make buildKeyframeSegmentPlan emit
-        // ~40 ms segments the producer cannot cut, wedging the near-EOF resume; the plan and producer
-        // share these boundaries, so the merge fixes both at once).
-        (plan, planKeyframeReachTicks) = Self.finalizedPlan(
-            plan, minDurationSeconds: Self.minSegmentDurationSeconds,
-            keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
-        self.segmentPlan = plan
-        if !keyframeBytePositions.isEmpty {
-            sourcePeakBitrate = Self.peakSegmentBitrate(plan: plan, keyframeBytePositions: keyframeBytePositions)
-            EngineLog.emit(
-                "[HLSVideoEngine] peak segment bitrate: "
-                + (sourcePeakBitrate.map { "\($0) bps (source average \(sourceBitrate) bps)" }
-                   ?? "not measurable from the index byte positions"),
-                category: .session
-            )
-        }
-
-        // #93 residual: anchor the FIRST producer at the session's start position instead of seg0.
-        // A resume start otherwise produces seg0 (torn down and discarded seconds later when
-        // AVPlayer's initial seek fetches the resume segment), restarts, and the fetch/restart race
-        // can 404 the item into a host reload (device: double spinner). The baseIndex > 0 anchor is
-        // the battle-tested restart path (gate at plan[base].startPts, tfdt continuity per 4.9.1).
-        if !isLiveSession, let startSeconds = initialStartSeconds, startSeconds > 0 {
-            // A sequential origin cannot honour a resume anchor: the first producer would read
-            // from byte 0 (the only addressable offset) while labelling those bytes segment
-            // idx > 0, and the append playlist - which requires reports contiguous from 0 -
-            // would drop every one of them and serve an empty asset. Produce from 0 and say so;
-            // seeking into an archive means re-requesting it with a shifted start timestamp.
-            if sequentialOriginPinsProducerToZero {
-                EngineLog.emit(
-                    "[HLSVideoEngine] sequential origin ignores startPosition="
-                    + "\(String(format: "%.2f", startSeconds))s: only byte 0 is addressable, "
-                    + "producing from the beginning",
-                    category: .session
-                )
-            } else {
-                initialProducerBaseIndex = segmentIndexForPlaylistTime(startSeconds)
-                EngineLog.emit(
-                    "[HLSVideoEngine] initial producer anchored at idx=\(initialProducerBaseIndex) "
-                    + "(startPosition=\(String(format: "%.2f", startSeconds))s)",
-                    category: .session
-                )
-            }
-        }
         adoptParkedSegmentsIfPlanMatches(plan: plan, cache: segmentCache)
         // AE#1127: after the adoption, which replaces the store's contents wholesale.
         subtitlePacketStore.seedHeaderEvents(from: dem.subtitleTrackInfos())
@@ -3407,6 +3470,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
             sourceBytesFetched: isLiveSession ? nil : { [weak self] in
                 self?.demuxerBytesFetched ?? 0
             },
+            sourceBytesPerSecond: isLiveSession ? nil : { [weak self] in
+                self?.demuxerMeasuredBytesPerSecond ?? 0
+            },
+            sourceResidentBytesAhead: isLiveSession ? nil : { [weak self] in
+                self?.demuxerResidentBytesAhead ?? 0
+            },
+            keyframeBytePositions: keyframeBytePositions,
             // #93 residual: the first producer may be anchored at the resume segment; without this
             // the cold-start rule (an empty-cache index below lastRestartIndex, or more than 2 past it)
             // restarts it immediately.
@@ -4094,6 +4164,12 @@ hasIFrameRendition: Bool = false,
         (subsystemSnapshot().demuxer?.avioBytesFetched ?? 0) + retiredTotals().demuxerBytes
     }
     public var segmentCacheCount: Int { subsystemSnapshot().cache?.count ?? 0 }
+    var demuxerMeasuredBytesPerSecond: Double {
+        subsystemSnapshot().demuxer?.measuredBytesPerSecond ?? 0
+    }
+    var demuxerResidentBytesAhead: Int64 {
+        subsystemSnapshot().demuxer?.residentBytesAhead ?? 0
+    }
     var segmentCacheTotalBytes: Int { subsystemSnapshot().cache?.totalBytes ?? 0 }
     /// On-disk segment bytes (freshly stat-ed). Used by `aetherctl live --report-cache-bytes`.
     var segmentCacheDiskBytes: Int64 { subsystemSnapshot().cache?.diskBytes() ?? 0 }
@@ -4203,6 +4279,8 @@ hasIFrameRendition: Bool = false,
         let cache = self.cache
         let budget = sessionCacheBaseEffectiveBytes
         let safetyLimit = sessionCacheVolumeSafetyLimitBytes
+        let forwardWindow = forwardWindowSegments
+        let backwardWindow = backwardWindowSegments
         restartLock.unlock()
         if let cache {
             return cache.status(
@@ -4219,8 +4297,8 @@ hasIFrameRendition: Bool = false,
             volumeSafetyLimitBytes: safetyLimit,
             baseEffectiveBudgetBytes: budget, playbackSafeFloorBytes: 0,
             effectiveBudgetBytes: budget, currentResidentBytes: 0,
-            currentForwardBytes: 0, forwardWindowSegments: forwardWindowSegments,
-            backwardWindowSegments: SegmentCache.defaultBackwardWindow,
+            currentForwardBytes: 0, forwardWindowSegments: forwardWindow,
+            backwardWindowSegments: backwardWindow,
             producerParked: false, evictionCount: 0,
             hardWindowFloorExceeded: false, cleanupReason: nil, cleanupResult: .notRun,
             lastFailure: nil
@@ -4532,6 +4610,7 @@ hasIFrameRendition: Bool = false,
         if prefetching, case .jpeg = iFrameRendition?.format { buildsJPEG = true } else { buildsJPEG = false }
         let plan = segmentPlan
         let segmentCache = cache
+        let iFrameWindow = iFrameWindowSegments
         restartLock.unlock()
         guard eligible, let last = plan.last else { return }
 
@@ -4539,7 +4618,7 @@ hasIFrameRendition: Bool = false,
         // for it.
         let resident = prefetching ? [] : segmentCache?.residentIndexRanges() ?? []
         let starts = plan.map(\.startSeconds)
-        let window = prefetching ? KeyframeStillLadder.iFrameWindowSegments : 0
+        let window = prefetching ? iFrameWindow : 0
         guard let index = KeyframeStillLadder.nextRung(
             segmentStarts: starts, totalSeconds: last.startSeconds + last.durationSeconds,
             playheadSeconds: playhead, fineWindowSegments: window, isCached: { skipped.contains($0) },
@@ -4670,7 +4749,7 @@ hasIFrameRendition: Bool = false,
             let made = (rendition, builder)
             stillLadderSource = made
             EngineLog.emit("[StillLadder] reading through the I-frame rendition (segments=\(plan.count), "
-                           + "window=\(KeyframeStillLadder.iFrameWindowSegments), format=\(rendition.format.logName))",
+                           + "window=\(iFrameWindowSegments), format=\(rendition.format.logName))",
                            category: .session)
             return made
         }
@@ -5114,7 +5193,9 @@ hasIFrameRendition: Bool = false,
             sideAudioTimelineShiftSeconds: sideAudioTimelineShiftSeconds,
             cache: cache,
             baseIndex: baseIndex,
-            targetSegmentDurationSeconds: liveCutTargetSeconds,
+            // VOD takes its cuts from the plan; this only turns the pump's relaxed lead into segments,
+            // so a finer plan has to say how fine it is.
+            targetSegmentDurationSeconds: min(liveCutTargetSeconds, plannedVODCut.targetSeconds),
             videoFallbackDurationPts: videoFallbackDurationPts,
             audioFallbackDurationPts: audioFallbackDurationPts,
             restartTargetVideoPts: videoTarget,
@@ -6830,9 +6911,12 @@ hasIFrameRendition: Bool = false,
         var oldPumpExited = true
         if let old {
             old.stop()
+            dem.interruptActiveRead()
             oldPumpExited = old.waitForFinish(timeout: 5.0)
+            if oldPumpExited { dem.clearReadInterrupt() }
             stopWaitMs = msSince(restartStart)
         }
+        var demAborted = false
         if !oldPumpExited || demuxerSuspectDead {
             // #79: the old pump is wedged in a blocking network read on the SHARED demuxer; stop() can't
             // unblock a socket read, so waitForFinish timed out. Reusing this demuxer makes the new
@@ -6854,7 +6938,10 @@ hasIFrameRendition: Bool = false,
                 let abortedFirst = Self.abortsWedgedReadBeforeReopen(
                     oldPumpExited: oldPumpExited,
                     originSerial: OriginRequestBudget.shared.requiresSerialRequests(sourceURL))
-                if abortedFirst { dem.markClosed() }
+                if abortedFirst {
+                    dem.markClosed()
+                    demAborted = true
+                }
                 do {
                     // .restartReopen: bounded find_stream_info budget; the FULL playback budget was
                     // the bulk of a 44 s wedge-reopen over WAN (#93 residual). The pass itself must
@@ -6896,6 +6983,9 @@ hasIFrameRendition: Bool = false,
                     category: .session
                 )
             }
+        }
+        if !oldPumpExited, activeDem === dem, !demAborted {
+            dem.clearReadInterrupt()
         }
 
         // Seek to the exact video-stream plan timestamp with the target as the lower bound. A
@@ -7028,11 +7118,15 @@ extension HLSVideoEngine {
         let tb = savedVideoConfig?.timeBase ?? AVRational(num: 1, den: 1000)
         let transcodes = savedVideoConfig?.transcoder != nil
         return { dem in
-            if transcodes, dem.seek(toKeyframeBefore: targetPts, streamIndex: streamIndex, timeBase: tb) { return }
+            if transcodes, dem.seek(toKeyframeBefore: targetPts, streamIndex: streamIndex, timeBase: tb) {
+                dem.notePlaybackRepositioned()
+                return
+            }
             // Disc plans use folded multi-clip timestamps that are not valid raw seek targets.
             if dem.isDiscSource || !dem.seek(to: targetPts, streamIndex: streamIndex) {
                 dem.seek(to: Double(targetPts) * Double(tb.num) / Double(tb.den))
             }
+            dem.notePlaybackRepositioned()
         }
     }
 }

@@ -703,11 +703,11 @@ public struct LoadOptions: Sendable, Equatable {
 
     /// Opt in to upscaling SDR video below 1080p (coded width under 1920 and height under 1080) to the
     /// display's native pixel size (#846). Such a source routes through `SoftwarePlaybackHost`. What scales
-    /// it depends on its size under the default `.automatic` scaler. SD (at most 1024x576) runs VideoToolbox
-    /// low-latency super resolution where the device and frame size allow it, then MetalFX spatial scaling
-    /// to the display aspect; that needs 8-bit 4:2:0 and a GPU with MetalFX spatial scaling. Anything larger
-    /// (720p) runs Lanczos-3, or EWA Lanczos with `ewaLanczos`, straight to the display, 8 or 10-bit, no
-    /// MetalFX needed (AE#1229). Needs tvOS / iOS / macOS 26. HDR (PQ, HLG), Dolby Vision, a display no larger than the source,
+    /// it depends on its size under the default `.automatic` scaler. SD (at most 1024x576, 8-bit 4:2:0) runs
+    /// VideoToolbox low-latency super resolution where the device and frame size allow it, then Lanczos-3
+    /// to the display aspect; without a super-resolution factor it runs Lanczos alone. Anything larger
+    /// (720p) runs Lanczos-3, or EWA Lanczos with `ewaLanczos`, straight to the display, 8 or 10-bit
+    /// (AE#1229). Needs tvOS / iOS / macOS 26. HDR (PQ, HLG), Dolby Vision, a display no larger than the source,
     /// an AirPlay receiver showing the video and a demuxed-audio live stream keep their usual route; the
     /// load logs one `[Upscale]` line saying which. The stage never stops playback: a frame it cannot
     /// process is delivered as decoded, and repeated failures or a sustained overrun of the frame budget
@@ -729,8 +729,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// cropped rips such as 1916x1036 count) to the display with `UpscaleScaler.lanczos`. An Apple TV
     /// scales such a picture to a 4K display bilinearly on both playback paths (measured on an A15, tvOS
     /// 27.2); Lanczos-3 keeps clearly more detail at about 8 ms of GPU per frame there. With
-    /// `upscalesLowResolutionVideo` also on it takes these sizes from the automatic scaler, which would
-    /// run MetalFX on a cropped 1080p source. Like the low-resolution stage it moves the session to
+    /// `upscalesLowResolutionVideo` also on, a cropped 1080p source runs the same Lanczos either way. Like the low-resolution stage it moves the session to
     /// `SoftwarePlaybackHost`, with the same exceptions (HDR, Dolby Vision, a display no larger than the
     /// source, a wireless AirPlay route, a demuxed-audio live stream). Separate from
     /// `upscalesLowResolutionVideo` because 1080p is most of a library, and the software path has costs a
@@ -867,6 +866,22 @@ public struct LoadOptions: Sendable, Equatable {
     /// a DTS:X track for its heights.
     public var rendersDTSXObjectAudio: Bool = true
 
+    /// tvOS, experimental: AC-3, E-AC-3 and DTS (as its core) go to an HDMI receiver undecoded, wrapped
+    /// into IEC 61937 bursts, so the receiver shows and decodes the original format. TrueHD stays decoded.
+    /// Takes the FFmpeg host, also under a picture. Needs Continuous Audio Connection off in the tvOS
+    /// settings: with it on, tvOS wraps every output in Dolby MAT, so the engine detects it and decodes as
+    /// before. Off by default.
+    public var audioBitstreamPassthrough: Bool = false
+
+    /// tvOS, experimental, with `audioBitstreamPassthrough`: TrueHD and DTS-HD MA / HRA (DTS:X included)
+    /// go whole instead of decoded (TrueHD) or as their core (DTS). For an AV receiver on the Apple TV's
+    /// own HDMI output: TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, and a TV between
+    /// the two mixed them down to 5.1 on every setup tested. The renderer's queue does not pass eight
+    /// channels bit for bit, so TrueHD goes out through Remote IO, with the muted renderer as the clock
+    /// (AE#1302, see `docs/formats.md`). Where tvOS grants fewer than eight channels, TrueHD decodes as
+    /// before. Off by default.
+    public var audioBitstreamPassthroughLossless: Bool = false
+
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
     /// 2D as before). `.automatic` (default) keeps an MV-HEVC stream's second view and presents the frame
     /// packing a container declares; `.sideBySide` / `.overUnder` say what the file's name alone says (a
@@ -951,6 +966,27 @@ public struct LoadOptions: Sendable, Equatable {
     public var detourBlockBudgetSeconds: TimeInterval? = nil {
         didSet { if let v = detourBlockBudgetSeconds, !v.isFinite { detourBlockBudgetSeconds = nil } }
     }
+
+    /// How many bytes of the source's tail are fetched beside its head when it opens. nil (the default)
+    /// keeps 64 KB; a value is clamped to 64 KB...4 MB (`AVIOReader.tailPrefetchRange`).
+    ///
+    /// A Matroska file keeps its index (the Cues) behind the media, and the native path reads it before
+    /// it plans its segments. An index larger than the prefetch is one more round trip in series with the
+    /// start. An entry is about 20 to 30 bytes per keyframe, so 512 KB covers a three-hour film with a
+    /// keyframe every second. The cost is that many bytes on every open, whether or not the container
+    /// keeps anything there. A read that lands in the range waits for the fetch no longer than it does
+    /// today, then reconnects. Ignored for live and `sequentialOrigin`, which fetch no tail.
+    public var sourceTailPrefetchBytes: Int? = nil
+
+    /// Ask for only the first 4 MB of the source when a VOD load starts at a resume position. Default
+    /// false, which asks for the first 32 MB as a start from zero does.
+    ///
+    /// A resumed start reads the header and then seeks away. Seeking cancels the head request, and a
+    /// cancelled HTTP/1.1 body takes its connection with it, so the resume point pays a new handshake.
+    /// A bounded request ends by itself and leaves its connection for the seek. It costs one more request
+    /// when the open reads past 4 MB (a large `moov`, large attachments).
+    /// Ignored without a start position, for live, and for `heldSourceConnection`.
+    public var boundsResumedHeadFetch: Bool = false
 
     /// Extra wait after an eligible finalized window for `.fastZap` loopback live joins, in the hope of
     /// a deeper first window. Nil (default), zero, invalid or negative values serve as soon as the
@@ -1367,6 +1403,35 @@ public struct LoadOptions: Sendable, Equatable {
     /// remote server directly.
     public var forwardBufferSegments: Int?
 
+    /// How long the native loopback cuts a VOD segment, in seconds. nil (the default) keeps 4 s; a value
+    /// is clamped to 1...4 (`VODSegmentCut`).
+    ///
+    /// A start and a seek outside the buffer wait for whole segments, so on a high-bitrate source a
+    /// shorter cut is a shorter wait. It costs more segments and more loopback requests. A segment is
+    /// still never shorter than the source's keyframe interval, so a source cut on a longer GOP gains
+    /// nothing. Only a plan cut on the container's own keyframe index follows it: live, a source without
+    /// a usable index (the 4 s grid), an HLS or DASH source (its own boundaries) and a video transcode
+    /// keep their cut. The default `forwardBufferSegments` window grows with the shorter cut, so it
+    /// covers the same seconds; a count the host sets stays the count it set.
+    /// Ignored for `nativeRemoteHLS` and on the software path.
+    /// A non-finite value is stored as nil, since NaN would make two equal option sets compare unequal.
+    public var vodSegmentDuration: Double? = nil {
+        didSet { if let v = vodSegmentDuration, !v.isFinite { vodSegmentDuration = nil } }
+    }
+
+    /// Start a native VOD session, and continue after a seek, as soon as the buffer ahead is deep enough
+    /// and has filled faster than it plays, instead of waiting out AVPlayer's own estimate. Default
+    /// false.
+    ///
+    /// AVPlayer shows the first frame and then holds it until it trusts the link. This ends that hold
+    /// once 1.5 s is buffered and the landing has filled at 1.5 times the playing rate or faster
+    /// (`VODPromptStart`). A source that cannot keep that rate is left to AVPlayer, and so is a stall
+    /// later in playback. It never starts a session that is paused. The cost: a source that delivers
+    /// fast and then collapses within the first seconds stalls where it would have started later.
+    /// Loopback VOD only: ignored for live (`liveJoinStartsImmediately` is its counterpart),
+    /// `nativeRemoteHLS` and the software path.
+    public var vodStartsPromptly: Bool = false
+
     /// Optional temporary session-cache budget. Nil retains automatic sizing; zero keeps only the working window.
     public var sessionCacheByteBudget: Int? = nil
     /// Opt-in hard total for resident AND in-flight fMP4 bytes. Unlike retention, this is not raised to the old hard window.
@@ -1405,6 +1470,10 @@ public struct LoadOptions: Sendable, Equatable {
         copy.sourceDiagnosticsContext = nil
         copy.progressiveSegmentDelivery = true
         copy.autoplay = true
+        // None of these changes a byte of a segment. `vodSegmentDuration` does, and stays in the key.
+        copy.vodStartsPromptly = false
+        copy.sourceTailPrefetchBytes = nil
+        copy.boundsResumedHeadFetch = false
         return copy
     }
 
@@ -1497,6 +1566,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// H.264 and HEVC that play on the software path decode through libavcodec's VideoToolbox hwaccel
     /// instead of on the CPU. libavcodec keeps parsing the stream, so A53 captions, timestamps and the
     /// deinterlacer work as before; a stream VideoToolbox refuses is decoded in software. Default false.
+    /// A session that only the upscaler or the picture processing moved to the software path decodes
+    /// through VideoToolbox without it (Sodalite#276).
     public var softwarePathHardwareDecode: Bool = false
 
     /// AE#461: which decode path this session runs on when the host needs to overrule the engine's
@@ -1638,6 +1709,8 @@ public struct LoadOptions: Sendable, Equatable {
         liveJoinProfile: LiveJoinProfile = .fastZap,
         sourceOpenPolicy: SourceOpenPolicy = .init(),
         detourBlockBudgetSeconds: TimeInterval? = nil,
+        sourceTailPrefetchBytes: Int? = nil,
+        boundsResumedHeadFetch: Bool = false,
         liveStartupGraceSeconds: Double? = nil,
         liveStartupSingleSegmentMinimumSeconds: Double? = nil,
         liveEdgeCushionSeconds: Double? = nil,
@@ -1673,6 +1746,8 @@ public struct LoadOptions: Sendable, Equatable {
         externalSubtitles: [ExternalSubtitleTrack] = [],
         initialSubtitleTrackID: Int? = nil,
         forwardBufferSegments: Int? = nil,
+        vodSegmentDuration: Double? = nil,
+        vodStartsPromptly: Bool = false,
         sessionCacheByteBudget: Int? = nil,
         sessionCacheHardLimitBytes: Int? = nil,
         sessionCacheFreeReserveBytes: Int = 0,
@@ -1733,6 +1808,8 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveJoinProfile = liveJoinProfile
         self.sourceOpenPolicy = sourceOpenPolicy
         self.detourBlockBudgetSeconds = detourBlockBudgetSeconds.flatMap { $0.isFinite ? $0 : nil }
+        self.sourceTailPrefetchBytes = sourceTailPrefetchBytes
+        self.boundsResumedHeadFetch = boundsResumedHeadFetch
         self.liveStartupGraceSeconds = liveStartupGraceSeconds
         self.liveStartupSingleSegmentMinimumSeconds = liveStartupSingleSegmentMinimumSeconds
         self.liveEdgeCushionSeconds = liveEdgeCushionSeconds
@@ -1768,6 +1845,8 @@ public struct LoadOptions: Sendable, Equatable {
         self.externalSubtitles = externalSubtitles
         self.initialSubtitleTrackID = initialSubtitleTrackID
         self.forwardBufferSegments = forwardBufferSegments
+        self.vodSegmentDuration = vodSegmentDuration.flatMap { $0.isFinite ? $0 : nil }
+        self.vodStartsPromptly = vodStartsPromptly
         self.sessionCacheByteBudget = sessionCacheByteBudget
         self.sessionCacheHardLimitBytes = sessionCacheHardLimitBytes
         self.sessionCacheFreeReserveBytes = max(0, sessionCacheFreeReserveBytes)
@@ -2562,8 +2641,9 @@ func makeResamplerOutputLayout(_ channels: Int32, into layout: inout AVChannelLa
 /// The scaler the upscale stage runs (`LoadOptions.upscaleScaler`, AE#1039).
 public enum UpscaleScaler: Sendable, Hashable {
     /// Below 1080p, by size: SD (at most 1024x576) gets VideoToolbox low-latency super resolution where the
-    /// device and frame size allow it, then MetalFX spatial scaling to the target (SDR 8-bit); anything
-    /// larger gets `.lanczos` (SDR 8 or 10-bit, AE#1229). `UpscaleStatus.scaler` names the one that runs.
+    /// device and frame size allow it, then Lanczos-3 to the target (SDR 8-bit), and `.lanczos` alone where
+    /// no super-resolution factor fits; anything larger gets `.lanczos` (SDR 8 or 10-bit, AE#1229).
+    /// `UpscaleStatus.scaler` names the one that runs.
     case automatic
     /// A 2x line-art network for animation (Anime4K Upscale CNN S, half precision), then a bilinear
     /// resample to the target where 2x does not land on it. SDR 8 or 10-bit 4:2:0 up to 1920x1080.
@@ -2609,28 +2689,34 @@ public struct EWALanczosSettings: Sendable, Hashable {
 public struct UpscaleStatus: Sendable, Equatable {
     /// The decoded (coded) size the stage receives.
     public let sourceSize: CGSize
-    /// The VideoToolbox super-resolution factor, nil when no VideoToolbox pass runs (MetalFX alone, line
-    /// art, Lanczos; `scaler` says which).
+    /// The VideoToolbox super-resolution factor, nil when no VideoToolbox pass runs (line art, Lanczos;
+    /// `scaler` says which).
     public let mlScale: Float?
     /// The size the stage delivers: the source's display aspect fitted into the display.
     public let targetSize: CGSize
     /// Set when the stage switched itself off mid-session (repeated failures or a sustained overrun of
     /// the frame budget); frames are then delivered as decoded.
     public let disabledReason: String?
-    /// True once the stage dropped a step: MetalFX after a sustained overrun (the VideoToolbox output then
-    /// goes out at its own size, `targetSize`, with the source's pixel aspect), the VideoToolbox pass after
-    /// it kept failing (MetalFX alone, `mlScale` nil), or a line-art rung. Kept when it later disables.
+    /// True once the stage dropped a step: the VideoToolbox pass after a sustained overrun or after it kept
+    /// failing (Lanczos alone to the same target, `scaler` `.lanczos`, `mlScale` nil), a line-art rung, or
+    /// EWA. Kept when it later disables.
     public let degraded: Bool
     /// The scaler the stage runs (`LoadOptions.upscaleScaler`).
     public let scaler: UpscaleScaler
     /// The EWA settings a `.lanczos` stage runs (`LoadOptions.ewaLanczos`), nil for the separable Lanczos-3
     /// and every other scaler. nil again after EWA overran and fell back.
     public let ewaLanczos: EWALanczosSettings?
+    /// Set while the picture is zoomed (`AetherEngine.setFillPictureArea`) and the stage scales only the
+    /// visible part of it, normalized to the source picture, in one Lanczos-3 pass to the screen pixels it
+    /// covers. `scaler` then reads `.lanczos` and `targetSize` is that part's size on screen, whatever scaler
+    /// runs on the whole frame; both come back when the zoom ends. nil for the whole frame.
+    public let window: CGRect?
 
     init(plan: UpscalePlan, degraded: Bool = false, disabledReason: String? = nil) {
         sourceSize = CGSize(width: plan.sourceWidth, height: plan.sourceHeight)
         scaler = plan.scaler
         ewaLanczos = plan.ewa
+        window = plan.window?.normalized(toWidth: plan.sourceWidth, height: plan.sourceHeight)
         mlScale = plan.mlScale
         targetSize = CGSize(width: plan.targetWidth, height: plan.targetHeight)
         self.degraded = degraded
@@ -2652,14 +2738,16 @@ public struct UpscaleStatus: Sendable, Equatable {
                       degraded: current?.degraded ?? false,
                       scaler: current?.scaler ?? plan.scaler,
                       ewaLanczos: current.map(\.ewaLanczos) ?? plan.ewa,
+                      window: current?.window,
                       disabledReason: reason)
     }
 
     private init(sourceSize: CGSize, mlScale: Float?, targetSize: CGSize, degraded: Bool, scaler: UpscaleScaler,
-                 ewaLanczos: EWALanczosSettings?, disabledReason: String?) {
+                 ewaLanczos: EWALanczosSettings?, window: CGRect?, disabledReason: String?) {
         self.sourceSize = sourceSize
         self.scaler = scaler
         self.ewaLanczos = ewaLanczos
+        self.window = window
         self.mlScale = mlScale
         self.targetSize = targetSize
         self.degraded = degraded

@@ -49,7 +49,7 @@ Why each one:
 
 CI enforces the mechanical parts with `Scripts/check-test-hygiene.py`: no `try? await Task.sleep` and no `DispatchQueue.global().async` (or `asyncAfter`) under `Tests/`, and no `.timeLimit` under two minutes (a green run has hundreds of tests above 60 s; use `.minutes(3)`). A line that is a real exception says why, with `// hygiene: allow <reason>` on it.
 
-A suite or test with `.offCooperativePoolOneLane` needs a `.timeLimit` of at least five minutes, and the lint checks that too. Every suite with that trait shares one lane, and the time a case waits for it counts against its limit. A new GPU suite with three minutes timed out on CI while its first case was still waiting behind the other GPU suites (274 s in the queue).
+A suite or test with `.offCooperativePoolOneLane` needs a `.timeLimit` of at least ten minutes, and the lint checks that too. Every suite with that trait shares one lane, and the time a case waits for it counts against its limit. A new GPU suite with three minutes timed out on CI while its first case was still waiting behind the other GPU suites (274 s in the queue). Five minutes went the same way on 2026-12-12, when a test that only computes two numbers ran out at 332 s.
 
 The lane is for long CPU or GPU loops. A suite whose cases take milliseconds takes `.offCooperativePool` instead, which keeps it off the cooperative pool without the queue.
 
@@ -63,7 +63,7 @@ The same goes for a helper the test parks itself. A waiter on a background threa
 
 Some facts latch only when they are read, such as `HLSLiveIngestReader.joinIsSpent`. In the app the engine reads it while it serves the live playlist. A test with no client has to read it itself from the moment the session starts, on a thread of its own. The producer's no-cut watchdog (`HLSSegmentProducer.liveSourceStarvationTimeoutSeconds`, 35 s) ends a load that long after its last segment, and a fact read after that never comes true.
 
-Every suite needs a `.timeLimit`, on the suite or on each test. Without one, a hang is not reported as a failing test: the job runs into the 10 minute watchdog of `Scripts/ci-hang-watchdog.sh`, and only its stack sample names the test.
+Every suite needs a `.timeLimit`, on the suite or on each test. Without one, a hang is not reported as a failing test: the job runs into the 15 minute watchdog of `Scripts/ci-hang-watchdog.sh`, and only its stack sample names the test.
 
 ## Where playback bugs get fixed
 
