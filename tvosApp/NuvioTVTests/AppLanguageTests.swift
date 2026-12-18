@@ -373,4 +373,27 @@ final class AppLanguageTests: XCTestCase {
         )
         XCTAssertEqual(recap.monthlyBreakdown.first?.fullLabel, "Janvier")
     }
+
+    func testDetailsSeasonTabTitlesFollowAppLanguage() {
+        defer { L10n.reload(languageTag: nil) }
+
+        L10n.reload(languageTag: "fr")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "tt0944947", season: 1, seasonCount: 8), "Saison 1")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "tt0944947", season: 2, seasonCount: 8), "Saison 2")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "tt0944947", season: 0, seasonCount: 2), "Épisodes spéciaux")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "anilist:999999", season: 1, seasonCount: 1), "Épisodes")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "anilist:999999", season: 2, seasonCount: 2), "Partie 2")
+
+        L10n.reload(languageTag: "de")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "tt0944947", season: 3, seasonCount: 8), "Staffel 3")
+
+        L10n.reload(languageTag: "es")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "tt0944947", season: 4, seasonCount: 8), "Temporada 4")
+
+        L10n.reload(languageTag: "en")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "tt0944947", season: 1, seasonCount: 8), "Season 1")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "tt0944947", season: 0, seasonCount: 2), "Specials")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "anilist:999999", season: 1, seasonCount: 1), "Episodes")
+        XCTAssertEqual(DetailsScreen.seasonTitle(metaID: "anilist:999999", season: 2, seasonCount: 2), "Part 2")
+    }
 }

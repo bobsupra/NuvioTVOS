@@ -12593,15 +12593,7 @@ private struct TvDetailsEpisodes: View {
     }
 
     private func seasonTitle(_ season: Int) -> String {
-        // AniList titles name each tab after its AniList entry; the year is drawn apart.
-        if let label = AniListTitleIndex.tabLabel(metaID: meta.id, season: season) {
-            return label.name
-        }
-        if AnimeSource.isAnimeTitleID(meta.id) {
-            // AniList's entries aren't seasons.
-            return seasons.count > 1 ? "Part \(season)" : "Episodes"
-        }
-        return season <= 0 ? "Specials" : "Season \(season)"
+        DetailsScreen.seasonTitle(metaID: meta.id, season: season, seasonCount: seasons.count)
     }
 
     /// The year of an AniList tab, smaller and dimmer next to its name.
@@ -16294,5 +16286,23 @@ enum DetailsCreditLine {
         case (.writer, true):
             return L10n.format("details_credit_writers", fallback: "Writers: %@", list)
         }
+    }
+}
+
+extension DetailsScreen {
+    static func seasonTitle(metaID: String, season: Int, seasonCount: Int) -> String {
+        // AniList titles name each tab after its AniList entry; the year is drawn apart.
+        if let label = AniListTitleIndex.tabLabel(metaID: metaID, season: season) {
+            return label.name
+        }
+        if AnimeSource.isAnimeTitleID(metaID) {
+            // AniList's entries aren't seasons.
+            return seasonCount > 1
+                ? L10n.format("details_part_format", fallback: "Part %d", season)
+                : L10n.string("tmdb_episodes_title", fallback: "Episodes")
+        }
+        return season <= 0
+            ? L10n.string("details_season_specials", fallback: "Specials")
+            : L10n.format("season_number_format", fallback: "Season %d", season)
     }
 }
