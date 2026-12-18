@@ -7,6 +7,20 @@ import AetherEngine
 enum PlayerSubtitleLayoutMetrics {
     // Adds a little more clearance above the controls than the InSight tab gap.
     static let controlsVisibleLiftPoints: CGFloat = 272
+
+    /// Whether a placed text line moves up with the bottom lines while the controls show:
+    /// only one aligned to the bottom (`\an1`–`\an3`, or none) without a `\pos` anchor.
+    static func liftsWithBottomLines(_ placement: SubtitleTextPlacement) -> Bool {
+        guard placement.position == nil else { return false }
+        let alignment = (1...9).contains(placement.alignment ?? 2) ? (placement.alignment ?? 2) : 2
+        return alignment <= 3
+    }
+
+    /// Whether a picture subtitle (its normalized rect, y from the top) moves up with the
+    /// bottom lines: one centred in the lower half of the picture.
+    static func liftsWithBottomLines(_ imageRect: CGRect) -> Bool {
+        imageRect.midY >= 0.5
+    }
 }
 
 /// Host-rendered subtitle layer for Aether sessions.
@@ -35,6 +49,15 @@ struct PlayerSubtitleOverlay: View {
     private var isTopAligned: Bool { style.verticalAlignment.caseInsensitiveCompare("Top") == .orderedSame }
     private var controlsVisibleOffset: CGFloat {
         controlsVisible && !isTopAligned ? -PlayerSubtitleLayoutMetrics.controlsVisibleLiftPoints : 0
+    }
+    /// A placed line lifts with the bottom ones only when it sits at the bottom by its `\an`;
+    /// a line at the top or in the middle, or placed with `\pos` (a sign), stays, as libass does.
+    private func liftOffset(for placement: SubtitleTextPlacement) -> CGFloat {
+        PlayerSubtitleLayoutMetrics.liftsWithBottomLines(placement) ? controlsVisibleOffset : 0
+    }
+    /// A picture subtitle lifts when it is in the lower half of the picture.
+    private func liftOffset(for image: SubtitleImage) -> CGFloat {
+        PlayerSubtitleLayoutMetrics.liftsWithBottomLines(image.position) ? controlsVisibleOffset : 0
     }
     private var verticalOffset: CGFloat { CGFloat(style.subMarginY) }
     private var horizontalMargin: CGFloat { CGFloat(min(max(style.horizontalMargin, 0), 200)) }
@@ -129,17 +152,20 @@ struct PlayerSubtitleOverlay: View {
             let secondaryPlainTextIsTop = resolvedSecondary == .top
 
             ZStack {
-                // Bottom-lifted group: bitmaps, ASS renderers, placed cues, and bottom-aligned text.
+                // Lines at the bottom lift over the player controls; lines at the top stay, or
+                // they would go off the picture (`liftOffset`, and libass's line position).
                 ZStack {
                     ForEach(activeBitmapCues) { cue in
                         if case .image(let image) = cue.body {
                             bitmapCue(image, videoRect: videoRect)
+                                .offset(y: liftOffset(for: image))
                         }
                     }
 
                     ForEach(secondaryActiveBitmapCues) { cue in
                         if case .image(let image) = cue.body {
                             bitmapCue(image, videoRect: videoRect)
+                                .offset(y: liftOffset(for: image))
                         }
                     }
 
@@ -147,7 +173,9 @@ struct PlayerSubtitleOverlay: View {
                         ASSRenderedSubtitles(
                             renderer: renderer,
                             reloadSignal: playback.assReloadSignal,
-                            onCanvasSizeChanged: playback.onASSCanvasSizeChanged
+                            onCanvasSizeChanged: playback.onASSCanvasSizeChanged,
+                            bottomLift: -controlsVisibleOffset,
+                            onBottomLiftChanged: playback.onASSBottomLiftChanged
                         )
                         .id(ObjectIdentifier(renderer))
                         .frame(width: videoRect.width, height: videoRect.height)
@@ -172,6 +200,7 @@ struct PlayerSubtitleOverlay: View {
                                 ? verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
                                 : max(geo.size.height - verticalOffset, 1) / 2
                         )
+                        .offset(y: controlsVisibleOffset)
                     } else {
                         ForEach(placedTextCues) { cue in
                             if let placement = cue.placement {
@@ -184,6 +213,7 @@ struct PlayerSubtitleOverlay: View {
                                 }
                                 .frame(width: videoRect.width, height: videoRect.height)
                                 .position(x: videoRect.midX, y: videoRect.midY)
+                                .offset(y: liftOffset(for: placement))
                             }
                         }
 
@@ -224,13 +254,16 @@ struct PlayerSubtitleOverlay: View {
                                 ? verticalOffset + max(geo.size.height - verticalOffset, 1) / 2
                                 : max(geo.size.height - verticalOffset, 1) / 2
                         )
+                        .offset(y: controlsVisibleOffset)
                     }
 
                     if let secondaryRenderer = playback.secondaryASSRenderer {
                         ASSRenderedSubtitles(
                             renderer: secondaryRenderer,
                             reloadSignal: playback.secondaryASSReloadSignal,
-                            onCanvasSizeChanged: playback.onSecondaryASSCanvasSizeChanged
+                            onCanvasSizeChanged: playback.onSecondaryASSCanvasSizeChanged,
+                            bottomLift: -controlsVisibleOffset,
+                            onBottomLiftChanged: playback.onSecondaryASSBottomLiftChanged
                         )
                         .id(ObjectIdentifier(secondaryRenderer))
                         .frame(width: videoRect.width, height: videoRect.height)
@@ -248,6 +281,7 @@ struct PlayerSubtitleOverlay: View {
                                     }
                                     .frame(width: videoRect.width, height: videoRect.height)
                                     .position(x: videoRect.midX, y: videoRect.midY)
+                                    .offset(y: liftOffset(for: placement))
                                 }
                             }
                         }
@@ -265,10 +299,10 @@ struct PlayerSubtitleOverlay: View {
                                     x: videoRect.midX,
                                     y: max(geo.size.height - verticalOffset, 1) / 2
                                 )
+                                .offset(y: controlsVisibleOffset)
                         }
                     }
                 }
-                .offset(y: controlsVisibleOffset)
                 .animation(.easeInOut(duration: 0.22), value: controlsVisible)
 
                 // Top-pinned secondary plain text stays anchored to the top regardless of controls.

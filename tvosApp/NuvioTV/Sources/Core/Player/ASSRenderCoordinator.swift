@@ -78,6 +78,8 @@ final class ASSRenderCoordinator {
     /// The longest wait for a gap between lines before the prepared renderer takes over anyway.
     static let swapGapWait: CFTimeInterval = 8
     private var lastCanvas: (size: CGSize, scale: CGFloat)?
+    /// How far the bottom lines are lifted, in points, while the player controls cover them.
+    private var bottomLift: CGFloat = 0
     /// The last skip (a jump of the clock). For a moment after it, a frame asked for a time on
     /// the skip's other side (the picture not there yet) draws the skip's target instead.
     private var lastJump: (from: Double, to: Double, at: CFTimeInterval)?
@@ -120,6 +122,7 @@ final class ASSRenderCoordinator {
 
     func canvasDidChange(for changedRenderer: LibassSubtitleRenderer, size: CGSize, scale: CGFloat) {
         lastCanvas = (size, scale)
+        if bottomLift > 0 { applyLinePosition() }
         guard let renderer, renderer === changedRenderer else { return }
         let revision: Int
         if let inFlight = reloadInFlightRevision {
@@ -231,6 +234,32 @@ final class ASSRenderCoordinator {
         resetSnapshotCache()
     }
 
+    /// Lifts the bottom lines by `points` above the player controls (0: where the script puts
+    /// them). Lines at the top stay, so they don't go off the picture. Drawn at once, also
+    /// while paused.
+    func setBottomLift(_ points: CGFloat) {
+        let points = max(0, points)
+        guard bottomLift != points else { return }
+        bottomLift = points
+        applyLinePosition()
+        requestRender(at: currentPlaybackTime() - subtitleDelaySeconds)
+    }
+
+    /// libass's line position for a lift of `points` on a canvas `height` points tall.
+    nonisolated static func linePosition(lift points: CGFloat, canvasHeight height: CGFloat) -> Double {
+        guard points > 0, height > 1 else { return 0 }
+        return min(100, Double(points / height * 100))
+    }
+
+    private var linePosition: Double {
+        Self.linePosition(lift: bottomLift, canvasHeight: lastCanvas?.size.height ?? 0)
+    }
+
+    private func applyLinePosition() {
+        renderer?.setLinePosition(linePosition)
+        preparedRenderer?.setLinePosition(linePosition)
+    }
+
     /// Applied to the renderers in place; the next frame is drawn with it.
     func setDialogueFontScale(_ scale: Double?) {
         guard dialogueFontScale != scale else { return }
@@ -274,11 +303,13 @@ final class ASSRenderCoordinator {
     }
 
     private func makeRenderer(at directory: URL, fonts: [FontAttachment]) -> LibassSubtitleRenderer {
-        LibassSubtitleRenderer(
+        let renderer = LibassSubtitleRenderer(
             fontsDirectory: directory,
             fonts: fonts,
             dialogueFontScale: dialogueFontScale
         )
+        if bottomLift > 0 { renderer.setLinePosition(linePosition) }
+        return renderer
     }
 
     /// Loads the subtitles into `prepared` and draws one frame with it, off screen: the fonts and
