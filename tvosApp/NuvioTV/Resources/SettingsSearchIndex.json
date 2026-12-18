@@ -1205,6 +1205,12 @@
    "category": "Layout & Discovery",
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
+   "keywords": [
+    "particles",
+    "animation",
+    "remove animation",
+    "perish"
+   ],
    "kind": "toggle",
    "pages": [],
    "quickToggle": true,
@@ -3393,6 +3399,15 @@
    "category": "Integrations",
    "group": "surprise_me_group_ai",
    "groupText": "AI (optional)",
+   "keywords": [
+    "gemini",
+    "deepseek",
+    "openrouter",
+    "aimlapi",
+    "ai/ml",
+    "ai/ml api",
+    "llm"
+   ],
    "kind": "option",
    "pages": [
     "surpriseMe"
@@ -3490,6 +3505,15 @@
    "category": "Integrations",
    "group": "settings_assistant_group_ai",
    "groupText": "AI",
+   "keywords": [
+    "gemini",
+    "deepseek",
+    "openrouter",
+    "aimlapi",
+    "ai/ml",
+    "ai/ml api",
+    "llm"
+   ],
    "kind": "option",
    "pages": [
     "settingsAssistant"
@@ -4354,13 +4378,38 @@
    "group": "tvos_settings_player_audio_video",
    "groupText": "Player & Audio/Video",
    "keywords": [
+    "vod",
+    "quick start",
+    "fast start",
+    "seek",
+    "cues",
+    "mkv",
+    "prefetch",
+    "segment",
+    "aetherengine"
+   ],
+   "kind": "toggle",
+   "pages": [],
+   "subtitle": "tvos_settings_fast_vod_start_subtitle",
+   "subtitleText": "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only).",
+   "title": "tvos_settings_fast_vod_start",
+   "titleText": "Fast VOD Start & Seeking"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_player_audio_video",
+   "groupText": "Player & Audio/Video",
+   "keywords": [
     "hdr",
     "tone mapping",
     "loudness",
     "binaural",
     "atmos",
     "dts",
-    "earc"
+    "earc",
+    "bitstream",
+    "passthrough",
+    "deinterlace"
    ],
    "kind": "action",
    "pages": [],
@@ -5173,6 +5222,34 @@
    "category": "Playback",
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
+   "keywords": [
+    "spdif",
+    "iec 61937",
+    "iec61937",
+    "bitstream",
+    "passthrough",
+    "ac3",
+    "eac3",
+    "dts",
+    "dts-hd",
+    "truehd",
+    "avr",
+    "receiver",
+    "soundbar"
+   ],
+   "kind": "option",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "subtitle": "tvos_settings_hdmi_bitstream_passthrough_subtitle",
+   "subtitleText": "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed covers AC-3, E-AC-3 Atmos, and DTS core (works via TV/eARC); Lossless adds TrueHD and DTS-HD MA for AVRs connected directly to Apple TV. Applies next playback.",
+   "title": "tvos_settings_hdmi_bitstream_passthrough",
+   "titleText": "HDMI Bitstream Passthrough (Experimental)"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_audio_processing",
+   "groupText": "Audio Processing",
    "kind": "toggle",
    "pages": [
     "audioVideoProcessing"
@@ -5370,6 +5447,30 @@
    "subtitleText": "Requires tvOS 26+. Maps high-nit HDR10 masters to your TV's peak brightness and rewrites HDR10 metadata so the TV does not dim midtones. Skips Dolby Vision and HDR10+; uses software output (E-AC-3 Atmos plays as surround bed). Applies next playback.",
    "title": "tvos_settings_hdr10_tone_mapping",
    "titleText": "HDR10 Tone Mapping (BT.2390)"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_video_processing",
+   "groupText": "Video Processing",
+   "keywords": [
+    "decomb",
+    "bwdecomb",
+    "bwdif",
+    "1080i",
+    "480i",
+    "iptv",
+    "interlaced",
+    "weave",
+    "deinterlace"
+   ],
+   "kind": "toggle",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "subtitle": "tvos_settings_progressive_deinterlacing_subtitle",
+   "subtitleText": "Weaves progressive frames carried inside 1080i or 480i interlaced streams to keep full vertical detail on A14+ Apple TVs, while still deinterlacing true motion. Applies next playback.",
+   "title": "tvos_settings_progressive_deinterlacing",
+   "titleText": "Progressive-Aware Deinterlacing"
   },
   {
    "category": "Playback",
@@ -6345,6 +6446,11 @@
    "category": "Integrations",
    "group": "jellyfin_group_title",
    "groupText": "Jellyfin",
+   "keywords": [
+    "jellyfin",
+    "home row",
+    "hide row"
+   ],
    "kind": "toggle",
    "pages": [],
    "quickToggle": true,
@@ -6359,6 +6465,11 @@
    "category": "Integrations",
    "group": "emby_group_title",
    "groupText": "Emby",
+   "keywords": [
+    "emby",
+    "home row",
+    "hide row"
+   ],
    "kind": "toggle",
    "pages": [],
    "quickToggle": true,
@@ -7016,6 +7127,14 @@
    "category": "Layout & Discovery",
    "group": "tvos_settings_home_catalogs",
    "groupText": "Home Catalogs",
+   "keywords": [
+    "hide addons",
+    "hide add-ons",
+    "local only",
+    "libraries only",
+    "only my libraries",
+    "addon catalogs"
+   ],
    "kind": "toggle",
    "pages": [
     "homeCatalogOrder"
