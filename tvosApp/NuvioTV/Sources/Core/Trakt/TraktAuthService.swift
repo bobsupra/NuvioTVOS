@@ -1659,6 +1659,20 @@ final class TraktAuthService {
         }
     }
 
+    fileprivate func authorizedPostResult<T: Decodable, Body: Encodable>(
+        path: String,
+        body: Body
+    ) async throws -> HTTPResult<T> {
+        guard await refreshTokenIfNeeded() else {
+            throw TraktServiceError.message("Not authenticated with Trakt.")
+        }
+        return try await postResult(
+            path: path,
+            body: body,
+            authorized: true
+        )
+    }
+
     func authorizedPost<T: Decodable, Body: Encodable>(path: String, body: Body) async throws -> T {
         guard await refreshTokenIfNeeded() else {
             throw TraktServiceError.message("Not authenticated with Trakt.")
@@ -3778,6 +3792,60 @@ struct TraktHistoryService {
         case uncertain
     }
 
+    private struct CompletionRetryState: Codable, Equatable {
+        var attemptCount: Int = 0
+        var authoritativeAbsentCount: Int = 0
+        var nextAttemptAt: Date?
+    }
+
+    private static let completionRetryDirectory = "TraktPlaybackRetryState"
+    private static let maxAuthoritativeAbsentAttempts = 5
+
+    private static func completionRetryKey(profileId: String?, accountID: String) -> String {
+        let scope = profileId.flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+        return "trakt.completion.retry.\(scope).\(accountID.lowercased())"
+    }
+
+    private static func loadCompletionRetryStates(
+        profileId: String?,
+        accountID: String
+    ) -> [String: CompletionRetryState] {
+        guard let data = LargePayloadStore.read(
+            key: completionRetryKey(profileId: profileId, accountID: accountID),
+            directory: completionRetryDirectory
+        ) else {
+            return [:]
+        }
+        return (try? JSONDecoder().decode([String: CompletionRetryState].self, from: data)) ?? [:]
+    }
+
+    private static func saveCompletionRetryStates(
+        _ states: [String: CompletionRetryState],
+        profileId: String?,
+        accountID: String
+    ) {
+        let key = completionRetryKey(profileId: profileId, accountID: accountID)
+        if states.isEmpty {
+            LargePayloadStore.remove(key: key, directory: completionRetryDirectory)
+            return
+        }
+        guard let data = try? JSONEncoder().encode(states) else { return }
+        LargePayloadStore.write(data, key: key, directory: completionRetryDirectory)
+    }
+
+    private static func completionBackoffDelay(for attemptCount: Int) -> TimeInterval {
+        // Keep the first retry immediate so transient lost-response confirmations
+        // can complete on the very next flush; back off exponentially afterwards.
+        guard attemptCount >= 2 else { return 0 }
+        let exponent = min(attemptCount - 2, 8)
+        return min(900.0, 5.0 * pow(2.0, Double(exponent)))
+    }
+
+    private enum PlaybackCompletionUploadResult {
+        case acknowledged(didAddToTrakt: Bool)
+        case retry(authoritativeAbsent: Bool)
+    }
+
     @MainActor
     private static func isCurrentTraktAccount(
         store: UserDefaults,
@@ -3837,7 +3905,25 @@ struct TraktHistoryService {
         var sentToTrakt = false
         var unresolvedWrites: [PendingHistoryWrite] = []
         let drainStartedAt = Date()
+        var completionRetryStates = loadCompletionRetryStates(
+            profileId: profileId,
+            accountID: expectedAccountID
+        )
+        let activeCompletionIDs = Set(
+            completions
+                .filter { $0.accountID == expectedAccountID }
+                .map(\.completionID)
+        )
+        let initialRetryStates = completionRetryStates
+        completionRetryStates = completionRetryStates.filter { activeCompletionIDs.contains($0.key) }
         defer {
+            if completionRetryStates != initialRetryStates {
+                saveCompletionRetryStates(
+                    completionRetryStates,
+                    profileId: profileId,
+                    accountID: expectedAccountID
+                )
+            }
             if sentToTrakt {
                 NotificationCenter.default.post(
                     name: TraktSettingsStore.continueWatchingChangedNotification,
@@ -3861,6 +3947,12 @@ struct TraktHistoryService {
             }
             if case .libraryMutation(let mutation) = write,
                (mutation.nextAttemptAt ?? .distantPast) > drainStartedAt {
+                unresolvedWrites.append(write)
+                continue
+            }
+            if case .completion(let completion) = write,
+               let nextAttemptAt = completionRetryStates[completion.completionID]?.nextAttemptAt,
+               nextAttemptAt > drainStartedAt {
                 unresolvedWrites.append(write)
                 continue
             }
@@ -3905,9 +3997,10 @@ struct TraktHistoryService {
                         accountID: expectedAccountID,
                         profileId: profileId
                     ) else { return false }
+                    completionRetryStates.removeValue(forKey: completion.completionID)
                     continue
                 }
-                let uploaded = await uploadPlaybackCompletion(
+                let outcome = await uploadPlaybackCompletion(
                     completion,
                     using: service,
                     store: store,
@@ -3919,12 +4012,41 @@ struct TraktHistoryService {
                     profileId: profileId,
                     expectedAccountID: expectedAccountID
                 ) else { return false }
-                guard uploaded else {
+                switch outcome {
+                case .acknowledged(let didAddToTrakt):
+                    completionRetryStates.removeValue(forKey: completion.completionID)
+                    if didAddToTrakt {
+                        sentToTrakt = true
+                    }
+                case .retry(let authoritativeAbsent):
                     guard !Task.isCancelled else { return false }
+                    var state = completionRetryStates[completion.completionID] ?? CompletionRetryState()
+                    state.attemptCount += 1
+                    if authoritativeAbsent {
+                        state.authoritativeAbsentCount += 1
+                    }
+                    // When Trakt repeatedly returns 2xx to the POST yet an authoritative
+                    // 200 history lookup still finds no row for that minute, evict the
+                    // completion after bounded attempts so it cannot loop forever or
+                    // keep blocking overlapping writes for that episode. Transient
+                    // network/server failures keep retrying with backoff so offline
+                    // history is never dropped.
+                    if state.authoritativeAbsentCount >= maxAuthoritativeAbsentAttempts {
+                        if WatchedStore.acknowledgePlaybackCompletion(
+                            completionID: completion.completionID,
+                            provider: .trakt,
+                            accountID: expectedAccountID,
+                            profileId: profileId
+                        ) {
+                            completionRetryStates.removeValue(forKey: completion.completionID)
+                            continue
+                        }
+                    }
+                    let delay = completionBackoffDelay(for: state.attemptCount)
+                    state.nextAttemptAt = delay > 0 ? Date().addingTimeInterval(delay) : nil
+                    completionRetryStates[completion.completionID] = state
                     unresolvedWrites.append(write)
-                    continue
                 }
-                sentToTrakt = true
 
             case .libraryMutation(let mutation):
                 let uploaded = await uploadLibraryMutation(mutation, using: service)
@@ -4024,54 +4146,92 @@ struct TraktHistoryService {
         store: UserDefaults,
         profileId: String?,
         expectedAccountID: String
-    ) async -> Bool {
+    ) async -> PlaybackCompletionUploadResult {
         guard completion.accountID == expectedAccountID,
               isCurrentTraktAccount(store: store, profileId: profileId, expectedAccountID: expectedAccountID) else {
-            return false
+            return .retry(authoritativeAbsent: false)
         }
         let preflight = await exactHistoryLookup(for: completion, using: service)
         guard isCurrentTraktAccount(store: store, profileId: profileId, expectedAccountID: expectedAccountID) else {
-            return false
+            return .retry(authoritativeAbsent: false)
         }
         switch preflight {
         case .found:
-            return WatchedStore.acknowledgePlaybackCompletion(
+            let acked = WatchedStore.acknowledgePlaybackCompletion(
                 completionID: completion.completionID,
                 provider: .trakt,
                 accountID: expectedAccountID,
                 profileId: profileId
             )
+            return acked ? .acknowledged(didAddToTrakt: true) : .retry(authoritativeAbsent: false)
         case .uncertain:
-            return false
+            return .retry(authoritativeAbsent: false)
         case .absent:
             guard let request = mutation(
                 for: completion.meta,
                 season: completion.season,
                 episodes: completion.episode.map { [$0] } ?? [],
                 watchedAt: minuteISO8601(completion.watchedAt)
-            ) else { return false }
-            // A POST can succeed on Trakt while its response is lost. Always
-            // verify the exact minute and identity before acknowledging.
-            try? await service.authorizedPostEmpty(path: "sync/history", body: request)
-            guard isCurrentTraktAccount(
-                store: store,
-                profileId: profileId,
-                expectedAccountID: expectedAccountID
-            ) else { return false }
-            guard await exactHistoryLookup(for: completion, using: service) == .found else {
-                return false
-            }
-            guard isCurrentTraktAccount(
-                store: store,
-                profileId: profileId,
-                expectedAccountID: expectedAccountID
-            ) else { return false }
-            return WatchedStore.acknowledgePlaybackCompletion(
-                completionID: completion.completionID,
-                provider: .trakt,
-                accountID: expectedAccountID,
-                profileId: profileId
+            ) else { return .retry(authoritativeAbsent: false) }
+            // Inspect the POST body when Trakt returns one so an explicit
+            // `added >= 1` acknowledgement clears immediately (avoiding duplicate
+            // plays if the follow-up history GET lags or misses the minute) and
+            // an explicit `not_found` rejection drops immediately instead of
+            // looping forever. Empty 2xx bodies and lost/failed responses still
+            // verify through `exactHistoryLookup`.
+            let postResult: HTTPResult<TraktHistoryWriteResponseDTO>? = try? await service.authorizedPostResult(
+                path: "sync/history",
+                body: request
             )
+            guard isCurrentTraktAccount(
+                store: store,
+                profileId: profileId,
+                expectedAccountID: expectedAccountID
+            ) else { return .retry(authoritativeAbsent: false) }
+
+            let postSucceededWith2xx = postResult.map { (200..<300).contains($0.statusCode) } ?? false
+            if let response = postResult,
+               (200..<300).contains(response.statusCode),
+               let payload = response.value,
+               payload.itemErrors.orEmpty.isEmpty {
+                let addedTotal = payload.added?.total ?? 0
+                let notFoundTotal = payload.notFound?.total ?? 0
+                if notFoundTotal == 0, addedTotal > 0 {
+                    let acked = WatchedStore.acknowledgePlaybackCompletion(
+                        completionID: completion.completionID,
+                        provider: .trakt,
+                        accountID: expectedAccountID,
+                        profileId: profileId
+                    )
+                    return acked ? .acknowledged(didAddToTrakt: true) : .retry(authoritativeAbsent: false)
+                }
+                if addedTotal == 0, notFoundTotal > 0 {
+                    let acked = WatchedStore.acknowledgePlaybackCompletion(
+                        completionID: completion.completionID,
+                        provider: .trakt,
+                        accountID: expectedAccountID,
+                        profileId: profileId
+                    )
+                    return acked ? .acknowledged(didAddToTrakt: false) : .retry(authoritativeAbsent: false)
+                }
+            }
+
+            let postflight = await exactHistoryLookup(for: completion, using: service)
+            guard isCurrentTraktAccount(
+                store: store,
+                profileId: profileId,
+                expectedAccountID: expectedAccountID
+            ) else { return .retry(authoritativeAbsent: false) }
+            if postflight == .found {
+                let acked = WatchedStore.acknowledgePlaybackCompletion(
+                    completionID: completion.completionID,
+                    provider: .trakt,
+                    accountID: expectedAccountID,
+                    profileId: profileId
+                )
+                return acked ? .acknowledged(didAddToTrakt: true) : .retry(authoritativeAbsent: false)
+            }
+            return .retry(authoritativeAbsent: postSucceededWith2xx && postflight == .absent)
         }
     }
 

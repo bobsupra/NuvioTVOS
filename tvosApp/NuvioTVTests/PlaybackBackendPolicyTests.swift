@@ -5963,6 +5963,279 @@ final class TraktCompletionHistoryTests: XCTestCase {
         XCTAssertEqual(mock.postedIMDbIDs, ["tt7654321"])
     }
 
+    @MainActor
+    func testPlaybackCompletionAcknowledgesOnAddedResponseEvenWhenHistoryGetIsEmpty() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt31938062",
+            name: "Dexter: Resurrection",
+            imdbId: "tt31938062",
+            type: "series",
+            year: 2025
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 2,
+            episode: 7,
+            completionID: "dexter-added-body",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        var postCount = 0
+        var getCount = 0
+        TraktHistoryURLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET", path == "/users/me/history/episodes" {
+                getCount += 1
+                return TraktStubReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json", "x-pagination-page-count": "0"],
+                    data: Data("[]".utf8)
+                )
+            }
+            if request.httpMethod == "POST", path == "/sync/history" {
+                postCount += 1
+                let body = #"{"added":{"movies":0,"episodes":1},"not_found":{"movies":[],"shows":[],"seasons":[],"episodes":[]}}"#
+                return TraktStubReply(
+                    statusCode: 201,
+                    headers: ["Content-Type": "application/json"],
+                    data: Data(body.utf8)
+                )
+            }
+            throw URLError(.unsupportedURL)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        var reloaded = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: TraktSettingsStore.continueWatchingChangedNotification,
+            object: nil,
+            queue: nil
+        ) { _ in reloaded = true }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertTrue(flushed)
+        XCTAssertTrue(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).isEmpty)
+        XCTAssertEqual(postCount, 1)
+        XCTAssertEqual(getCount, 1, "Explicit added=1 body should skip follow-up GET so indexing lag cannot retain or duplicate")
+        XCTAssertTrue(reloaded)
+    }
+
+    @MainActor
+    func testPlaybackCompletionDropsOnNotFoundResponseWithoutRetryingOrReloading() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt31938062",
+            name: "Dexter: Resurrection",
+            imdbId: "tt31938062",
+            type: "series",
+            year: 2025
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 2,
+            episode: 7,
+            completionID: "dexter-not-found",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        var postCount = 0
+        TraktHistoryURLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET", path == "/users/me/history/episodes" {
+                return TraktStubReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json", "x-pagination-page-count": "0"],
+                    data: Data("[]".utf8)
+                )
+            }
+            if request.httpMethod == "POST", path == "/sync/history" {
+                postCount += 1
+                let body = #"{"added":{"movies":0,"episodes":0},"not_found":{"movies":[],"shows":[],"seasons":[],"episodes":[{"ids":{"imdb":"tt31938062"}}]}}"#
+                return TraktStubReply(
+                    statusCode: 201,
+                    headers: ["Content-Type": "application/json"],
+                    data: Data(body.utf8)
+                )
+            }
+            throw URLError(.unsupportedURL)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        var reloaded = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: TraktSettingsStore.continueWatchingChangedNotification,
+            object: nil,
+            queue: nil
+        ) { _ in reloaded = true }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertTrue(flushed)
+        XCTAssertTrue(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).isEmpty)
+        XCTAssertEqual(postCount, 1)
+        XCTAssertFalse(reloaded, "not_found did not add anything to Trakt")
+    }
+
+    @MainActor
+    func testPlaybackCompletionWithEmptyPostAndAbsentLookupBacksOffAfterFirstRetry() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt31938062",
+            name: "Dexter: Resurrection",
+            imdbId: "tt31938062",
+            type: "series",
+            year: 2025
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 2,
+            episode: 7,
+            completionID: "dexter-absent-backoff",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        var postCount = 0
+        TraktHistoryURLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET", path == "/users/me/history/episodes" {
+                return TraktStubReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json", "x-pagination-page-count": "0"],
+                    data: Data("[]".utf8)
+                )
+            }
+            if request.httpMethod == "POST", path == "/sync/history" {
+                postCount += 1
+                return TraktStubReply(statusCode: 201, headers: [:], data: Data())
+            }
+            throw URLError(.unsupportedURL)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let first = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+        XCTAssertFalse(first)
+        XCTAssertEqual(postCount, 1)
+
+        // First retry stays immediate to preserve lost-response confirmation behavior.
+        let second = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+        XCTAssertFalse(second)
+        XCTAssertEqual(postCount, 2)
+
+        // Subsequent immediate flush is held by exponential backoff without re-POSTing.
+        let third = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+        XCTAssertFalse(third)
+        XCTAssertEqual(postCount, 2)
+    }
+
+    @MainActor
+    func testPlaybackCompletionWithItemErrorsIsNotDroppedOrAcknowledged() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt31938062",
+            name: "Dexter: Resurrection",
+            imdbId: "tt31938062",
+            type: "series",
+            year: 2025
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 2,
+            episode: 7,
+            completionID: "dexter-item-error",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        TraktHistoryURLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET", path == "/users/me/history/episodes" {
+                return TraktStubReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json", "x-pagination-page-count": "0"],
+                    data: Data("[]".utf8)
+                )
+            }
+            if request.httpMethod == "POST", path == "/sync/history" {
+                let body = #"{"added":{"movies":0,"episodes":1},"not_found":{"movies":[],"shows":[],"seasons":[],"episodes":[]},"item_errors":[{"code":"conflict","message":"temporary"}]}"#
+                return TraktStubReply(
+                    statusCode: 201,
+                    headers: ["Content-Type": "application/json"],
+                    data: Data(body.utf8)
+                )
+            }
+            throw URLError(.unsupportedURL)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertFalse(flushed)
+        XCTAssertEqual(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).count, 1)
+    }
+
     /// The same for marks made by hand, such as Mark as watched.
     @MainActor
     func testMarkBehindOneTraktCannotIdentifyIsSentByItsPrefixedIMDbID() async throws {
