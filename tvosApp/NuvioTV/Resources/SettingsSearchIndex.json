@@ -1152,6 +1152,15 @@
    "category": "Layout & Discovery",
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
+   "kind": "option",
+   "pages": [],
+   "title": "layout_cw_click_action",
+   "titleText": "On Select"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "layout_section_continue_watching",
+   "groupText": "Continue Watching",
    "kind": "toggle",
    "pages": [],
    "quickToggle": true,

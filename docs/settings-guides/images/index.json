@@ -55,6 +55,7 @@
   "jellyfin_sync_automatically": "integrations-edit-server-library-sync-sync-automatically.jpg",
   "jellyfin_sync_automatically;group=jellyfin_sync_group_title;page=;editor=jellyfin_edit_server;focus=jellyfin_group_title": "integrations-edit-server-library-sync-sync-automatically.jpg",
   "layout_ambient_mode": "layout-discovery-home-layout-ambient-mode.jpg",
+  "layout_cw_click_action": "layout-discovery-continue-watching-on-select.jpg",
   "layout_cw_landscape": "layout-discovery-continue-watching-landscape-cards.jpg",
   "layout_cw_sort_mode": "layout-discovery-continue-watching-sort-order.jpg",
   "layout_dissolve_removed_cards": "appearance-nuvio-android-tv-styling-continue-watching-perish-animation.jpg",

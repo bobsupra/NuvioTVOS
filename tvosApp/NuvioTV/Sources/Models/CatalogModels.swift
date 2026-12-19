@@ -3901,6 +3901,57 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// What selecting a Continue Watching card opens, as Android's "On Select" setting.
+/// The default keeps the earlier behavior: an episode that has not aired yet opens
+/// Details, and everything else plays.
+enum ContinueWatchingSelectAction: String, CaseIterable {
+    case stream = "Open Stream"
+    case details = "Open Details"
+    case detailsForUpcoming = "Details for Upcoming Only"
+
+    static let defaultAction = ContinueWatchingSelectAction.detailsForUpcoming
+
+    static func stored(_ raw: String?) -> ContinueWatchingSelectAction {
+        raw.flatMap(ContinueWatchingSelectAction.init(rawValue:)) ?? defaultAction
+    }
+
+    static func current(in store: UserDefaults = ProfileSettings.current) -> ContinueWatchingSelectAction {
+        stored(store.string(forKey: SettingsKey.continueWatchingSelectAction))
+    }
+
+    /// True when selecting `item` should open its Details page instead of playing it.
+    func opensDetails(for item: ContinueWatchingItem) -> Bool {
+        switch self {
+        case .stream: return false
+        case .details: return true
+        case .detailsForUpcoming: return ContinueWatchingSortPolicy.isUpcomingItem(item)
+        }
+    }
+
+    var localizedTitle: String {
+        switch self {
+        case .stream: return L10n.string("layout_cw_click_stream", fallback: "Open Stream")
+        case .details: return L10n.string("layout_cw_click_details", fallback: "Open Details")
+        case .detailsForUpcoming:
+            return L10n.string("layout_cw_click_details_upcoming", fallback: "Details for Upcoming Only")
+        }
+    }
+
+    var localizedDescription: String {
+        switch self {
+        case .stream:
+            return L10n.string("layout_cw_click_stream_desc", fallback: "Pick a source or resume playback")
+        case .details:
+            return L10n.string("layout_cw_click_details_desc", fallback: "Open the details page of the title")
+        case .detailsForUpcoming:
+            return L10n.string(
+                "layout_cw_click_details_upcoming_desc",
+                fallback: "Open details for episodes that have not aired yet, the stream for the rest"
+            )
+        }
+    }
+}
+
 /// Orders the Continue Watching row.
 ///
 /// Every recency comparison here reads `recencySortDate` rather than

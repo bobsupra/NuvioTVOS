@@ -247,6 +247,7 @@ enum SettingsKey {
     static let continueWatchingVisible = "nuvio.tv.settings.layout.continueWatchingVisible"
     static let continueWatchingLandscape = "nuvio.tv.settings.layout.continueWatchingLandscape"
     static let continueWatchingSort = "nuvio.tv.settings.layout.continueWatchingSort"
+    static let continueWatchingSelectAction = "nuvio.tv.settings.layout.continueWatchingSelectAction"
     static let upNextFromFurthestEpisode = "nuvio.tv.settings.layout.upNextFromFurthestEpisode"
     static let showUnairedNextUp = "nuvio.tv.settings.layout.showUnairedNextUp"
     static let continueWatchingEpisodeRatings = "nuvio.tv.settings.layout.continueWatchingEpisodeRatings"
@@ -595,7 +596,7 @@ enum SettingsKey {
         homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
         searchStyle, preferAddonArtworkInSearch,
         homeAddonCatalogsVisible,
-        continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
+        continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, continueWatchingSelectAction, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
         showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, settingsAssistantProvider, settingsAssistantModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
         cardCornerRadius, cardSize, liquidGlassCards,
         hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsFocusedButtonTitle, detailsShowPoster, detailsShowParentalGuide,
@@ -7694,6 +7695,8 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
     @AppStorage(SettingsKey.continueWatchingLandscape) private var continueWatchingLandscape = false
     @AppStorage(SettingsKey.continueWatchingSort) private var continueWatchingSort = "Default"
+    @AppStorage(SettingsKey.continueWatchingSelectAction) private var continueWatchingSelectAction =
+        ContinueWatchingSelectAction.defaultAction.rawValue
     @AppStorage(SettingsKey.upNextFromFurthestEpisode) private var upNextFromFurthestEpisode = true
     @AppStorage(SettingsKey.showUnairedNextUp) private var showUnairedNextUp = true
     @AppStorage(SettingsKey.continueWatchingEpisodeRatings) private var continueWatchingEpisodeRatings = AddonRatingsService.defaultEpisodeRatingsOption
@@ -8025,6 +8028,17 @@ private struct LayoutDiscoverySettingsView: View {
                     NotificationCenter.default.post(name: TraktSettingsStore.continueWatchingChangedNotification, object: nil)
                     NotificationCenter.default.post(name: ContinueWatchingStore.changedNotification, object: nil)
                 }
+
+                SettingsOptionRow(
+                    title: L10n.string("layout_cw_click_action", fallback: "On Select"),
+                    subtitle: ContinueWatchingSelectAction.stored(continueWatchingSelectAction).localizedDescription,
+                    selection: $continueWatchingSelectAction,
+                    options: ContinueWatchingSelectAction.allCases.map(\.rawValue),
+                    accentColor: accentColor,
+                    optionLabel: { ContinueWatchingSelectAction.stored($0).localizedTitle }
+                )
+                .opacity(continueWatchingVisible ? 1 : 0.46)
+                .disabled(!continueWatchingVisible)
 
                 SettingsToggleRow(
                     title: L10n.string(

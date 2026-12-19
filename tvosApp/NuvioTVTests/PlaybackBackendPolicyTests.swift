@@ -8881,6 +8881,43 @@ final class ContinueWatchingDismissStoreTests: XCTestCase {
         )
     }
 
+    func testContinueWatchingSelectActionPicksDetailsOrStream() {
+        let upcoming = makeSortItem(
+            id: "upcoming",
+            lastWatchedAt: Date(),
+            released: isoDay(daysFromToday: 3),
+            isUpNext: true
+        )
+        let airedNextUp = makeSortItem(
+            id: "aired",
+            lastWatchedAt: Date(),
+            released: isoDay(daysAgo: 3),
+            isUpNext: true
+        )
+        let inProgress = makeSortItem(id: "resume", lastWatchedAt: Date())
+
+        func opensDetails(_ action: ContinueWatchingSelectAction) -> [Bool] {
+            [upcoming, airedNextUp, inProgress].map { action.opensDetails(for: $0) }
+        }
+        XCTAssertEqual(opensDetails(.stream), [false, false, false])
+        XCTAssertEqual(opensDetails(.details), [true, true, true])
+        XCTAssertEqual(opensDetails(.detailsForUpcoming), [true, false, false])
+    }
+
+    func testContinueWatchingSelectActionDefaultsToDetailsForUpcoming() {
+        XCTAssertEqual(ContinueWatchingSelectAction.stored(nil), .detailsForUpcoming)
+        XCTAssertEqual(ContinueWatchingSelectAction.stored("bogus"), .detailsForUpcoming)
+        XCTAssertEqual(ContinueWatchingSelectAction.stored("Open Details"), .details)
+        XCTAssertEqual(ContinueWatchingSelectAction.stored("Open Stream"), .stream)
+
+        let suite = "ContinueWatchingSelectActionTests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(ContinueWatchingSelectAction.current(in: defaults), .detailsForUpcoming)
+        defaults.set("Open Details", forKey: SettingsKey.continueWatchingSelectAction)
+        XCTAssertEqual(ContinueWatchingSelectAction.current(in: defaults), .details)
+    }
+
     func testContinueWatchingReleaseSortUsesExactReleaseDate() {
         let older = ContinueWatchingItem(
             meta: makeDatedMeta(id: "older", released: "2026-02-01"),

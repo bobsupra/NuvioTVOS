@@ -10349,11 +10349,12 @@ struct TVHomeView: View {
                                     if isCalendarToday {
                                         openCalendarTodayCard(meta, restoreCardID: cardKey)
                                     } else if let item = continueWatchingByMetaId[meta.id] {
-                                        if item.isUpNextEntry && !item.hasAired && !item.isAiringToday {
+                                        if ContinueWatchingSelectAction.current().opensDetails(for: item) {
                                             navigateToDetailsFromHome(
                                                 id: meta.id,
                                                 type: meta.type,
-                                                restoreCardID: cardKey
+                                                restoreCardID: cardKey,
+                                                preserveCollectionOrigin: !ContinueWatchingSortPolicy.isUpcomingItem(item)
                                             )
                                         } else {
                                             prepareForOverlayPresentation(restoreCardID: cardKey)
@@ -12235,11 +12236,12 @@ struct TVHomeView: View {
                     } else if (section.id == TVHomeSection.continueWatchingId || section.id == TVHomeSection.upcomingId),
                         let item = continueWatchingByMetaId[meta.id]
                     {
-                        if item.isUpNextEntry && !item.hasAired && !item.isAiringToday {
+                        if ContinueWatchingSelectAction.current().opensDetails(for: item) {
                             navigateToDetailsFromHome(
                                 id: meta.id,
                                 type: meta.type,
-                                restoreCardID: cardKey
+                                restoreCardID: cardKey,
+                                preserveCollectionOrigin: !ContinueWatchingSortPolicy.isUpcomingItem(item)
                             )
                         } else {
                             prepareForOverlayPresentation(restoreCardID: cardKey)
