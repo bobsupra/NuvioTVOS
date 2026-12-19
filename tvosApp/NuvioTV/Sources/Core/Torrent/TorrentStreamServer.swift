@@ -372,9 +372,9 @@ private actor BufferedConnectionReader {
             let result = await task.value
             switch result {
             case .success(let chunk):
-                await self.consumeReceive(task, chunk: chunk)
+                self.consumeReceive(task, chunk: chunk)
             case .failure:
-                await self.markReceiveFailed(task)
+                self.markReceiveFailed(task)
                 latch.markClosed()
             }
         }
