@@ -1579,25 +1579,41 @@ struct DetailsScreen: View {
             let alternatePool = automated
                 ? automaticStreamCandidates(meta: meta, episode: activeRequestedEpisode)
                 : viewModel.uiState.streams
-            let candidates = [stream] + usenetAlternates(after: stream, in: alternatePool)
+            let autoFallbackEnabled = UsenetSettings.autoFallback()
+            let fallbackSession = UsenetFallbackSession(
+                selected: stream,
+                orderedStreams: alternatePool,
+                maxAttempts: autoFallbackEnabled ? UsenetFallbackSession.defaultMaxAttempts : 2,
+                isEnabled: { autoFallbackEnabled ? UsenetSettings.autoFallback() : true },
+                isUnplayable: { $0.unavailabilityReason != nil || UsenetAvailabilityChecker.shared.isIncomplete($0) }
+            )
             Task { @MainActor in
                 var lastError: Error = UsenetError.noPlayableFile
-                for (position, candidate) in candidates.enumerated() {
-                    guard let raw = candidate.directURL, let url = URL(string: raw),
-                          let spec = UsenetStreamSpec(url: url) else { continue }
+                var candidate: NuvioStream? = stream
+                var position = 0
+                while let activeCandidate = candidate {
+                    defer { position += 1 }
+                    guard let raw = activeCandidate.directURL, let url = URL(string: raw),
+                          let spec = UsenetStreamSpec(url: url) else {
+                        candidate = fallbackSession.next()
+                        continue
+                    }
+                    let attemptStart = ProcessInfo.processInfo.systemUptime
                     do {
                         // The pick itself is always tried; the alternates pass by another
                         // indexer's copy of an upload that failed already.
                         let localURL = try await UsenetEngineManager.shared.startStream(
                             spec, skippingFailedUploads: position > 0
                         )
+                        fallbackSession.recordPreparationDuration(start: attemptStart)
                         guard PlaybackStartupTiming.isActive(token: startupToken) else {
                             await UsenetEngineManager.shared.stopActiveStream(for: localURL)
                             return
                         }
+                        fallbackSession.markResolved(stream: activeCandidate, playbackURL: localURL.absoluteString)
                         isResolvingDebrid = false
                         isStreamPickerPresented = false
-                        if !candidate.isNotPlayable { armExternalPlayerTimeoutIfNeeded(player: player) }
+                        if !activeCandidate.isNotPlayable { armExternalPlayerTimeoutIfNeeded(player: player) }
                         if self.startupBenchmarkToken == startupToken {
                             self.startupBenchmarkToken = nil
                         }
@@ -1605,28 +1621,39 @@ struct DetailsScreen: View {
                         pendingStreamPickerResumePosition = nil
                         dispatchPlayback(
                             localURL.absoluteString,
-                            candidate.httpHeaders ?? [:],
+                            activeCandidate.httpHeaders ?? [:],
                             meta,
                             pendingEpisodeSubtitle,
-                            candidate.subtitles,
+                            activeCandidate.subtitles,
                             pendingEpisode,
                             orderedEpisodes(for: meta),
                             player,
                             nil,
-                            candidate.filename,
-                            candidate.videoSize,
-                            candidate.videoHash,
+                            activeCandidate.filename,
+                            activeCandidate.videoSize,
+                            activeCandidate.videoHash,
                             resumePos,
                             startupToken,
-                            candidate.id,
-                            candidate.isNotPlayable
+                            activeCandidate.id,
+                            activeCandidate.isNotPlayable
                         )
                         return
                     } catch {
+                        fallbackSession.recordPreparationDuration(start: attemptStart)
                         lastError = error
+                        let scope: UsenetFallbackSession.FailureScope = UsenetEngineManager.isReleaseProblem(error)
+                            ? .release
+                            : .engine
+                        fallbackSession.recordFailure(
+                            stream: activeCandidate,
+                            message: error.localizedDescription,
+                            scope: scope
+                        )
                         guard UsenetEngineManager.isReleaseProblem(error),
-                              PlaybackStartupTiming.isActive(token: startupToken) else { break }
-                        usenetLog.notice("usenet: trying the next source after: \(error.localizedDescription, privacy: .public)")
+                              PlaybackStartupTiming.isActive(token: startupToken),
+                              let nextCandidate = fallbackSession.next() else { break }
+                        usenetLog.notice("usenet: trying the next source (attempt \(fallbackSession.attempts)) after: \(error.localizedDescription, privacy: .public)")
+                        candidate = nextCandidate
                     }
                 }
                 isResolvingDebrid = false

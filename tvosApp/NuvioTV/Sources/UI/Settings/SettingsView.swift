@@ -9841,9 +9841,9 @@ private struct IntegrationSettingsView: View {
                 }
             }
 
-            SMBSettingsSection(accentColor: accentColor)
-
             UsenetSettingsSection(accentColor: accentColor)
+
+            SMBSettingsSection(accentColor: accentColor)
 
             JellyfinSettingsSection(serverKind: .jellyfin, accentColor: accentColor)
             JellyfinSettingsSection(serverKind: .emby, accentColor: accentColor)
@@ -30943,11 +30943,13 @@ private final class UsenetTuneModel: ObservableObject {
         failure = nil
         progress = nil
         applied = false
+        let onProgress: @Sendable (UsenetTuneProgress) -> Void = { [weak self] progress in
+            guard let owner = self else { return }
+            Task { @MainActor in owner.progress = progress }
+        }
         task = Task { [weak self] in
             do {
-                let result = try await tuner.run { progress in
-                    Task { @MainActor [weak self] in self?.progress = progress }
-                }
+                let result = try await tuner.run(progress: onProgress)
                 self?.result = result
                 self?.state = .finished
             } catch is CancellationError {
@@ -31233,19 +31235,51 @@ private struct UsenetSettingsSection: View {
     @State private var editingServer: UsenetSavedServer?
     @State private var tuningServer: UsenetSavedServer?
     @State private var isAddingServer = false
-    @State private var profile = UsenetSettings.profile().rawValue
-    @State private var prefersOwnServers = UsenetSettings.prefersOwnServers()
-    @State private var speedLimit = String(UsenetSettings.speedLimitMbps())
-    @State private var autoCheck = String(UsenetSettings.autoCheckCount())
-    @State private var pipeline = String(UsenetSettings.pipelineDepth())
-    @State private var playedFirst = UsenetSettings.playedFirst()
+    @State private var showingUsenetSettings = false
     @State private var syncToAccount = UsenetSettings.syncChoice() ?? false
+
+    private var enabledServers: [UsenetSavedServer] {
+        model.servers.filter(\.isEnabled)
+    }
+
+    private var statusTitle: String {
+        switch enabledServers.count {
+        case 0:
+            return model.servers.isEmpty
+                ? L10n.string("usenet_status_no_servers_title", fallback: "No Server Added")
+                : L10n.string("usenet_status_disabled_title", fallback: "Servers Disabled")
+        case 1:
+            return L10n.format("usenet_status_ready_one", fallback: "Ready: %@", enabledServers[0].displayName)
+        default:
+            return L10n.format("usenet_status_ready_count", fallback: "Ready: %d servers", enabledServers.count)
+        }
+    }
+
+    private var statusSubtitle: String {
+        if !enabledServers.isEmpty {
+            return L10n.string(
+                "usenet_status_ready_subtitle",
+                fallback: "This profile can stream NZB sources using these Usenet providers."
+            )
+        }
+        return model.servers.isEmpty
+            ? L10n.string(
+                "usenet_status_no_servers_subtitle",
+                fallback: "Add a server below, or stream with Usenet servers sent by add-ons."
+            )
+            : L10n.string(
+                "usenet_status_disabled_subtitle",
+                fallback: "Enable a saved server below, or stream with Usenet servers sent by add-ons."
+            )
+    }
 
     var body: some View {
         SettingsGroup(
             title: L10n.string("usenet_group_title", fallback: "Usenet"),
             subtitle: L10n.string("usenet_group_subtitle", fallback: "Stream NZB sources on this Apple TV with your own Usenet provider")
         ) {
+            IntegrationStatusRow(logo: .usenet, title: statusTitle, subtitle: statusSubtitle)
+
             SettingsActionRow(
                 title: L10n.string("usenet_add_server", fallback: "Add Server"),
                 subtitle: L10n.string("usenet_add_server_subtitle", fallback: "Host, port and login of your provider (e.g. Eweka, Newshosting)"),
@@ -31267,79 +31301,15 @@ private struct UsenetSettingsSection: View {
                 )
             }
 
-            SettingsChoiceRow(
-                title: L10n.string("usenet_profile_title", fallback: "Performance Profile"),
-                subtitle: L10n.string("usenet_profile_subtitle", fallback: "Memory for buffered articles and how far ahead to read (32 / 64 / 128 MB)"),
-                selection: $profile,
-                options: UsenetMemoryProfile.allCases.map(\.rawValue),
-                optionLabels: Dictionary(uniqueKeysWithValues: UsenetMemoryProfile.allCases.map { ($0.rawValue, $0.title) }),
-                accentColor: accentColor
-            )
-
-            SettingsChoiceRow(
-                title: L10n.string("usenet_speed_limit_title", fallback: "Speed Limit"),
-                subtitle: L10n.string("usenet_speed_limit_subtitle", fallback: "Cap downloads while playing so buffering doesn't saturate your connection. 1080p needs about 5–10 Mbit/s, 4K remux up to 80."),
-                selection: $speedLimit,
-                options: UsenetSettings.speedLimitOptions.map(String.init),
-                optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.speedLimitOptions.map {
-                    (String($0), $0 == 0 ? L10n.string("usenet_speed_unlimited", fallback: "Unlimited") : "\($0) Mbit/s")
-                }),
-                accentColor: accentColor
-            )
-
-            SettingsChoiceRow(
-                title: L10n.string("usenet_pipeline_title", fallback: "Requests per Connection"),
+            SettingsActionRow(
+                title: L10n.string("usenet_more_settings", fallback: "More Settings"),
                 subtitle: L10n.string(
-                    "usenet_pipeline_subtitle",
-                    fallback: "Read-ahead asks each connection for several articles at once instead of waiting for the server between them. Helps with few connections or a distant server; what the player waits for always comes first."
+                    "usenet_more_settings_subtitle",
+                    fallback: "Performance profile, speed limit, disk read-ahead, availability checks, and fallback"
                 ),
-                selection: $pipeline,
-                options: UsenetSettings.pipelineOptions.map(String.init),
-                optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.pipelineOptions.map {
-                    (String($0), $0 == 1 ? L10n.string("usenet_pipeline_off", fallback: "Off") : "\($0)")
-                }),
+                value: L10n.string("tvos_settings_open", fallback: "Open"),
                 accentColor: accentColor,
-                subtitleLineLimit: 4
-            )
-
-            UsenetDiskReadAheadRows(accentColor: accentColor)
-
-            SettingsChoiceRow(
-                title: L10n.string("usenet_auto_check_title", fallback: "Check Availability on Usenet"),
-                subtitle: L10n.string(
-                    "usenet_auto_check_subtitle",
-                    fallback: "When the stream list opens, the first Usenet streams are checked on your servers and each card shows the result. Every check downloads the stream's NZB, which counts against your indexer's API and download limits, so a premium indexer account is recommended."
-                ),
-                selection: $autoCheck,
-                options: UsenetSettings.autoCheckOptions.map(String.init),
-                optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.autoCheckOptions.map { count -> (String, String) in
-                    let label: String
-                    switch count {
-                    case 0: label = L10n.string("usenet_auto_check_off", fallback: "Off")
-                    case -1: label = L10n.string("usenet_auto_check_all", fallback: "All")
-                    default: label = L10n.format("usenet_auto_check_first", fallback: "First %d", count)
-                    }
-                    return (String(count), label)
-                }),
-                accentColor: accentColor,
-                subtitleLineLimit: 4
-            )
-
-            SettingsToggleRow(
-                title: L10n.string("usenet_played_first_title", fallback: "Played Releases First"),
-                subtitle: L10n.string(
-                    "usenet_played_first_subtitle",
-                    fallback: "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last."
-                ),
-                isOn: $playedFirst,
-                accentColor: accentColor
-            )
-
-            SettingsToggleRow(
-                title: L10n.string("usenet_prefer_own_title", fallback: "Always Use My Servers"),
-                subtitle: L10n.string("usenet_prefer_own_subtitle", fallback: "Ignore servers an add-on sends with its streams. When off, yours are the fallback."),
-                isOn: $prefersOwnServers,
-                accentColor: accentColor
+                action: { showingUsenetSettings = true }
             )
 
             // Written only from the toggle: a profile that never chose leaves
@@ -31360,6 +31330,152 @@ private struct UsenetSettingsSection: View {
                 accentColor: accentColor
             )
         }
+        .onReceive(NotificationCenter.default.publisher(for: .usenetServersChanged)) { _ in
+            model.reload()
+            // An account pull may have brought servers and settings in.
+            syncToAccount = UsenetSettings.syncChoice() ?? false
+        }
+        .sheet(isPresented: $isAddingServer) {
+            UsenetServerEditSheet(server: nil, accentColor: accentColor)
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+        .fullScreenCover(item: $tuningServer) { server in
+            UsenetTuneSheet(server: server, accentColor: accentColor)
+        }
+        .sheet(item: $editingServer) { server in
+            UsenetServerEditSheet(server: server, accentColor: accentColor)
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+        .settingsSearchPage(.usenetSettings, isPresented: $showingUsenetSettings)
+        .fullScreenCover(isPresented: $showingUsenetSettings) {
+            SettingsFeatureSettingsSheet(
+                title: L10n.string("usenet_more_settings_title", fallback: "Usenet Settings"),
+                subtitle: L10n.string(
+                    "usenet_more_settings_manage_subtitle",
+                    fallback: "Buffering, speed limits, availability checks, and fallback apply to both your own servers and servers sent by add-ons."
+                )
+            ) {
+                UsenetMoreSettingsSection(accentColor: accentColor)
+            }
+            .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+    }
+}
+
+private struct UsenetMoreSettingsSection: View {
+    let accentColor: Color
+
+    @State private var profile = UsenetSettings.profile().rawValue
+    @State private var prefersOwnServers = UsenetSettings.prefersOwnServers()
+    @State private var speedLimit = String(UsenetSettings.speedLimitMbps())
+    @State private var autoCheck = String(UsenetSettings.autoCheckCount())
+    @State private var pipeline = String(UsenetSettings.pipelineDepth())
+    @State private var playedFirst = UsenetSettings.playedFirst()
+    @State private var autoFallback = UsenetSettings.autoFallback()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            SettingsGroup(
+                title: L10n.string("usenet_performance_group_title", fallback: "Performance & Buffering"),
+                subtitle: L10n.string(
+                    "usenet_performance_group_subtitle",
+                    fallback: "Memory, download speed, request pipelining, and disk read-ahead"
+                )
+            ) {
+                SettingsChoiceRow(
+                    title: L10n.string("usenet_profile_title", fallback: "Performance Profile"),
+                    subtitle: L10n.string("usenet_profile_subtitle", fallback: "Memory for buffered articles and how far ahead to read (32 / 64 / 128 MB)"),
+                    selection: $profile,
+                    options: UsenetMemoryProfile.allCases.map(\.rawValue),
+                    optionLabels: Dictionary(uniqueKeysWithValues: UsenetMemoryProfile.allCases.map { ($0.rawValue, $0.title) }),
+                    accentColor: accentColor
+                )
+
+                SettingsChoiceRow(
+                    title: L10n.string("usenet_speed_limit_title", fallback: "Speed Limit"),
+                    subtitle: L10n.string("usenet_speed_limit_subtitle", fallback: "Cap downloads while playing so buffering doesn't saturate your connection. 1080p needs about 5–10 Mbit/s, 4K remux up to 80."),
+                    selection: $speedLimit,
+                    options: UsenetSettings.speedLimitOptions.map(String.init),
+                    optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.speedLimitOptions.map {
+                        (String($0), $0 == 0 ? L10n.string("usenet_speed_unlimited", fallback: "Unlimited") : "\($0) Mbit/s")
+                    }),
+                    accentColor: accentColor
+                )
+
+                SettingsChoiceRow(
+                    title: L10n.string("usenet_pipeline_title", fallback: "Requests per Connection"),
+                    subtitle: L10n.string(
+                        "usenet_pipeline_subtitle",
+                        fallback: "Read-ahead asks each connection for several articles at once instead of waiting for the server between them. Helps with few connections or a distant server; what the player waits for always comes first."
+                    ),
+                    selection: $pipeline,
+                    options: UsenetSettings.pipelineOptions.map(String.init),
+                    optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.pipelineOptions.map {
+                        (String($0), $0 == 1 ? L10n.string("usenet_pipeline_off", fallback: "Off") : "\($0)")
+                    }),
+                    accentColor: accentColor,
+                    subtitleLineLimit: 4
+                )
+
+                UsenetDiskReadAheadRows(accentColor: accentColor)
+            }
+
+            SettingsGroup(
+                title: L10n.string("usenet_streams_group_title", fallback: "Streams & Fallback"),
+                subtitle: L10n.string(
+                    "usenet_streams_group_subtitle",
+                    fallback: "Availability checks, stream ordering, fallback behavior, and server selection"
+                )
+            ) {
+                SettingsChoiceRow(
+                    title: L10n.string("usenet_auto_check_title", fallback: "Check Availability on Usenet"),
+                    subtitle: L10n.string(
+                        "usenet_auto_check_subtitle",
+                        fallback: "When the stream list opens, the first Usenet streams are checked on your servers and each card shows the result. Every check downloads the stream's NZB, which counts against your indexer's API and download limits, so a premium indexer account is recommended."
+                    ),
+                    selection: $autoCheck,
+                    options: UsenetSettings.autoCheckOptions.map(String.init),
+                    optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.autoCheckOptions.map { count -> (String, String) in
+                        let label: String
+                        switch count {
+                        case 0: label = L10n.string("usenet_auto_check_off", fallback: "Off")
+                        case -1: label = L10n.string("usenet_auto_check_all", fallback: "All")
+                        default: label = L10n.format("usenet_auto_check_first", fallback: "First %d", count)
+                        }
+                        return (String(count), label)
+                    }),
+                    accentColor: accentColor,
+                    subtitleLineLimit: 4
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("usenet_played_first_title", fallback: "Played Releases First"),
+                    subtitle: L10n.string(
+                        "usenet_played_first_subtitle",
+                        fallback: "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last."
+                    ),
+                    isOn: $playedFirst,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("usenet_auto_fallback_title", fallback: "Automatic Usenet Fallback"),
+                    subtitle: L10n.string(
+                        "usenet_auto_fallback_subtitle",
+                        fallback: "Try up to 5 following Usenet sources when an NZB fails during preparation or playback."
+                    ),
+                    isOn: $autoFallback,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("usenet_prefer_own_title", fallback: "Always Use My Servers"),
+                    subtitle: L10n.string("usenet_prefer_own_subtitle", fallback: "Ignore servers an add-on sends with its streams. When off, yours are the fallback."),
+                    isOn: $prefersOwnServers,
+                    accentColor: accentColor
+                )
+            }
+        }
         .onChange(of: profile) { _, value in
             UsenetSettings.setProfile(UsenetMemoryProfile(rawValue: value) ?? .balanced)
         }
@@ -31378,24 +31494,13 @@ private struct UsenetSettingsSection: View {
         .onChange(of: playedFirst) { _, value in
             UsenetSettings.setPlayedFirst(value)
         }
+        .onChange(of: autoFallback) { _, value in
+            UsenetSettings.setAutoFallback(value)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .usenetServersChanged)) { _ in
-            model.reload()
-            // An account pull may have brought servers and settings in.
-            syncToAccount = UsenetSettings.syncChoice() ?? false
             profile = UsenetSettings.profile().rawValue
             prefersOwnServers = UsenetSettings.prefersOwnServers()
             speedLimit = String(UsenetSettings.speedLimitMbps())
-        }
-        .sheet(isPresented: $isAddingServer) {
-            UsenetServerEditSheet(server: nil, accentColor: accentColor)
-                .modifier(ClearPresentationBackgroundIfAvailable())
-        }
-        .fullScreenCover(item: $tuningServer) { server in
-            UsenetTuneSheet(server: server, accentColor: accentColor)
-        }
-        .sheet(item: $editingServer) { server in
-            UsenetServerEditSheet(server: server, accentColor: accentColor)
-                .modifier(ClearPresentationBackgroundIfAvailable())
         }
     }
 }
