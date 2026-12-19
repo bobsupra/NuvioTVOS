@@ -103,7 +103,8 @@ let debugSettings: SettingsDictionary = [
 ]
 
 let releaseSettings: SettingsDictionary = [
-    "COPY_PHASE_STRIP": "YES",
+    // Avoid running strip on already-signed embedded frameworks and TopShelf.appex during copy phases.
+    "COPY_PHASE_STRIP": "NO",
     "ENABLE_NS_ASSERTIONS": "NO",
     "MTL_ENABLE_DEBUG_INFO": "NO",
     "VALIDATE_PRODUCT": "YES",
