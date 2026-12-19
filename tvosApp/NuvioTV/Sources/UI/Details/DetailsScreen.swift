@@ -5266,6 +5266,7 @@ struct TvDetailsContent: View {
     /// this content gets disabled. Same approach Home uses for the card you
     /// left when entering Details — see `restoreEpisodeFocus`.
     @State private var restoreEpisodeKey: String?
+    @State private var pendingDirectEpisodeScroll = false
     @State private var restoreGeneration = 0
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.scenePhase) private var scenePhase
@@ -6197,7 +6198,7 @@ struct TvDetailsContent: View {
         let isOn = EpisodeShuffle.shared.isActive(seriesID: meta.id)
         guard meta.isSeries,
               isOn || shuffleAllSeries || EpisodeShuffle.suitsShuffle(genres: meta.genres),
-              episodes.filter { EpisodeShuffle.isEligible($0, in: episodes) }.count > 1 else { return nil }
+              episodes.filter({ EpisodeShuffle.isEligible($0, in: episodes) }).count > 1 else { return nil }
         return {
             cancelFocusRestoration()
             if isOn {
@@ -6496,6 +6497,15 @@ struct TvDetailsContent: View {
                         .onChange(of: uiState.companies.map(\.id)) { _, _ in
                             restoreFocusWhenAvailable(using: scrollProxy)
                         }
+                        .onChange(of: pendingDirectEpisodeScroll) { _, shouldScroll in
+                            guard shouldScroll else { return }
+                            pendingDirectEpisodeScroll = false
+                            var transaction = Transaction(animation: nil)
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                scrollProxy.scrollTo(TvDetailsScrollID.episodesSection, anchor: .top)
+                            }
+                        }
                     }
                     .opacity(isContentRevealed ? 1 : 0)
                     .onAppear {
@@ -6503,7 +6513,7 @@ struct TvDetailsContent: View {
                         // Back to a card (from a person's or a title's page): the content is
                         // there at once, where it was. Faded in, only the backdrop showed for a
                         // moment before it.
-                        guard initialFocusTarget == nil else {
+                        guard initialFocusTarget == nil, initialFocusEpisode == nil else {
                             isContentRevealed = true
                             return
                         }
@@ -7099,6 +7109,7 @@ struct TvDetailsContent: View {
         focusedDetailsSection = .episodes
         restoreGeneration &+= 1
         restoreEpisodeKey = key
+        pendingDirectEpisodeScroll = true
         restoreEpisodeFocus(to: key, generation: restoreGeneration)
     }
 
@@ -7581,7 +7592,7 @@ private struct TvDetailsSeasonSnapshot: Equatable {
 }
 
 /// Holds Details' background trailer player and metadata across view updates.
-private final class TvDetailsTrailerPlayerHolder: TrailerPlayerHolder {
+private final class TvDetailsTrailerPlayerHolder: TrailerPlayerHolder, @unchecked Sendable {
     var latestMeta: NuvioMeta?
     var delayCompleted = false
     var activeSource: TrailerPlaybackSource?
