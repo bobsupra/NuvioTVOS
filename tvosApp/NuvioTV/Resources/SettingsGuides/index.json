@@ -380,7 +380,14 @@
         "show add-on catalogs",
         "hide add-on",
         "local only",
-        "only your libraries"
+        "only your libraries",
+        "on select",
+        "po výběru",
+        "po vyberu",
+        "open details",
+        "otevřít detail",
+        "otevrit detail",
+        "open stream"
       ]
     },
     {
