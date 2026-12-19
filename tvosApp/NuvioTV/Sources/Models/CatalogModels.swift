@@ -2924,6 +2924,9 @@ struct TrailerPlaybackSource {
     let providerKind: TrailerProviderKind?
     let providerName: String?
     let youtubeVideoId: String?
+    /// YouTube's caption tracks for the video, offered in the player's subtitle panel.
+    /// Empty for every other trailer source.
+    let captions: [NuvioSubtitle]
 
     init(
         videoUrl: String,
@@ -2933,7 +2936,8 @@ struct TrailerPlaybackSource {
         diagnostics: String? = nil,
         providerKind: TrailerProviderKind? = nil,
         providerName: String? = nil,
-        youtubeVideoId: String? = nil
+        youtubeVideoId: String? = nil,
+        captions: [NuvioSubtitle] = []
     ) {
         self.videoUrl = videoUrl
         self.audioUrl = audioUrl
@@ -2943,6 +2947,7 @@ struct TrailerPlaybackSource {
         self.providerKind = providerKind
         self.providerName = providerName
         self.youtubeVideoId = youtubeVideoId
+        self.captions = captions
     }
 
     func withYouTubeMetadata(videoId: String) -> TrailerPlaybackSource {
@@ -2954,7 +2959,8 @@ struct TrailerPlaybackSource {
             diagnostics: diagnostics,
             providerKind: providerKind ?? .youtube,
             providerName: providerName ?? qualityLabel ?? "YouTube",
-            youtubeVideoId: youtubeVideoId ?? videoId
+            youtubeVideoId: youtubeVideoId ?? videoId,
+            captions: captions
         )
     }
 
