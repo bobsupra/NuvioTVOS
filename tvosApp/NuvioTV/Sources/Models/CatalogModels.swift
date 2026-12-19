@@ -5882,6 +5882,43 @@ struct LibraryStoreItem: Identifiable, Codable, Equatable, Sendable {
     var id: String { meta.id }
     let meta: NuvioMeta
     let addedAt: Date
+    var status: LibraryListStatus?
+    var statusUpdatedAt: Date?
+
+    var effectiveStatus: LibraryListStatus {
+        status ?? .planToWatch
+    }
+
+    init(
+        meta: NuvioMeta,
+        addedAt: Date,
+        status: LibraryListStatus? = nil,
+        statusUpdatedAt: Date? = nil
+    ) {
+        self.meta = meta
+        self.addedAt = addedAt
+        self.status = status
+        self.statusUpdatedAt = statusUpdatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case meta
+        case addedAt
+        case status
+        case statusUpdatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        meta = try container.decode(NuvioMeta.self, forKey: .meta)
+        addedAt = try container.decode(Date.self, forKey: .addedAt)
+        if let rawStatus = try? container.decodeIfPresent(String.self, forKey: .status) {
+            status = LibraryListStatus.fromWireValue(rawStatus)
+        } else {
+            status = nil
+        }
+        statusUpdatedAt = try? container.decodeIfPresent(Date.self, forKey: .statusUpdatedAt)
+    }
 
     var stremioMeta: StremioMeta {
         StremioMeta(
@@ -6057,6 +6094,57 @@ enum LibraryStore {
         let previousEnvelope = envelope
         envelope.items = upserting(item, into: envelope.items)
         envelope.mutations[key] = Mutation(token: UUID(), item: item, acknowledgedGeneration: nil)
+        let didPersist = persistEnvelopeLocked(envelope, forProfileId: profileId)
+        let shouldNotify = didPersist && previousEnvelope != envelope && profileId == activeProfileId
+        cacheLock.unlock()
+        if shouldNotify { postChangedNotification() }
+    }
+
+    static func status(metaId: String, type: String) -> LibraryListStatus? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        let key = itemKey(type: type, id: metaId)
+        return readEnvelopeLocked(forProfileId: activeProfileId).items.first {
+            itemKey($0) == key
+        }?.effectiveStatus
+    }
+
+    static func statusMap(forProfileId profileId: String? = activeProfileId) -> [String: LibraryListStatus] {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        let items = readEnvelopeLocked(forProfileId: profileId).items
+        var map: [String: LibraryListStatus] = [:]
+        map.reserveCapacity(items.count)
+        for item in items {
+            map[item.meta.id] = item.effectiveStatus
+        }
+        return map
+    }
+
+    static func setStatus(_ status: LibraryListStatus, for meta: NuvioMeta, updatedAt: Date = Date()) {
+        let key = itemKey(meta)
+        cacheLock.lock()
+        let profileId = activeProfileId
+        var envelope = readEnvelopeLocked(forProfileId: profileId)
+        let previousEnvelope = envelope
+        let updatedItem: LibraryStoreItem
+        if let existing = envelope.items.first(where: { itemKey($0) == key }) {
+            updatedItem = LibraryStoreItem(
+                meta: existing.meta,
+                addedAt: existing.addedAt,
+                status: status,
+                statusUpdatedAt: updatedAt
+            )
+        } else {
+            updatedItem = LibraryStoreItem(
+                meta: meta,
+                addedAt: updatedAt,
+                status: status,
+                statusUpdatedAt: updatedAt
+            )
+        }
+        envelope.items = upserting(updatedItem, into: envelope.items)
+        envelope.mutations[key] = Mutation(token: UUID(), item: updatedItem, acknowledgedGeneration: nil)
         let didPersist = persistEnvelopeLocked(envelope, forProfileId: profileId)
         let shouldNotify = didPersist && previousEnvelope != envelope && profileId == activeProfileId
         cacheLock.unlock()

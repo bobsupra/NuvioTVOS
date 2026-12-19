@@ -4308,7 +4308,9 @@ final class NuvioAPIClient {
         return allItems.map { remote in
             LibraryStoreItem(
                 meta: remote.meta,
-                addedAt: Self.date(fromMilliseconds: remote.addedAt)
+                addedAt: Self.date(fromMilliseconds: remote.addedAt),
+                status: LibraryListStatus.fromWireValue(remote.status),
+                statusUpdatedAt: remote.statusUpdatedAt.map(Self.date(fromMilliseconds:))
             )
         }
     }
@@ -4335,6 +4337,10 @@ final class NuvioAPIClient {
             ]
             if let rating = item.meta.rating {
                 row["imdb_rating"] = rating
+            }
+            if let status = item.status {
+                row["status"] = status.rawValue
+                row["status_updated_at"] = Self.milliseconds(from: item.statusUpdatedAt ?? item.addedAt)
             }
             return row
         }
@@ -5680,6 +5686,8 @@ private struct RemoteLibraryItem: Decodable {
     let imdbRating: Double?
     let genres: [String]
     let addedAt: Int64
+    let status: String?
+    let statusUpdatedAt: Int64?
 
     var meta: NuvioMeta {
         let parsedYear = releaseInfo.flatMap { Int(String($0.prefix(4))) }
@@ -5718,6 +5726,8 @@ private struct RemoteLibraryItem: Decodable {
         case imdbRating
         case genres
         case addedAt
+        case status
+        case statusUpdatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -5732,6 +5742,8 @@ private struct RemoteLibraryItem: Decodable {
         imdbRating = try? container.decodeIfPresent(Double.self, forKey: .imdbRating)
         genres = (try? container.decode([String].self, forKey: .genres)) ?? []
         addedAt = (try? container.decode(Int64.self, forKey: .addedAt)) ?? 0
+        status = try? container.decodeIfPresent(String.self, forKey: .status)
+        statusUpdatedAt = try? container.decodeIfPresent(Int64.self, forKey: .statusUpdatedAt)
     }
 }
 
