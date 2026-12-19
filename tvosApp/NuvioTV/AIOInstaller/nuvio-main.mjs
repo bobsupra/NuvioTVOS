@@ -721,11 +721,33 @@ function startControl() {
 }
 
 function markReady() {
-  if (!aioHome || !process.env.NUVIO_AIO_CURRENT) return;
+  const current = process.env.NUVIO_AIO_CURRENT;
+  if (!aioHome || !current) return;
   installer().then((tools) => {
     const versions = tools.readVersions(aioHome);
-    if (versions.lastReady === process.env.NUVIO_AIO_CURRENT) return;
-    versions.lastReady = process.env.NUVIO_AIO_CURRENT;
+    if (versions.lastReady === current && versions.stoppedBeforeReady !== current) return;
+    versions.lastReady = current;
+    if (versions.stoppedBeforeReady === current) delete versions.stoppedBeforeReady;
+    tools.saveVersions(aioHome, versions);
+  }).catch((error) => log(`versions: ${error.message}`));
+}
+
+// AIOStreams stopped (or failed to load) before it answered: this version
+// can't run as things are, often for good (an older AIOStreams on a database
+// a newer one has migrated). The next start goes back to the other version
+// (bootstrap.mjs) instead of trying this one again and again.
+let stoppedBeforeReady = false;
+let answered = false;
+
+function markStoppedBeforeReady() {
+  const current = process.env.NUVIO_AIO_CURRENT;
+  if (answered || stoppedBeforeReady) return;
+  stoppedBeforeReady = true;
+  if (!aioHome || !current) return;
+  installer().then((tools) => {
+    const versions = tools.readVersions(aioHome);
+    if (versions.stoppedBeforeReady === current) return;
+    versions.stoppedBeforeReady = current;
     tools.saveVersions(aioHome, versions);
   }).catch((error) => log(`versions: ${error.message}`));
 }
@@ -744,8 +766,9 @@ function healthy() {
 /** Asks the moment AIOStreams listens (every 0.5 s in case that goes unseen). */
 async function waitUntilReady() {
   const deadline = Date.now() + 5 * 60000;
-  while (Date.now() < deadline) {
+  while (Date.now() < deadline && !stoppedBeforeReady) {
     if (!listening) await Promise.race([listeningNow, sleep(500)]);
+    if (stoppedBeforeReady) break;
     if (await healthy()) return true;
     if (listening) await sleep(50);
   }
@@ -890,6 +913,7 @@ if (embedded) {
   process.exit = (code) => {
     log(`AIOStreams asked to exit (${code ?? 0}); Nuvio keeps running`);
     writeState({ status: 'stopped', exitCode: code ?? 0 });
+    markStoppedBeforeReady();
     return undefined;
   };
 }
@@ -925,20 +949,29 @@ try {
 } catch (error) {
   log(`AIOStreams failed to load: ${error && error.stack ? error.stack : error}`);
   writeState({ status: 'failed', error: String(error && error.message ? error.message : error) });
+  markStoppedBeforeReady();
   throw error;
 }
 const ready = await waitUntilReady();
-if (ready) mark('ready');
+if (ready) {
+  answered = true;
+  mark('ready');
+}
 const seconds = sinceStart().toFixed(1);
 const memory = Math.round(process.memoryUsage().rss / 1048576);
-writeState({ status: ready ? 'running' : 'not answering', startupSeconds: Number(seconds), rssMB: memory });
+// A stop keeps its state ("stopped"): "running" over it would hide it from Nuvio.
+if (!stoppedBeforeReady) {
+  writeState({ status: ready ? 'running' : 'not answering', startupSeconds: Number(seconds), rssMB: memory });
+}
 if (ready) {
   markReady();
   watchForWakeUps();
   reportStartup('answering');
   void runHeldRefreshes();
 }
-log(ready ? `AIOStreams is ready in ${seconds} s, ${memory} MB` : `AIOStreams did not answer within 5 minutes`);
+log(stoppedBeforeReady
+  ? `AIOStreams stopped before it answered (${seconds} s): the next start goes back to the other version, if there is one`
+  : ready ? `AIOStreams is ready in ${seconds} s, ${memory} MB` : `AIOStreams did not answer within 5 minutes`);
 setInterval(() => {
   writeState({ rssMB: Math.round(process.memoryUsage().rss / 1048576), heapMB: Math.round(process.memoryUsage().heapUsed / 1048576) });
 }, 60000).unref();

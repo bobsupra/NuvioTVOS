@@ -136,6 +136,35 @@ final class AIOStreamsHostTests: XCTestCase {
         XCTAssertTrue(found.contains("4 graphemes, 2 words"), found)
     }
 
+    /// "Use the previous version" comes from versions.json too, so it is there while
+    /// AIOStreams can't start; only for a version that is fully installed.
+    func testPreviousVersionFromVersionsFile() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AIOStreamsVersions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        XCTAssertNil(AIOStreamsHost.installedPreviousVersion(in: home))
+
+        let versions: [String: Any] = [
+            "labels": [
+                "v2.38.1-d4cbf82f": ["tag": "v2.38.1"],
+                "v2.39.0-5b175b61": ["tag": "v2.39.0"],
+            ],
+            "current": "v2.38.1-d4cbf82f",
+            "lastReady": "v2.38.1-d4cbf82f",
+            "previous": "v2.39.0-5b175b61",
+        ]
+        try JSONSerialization.data(withJSONObject: versions).write(to: home.appendingPathComponent("versions.json"))
+        let previous = home.appendingPathComponent("v2.39.0-5b175b61", isDirectory: true)
+        try FileManager.default.createDirectory(at: previous, withIntermediateDirectories: true)
+        // Not complete yet: an install that was cut off.
+        XCTAssertNil(AIOStreamsHost.installedPreviousVersion(in: home))
+
+        try Data("v2.39.0".utf8).write(to: previous.appendingPathComponent(".nuvio-complete"))
+        XCTAssertEqual(AIOStreamsHost.installedPreviousVersion(in: home), "v2.39.0")
+        XCTAssertNil(AIOStreamsHost.installedPreviousVersion(in: nil))
+    }
+
     /// Node.js' heap limit: set in the sheet, or half of what tvOS allows Nuvio more.
     func testNodeHeapLimit() {
         XCTAssertEqual(AIOStreamsHost.nodeHeapLimitMB(setting: 0, availableMB: 1028), 512)
