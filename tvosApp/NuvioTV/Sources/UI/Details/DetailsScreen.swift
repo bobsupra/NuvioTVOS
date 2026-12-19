@@ -1995,7 +1995,7 @@ actor YouTubeTrailerResolver {
     private let sourceModeProvider: () -> TrailerSourceMode
     private let preferredLanguageProvider: () -> String
     private let configurationIdentityProvider: () -> String
-    private let trailerYouTubeIdProvider: ((NuvioMeta) async -> String?)?
+    private let trailerYouTubeIdProvider: ((NuvioMeta, String) async -> String?)?
     private let refreshedTrailerIdsProvider: ((NuvioMeta) async -> [String]?)?
     private let trailerioProvider: ((String, Bool) async -> TrailerPlaybackSource?)?
     private let imdbTrailerProvider: ((String) async -> TrailerPlaybackSource?)?
@@ -2006,7 +2006,7 @@ actor YouTubeTrailerResolver {
         sourceModeProvider: @escaping () -> TrailerSourceMode = { TrailerSettings.sourceMode() },
         preferredLanguageProvider: @escaping () -> String = { TrailerSettings.resolvedLanguage() },
         configurationIdentityProvider: @escaping () -> String = { TmdbDetailsService.trailerResolutionConfigurationIdentity },
-        trailerYouTubeIdProvider: ((NuvioMeta) async -> String?)? = nil,
+        trailerYouTubeIdProvider: ((NuvioMeta, String) async -> String?)? = nil,
         refreshedTrailerIdsProvider: ((NuvioMeta) async -> [String]?)? = nil,
         trailerioProvider: ((String, Bool) async -> TrailerPlaybackSource?)? = nil,
         imdbTrailerProvider: ((String) async -> TrailerPlaybackSource?)? = nil,
@@ -2482,10 +2482,14 @@ actor YouTubeTrailerResolver {
         }
     }
 
-    private func preferredTrailerYouTubeIdInCurrentContext(for meta: NuvioMeta) async -> String? {
+    /// `language` overrides the trailer language setting, for the English fallback.
+    private func preferredTrailerYouTubeIdInCurrentContext(
+        for meta: NuvioMeta,
+        language languageOverride: String? = nil
+    ) async -> String? {
         guard meta.supportsTrailerLookup else { return nil }
         let mediaType = meta.isSeries ? "tv" : "movie"
-        let language = TmdbMetadataLanguage.normalized(preferredLanguageProvider())
+        let language = TmdbMetadataLanguage.normalized(languageOverride ?? preferredLanguageProvider())
         let cacheKey = [
             meta.id,
             String(meta.tmdbId ?? 0),
@@ -2509,7 +2513,7 @@ actor YouTubeTrailerResolver {
         // fallback, so prefer it to untagged catalog trailer IDs.
         let tmdbTrailerId: String?
         if let trailerYouTubeIdProvider {
-            tmdbTrailerId = await trailerYouTubeIdProvider(meta)
+            tmdbTrailerId = await trailerYouTubeIdProvider(meta, language)
         } else {
             tmdbTrailerId = await TmdbDetailsService.fetchTrailerYouTubeId(for: meta, language: language)
         }
@@ -2589,7 +2593,9 @@ actor YouTubeTrailerResolver {
             }
             if let ytId = await preferredTrailerYouTubeIdInCurrentContext(for: meta),
                let source = await youtubeSource(ytId, meta: meta, preview: preview) {
-                return source
+                guard source.isBelowHD, !isEnglishTrailerLanguage else { return source }
+                return await englishHDTrailer(for: meta, besides: ytId, preview: preview, includeDirect: false)
+                    ?? source
             }
             return nil
 
@@ -2604,8 +2610,7 @@ actor YouTubeTrailerResolver {
                 return await resolveAniListTrailer(meta, preview: preview)
             }
 
-            let isEnglish = TmdbMetadataLanguage.normalized(preferredLanguageProvider())
-                .split(separator: "-").first?.lowercased() == "en"
+            let isEnglish = isEnglishTrailerLanguage
 
             // 1. Try Trailerio if English (direct 1080p CDN streams from Apple TV, Rotten Tomatoes, Plex)
             if isEnglish, let source = await resolveTrailerio(for: meta) {
@@ -2620,7 +2625,9 @@ actor YouTubeTrailerResolver {
             // 3. Fall back to TMDB / YouTube (allows localized trailers for non-English fullscreen playback)
             if let ytId = await preferredTrailerYouTubeIdInCurrentContext(for: meta),
                let source = await youtubeSource(ytId, meta: meta, preview: preview) {
-                return source
+                guard source.isBelowHD, !isEnglish else { return source }
+                return await englishHDTrailer(for: meta, besides: ytId, preview: preview, includeDirect: true)
+                    ?? source
             }
 
             // 4. Fallback for non-English if YouTube failed: try IMDb high-res, then Trailerio
@@ -2632,6 +2639,34 @@ actor YouTubeTrailerResolver {
             // Trailerio as a fallback for both language paths in that case.
             return isEnglish ? nil : await resolveTrailerio(for: meta)
         }
+    }
+
+    private var isEnglishTrailerLanguage: Bool {
+        TmdbMetadataLanguage.normalized(preferredLanguageProvider())
+            .split(separator: "-").first?.lowercased() == "en"
+    }
+
+    /// The English trailer in HD, in place of a localized YouTube trailer that tops out below
+    /// 720p (often a dub uploaded in SD): Trailerio's and IMDb's when `includeDirect`, then the
+    /// English YouTube trailer (unless it is the same video, `localizedId`) if it reaches 720p.
+    /// Nil when none does, so the caller keeps the localized trailer.
+    private func englishHDTrailer(
+        for meta: NuvioMeta,
+        besides localizedId: String,
+        preview: Bool,
+        includeDirect: Bool
+    ) async -> TrailerPlaybackSource? {
+        if includeDirect {
+            if let source = await resolveTrailerio(for: meta) { return source }
+            guard !Task.isCancelled else { return nil }
+            if let source = await resolveImdbTrailer(for: meta) { return source }
+        }
+        guard !Task.isCancelled,
+              let ytId = await preferredTrailerYouTubeIdInCurrentContext(for: meta, language: "en-US"),
+              ytId != localizedId,
+              let source = await youtubeSource(ytId, meta: meta, preview: preview),
+              !source.isBelowHD else { return nil }
+        return source
     }
 
     private func youtubeSource(_ ytId: String, meta: NuvioMeta, preview: Bool) async -> TrailerPlaybackSource? {
@@ -3109,6 +3144,7 @@ actor YouTubeTrailerResolver {
             videoUrl: String,
             audioUrl: String? = nil,
             clientKey: String,
+            height: Int,
             label: String,
             diag: String,
             isHLS: Bool = false
@@ -3123,7 +3159,8 @@ actor YouTubeTrailerResolver {
                 providerKind: .youtube,
                 providerName: "\(label) [\(clientKey)]",
                 youtubeVideoId: videoId,
-                captions: isHLS ? autoGeneratedCaptions : captions
+                captions: isHLS ? autoGeneratedCaptions : captions,
+                videoHeight: height
             )
         }
 
@@ -3135,6 +3172,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestHls.manifestUrl,
                 clientKey: bestHls.clientKey,
+                height: bestHls.height,
                 label: label,
                 diag: diag,
                 isHLS: true
@@ -3151,6 +3189,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestProg.url,
                 clientKey: bestProg.clientKey,
+                height: bestProg.height,
                 label: label,
                 diag: diag
             )
@@ -3169,6 +3208,7 @@ actor YouTubeTrailerResolver {
                 videoUrl: pair.video.url,
                 audioUrl: pair.audio.url,
                 clientKey: pair.video.clientKey,
+                height: pair.video.height,
                 label: label,
                 diag: diag
             )
@@ -3187,6 +3227,7 @@ actor YouTubeTrailerResolver {
                 videoUrl: pair.video.url,
                 audioUrl: pair.audio.url,
                 clientKey: pair.video.clientKey,
+                height: pair.video.height,
                 label: label,
                 diag: diag
             )
@@ -3199,6 +3240,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestHls.manifestUrl,
                 clientKey: bestHls.clientKey,
+                height: bestHls.height,
                 label: label,
                 diag: diag,
                 isHLS: true
@@ -3216,6 +3258,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestAdaptive.url,
                 clientKey: bestAdaptive.clientKey,
+                height: bestAdaptive.height,
                 label: label,
                 diag: diag
             )
@@ -3231,6 +3274,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: progressiveMatch.url,
                 clientKey: progressiveMatch.clientKey,
+                height: progressiveMatch.height,
                 label: label,
                 diag: diag
             )
@@ -3249,6 +3293,7 @@ actor YouTubeTrailerResolver {
                 videoUrl: pair.video.url,
                 audioUrl: pair.audio.url,
                 clientKey: pair.video.clientKey,
+                height: pair.video.height,
                 label: label,
                 diag: diag
             )
@@ -3264,6 +3309,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestAdaptive.url,
                 clientKey: bestAdaptive.clientKey,
+                height: bestAdaptive.height,
                 label: label,
                 diag: diag
             )
