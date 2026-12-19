@@ -360,6 +360,8 @@ enum SettingsKey {
     static let debridProvider = "nuvio.tv.settings.integrations.debridProvider"
     static let debridApiKey = "nuvio.tv.settings.integrations.debridApiKey"
     static let debridEnabled = "nuvio.tv.settings.integrations.debridEnabled"
+    static let debridNameTemplate = "nuvio.tv.settings.integrations.debridNameTemplate"
+    static let debridDescriptionTemplate = "nuvio.tv.settings.integrations.debridDescriptionTemplate"
     static let p2pEnabled = "nuvio.tv.settings.integrations.p2pEnabled"
     /// Settings → Appearance → Sidebar → Live TV.
     static let nativeIPTVEnabled = "nuvio.tv.settings.integrations.nativeIPTVEnabled"
