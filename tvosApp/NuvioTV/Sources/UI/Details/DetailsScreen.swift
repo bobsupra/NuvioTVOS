@@ -2745,12 +2745,38 @@ actor YouTubeTrailerResolver {
         "(KHTML, like Gecko) Version/17.0 Safari/605.1.15"
     private static let fallbackApiKey = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
     private static let configTTL: TimeInterval = 3 * 60 * 60
+    /// How long a config without a visitor ID is kept before the next attempt asks for one again.
+    private static let configWithoutVisitorTTL: TimeInterval = 10 * 60
     private static let resolverBaseKey = "nuvio.tv.settings.playback.trailerResolverBaseURL"
     private static let embeddedPlayerOrigin = "https://nuvioapp.space/"
     private static let probeTimeout: TimeInterval = 3
     private static let attemptBudget: TimeInterval = 12
 
+    /// YouTube's visionOS client gets an HLS manifest (H.264 and VP9 up to 1080p, audio
+    /// muxed in) that AVPlayer plays in full. It needs a visitor ID, or YouTube answers
+    /// LOGIN_REQUIRED. The mobile clients below only get DASH formats now, whose URLs
+    /// answer 403 past the first few megabytes without a PO token.
+    private static let visionOSClient = Client(
+        key: "visionos",
+        id: "101",
+        version: "1.02",
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
+            "(KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        context: [
+            "clientName": "VISIONOS",
+            "clientVersion": "1.02",
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "hl": "en",
+            "gl": "US"
+        ],
+        priority: 0
+    )
+
     private static let clients: [Client] = [
+        visionOSClient,
         Client(
             key: "ios",
             id: "5",
@@ -2766,7 +2792,7 @@ actor YouTubeTrailerResolver {
                 "hl": "en",
                 "gl": "US"
             ],
-            priority: 0
+            priority: 1
         ),
         Client(
             key: "android",
@@ -2783,7 +2809,7 @@ actor YouTubeTrailerResolver {
                 "hl": "en",
                 "gl": "US"
             ],
-            priority: 1
+            priority: 2
         ),
         Client(
             key: "android_vr",
@@ -2802,7 +2828,7 @@ actor YouTubeTrailerResolver {
                 "hl": "en",
                 "gl": "US"
             ],
-            priority: 2
+            priority: 3
         )
     ]
 
@@ -2936,19 +2962,37 @@ actor YouTubeTrailerResolver {
         var progressive: [StreamCandidate] = []
         var adaptiveVideo: [StreamCandidate] = []
         var adaptiveAudio: [StreamCandidate] = []
+        var visitorData = config.visitorData
 
         for client in Self.clients {
             guard canContinueAttempt else { return nil }
-            guard let playerResponse = try? await fetchPlayerResponse(
+            guard var playerResponse = try? await fetchPlayerResponse(
                 apiKey: config.apiKey,
                 videoId: videoId,
                 client: client,
-                visitorData: config.visitorData
+                visitorData: visitorData
             ) else {
                 guard canContinueAttempt else { return nil }
                 continue
             }
             guard canContinueAttempt else { return nil }
+
+            // Without a visitor ID YouTube refuses the visionOS client, but its answer carries
+            // one: keep it for this attempt and the next ones, and ask this client again.
+            if visitorData == nil, let issued = Self.visitorData(in: playerResponse) {
+                visitorData = issued
+                cachedConfig = WatchConfig(apiKey: config.apiKey, visitorData: issued, fetchedAt: Date())
+                if stringValue(mapValue(playerResponse, key: "playabilityStatus"), key: "status") != "OK",
+                   let retried = try? await fetchPlayerResponse(
+                       apiKey: config.apiKey,
+                       videoId: videoId,
+                       client: client,
+                       visitorData: issued
+                   ) {
+                    playerResponse = retried
+                }
+                guard canContinueAttempt else { return nil }
+            }
 
             if let status = stringValue(mapValue(playerResponse, key: "playabilityStatus"), key: "status"),
                status != "OK" {
@@ -3031,6 +3075,9 @@ actor YouTubeTrailerResolver {
                     )
                 }
             }
+
+            // An HD HLS manifest is what step 1 below plays, so the other clients aren't asked.
+            if hlsCandidates.contains(where: { $0.height >= 720 }) { break }
         }
 
         let sortedHLS = hlsCandidates.sorted(by: sortHlsCandidates)
@@ -3215,19 +3262,55 @@ actor YouTubeTrailerResolver {
     private func watchConfig(forceRefresh: Bool) async throws -> WatchConfig {
         if !forceRefresh,
            let cachedConfig,
-           Date().timeIntervalSince(cachedConfig.fetchedAt) < Self.configTTL {
+           Date().timeIntervalSince(cachedConfig.fetchedAt)
+            < (cachedConfig.visitorData == nil ? Self.configWithoutVisitorTTL : Self.configTTL) {
             return cachedConfig
         }
 
         // Return the reliable fallback Innertube API key directly.
-        // Web scraping youtube.com/watch triggers 302 captcha/bot challenges that fail or stall on tvOS.
+        // Web scraping youtube.com/watch triggers 302 captcha/bot challenges that fail or stall on tvOS,
+        // so the visitor ID comes from Innertube's own visitor_id endpoint instead.
         let config = WatchConfig(
             apiKey: Self.fallbackApiKey,
-            visitorData: nil,
+            visitorData: await fetchVisitorData(apiKey: Self.fallbackApiKey),
             fetchedAt: Date()
         )
         cachedConfig = config
         return config
+    }
+
+    /// A visitor ID for the player requests, from `/youtubei/v1/visitor_id`. Nil when YouTube
+    /// doesn't give one; the player response then still carries one (see `resolveInnertubeAttempt`).
+    private func fetchVisitorData(apiKey: String) async -> String? {
+        let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id?key=\(encodedKey)"),
+              let timeout = requestTimeout(cap: 4) else { return nil }
+        let client = Self.visionOSClient
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.httpMethod = "POST"
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["context": ["client": client.context]])
+        addDefaultHeaders(to: &request)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue(client.id, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(client.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return Self.visitorData(in: json)
+    }
+
+    /// The visitor ID an Innertube response carries in `responseContext.visitorData`.
+    static func visitorData(in response: [String: Any]) -> String? {
+        guard let visitorData = (response["responseContext"] as? [String: Any])?["visitorData"] as? String else {
+            return nil
+        }
+        let trimmed = visitorData.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private func fetchPlayerResponse(
@@ -3520,10 +3603,15 @@ actor YouTubeTrailerResolver {
         request.httpMethod = "GET"
         guard let timeout = requestTimeout(cap: Self.probeTimeout) else { return false }
         request.timeoutInterval = timeout
-        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        // Ask for the whole file from the start, the way AVPlayer does. Without a PO token
+        // googlevideo still serves a small range at the start (bytes=0-1023 answers 206)
+        // but refuses an open one with 403, so a bounded probe passed streams AVPlayer
+        // then failed on, and the resolver never fell back to another trailer source.
+        request.setValue("bytes=0-", forHTTPHeaderField: "Range")
         addStreamHeaders(to: &request, client: client, includeReferer: includeReferer)
         do {
             let (bytes, response) = try await probeSession.bytes(for: request)
+            defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse,
                   http.statusCode == 206,
                   let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
@@ -3531,8 +3619,8 @@ actor YouTubeTrailerResolver {
                 probeResults[streamUrl] = false
                 return false
             }
-            // Touch only the first bounded response chunk. `bytes(for:)`
-            // avoids buffering a server that ignores the requested range.
+            // Touch only the first response chunk, then cancel the download.
+            // `bytes(for:)` avoids buffering the rest of the file.
             var iterator = bytes.makeAsyncIterator()
             guard (try await iterator.next()) != nil, canContinueAttempt else {
                 probeResults[streamUrl] = false
