@@ -264,6 +264,26 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertFalse(vodTurnedOff.boundsResumedHeadFetch)
         XCTAssertNil(vodTurnedOff.vodSegmentDuration)
         XCTAssertFalse(vodTurnedOff.vodStartsPromptly)
+
+        // Debug HUD & Scene Info should surface IEC 61937 bitstream passthrough and specific stream-copy pipelines.
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(
+                .streamCopy,
+                decoder: "EAC3 → receiver (IEC 61937, 48 kHz)"
+            ),
+            "EAC3 → receiver (IEC 61937, 48 kHz)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(
+                .streamCopy,
+                decoder: "Stream-copy (EAC3+JOC Atmos)"
+            ),
+            "Stream-copy (EAC3+JOC Atmos)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(.streamCopy, decoder: nil),
+            "Stream-copy (fMP4 bitstream preserved)"
+        )
     }
 
     func testBinauralAudioSettingModesAndAudioShapingPrecedence() {

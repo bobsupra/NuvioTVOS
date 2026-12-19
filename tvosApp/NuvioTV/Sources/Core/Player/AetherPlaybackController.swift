@@ -5766,7 +5766,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         )
     }
 
-    static func audioDeliveryDescription(_ delivery: AudioDelivery, decoder: String?) -> String {
+    nonisolated static func audioDeliveryDescription(_ delivery: AudioDelivery, decoder: String?) -> String {
         let activeDecoder = decoder?.trimmingCharacters(in: .whitespacesAndNewlines)
         switch delivery {
         case .none:
@@ -7285,15 +7285,17 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let isSharedRemoteCommandCenter = center === MPRemoteCommandCenter.shared()
         let action: @MainActor @Sendable (PlayerRemoteIntent) -> Void = { [weak self] intent in
             guard let self else { return }
-            transportTrace("source=MPRemoteCommand action intent=\(intent) center=\(isSharedRemoteCommandCenter ? "shared" : "session") state=\(self.engine.state) watchParty=\(self.watchPartyRemoteIntent != nil)")
-            if let handler = self.watchPartyRemoteIntent { _ = handler(intent); return }
-            if case .toggle = intent {
+            let resolvedIntent = intent.resolvingPauseAsPlay(self.engine.pauseCommandMeansPlay)
+            let resolutionTrace = intent == resolvedIntent ? "" : " resolvedIntent=\(resolvedIntent)"
+            transportTrace("source=MPRemoteCommand action intent=\(intent)\(resolutionTrace) center=\(isSharedRemoteCommandCenter ? "shared" : "session") state=\(self.engine.state) watchParty=\(self.watchPartyRemoteIntent != nil)")
+            if let handler = self.watchPartyRemoteIntent { _ = handler(resolvedIntent); return }
+            if case .toggle = resolvedIntent {
                 switch self.engine.state {
                 case .loading, .playing, .paused, .seeking: break
                 case .idle, .ended, .error: return
                 }
             }
-            guard let intent = intent.localIntent(positionMs: self.positionMs, isPlaying: self.isTransportPlaying) else { return }
+            guard let intent = resolvedIntent.localIntent(positionMs: self.positionMs, isPlaying: self.isTransportPlaying) else { return }
             switch intent {
             case .play: self.playPlayback()
             case .pause: self.pausePlayback()
