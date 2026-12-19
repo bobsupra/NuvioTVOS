@@ -2924,6 +2924,11 @@ struct TrailerPlaybackSource {
     let providerKind: TrailerProviderKind?
     let providerName: String?
     let youtubeVideoId: String?
+    /// YouTube's caption tracks for the video, offered in the player's subtitle panel.
+    /// Empty for every other trailer source.
+    let captions: [NuvioSubtitle]
+    /// Height of the best video the source offers, when it is known (YouTube sources).
+    let videoHeight: Int?
 
     init(
         videoUrl: String,
@@ -2933,7 +2938,9 @@ struct TrailerPlaybackSource {
         diagnostics: String? = nil,
         providerKind: TrailerProviderKind? = nil,
         providerName: String? = nil,
-        youtubeVideoId: String? = nil
+        youtubeVideoId: String? = nil,
+        captions: [NuvioSubtitle] = [],
+        videoHeight: Int? = nil
     ) {
         self.videoUrl = videoUrl
         self.audioUrl = audioUrl
@@ -2943,6 +2950,15 @@ struct TrailerPlaybackSource {
         self.providerKind = providerKind
         self.providerName = providerName
         self.youtubeVideoId = youtubeVideoId
+        self.captions = captions
+        self.videoHeight = videoHeight
+    }
+
+    /// True when the source is known to top out below 720p, as some localized YouTube
+    /// trailers do (Czech for The Dark Knight: 272p).
+    var isBelowHD: Bool {
+        guard let videoHeight, videoHeight > 0 else { return false }
+        return videoHeight < 720
     }
 
     func withYouTubeMetadata(videoId: String) -> TrailerPlaybackSource {
@@ -2954,7 +2970,9 @@ struct TrailerPlaybackSource {
             diagnostics: diagnostics,
             providerKind: providerKind ?? .youtube,
             providerName: providerName ?? qualityLabel ?? "YouTube",
-            youtubeVideoId: youtubeVideoId ?? videoId
+            youtubeVideoId: youtubeVideoId ?? videoId,
+            captions: captions,
+            videoHeight: videoHeight
         )
     }
 

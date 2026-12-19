@@ -1995,7 +1995,7 @@ actor YouTubeTrailerResolver {
     private let sourceModeProvider: () -> TrailerSourceMode
     private let preferredLanguageProvider: () -> String
     private let configurationIdentityProvider: () -> String
-    private let trailerYouTubeIdProvider: ((NuvioMeta) async -> String?)?
+    private let trailerYouTubeIdProvider: ((NuvioMeta, String) async -> String?)?
     private let refreshedTrailerIdsProvider: ((NuvioMeta) async -> [String]?)?
     private let trailerioProvider: ((String, Bool) async -> TrailerPlaybackSource?)?
     private let imdbTrailerProvider: ((String) async -> TrailerPlaybackSource?)?
@@ -2006,7 +2006,7 @@ actor YouTubeTrailerResolver {
         sourceModeProvider: @escaping () -> TrailerSourceMode = { TrailerSettings.sourceMode() },
         preferredLanguageProvider: @escaping () -> String = { TrailerSettings.resolvedLanguage() },
         configurationIdentityProvider: @escaping () -> String = { TmdbDetailsService.trailerResolutionConfigurationIdentity },
-        trailerYouTubeIdProvider: ((NuvioMeta) async -> String?)? = nil,
+        trailerYouTubeIdProvider: ((NuvioMeta, String) async -> String?)? = nil,
         refreshedTrailerIdsProvider: ((NuvioMeta) async -> [String]?)? = nil,
         trailerioProvider: ((String, Bool) async -> TrailerPlaybackSource?)? = nil,
         imdbTrailerProvider: ((String) async -> TrailerPlaybackSource?)? = nil,
@@ -2482,10 +2482,14 @@ actor YouTubeTrailerResolver {
         }
     }
 
-    private func preferredTrailerYouTubeIdInCurrentContext(for meta: NuvioMeta) async -> String? {
+    /// `language` overrides the trailer language setting, for the English fallback.
+    private func preferredTrailerYouTubeIdInCurrentContext(
+        for meta: NuvioMeta,
+        language languageOverride: String? = nil
+    ) async -> String? {
         guard meta.supportsTrailerLookup else { return nil }
         let mediaType = meta.isSeries ? "tv" : "movie"
-        let language = TmdbMetadataLanguage.normalized(preferredLanguageProvider())
+        let language = TmdbMetadataLanguage.normalized(languageOverride ?? preferredLanguageProvider())
         let cacheKey = [
             meta.id,
             String(meta.tmdbId ?? 0),
@@ -2509,7 +2513,7 @@ actor YouTubeTrailerResolver {
         // fallback, so prefer it to untagged catalog trailer IDs.
         let tmdbTrailerId: String?
         if let trailerYouTubeIdProvider {
-            tmdbTrailerId = await trailerYouTubeIdProvider(meta)
+            tmdbTrailerId = await trailerYouTubeIdProvider(meta, language)
         } else {
             tmdbTrailerId = await TmdbDetailsService.fetchTrailerYouTubeId(for: meta, language: language)
         }
@@ -2589,7 +2593,9 @@ actor YouTubeTrailerResolver {
             }
             if let ytId = await preferredTrailerYouTubeIdInCurrentContext(for: meta),
                let source = await youtubeSource(ytId, meta: meta, preview: preview) {
-                return source
+                guard source.isBelowHD, !isEnglishTrailerLanguage else { return source }
+                return await englishHDTrailer(for: meta, besides: ytId, preview: preview, includeDirect: false)
+                    ?? source
             }
             return nil
 
@@ -2604,8 +2610,7 @@ actor YouTubeTrailerResolver {
                 return await resolveAniListTrailer(meta, preview: preview)
             }
 
-            let isEnglish = TmdbMetadataLanguage.normalized(preferredLanguageProvider())
-                .split(separator: "-").first?.lowercased() == "en"
+            let isEnglish = isEnglishTrailerLanguage
 
             // 1. Try Trailerio if English (direct 1080p CDN streams from Apple TV, Rotten Tomatoes, Plex)
             if isEnglish, let source = await resolveTrailerio(for: meta) {
@@ -2620,7 +2625,9 @@ actor YouTubeTrailerResolver {
             // 3. Fall back to TMDB / YouTube (allows localized trailers for non-English fullscreen playback)
             if let ytId = await preferredTrailerYouTubeIdInCurrentContext(for: meta),
                let source = await youtubeSource(ytId, meta: meta, preview: preview) {
-                return source
+                guard source.isBelowHD, !isEnglish else { return source }
+                return await englishHDTrailer(for: meta, besides: ytId, preview: preview, includeDirect: true)
+                    ?? source
             }
 
             // 4. Fallback for non-English if YouTube failed: try IMDb high-res, then Trailerio
@@ -2632,6 +2639,34 @@ actor YouTubeTrailerResolver {
             // Trailerio as a fallback for both language paths in that case.
             return isEnglish ? nil : await resolveTrailerio(for: meta)
         }
+    }
+
+    private var isEnglishTrailerLanguage: Bool {
+        TmdbMetadataLanguage.normalized(preferredLanguageProvider())
+            .split(separator: "-").first?.lowercased() == "en"
+    }
+
+    /// The English trailer in HD, in place of a localized YouTube trailer that tops out below
+    /// 720p (often a dub uploaded in SD): Trailerio's and IMDb's when `includeDirect`, then the
+    /// English YouTube trailer (unless it is the same video, `localizedId`) if it reaches 720p.
+    /// Nil when none does, so the caller keeps the localized trailer.
+    private func englishHDTrailer(
+        for meta: NuvioMeta,
+        besides localizedId: String,
+        preview: Bool,
+        includeDirect: Bool
+    ) async -> TrailerPlaybackSource? {
+        if includeDirect {
+            if let source = await resolveTrailerio(for: meta) { return source }
+            guard !Task.isCancelled else { return nil }
+            if let source = await resolveImdbTrailer(for: meta) { return source }
+        }
+        guard !Task.isCancelled,
+              let ytId = await preferredTrailerYouTubeIdInCurrentContext(for: meta, language: "en-US"),
+              ytId != localizedId,
+              let source = await youtubeSource(ytId, meta: meta, preview: preview),
+              !source.isBelowHD else { return nil }
+        return source
     }
 
     private func youtubeSource(_ ytId: String, meta: NuvioMeta, preview: Bool) async -> TrailerPlaybackSource? {
@@ -2745,12 +2780,38 @@ actor YouTubeTrailerResolver {
         "(KHTML, like Gecko) Version/17.0 Safari/605.1.15"
     private static let fallbackApiKey = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
     private static let configTTL: TimeInterval = 3 * 60 * 60
+    /// How long a config without a visitor ID is kept before the next attempt asks for one again.
+    private static let configWithoutVisitorTTL: TimeInterval = 10 * 60
     private static let resolverBaseKey = "nuvio.tv.settings.playback.trailerResolverBaseURL"
     private static let embeddedPlayerOrigin = "https://nuvioapp.space/"
     private static let probeTimeout: TimeInterval = 3
     private static let attemptBudget: TimeInterval = 12
 
+    /// YouTube's visionOS client gets an HLS manifest (H.264 and VP9 up to 1080p, audio
+    /// muxed in) that AVPlayer plays in full. It needs a visitor ID, or YouTube answers
+    /// LOGIN_REQUIRED. The mobile clients below only get DASH formats now, whose URLs
+    /// answer 403 past the first few megabytes without a PO token.
+    private static let visionOSClient = Client(
+        key: "visionos",
+        id: "101",
+        version: "1.02",
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
+            "(KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+        context: [
+            "clientName": "VISIONOS",
+            "clientVersion": "1.02",
+            "deviceMake": "Apple",
+            "deviceModel": "RealityDevice17,1",
+            "osName": "visionOS",
+            "osVersion": "26.5.23O471",
+            "hl": "en",
+            "gl": "US"
+        ],
+        priority: 0
+    )
+
     private static let clients: [Client] = [
+        visionOSClient,
         Client(
             key: "ios",
             id: "5",
@@ -2766,7 +2827,7 @@ actor YouTubeTrailerResolver {
                 "hl": "en",
                 "gl": "US"
             ],
-            priority: 0
+            priority: 1
         ),
         Client(
             key: "android",
@@ -2783,7 +2844,7 @@ actor YouTubeTrailerResolver {
                 "hl": "en",
                 "gl": "US"
             ],
-            priority: 1
+            priority: 2
         ),
         Client(
             key: "android_vr",
@@ -2802,7 +2863,7 @@ actor YouTubeTrailerResolver {
                 "hl": "en",
                 "gl": "US"
             ],
-            priority: 2
+            priority: 3
         )
     ]
 
@@ -2936,23 +2997,49 @@ actor YouTubeTrailerResolver {
         var progressive: [StreamCandidate] = []
         var adaptiveVideo: [StreamCandidate] = []
         var adaptiveAudio: [StreamCandidate] = []
+        var captions: [NuvioSubtitle] = []
+        var autoGeneratedCaptions: [NuvioSubtitle] = []
+        var visitorData = config.visitorData
 
         for client in Self.clients {
             guard canContinueAttempt else { return nil }
-            guard let playerResponse = try? await fetchPlayerResponse(
+            guard var playerResponse = try? await fetchPlayerResponse(
                 apiKey: config.apiKey,
                 videoId: videoId,
                 client: client,
-                visitorData: config.visitorData
+                visitorData: visitorData
             ) else {
                 guard canContinueAttempt else { return nil }
                 continue
             }
             guard canContinueAttempt else { return nil }
 
+            // Without a visitor ID YouTube refuses the visionOS client, but its answer carries
+            // one: keep it for this attempt and the next ones, and ask this client again.
+            if visitorData == nil, let issued = Self.visitorData(in: playerResponse) {
+                visitorData = issued
+                cachedConfig = WatchConfig(apiKey: config.apiKey, visitorData: issued, fetchedAt: Date())
+                if stringValue(mapValue(playerResponse, key: "playabilityStatus"), key: "status") != "OK",
+                   let retried = try? await fetchPlayerResponse(
+                       apiKey: config.apiKey,
+                       videoId: videoId,
+                       client: client,
+                       visitorData: issued
+                   ) {
+                    playerResponse = retried
+                }
+                guard canContinueAttempt else { return nil }
+            }
+
             if let status = stringValue(mapValue(playerResponse, key: "playabilityStatus"), key: "status"),
                status != "OK" {
                 continue
+            }
+
+            // Every client lists the same tracks; the first one that has them is kept.
+            if captions.isEmpty {
+                captions = Self.youtubeCaptions(in: playerResponse)
+                autoGeneratedCaptions = Self.youtubeCaptions(in: playerResponse, autoGeneratedOnly: true)
             }
 
             guard let streamingData = mapValue(playerResponse, key: "streamingData") else { continue }
@@ -3031,6 +3118,9 @@ actor YouTubeTrailerResolver {
                     )
                 }
             }
+
+            // An HD HLS manifest is what step 1 below plays, so the other clients aren't asked.
+            if hlsCandidates.contains(where: { $0.height >= 720 }) { break }
         }
 
         let sortedHLS = hlsCandidates.sorted(by: sortHlsCandidates)
@@ -3054,9 +3144,12 @@ actor YouTubeTrailerResolver {
             videoUrl: String,
             audioUrl: String? = nil,
             clientKey: String,
+            height: Int,
             label: String,
-            diag: String
+            diag: String,
+            isHLS: Bool = false
         ) -> TrailerPlaybackSource {
+            // The stream of an HLS source already lists YouTube's author-written tracks.
             TrailerPlaybackSource(
                 videoUrl: videoUrl,
                 audioUrl: audioUrl,
@@ -3065,7 +3158,9 @@ actor YouTubeTrailerResolver {
                 diagnostics: diag,
                 providerKind: .youtube,
                 providerName: "\(label) [\(clientKey)]",
-                youtubeVideoId: videoId
+                youtubeVideoId: videoId,
+                captions: isHLS ? autoGeneratedCaptions : captions,
+                videoHeight: height
             )
         }
 
@@ -3077,8 +3172,10 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestHls.manifestUrl,
                 clientKey: bestHls.clientKey,
+                height: bestHls.height,
                 label: label,
-                diag: diag
+                diag: diag,
+                isHLS: true
             )
         }
 
@@ -3092,6 +3189,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestProg.url,
                 clientKey: bestProg.clientKey,
+                height: bestProg.height,
                 label: label,
                 diag: diag
             )
@@ -3110,6 +3208,7 @@ actor YouTubeTrailerResolver {
                 videoUrl: pair.video.url,
                 audioUrl: pair.audio.url,
                 clientKey: pair.video.clientKey,
+                height: pair.video.height,
                 label: label,
                 diag: diag
             )
@@ -3128,6 +3227,7 @@ actor YouTubeTrailerResolver {
                 videoUrl: pair.video.url,
                 audioUrl: pair.audio.url,
                 clientKey: pair.video.clientKey,
+                height: pair.video.height,
                 label: label,
                 diag: diag
             )
@@ -3140,8 +3240,10 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestHls.manifestUrl,
                 clientKey: bestHls.clientKey,
+                height: bestHls.height,
                 label: label,
-                diag: diag
+                diag: diag,
+                isHLS: true
             )
         }
 
@@ -3156,6 +3258,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestAdaptive.url,
                 clientKey: bestAdaptive.clientKey,
+                height: bestAdaptive.height,
                 label: label,
                 diag: diag
             )
@@ -3171,6 +3274,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: progressiveMatch.url,
                 clientKey: progressiveMatch.clientKey,
+                height: progressiveMatch.height,
                 label: label,
                 diag: diag
             )
@@ -3189,6 +3293,7 @@ actor YouTubeTrailerResolver {
                 videoUrl: pair.video.url,
                 audioUrl: pair.audio.url,
                 clientKey: pair.video.clientKey,
+                height: pair.video.height,
                 label: label,
                 diag: diag
             )
@@ -3204,6 +3309,7 @@ actor YouTubeTrailerResolver {
             return makeYouTubeSource(
                 videoUrl: bestAdaptive.url,
                 clientKey: bestAdaptive.clientKey,
+                height: bestAdaptive.height,
                 label: label,
                 diag: diag
             )
@@ -3215,19 +3321,95 @@ actor YouTubeTrailerResolver {
     private func watchConfig(forceRefresh: Bool) async throws -> WatchConfig {
         if !forceRefresh,
            let cachedConfig,
-           Date().timeIntervalSince(cachedConfig.fetchedAt) < Self.configTTL {
+           Date().timeIntervalSince(cachedConfig.fetchedAt)
+            < (cachedConfig.visitorData == nil ? Self.configWithoutVisitorTTL : Self.configTTL) {
             return cachedConfig
         }
 
         // Return the reliable fallback Innertube API key directly.
-        // Web scraping youtube.com/watch triggers 302 captcha/bot challenges that fail or stall on tvOS.
+        // Web scraping youtube.com/watch triggers 302 captcha/bot challenges that fail or stall on tvOS,
+        // so the visitor ID comes from Innertube's own visitor_id endpoint instead.
         let config = WatchConfig(
             apiKey: Self.fallbackApiKey,
-            visitorData: nil,
+            visitorData: await fetchVisitorData(apiKey: Self.fallbackApiKey),
             fetchedAt: Date()
         )
         cachedConfig = config
         return config
+    }
+
+    /// A visitor ID for the player requests, from `/youtubei/v1/visitor_id`. Nil when YouTube
+    /// doesn't give one; the player response then still carries one (see `resolveInnertubeAttempt`).
+    private func fetchVisitorData(apiKey: String) async -> String? {
+        let encodedKey = apiKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? apiKey
+        guard let url = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id?key=\(encodedKey)"),
+              let timeout = requestTimeout(cap: 4) else { return nil }
+        let client = Self.visionOSClient
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+        request.httpMethod = "POST"
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["context": ["client": client.context]])
+        addDefaultHeaders(to: &request)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+        request.setValue(client.id, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(client.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, 200..<300 ~= http.statusCode,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return Self.visitorData(in: json)
+    }
+
+    /// The visitor ID an Innertube response carries in `responseContext.visitorData`.
+    static func visitorData(in response: [String: Any]) -> String? {
+        guard let visitorData = (response["responseContext"] as? [String: Any])?["visitorData"] as? String else {
+            return nil
+        }
+        let trimmed = visitorData.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// The caption tracks a player response lists, as subtitles the player loads on demand:
+    /// WebVTT from YouTube's timedtext URL, with speech-recognition tracks marked as
+    /// auto-generated. YouTube's translated captions (`tlang`) are left out: it answers them
+    /// with HTTP 429 unless the request comes from a signed-in session.
+    /// `autoGeneratedOnly` keeps just the speech-recognition tracks, for an HLS source:
+    /// YouTube's HLS manifest carries the author-written tracks itself.
+    static func youtubeCaptions(
+        in playerResponse: [String: Any],
+        autoGeneratedOnly: Bool = false
+    ) -> [NuvioSubtitle] {
+        let renderer = (playerResponse["captions"] as? [String: Any])?["playerCaptionsTracklistRenderer"] as? [String: Any]
+        let tracks = renderer?["captionTracks"] as? [[String: Any]] ?? []
+        var seen = Set<String>()
+        return tracks.compactMap { track in
+            let isAutoGenerated = (track["kind"] as? String) == "asr"
+            guard isAutoGenerated || !autoGeneratedOnly,
+                  let baseUrl = track["baseUrl"] as? String,
+                  var components = URLComponents(string: baseUrl),
+                  let host = components.host?.lowercased(),
+                  host == "youtube.com" || host.hasSuffix(".youtube.com"),
+                  let language = (track["languageCode"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                  !language.isEmpty else { return nil }
+            components.scheme = "https"
+            var items = (components.percentEncodedQueryItems ?? [])
+                .filter { $0.name != "fmt" && $0.name != "tlang" }
+            items.append(URLQueryItem(name: "fmt", value: "vtt"))
+            components.percentEncodedQueryItems = items
+            guard let url = components.url?.absoluteString, seen.insert(url).inserted else { return nil }
+            return NuvioSubtitle(
+                url: url,
+                language: language,
+                label: isAutoGenerated
+                    ? L10n.string("player_youtube_subs_auto_generated", fallback: "Auto-generated")
+                    : nil,
+                source: "YouTube"
+            )
+        }
     }
 
     private func fetchPlayerResponse(
@@ -3520,10 +3702,15 @@ actor YouTubeTrailerResolver {
         request.httpMethod = "GET"
         guard let timeout = requestTimeout(cap: Self.probeTimeout) else { return false }
         request.timeoutInterval = timeout
-        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        // Ask for the whole file from the start, the way AVPlayer does. Without a PO token
+        // googlevideo still serves a small range at the start (bytes=0-1023 answers 206)
+        // but refuses an open one with 403, so a bounded probe passed streams AVPlayer
+        // then failed on, and the resolver never fell back to another trailer source.
+        request.setValue("bytes=0-", forHTTPHeaderField: "Range")
         addStreamHeaders(to: &request, client: client, includeReferer: includeReferer)
         do {
             let (bytes, response) = try await probeSession.bytes(for: request)
+            defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse,
                   http.statusCode == 206,
                   let contentRange = http.value(forHTTPHeaderField: "Content-Range"),
@@ -3531,8 +3718,8 @@ actor YouTubeTrailerResolver {
                 probeResults[streamUrl] = false
                 return false
             }
-            // Touch only the first bounded response chunk. `bytes(for:)`
-            // avoids buffering a server that ignores the requested range.
+            // Touch only the first response chunk, then cancel the download.
+            // `bytes(for:)` avoids buffering the rest of the file.
             var iterator = bytes.makeAsyncIterator()
             guard (try await iterator.next()) != nil, canContinueAttempt else {
                 probeResults[streamUrl] = false
@@ -5122,6 +5309,7 @@ struct TvDetailsContent: View {
     @State private var isTrailerParkedForScroll = false
     @State private var isTrailerPlaying = false
     @State private var isTrailerRenderReady = false
+    @State private var trailerCaptions: [NuvioSubtitle] = []
     @State private var isFullscreenTrailerPresented = false
     @State private var didStopTrailerManually = false
     @State private var trailerTask: Task<Void, Never>? = nil
@@ -5290,6 +5478,7 @@ struct TvDetailsContent: View {
         trailerPlayerHolder.diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: token)
         trailerPlayerHolder.activeSource = playbackSource
         trailerPlayerHolder.latestPlaybackSource = playbackSource
+        trailerCaptions = playbackSource.captions
         trailerPlayerHolder.latestPlaybackSeconds = 0
         player.replaceCurrentItem(with: item)
         trailerPlayerHolder.trackPlaybackTime(on: player)
@@ -6301,6 +6490,7 @@ struct TvDetailsContent: View {
                             year: meta.year,
                             isLive: false,
                             isReady: isTrailerRenderReady,
+                            captions: trailerCaptions,
                             onTrailerReady: {
                                 isTrailerRenderReady = true
                             },
@@ -9994,6 +10184,26 @@ private struct TrailerMediaOption: Identifiable, Equatable {
     let title: String
     let isSelected: Bool
     let option: AVMediaSelectionOption?
+    /// A YouTube caption track, drawn by the overlay rather than AVPlayer.
+    var captionURL: String? = nil
+}
+
+/// A YouTube caption line over the fullscreen trailer.
+private struct TrailerCaptionText: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 44, weight: .semibold))
+            .foregroundColor(.white)
+            .multilineTextAlignment(.center)
+            .lineLimit(3)
+            .shadow(color: .black.opacity(0.85), radius: 3, x: 0, y: 1)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 160)
+    }
 }
 
 private struct TrailerSubtitleMenuButton: View, Equatable {
@@ -10114,6 +10324,8 @@ struct AVPlayerFullscreenOverlay: View {
     let isReady: Bool
     let liveProgrammes: [IPTVProgramme]
     let liveStartedAt: Date?
+    /// The trailer's YouTube caption tracks, offered beside the stream's own subtitles.
+    let captions: [NuvioSubtitle]
     let onTrailerReady: () -> Void
     let onDismiss: () -> Void
 
@@ -10125,6 +10337,7 @@ struct AVPlayerFullscreenOverlay: View {
         isReady: Bool,
         liveProgrammes: [IPTVProgramme] = [],
         liveStartedAt: Date? = nil,
+        captions: [NuvioSubtitle] = [],
         onTrailerReady: @escaping () -> Void,
         onDismiss: @escaping () -> Void
     ) {
@@ -10135,6 +10348,7 @@ struct AVPlayerFullscreenOverlay: View {
         self.isReady = isReady
         self.liveProgrammes = liveProgrammes
         self.liveStartedAt = liveStartedAt
+        self.captions = captions
         self.onTrailerReady = onTrailerReady
         self.onDismiss = onDismiss
     }
@@ -10159,6 +10373,8 @@ struct AVPlayerFullscreenOverlay: View {
     @State private var legibleGroup: AVMediaSelectionGroup? = nil
     @State private var selectedAudioId: String? = nil
     @State private var selectedSubtitleId: String? = nil
+    @State private var captionCues: [TrailerCaptionCue] = []
+    @State private var captionLoadTask: Task<Void, Never>? = nil
     @State private var controlsHideTask: Task<Void, Never>? = nil
     @State private var seekDebounceTask: Task<Void, Never>? = nil
     @State private var mediaSelectionLoadTask: Task<Void, Never>? = nil
@@ -10262,6 +10478,15 @@ struct AVPlayerFullscreenOverlay: View {
                 .opacity(showControls || showLiveInfoPanel ? 1 : 0)
                 .animation(.easeInOut(duration: 0.2), value: showControls || showLiveInfoPanel)
                 .zIndex(1)
+
+            if let caption = TrailerCaptions.text(at: currentTime, in: captionCues) {
+                TrailerCaptionText(text: caption)
+                    .padding(.bottom, showControls ? 250 : 90)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
+                    .animation(.easeInOut(duration: 0.2), value: showControls)
+                    .zIndex(2)
+            }
 
             // 3. Loading Indicator if preparing
             if !isReady && !isSurfaceReady {
@@ -10385,8 +10610,16 @@ struct AVPlayerFullscreenOverlay: View {
                 controlsHideTask?.cancel()
             }
         }
+        .onChange(of: captions) { _, newCaptions in
+            // Another trailer took over: its tracks replace the old ones.
+            guard let selected = selectedSubtitleId, selected.hasPrefix("yt:"),
+                  !newCaptions.contains(where: { Self.captionOptionID($0.url) == selected }) else { return }
+            clearCaption()
+            selectedSubtitleId = nil
+        }
         .onDisappear {
             teardownTimeObserver()
+            clearCaption()
             pipController = nil
         }
         .onExitCommand {
@@ -10819,7 +11052,8 @@ struct AVPlayerFullscreenOverlay: View {
 
     private var subtitleNoneOption: TrailerMediaOption {
         guard let group = legibleGroup, let item = player.currentItem else {
-            return TrailerMediaOption(id: "off", title: L10n.string("action_none", fallback: "None"), isSelected: true, option: nil)
+            let isSel = selectedSubtitleId == nil || selectedSubtitleId == "off"
+            return TrailerMediaOption(id: "off", title: L10n.string("action_none", fallback: "None"), isSelected: isSel, option: nil)
         }
         let selected = item.currentMediaSelection.selectedMediaOption(in: group)
         let isSel = (selectedSubtitleId != nil) ? (selectedSubtitleId == "off") : (selected == nil)
@@ -10827,6 +11061,28 @@ struct AVPlayerFullscreenOverlay: View {
     }
 
     private var subtitleOptions: [TrailerMediaOption] {
+        streamSubtitleOptions + captionOptions
+    }
+
+    private var captionOptions: [TrailerMediaOption] {
+        captions.map { caption in
+            let id = Self.captionOptionID(caption.url)
+            let title = [SubtitleLanguageDisplay.name(for: caption.language), caption.label, caption.source]
+                .compactMap { $0 }
+                .joined(separator: " · ")
+            return TrailerMediaOption(
+                id: id,
+                title: title,
+                isSelected: selectedSubtitleId == id,
+                option: nil,
+                captionURL: caption.url
+            )
+        }
+    }
+
+    private static func captionOptionID(_ url: String) -> String { "yt:" + url }
+
+    private var streamSubtitleOptions: [TrailerMediaOption] {
         guard let group = legibleGroup, let item = player.currentItem else {
             return []
         }
@@ -10855,17 +11111,51 @@ struct AVPlayerFullscreenOverlay: View {
     }
 
     private func selectSubtitleOption(_ option: TrailerMediaOption) {
-        guard let item = player.currentItem,
-              let group = legibleGroup else { return }
-        if let opt = option.option {
-            item.select(opt, in: group)
+        let item = player.currentItem
+        if let captionURL = option.captionURL {
+            if let item, let group = legibleGroup {
+                item.select(nil, in: group)
+            }
             selectedSubtitleId = option.id
+            loadCaption(captionURL)
         } else {
-            item.select(nil, in: group)
-            selectedSubtitleId = "off"
+            clearCaption()
+            if let opt = option.option {
+                guard let item, let group = legibleGroup else { return }
+                item.select(opt, in: group)
+                selectedSubtitleId = option.id
+            } else {
+                if let item, let group = legibleGroup {
+                    item.select(nil, in: group)
+                }
+                selectedSubtitleId = "off"
+            }
         }
         controlsAutoHideSuspended = false
         scheduleControlsHide(after: 10.0)
+    }
+
+    /// Fetches the YouTube track and draws it; back to None when it can't be read.
+    private func loadCaption(_ urlString: String) {
+        clearCaption()
+        guard let url = URL(string: urlString) else { return }
+        let id = Self.captionOptionID(urlString)
+        captionLoadTask = Task { @MainActor in
+            let cues = await TrailerCaptions.load(from: url)
+            guard !Task.isCancelled, selectedSubtitleId == id else { return }
+            captionLoadTask = nil
+            if cues.isEmpty {
+                selectedSubtitleId = "off"
+            } else {
+                captionCues = cues
+            }
+        }
+    }
+
+    private func clearCaption() {
+        captionLoadTask?.cancel()
+        captionLoadTask = nil
+        captionCues = []
     }
 
     private func handleControlsExit() {
