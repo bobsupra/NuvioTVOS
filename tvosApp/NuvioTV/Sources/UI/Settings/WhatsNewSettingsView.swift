@@ -2,7 +2,7 @@ import SwiftUI
 
 enum WhatsNewSettings {
     static let dismissedVersionKey = "nuvio.tv.settings.whatsNew.dismissedVersion"
-    static let currentVersion = "3.5.8"
+    static let currentVersion = "3.5.9"
 
     static func isDismissed(defaults: UserDefaults = .standard) -> Bool {
         defaults.string(forKey: dismissedVersionKey) == currentVersion
@@ -45,12 +45,96 @@ struct WhatsNewSettingsView: View {
     @AppStorage(SettingsKey.progressiveDeinterlacing) private var progressiveDeinterlacing = AetherPlaybackController.defaultProgressiveDeinterlacingEnabled
 
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
+    @AppStorage(SettingsKey.stillWatchingPromptEnabled) private var stillWatchingPromptEnabled = false
+    @AppStorage(SettingsKey.audioDelayPerDeviceEnabled) private var audioDelayPerDeviceEnabled = false
+    @AppStorage(SettingsKey.subtitleAutoSync) private var subtitleAutoSync = false
+    @AppStorage(SettingsKey.subtitleAutoSyncAudioFallback) private var subtitleAutoSyncAudioFallback = false
+    @State private var usenetAutoFallback = UsenetSettings.autoFallback()
+    @State private var showingPhoneSetup = false
 
     private let hdmiBitstreamPassthroughModes = ["off", "compressed", "lossless"]
     private let ewaLanczosModes = ["off", "ewaLanczos", "ewaLanczosSharp", "ewaLanczos4Sharpest"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
+            SettingsGroup(
+                title: L10n.string("tvos_settings_whats_new_latest", fallback: "Just Added"),
+                subtitle: ""
+            ) {
+                SettingsToggleRow(
+                    title: L10n.string("settings_essential_mode_title", fallback: "Essential Mode"),
+                    subtitle: L10n.string(
+                        "settings_essential_mode_subtitle",
+                        fallback: "Hide advanced diagnostics and power-user settings for a simpler experience. You can switch back anytime in Appearance."
+                    ),
+                    isOn: $essentialModeEnabled,
+                    accentColor: accentColor
+                )
+                .settingsEntryAnchor()
+
+                SettingsActionRow(
+                    title: L10n.string("settings_phone_setup_title", fallback: "Set Up From Phone (QR)"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_phone_setup_subtitle",
+                        fallback: "Back up or restore settings JSON (no secrets), add Stremio add-ons, and edit Debrid Stream Templates with live preview from your phone."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { showingPhoneSetup = true }
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("usenet_auto_fallback_title", fallback: "Automatic Usenet Fallback"),
+                    subtitle: L10n.string(
+                        "usenet_auto_fallback_subtitle",
+                        fallback: "Try up to 5 following Usenet sources when an NZB fails during preparation or playback."
+                    ),
+                    isOn: Binding(
+                        get: { usenetAutoFallback },
+                        set: { value in
+                            usenetAutoFallback = value
+                            UsenetSettings.setAutoFallback(value)
+                        }
+                    ),
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_still_watching_prompt", fallback: "Still Watching Prompt"),
+                    subtitle: L10n.string(
+                        "tvos_settings_still_watching_prompt_subtitle",
+                        fallback: "Pause after 3 consecutive auto-played episodes with a 60-second countdown."
+                    ),
+                    isOn: $stillWatchingPromptEnabled,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("player_remember_audio_delay_per_device", fallback: "Remember Audio Delay per Device"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_audio_delay_route_subtitle",
+                        fallback: "Save separate audio delays for HDMI TV, AVR, AirPlay, and AirPods/Bluetooth outputs and switch automatically when the route changes."
+                    ),
+                    isOn: $audioDelayPerDeviceEnabled,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_settings_whats_new_automatic_fixes_title", fallback: "Automatic Improvements"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_automatic_fixes_subtitle",
+                        fallback: "Direct episode-row landing from Calendar, Arabic/RTL subtitle guillemet & bracket repairs, and MDBList paused-row & server-skip handling."
+                    ),
+                    value: L10n.string("tvos_settings_open", fallback: "Open"),
+                    accentColor: accentColor,
+                    action: { onOpenCategory(.playback) }
+                )
+            }
+            .sheet(isPresented: $showingPhoneSetup) {
+                PhoneSetupSheet(accentColor: accentColor)
+            }
+
             SettingsGroup(
                 title: L10n.string("tvos_settings_whats_new_home_libraries", fallback: "Home & Libraries"),
                 subtitle: ""
@@ -214,6 +298,28 @@ struct WhatsNewSettingsView: View {
                 subtitle: ""
             ) {
                 GeneratedSubtitlesSettingsRow(accentColor: accentColor)
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_subtitle_autosync", fallback: "Use AutoSubSync"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_subtitle_autosync_subtitle",
+                        fallback: "Upgraded for MKV and MP4 with SDH/ASS filtering, split/merge group alignment, drift & cut detection, and parallel alternative matching (Aether & MPV)."
+                    ),
+                    isOn: $subtitleAutoSync,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_subtitle_autosync_audio_fallback", fallback: "Sync by Audio Fallback"),
+                    subtitle: L10n.string(
+                        "tvos_settings_whats_new_subtitle_audio_fallback_subtitle",
+                        fallback: "When AutoSubSync can't match, listens with Silero VAD v5, locks early (~20 s), handles ±60 s & FPS drift, tests alternatives, and reuses Parakeet word-anchor or live English bridge (AetherEngine only)."
+                    ),
+                    isOn: $subtitleAutoSyncAudioFallback,
+                    accentColor: accentColor
+                )
+                .disabled(!subtitleAutoSync)
+                .opacity(subtitleAutoSync ? 1 : 0.46)
             }
 
             SettingsGroup(

@@ -2287,10 +2287,19 @@ struct SettingsView: View {
     @Environment(\.nuvioRailExitCount) private var nuvioRailExitCount
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
     @AppStorage(SettingsKey.useTopNavigation) private var usesTopNavigation = false
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(WhatsNewSettings.dismissedVersionKey, store: .standard) private var whatsNewDismissedVersion = ""
     private var isWhatsNewDismissed: Bool { whatsNewDismissedVersion == WhatsNewSettings.currentVersion }
-    private var visibleCategories: [SettingsCategory] { WhatsNewSettings.visibleCategories(isDismissed: isWhatsNewDismissed) }
-    private var visibleGroups: [SettingsPageGroup] { WhatsNewSettings.visibleGroups(isDismissed: isWhatsNewDismissed) }
+    private var visibleCategories: [SettingsCategory] {
+        let base = WhatsNewSettings.visibleCategories(isDismissed: isWhatsNewDismissed)
+        return essentialModeEnabled ? base.filter { $0 != .advanced } : base
+    }
+    private var visibleGroups: [SettingsPageGroup] {
+        let base = WhatsNewSettings.visibleGroups(isDismissed: isWhatsNewDismissed)
+        return essentialModeEnabled ? base.filter { group in
+            group.categories.contains(where: { $0 != .advanced })
+        } : base
+    }
     /// A page of the selected group is open in the detail pane. Closed, the
     /// pane lists the group's pages.
     @State private var groupPageOpen = false
@@ -5103,6 +5112,8 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
     @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
+    @State private var showingPhoneSetup = false
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
     @State private var showingCustomPosterSettings = false
@@ -5142,6 +5153,32 @@ private struct AppearanceSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsGroup(
+                title: L10n.string("settings_experience_mode_title", fallback: "Experience & Setup"),
+                subtitle: L10n.string("settings_experience_mode_subtitle", fallback: "Switch between streamlined and full settings, or configure from your phone")
+            ) {
+                SettingsToggleRow(
+                    title: L10n.string("settings_essential_mode_title", fallback: "Essential Mode"),
+                    subtitle: L10n.string("settings_essential_mode_subtitle", fallback: "Hide advanced diagnostics and power-user settings for a simpler experience."),
+                    isOn: $essentialModeEnabled,
+                    accentColor: accentColor
+                )
+                .settingsEntryAnchor()
+
+                SettingsActionRow(
+                    title: L10n.string("settings_phone_setup_title", fallback: "Set Up From Phone (QR)"),
+                    subtitle: L10n.string("settings_phone_setup_subtitle", fallback: "Back up or restore settings JSON and add Stremio add-ons from your phone."),
+                    value: "",
+                    accentColor: accentColor
+                ) {
+                    showingPhoneSetup = true
+                }
+            }
+            .sheet(isPresented: $showingPhoneSetup) {
+                PhoneSetupSheet(accentColor: accentColor)
+                    .modifier(ClearPresentationBackgroundIfAvailable())
+            }
+
+            SettingsGroup(
                 title: L10n.string("settings_poster_card_style", fallback: "Card & Poster Style"),
                 subtitle: L10n.string(
                     "settings_poster_description",
@@ -5166,7 +5203,6 @@ private struct AppearanceSettingsView: View {
                     options: cardSizeOptions,
                     accentColor: accentColor
                 )
-                .settingsEntryAnchor()
                 .onAppear {
                     if CardSizeOption(rawValue: cardSize) == nil {
                         cardSize = CardSizeOption.from(rawValue: cardSize).rawValue
@@ -7716,6 +7752,8 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
     @AppStorage(SettingsKey.homeCalendarToday) private var homeCalendarToday = true
     @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
+    @State private var showingPhoneSetup = false
     @AppStorage(SettingsKey.hideUnreleased) private var hideUnreleased = false
     @AppStorage(SettingsKey.showFullDates) private var showFullDates = true
     @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
