@@ -14,9 +14,10 @@ func screensaverDebugLog(_ message: @autoclosure () -> String) {
 
 @inline(__always)
 func transportTrace(_ message: @autoclosure () -> String) {
-    if _isDebugAssertConfiguration() {
+    assert({
         print("[TransportTrace] t=\(ProcessInfo.processInfo.systemUptime) \(message())")
-    }
+        return true
+    }())
 }
 
 @inline(__always)
