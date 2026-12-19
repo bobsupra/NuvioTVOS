@@ -82,6 +82,7 @@ PAGES = {
     ("SubtitleStyleEditor", "showingPresetsSheet"): "subtitlePresets",
     ("AboutSettingsView", "showingSideloadUpdates"): "sideloadUpdates",
     ("AIOStreamsHostSummaryCard", "showingSheet"): "aioStreams",
+    ("UsenetSettingsSection", "showingUsenetSettings"): "usenetSettings",
     ("PluginsSettingsSection", "showingWebSetup"): "pluginWebSetup",
 }
 
@@ -118,6 +119,10 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_account_icloud_sync": ["backup", "restore"],
     # Appearance
     "appearance_amoled_mode": ["oled", "dark mode", "theme", "pure black"],
+    # AutoSubSync / Audio Sync
+    "tvos_settings_subtitle_autosync": ["autosync", "subtitle sync", "auto sub sync", "timing", "delay", "mkv", "mp4"],
+    "tvos_settings_subtitle_autosync_tolerance": ["autosync", "subtitle sync", "threshold", "timing", "ms"],
+    "tvos_settings_subtitle_autosync_audio_fallback": ["audio sync", "autosync", "subtitle sync", "fallback", "aether", "alternatives", "waveform"],
     "appearance_amoled_surfaces_mode": ["oled", "dark mode", "theme"],
     "tvos_appearance_app_background": ["theme", "dark mode", "wallpaper"],
     "tvos_appearance_focus_outline": ["accent", "highlight", "border"],
@@ -154,6 +159,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "smb_add_server": ["smb", "samba", "cifs", "nas", "network share", "lan"],
     "usenet_group_title": ["nzb", "newsgroups", "sabnzbd", "nzbget"],
     "usenet_add_server": ["usenet", "nzb", "newsgroups", "sabnzbd", "nzbget"],
+    "usenet_more_settings": ["usenet", "nzb", "newsgroups", "buffering", "speed limit", "fallback", "cache"],
     "usenet_disk_read_ahead_title": ["usenet", "nzb", "cache", "buffer"],
     "usenet_disk_read_ahead_size_title": ["usenet", "nzb", "cache"],
     "usenet_disk_read_ahead_custom_title": ["usenet", "nzb", "cache"],
@@ -201,6 +207,10 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "auto_skip_intro": ["skip intro", "introdb", "aniskip"],
     "auto_skip_movie_credits": ["skip credits"],
     "tvos_settings_auto_play_next_episode": ["binge", "up next"],
+    "tvos_settings_still_watching_prompt": ["binge", "idle", "sleep", "auto pause", "countdown"],
+    "settings_essential_mode_title": ["simple", "basic", "advanced", "beginner", "minimal", "mode"],
+    "settings_phone_setup_title": ["qr", "backup", "export", "import", "json", "phone", "addons"],
+    "usenet_auto_fallback_title": ["fallback", "retry", "next nzb", "missing", "backup"],
     "player_show_finish_time": ["ends at", "end time", "finish time"],
     "player_show_parental_guide": ["tmdb", "imdb", "parental rating", "parental guide", "content warning", "advisory", "age rating"],
     "tvos_playback_preferred_subtitle": ["captions", "cc"],
