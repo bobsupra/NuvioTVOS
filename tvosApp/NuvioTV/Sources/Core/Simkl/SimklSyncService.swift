@@ -3774,16 +3774,19 @@ struct SimklProgressService {
             }
             if matchedVideo == nil,
                TmdbDetailsService.useEpisodes,
-               let tmdbEpisodes = await TmdbDetailsService.fetchEpisodes(for: meta),
-               let merged = await MainActor.run(body: {
-                   DetailsViewModel.mergeEpisodes(
-                       existing: meta.videos,
-                       fromTmdb: tmdbEpisodes,
-                       parentId: meta.id
-                   )
-               }) {
-                meta = meta.withVideos(merged)
-                matchedVideo = meta.videos?.first(where: { $0.season == s && $0.episode == e })
+               let tmdbEpisodes = await TmdbDetailsService.fetchEpisodes(for: meta) {
+                let existingVideos = meta.videos
+                let parentId = meta.id
+                if let merged = await MainActor.run(body: {
+                    DetailsViewModel.mergeEpisodes(
+                        existing: existingVideos,
+                        fromTmdb: tmdbEpisodes,
+                        parentId: parentId
+                    )
+                }) {
+                    meta = meta.withVideos(merged)
+                    matchedVideo = meta.videos?.first(where: { $0.season == s && $0.episode == e })
+                }
             }
             if let videos = meta.videos, !videos.isEmpty, matchedVideo == nil {
                 return nil
@@ -3818,20 +3821,23 @@ struct SimklProgressService {
             }
             if next == nil,
                TmdbDetailsService.useEpisodes,
-               let tmdbEpisodes = await TmdbDetailsService.fetchEpisodes(for: meta),
-               let merged = await MainActor.run(body: {
-                   DetailsViewModel.mergeEpisodes(
-                       existing: meta.videos,
-                       fromTmdb: tmdbEpisodes,
-                       parentId: meta.id
-                   )
-               }) {
-                meta = meta.withVideos(merged)
-                next = nextEpisode(
-                    after: (season: watchedSeason, episode: watchedEp),
-                    in: meta,
-                    seedWatchedAt: seed.watchedAt
-                )
+               let tmdbEpisodes = await TmdbDetailsService.fetchEpisodes(for: meta) {
+                let existingVideos = meta.videos
+                let parentId = meta.id
+                if let merged = await MainActor.run(body: {
+                    DetailsViewModel.mergeEpisodes(
+                        existing: existingVideos,
+                        fromTmdb: tmdbEpisodes,
+                        parentId: parentId
+                    )
+                }) {
+                    meta = meta.withVideos(merged)
+                    next = nextEpisode(
+                        after: (season: watchedSeason, episode: watchedEp),
+                        in: meta,
+                        seedWatchedAt: seed.watchedAt
+                    )
+                }
             }
             if let next {
                 targetSeason = next.season
