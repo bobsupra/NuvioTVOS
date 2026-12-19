@@ -150,7 +150,9 @@ struct PlayerAutoSyncPanel: View {
         case .listening:
             return String(format: "Listening · %.0f s heard", audio.heard)
         case .following:
-            return String(format: "Following · %@", Self.seconds(audio.applied ?? 0))
+            let scaleText = abs(audio.scale - 1.0) > 0.0005 ? String(format: " ×%.3f", audio.scale) : ""
+            let tag = audio.isProvisional ? "Early fit · " : "Following · "
+            return tag + Self.seconds(audio.applied ?? 0) + scaleText
                 + (audio.pending.map { " → " + Self.seconds($0) } ?? "")
         case .stopped(let reason):
             return audio.applied.map { "\(reason) · kept " + Self.seconds($0) } ?? reason
@@ -168,8 +170,28 @@ struct PlayerAutoSyncPanel: View {
     private func audioDiagnostics(_ audio: AudioSyncStatus) -> some View {
         HStack(alignment: .top, spacing: 28) {
             VStack(alignment: .leading, spacing: 8) {
-                row(L10n.string("player_autosync_engine", fallback: "Engine"), isOnAether ? "AetherEngine · audio tap (downmix)" : "MPV")
+                let engineText: String = {
+                    guard isOnAether else { return "MPV" }
+                    let detector = audio.usesSileroVad ? "Silero VAD v5" : "energy band"
+                    return audio.isAutoFallback
+                        ? "Aether · \(detector) (auto)"
+                        : "Aether · \(detector)"
+                }()
+                row(L10n.string("player_autosync_engine", fallback: "Engine"), engineText)
                 row(L10n.string("player_autosync_subtitles", fallback: "Subtitles"), audio.lines > 0 ? "\(audio.lines) dialogue lines" : "")
+                if audio.candidatesTotal > 0 {
+                    row(L10n.string("player_autosync_alternatives", fallback: "Alternatives"),
+                        "\(audio.candidatesTried) of \(audio.candidatesTotal) checked")
+                }
+                if audio.asrActive || audio.asrMatchedByWords {
+                    let mode = audio.asrUsesLiveGeneratedBridge
+                        ? "Live EN bridge"
+                        : (audio.asrUsedBridge ? "Word-anchor (bridge)" : "Word-anchor (Parakeet)")
+                    let detail = audio.asrMatchedByWords
+                        ? "Matched · \(audio.asrWordsHeard) words"
+                        : "Listening · \(audio.asrWordsHeard) words"
+                    row(mode, detail)
+                }
                 row(L10n.string("player_autosync_heard", fallback: "Heard"), heardText(audio))
                 if let last = audio.last {
                     row(L10n.string("player_autosync_estimate", fallback: "Estimate"), estimateText(last, count: audio.estimates), lines: 2)

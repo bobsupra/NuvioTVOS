@@ -33,6 +33,17 @@ struct AudioSyncStatus: Equatable {
     var last: AudioSyncEstimate?
     var estimates = 0
     var applied: Double?
+    var isProvisional = false
+    var scale: Double = 1.0
+    var isAutoFallback = false
+    var usesSileroVad = false
+    var candidatesTried = 0
+    var candidatesTotal = 0
+    var asrActive = false
+    var asrWordsHeard = 0
+    var asrMatchedByWords = false
+    var asrUsedBridge = false
+    var asrUsesLiveGeneratedBridge = false
     /// A change waiting for a moment without a line on screen.
     var pending: Double?
     var changes: [Change] = []
@@ -44,22 +55,34 @@ struct AudioSyncStatus: Equatable {
     }
 }
 
-/// The audio heard during one playback, as speech levels.
+/// The audio heard during one playback, as Silero VAD v5 speech probabilities (0…1) when bundled,
+/// falling back to 300–3400 Hz speech-band energy (dB) otherwise.
 actor AudioSyncListener {
     private var meter = SpeechLevelMeter()
+    private var vadMeter: SileroVadMeter? = SileroVadWeights.bundled().map { SileroVadMeter(weights: $0) }
     private var timeline = SpeechLevelTimeline()
     private(set) var lastBufferUptime: TimeInterval = 0
+
+    var isUsingSileroVad: Bool { vadMeter != nil }
+    var heardFrameCount: Int { timeline.heardFrames }
 
     func take(_ tap: AudioTapBuffer) {
         lastBufferUptime = ProcessInfo.processInfo.systemUptime
         let pcm = tap.buffer
         guard let channel = pcm.floatChannelData?[0], pcm.frameLength > 0 else { return }
+        let pointer = UnsafeBufferPointer(start: channel, count: Int(pcm.frameLength))
+        if let vadMeter {
+            if pcm.format.sampleRate > 0 {
+                vadMeter.updateSampleRate(pcm.format.sampleRate)
+            }
+            let frames = vadMeter.add(pointer, at: tap.sourceTime, discontinuity: tap.discontinuity)
+            for frame in frames { timeline.set(frame.probability, at: frame.frame) }
+            return
+        }
         if pcm.format.sampleRate > 0, meter.sampleRate != pcm.format.sampleRate {
             meter = SpeechLevelMeter(sampleRate: pcm.format.sampleRate)
         }
-        let frames = meter.add(
-            UnsafeBufferPointer(start: channel, count: Int(pcm.frameLength)),
-            at: tap.sourceTime, discontinuity: tap.discontinuity)
+        let frames = meter.add(pointer, at: tap.sourceTime, discontinuity: tap.discontinuity)
         for frame in frames { timeline.set(frame.level, at: frame.frame) }
     }
 
@@ -71,8 +94,13 @@ actor AudioSyncListener {
         let last = max(first, Int(((playhead + AudioSubtitleSync.windowAfter) * fps).rounded(.up)))
         let levels = timeline.levels(from: first, count: last - first)
         let heard = Double(levels.filter { !$0.isNaN }.count) / fps
-        guard heard >= AudioSubtitleSync.minHeard else { return (heard, nil) }
-        return (heard, AudioSubtitleSync.estimate(levels: levels, firstFrame: first, lines: lines))
+        guard heard >= AudioSubtitleSync.provisionalMinHeard else { return (heard, nil) }
+        return (heard, AudioSubtitleSync.estimate(
+            levels: levels,
+            firstFrame: first,
+            lines: lines,
+            allowScaleSearch: heard >= AudioSubtitleSync.minHeard,
+            isProbability: vadMeter != nil))
     }
 }
 
@@ -82,28 +110,66 @@ final class AudioSyncRun {
     let subtitleURL: String
     /// The file the engine shows (the add-on subtitle or its AutoSubSync copy).
     let loadedURL: String
+    let language: String?
     let generation: UInt64
     let listener: AudioSyncListener
+    var rawText: String?
+    var format: SubtitleTextFormat?
     var lines: [ClosedRange<Double>] = []
     var shown: [ClosedRange<Double>] = []
     var tracker = AudioShiftTracker()
     /// The delay as Sync by Audio left it: anything else means it was changed by hand.
     var expectedDelayMs: Int
     var pending: Double?
+    var pendingScale: Double = 1.0
+    var pendingIsProvisional = false
     var pendingSince: TimeInterval = 0
     var subscription: UUID?
     var subscribedAt: TimeInterval = 0
+    var startedAt: TimeInterval = 0
+    var lockedAt: TimeInterval?
+    var didReportUnmatched = false
+    let isAutoFallback: Bool
+    let allowCandidatePool: Bool
+    var candidatePool: [NuvioSubtitle] = []
+    var candidateIndex = 0
+    var unsureEstimates = 0
+    var isCheckingCandidates = false
+    var asrControl: SpeechRecognitionControl?
+    var asrTask: Task<Void, Never>?
+    var asrSubscription: UUID?
+    var asrWords = SpokenWordStore()
+    var asrMatcher: WordAnchorMatcher?
+    var asrEnglishRefCues: [SubtitleTimingCue]?
+    var asrTargetCues: [SubtitleTimingCue]?
+    var asrIsBridged = false
+    var asrUsesLiveGeneratedBridge = false
     var consumer: Task<Void, Never>?
     var control: Task<Void, Never>?
     var nextEstimateAt: TimeInterval = 0
     var nextQuietCheckAt: TimeInterval = 0
+    var lastEstimateHeardFrames = 0
+    var lastEstimatePlayhead: Double = -.infinity
 
-    init(subtitleURL: String, loadedURL: String, generation: UInt64, listener: AudioSyncListener, delayMs: Int) {
+    init(
+        subtitleURL: String,
+        loadedURL: String,
+        language: String? = nil,
+        generation: UInt64,
+        listener: AudioSyncListener,
+        delayMs: Int,
+        isAutoFallback: Bool = false,
+        allowCandidatePool: Bool = false
+    ) {
         self.subtitleURL = subtitleURL
         self.loadedURL = loadedURL
+        self.language = language
         self.generation = generation
         self.listener = listener
         expectedDelayMs = delayMs
+        self.isAutoFallback = isAutoFallback
+        self.allowCandidatePool = allowCandidatePool
+        startedAt = ProcessInfo.processInfo.systemUptime
     }
 }
 
@@ -177,13 +243,16 @@ extension PlayerViewModel {
         if audioSyncRun != nil {
             stopAudioSync(reason: "Stopped")
         } else {
-            startAudioSync()
+            startAudioSync(autoFallback: false)
         }
     }
 
-    func startAudioSync() {
+    func startAudioSync(autoFallback: Bool = false) {
         stopAudioSync(reason: nil)
         guard let subtitle = activeAddonSubtitle else { return }
+        if !autoFallback {
+            audioSyncPreferredEmbeddedURLs.remove(subtitle.url)
+        }
         guard activeEngineKind == .aether, let aether = aetherController else {
             audioSyncStatus = AudioSyncStatus(phase: .stopped("Needs AetherEngine (playing on MPV)"), subtitleURL: subtitle.url)
             return
@@ -199,17 +268,36 @@ extension PlayerViewModel {
             listener = AudioSyncListener()
             audioSyncHeard = (generation, listener)
         }
+        let sharedWords: SpokenWordStore
+        if let cached = audioSyncHeardWords, cached.generation == generation {
+            sharedWords = cached.words
+        } else {
+            sharedWords = SpokenWordStore()
+            audioSyncHeardWords = (generation, sharedWords)
+        }
+        let alternatives = autoFallback ? Array(availableAlternativeSubtitles(for: subtitle).prefix(12)) : []
         let run = AudioSyncRun(
-            subtitleURL: subtitle.url, loadedURL: loadedURL, generation: generation,
-            listener: listener, delayMs: subtitleDelayMs)
+            subtitleURL: subtitle.url, loadedURL: loadedURL, language: subtitle.language,
+            generation: generation, listener: listener, delayMs: subtitleDelayMs,
+            isAutoFallback: autoFallback, allowCandidatePool: !alternatives.isEmpty)
+        run.asrWords = sharedWords
+        run.candidatePool = alternatives
         audioSyncRun = run
         audioSyncStatus = AudioSyncStatus(
             phase: .reading, subtitleURL: subtitle.url, loadedURL: loadedURL,
-            originalDelayMs: subtitleDelayMs)
+            originalDelayMs: subtitleDelayMs, isAutoFallback: autoFallback,
+            candidatesTotal: alternatives.count)
+        if autoFallback {
+            showPlayerToast(L10n.string(
+                "subtitle_audiosync_fallback_toast",
+                fallback: "AutoSubSync couldn't match — listening to audio…"))
+        }
         run.control = Task { @MainActor [weak self] in
-            let cues = await PlayerViewModel.audioSyncCues(loadedURL, language: subtitle.language)
+            let loaded = await PlayerViewModel.audioSyncPayload(loadedURL, language: subtitle.language)
             guard !Task.isCancelled, let self, self.audioSyncRun === run else { return }
-            self.beginListening(run, cues: cues)
+            run.rawText = loaded?.text
+            run.format = loaded?.format
+            self.beginListening(run, cues: loaded?.cues)
         }
     }
 
@@ -218,6 +306,7 @@ extension PlayerViewModel {
         audioSyncRun = nil
         run.control?.cancel()
         run.consumer?.cancel()
+        stopAudioSyncASR(run)
         if let id = run.subscription { sceneAudioTapBroker.unsubscribe(id: id) }
         if let reason {
             audioSyncStatus?.phase = .stopped(reason)
@@ -230,14 +319,18 @@ extension PlayerViewModel {
         stopAudioSync(reason: nil)
         audioSyncStatus = nil
         audioSyncHeard = nil
+        audioSyncHeardWords = nil
         didRestoreAudioSyncDelay = false
     }
 
-    private static func audioSyncCues(_ url: String, language: String?) async -> [SubtitleTimingCue]? {
+    private static func audioSyncPayload(
+        _ url: String,
+        language: String?
+    ) async -> (text: String, format: SubtitleTextFormat, cues: [SubtitleTimingCue])? {
         guard let data = try? await SubtitleAutoSync.download(url),
               let text = SubtitleTiming.decodeText(data, language: language),
               let format = SubtitleTiming.format(of: text) else { return nil }
-        return SubtitleTiming.cues(in: text, format: format)
+        return (text, format, SubtitleTiming.cues(in: text, format: format))
     }
 
     private func beginListening(_ run: AudioSyncRun, cues: [SubtitleTimingCue]?) {
@@ -253,7 +346,15 @@ extension PlayerViewModel {
             return
         }
         audioSyncStatus?.phase = .listening
+        Task { @MainActor [weak self, weak run] in
+            guard let self, let run else { return }
+            let usingVad = await run.listener.isUsingSileroVad
+            if self.audioSyncRun === run {
+                self.audioSyncStatus?.usesSileroVad = usingVad
+            }
+        }
         subscribeAudioSync(run)
+        startAudioSyncASRIfAvailable(run)
         run.control = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -306,13 +407,56 @@ extension PlayerViewModel {
         }
 
         guard now >= run.nextEstimateAt else { return }
-        run.nextEstimateAt = now + (run.tracker.applied == nil ? AudioSubtitleSync.searchEvery : AudioSubtitleSync.followEvery)
-        let reading = await run.listener.estimate(around: audioSyncClock, lines: run.lines)
+        let elapsedSinceStart = now - run.startedAt
+        let isUnlocked = run.tracker.applied == nil
+        // After 5 min without a confident lock, slow down silently and note it once.
+        if isUnlocked, elapsedSinceStart >= AudioSubtitleSync.unmatchedTimeout {
+            if !run.didReportUnmatched {
+                run.didReportUnmatched = true
+                audioSyncStatus?.note = "No confident match after 5 min; still listening quietly"
+            }
+            run.nextEstimateAt = now + AudioSubtitleSync.unmatchedSearchEvery
+        } else {
+            run.nextEstimateAt = now + (isUnlocked ? AudioSubtitleSync.searchEvery : AudioSubtitleSync.followEvery)
+        }
+        // Duty cycle 1 min in 3 once locked for >10 min to save CPU/heat on Apple TV.
+        if let lockedAt = run.lockedAt,
+           !run.tracker.appliedIsProvisional,
+           (now - lockedAt) >= AudioSubtitleSync.dutyCycleAfter {
+            let cyclePos = (now - lockedAt - AudioSubtitleSync.dutyCycleAfter)
+                .truncatingRemainder(dividingBy: AudioSubtitleSync.dutyWindow * Double(AudioSubtitleSync.dutyCycle))
+            if cyclePos >= AudioSubtitleSync.dutyWindow {
+                return
+            }
+        }
+        let clock = audioSyncClock
+        let totalHeardFrames = await run.listener.heardFrameCount
+        guard audioSyncRun === run else { return }
+        // Skip redundant full correlation searches when paused or almost no new audio arrived.
+        let heardDeltaSeconds = Double(totalHeardFrames - run.lastEstimateHeardFrames) / Double(AudioSubtitleSync.framesPerSecond)
+        let playheadMoved = abs(clock - run.lastEstimatePlayhead) >= 2.0
+        if run.lastEstimateHeardFrames > 0, heardDeltaSeconds < 1.5, !playheadMoved {
+            return
+        }
+        run.lastEstimateHeardFrames = totalHeardFrames
+        run.lastEstimatePlayhead = clock
+        let reading = await run.listener.estimate(around: clock, lines: run.lines)
         guard audioSyncRun === run else { return }
         audioSyncStatus?.heard = reading.heard
+        // If ASR word-anchor or live generated-cue bridge can lock from already-heard words, check now.
+        if run.tracker.applied == nil,
+           (run.asrMatcher != nil || run.asrUsesLiveGeneratedBridge) {
+            let bestWords = (generatedSubtitleRun?.heardWords.words.count ?? 0) >= run.asrWords.words.count
+                ? (generatedSubtitleRun?.heardWords.words ?? run.asrWords.words)
+                : run.asrWords.words
+            if bestWords.count >= 8 {
+                evaluateASRWordAnchors(words: bestWords, run: run)
+                if audioSyncRun !== run || run.tracker.applied != nil { return }
+            }
+        }
         guard let estimate = reading.estimate else {
             if run.tracker.applied == nil {
-                audioSyncStatus?.note = String(format: "Listening: %.0f of %.0f s needed", reading.heard, AudioSubtitleSync.minHeard)
+                audioSyncStatus?.note = String(format: "Listening: %.0f of %.0f s needed", reading.heard, AudioSubtitleSync.provisionalMinHeard)
             }
             return
         }
@@ -333,13 +477,20 @@ extension PlayerViewModel {
     private func takeAudioEstimate(_ estimate: AudioSyncEstimate, run: AudioSyncRun) {
         audioSyncStatus?.last = estimate
         audioSyncStatus?.estimates += 1
-        if estimate.isSure, abs(estimate.shift) > AudioSubtitleSync.maxDelay {
-            audioSyncStatus?.note = String(format: "Fits at %+.1f s, beyond the ±30 s delay", estimate.shift)
+        let needsRetimeCopy = abs(estimate.shift) > AudioSubtitleSync.maxDelay || abs(estimate.scale - 1.0) > 0.0005
+        if estimate.isSure, needsRetimeCopy {
+            // Apply shifts beyond ±30 s or FPS rate changes via a retimed copy (preserving ASS/VTT styling).
+            guard !estimate.isProvisional, applyAudioSyncRetimedCopy(estimate: estimate, run: run) else {
+                audioSyncStatus?.note = String(format: "Fits at %+.1f s (×%.3f); gathering more audio", estimate.shift, estimate.scale)
+                return
+            }
             return
         }
         switch run.tracker.take(estimate) {
         case .apply(let shift):
             run.pending = shift
+            run.pendingScale = estimate.scale
+            run.pendingIsProvisional = estimate.isProvisional
             run.pendingSince = ProcessInfo.processInfo.systemUptime
             audioSyncStatus?.pending = shift
             audioSyncStatus?.note = nil
@@ -347,19 +498,399 @@ extension PlayerViewModel {
         case .hold:
             if let doubt = estimate.doubt {
                 audioSyncStatus?.note = "Not sure yet: " + doubt
+                if run.allowCandidatePool,
+                   run.tracker.applied == nil,
+                   !estimate.isProvisional,
+                   estimate.heard >= AudioSubtitleSync.minHeard,
+                   !run.isCheckingCandidates,
+                   run.candidateIndex < run.candidatePool.count {
+                    run.unsureEstimates += 1
+                    if run.unsureEstimates >= 2 {
+                        run.unsureEstimates = 0
+                        probeAudioSyncCandidatePool(run)
+                    }
+                }
+            } else if estimate.isProvisional {
+                audioSyncStatus?.note = String(format: "Early match %+.2f s, confirming…", estimate.shift)
             } else {
                 audioSyncStatus?.note = String(format: "Seen %+.2f s once, checking again", estimate.shift)
             }
         case .keep:
+            run.unsureEstimates = 0
+            audioSyncStatus?.isProvisional = run.tracker.appliedIsProvisional
+            if !run.tracker.appliedIsProvisional, run.lockedAt == nil {
+                run.lockedAt = ProcessInfo.processInfo.systemUptime
+            }
             audioSyncStatus?.note = nil
         }
     }
 
+    /// Evaluates the next batch of up to 4 same-language external subtitle alternatives against the
+    /// speech timeline already heard (no extra audio decode). Switches automatically when a strong
+    /// candidate matches cleanly.
+    private func probeAudioSyncCandidatePool(_ run: AudioSyncRun) {
+        let batchEnd = min(run.candidateIndex + 4, run.candidatePool.count)
+        guard batchEnd > run.candidateIndex else { return }
+        let batch = Array(run.candidatePool[run.candidateIndex..<batchEnd])
+        run.candidateIndex = batchEnd
+        run.isCheckingCandidates = true
+        audioSyncStatus?.candidatesTried = batchEnd
+        audioSyncStatus?.note = "Checking \(batch.count) alternative subtitle\(batch.count == 1 ? "" : "s") against audio…"
+        let clock = audioSyncClock
+        let listener = run.listener
+
+        Task { @MainActor [weak self, weak run] in
+            defer {
+                if let self, let run, self.audioSyncRun === run {
+                    run.isCheckingCandidates = false
+                }
+            }
+            // Download and parse the batch in parallel before scoring against the heard timeline.
+            struct DownloadedCandidate: Sendable {
+                let index: Int
+                let subtitle: NuvioSubtitle
+                let text: String
+                let format: SubtitleTextFormat
+                let cues: [SubtitleTimingCue]
+                let lines: [ClosedRange<Double>]
+            }
+            var downloaded: [DownloadedCandidate] = []
+            await withTaskGroup(of: DownloadedCandidate?.self) { group in
+                for (index, candidate) in batch.enumerated() {
+                    group.addTask {
+                        guard let loaded = await PlayerViewModel.audioSyncPayload(candidate.url, language: candidate.language) else {
+                            return nil
+                        }
+                        let lines = AudioSubtitleSync.intervals(of: loaded.cues)
+                        guard lines.count >= 20 else { return nil }
+                        return DownloadedCandidate(
+                            index: index,
+                            subtitle: candidate,
+                            text: loaded.text,
+                            format: loaded.format,
+                            cues: loaded.cues,
+                            lines: lines)
+                    }
+                }
+                for await item in group {
+                    if let item { downloaded.append(item) }
+                }
+            }
+            downloaded.sort { $0.index < $1.index }
+
+            var bestMatch: (subtitle: NuvioSubtitle, text: String, format: SubtitleTextFormat, cues: [SubtitleTimingCue], estimate: AudioSyncEstimate)?
+            for item in downloaded {
+                if Task.isCancelled { return }
+                guard let self, self.audioSyncRun === run else { return }
+                let reading = await listener.estimate(around: clock, lines: item.lines)
+                guard let est = reading.estimate,
+                      est.isSure,
+                      !est.isProvisional,
+                      est.standout >= 5.0,
+                      est.rival <= 0.80,
+                      est.halvesApart <= AudioSyncEstimate.maxHalvesApart else {
+                    continue
+                }
+                if let current = bestMatch {
+                    if est.peakScore > current.estimate.peakScore {
+                        bestMatch = (item.subtitle, item.text, item.format, item.cues, est)
+                    }
+                } else {
+                    bestMatch = (item.subtitle, item.text, item.format, item.cues, est)
+                }
+            }
+            guard !Task.isCancelled, let self, let run, self.audioSyncRun === run, let winner = bestMatch else { return }
+            self.applyAudioSyncCandidateSwitch(winner.subtitle, text: winner.text, format: winner.format, cues: winner.cues, estimate: winner.estimate, run: run)
+        }
+    }
+
+    private func applyAudioSyncCandidateSwitch(
+        _ candidate: NuvioSubtitle,
+        text: String,
+        format: SubtitleTextFormat,
+        cues: [SubtitleTimingCue],
+        estimate: AudioSyncEstimate,
+        run: AudioSyncRun
+    ) {
+        let name = candidate.label ?? candidate.source ?? candidate.language
+        stopAudioSync(reason: "Switched to \(name)")
+        let needsRetimeCopy = abs(estimate.shift) > AudioSubtitleSync.maxDelay || abs(estimate.scale - 1.0) > 0.0005
+        if needsRetimeCopy,
+           let source = subtitleAutoSyncPlayback,
+           let retimed = SubtitleRetimer.retime(
+               text, format: format,
+               plan: .single(SubtitleSyncMapping(scale: estimate.scale, offset: estimate.shift), lines: cues.count)),
+           let fileURL = SubtitleAutoSync.writeCopy(
+               retimed,
+               key: SubtitleAutoSync.cacheKey(fileKey: source.fileKey, subtitleURL: candidate.url),
+               plan: .single(SubtitleSyncMapping(scale: estimate.scale, offset: estimate.shift), lines: cues.count),
+               format: format) {
+            let mapping = SubtitleSyncMapping(scale: estimate.scale, offset: estimate.shift)
+            let result = SubtitleAutoSyncResult(mapping: mapping, coverage: 1.0, reference: "Audio sync", elapsedMs: 0)
+            let report = SubtitleAutoSyncReport(source: "Audio sync", result: result.shortLabel)
+            setSubtitleDelayMs(0, fromAudioSync: true)
+            selectExternalSubtitle(candidate)
+            finishSubtitleAutoSync(candidate, run: SubtitleAutoSyncRun(outcome: .synced(fileURL: fileURL, result: result), report: report), announce: false)
+            showPlayerToast(String(format: "Audio sync: Switched to %@ (%@)", name, result.shortLabel))
+            return
+        }
+        let ms = min(max(Int((estimate.shift * 1000).rounded()), -30_000), 30_000)
+        selectExternalSubtitle(candidate)
+        setSubtitleDelayMs(ms, fromAudioSync: true)
+        saveAudioSyncDelay(subtitleURL: candidate.url, loadedURL: candidate.url, delayMs: ms, originalDelayMs: 0)
+        audioSyncStatus = AudioSyncStatus(
+            phase: .stopped("Switched by audio"),
+            subtitleURL: candidate.url,
+            loadedURL: candidate.url,
+            originalDelayMs: 0,
+            syncedDelayMs: ms,
+            lines: AudioSubtitleSync.intervals(of: cues).count,
+            heard: estimate.heard,
+            last: estimate,
+            estimates: 1,
+            applied: estimate.shift,
+            scale: estimate.scale,
+            isAutoFallback: run.isAutoFallback,
+            candidatesTried: run.candidateIndex,
+            candidatesTotal: run.candidatePool.count
+        )
+        showPlayerToast(String(format: "Audio sync: Switched to %@ (%+.2f s)", name, estimate.shift))
+    }
+
+    private func applyAudioSyncRetimedCopy(estimate: AudioSyncEstimate, run: AudioSyncRun) -> Bool {
+        guard let text = run.rawText,
+              let format = run.format,
+              let source = subtitleAutoSyncPlayback,
+              let subtitle = activeAddonSubtitle,
+              subtitle.url == run.subtitleURL else { return false }
+        let mapping = SubtitleSyncMapping(scale: estimate.scale, offset: estimate.shift)
+        let plan = SubtitleSyncPlan.single(mapping, lines: run.lines.count)
+        guard let retimed = SubtitleRetimer.retime(text, format: format, plan: plan) else { return false }
+        let key = SubtitleAutoSync.cacheKey(fileKey: source.fileKey, subtitleURL: subtitle.url)
+        guard let fileURL = SubtitleAutoSync.writeCopy(retimed, key: key, plan: plan, format: format) else { return false }
+        var result = SubtitleAutoSyncResult(
+            mapping: mapping, coverage: 1.0, reference: "Audio sync", elapsedMs: 0)
+        result.notes = [String(format: "Audio sync retimed copy (%+.2f s ×%.3f)", estimate.shift, estimate.scale)]
+        let runReport = SubtitleAutoSyncRun(
+            outcome: .synced(fileURL: fileURL, result: result),
+            report: SubtitleAutoSyncReport(source: "Audio sync", result: result.shortLabel, notes: result.notes ?? []))
+        setSubtitleDelayMs(0, fromAudioSync: true)
+        clearSavedAudioSyncDelay(for: subtitle.url)
+        stopAudioSync(reason: String(format: "Retimed copy applied (%@)", result.shortLabel))
+        finishSubtitleAutoSync(subtitle, run: runReport, announce: true)
+        return true
+    }
+
+    // MARK: ASR Word-Anchor Sync (reuses FluidAudio Parakeet when already downloaded)
+
+    private func stopAudioSyncASR(_ run: AudioSyncRun) {
+        run.asrControl?.invalidate()
+        run.asrTask?.cancel()
+        run.asrTask = nil
+        if let id = run.asrSubscription {
+            sceneAudioTapBroker.unsubscribe(id: id)
+            run.asrSubscription = nil
+        }
+        if audioSyncRun === run {
+            audioSyncStatus?.asrActive = false
+        }
+    }
+
+    private func startAudioSyncASRIfAvailable(_ run: AudioSyncRun) {
+        guard SpeechModelStore.shared.state == .ready,
+              let text = run.rawText,
+              let format = run.format,
+              activeEngineKind == .aether,
+              let subtitle = activeAddonSubtitle,
+              subtitle.url == run.subtitleURL else { return }
+
+        let targetIsEnglish = Self.isSameSubtitleLanguage(subtitle.language, "en")
+        let englishBridge = targetIsEnglish
+            ? nil
+            : availableExternalSubtitles.first {
+                $0.url != subtitle.url && !$0.url.hasPrefix("file:") && Self.isSameSubtitleLanguage($0.language, "en")
+            }
+        let useLiveGeneratedBridge = !targetIsEnglish && englishBridge == nil
+
+        let targetQuality = SpeechModelStore.shared.quality
+        let windowConfig = preferredGeneratedSubtitleWindowConfig
+        let reuseGeneratedWords = generatedSubtitleRun?.task != nil
+
+        run.asrTargetCues = SubtitleTiming.cues(in: text, format: format)
+        run.asrIsBridged = !targetIsEnglish
+        run.asrUsesLiveGeneratedBridge = useLiveGeneratedBridge
+        audioSyncStatus?.asrUsedBridge = run.asrIsBridged
+        audioSyncStatus?.asrUsesLiveGeneratedBridge = useLiveGeneratedBridge
+        audioSyncStatus?.asrActive = true
+
+        Task { @MainActor [weak self, weak run] in
+            guard let self, let run, self.audioSyncRun === run else { return }
+            if useLiveGeneratedBridge {
+                // No English add-on available: align directly against live Generated English cues.
+                let existingWords = (self.generatedSubtitleRun?.heardWords.words.count ?? 0) >= run.asrWords.words.count
+                    ? (self.generatedSubtitleRun?.heardWords.words ?? run.asrWords.words)
+                    : run.asrWords.words
+                if existingWords.count >= 8 {
+                    self.evaluateASRWordAnchors(words: existingWords, run: run)
+                    if self.audioSyncRun !== run || run.tracker.applied != nil { return }
+                }
+            } else {
+                let matcher: WordAnchorMatcher
+                if targetIsEnglish {
+                    let textCues = SubtitleTiming.textCues(in: text, format: format)
+                    matcher = WordAnchorMatcher(cues: textCues)
+                } else if let bridge = englishBridge,
+                          let loaded = await PlayerViewModel.audioSyncPayload(bridge.url, language: bridge.language) {
+                    let textCues = SubtitleTiming.textCues(in: loaded.text, format: loaded.format)
+                    matcher = WordAnchorMatcher(cues: textCues)
+                    run.asrEnglishRefCues = loaded.cues
+                } else {
+                    self.stopAudioSyncASR(run)
+                    return
+                }
+                guard !Task.isCancelled, self.audioSyncRun === run, !matcher.isEmpty else {
+                    self.stopAudioSyncASR(run)
+                    return
+                }
+                run.asrMatcher = matcher
+                // Instant lock attempt against words already heard earlier in this playback.
+                let existingWords = (self.generatedSubtitleRun?.heardWords.words.count ?? 0) >= run.asrWords.words.count
+                    ? (self.generatedSubtitleRun?.heardWords.words ?? run.asrWords.words)
+                    : run.asrWords.words
+                if existingWords.count >= 8 {
+                    self.evaluateASRWordAnchors(words: existingWords, run: run)
+                    if self.audioSyncRun !== run || run.tracker.applied != nil { return }
+                }
+            }
+            if reuseGeneratedWords {
+                return
+            }
+            let control = SpeechRecognitionControl()
+            run.asrControl = control
+            self.sceneAudioTapBroker.updateEngine(self.aetherController?.engine)
+            let (subID, tapStream) = self.sceneAudioTapBroker.subscribe(
+                preferredChannels: .dialogue,
+                bufferingCapacity: 256
+            )
+            run.asrSubscription = subID
+            let handleWords: @Sendable ([SpokenWord], ClosedRange<Double>, [SpokenWord]?, UInt64) async -> Void = { [weak self, weak run] words, range, leftContext, invalidationEpoch in
+                guard invalidationEpoch == control.invalidationEpoch,
+                      let owner = self,
+                      let activeRun = run else { return }
+                await MainActor.run {
+                    guard owner.audioSyncRun === activeRun,
+                          activeRun.tracker.applied == nil else { return }
+                    activeRun.asrWords.add(words, covering: range, leftContext: leftContext)
+                    owner.evaluateASRWordAnchors(words: activeRun.asrWords.words, run: activeRun)
+                }
+            }
+            run.asrTask = Task.detached(priority: .utility) { [weak self, weak run] in
+                guard let models = await SpeechModelStore.load(quality: targetQuality) else {
+                    await MainActor.run { [weak self, weak run] in
+                        if let self, let run { self.stopAudioSyncASR(run) }
+                    }
+                    return
+                }
+                await SpeechWordRecognizer.run(
+                    models: models,
+                    audio: tapStream,
+                    windowConfig: windowConfig,
+                    control: control,
+                    onWords: handleWords
+                )
+            }
+        }
+    }
+
+    private func evaluateASRWordAnchors(words: [SpokenWord], run: AudioSyncRun) {
+        guard run.tracker.applied == nil else { return }
+        audioSyncStatus?.asrWordsHeard = words.count
+
+        let finalMapping: SubtitleSyncMapping
+        let synthetic: AudioSyncEstimate
+        let toastTag: String
+
+        if run.asrUsesLiveGeneratedBridge {
+            guard let targetCues = run.asrTargetCues else { return }
+            let generatedCues = SpeechCaptions.lines(from: words).map {
+                SubtitleTimingCue(start: $0.start, end: $0.end)
+            }
+            guard let bridged = SubtitleASRBridge.alignAgainstLiveReference(
+                targetCues: targetCues,
+                generatedCues: generatedCues) else {
+                return
+            }
+            finalMapping = bridged.mapping
+            synthetic = AudioSyncEstimate(
+                shift: finalMapping.offset,
+                standout: max(7.0, bridged.fit.coverage * 10.0),
+                rival: 0.4,
+                halvesApart: 0.0,
+                lines: bridged.fit.checkable,
+                heard: max(AudioSubtitleSync.minHeard, (generatedCues.last?.end ?? 0) - (generatedCues.first?.start ?? 0)),
+                speech: 1.0,
+                scale: finalMapping.scale,
+                peakScore: bridged.fit.coverage,
+                isProvisional: false)
+            toastTag = "Synced by live English bridge"
+        } else {
+            guard let matcher = run.asrMatcher else { return }
+            let anchors = HeardWordAnchor.from(spokenWords: words)
+            guard anchors.count >= 6,
+                  let fit = matcher.fit(heard: anchors),
+                  fit.isConfident else { return }
+            if run.asrIsBridged {
+                guard let targetCues = run.asrTargetCues,
+                      let englishRef = run.asrEnglishRefCues,
+                      let combined = SubtitleASRBridge.combine(
+                          targetCues: targetCues,
+                          englishReferenceCues: englishRef,
+                          englishFit: fit) else {
+                    audioSyncStatus?.note = "English speech matched, bridge alignment unsure"
+                    return
+                }
+                finalMapping = combined
+                toastTag = "Synced by speech bridge"
+            } else {
+                finalMapping = SubtitleSyncMapping(scale: fit.scale, offset: fit.shift)
+                toastTag = "Synced by speech words"
+            }
+            synthetic = AudioSyncEstimate(
+                shift: finalMapping.offset,
+                standout: max(8.0, fit.score * 2.0),
+                rival: min(0.5, fit.runnerUp / max(fit.score, 1.0)),
+                halvesApart: 0.0,
+                lines: max(AudioSyncEstimate.minLines, fit.segments * 3),
+                heard: max(AudioSubtitleSync.minHeard, fit.span),
+                speech: 1.0,
+                scale: finalMapping.scale,
+                peakScore: fit.score,
+                isProvisional: false)
+        }
+
+        // Stop ASR immediately once locked to free CPU/ANE.
+        stopAudioSyncASR(run)
+        audioSyncStatus?.asrMatchedByWords = true
+        audioSyncStatus?.last = synthetic
+        audioSyncStatus?.estimates += 1
+
+        if abs(finalMapping.offset) > AudioSubtitleSync.maxDelay || abs(finalMapping.scale - 1.0) > 0.0005 {
+            _ = applyAudioSyncRetimedCopy(estimate: synthetic, run: run)
+            return
+        }
+        run.pending = finalMapping.offset
+        run.pendingScale = finalMapping.scale
+        run.pendingIsProvisional = false
+        run.pendingSince = ProcessInfo.processInfo.systemUptime
+        applyPendingAudioShift(run, toastOverride: String(format: "%@ (%+.2f s)", toastTag, finalMapping.offset))
+    }
+
     /// Changes the delay, the first time at once, after that when no line is on screen.
-    private func applyPendingAudioShift(_ run: AudioSyncRun) {
+    private func applyPendingAudioShift(_ run: AudioSyncRun, toastOverride: String? = nil) {
         guard let shift = run.pending else { return }
         guard audioSyncStatus?.isOriginalTimingSelected != true else { return }
         let first = run.tracker.applied == nil
+        let isProvisional = run.pendingIsProvisional
         let waited = ProcessInfo.processInfo.systemUptime - run.pendingSince
         let at = audioSyncClock
         guard first || waited >= AudioSubtitleSync.maxGapWait
@@ -367,21 +898,31 @@ extension PlayerViewModel {
         let ms = min(max(Int((shift * 1000).rounded()), -30_000), 30_000)
         run.expectedDelayMs = ms
         run.pending = nil
-        run.tracker.didApply(shift)
+        run.tracker.didApply(shift, provisional: isProvisional)
+        if !isProvisional, run.lockedAt == nil {
+            run.lockedAt = ProcessInfo.processInfo.systemUptime
+        }
         setSubtitleDelayMs(ms, fromAudioSync: true)
-        saveAudioSyncDelay(
-            subtitleURL: run.subtitleURL,
-            loadedURL: run.loadedURL,
-            delayMs: ms,
-            originalDelayMs: audioSyncStatus?.originalDelayMs ?? 0
-        )
+        if !isProvisional {
+            saveAudioSyncDelay(
+                subtitleURL: run.subtitleURL,
+                loadedURL: run.loadedURL,
+                delayMs: ms,
+                originalDelayMs: audioSyncStatus?.originalDelayMs ?? 0
+            )
+        }
         audioSyncStatus?.phase = .following
         audioSyncStatus?.applied = shift
+        audioSyncStatus?.scale = run.pendingScale
+        audioSyncStatus?.isProvisional = isProvisional
         audioSyncStatus?.syncedDelayMs = ms
         audioSyncStatus?.isOriginalTimingSelected = false
         audioSyncStatus?.pending = nil
         audioSyncStatus?.changes.append(AudioSyncStatus.Change(at: at, shift: shift))
         if (audioSyncStatus?.changes.count ?? 0) > 8 { audioSyncStatus?.changes.removeFirst() }
-        showPlayerToast(String(format: first ? "Synced by audio (%+.2f s)" : "Audio sync: %+.2f s", shift))
+        let label = toastOverride ?? (isProvisional
+            ? String(format: "Audio sync (provisional): %+.2f s", shift)
+            : String(format: first ? "Synced by audio (%+.2f s)" : "Audio sync: %+.2f s", shift))
+        showPlayerToast(label)
     }
 }

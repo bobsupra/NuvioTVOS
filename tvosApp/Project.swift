@@ -164,6 +164,8 @@ let appTarget: Target = .target(
         "NuvioTV/Resources/SceneModels/YuNet.mlpackage",
         "NuvioTV/Resources/SceneModels/SFace-LICENSE.txt",
         "NuvioTV/Resources/SceneModels/YuNet-LICENSE.txt",
+        // Silero VAD v5 (16 kHz, float16, MIT License) for AudioSubtitleSync speech detection.
+        "NuvioTV/Resources/silero_vad_v5_16k.bin",
         // AIOStreams in Nuvio (AIOStreamsHost): the installer and starter, as a
         // folder. AIOStreams itself is downloaded from its official image.
         .folderReference(path: "NuvioTV/AIOInstaller"),

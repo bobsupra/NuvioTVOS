@@ -399,15 +399,31 @@ final class SubtitleAutoSyncTests: XCTestCase {
         let settings = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { settings.removePersistentDomain(forName: suite) }
         XCTAssertFalse(SubtitleAutoSyncSettings.isEnabled(in: settings))
+        XCTAssertFalse(SubtitleAutoSyncSettings.isAudioFallbackEnabled(in: settings))
         XCTAssertEqual(SubtitleAutoSyncSettings.toleranceMs(in: settings), 0)
         settings.set(true, forKey: SettingsKey.subtitleAutoSync)
+        settings.set(true, forKey: SettingsKey.subtitleAutoSyncAudioFallback)
         settings.set(250, forKey: SettingsKey.subtitleAutoSyncToleranceMs)
         XCTAssertTrue(SubtitleAutoSyncSettings.isEnabled(in: settings))
+        XCTAssertTrue(SubtitleAutoSyncSettings.isAudioFallbackEnabled(in: settings))
         XCTAssertEqual(SubtitleAutoSyncSettings.toleranceMs(in: settings), 0, "only the offered choices")
         settings.set(200, forKey: SettingsKey.subtitleAutoSyncToleranceMs)
         XCTAssertEqual(SubtitleAutoSyncSettings.toleranceMs(in: settings), 200)
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.subtitleAutoSync))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.subtitleAutoSyncAudioFallback))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.subtitleAutoSyncToleranceMs))
+
+        // Auto-fallback eligibility.
+        XCTAssertTrue(PlayerViewModel.shouldFallbackToAudioSync(for: .noEmbeddedSubtitles))
+        XCTAssertTrue(PlayerViewModel.shouldFallbackToAudioSync(for: .noIndex))
+        XCTAssertTrue(PlayerViewModel.shouldFallbackToAudioSync(for: .notMatroska))
+        XCTAssertTrue(PlayerViewModel.shouldFallbackToAudioSync(for: .noMatch))
+        XCTAssertTrue(PlayerViewModel.shouldFallbackToAudioSync(for: .ambiguous))
+        XCTAssertTrue(PlayerViewModel.shouldFallbackToAudioSync(for: .unsupportedSource))
+        XCTAssertFalse(PlayerViewModel.shouldFallbackToAudioSync(for: .inSync))
+        XCTAssertFalse(PlayerViewModel.shouldFallbackToAudioSync(for: .unsupportedFormat))
+        XCTAssertFalse(PlayerViewModel.shouldFallbackToAudioSync(for: .downloadFailed))
+        XCTAssertFalse(PlayerViewModel.shouldFallbackToAudioSync(for: .tooFewLines))
         XCTAssertEqual(
             SubtitleAutoSync.cacheKey(fileKey: "file", subtitleURL: "https://a"),
             SubtitleAutoSync.cacheKey(fileKey: "file", subtitleURL: "https://a"))
@@ -823,5 +839,319 @@ final class SubtitleAutoSyncTests: XCTestCase {
             subtitleURL: subtitleURL,
             loadedURL: subtitleURL
         ))
+    }
+
+    // MARK: - Phase 1 Quick Wins
+
+    func testSDHCuesAreFilteredOnlyForAnalysisWhenSignificant() {
+        XCTAssertTrue(SubtitleTiming.isPureSDHCueText("[door slams]"))
+        XCTAssertTrue(SubtitleTiming.isPureSDHCueText("- (sighs)"))
+        XCTAssertTrue(SubtitleTiming.isPureSDHCueText("♪ upbeat music ♪"))
+        XCTAssertTrue(SubtitleTiming.isPureSDHCueText("<i>[glass shatters]</i>\n(groans)"))
+        XCTAssertFalse(SubtitleTiming.isPureSDHCueText("(whispering) Come here."))
+        XCTAssertFalse(SubtitleTiming.isPureSDHCueText("Hello world"))
+
+        var srt = ""
+        for i in 0..<30 {
+            let start = i * 4
+            srt += "\(i + 1)\n00:\(String(format: "%02d", start / 60)):\(String(format: "%02d", start % 60)),000 --> 00:\(String(format: "%02d", (start + 2) / 60)):\(String(format: "%02d", (start + 2) % 60)),000\nLine \(i)\n\n"
+        }
+        for i in 0..<12 {
+            let start = 150 + i * 4
+            srt += "\(31 + i)\n00:\(String(format: "%02d", start / 60)):\(String(format: "%02d", start % 60)),000 --> 00:\(String(format: "%02d", (start + 2) / 60)):\(String(format: "%02d", (start + 2) % 60)),000\n[sound \(i)]\n\n"
+        }
+        let cues = SubtitleTiming.cues(in: srt, format: .srt)
+        XCTAssertEqual(cues.count, 42)
+        XCTAssertEqual(cues.filter(\.isSDH).count, 12)
+        let target = SubtitleSyncParts.Target(cues)
+        XCTAssertEqual(target.lines.count, 30, "pure SDH cues excluded from analysis when significant")
+        XCTAssertEqual(target.excluded, 12)
+
+        // Small SDH share stays included.
+        let fewSDH = cues.prefix(34) // 30 dialogue + 4 SDH
+        XCTAssertEqual(SubtitleSyncParts.Target(Array(fewSDH)).lines.count, 34)
+    }
+
+    func testASSFiltersEffectActorAndMiddleAlignment() {
+        let ass = """
+        [Script Info]
+        Title: Test
+
+        [V4+ Styles]
+        Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+        Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1
+        Style: CenterBanner,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,5,10,10,10,1
+
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Spoken line
+        Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,Scroll up,Credits scroll
+        Dialogue: 0,0:00:09.00,0:00:11.00,Default,Sign,0,0,0,,On-screen sign
+        Dialogue: 0,0:00:13.00,0:00:15.00,CenterBanner,,0,0,0,,Middle title card
+        """
+        let cues = SubtitleTiming.cues(in: ass, format: .ass)
+        XCTAssertEqual(cues.filter(\.isDialogue).map(\.start), [1.0])
+    }
+
+    func testIndexedASSFiltersBurstsAndOutlierDurations() {
+        var events: [(cue: SubtitleTimingCue, explicitDuration: Bool)] = (0..<30).map { i in
+            let s = 10.0 + Double(i) * 4.0
+            return (SubtitleTimingCue(start: s, end: s + 2.0), true)
+        }
+        // Very short karaoke tick and very long sign.
+        events.append((SubtitleTimingCue(start: 200, end: 200.15), true))
+        events.append((SubtitleTimingCue(start: 210, end: 228), true))
+        // Burst of 6 events within 0.5 s.
+        for j in 0..<6 {
+            let s = 250.0 + Double(j) * 0.08
+            events.append((SubtitleTimingCue(start: s, end: s + 1.0), true))
+        }
+        events.sort { $0.cue.start < $1.cue.start }
+        let filtered = SubtitleSyncReference.indexedASSDialogueCues(events)
+        XCTAssertEqual(filtered.count, 30)
+    }
+
+    func testWideOffsetFallbackFindsEightMinuteShift() throws {
+        let reference = Self.dialogue(seed: 88, count: 400)
+        let target = reference.map { SubtitleTimingCue(start: $0.start + 480.0, end: $0.end + 480.0) }
+        let alignment = SubtitleSyncAligner.align(target: target, reference: reference)
+        XCTAssertEqual(alignment.verdict, .confident)
+        let fit = try XCTUnwrap(alignment.fit)
+        XCTAssertEqual(fit.mapping.offset, -480.0, accuracy: 0.3)
+    }
+
+    func testObservedSpanScaleIsAddedWhenWithinRange() {
+        let lines = Self.dialogue(seed: 12, count: 60)
+        let customScale = 1.02
+        let ref = lines.map { SubtitleTimingCue(start: $0.start * customScale, end: $0.end * customScale) }
+        let scales = SubtitleSyncAligner.candidateScales(lines: lines, referenceCues: ref)
+        XCTAssertTrue(scales.contains { abs($0 - customScale) < 0.0005 })
+
+        // Far outside [0.94, 1.06] should be ignored.
+        let extreme = lines.map { SubtitleTimingCue(start: $0.start * 1.25, end: $0.end * 1.25) }
+        XCTAssertEqual(SubtitleSyncAligner.candidateScales(lines: lines, referenceCues: extreme).count,
+                       SubtitleSyncAligner.scales.count)
+    }
+
+    func testTimingFamilyKeyMatchesConstantShifts() {
+        let base = Self.dialogue(seed: 22, count: 40)
+        let shifted = base.map { SubtitleTimingCue(start: $0.start + 12.34, end: $0.end + 12.34) }
+        var different = base
+        different[10] = SubtitleTimingCue(start: different[10].start + 0.5, end: different[10].end + 0.5)
+
+        XCTAssertNotNil(SubtitleAutoSync.timingFamilyKey(for: base))
+        XCTAssertEqual(
+            SubtitleAutoSync.timingFamilyKey(for: base),
+            SubtitleAutoSync.timingFamilyKey(for: shifted))
+        XCTAssertNotEqual(
+            SubtitleAutoSync.timingFamilyKey(for: base),
+            SubtitleAutoSync.timingFamilyKey(for: different))
+        XCTAssertNil(SubtitleAutoSync.timingFamilyKey(for: Array(base.prefix(3))))
+    }
+
+    func testRegionalLanguageTighteningBlocksConflictingVariants() {
+        XCTAssertFalse(PlayerViewModel.isSameSubtitleLanguage("pt-BR", "pt-PT"))
+        XCTAssertFalse(PlayerViewModel.isSameSubtitleLanguage("pob", "pt-PT"))
+        XCTAssertFalse(PlayerViewModel.isSameSubtitleLanguage("es-419", "es-ES"))
+        XCTAssertFalse(PlayerViewModel.isSameSubtitleLanguage("es-MX", "es-ES"))
+        XCTAssertFalse(PlayerViewModel.isSameSubtitleLanguage("zh-CN", "zh-TW"))
+        XCTAssertTrue(PlayerViewModel.isSameSubtitleLanguage("es-LA", "es-419"))
+        XCTAssertTrue(PlayerViewModel.isSameSubtitleLanguage("pt-BR", "por"))
+        XCTAssertTrue(PlayerViewModel.isSameSubtitleLanguage("es-ES", "spa"))
+    }
+
+    func testPGSSilenceBoundaryKeepsAnomalousEventContained() {
+        // Scene 1: normal paired events starting at 10 s; one lone event at 50 s before a >10 s gap.
+        var times: [Double] = [10, 12.5, 13.0, 15.5, 16.0, 18.5, 50.0]
+        // Scene 2 after >10 s silence: clean pairs starting at 100 s.
+        var expectedScene2: [Double] = []
+        for i in 0..<25 {
+            let start = 100.0 + Double(i) * 4.0
+            expectedScene2.append(start)
+            times.append(start)
+            times.append(start + 2.0)
+        }
+        let cues = SubtitleSyncReference.pgsLines(times)
+        let matched = expectedScene2.filter { s in cues.contains { abs($0.start - s) < 0.001 } }.count
+        XCTAssertEqual(matched, expectedScene2.count)
+    }
+
+    // MARK: - Phase 2 Core Auto Sync Parity
+
+    func testMP4SubtitleIndexParsesTX3GAndSkipsEmptyGapSamples() async throws {
+        let file = Self.mp4WithTextTrack(codec: "tx3g", language: "eng", count: 25, includeEmptyGaps: true)
+        let index = try await SubtitleContainerIndex.load(from: MemorySource(bytes: file))
+        XCTAssertEqual(index.tracks.count, 1)
+        let track = index.tracks[0]
+        XCTAssertEqual(track.codecID, "S_TEXT/UTF8")
+        XCTAssertEqual(track.language, "eng")
+        XCTAssertEqual(track.events.count, 25, "empty 2-byte tx3g gap samples should be skipped")
+        XCTAssertEqual(track.events[0].start, 1.0, accuracy: 0.01)
+        XCTAssertGreaterThan(track.events.last!.start - track.events.first!.start, 30)
+    }
+
+    func testFragmentedMP4WithMVEXIsRejectedForIndexing() async {
+        let file = Self.mp4WithTextTrack(codec: "tx3g", language: "eng", count: 25, includeMVEX: true)
+        do {
+            _ = try await MP4SubtitleIndex.load(from: MemorySource(bytes: file))
+            XCTFail("expected fragmented MP4 to fail indexing")
+        } catch {
+            XCTAssertEqual(error as? SubtitleIndexError, .noIndex)
+        }
+    }
+
+    func testSparseTargetFallbackAlignsForcedExternalSubtitle() throws {
+        let reference = Self.dialogue(seed: 55, count: 300)
+        // Pick 12 evenly spaced cues shifted by +3.5 s (like a forced external subtitle).
+        let indices = stride(from: 10, to: 290, by: 24).prefix(12)
+        let sparse = indices.map { i in
+            let cue = reference[i]
+            return SubtitleTimingCue(start: cue.start + 3.5, end: cue.end + 3.5)
+        }
+        let alignment = SubtitleSyncAligner.align(target: sparse, reference: reference)
+        XCTAssertEqual(alignment.verdict, .confident)
+        let fit = try XCTUnwrap(alignment.fit)
+        XCTAssertEqual(fit.mapping.offset, -3.5, accuracy: 0.2)
+    }
+
+    func testBandedGroupDPHandlesSplitAndMergedCues() throws {
+        let reference = Self.dialogue(seed: 63, count: 120)
+        var target: [SubtitleTimingCue] = []
+        var i = 0
+        while i < reference.count {
+            if i % 6 == 0, i + 1 < reference.count {
+                // Merge two reference cues into one target cue.
+                target.append(SubtitleTimingCue(start: reference[i].start, end: reference[i + 1].end))
+                i += 2
+            } else if i % 5 == 0 {
+                // Split one reference cue into two target cues.
+                let mid = (reference[i].start + reference[i].end) * 0.5
+                target.append(SubtitleTimingCue(start: reference[i].start, end: mid - 0.02))
+                target.append(SubtitleTimingCue(start: mid + 0.02, end: reference[i].end))
+                i += 1
+            } else {
+                target.append(reference[i])
+                i += 1
+            }
+        }
+        let group = try XCTUnwrap(SubtitleSyncAligner.alignGroups(target: target, reference: reference, mapping: .identity))
+        XCTAssertGreaterThan(group.targetCoverage, 0.90)
+        XCTAssertGreaterThan(group.referenceCoverage, 0.90)
+        XCTAssertLessThan(group.averageGroupCost, 0.5)
+        XCTAssertGreaterThan(group.matchedPairs.count, 80)
+    }
+
+    func testQualityScoringPrefersCleanExactMatchAndDetectsUpgrades() {
+        let exactFit = SubtitleSyncFit(
+            mapping: .identity, coverage: 0.995, startMatches: 99, longestMiss: 0,
+            medianError: 0.02, lineCount: 100, checkable: 100, match: 0.98, chance: 0.4, startChance: 0.2)
+        let noisyFit = SubtitleSyncFit(
+            mapping: .identity, coverage: 0.85, startMatches: 60, longestMiss: 6,
+            medianError: 0.35, lineCount: 100, checkable: 100, match: 0.82, chance: 0.4, startChance: 0.2)
+        let singlePlan = SubtitleSyncPlan.single(.identity, lines: 100)
+        let exactScore = SubtitleSyncQuality.score(fit: exactFit, plan: singlePlan)
+        let noisyScore = SubtitleSyncQuality.score(fit: noisyFit, plan: singlePlan)
+
+        XCTAssertGreaterThan(exactScore, noisyScore)
+        XCTAssertTrue(SubtitleSyncQuality.isExceptional(score: exactScore, fit: exactFit, plan: singlePlan))
+        XCTAssertFalse(SubtitleSyncQuality.isExceptional(score: noisyScore, fit: noisyFit, plan: singlePlan))
+        XCTAssertTrue(SubtitleSyncQuality.isMeaningfulUpgrade(
+            candidateScore: exactScore, candidateResidual: 0.02,
+            currentScore: noisyScore, currentResidual: 0.35))
+        XCTAssertFalse(SubtitleSyncQuality.isMeaningfulUpgrade(
+            candidateScore: noisyScore + 0.01, candidateResidual: 0.32,
+            currentScore: noisyScore, currentResidual: 0.35))
+    }
+
+    func testProbeLocalShiftsDetectsUnmarkedMidMovieCut() throws {
+        let baseLines = Self.lines(seed: 107, from: 5, to: 2400)
+        XCTAssertGreaterThanOrEqual(baseLines.count, 400)
+        let target = baseLines.map { SubtitleTimingCue(start: $0.start, end: $0.end) }
+        // Mid-movie 6 s cut with no song boundary separating the two halves.
+        let reference = baseLines.map { line -> SubtitleTimingCue in
+            let shift = line.start < 1200 ? 0.0 : -6.0
+            return SubtitleTimingCue(start: line.start + shift, end: line.end + shift)
+        }
+        let alignment = SubtitleSyncAligner.align(target: target, reference: reference)
+        XCTAssertEqual(alignment.verdict, .confident)
+        let plan = try XCTUnwrap(alignment.plan)
+        XCTAssertGreaterThanOrEqual(plan.parts.count, 2)
+        XCTAssertEqual(plan(200) - 200, 0.0, accuracy: 0.25)
+        XCTAssertEqual(plan(2000) - 2000, -6.0, accuracy: 0.25)
+    }
+
+    // Minimal MP4 file with ftyp + moov (mvhd + optional mvex + one tx3g/wvtt text track).
+    static func mp4WithTextTrack(
+        codec: String,
+        language: String,
+        count: Int,
+        includeEmptyGaps: Bool = false,
+        includeMVEX: Bool = false
+    ) -> Data {
+        func be32(_ v: UInt32) -> [UInt8] {
+            [UInt8((v >> 24) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)]
+        }
+        func be16(_ v: UInt16) -> [UInt8] { [UInt8((v >> 8) & 0xFF), UInt8(v & 0xFF)] }
+        func box(_ type: String, _ payload: [UInt8]) -> [UInt8] {
+            be32(UInt32(8 + payload.count)) + Array(type.utf8) + payload
+        }
+        let ftyp = box("ftyp", Array("isom".utf8) + be32(0) + Array("isommp41".utf8))
+        var mvhdBody = [UInt8](repeating: 0, count: 100)
+        // timescale = 1000 at offset 12
+        let ts = be32(1000)
+        mvhdBody.replaceSubrange(12..<16, with: ts)
+        let mvhd = box("mvhd", mvhdBody)
+
+        var tkhdBody = [UInt8](repeating: 0, count: 84)
+        tkhdBody.replaceSubrange(12..<16, with: be32(1))
+        let tkhd = box("tkhd", tkhdBody)
+
+        var mdhdBody = [UInt8](repeating: 0, count: 24)
+        mdhdBody.replaceSubrange(12..<16, with: be32(1000))
+        mdhdBody.replaceSubrange(16..<20, with: be32(UInt32(count * 5000)))
+        let langChars = Array(language.utf8)
+        let packed = (UInt16(langChars[0] - 0x60) << 10)
+            | (UInt16(langChars[1] - 0x60) << 5)
+            | UInt16(langChars[2] - 0x60)
+        mdhdBody.replaceSubrange(20..<22, with: be16(packed))
+        let mdhd = box("mdhd", mdhdBody)
+
+        let hdlr = box("hdlr", [0, 0, 0, 0] + [0, 0, 0, 0] + Array("sbtl".utf8) + [UInt8](repeating: 0, count: 12))
+        let stsd = box("stsd", [0, 0, 0, 0] + be32(1) + box(codec, [UInt8](repeating: 0, count: 16)))
+
+        var sttsPayload: [UInt8] = [0, 0, 0, 0]
+        var stszEntries: [UInt8] = []
+        var sttsEntries: [UInt8] = []
+        var entryCount: UInt32 = 0
+        // Initial 1 s empty gap
+        if includeEmptyGaps {
+            sttsEntries += be32(1) + be32(1000)
+            stszEntries += be32(2)
+            entryCount += 1
+        }
+        for _ in 0..<count {
+            sttsEntries += be32(1) + be32(2000)
+            stszEntries += be32(24)
+            entryCount += 1
+            if includeEmptyGaps {
+                sttsEntries += be32(1) + be32(1500)
+                stszEntries += be32(2)
+                entryCount += 1
+            }
+        }
+        sttsPayload += be32(entryCount) + sttsEntries
+        let stts = box("stts", sttsPayload)
+        let stsz = box("stsz", [0, 0, 0, 0] + be32(0) + be32(entryCount) + stszEntries)
+
+        let stbl = box("stbl", stsd + stts + stsz)
+        let minf = box("minf", stbl)
+        let mdia = box("mdia", mdhd + hdlr + minf)
+        let trak = box("trak", tkhd + mdia)
+        var moovBody = mvhd + trak
+        if includeMVEX {
+            moovBody += box("mvex", box("trex", [UInt8](repeating: 0, count: 24)))
+        }
+        let moov = box("moov", moovBody)
+        return Data(ftyp + moov)
     }
 }
