@@ -5774,7 +5774,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         case .noAudioInSource:
             return "None (Silent Source)"
         case .streamCopy:
-            return "Stream-copy (fMP4 bitstream preserved)"
+            guard let activeDecoder, !activeDecoder.isEmpty else {
+                return "Stream-copy (fMP4 bitstream preserved)"
+            }
+            return activeDecoder
         case .bridged:
             guard let activeDecoder, !activeDecoder.isEmpty else { return "Bridged (re-encode)" }
             return "Bridged (\(activeDecoder))"

@@ -1204,6 +1204,14 @@ final class PlayerControlsSettingsTests: XCTestCase {
         XCTAssertEqual(backward, -37.5)
     }
 
+    func testSiriPauseIntentResolvesOnlyWhenHeldAtmosPauseMeansResume() {
+        XCTAssertEqual(PlayerRemoteIntent.pause.resolvingPauseAsPlay(true), .play)
+        XCTAssertEqual(PlayerRemoteIntent.pause.resolvingPauseAsPlay(false), .pause)
+        for intent: PlayerRemoteIntent in [.play, .toggle, .position(12), .skip(-10)] {
+            XCTAssertEqual(intent.resolvingPauseAsPlay(true), intent)
+        }
+    }
+
     func testSiriSkipIntervalRejectsNegativeAndNonFiniteValues() {
         XCTAssertNil(PlayerRemoteIntent.skipInterval(-1, isForward: true))
         XCTAssertNil(PlayerRemoteIntent.skipInterval(.nan, isForward: true))
