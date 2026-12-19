@@ -690,7 +690,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if let epoch, epoch != _feedEpoch { lock.unlock(); return }
         guard let ctx = codecContext else { lock.unlock(); return }
         performance.videoPacketCalls &+= 1
-        var decodeStarted = DispatchTime.now().uptimeNanoseconds
+        let decodeStarted = DispatchTime.now().uptimeNanoseconds
         var sendRet = avcodec_send_packet(ctx, packet)
         let sendElapsed = DispatchTime.now().uptimeNanoseconds - decodeStarted
         performance.videoDecodeNanoseconds &+= sendElapsed

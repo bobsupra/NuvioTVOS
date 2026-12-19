@@ -220,6 +220,9 @@ struct ItemSwapStillTests {
         defer { try? FileManager.default.removeItem(at: file) }
         let engine = try AetherEngine()
         defer { engine.stop() }
+        // The 0.5 s default is a UI budget. Full suite runs missed it ("no frame from the outgoing
+        // picture"); whether the swap holds is the question here, so the read gets the most allowed.
+        engine.heldPictureFrameWaitSeconds = AetherEngine.heldPictureDolbyVisionBudgetSeconds
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         engine.bind(view: view)
         _ = try await engine.load(url: file)
@@ -240,8 +243,6 @@ struct ItemSwapStillTests {
         try await waitFor { !view.isHoldingStill }
         watcher.cancel()
 
-        // Red twice in full local runs (2026-12-18) with the release nil, so the hold was skipped. The
-        // skip reason says why; isolated and under CPU load it stayed green.
         #expect(held, "skipped: \(engine.heldPictureLastSkip ?? "nil")")
         #expect(engine.heldPictureLastRelease == "first frame of the next item",
                 "skipped: \(engine.heldPictureLastSkip ?? "nil")")
@@ -372,8 +373,15 @@ struct ItemSwapStillTests {
         try await waitFor { host.isVideoReadyForDisplay }
         engine.heldPictureNativeReadMissed = true
         engine.pause()
-        await engine.holdPictureAcrossItemSwap()
-        #expect(engine.heldPictureLastSkip == nil)
+        // After a miss the read only probes for 150 ms, and a loaded full run missed that too
+        // (2026-12-18, "no frame from the outgoing picture"). That is the probe working as designed;
+        // what this test asks is that the first read that does find a frame clears the flag.
+        var attempts = 0
+        repeat {
+            attempts += 1
+            await engine.holdPictureAcrossItemSwap()
+        } while engine.heldPictureLastSkip != nil && attempts < 20
+        #expect(engine.heldPictureLastSkip == nil, "\(attempts) probes, none found a frame")
         #expect(engine.heldPictureNativeReadMissed == false)
     }
 

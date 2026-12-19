@@ -1,8 +1,8 @@
 # Vendored playback dependencies
 
-## AetherEngine (pin 7.79.0)
+## AetherEngine (upstream main snapshot 8a450ba65 after 7.84.0)
 
-Local pin of [AetherEngine 7.79.0](https://github.com/superuser404notfound/AetherEngine/releases/tag/7.79.0). Imports remain rewritten to the namespaced FFmpeg modules below, and Nuvio's static product, five enabled default traits (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DualLayerDolbyVision`, `DolbyVisionFelCurves`, and `DolbyVisionStillReshaping`), local FFmpeg path dependency, and host integration patches are retained. Recent upstream upgrades incorporate:
+Local pin of [AetherEngine upstream main snapshot 8a450ba65](https://github.com/superuser404notfound/AetherEngine/commit/8a450ba65cb593f52ad74f742038cd64790988fa), after 7.84.0. Imports remain rewritten to the namespaced FFmpeg modules below, and Nuvio's static product, five enabled default traits (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DualLayerDolbyVision`, `DolbyVisionFelCurves`, and `DolbyVisionStillReshaping`), local FFmpeg path dependency, and host integration patches are retained. Recent upstream upgrades incorporate:
 - `LoadOptions.transcodesVideoForAirPlayReceiver` (AE#1216), live HLS fMP4/CMAF (`EXT-X-MAP`) ingest in `HLSLiveIngestReader`, per-tune isolated sessions, and AirPlay/loopback lifecycle fixes (AE#1213, AE#1217, AE#1150).
 - `LoadOptions.softwarePathHardwareDecode` (PR #1163), H.264 4:2:2/4:4:4 & HDR tvOS routing policy, `LoadOptions.dolbyVisionHandling = .baseLayerOnlyForProfile7` (AE#1157), `dolbyVisionFoldState` (AE#1158), and per-scene keyframe FEL curve refitting & reduced memory (AE#1209, AE#1156).
 - `rebufferProgress` + `LoadOptions.liveRebufferResumeSeconds` (AE#1168), `LoadOptions.readsContainerAttachmentsAtFirstFrame` (AE#1202), `LoadOptions.detourBlockBudgetSeconds`, `LoadOptions.decryption` (`ClearKeyDecryption` AE#1180), `EngineNetwork.proxyConfigurations` (AE#1196), `sourceVideoStereoLayout` (PR #1154), `failureDisposition(of:event:)` (AE#1151), `SystemCaptionRequest.trackID`, and `$airPlayRouteAwaitsLoad`.
@@ -20,9 +20,9 @@ Retain the local spatial-bridge patch that reports persistent APAC encoding fail
 
 Nuvio also retains its supplemental-codecs guard for non-Dolby-Vision displays, including the upstream Profile 7 to Profile 8.1 conversion. Explicit host DV assertions still enable the guarded route. The tagged API, architecture, and format docs are included for upstream documentation-consistency tests.
 
-## FFmpegBuild 4.0.0 (namespaced upstream)
+## FFmpegBuild 4.2.0 (namespaced upstream)
 
-Local pin of [FFmpegBuild 4.0.0](https://github.com/superuser404notfound/FFmpegBuild/tree/4.0.0) (FFmpeg n9.1, dav1d 1.5.5, zimg 3.0.6, libzvbi 0.2.46). The upstream release ships the nine dynamic frameworks and SwiftPM targets under the `AetherLib*` namespace so they can embed next to MPVKit’s `Libav*` stack in the same app binary. The umbrella product is `AetherFFmpegBuild`.
+Local pin of [FFmpegBuild 4.2.0](https://github.com/superuser404notfound/FFmpegBuild/tree/4.2.0) (FFmpeg n9.1, dav1d 1.5.5, zimg 3.0.6, libzvbi 0.2.46). The upstream release ships the nine dynamic frameworks and SwiftPM targets under the `AetherLib*` namespace so they can embed next to MPVKit’s `Libav*` stack in the same app binary. The umbrella product is `AetherFFmpegBuild`.
 
 | Upstream module | Nuvio module / framework |
 |---|---|

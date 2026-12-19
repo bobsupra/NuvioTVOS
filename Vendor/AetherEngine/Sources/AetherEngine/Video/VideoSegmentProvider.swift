@@ -2195,7 +2195,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                 }
                 return
             }
-            restart(gap)
+            _ = restart(gap)
             self.cache.resetHighWaterForRestart()
             self.stateLock.lock()
             if self._anchorWriteSerial == serial { self._committedRestartIndex = gap }
