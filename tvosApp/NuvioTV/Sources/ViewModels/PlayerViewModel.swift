@@ -10621,6 +10621,11 @@ class PlayerViewModel: ObservableObject {
         eventAction: TraktScrobbleAction? = nil,
         isPeriodicHeartbeat: Bool = false
     ) {
+        // A save of its own (pausing, stopping, leaving, the end of a title) announces what the
+        // periodic saves kept quiet, whether or not it writes anything itself.
+        defer {
+            if force || !isPeriodicHeartbeat { ProgressAnnouncements.releaseOwed() }
+        }
         guard !isLiveStream else {
             print("[ContinueWatching][Player] saveProgress skipped: isLiveStream=true")
             return
@@ -10731,6 +10736,9 @@ class PlayerViewModel: ObservableObject {
         #if DEBUG
         print("[ContinueWatching][Player] completesPlayback=\(completesPlayback) (ep=\(epString))")
         #endif
+        // The periodic save of a title still playing writes quietly: see `ProgressAnnouncements`.
+        let isQuietHeartbeat = isPeriodicHeartbeat && !force && !completesPlayback
+        if isQuietHeartbeat { ProgressAnnouncements.beginHolding() }
         if !completesPlayback && !usesWatchPartySharedSource {
             LastPlaybackStreamStore.save(
                 metaId: activeMeta.id,
@@ -10792,6 +10800,16 @@ class PlayerViewModel: ObservableObject {
                     season: season,
                     episode: episode,
                     episodeId: currentEpisodeVideo?.id
+                )
+            }
+        }
+        if isQuietHeartbeat {
+            ProgressAnnouncements.endHolding()
+            // What Nuvio Sync did on the Continue Watching notification it no longer gets.
+            if shouldSaveNuvioSyncProgress {
+                NuvioSyncManager.current?.schedulePush(
+                    scope: .progress,
+                    delay: NuvioSyncManager.progressHeartbeatInterval
                 )
             }
         }

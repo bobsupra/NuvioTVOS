@@ -70,6 +70,46 @@ final class ContinueWatchingAndPlayerSyncTests: XCTestCase {
         WatchedStore.eraseProfile(dismissalTestProfileId)
     }
 
+    func testThePlayersPeriodicSaveIsReadableAtOnceAndAnnouncedWhenThePlayerSavesItself() {
+        let meta = NuvioMeta(id: "tt-quiet-save-\(UUID().uuidString)", name: "Quiet save", type: "movie")
+        let names = [ContinueWatchingStore.changedNotification, WatchProgressLedger.changedNotification]
+        var posted: [Notification.Name] = []
+        let center = NotificationCenter.default
+        let observers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: nil) { posted.append($0.name) }
+        }
+        defer {
+            observers.forEach(center.removeObserver)
+            WatchProgressLedger.waitForPendingWrites()
+        }
+
+        ProgressAnnouncements.holding {
+            ContinueWatchingStore.save(meta: meta, streamUrl: "https://example.com/quiet.mkv", position: 600, duration: 3600)
+        }
+        // Written and readable at once, and nobody woken.
+        XCTAssertEqual(ContinueWatchingStore.item(for: meta.id)?.position, 600)
+        XCTAssertEqual(WatchProgressLedger.records().first { $0.contentId == meta.id }?.position, 600)
+        XCTAssertEqual(posted, [])
+
+        ProgressAnnouncements.holding {
+            ContinueWatchingStore.save(meta: meta, streamUrl: "https://example.com/quiet.mkv", position: 610, duration: 3600)
+        }
+        XCTAssertEqual(WatchProgressLedger.records().first { $0.contentId == meta.id }?.position, 610)
+        XCTAssertEqual(posted, [])
+
+        // A save of the player's own announces each change it kept back, once.
+        ProgressAnnouncements.releaseOwed()
+        XCTAssertEqual(Set(posted), Set(names))
+        XCTAssertEqual(posted.count, 2)
+        ProgressAnnouncements.releaseOwed()
+        XCTAssertEqual(posted.count, 2)
+
+        // Outside a held save, a change is announced as it is made.
+        ContinueWatchingStore.save(meta: meta, streamUrl: "https://example.com/quiet.mkv", position: 700, duration: 3600)
+        XCTAssertEqual(Set(posted.dropFirst(2)), Set(names))
+        XCTAssertEqual(WatchProgressLedger.records().first { $0.contentId == meta.id }?.position, 700)
+    }
+
     override func tearDown() {
         ContinueWatchingStore.eraseProfile(dismissalTestProfileId)
         WatchedStore.eraseProfile(dismissalTestProfileId)

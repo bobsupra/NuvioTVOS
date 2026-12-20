@@ -5136,7 +5136,7 @@ enum ContinueWatchingStore {
                 isUnchanged = false
             }
 
-            if !isUnchanged {
+            if !isUnchanged, !ProgressAnnouncements.holds(changedNotification) {
                 TVHomeDebugTrace.log("cw.persist posting changedNotification dataBytes=\(cachedData?.count ?? 0) elapsed=\(TVHomeDebugTrace.elapsedMilliseconds(since: persistStarted))ms")
                 NotificationCenter.default.post(name: changedNotification, object: nil)
             }
