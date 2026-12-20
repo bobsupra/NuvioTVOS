@@ -4,8 +4,8 @@ Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, l
 
 ## Experience & Setup
 
-- [Essential Mode](setting:settings_essential_mode_title) (off): hides the Advanced category and power-user tools for a simpler interface. Turn it off here anytime to return to Advanced mode.
-- [Set Up From Phone (QR)](setting:settings_phone_setup_title): opens a temporary local-network QR page to download or restore a secret-free JSON settings backup and add Stremio add-on URLs from your phone keyboard.
+- [Essential Mode](setting:settings_essential_mode_title) (off): matches Android TV's streamlined mode—hides layout extras (leaving Home Layout), Plugins in Integrations, detailed Playback tuning, and Advanced diagnostics/cache/reset tools. Advanced stays visible with [Switch to Advanced Mode](setting:experience_mode_switch_to_advanced), or turn it off here anytime.
+- [Set Up From Phone (QR)](setting:settings_phone_setup_title): opens a temporary local-network QR page to download or restore a secret-free JSON settings backup, add Stremio add-on URLs, and edit Debrid Stream Templates with live preview from your phone keyboard.
 
 ## Card & Poster Style
 
