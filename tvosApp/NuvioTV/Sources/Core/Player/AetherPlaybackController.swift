@@ -6323,7 +6323,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let videoProcessing = Self.resolvedVideoProcessingOptions(choice: hdr10ToneMapChoice)
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
         let bitstreamChoice = ProfileSettings.current.string(forKey: SettingsKey.hdmiBitstreamPassthrough)
-        let bitstreamPassthrough = Self.resolvedBitstreamPassthrough(choice: bitstreamChoice)
+        let bitstreamCodecs = Self.resolvedBitstreamPassthroughCodecs(choice: bitstreamChoice)
+        let bitstreamDTSHDHighBitRate = Self.resolvedBitstreamDTSHDHighBitRate(
+            codecs: bitstreamCodecs,
+            storedValue: ProfileSettings.current.object(forKey: SettingsKey.hdmiBitstreamDTSHDHighBitRate) as? Bool
+        )
         let progressiveDeinterlacing = Self.isProgressiveDeinterlacingEnabled(
             storedValue: ProfileSettings.current.object(forKey: SettingsKey.progressiveDeinterlacing) as? Bool
         )
@@ -6437,8 +6441,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             // nudge/reload hitch whenever the sampler misreads a healthy picture.
             nativeVideoFrameRecovery: isLive
         )
-        builtOptions.audioBitstreamPassthrough = bitstreamPassthrough.standard
-        builtOptions.audioBitstreamPassthroughLossless = bitstreamPassthrough.lossless
+        builtOptions.audioBitstreamPassthroughCodecs = bitstreamCodecs
+        builtOptions.audioBitstreamDTSHDHighBitRate = bitstreamDTSHDHighBitRate
         builtOptions.deinterlaceDecomb = progressiveDeinterlacing
         builtOptions.sourceTailPrefetchBytes = fastVODOptions.sourceTailPrefetchBytes
         builtOptions.boundsResumedHeadFetch = fastVODOptions.boundsResumedHeadFetch
@@ -7576,17 +7580,37 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         storedValue ?? defaultFastVODStartEnabled
     }
 
+    nonisolated static func resolvedBitstreamPassthroughCodecs(
+        choice: String?
+    ) -> Set<BitstreamCodec> {
+        switch choice?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "compressed":
+            return BitstreamCodec.compressed
+        case "truehd":
+            return BitstreamCodec.compressed.union([.trueHD])
+        case "lossless":
+            return BitstreamCodec.compressed.union(BitstreamCodec.lossless)
+        default:
+            return []
+        }
+    }
+
+    nonisolated static func resolvedBitstreamDTSHDHighBitRate(
+        codecs: Set<BitstreamCodec>,
+        storedValue: Bool?
+    ) -> Bool {
+        guard codecs.contains(.dtsHD) else { return false }
+        return storedValue ?? false
+    }
+
     nonisolated static func resolvedBitstreamPassthrough(
         choice: String?
     ) -> (standard: Bool, lossless: Bool) {
-        switch choice?.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "compressed":
-            return (true, false)
-        case "lossless":
-            return (true, true)
-        default:
-            return (false, false)
-        }
+        let codecs = resolvedBitstreamPassthroughCodecs(choice: choice)
+        return (
+            standard: !codecs.isEmpty,
+            lossless: !codecs.isDisjoint(with: BitstreamCodec.lossless)
+        )
     }
 
     nonisolated static func resolvedFastVODStartOptions(

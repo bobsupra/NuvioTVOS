@@ -39,6 +39,7 @@ struct WhatsNewSettingsView: View {
 
     @AppStorage(SettingsKey.fastVODStart) private var fastVODStart = AetherPlaybackController.defaultFastVODStartEnabled
     @AppStorage(SettingsKey.hdmiBitstreamPassthrough) private var hdmiBitstreamPassthrough = "off"
+    @AppStorage(SettingsKey.hdmiBitstreamDTSHDHighBitRate) private var hdmiBitstreamDTSHDHighBitRate = false
     @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = AetherPlaybackController.defaultUpscalingEnabled
     @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
     @AppStorage(SettingsKey.upscaleLanczosMode) private var upscaleLanczosMode = "off"
@@ -53,7 +54,7 @@ struct WhatsNewSettingsView: View {
     @State private var usenetAutoFallback = UsenetSettings.autoFallback()
     @State private var showingPhoneSetup = false
 
-    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "lossless"]
+    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "truehd", "lossless"]
     private let ewaLanczosModes = ["off", "ewaLanczos", "ewaLanczosSharp", "ewaLanczos4Sharpest"]
 
     var body: some View {
@@ -215,7 +216,7 @@ struct WhatsNewSettingsView: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_settings_hdmi_bitstream_passthrough_subtitle",
-                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed covers AC-3, E-AC-3 Atmos, and DTS core (works via TV/eARC); Lossless adds TrueHD and DTS-HD MA for AVRs connected directly to Apple TV. Applies next playback."
+                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed sends AC-3, E-AC-3 Atmos, and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (for Sonos); Lossless adds DTS-HD MA and DTS:X. Applies next playback."
                     ),
                     selection: Binding(
                         get: {
@@ -234,6 +235,11 @@ struct WhatsNewSettingsView: View {
                                 "tvos_settings_hdmi_bitstream_compressed",
                                 fallback: "Compressed (AC-3 / E-AC-3 / DTS)"
                             )
+                        case "truehd":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_truehd",
+                                fallback: "TrueHD + Compressed (No DTS-HD)"
+                            )
                         case "lossless":
                             return L10n.string(
                                 "tvos_settings_hdmi_bitstream_lossless",
@@ -244,6 +250,21 @@ struct WhatsNewSettingsView: View {
                         }
                     }
                 )
+
+                if hdmiBitstreamPassthrough == "lossless" {
+                    SettingsToggleRow(
+                        title: L10n.string(
+                            "tvos_settings_hdmi_bitstream_dtshd_hbr",
+                            fallback: "DTS-HD High Bit Rate (8-Channel)"
+                        ),
+                        subtitle: L10n.string(
+                            "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
+                            fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; may play as noise on Denon AVRs. Applies next playback."
+                        ),
+                        isOn: $hdmiBitstreamDTSHDHighBitRate,
+                        accentColor: accentColor
+                    )
+                }
 
                 let ewaLanczosAvailable = lowResUpscaling && upscaleScaler != "off" && upscaleScaler != "lineArt"
                 SettingsOptionRow(

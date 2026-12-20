@@ -213,18 +213,49 @@ final class SpatialAudioSettingsTests: XCTestCase {
 
     func testBitstreamPassthroughProgressiveDeinterlaceAndFastVODStartOptions() {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdmiBitstreamPassthrough))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdmiBitstreamDTSHDHighBitRate))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.progressiveDeinterlacing))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.fastVODStart))
 
-        // HDMI bitstream passthrough presets
+        // HDMI bitstream passthrough presets & codec sets
         let off = AetherPlaybackController.resolvedBitstreamPassthrough(choice: nil)
         XCTAssertFalse(off.standard)
         XCTAssertFalse(off.lossless)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "off").standard, false)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "compressed").standard, true)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "compressed").lossless, false)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "truehd").standard, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "truehd").lossless, true)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "lossless").standard, true)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "lossless").lossless, true)
+
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "off"), [])
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "compressed"),
+            [.ac3, .eac3, .dts]
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "truehd"),
+            [.ac3, .eac3, .dts, .trueHD]
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "lossless"),
+            [.ac3, .eac3, .dts, .dtsHD, .trueHD]
+        )
+
+        // DTS-HD HBR (8-channel 192 kHz) only activates when .dtsHD is enabled and storedValue is true
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
+            codecs: [.ac3, .eac3, .dts, .trueHD],
+            storedValue: true
+        ))
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
+            codecs: [.ac3, .eac3, .dts, .dtsHD, .trueHD],
+            storedValue: nil
+        ))
+        XCTAssertTrue(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
+            codecs: [.ac3, .eac3, .dts, .dtsHD, .trueHD],
+            storedValue: true
+        ))
 
         // Progressive-aware deinterlacing defaults on and can be toggled off
         XCTAssertTrue(AetherPlaybackController.isProgressiveDeinterlacingEnabled(storedValue: nil))
@@ -351,6 +382,104 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertNil(activeBinaural.lfeMixDB)
         XCTAssertEqual(activeBinaural.dialogueGainDB, 3.0)
         XCTAssertEqual(activeBinaural.loudnessTargetLUFS, -20.0)
+    }
+
+    func testAudioOutputTelemetrySurfacesChannelsShapingAndStereoFoldWarning() {
+        let flacUnshaped = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TRUEHD → FLAC bridge",
+            shaping: AudioShaping(),
+            shapingState: .off,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(flacUnshaped.outputFormat, "Surround (7.1ch)")
+        XCTAssertNil(flacUnshaped.shapingDetail)
+        XCTAssertFalse(flacUnshaped.stereoFoldedWarning)
+
+        let eac3Bridge = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TRUEHD → EAC3 bridge",
+            shaping: AudioShaping(),
+            shapingState: .off,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(eac3Bridge.outputFormat, "Surround (5.1ch)")
+        XCTAssertNil(eac3Bridge.shapingDetail)
+        XCTAssertFalse(eac3Bridge.stereoFoldedWarning)
+
+        let dialogueShaped = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 6,
+            delivery: .bridged,
+            pipeline: "AC3 → FLAC bridge (shaped)",
+            shaping: AudioShaping(dialogueGainDB: 3.0, compressor: .night),
+            shapingState: .applied,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(dialogueShaped.outputFormat, "Surround (5.1ch)")
+        XCTAssertEqual(dialogueShaped.shapingDetail, "Dialogue +3 dB · Night mode")
+        XCTAssertFalse(dialogueShaped.stereoFoldedWarning)
+
+        let stereoFoldHDMI = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TRUEHD → FLAC bridge (shaped)",
+            shaping: AudioShaping(maxChannels: 2, lfeMixDB: 0.0),
+            shapingState: .applied,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(stereoFoldHDMI.outputFormat, "Stereo (2.0ch) · folded from 8ch")
+        XCTAssertEqual(stereoFoldHDMI.shapingDetail, "Stereo + LFE fold")
+        XCTAssertTrue(stereoFoldHDMI.stereoFoldedWarning)
+
+        let binauralHeadphones = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TRUEHD Atmos → APAC 9.1.6 (shaped)",
+            shaping: AudioShaping(binaural: true),
+            shapingState: .applied,
+            route: "Headphones · 0 changes"
+        )
+        XCTAssertEqual(binauralHeadphones.outputFormat, "Stereo (2.0ch binaural)")
+        XCTAssertEqual(binauralHeadphones.shapingDetail, "Binaural")
+        XCTAssertFalse(binauralHeadphones.stereoFoldedWarning)
+
+        let spatialBed = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 8,
+            delivery: .bridged,
+            pipeline: "TrueHD Atmos → APAC 9.1.6",
+            shaping: AudioShaping(),
+            shapingState: .off,
+            route: "HDMI · 0 changes"
+        )
+        XCTAssertEqual(spatialBed.outputFormat, "9.1.6 Atmos bed")
+        XCTAssertNil(spatialBed.shapingDetail)
+        XCTAssertFalse(spatialBed.stereoFoldedWarning)
+
+        let unavailableShaping = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 6,
+            delivery: .playerManaged,
+            pipeline: nil,
+            shaping: AudioShaping(maxChannels: 2, lfeMixDB: 0.0),
+            shapingState: .unavailable,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertEqual(unavailableShaping.outputFormat, "Surround (5.1ch)")
+        XCTAssertEqual(unavailableShaping.shapingDetail, "Unavailable (bypassed)")
+        XCTAssertFalse(unavailableShaping.stereoFoldedWarning)
+
+        let dropped = AetherPlaybackController.audioOutputTelemetry(
+            sourceChannels: 6,
+            delivery: .droppedNoPipeline,
+            pipeline: nil,
+            shaping: AudioShaping(dialogueGainDB: 3.0),
+            shapingState: .off,
+            route: "TV Speakers · 0 changes"
+        )
+        XCTAssertNil(dropped.outputFormat)
+        XCTAssertNil(dropped.shapingDetail)
+        XCTAssertFalse(dropped.stereoFoldedWarning)
     }
 
     func testHDR10ToneMappingTargetPeakOptionsAndSummary() {

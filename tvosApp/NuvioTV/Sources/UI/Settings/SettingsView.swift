@@ -421,6 +421,7 @@ enum SettingsKey {
     static let progressiveDeinterlacing = "nuvio.tv.settings.playback.progressiveDeinterlacing"
     static let losslessAudioBridge = "nuvio.tv.settings.playback.losslessAudioBridge"
     static let hdmiBitstreamPassthrough = "nuvio.tv.settings.playback.hdmiBitstreamPassthrough"
+    static let hdmiBitstreamDTSHDHighBitRate = "nuvio.tv.settings.playback.hdmiBitstreamDTSHDHighBitRate"
     static let preserveSubwooferBassInStereo = "nuvio.tv.settings.playback.preserveSubwooferBassInStereo"
     static let loudnessNormalizer = "nuvio.tv.settings.playback.loudnessNormalizer"
     static let loudnessTargetPreset = "nuvio.tv.settings.playback.loudnessTargetPreset"
@@ -644,7 +645,7 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
@@ -17428,6 +17429,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.trueHDSpatialAudioLayout) private var trueHDSpatialAudioLayout = SpatialAudioSettings.defaultLayout.rawValue
     @AppStorage(SettingsKey.losslessAudioBridge) private var losslessAudioBridge = false
     @AppStorage(SettingsKey.hdmiBitstreamPassthrough) private var hdmiBitstreamPassthrough = "off"
+    @AppStorage(SettingsKey.hdmiBitstreamDTSHDHighBitRate) private var hdmiBitstreamDTSHDHighBitRate = false
     @AppStorage(SettingsKey.preserveSubwooferBassInStereo) private var preserveSubwooferBassInStereo = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
@@ -17452,7 +17454,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @State private var videoCacheSizeBytes: Int64?
 
     private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
-    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "lossless"]
+    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "truehd", "lossless"]
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
     private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
@@ -17546,6 +17548,11 @@ private struct AudioVideoProcessingSettingsSection: View {
                                 "tvos_settings_hdmi_bitstream_compressed",
                                 fallback: "Compressed (AC-3 / E-AC-3 / DTS)"
                             )
+                        case "truehd":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_truehd",
+                                fallback: "TrueHD + Compressed (No DTS-HD)"
+                            )
                         case "lossless":
                             return L10n.string(
                                 "tvos_settings_hdmi_bitstream_lossless",
@@ -17556,6 +17563,21 @@ private struct AudioVideoProcessingSettingsSection: View {
                         }
                     }
                 )
+
+                if hdmiBitstreamPassthrough == "lossless" {
+                    SettingsToggleRow(
+                        title: L10n.string(
+                            "tvos_settings_hdmi_bitstream_dtshd_hbr",
+                            fallback: "DTS-HD High Bit Rate (8-Channel)"
+                        ),
+                        subtitle: L10n.string(
+                            "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
+                            fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; may play as noise on Denon AVRs. Applies next playback."
+                        ),
+                        isOn: $hdmiBitstreamDTSHDHighBitRate,
+                        accentColor: accentColor
+                    )
+                }
 
                 SettingsToggleRow(
                     title: L10n.string(
