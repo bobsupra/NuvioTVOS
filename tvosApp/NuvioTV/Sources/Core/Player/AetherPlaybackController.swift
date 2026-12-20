@@ -6,6 +6,7 @@ import MediaPlayer
 import Combine
 import ImageIO
 import CryptoKit
+import Darwin
 import AetherEngine
 import AetherEngineSMB
 
@@ -3074,6 +3075,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private var generatedSubtitleCues: [SubtitleCue] = []
 
     private var cancellables = Set<AnyCancellable>()
+    private var adaptiveTimer: AnyCancellable?
+    private var adaptiveVODBufferPolicy = AdaptiveVODBufferPolicy()
     private var loadGeneration: UInt64 = 0
     private var lastKnownPositionMs: Int64 = 0
     private var lastKnownDurationMs: Int64 = 0
@@ -5061,6 +5064,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     private func observeEngine() {
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.refreshAdaptiveVODBuffer(memoryWarning: true)
+            }
+            .store(in: &cancellables)
+
         engine.$startupProgress
             .handleEvents(receiveOutput: { [startupProgressGenerationObserver] progress in
                 startupProgressGenerationObserver.record(progress)
@@ -5988,6 +5998,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         probe: SourceProbe?,
         generation: UInt64
     ) {
+        stopAdaptiveVODBufferMonitor()
         activePlaybackRequest = request
         didRecoverWithSequentialOrigin = false
         cancelScrubThumbnailWork()
@@ -6094,7 +6105,34 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         publishDiagnosticsSnapshot()
     }
 
+    private func startAdaptiveVODBufferMonitor() {
+        adaptiveTimer?.cancel()
+        adaptiveTimer = Timer.publish(every: 3, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                self?.refreshAdaptiveVODBuffer()
+            }
+        refreshAdaptiveVODBuffer()
+    }
+
+    private func stopAdaptiveVODBufferMonitor() {
+        adaptiveTimer?.cancel()
+        adaptiveTimer = nil
+        adaptiveVODBufferPolicy.target = 12
+    }
+
+    private func refreshAdaptiveVODBuffer(memoryWarning: Bool = false) {
+        let target = adaptiveVODBufferPolicy.sample(
+            availableBytes: Int(os_proc_available_memory()),
+            now: ProcessInfo.processInfo.systemUptime,
+            memoryWarning: memoryWarning
+        )
+        guard adaptiveTimer != nil else { return }
+        engine.setVODSteadyStateForwardBufferDuration(target)
+    }
+
     func load(_ request: PlaybackLoadRequest, generation: UInt64, forceSequentialOrigin: Bool = false) {
+        stopAdaptiveVODBufferMonitor()
         adoptedLiveGeneration = nil
         activePlaybackRequest = request
         if !forceSequentialOrigin {
@@ -6363,8 +6401,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             isLive: isLive,
             isTrailer: isTrailer
         )
-        let forwardBufferSegments = request.cacheProfile.aetherForwardBufferSegments(
+        let referenceForwardBufferSegments = request.cacheProfile.aetherForwardBufferSegments(
             isBackedByHybridDiskCache: isLocalPlaybackCache)
+        let forwardBufferSegments = PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
+            referenceSegments: referenceForwardBufferSegments,
+            vodSegmentDuration: fastVODOptions.vodSegmentDuration,
+            isBackedByHybridDiskCache: isLocalPlaybackCache
+        )
         var builtOptions = LoadOptions(
             httpHeaders: request.httpHeaders,
             discImageHint: PlaybackBackendPolicy.isDiscImage(
@@ -6427,7 +6470,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             ),
             forwardBufferSegments: forwardBufferSegments,
             sessionCacheByteBudget: isLive ? nil : Self.resolvedSessionCacheByteBudget(
-                forwardBufferSegments: forwardBufferSegments),
+                forwardBufferSegments: referenceForwardBufferSegments,
+                isBackedByHybridDiskCache: isLocalPlaybackCache),
             sessionCacheFreeReserveBytes: Self.sessionCacheFreeReserveBytes,
             retainsSessionCacheAfterStop: !isLive && !isRemoteHLS && !forceSequentialOrigin && !request.forceSequentialOrigin,
             progressiveSegmentDelivery: !isLive && !isRemoteHLS,
@@ -6495,6 +6539,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 self.isAwaitingEngineLoad = false
                 self.engineLoadInitialPhase = nil
                 self.sourceProbe = probe
+                if AdaptiveVODBufferPolicy.isEnabled(
+                    isLocalPlaybackCache: isLocalPlaybackCache,
+                    isLive: request.isLiveStream,
+                    isRemoteHLS: isRemoteHLS
+                ) {
+                    self.startAdaptiveVODBufferMonitor()
+                }
                 self.publishDiagnosticsSnapshot()
                 self.isPlayerLoading = false
                 self.setSpeed(request.playbackRate)
@@ -7104,6 +7155,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     func destroyPlayer() {
+        stopAdaptiveVODBufferMonitor()
         remoteCommandsAllowed = false
         teardownRemoteCommands()
         cancelScrubThumbnailWork()
@@ -7539,18 +7591,30 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     /// to miss; this is enough to keep a nearly full volume from being filled.
     nonisolated static let sessionCacheFreeReserveBytes = 512 * 1024 * 1024
 
-    /// Bytes to ask the engine's session cache for, so a forward window deeper than the engine's
-    /// default is as deep in seconds as the profile says.
+    /// Size the session cache for the requested forward window. The cache can also retain history,
+    /// while Aether counts only forward bytes when throttling production and always allows its scaled minimum lead.
     ///
-    /// The engine stops producing ahead once the forward window holds its byte budget (384 MiB
-    /// on tvOS) and ten segments. A 4 s segment of an 80 Mbit/s remux is about 40 MB, so a
-    /// 25-segment window ended at ten segments, about 40 s, on exactly the files with the least
-    /// margin. Segments are files the engine reads back mapped, not memory. The engine still
-    /// clamps the request to a quarter of the free space. nil keeps its own sizing.
-    nonisolated static func resolvedSessionCacheByteBudget(forwardBufferSegments: Int) -> Int? {
+    /// Hybrid budgets use 4 s reference segments at 20 MiB/s (~168 Mbit/s with headroom), so the
+    /// standard 40 s window can ask for 800 MiB even when Fast VOD's finer cuts are auto-scaled by
+    /// Aether. The conservative 16 s window stays on the engine's 384 MiB default. Direct streams
+    /// retain their existing per-segment budget. Session data is mapped from disk, not retained as
+    /// memory; Aether also clamps the requested budget to a quarter of available free space.
+    nonisolated static func resolvedSessionCacheByteBudget(
+        forwardBufferSegments: Int,
+        isBackedByHybridDiskCache: Bool = false
+    ) -> Int? {
+        let mebibyte = 1024 * 1024
+        let ceiling = 1024 * mebibyte
+        if isBackedByHybridDiskCache {
+            let engineDefaultBudget = 384 * mebibyte
+            let bytesPerReferenceSegment = 4 * 20 * mebibyte
+            let requestedBudget = forwardBufferSegments * bytesPerReferenceSegment
+            guard requestedBudget > engineDefaultBudget else { return nil }
+            return min(requestedBudget, ceiling)
+        }
+
         guard forwardBufferSegments > 10 else { return nil }
-        let bytesPerSegment = 40 * 1024 * 1024
-        let ceiling = 1024 * 1024 * 1024
+        let bytesPerSegment = 40 * mebibyte
         return min(forwardBufferSegments * bytesPerSegment, ceiling)
     }
 

@@ -142,14 +142,66 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
 
     func testSessionCacheBudgetFollowsTheForwardWindow() {
         let mib = 1024 * 1024
-        // The engine's own sizing covers its default window.
+        // Conservative hybrid playback keeps the default budget.
         XCTAssertNil(AetherPlaybackController.resolvedSessionCacheByteBudget(forwardBufferSegments: 4))
         XCTAssertNil(AetherPlaybackController.resolvedSessionCacheByteBudget(forwardBufferSegments: 10))
         XCTAssertEqual(AetherPlaybackController.resolvedSessionCacheByteBudget(forwardBufferSegments: 18), 720 * mib)
         XCTAssertEqual(AetherPlaybackController.resolvedSessionCacheByteBudget(forwardBufferSegments: 25), 1000 * mib)
         XCTAssertEqual(AetherPlaybackController.resolvedSessionCacheByteBudget(forwardBufferSegments: 2700), 1024 * mib)
+        XCTAssertNil(AetherPlaybackController.resolvedSessionCacheByteBudget(
+            forwardBufferSegments: 4,
+            isBackedByHybridDiskCache: true
+        ))
+        XCTAssertEqual(AetherPlaybackController.resolvedSessionCacheByteBudget(
+            forwardBufferSegments: 10,
+            isBackedByHybridDiskCache: true
+        ), 800 * mib)
+        XCTAssertEqual(AetherPlaybackController.resolvedSessionCacheByteBudget(
+            forwardBufferSegments: 20,
+            isBackedByHybridDiskCache: true
+        ), 1024 * mib)
         // Below this much free space the engine fails segment writes, so it stays small.
         XCTAssertEqual(AetherPlaybackController.sessionCacheFreeReserveBytes, 512 * mib)
+    }
+
+    func testHybridForwardBufferUsesFastVODSegmentDuration() {
+        XCTAssertNil(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
+            referenceSegments: 10,
+            vodSegmentDuration: 2,
+            isBackedByHybridDiskCache: true
+        ))
+        XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
+            referenceSegments: 4,
+            vodSegmentDuration: 2,
+            isBackedByHybridDiskCache: true
+        ), 8)
+        XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
+            referenceSegments: 10,
+            vodSegmentDuration: 4,
+            isBackedByHybridDiskCache: true
+        ), 10)
+        XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
+            referenceSegments: 4,
+            vodSegmentDuration: 0.5,
+            isBackedByHybridDiskCache: true
+        ), 16)
+        XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
+            referenceSegments: 10,
+            vodSegmentDuration: 2,
+            isBackedByHybridDiskCache: false
+        ), 10)
+
+        let liveOptions = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: true,
+            isLive: true,
+            sequentialOrigin: false
+        )
+        XCTAssertNil(liveOptions.vodSegmentDuration)
+        XCTAssertEqual(PlaybackCacheProfile.resolvedAetherForwardBufferSegments(
+            referenceSegments: 10,
+            vodSegmentDuration: liveOptions.vodSegmentDuration,
+            isBackedByHybridDiskCache: true
+        ), 10)
     }
 
     func testLocalPlaybackCacheDisablesHeldSourceConnection() {
@@ -178,6 +230,46 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
                 isLocalPlaybackCache: false, isRemote: false, isUsenetStream: false, isTorrentStream: true
             )
         )
+    }
+
+    func testAdaptiveVODBufferPolicyMemoryTiersAndHysteresis() {
+        var policy = AdaptiveVODBufferPolicy()
+        let mib = 1024 * 1024
+
+        XCTAssertEqual(policy.target, 12)
+        XCTAssertEqual(policy.sample(availableBytes: 0, now: 1), 12)
+        XCTAssertEqual(policy.sample(availableBytes: 256 * mib - 1, now: 2), 12)
+        XCTAssertEqual(policy.sample(availableBytes: 256 * mib, now: 3), 16)
+        XCTAssertEqual(policy.sample(availableBytes: 192 * mib, now: 4), 16)
+        XCTAssertEqual(policy.sample(availableBytes: 192 * mib - 1, now: 5), 12)
+        XCTAssertEqual(policy.sample(availableBytes: 512 * mib, now: 6), 20)
+        XCTAssertEqual(policy.sample(availableBytes: 448 * mib, now: 7), 20)
+        XCTAssertEqual(policy.sample(availableBytes: 448 * mib - 1, now: 8), 16)
+        XCTAssertEqual(policy.sample(availableBytes: 255 * mib, now: 9), 16)
+    }
+
+    func testAdaptiveVODBufferMemoryWarningCooldownAndRouting() {
+        var policy = AdaptiveVODBufferPolicy()
+        let mib = 1024 * 1024
+
+        XCTAssertEqual(policy.sample(availableBytes: 512 * mib, now: 9), 20)
+        XCTAssertEqual(policy.sample(availableBytes: 512 * mib, now: 10, memoryWarning: true), 12)
+        XCTAssertEqual(policy.cooldownUntil, 70)
+        XCTAssertEqual(policy.sample(availableBytes: 512 * mib, now: 69), 12)
+        XCTAssertEqual(policy.sample(availableBytes: 512 * mib, now: 70), 20)
+
+        XCTAssertTrue(AdaptiveVODBufferPolicy.isEnabled(
+            isLocalPlaybackCache: true, isLive: false, isRemoteHLS: false
+        ))
+        XCTAssertFalse(AdaptiveVODBufferPolicy.isEnabled(
+            isLocalPlaybackCache: false, isLive: false, isRemoteHLS: false
+        ))
+        XCTAssertFalse(AdaptiveVODBufferPolicy.isEnabled(
+            isLocalPlaybackCache: true, isLive: true, isRemoteHLS: false
+        ))
+        XCTAssertFalse(AdaptiveVODBufferPolicy.isEnabled(
+            isLocalPlaybackCache: true, isLive: false, isRemoteHLS: true
+        ))
     }
 
     @MainActor

@@ -205,19 +205,43 @@ enum PlaybackCacheProfile: String, Equatable {
         }
     }
 
-    /// Legacy / default segment window for unproxied streams.
+    /// Aether's requested forward window, expressed in its default ~4 s segment units.
     var aetherForwardBufferSegments: Int {
         directForwardBufferSegments
     }
 
-    /// When backed by the Hybrid Disk Cache, Aether builds an immediate, comfortable in-memory playback cushion
-    /// (~40s / 10 segments for standard/high RAM profiles, bounded by directForwardBufferSegments)
-    /// to ensure rapid startup and instant seek response while the disk cache asynchronously pre-fetches minutes ahead onto flash.
+    /// The Hybrid Disk Cache's requested forward window, expressed in 4 s reference segments.
+    /// This count sizes the disk budget; the actual Aether count is resolved against the VOD cut duration below.
     func aetherForwardBufferSegments(isBackedByHybridDiskCache: Bool) -> Int {
         if isBackedByHybridDiskCache {
             return min(10, directForwardBufferSegments)
         }
         return directForwardBufferSegments
+    }
+
+    /// Converts a 4 s reference window to the explicit Aether count needed for finer VOD cuts.
+    /// Aether auto-scales its default 10-segment window when the count is nil, so let it size
+    /// that hybrid window from the actual plan. Explicit hybrid profiles can request as few as four
+    /// segments and retain their target duration.
+    static func resolvedAetherForwardBufferSegments(
+        referenceSegments: Int,
+        vodSegmentDuration: Double?,
+        isBackedByHybridDiskCache: Bool
+    ) -> Int? {
+        guard isBackedByHybridDiskCache,
+              let vodSegmentDuration,
+              vodSegmentDuration.isFinite else {
+            return referenceSegments
+        }
+
+        let boundedSegmentDuration = min(Swift.max(vodSegmentDuration, 1.0), 4.0)
+        guard boundedSegmentDuration < 4.0 else { return referenceSegments }
+        if referenceSegments == 10 {
+            return nil
+        }
+
+        let referenceWindowSeconds = Double(referenceSegments) * 4.0
+        return Int(ceil(referenceWindowSeconds / boundedSegmentDuration))
     }
 
     /// Target buffer lead (in seconds) for the Hybrid Disk Cache upstream fetch scheduler.
@@ -267,6 +291,33 @@ enum PlaybackCacheProfile: String, Equatable {
         } else {
             return 60.0  // 1 minute ahead
         }
+    }
+}
+
+struct AdaptiveVODBufferPolicy {
+    private static let mib = 1024 * 1024
+
+    var target: Double = 12
+    var cooldownUntil: TimeInterval = 0
+
+    mutating func sample(availableBytes: Int, now: TimeInterval, memoryWarning: Bool = false) -> Double {
+        if memoryWarning {
+            cooldownUntil = now + 60
+            target = 12
+        } else if now < cooldownUntil {
+            target = 12
+        } else if availableBytes >= 512 * Self.mib || (target == 20 && availableBytes >= 448 * Self.mib) {
+            target = 20
+        } else if availableBytes >= 256 * Self.mib || (target >= 16 && availableBytes >= 192 * Self.mib) {
+            target = 16
+        } else {
+            target = 12
+        }
+        return target
+    }
+
+    static func isEnabled(isLocalPlaybackCache: Bool, isLive: Bool, isRemoteHLS: Bool) -> Bool {
+        isLocalPlaybackCache && !isLive && !isRemoteHLS
     }
 }
 
