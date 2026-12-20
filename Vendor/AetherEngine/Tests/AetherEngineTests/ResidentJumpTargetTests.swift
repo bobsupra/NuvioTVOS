@@ -76,6 +76,7 @@ struct ResidentJumpTargetTests {
                 recorder.record(idx)
                 cache?.store(index: idx, data: Data(repeating: 0x41, count: 8))
                 producer.end(at: idx)
+                return .restarted(at: idx)
             },
             restartActivity: { producer.inFlight },
             activeProducerBase: { producer.currentBase },
@@ -201,6 +202,7 @@ struct ResidentJumpTargetTests {
             restartHandler: { [weak cache] idx in
                 recorder.record(idx)
                 cache?.store(index: idx, data: Data(repeating: 0x41, count: 8))
+                return .restarted(at: idx)
             },
             restartActivity: { false },
             activeProducerBase: { 290 },
@@ -426,7 +428,7 @@ struct ResidentJumpTargetTests {
             cache: cache, segments: segments(200), codecsString: "hvc1", supplementalCodecs: nil,
             resolution: (1920, 1080), videoRange: .sdr, frameRate: 24.0, hdcpLevel: nil,
             sourceBitrate: 6_000_000,
-            restartHandler: { recorder.record($0) },
+            restartHandler: { idx in recorder.record(idx); return .restarted(at: idx) },
             restartActivity: { false },
             activeProducerBase: { 15 },
             producerFinished: { false },

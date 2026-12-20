@@ -305,7 +305,18 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     private let opLock = NSLock()
     private let startupTiming = SpatialAudioStartupTiming()
     private var stats = AudioBridge.FeedStats()
-    private(set) var outputBytesLifetime: Int64 = 0
+    private var _outputBytesLifetime: Int64 = 0
+    private var feedGenerationValue: UInt64 = 0
+    private var pendingFailureCallback: (@Sendable (AudioBridge.FeedStats) -> Void, AudioBridge.FeedStats)?
+    private let telemetryLock = NSLock()
+    private var feedStatsSnapshot = AudioBridge.FeedStats()
+    private var outputBytesLifetimeSnapshot: Int64 = 0
+
+    var outputBytesLifetime: Int64 {
+        telemetryLock.lock()
+        defer { telemetryLock.unlock() }
+        return outputBytesLifetimeSnapshot
+    }
 
     /// `LiveTelemetry.objectAudio`: written on the pump thread for every rendered block, read at 1 Hz
     /// by the telemetry sampler. Behind a lock of its own, so that read never waits for a decode or
@@ -473,17 +484,43 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
 
     // MARK: - AudioTranscodingBridge
 
-    var feedStats: AudioBridge.FeedStats { stats }
+    var feedStats: AudioBridge.FeedStats {
+        telemetryLock.lock()
+        defer { telemetryLock.unlock() }
+        return feedStatsSnapshot
+    }
     var fifoSampleCount: Int { 0 }
     var liveBytes: AudioBridge.LiveBytes {
         AudioBridge.LiveBytes(fifoSamples: 0, fifoBytes: 0, swrDelaySamples: 0, swrDelayBytes: 0)
     }
 
     func feed(packet: UnsafePointer<AVPacket>) throws -> [UnsafeMutablePointer<AVPacket>] {
+        try feed(packet: packet, expectedGeneration: nil)
+    }
+
+    /// The pump captures this before starting its worker. A producer replaced after a forced
+    /// timeout cannot feed into a bridge after the replacement has reset its timeline.
+    func feedGeneration() -> UInt64 {
         opLock.lock()
         defer { opLock.unlock() }
+        return feedGenerationValue
+    }
+
+    func feed(packet: UnsafePointer<AVPacket>, expectedGeneration: UInt64) throws -> [UnsafeMutablePointer<AVPacket>] {
+        try feed(packet: packet, expectedGeneration: Optional(expectedGeneration))
+    }
+
+    private func feed(packet: UnsafePointer<AVPacket>, expectedGeneration: UInt64?) throws -> [UnsafeMutablePointer<AVPacket>] {
+        opLock.lock()
+        if let expectedGeneration, expectedGeneration != feedGenerationValue {
+            opLock.unlock()
+            return []
+        }
         startupTiming.beginFeed(bytes: Int(packet.pointee.size))
-        defer { startupTiming.endFeed() }
+        defer {
+            startupTiming.endFeed()
+            unlockAndNotifyFailureCallback()
+        }
         stats.packetsFed += 1
         stats.packetsFedSinceLastEnqueue += 1
         // Every exit: a decoder that rejects each packet has decoded nothing too.
@@ -556,7 +593,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         EngineLog.emit(
             "[SpatialAudioBridge] ERROR: AE#641 every feed has failed for \(consecutiveFeedFailures) packets: "
             + "\(stats.summary)", category: .session)
-        onDecoderProducedNothing?(stats)
+        deferFailureCallback()
     }
 
     /// Caller holds `opLock`.
@@ -568,12 +605,12 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         EngineLog.emit(
             "[SpatialAudioBridge] ERROR: AE#641 the object decoder has produced nothing: "
             + "\(stats.summary)", category: .session)
-        onDecoderProducedNothing?(stats)
+        deferFailureCallback()
     }
 
     func settle() -> [UnsafeMutablePointer<AVPacket>] {
         opLock.lock()
-        defer { opLock.unlock() }
+        defer { unlockAndNotifyFailureCallback() }
         var results: [UnsafeMutablePointer<AVPacket>] = []
         // Audio the decoder holds for metadata sits before the cut; released here, the cut sees what
         // it saw before the hold existed, rather than up to 100 ms of it landing in the next segment.
@@ -585,7 +622,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
 
     func flush() -> [UnsafeMutablePointer<AVPacket>] {
         opLock.lock()
-        defer { opLock.unlock() }
+        defer { unlockAndNotifyFailureCallback() }
         guard !drainedAtEOF else { return [] }
         drainedAtEOF = true
         var results: [UnsafeMutablePointer<AVPacket>] = []
@@ -607,6 +644,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     func startSegment() {
         opLock.lock()
         defer { opLock.unlock() }
+        feedGenerationValue &+= 1
         decoder.reset()
         placement?.reset()
         splitter?.reset()
@@ -640,6 +678,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     func close() {
         opLock.lock()
         defer { opLock.unlock() }
+        feedGenerationValue &+= 1
         // A viewer who hears no heights stops playback: the window they stopped in is the one to log.
         logLevels(levelMeter.restart())
         sink.close()
@@ -649,6 +688,24 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
 
     private func cleanup() {
         if encoderCodecpar != nil { avcodec_parameters_free(&encoderCodecpar) }
+    }
+
+    /// The engine callback may read bridge telemetry or request a restart. Publish it only after
+    /// releasing `opLock`, so those re-entrant reads cannot deadlock the decoder worker.
+    private func deferFailureCallback() {
+        guard pendingFailureCallback == nil, let callback = onDecoderProducedNothing else { return }
+        pendingFailureCallback = (callback, stats)
+    }
+
+    private func unlockAndNotifyFailureCallback() {
+        let pending = pendingFailureCallback
+        pendingFailureCallback = nil
+        telemetryLock.lock()
+        feedStatsSnapshot = stats
+        outputBytesLifetimeSnapshot = _outputBytesLifetime
+        telemetryLock.unlock()
+        opLock.unlock()
+        if let pending { pending.0(pending.1) }
     }
 
     // MARK: - Pipeline
@@ -862,7 +919,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
             "[SpatialAudioBridge] ERROR: AE#641 spatial conversion has produced no packets for "
                 + "\(consecutiveEncodeFailures) consecutive chunks: \(stats.summary)",
             category: .session)
-        onDecoderProducedNothing?(stats)
+        deferFailureCallback()
     }
 
     /// The level line, with the limiter's work over the same window when it had any.
@@ -899,7 +956,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
             avpkt.pointee.dts = packet.pts
             avpkt.pointee.duration = Int64(packet.frames)
             if packet.isSync { avpkt.pointee.flags |= AV_PKT_FLAG_KEY }
-            outputBytesLifetime += Int64(packet.data.count)
+            _outputBytesLifetime += Int64(packet.data.count)
             stats.packetsEmitted += 1
             results.append(avpkt)
         }

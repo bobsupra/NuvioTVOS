@@ -76,6 +76,57 @@ enum LiveReloadPolicy {
         return entryMilliseconds.dropFirst().reduce(0, +) >= holdBackMilliseconds
     }
 
+    /// AE#1304: playback advance after a live-only stall before sampling the catch-up target,
+    /// so a burst arriving with the resume is not split on the first tick.
+    static let stallCatchUpLeadSeconds: Double = 0.5
+
+    /// AE#1304: the item's seekable end can already exclude HOLD-BACK. Subtract it
+    /// once from the producer's edge on the session axis, even across an item swap.
+    ///
+    /// Nil unless the target is more than one target duration ahead. A viewer at the edge sits
+    /// between HOLD-BACK and HOLD-BACK plus one segment behind the producer, so a smaller gap is
+    /// the ordinary sawtooth, not a backlog, and a seek over it would only drop content after a
+    /// hiccup. The margin also keeps an outage swap from replaying: AVPlayer joins at a segment
+    /// start, at most one segment before the target. The software route holds the same band
+    /// (`SoftwareLiveHoldback.resumeCatchUpSpanSeconds`).
+    static func catchUpTarget(after held: Double, resident: ClosedRange<Double>,
+                              targetDuration: Int, cushion: Double?) -> Double? {
+        let holdBack = LiveEdgePolicy.holdBackSeconds(
+            targetDuration: targetDuration, edgeCushionSeconds: LiveEdgePolicy.edgeCushion(cushion))
+        let target = max(resident.lowerBound, resident.upperBound - holdBack)
+        return target - held > Double(targetDuration) ? target : nil
+    }
+
+    /// AE#1304: whether a stall began where the source ran dry, the only stall a catch-up answers.
+    ///
+    /// AVPlayer starves at the end of the playlist it last loaded, which trails the producer by at
+    /// most one segment. A viewer further back stalled for some other reason: a timeshift kept past
+    /// an expired DVR lease, or a recording watched from its start (`liveJoinsAtPlaylistStart`).
+    /// Moving that viewer to live would skip what they chose to watch.
+    static func stallStartsAtEdge(playhead: Double, ceiling: Double, targetDuration: Double) -> Bool {
+        ceiling - playhead <= targetDuration
+    }
+
+    /// AE#1328: whether a pending stall catch-up has run out.
+    ///
+    /// A quiet source gets one target duration of playback past the held place to deliver. When
+    /// that is over and the segment cache holds nothing to catch up to, the stall is retired, so a
+    /// segment that comes much later does not move the viewer. When the backlog is already in the
+    /// cache, the catch-up waits for AVPlayer's own view of the edge instead: that view and these
+    /// checks run on the main actor while AVPlayer plays on, and a main actor back 4 s late saw the
+    /// backlog resident (to 30.02) with the item's edge still at 1.02 and retired it (CI: held 7.88,
+    /// edge 34, landed 12.16, no move). `stallCatchUpHardLimitTargetDurations` bounds that wait.
+    static func stallCatchUpExpired(held: Double, playhead: Double, targetDuration: Double,
+                                    backlogResident: Bool) -> Bool {
+        let played = playhead - held
+        if played > targetDuration * stallCatchUpHardLimitTargetDurations { return true }
+        return played > targetDuration && !backlogResident
+    }
+
+    /// AE#1328: how long, in target durations of playback, a catch-up with its backlog resident may
+    /// wait for AVPlayer's edge before it is retired anyway.
+    static let stallCatchUpHardLimitTargetDurations: Double = 4
+
     /// AE#442: where a live REJOIN that swapped the item IN PLACE should come back.
     ///
     /// The rules above describe a reload that rebuilt the pipeline: `HLSVideoEngine` and its segment

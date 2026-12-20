@@ -1114,6 +1114,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// session builds. Set before `start()`.
     var servesSegmentsProgressively = true
 
+    /// Enabled only by an autostarting, prompt-start VOD load that uses progressive delivery.
+    /// Eligible sessions may hand AVPlayer the playlist after one finalized segment and defer any
+    /// required second-segment wait until the host has mounted its item.
+    var adaptivelyPrimesVODStartup = false
+
     /// AE#1095: the host's load options when it asked for `retainsSessionCacheAfterStop`, already
     /// stripped of what only labels a load. nil leaves parking out of this session entirely. Set
     /// before `start()`.
@@ -1737,6 +1742,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     public var onSessionCacheStatusChanged: (@Sendable (SessionCacheStatus) -> Void)?
     /// #687: this session's entry in the process-wide ledger, released on `stop()`.
     private var retentionClaim: RetentionClaims.Claim?
+    /// Shared source bytes: links the session's byte store disk tier to `cache`'s folder
+    /// and budget; detached in `stop()` before `cache.close()` deletes the directory.
+    private var storeDiskLink: SourceByteStoreDiskLink?
 
     /// Clamp for `forwardWindowSegments`: below 4 the window would undercut AVPlayer's own ~5-7-segment
     /// prefetch and starve it (see `LiveWindowSizing.minSafeSegments`). The 2700 ceiling (~3 h at 4 s
@@ -1768,6 +1776,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let liveStartupSingleSegmentMinimumSeconds: TimeInterval?
     /// `LoadOptions.liveEdgeCushionSeconds`, validated.
     private let liveEdgeCushionSeconds: Double?
+    /// AE#1304: test-only. A test that drives a stall at the edge step by step lifts the two clocks
+    /// that turn a quiet source into an outage: the window close (4.5 s of silence at 3 s segments)
+    /// and the producer's give-up (35 s without a cut). A loaded runner can leave the test task
+    /// unscheduled past either, and the stall under test then became a swap or a dead session.
+    @TaskLocal static var liveStallClocksLiftedForTesting = false
+    /// Read at init because `prepare()` runs detached, where a task-local no longer reaches.
+    private let liveStallClocksLifted = HLSVideoEngine.liveStallClocksLiftedForTesting
     /// `LoadOptions.recordingLookbackSeconds` (AE#1257). Every live producer keeps its own ring.
     private let recordingLookbackSeconds: Double
 
@@ -2034,7 +2049,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// `.livePlayback` for live sessions and `.playback` for VOD, unless the caller set
     /// `LoadOptions.probesize` / `maxAnalyzeDuration`. Read in the `+LiveReopen` extension, so it
     /// cannot be file-private.
-    let openProfile: DemuxerOpenProfile
+    private(set) var openProfile: DemuxerOpenProfile
+
+    /// Installed before start, like requestHeaders. Companion audio has its own byte offsets.
+    func installSourceByteStore(_ store: SourceByteStore?) {
+        openProfile.sourceByteStore = store
+    }
+
     /// Open profile for `openCompanionAudio`: `.liveHLSAudioIngest` when backed by `HLSLiveIngestReader`
     /// (with caller overrides preserved), matching `openProfile` otherwise.
     let companionOpenProfile: DemuxerOpenProfile
@@ -2054,6 +2075,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .withTailPrefetchBytes(openProfile.avioTailPrefetchBytes)
             .withUntaggedVideoColor(openProfile.untaggedVideoColor)
             .withDecryption(openProfile.decryption)
+            // A restart at a keyframe inside delivered bytes reads them from the session's store.
+            .withSourceByteStore(openProfile.sourceByteStore)
             .withDiagnosticContext(openProfile.diagnosticContext)
             .withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDurationSeconds)
             .withHeldSourceConnection(heldSourceConnection)
@@ -2129,8 +2152,138 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let videoRange: HLSVideoRange
         let dvVariant: DVVariant
         let convertP7ToProfile81: Bool
+        let producerStartedAtUptime: TimeInterval
     }
     private var preparedServe: PreparedServe?
+
+    struct AdaptiveStartupSegmentWait: Sendable {
+        let cache: SegmentCache
+        let index: Int
+        let deadlineUptime: TimeInterval
+    }
+
+    enum AdaptiveStartupDecisionReason: String, Equatable {
+        case safeAfterFirstSegment
+        case insufficientPlayableBuffer
+        case slowFirstSegment
+        case bridgedAudio
+        case videoTranscode
+        case invalidTiming
+    }
+
+    struct AdaptiveStartupDecision: Equatable {
+        let reason: AdaptiveStartupDecisionReason
+        let playableSeconds: Double
+        let productionRate: Double?
+
+        var mayStartAfterFirstSegment: Bool { reason == .safeAfterFirstSegment }
+    }
+
+    /// Published by detached `serve()` and consumed once after the host mounts the item.
+    /// Access is guarded by `restartLock`; clearing it at stop prevents a stale session retaining
+    /// its cache while another load is in flight.
+    private var deferredAdaptiveStartupWait: AdaptiveStartupSegmentWait?
+
+    func publishAdaptiveStartupWait(_ wait: AdaptiveStartupSegmentWait, sessionEpoch epoch: UInt64) {
+        restartLock.lock()
+        if !stopRequested, sessionEpoch == epoch {
+            deferredAdaptiveStartupWait = wait
+        }
+        restartLock.unlock()
+    }
+
+    func takeAdaptiveStartupWait() -> AdaptiveStartupSegmentWait? {
+        restartLock.lock()
+        defer { restartLock.unlock() }
+        let wait = deferredAdaptiveStartupWait
+        deferredAdaptiveStartupWait = nil
+        return wait
+    }
+
+    static func adaptiveVODStartupDecision(
+        segmentStartSeconds: Double,
+        segmentDurationSeconds: Double,
+        initialStartSeconds: Double?,
+        productionElapsedSeconds: Double,
+        audioDelivery: AudioDelivery,
+        hasVideoTranscode: Bool
+    ) -> AdaptiveStartupDecision {
+        let segmentEnd = segmentStartSeconds + segmentDurationSeconds
+        let requestedStart = initialStartSeconds ?? 0
+        let playableSeconds = segmentEnd - max(segmentStartSeconds, requestedStart)
+        let productionRate: Double? = productionElapsedSeconds.isFinite && productionElapsedSeconds > 0
+            ? segmentDurationSeconds / productionElapsedSeconds
+            : nil
+
+        guard segmentStartSeconds.isFinite, segmentDurationSeconds.isFinite, segmentDurationSeconds > 0,
+              segmentEnd.isFinite, requestedStart.isFinite, playableSeconds.isFinite,
+              productionRate?.isFinite == true else {
+            return AdaptiveStartupDecision(reason: .invalidTiming, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        guard playableSeconds >= 2.0 else {
+            return AdaptiveStartupDecision(reason: .insufficientPlayableBuffer, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        guard let productionRate, productionRate >= 1.5 else {
+            return AdaptiveStartupDecision(reason: .slowFirstSegment, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        guard audioDelivery == .streamCopy || audioDelivery == .noAudioInSource else {
+            return AdaptiveStartupDecision(reason: .bridgedAudio, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        guard !hasVideoTranscode else {
+            return AdaptiveStartupDecision(reason: .videoTranscode, playableSeconds: playableSeconds,
+                                            productionRate: productionRate)
+        }
+        return AdaptiveStartupDecision(reason: .safeAfterFirstSegment, playableSeconds: playableSeconds,
+                                        productionRate: productionRate)
+    }
+
+    static func shouldWaitForAdaptiveStartupSecondSegment(
+        decision: AdaptiveStartupDecision,
+        hasNextSegment: Bool
+    ) -> Bool {
+        !decision.mayStartAfterFirstSegment && hasNextSegment
+    }
+
+    /// First-segment prime for the opt-in adaptive path. Its one monotonic deadline is also carried
+    /// to the post-mount second-segment guard, so host setup cannot add another full timeout.
+    @discardableResult
+    static func primeAdaptiveVODStartupSegment(
+        cache: SegmentCache,
+        index: Int,
+        totalPlanned: Int,
+        timeout: TimeInterval
+    ) -> (succeeded: Bool, deadlineUptime: TimeInterval) {
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        let deadline = startedAt + max(0, timeout)
+        guard index >= 0, index < totalPlanned else { return (false, deadline) }
+        cache.declareTarget(index)
+
+        let initRemaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        guard cache.awaitInit(timeout: initRemaining) else {
+            EngineLog.emit(
+                "[HLSVideoEngine] adaptive VOD startup timed out awaiting init.mp4 within \(timeout)s",
+                category: .session)
+            return (false, deadline)
+        }
+
+        let segmentRemaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        guard cache.awaitSegment(index: index, timeout: segmentRemaining) else {
+            EngineLog.emit(
+                "[HLSVideoEngine] adaptive VOD startup timed out awaiting seg\(index) within shared \(timeout)s deadline",
+                category: .session)
+            return (false, deadline)
+        }
+        return (true, deadline)
+    }
+
+    static func awaitAdaptiveStartupSegment(_ wait: AdaptiveStartupSegmentWait) -> Bool {
+        let remaining = max(0, wait.deadlineUptime - ProcessInfo.processInfo.systemUptime)
+        return wait.cache.awaitSegment(index: wait.index, timeout: remaining)
+    }
 
     /// The panel-independent half of `start()`; `serve(panelIsInHDRMode:)` finishes it.
     public func prepare() throws {
@@ -2776,6 +2929,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let budget = resolvedBudget ?? Self.resolveSessionCacheBudget(
             requestedBytes: nil, volumeAvailableBytes: availableBytes, capRelaxed: capRelaxed)
         let retentionBudget = claim.bytes
+        let storeDiskLink = SourceByteStoreDiskLink.Slot()
         let segmentCache = SegmentCache(
             forwardWindow: forwardWindowSegments,
             backwardWindow: backwardWindowSegments,
@@ -2784,14 +2938,27 @@ public final class HLSVideoEngine: @unchecked Sendable {
             hardDiskLimitBytes: isLiveSession ? nil : sessionCacheHardLimitBytes,
             freeDiskReserveBytes: sessionCacheFreeReserveBytes,
             nativeLiveDVRPolicy: isLiveSession ? nativeLiveDVRPolicy : nil,
-            onResidentSetChanged: { [weak self] in self?.noteResidentSetChanged() }
+            onResidentSetChanged: { [weak self] in
+                storeDiskLink.value?.refresh()
+                self?.noteResidentSetChanged()
+            }
         )
-        claim.track { [weak segmentCache] in segmentCache?.totalBytes ?? 0 }
+        // Shared source bytes: the store's disk tier lives in this cache's folder, on what
+        // the segments leave of the retention budget. Not for live: its window moves.
+        // Only the segment writer participates in hard admission and free-space checks.
+        // Keep source bytes in memory when either protection is requested.
+        if !isLiveSession, sessionCacheHardLimitBytes == nil, sessionCacheFreeReserveBytes == 0,
+           let byteStore = openProfile.sourceByteStore, byteStore.isEnabled {
+            storeDiskLink.value = SourceByteStoreDiskLink(store: byteStore, cache: segmentCache,
+                                                          budgetBytes: retentionBudget)
+        }
+        claim.track { [weak segmentCache] in (segmentCache?.totalBytes ?? 0) + (storeDiskLink.value?.diskBytes ?? 0) }
         restartLock.lock()
         self.retentionBudgetBytes = retentionBudget
         self.sessionCacheVolumeSafetyLimitBytes = budget.volumeSafetyLimitBytes
         self.sessionCacheBaseEffectiveBytes = min(retentionBudget, budget.baseEffectiveBytes)
         self.retentionClaim = claim
+        self.storeDiskLink = storeDiskLink.value
         self.cache = segmentCache
         restartLock.unlock()
         onSessionCacheStatusChanged?(sessionCacheStatus())
@@ -3491,7 +3658,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             nativeSubtitleWholeProgram: nativeSubtitleWholeProgram,
             currentShiftSeconds: { [weak self] in (self?.playlistShiftSeconds ?? 0) + (self?.subtitleStreamStartSeconds ?? 0) },
             segmentPlacedHandler: segmentPlacedHandler,
-            segmentServedHandler: segmentServedHandler
+            segmentServedHandler: segmentServedHandler,
+            outageCloseSuppressed: liveStallClocksLifted
         )
         restartLock.lock()
         let providerInstallAllowed = !stopRequested && sessionEpoch == prepareEpoch
@@ -3565,6 +3733,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         restartLock.lock()
         let pumpStartAllowed = !stopRequested && sessionEpoch == prepareEpoch
+        let producerStartedAtUptime = ProcessInfo.processInfo.systemUptime
         if pumpStartAllowed { prod.start() }
         restartLock.unlock()
         guard pumpStartAllowed else {
@@ -3575,7 +3744,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             codecpar: codecpar, demuxer: dem, plan: plan, segmentCache: segmentCache, server: srv,
             provider: prov, frameRate: frameRate, servedAudioLanguage: servedAudioLanguage,
             servedAudioIsAtmosStreamCopy: servedAudioIsAtmosStreamCopy, videoRange: videoRange,
-            dvVariant: dvVariant, convertP7ToProfile81: convertP7ToProfile81)
+            dvVariant: dvVariant, convertP7ToProfile81: convertP7ToProfile81,
+            producerStartedAtUptime: producerStartedAtUptime)
     }
 
     /// Choose the playlist AVPlayer is handed, once the panel can answer for itself.
@@ -3610,7 +3780,44 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // early chunked headers, time out the readiness gate at 3s, and issue duplicate socket requests.
         // Priming here (inside the detached background task that runs start()) ensures init.mp4 and seg{N}
         // are already on disk; AVPlayer then receives them in <1ms via send200File with no slow-serve stall.
-        if !isLiveSession, initialProducerBaseIndex > 0, !sequentialOriginPinsProducerToZero {
+        if adaptivelyPrimesVODStartup, !isLiveSession, !sequentialOriginPinsProducerToZero,
+           initialProducerBaseIndex >= 0, initialProducerBaseIndex < plan.count {
+            let timeout = initialProducerBaseIndex > 0 ? 10.0 : 5.0
+            let priming = Self.primeAdaptiveVODStartupSegment(
+                cache: segmentCache,
+                index: initialProducerBaseIndex,
+                totalPlanned: plan.count,
+                timeout: timeout)
+            if priming.succeeded {
+                let segment = plan[initialProducerBaseIndex]
+                let elapsed = ProcessInfo.processInfo.systemUptime - prepared.producerStartedAtUptime
+                let decision = Self.adaptiveVODStartupDecision(
+                    segmentStartSeconds: segment.startSeconds,
+                    segmentDurationSeconds: segment.durationSeconds,
+                    initialStartSeconds: initialStartSeconds,
+                    productionElapsedSeconds: elapsed,
+                    audioDelivery: audioDelivery,
+                    hasVideoTranscode: videoTranscodeCodec != nil)
+                let hasNextSegment = initialProducerBaseIndex + 1 < plan.count
+                let waitsForSecond = Self.shouldWaitForAdaptiveStartupSecondSegment(
+                    decision: decision, hasNextSegment: hasNextSegment)
+                let rate = decision.productionRate.map { String(format: "%.2f", $0) + "x" } ?? "unknown"
+                let action = waitsForSecond ? "guard seg\(initialProducerBaseIndex + 1) after mount"
+                    : "mount after seg\(initialProducerBaseIndex)"
+                EngineLog.emit(
+                    "[HLSVideoEngine] adaptive VOD startup: \(action) reason=\(decision.reason.rawValue) "
+                    + "playable=\(String(format: "%.2f", decision.playableSeconds))s "
+                    + "pace=\(rate) audio=\(audioDelivery.rawValue) videoTranscode=\(videoTranscodeCodec != nil)",
+                    category: .session)
+                if waitsForSecond {
+                    let wait = AdaptiveStartupSegmentWait(
+                        cache: segmentCache,
+                        index: initialProducerBaseIndex + 1,
+                        deadlineUptime: priming.deadlineUptime)
+                    publishAdaptiveStartupWait(wait, sessionEpoch: serveEpoch)
+                }
+            }
+        } else if !isLiveSession, initialProducerBaseIndex > 0, !sequentialOriginPinsProducerToZero {
             primeInitialSegments(
                 startIndex: initialProducerBaseIndex,
                 count: 2,
@@ -4831,6 +5038,7 @@ hasIFrameRendition: Bool = false,
         let currentProducer = producer
         let currentCache = cache
         let currentProvider = provider
+        deferredAdaptiveStartupWait = nil
         restartLock.unlock()
         dem?.markClosed()
         currentProducer?.stop()
@@ -4861,6 +5069,8 @@ hasIFrameRendition: Bool = false,
         vodAutomaticRestartBudget.resetForSession()
         retentionClaim?.release()
         retentionClaim = nil
+        let diskLink = storeDiskLink
+        storeDiskLink = nil
         let p = producer
         producer = nil
         liveRecoveryProducer = nil
@@ -4868,6 +5078,7 @@ hasIFrameRendition: Bool = false,
         server = nil
         let c = cache
         cache = nil
+        deferredAdaptiveStartupWait = nil
         let cacheStatusCallback = onSessionCacheStatusChanged
         let cacheRequestedBudget = requestedSessionCacheBudgetBytes.map { max(0, $0) }
         let cacheEffectiveBudget = sessionCacheBaseEffectiveBytes
@@ -4927,6 +5138,9 @@ hasIFrameRendition: Bool = false,
         }
 
         p?.stop()
+        // A post-mount startup guard may be waiting on this cache. Wake it before detached teardown
+        // joins the producer, so stop never makes the load wait out the remaining startup deadline.
+        c?.cancelWaiters()
 
         // Wake LL-HLS blocking-reload waiters; without this they sleep out their full 18-30 s timeout.
         prov?.cancelWaiters()
@@ -4938,6 +5152,10 @@ hasIFrameRendition: Bool = false,
         d?.markClosed()
         sd?.markClosed()
         preopened?.markClosed()
+        // Shared source bytes: detach the disk tier before detached cleanup closes the
+        // segment cache and deletes its session folder, so its resident-set callback cannot clobber
+        // a replacement session's allowance and no disk reads or spills touch the deleted directory.
+        diskLink?.detach()
 
         // Detached cleanup: producer waitForFinish must precede demuxer/cache/server close
         // (pump accesses them during unwind). ownedParams released last (pump read them).
@@ -5056,6 +5274,7 @@ hasIFrameRendition: Bool = false,
             size: Int(cfg.codecpar.pointee.extradata_size))
         let url = sourceURL, headers = sourceHTTPHeaders, headerStore = requestHeaders
         let decryption = openProfile.decryption
+        let byteStore = openProfile.sourceByteStore
         let reader = IFrameSideReader(
             open: { dem in
                 if let custom {
@@ -5064,7 +5283,10 @@ hasIFrameRendition: Bool = false,
                 } else {
                     try dem.open(url: url, extraHeaders: headers,
                                  profile: DemuxerOpenProfile.iFrameSideDemuxer.withRequestHeaders(headerStore)
-                                    .withDecryption(decryption),
+                                    .withDecryption(decryption)
+                                    // Shared source bytes: keyframes the session holds are
+                                    // store hits, and fetched ones are there for the pump.
+                                    .withSourceByteStore(byteStore),
                                  isLive: false)
                 }
             },
@@ -5246,6 +5468,7 @@ hasIFrameRendition: Bool = false,
         prod.playedMediaLedger = playedMediaLedger
         prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
+        if liveStallClocksLifted { prod.sourceStarvationTimeoutSeconds = 600 }
         prod.onFirstHDR10PlusDetected = { [weak self] in
             guard let self else { return }
             if self.usesPreferredHDR10BaseLayerRoute {

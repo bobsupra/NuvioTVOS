@@ -318,14 +318,15 @@ Once a session has verified replay, a later source-open exhaustion keeps this sa
 
 ### Live: a resume that had to move
 
-**What the host must do:** subscribe to `liveResumeClamped` and tell the viewer that the resume moved, or set `clampsLiveResumeToWindow = false` and own the decision.
+**What the host must do:** subscribe to `liveResumeClamped` and tell the viewer when the resume moves. Hosts that manage their own position can disable the pause clamp and stall recovery independently.
 
 ```swift
 player.liveResumeClamped          // PassthroughSubject<LiveResumeClamp, Never>; one subscription per engine, no replay
 
 public struct LiveResumeClamp {
-    public let skippedSeconds: Double      // content the sliding window took while the session was paused
+    public let skippedSeconds: Double      // content skipped by the resume
     public let behindLiveSeconds: Double   // where the resume landed; 0 for an edge snap
+    public let cause: Cause                // .pause, .stall or .outage
 }
 ```
 
@@ -333,7 +334,9 @@ A session paused for longer than its DVR depth has lost the position it was park
 
 It exists so the host can tell the viewer; without it, the resume moves silently ([measurements.md › Live resume clamp](measurements.md#live-resume-clamp)). Both fields are ready to show, with no arithmetic against a window the host cannot see: "you missed fourteen seconds", or "continuing twenty-five seconds behind live".
 
-A host that owns the decision sets `LoadOptions.clampsLiveResumeToWindow = false` instead. It gets a log line naming the deferral, and nothing fires.
+`LoadOptions.clampsLiveResumeToWindow = false` leaves pause recovery to the host. The engine logs the deferral.
+
+[Live-only catch-up](#catching-up-after-a-stall) also sends this event, with `cause` `.stall` or `.outage`. A notice worded for a pause ("the pause outlasted the buffer") should check for `.pause`, since the viewer of a stall never paused. An outage swap reports the target when the engine replaces the item. The playlist may grow during the swap and AVPlayer can start on a segment boundary. `behindLiveSeconds` is zero for a join at the item's live edge. Set `LoadOptions.rejoinsLiveEdgeAfterStall = false` to keep the held position after buffering and outages.
 
 ### The system asks for captions
 
@@ -490,7 +493,7 @@ Both refusals are thrown BEFORE any teardown, so a refused correction leaves the
 
 | Thrown | When |
 | --- | --- |
-| `AetherEngineError.loadIdentityNotCorrectable(fields:)` | the closure changed `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `heldSourceConnection`, `sharedOutputRole`, `timelineOrigin`, `decryption` or `sourceDiagnosticsContext`. Load the source again instead. See note 1. |
+| `AetherEngineError.loadIdentityNotCorrectable(fields:)` | the closure changed `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `heldSourceConnection`, `sharesSourceBytes`, `sourceByteStoreMemoryBytes`, `sharedOutputRole`, `timelineOrigin`, `decryption` or `sourceDiagnosticsContext`. Load the source again instead. See note 1. |
 | `AetherEngineError.sessionNotReloadable(_:)` | there is no session, or the source is a custom `IOReader` that reported itself non-seekable and cannot be reopened at the current position. Its `SessionReloadRefusal` says which (`.noActiveSession` / `.customSourceNotSeekable`); a correction can also throw the cases below. |
 | `AetherEngineError.sessionNotReloadable(.softwarePathCannotRepresentSource)` | the correction moves a native session onto the software path, and the source's only signal is IPT-PQ-c2 (Dolby Vision HEVC Profile 5 or 20, AV1 Profile 10.0). The software decoders pass that on as YCbCr, so the picture would render green/purple. |
 | `AetherEngineError.sessionNotReloadable(.dualLayerRouteNeedsFreshLoad)` | the correction changes `preferDualLayerDolbyVision` (or `dolbyVisionHandling` or `dualLayerRoute` while the preference is on) on a custom `IOReader` Profile 7 session. The in-place rebuild keeps the route the session was loaded with; call `load()` again with the new option. |
@@ -502,6 +505,7 @@ Both refusals are thrown BEFORE any teardown, so a refused correction leaves the
 1. **Identity fields.** These name the session rather than tune it: each opens the source on a different pipeline or gives the session a different role. Changing one makes a different item, not a correction.
    - The engine writes `nativeRemoteHLS` and `sequentialOrigin` itself.
    - `heldSourceConnection` picks the transport when the source is opened, so a correction could not take effect (AE#377).
+   - `sharesSourceBytes` and `sourceByteStoreMemoryBytes` make the session's byte store at load, with its budget.
    - `timelineOrigin` is written into the playlists the session was opened on.
    - `sourceDiagnosticsContext` identifies the original load and its requests. Pass a different context to a fresh `load()`. A tuning correction that keeps the context is allowed.
 2. **Upscale and picture processing routes.** `load()` decides the route, and the in-place rebuild does not re-run it. Turning upscaling off is honoured in place: the rebuilt session stays on the software path, delivers frames as decoded and clears `$activeUpscale`. Turning `videoProcessing` off works the same way and clears `$activeVideoProcessing`. URL sources re-run `load()` and are not refused.
@@ -962,6 +966,74 @@ A cold open costs time. On a non-fast-start MP4 it takes two to three sequential
 When an adopted head already covers the entire source, opening it makes neither a data connection nor a speculative suffix request. A partial warm still fetches the missing data and, when needed, the tail.
 
 Warms run one at a time across the process. A second `prewarm` while one is in flight waits its turn instead of being refused. That costs the origin nothing: a queued warm holds no request slot and has sent nothing. What never queues is a request against the origin.
+
+### Handing over the next audio track
+
+```swift
+engine.preloadNext(PreloadItem(url: nextURL, token: "track-7", normalizationGainDB: gain,
+                               nowPlayingInfo: info))
+```
+
+An audio-only host hands the engine the next track while the current one plays. When the current track ends, the engine moves on by itself, with no `.ended` and no fresh `load()`. On the FFmpeg audio host the next track starts on the sample after the last one. The measured joins per format are in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+
+There is one slot. The host keeps its own queue and hands over one item at a time.
+
+| Symbol | Contract |
+| --- | --- |
+| `AetherEngine.preloadNext(_:)` | Stages one item and returns `true` (discardable). A second call replaces the first. Works on an audio-only VOD session loaded from a URL. On any other session (none, video, live, custom source) it returns `false`, `preloadedNext` goes to `.failed` and the host keeps driving `load()` itself. Also returns `false`, changing nothing, once the engine committed to the staged item. |
+| `AetherEngine.cancelPreloadedNext()` | Drops the staged item and returns `true` (discardable). Safe at any time. Returns `false`, changing nothing, once the engine committed to the staged item. |
+| `AetherEngine.preloadedNext` | `PreloadState`, published. `.none`, `.preparing(token:)`, `.ready(token:join:)` or `.failed(token:)`. |
+| `AetherEngine.didAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token once the engine has moved to the preloaded item. Never sends for an item a later `load()` or `stop()` replaced. |
+| `AetherEngine.didFailAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token when the staged item could not be loaded at the end of the current one. The `.error` is published as for any failed load. The host decides what to play next. A preparation that fails while the current item plays sends nothing. |
+| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. `nowPlayingInfo` is the same `[String: Any]` dictionary `setAudioNowPlayingInfo(_:)` takes, artwork included. For `httpHeaders` see the header rule below. |
+| `PreloadJoin` | `.gapless` (the running host continues into the item) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
+
+**What the host does on `didAdvanceToPreloaded`.** Move its own queue to the item with that token, report the old track as stopped and the new one as started, update its UI, and preload the track after it. It must not call `load()` for that item. The engine already plays it. `duration`, `metadata`, `mediaChapters`, `sourceContainerFormat`, `audioTracks`, `activeAudioTrackIndex` and Now Playing describe the new item when the event fires, and `currentTime` counts from the new item's start.
+
+**The header rule.** Empty `httpHeaders` (the default) means the item uses the session's headers. Non-empty headers are the item's own. The item opens with them, and they become the session's headers once it plays. A host whose queue spans servers or tokens passes them, one that stays on one server passes nothing.
+
+The session decides everything else. Options such as `audioBridgeMode`, `objectAudioRendering` and `preferredDecodePath` come from the running session and cannot change per item. An item without its own `nowPlayingInfo` or `externalMetadata` keeps the current item's.
+
+An item that brings only one of the two replaces both. The other one is cleared, so no key of the previous track shows on the new track's card.
+
+#### When the join is gapless
+
+The engine probes the item off the main actor, with the same routing a `load()` would use, and sets `.ready(join:)`:
+
+- **`.gapless`** when the item plays on the host that plays the current one, and on the FFmpeg host only if its sample rate and channel layout match too. The FFmpeg host's renderer would need a flush to change either, and a flush is a gap.
+- **`.fallback`** in every other case. The commonest is a pair split across hosts. A raw `.flac` always plays on the FFmpeg host, for example, while a `.m4a` usually plays on AVPlayer ([Audio-only files](formats.md#audio)). Bitstream passthrough is another (`audioBitstreamPassthroughCodecs`): when either track goes to the receiver as bursts, even two AC-3 tracks in a row, the item loads at the end. Bursts across a join are unmeasured, and the receiver has to lock onto the stream again anyway ([Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental)). So does a TrueHD next track with `.trueHD` in the set while tvOS has not yet been asked for the eight channels its transport needs. A load asks before it decides, but a preload cannot ask while another track plays.
+
+Two more cases only show later, and the slot moves from `.ready(join: .gapless)` to `.ready(join: .fallback)` when they do:
+
+- **Another audio route on the FFmpeg host.** The host learns the next item's route when it builds its decoder (for a local file right after the handover, for a network item at the join). An item that changes the route, or whether HDMI has to switch into Atmos, is loaded instead. A TrueHD Atmos track rendered to a 7.1 bed and a plain 7.1 FLAC both decode to 8 channels at 48 kHz, but only the first wants the Atmos output mode. Switching that mode is a gap anyway.
+- **An origin that takes one request at a time.** The engine does not probe, warm or reopen an item whose origin `OriginRequestBudget` holds to one request, nor one on a session with `sequentialOrigin` or `heldSourceConnection`. A second reader there would take the slot the playing track streams through. Such an item is `.ready(join: .fallback)` at once, with no request sent, and `load()` opens it when the current item ends. The same applies when the origin drops to one request while the track plays, after a 429 or 503. The host then does not open the item at the join, and the engine loads it.
+
+On the FFmpeg host a local file stays open from the probe on. A network item is closed after the probe and opened again when the current item reaches its end of file, so it holds no connection while the current track plays. A seek back into the current track in its last seconds closes such an item again after the engine opened it, and it opens once more at the end.
+
+#### When the engine commits
+
+The engine commits to the staged item at a point where taking it back would cost a gap:
+
+- **FFmpeg host:** when its reader reaches the current item's end of file. The reader runs up to 8 s ahead of what you hear, so this happens in the last seconds of the track.
+- **AVPlayer host:** when its `AVQueuePlayer` has made the item current.
+- **Either host:** when the current item has ended and the engine is loading the staged item itself (a pending fallback).
+
+From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays. A seek back into the current item before the crossing keeps the committed item and plays into it again.
+
+Every `load()` and `stop()` clears the slot, a committed item included. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps the item and prepares it again for the rebuilt host. The slot reads `.preparing` until then.
+
+#### What happens when the current item ends
+
+Exactly one side moves on. The engine does when the slot holds an item, the host does otherwise.
+
+| Slot at the end | What the engine does |
+| --- | --- |
+| `.ready(join: .gapless)` | The host continues into the item and no `.ended` is published. The FFmpeg host joins it on the same renderer. The AVPlayer host queued it behind the current item on its `AVQueuePlayer`, with its own gain and Now Playing info, and keeps the same `MPNowPlayingSession`. An item queued just as the player stopped at the end still crosses, because the host moves the player on to it. |
+| `.ready(join: .fallback)` | The engine calls `load()` for the item itself, with the session's options, the item's headers (empty means the session's) and its gain. `state` passes `.loading`. `didAdvanceToPreloaded` fires after that load returned. A `stop()` or `load()` right after the end still wins, and a `pause()` there makes the item start paused. The same happens to a gapless item the host could not take at the end. |
+| `.preparing` | `state` shows `.loading` until the preparation is done, then the engine loads the item as above. A `pause()` during the wait makes it start paused, a `play()` makes it start playing. A `load()` or `stop()` ends the wait. |
+| `.failed` or `.none` | `.ended`, as without a preload. The host advances with its own `load()`. |
+
+A fallback load that fails is published like any failed load (`.error`). The slot then reads `.failed`, `didAdvanceToPreloaded` does not fire, and `didFailAdvanceToPreloaded` sends the token. A `.failed` slot alone does not mean the end was reached, because a preparation that fails while the current item plays sets it too.
 
 ## Custom byte sources (`IOReader`)
 
@@ -1494,6 +1566,8 @@ It is per engine instance, so several engines at once can be told apart without 
 
 `sessionDolbyVisionHandling` is the `dolbyVisionHandling` the session plays under, resolved against the loaded source: `.automatic` or `.baseLayerOnly`, never `.baseLayerOnlyForProfile7` (AE#1157). Read it after `load` returns. It counts a Profile 5 record its RPU corrected to 7, which `sourceDVProfile` does not show. It is current inside a `$sourceDVProfile` callback too.
 
+A source with a Profile 7 or 8 record whose stream carries no RPU reads `.baseLayerOnly` whatever the option says (AE#1310). There is no Dolby Vision to present, and served as Dolby Vision AVPlayer shows no picture. See [formats › A Dolby Vision record with no RPU in the stream](formats.md#a-dolby-vision-record-with-no-rpu-in-the-stream).
+
 #### Stream and decoded format
 
 **`$sourceVideoStreamFormat`** carries the source video stream's `pixelFormat` ("yuv420p10le"), `bitDepth`, `colorPrimaries`, `transfer`, `matrix`, `range` and `profile` ("Main 10"). They use libav's names, as the container and the probe's decoder declared them.
@@ -1526,7 +1600,7 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 
 | Symbol | Notes |
 | --- | --- |
-| `$audioTracks` | `[TrackInfo]`. Republished when `LoadOptions.confirmAtmos` confirms a track, and when the DTS:X decoder confirms the playing track as DTS:X (`isDTSX`). On `.remoteBypass`, see below. |
+| `$audioTracks` | `[TrackInfo]`. Leaves out an audio stream whose codec FFmpeg could not identify (`AV_CODEC_ID_NONE`, see [Audio the demuxer cannot name](formats.md#audio-the-demuxer-cannot-name)). Republished when `LoadOptions.confirmAtmos` confirms a track, and when the DTS:X decoder confirms the playing track as DTS:X (`isDTSX`). On `.remoteBypass`, see below. |
 | `$activeAudioTrackIndex` | The selected track's id. On `.remoteBypass`, the enabled item track's. |
 | `selectAudioTrack(index:)` | Session-preserving reload, or an in-place switch on a software live session with a ring. `index` is `TrackInfo.id`. See [Switching audio tracks](#switching-audio-tracks). |
 | `audioShaping`, `setAudioShaping(_:)`, `$audioShapingState` | Shape the session's audio before it reaches the output (AE#923). See [Audio shaping](#audio-shaping). |
@@ -1783,7 +1857,7 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 | `liveSourceReset` | The [retune contract](#live-the-retune-request). |
 | `liveReopenURL` | `(@Sendable (URL) -> URL?)?`. The URL to open when the engine opens a live URL source again inside one session. See [Live: a one-shot live URL](#live-a-one-shot-live-url). |
 | `liveSourceReplayExhausted` | Verified replay exhausted one bounded recovery round. Cached DVR stays readable; retry via `retryLiveSourceRecovery()` under the host's backoff without losing packet history. See [exhausted verified replay](#live-exhausted-verified-replay). |
-| `liveResumeClamped`, `LiveResumeClamp` | A resume that found the playhead outside the window and moved it; see [a resume that had to move](#live-a-resume-that-had-to-move). |
+| `liveResumeClamped`, `LiveResumeClamp` | Reports a forward move after a pause, stall or outage. See [a resume that had to move](#live-a-resume-that-had-to-move). |
 | `liveScrubThumbnail(atSessionSeconds:maxWidth:)` | Still on the live session axis, decoded from what the session already holds. A native session reads its DVR segment cache; a software session reads its DVR packet ring (#544). So a tuner channel the box decodes in software has a scrub preview too. |
 | `$playlistShiftSeconds` | Seconds the producer subtracted from source PTS. Published values already add it back; it is exposed for hosts pairing their own samples against AVPlayer's raw clock. |
 | `HLSLiveIngestReader(playlistURL:)`, `HLSLiveIngestReader(playlistURL:httpHeaders:diagnosticContext:)` | The ready-made `IOReader` for ingesting an upstream HLS playlist directly (MPEG-TS or fMP4 segments), with AES-128 clear-key and SSAI handling. See below. |
@@ -1800,6 +1874,17 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 - **Lifetime.** `cancel()` is `close()`, because the underlying FIFO is one-shot. A failed `load()`, `stop()` or `releaseVideoPipelineForBackground()` closes the reader and invalidates its tune transport; supply a fresh instance to retune.
 
 The reader names its own demuxer (`resolveSegmentFormatHint()`: `"mpegts"`, `"aac"` for packed audio, or `"mp4"` for an `EXT-X-MAP` playlist), and that answer wins over the `formatHint` passed with it. So `.custom(reader, formatHint: "mpegts")` plays an fMP4 channel too. Details in [formats.md › fMP4 segments](formats.md#fmp4-segments-ext-x-map).
+
+### Catching up after a stall
+
+By default a live-only session on the native loopback skips ahead after a stall (AE#1304). The target is the end of the newest complete segment minus the playlist's `HOLD-BACK`. That is three target durations or the validated `liveEdgeCushionSeconds`, whichever is greater.
+
+It only moves for a real backlog. A target less than one target duration ahead is the normal distance of a viewer at the edge, so the playhead stays where it is. And it only answers a stall that began at the newest media, where the source ran dry. A viewer further back (a recording watched from its start with `liveJoinsAtPlaylistStart`, for example) keeps their place.
+
+- After buffering, the engine lets playback advance for half a second while the producer processes a burst. It seeks forward once, up to the end of the item's current seekable range. The opportunity ends after one target duration of playback, or after up to four when the backlog is already in the segment cache but AVPlayer's view of the edge has not caught up yet.
+- When a source outage drains a closed playlist, the replacement item joins at the live edge minus `HOLD-BACK` once fresh media is past the held position, or stays at the held position so it never replays media. A backlog that lands just after that swap still gets one catch-up once the new item plays.
+
+A DVR session keeps its place. Set `LoadOptions.rejoinsLiveEdgeAfterStall = false` if your app manages rewind itself or needs every frame. The software route catches up after a source pause on its own and does not read this option ([architecture-software.md › Live audio look-ahead and edge rebuffer](architecture-software.md#live-audio-look-ahead-and-edge-rebuffer)). `liveRebufferResumeSeconds` controls when playback can resume. `clampsLiveResumeToWindow` applies to a viewer pressing Play after a pause.
 
 ### DVR limits
 
@@ -2052,6 +2137,7 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 | `videoGravity` | Fill mode of whichever layer is mounted (`AVPlayerLayer` or the software display layer). Settable; this is the aspect-fit / aspect-fill control. |
 | `setFillPictureArea(_:scaling:animated:)`, `fillPictureArea`, `fillPictureScaling` | Zooms the picture so a part of it covers (or fits) the bound view: the fill for a film whose black bars are painted into the frame. See [Filling past bars in the picture](#filling-past-bars-in-the-picture). |
 | `declaredCleanAperture` | The part of the frame the native route's init segments declare as a clean aperture for `LoadOptions.declaredPictureArea`, or nil. See [Declaring the picture area to AVKit](#declaring-the-picture-area-to-avkit). |
+| `detectedPictureArea` | What the load's picture area survey found for `LoadOptions.declaresDetectedPictureArea`: a `PictureAreaDetection`, or nil when none ran. See [Measuring the area during the load](#measuring-the-area-during-the-load). |
 | `PictureFillGeometry` | The zoom as plain math, for a host that renders through AVKit or lays overlays out against the zoomed picture. Same section. |
 | `AetherStillView`, `bindStillView(_:)`, `unbindStillView(_:)` | Holds the outgoing picture across the item swap of an audio switch, for a host that renders the native path through AVKit rather than `AetherPlayerView`. See [Held pictures across an audio switch](#held-pictures-across-an-audio-switch). An `AetherStillView` is also the surface for `holdOutgoingPicture(on:)`. |
 | `heldPictureFrameWaitSeconds` | The longest a native audio switch waits for the outgoing frame it holds. Default 0.5 s. See [Held pictures across an audio switch](#held-pictures-across-an-audio-switch). |
@@ -2118,7 +2204,7 @@ try await engine.load(url: url, options: options)
 let shown = engine.declaredCleanAperture  // nil: the engine declared nothing for this source
 ```
 
-- **The area** is normalized like `PictureArea.rect`, 0...1 with the origin top-left. It has to be known before the load. The engine's own `PictureAreaScanner` only answers after playback started, and changing the box mid-session would change the presentation size, so a scanner result goes in with the next load or `reloadAtCurrentPosition(applying:)`.
+- **The area** is normalized like `PictureArea.rect`, 0...1 with the origin top-left. It has to be known before the load. The engine's own `PictureAreaScanner` only answers after playback started, and changing the box mid-session would change the presentation size, so a scanner result goes in with the next load or `reloadAtCurrentPosition(applying:)`. To have the engine measure it during the load instead, see the next section.
 - **The crop is centred.** Each axis keeps the thinner of its two bars on both sides, so the box carries no offset. tvOS applies a `clap` offset with the opposite sign to the spec and to macOS, and a centred box shows the same lines on both. An area off centre is therefore cropped less than asked, never more.
 - **Even lines, no slivers.** Each bar is rounded down to an even count, and an axis whose bars are under 1% stays whole. An area under 25% of an axis is read as a bad measurement and declares nothing.
 - **SDR only.** PQ, HLG and Dolby Vision get no box, because AVFoundation squeezes the whole frame into an HDR aperture instead of cropping (AE#1094).
@@ -2128,6 +2214,30 @@ let shown = engine.declaredCleanAperture  // nil: the engine declared nothing fo
 - **Not on the software path or `nativeRemoteHLS`**, which mux nothing. `declaredCleanAperture` reads nil there.
 - **`$declaredCleanAperture`** publishes the box that was written, normalized to the coded frame. It is set when a native session is installed and cleared when it goes, so a host that zooms AVKit's layer can follow it across reloads. The log names it: `AE#1260 clap declares 1920x816 of 1920x1080`.
 - **With `setFillPictureArea`.** The host keeps giving its fill area in full-frame coordinates. Under a declared box the engine moves it into the presented picture before zooming its own view, so nothing is cropped twice. A host that applies `PictureFillGeometry` to AVKit's layer itself does the same move: AVKit's `videoRect` now describes only the aperture.
+
+### Measuring the area during the load
+
+`LoadOptions.declaresDetectedPictureArea` has the engine measure the picture area itself before the first init is built, and declare it under the rules above. If the measurement has no clear answer within `pictureAreaDetectionBudgetSeconds` (default 3), nothing is declared and the film starts as it would without the option.
+
+```swift
+var options = LoadOptions()
+options.declaresDetectedPictureArea = true
+options.declaredPictureArea = cache[fileID]   // a settled area from an earlier play wins and skips the survey
+try await engine.load(url: url, options: options)
+if case .settled(let area) = engine.detectedPictureArea { cache[fileID] = area.rect }
+```
+
+The measurement is a `PictureAreaSurvey`. It is stricter than `PictureAreaScanner`, because a declared box cannot grow during the session: a wider passage it misses stays cropped even when the viewer never zooms. So it gives up rather than guess.
+
+- **Samples.** Up to 24 keyframes from 5 % to 95 % of the runtime, taken in an order that stays spread over the film however many fit the budget. A still that is not back by the deadline is abandoned, so the load waits at most the budget.
+- **When it settles.** At least 12 samples answered, at least 6 of them bright enough to define the edges, and no stretch longer than 15 % of the runtime without evidence. A dark frame is evidence too (see [Finding the picture area](#finding-the-picture-area)): white credits on black agree with the bars instead of leaving a hole. A fully black frame or a failed decode is not.
+- **Precise, not snapped.** Stills are measured at up to 1920 wide, so a 1080p film is exact to the line. The area is the union as measured, never rounded to a cinema ratio: 1920x816 is 2.353:1, and a snap to 2.35 would cost lines.
+- **Where it runs.** Only where a declared box could apply: an SDR VOD on the native route whose source carries no crop of its own. It also skips an origin that punishes a second request (`sequentialOrigin`, `heldSourceConnection`, a one-request limit) and a source that cannot seek. A set `declaredPictureArea` always wins and skips it. A reload of the same source reuses the answer, so the presentation size stays the same.
+- **`$detectedPictureArea`** publishes a `PictureAreaDetection`: `.settled(area)`, where a full-frame area means there are no bars, or `.unsettled`. nil means no survey ran for this source. Every `load` clears it.
+- **Cost.** The survey opens its own reader and decodes one keyframe per sample. On a Mac, a release build took all 24 samples of a local 1080p file in about 0.35 s, open included. A slow remote source fits fewer samples in the budget and gives up more often; that case is not measured yet.
+- **The remaining risk.** A passage wider than the rest (an IMAX sequence) that falls between two samples is cropped for the session. Samples are about four minutes apart on a two-hour film. So is a wider passage that is dark at every sample: its lit part sits inside the bars, and it agrees just like white credits on black, which the survey cannot tell apart from it. Pass a known area instead when there is one.
+- **The budget** is clamped to 0 to 60 seconds.
+- **Logs.** One line per survey: `[PictureArea] AE#1260 survey: samples=24 defining=22 lit=2 black=0 failed=0 settled rect=(...) took=...ms`.
 
 ### Held pictures across an audio switch
 
@@ -2361,6 +2471,7 @@ The centers are process-wide. The engine writes `MPNowPlayingInfoCenter.default(
 - **When a software video load activates (AE#1099).** After the play gate, the wait for the display mode switch, and before the first `play()` or the paused mount. On the native path AVKit's player view activates at `play()` (or the engine at the same point, with `nativeAudioSessionActivationEnabled` on), so both paths now negotiate the HDMI audio link with the panel already in its new mode. Before, the software path activated before it built its host, while the panel could still be switching. The silent Atmos stream that keeps a receiver in Atmos (`AtmosOutputActivator`) starts at the same point. A track reload has no play gate and still activates before its host is built. Audio-only loads activate before their host too.
 - **Stereo from the receiver.** An AVR that caches its HDMI EDID wrongly after standby can still report 2 channels and force a downmix. Power-cycling the receiver fixes it.
 - **Atmos is unaffected** either way: E-AC-3 with JOC ships as MAT 2.0 over a 2-channel carrier.
+- **The eight-channel bitstream route switches the mode to `.default` (tvOS, AE#1302).** While Remote IO plays TrueHD or DTS-HD bursts over eight channels, the engine sets the mode to `.default`, whatever it was before, the host's own mode included. In movie playback mode tvOS adds Enhance Dialogue to the mix and the bursts reach the receiver as static. When the last such output stops, the engine puts the replaced mode back, but only if the mode is still `.default` then. A host that changed it meanwhile keeps its change. `AETHER_BITSTREAM_REMOTEIO_KEEP_MODE` leaves the mode alone. Details in [formats.md](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental).
 
 **`deactivatesAudioSessionOnStop`** (off by default). The engine declares the audio-session category at the first load but never activates it on the native path. AVKit activates it per playback, and that is what lets tvOS negotiate the HDMI route (#24). So the engine never deactivates it either.
 
@@ -2374,7 +2485,7 @@ The centers are process-wide. The engine writes `MPNowPlayingInfoCenter.default(
 
 - Software and audio-renderer loads, track reloads and interruption recovery then skip the engine's own activation and channel preference changes.
 - The host must activate the session before audible playback.
-- The first load in the process still declares the category and multichannel support, off the main thread. That declaration is shared by concurrent engines and never repeated after it succeeds, so a host that changes the mode afterwards keeps its change.
+- The first load in the process still declares the category and multichannel support, off the main thread. That declaration is shared by concurrent engines and never repeated after it succeeds, so a host that changes the mode afterwards keeps its change. The one exception is the eight-channel bitstream route, which holds `.default` while it plays (see [The audio session](#the-audio-session)).
 - A session the host already put on `.playback` before that first load keeps its mode and policy.
 - Native AVKit activation is unchanged.
 - If the host also owns deactivation, leave `deactivatesAudioSessionOnStop` false (its default).
@@ -2641,12 +2752,13 @@ if let wider = await scanner.advance(playhead: now) { engine.setFillPictureArea(
 - **First pass.** Twelve samples from 10 % to 90 % of the runtime. Samples that yielded are retried every 2 s until the task is cancelled.
 - **Call order.** Start `advance(playhead:)` only after `firstPass()` returned. The actor would interleave the two, which only duplicates readings, but the look-ahead is meant to build on the first pass.
 - **Look-ahead.** `advance(playhead:)` samples one point of a 30 s grid inside the 180 s ahead of the playhead. The area only grows, so a zoom built on it only shrinks, and it shrinks before a wider passage (an IMAX sequence) is on screen. It stops once the area is the full frame.
-- **Conservative by design.** A mostly dark frame is dropped, never read as bars. Frames combine by union. Burned-in text in a bar counts as picture. Fewer than five usable frames give no answer.
+- **Conservative by design.** A mostly dark frame never defines the edges, so it is never read as bars. Frames combine by union. Burned-in text in a bar counts as picture. Fewer than five usable frames give no answer.
+- **Dark frames still count where they are lit.** Whatever is lit in a dark frame is picture, so it joins the union: a dark frame can widen the area or agree with it, never define it. A fully black frame says nothing.
 - **Snapping** uses `displayAspect`, the frame's presented aspect with the pixel aspect applied. An anamorphic DVD then snaps against the shape it is shown at. The ratios are 4:3, 1.66, 1.78, 1.85, 2.00, 2.20, 2.35, 2.39 and 2.40, within 2 %.
 - **Use a second extractor.** A `FrameExtractor` cancels its in-flight decode on every new request, so sharing the scrub-preview one would cost the user previews.
 - **Logs.** Each first pass and each change writes one `[PictureArea]` line (samples, usable frames, rect, ratio).
 
-`PictureAreaDetector` exposes the per-frame reading (`reading(of:)`) and the union (`combine(_:displayAspect:)`) on their own, with its thresholds as static constants.
+`PictureAreaDetector` exposes the per-frame reading (`reading(of:)`), the per-frame evidence (`evidence(of:maxWidth:)`, a `PictureAreaEvidence`: `.defines`, `.lit` or `.black`) and the union (`combine(_:lit:displayAspect:)`) on their own, with its thresholds as static constants.
 
 ### Live telemetry
 
@@ -2849,6 +2961,8 @@ Both are per session, not a process-wide total. Two players with a 256 MiB cap c
 
 **Status fields.** `SessionCacheStatus` reports `hardLimitBytes`, `freeDiskReserveBytes`, `stagingBytes` and `rejectedDiskWrites`. `currentDiskBytes` is resident plus staging bytes, but staging is only counted while one of the two options is set, so with both off it equals the resident bytes. `diskAdmissionWaiting` is true while a writer waits for disk room. That is different from `producerParked`, which means the producer is waiting on the forward window.
 
+**Source byte store fields.** With [`sharesSourceBytes`](#sharessourcebytes) on, `sourceStoreResidentBytes` is what the session's byte store holds in memory, `sourceStoreHitBytes` what the session's readers read from it instead of the origin, and `sourceStoreNetworkBytes` what they fetched and wrote into it, both since the load. `sourceStoreDiskBytes` is what it holds on disk, in complete blocks memory evicted, inside the session cache budget. All four are 0 without a store, and only the native route reports them.
+
 ### Keeping the segment cache across a stop
 
 `LoadOptions.retainsSessionCacheAfterStop` (AE#1095) is for the viewer who leaves a title to its detail page and presses Resume a few minutes later. Without it `stop()` deletes the session's segments within a second, and the reopen fetches them again. With it the segments stay on disk, and the next `load()` of the same source serves them from there and fetches only what is missing. Off by default, and then nothing changes.
@@ -2912,7 +3026,7 @@ All fields default to safe values; the tables below are the full set. Options wi
 
 Every field is a `var`. All but three are also `init` parameters. The three exceptions are `sourceDiagnosticsContext`, `softwareDVRRetention` and `liveDVRByteBudget`: set them as properties after `LoadOptions(...)`.
 
-A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on a running session. `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `sourceDiagnosticsContext`, `heldSourceConnection`, `sharedOutputRole` and `decryption` identify the session and cannot be corrected (see [Correcting a `LoadOption`](#correcting-a-loadoption-without-restarting-the-item)).
+A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on a running session. `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `sourceDiagnosticsContext`, `heldSourceConnection`, `sharesSourceBytes`, `sourceByteStoreMemoryBytes`, `sharedOutputRole` and `decryption` identify the session and cannot be corrected (see [Correcting a `LoadOption`](#correcting-a-loadoption-without-restarting-the-item)).
 
 ### Source and network
 
@@ -2924,6 +3038,8 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `sourceOpenPolicy` | `SourceOpenPolicy()` | HTTP VOD opening budgets: `firstByteTimeout` (15 s) and `sizeProbeTimeout` (25 s). See [`sourceOpenPolicy`](#sourceopenpolicy). |
 | `detourBlockBudgetSeconds` | nil | The longest one detour block fetch waits before the reader reconnects, for this load only. nil keeps 4 s. See [`detourBlockBudgetSeconds`](#detourblockbudgetseconds). |
 | `heldSourceConnection` | false | Ask the source **once** and pull it, instead of asking again every 8 to 16 MB of drain (AE#377). **Names the session.** See [`heldSourceConnection`](#heldsourceconnection). |
+| `sharesSourceBytes` | false | Every reader of an HTTP(S) VOD source shares the bytes the session already fetched, so a range crosses the link once. **Names the session.** See [`sharesSourceBytes`](#sharessourcebytes). |
+| `sourceByteStoreMemoryBytes` | nil | Memory the `sharesSourceBytes` store may hold. nil is 64 MiB on iOS, tvOS and visionOS, 256 MiB on macOS. **Names the session.** |
 | `sequentialOrigin` | false | Declare an origin that fakes its range answers: one long-lived unranged GET, no ranged probes, a non-seekable byte source (pb). See [`sequentialOrigin`](#sequentialorigin). |
 | `declaredDurationSeconds` | nil | Trusted duration, overriding the container's. Required together with `sequentialOrigin` on VOD, where the tail read is gone. |
 | `probesize`, `maxAnalyzeDuration` | nil | Caller-bounded open-time probe budget (defaults 50 MiB / 60 s on VOD, 50 MiB / 15 s on live). `probesize` is in bytes, `maxAnalyzeDuration` in **microseconds** (60 s is `60_000_000`). See the note below. |
@@ -2976,6 +3092,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `recordingLookbackSeconds` | 0 | Seconds of source packets kept so `startRecording(to:from:)` can start behind the edge. 0 keeps nothing. See [Recording from behind the edge](#recording-from-behind-the-edge-ae1257). |
 | `liveJoinsAtPlaylistStart` | false | Joins a live HLS ingest at the oldest segment its playlist lists instead of near the edge, for "start from the beginning" on a recording in progress. See [Starting a recording in progress from its beginning](#starting-a-recording-in-progress-from-its-beginning). |
 | `liveJoinStartsImmediately` | true | Cuts AVPlayer's stall-avoidance wait short once at the live join, on an item that has reached `readyToPlay`, over a buffer that is non-empty and at least 1.5 s deep (AE#684). No host can reach this join wait otherwise. See [The tail after the first serve](#the-tail-after-the-first-serve-and-which-signal-survives-it). |
+| `rejoinsLiveEdgeAfterStall` | true | Catch up after buffering or an outage on the native loopback when the session has no DVR window. See [Catching up after a stall](#catching-up-after-a-stall). |
 | `liveRebufferResumeSeconds` | nil | Ends a mid-stream rebuffer of a live session on the AVPlayer paths with `playImmediately` once this many seconds stand buffered ahead, and publishes the value as `rebufferProgress.targetSeconds` (AE#1168). Never for the join, a seek or a pause. Ignored for VOD and on the software path. Lowered to 1 s under the forward buffer when it would not fit. A resume on a thinner cushion can stall again sooner. See [Rebuffer progress](#rebuffer-progress). |
 | `liveBlockingReload` | nil (auto) | LL-HLS blocking-reload override for loopback live sessions. Auto decides from the observed upstream cadence, which is what keeps a bursty relay out of a `-15410` loop. |
 | `nativeRemoteHLS` | false | Hand a remote `master.m3u8` straight to AVPlayer: no demuxer probe, no loopback. Built for `isLive: true`; a remote HLS VOD URL reaches this route anyway (AE#154). The clock here is item time; see `clock.$sourceTime` (AE#616). |
@@ -2995,11 +3112,14 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | Option | Default | What it does |
 | --- | --- | --- |
 | `audioOnly` | false | Lean audio pipeline, no video machinery. Also set automatically when the probe finds no video stream. |
-| `audioBridgeMode` | `.surroundCompat` | Bridge encoder for codecs that cannot be stream-copied into fMP4. `.surroundCompat` uses EAC3 for a source with more than two channels, and FLAC for two or fewer (no surround to carry). `.lossless` uses FLAC up to 7.1 throughout and needs a sink that accepts multichannel LPCM. A layout FLAC cannot label in fMP4 (7.1(wide) and others) goes out as 24-bit PCM instead ([formats › Layouts FLAC cannot label](formats.md#layouts-flac-cannot-label)). So does a 7.1.4 or 9.1.6 PCM bed under `.lossless`; `.surroundCompat` plays it as stereo ([formats › PCM wider than 7.1](formats.md#pcm-wider-than-71)). |
+| `audioBridgeMode` | `.surroundCompat` | Bridge encoder for codecs that cannot be stream-copied into fMP4. `.surroundCompat` uses EAC3 for a source with more than two channels, and FLAC for two or fewer (no surround to carry). `.lossless` uses FLAC up to 7.1 throughout and needs a sink that accepts multichannel LPCM. It also changes the language pick: a lossless track wins over a lossy one of the same language (see `preferredAudioLanguages`). A layout FLAC cannot label in fMP4 (7.1(wide) and others) goes out as 24-bit PCM instead ([formats › Layouts FLAC cannot label](formats.md#layouts-flac-cannot-label)). So does a 7.1.4 or 9.1.6 PCM bed under `.lossless`; `.surroundCompat` plays it as stereo ([formats › PCM wider than 7.1](formats.md#pcm-wider-than-71)). |
 | `objectAudioRendering` | `.off` | TrueHD Atmos and DTS:X with heights (#731), in a build with the object-audio traits. See [`objectAudioRendering`](#objectaudiorendering). |
 | `rendersDTSXObjectAudio` | true | `false` keeps DTS:X on the channel bridge while `objectAudioRendering` still renders TrueHD Atmos (#1060). See [`objectAudioRendering`](#objectaudiorendering). |
+| `audioBitstreamPassthroughCodecs` | `[]` | tvOS, experimental: the codecs (`BitstreamCodec`) that go to an HDMI receiver undecoded, as IEC 61937 bursts. `.ac3`, `.eac3`, `.dts` (the core of any DTS track), `.dtsHD` (DTS-HD MA / DTS:X whole, type IV) and `.trueHD` (MAT, eight channels at 192 kHz). `BitstreamCodec.compressed` and `.lossless` are the two usual groups. A DTS-HD track goes whole with `.dtsHD`, as its core with only `.dts`. Takes the FFmpeg host, also under a picture. VOD at speed 1 only: live, another speed, audio shaping and a route that is not HDMI decode, and a change mid-session rebuilds at the playhead. The renderer stays at full volume on this route. Needs Continuous Audio Connection off; with it on the engine decodes as before. The bursts go out through Remote IO, with the renderer as the clock. TrueHD decodes where tvOS grants fewer than eight channels. See [formats › Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental). |
+| `audioBitstreamDTSHDHighBitRate` | false | tvOS, experimental: DTS-HD under `.dtsHD` goes over eight channels at 192 kHz (HDMI high bit rate) through Remote IO, instead of stereo. Carries the DTS:X peaks that stereo sends as their core. Some receivers play it as noise (two Denons did), so leave it to the user. Falls back to stereo where tvOS grants fewer than eight channels. See [formats › Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental). |
+| `audioBitstreamPassthrough`, `audioBitstreamPassthroughLossless` | false | Deprecated shorthands for `audioBitstreamPassthroughCodecs`. The first adds `BitstreamCodec.compressed` (false empties the set), the second adds `BitstreamCodec.lossless` (false takes it out), and as before only counts while passthrough is on. |
 | `confirmAtmos` | false | Confirms JOC per track in the background, and republishes `audioTracks` as tracks are confirmed. Never on the start path; skipped for live and forward-only readers. On a disc it checks the selected title, and a title switch checks the new title's tracks again. |
-| `preferredAudioLanguages` | empty | Audio pick for the first frame, from the engine's single probe. Ordered BCP-47 / ISO 639 tags; region and script are normalized and rank within one preference (#590). An explicit `audioSourceStreamIndex` still wins. |
+| `preferredAudioLanguages` | empty | Audio pick for the first frame, from the engine's single probe. Ordered BCP-47 / ISO 639 tags; region and script are normalized and rank within one preference (#590). Under `audioBridgeMode = .lossless`, a lossless track beats a lossy one of the same language and at least the same channel count (AE#1303). An explicit `audioSourceStreamIndex` still wins. |
 | `audioShaping` | `AudioShaping()` | Start the session with audio shaping in force (AE#923). Same value `setAudioShaping(_:)` reads and writes. |
 | `audioDelaySeconds` | 0 | Start the session with a lip-sync offset already in force; positive presents audio later. Same value `setAudioDelay(_:)` reads and writes, and a `reloadAtCurrentPosition(applying:)` can correct it. |
 
@@ -3034,6 +3154,8 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `keepDvh1TagWithoutDV` | false | Diagnostic lever: force dvh1 tags and a master playlist regardless of display capability. |
 | `stereoPresentation` | `.automatic` | How a 3D source is presented where the system shows stereo. See [`stereoPresentation`](#stereopresentation). |
 | `declaredPictureArea` | nil | The part of the frame that is picture, for a film with bars painted in. On SDR the native route declares it as a clean aperture (`clap`), so AVKit's own zoom works (AE#1260). See [Declaring the picture area to AVKit](#declaring-the-picture-area-to-avkit). |
+| `declaresDetectedPictureArea` | false | Measure the picture area during the load and declare it like `declaredPictureArea` when the samples clearly agree (AE#1260). See [Measuring the area during the load](#measuring-the-area-during-the-load). |
+| `pictureAreaDetectionBudgetSeconds` | 3 | The most that measurement may add to the load. Without a clear answer by then nothing is declared. |
 
 ### Dolby Vision
 
@@ -3152,6 +3274,38 @@ Ask the source **once** and keep pulling from that connection (AE#377). Without 
 - Only the wait for a response head has a wall-clock ceiling (45 s). A body ends on its size limit or after 30 s without a byte, never because of its duration.
 - A new connection opens only on a server close, an origin change, or a seek that abandons a body with more than 2 MB left, or one too slow to arrive within 3 s. Otherwise the rest is drained and the connection kept, and the next request waits for it.
 - The log names each connection's protocol and request count.
+
+#### `sharesSourceBytes`
+
+Readers of an HTTP(S) VOD source reuse bytes the session still holds. Concurrent random-access misses can each fetch the same range. The option is off by default.
+
+**What shares.** The playback reader, the subtitle forward prefetcher and its landing reader, the scrub restart, every reopen of the source, the native subtitle readers, the attachment read, the Atmos confirmation pass (`confirmAtmos`), the I-frame reader and the extractor `makeFrameExtractor()` returns. They read from one in-memory store of source bytes in 4 MiB blocks and fetch only what it does not hold, the head and the tail an open reads included. An extractor built on a URL with `FrameExtractor(url:)`, and every custom reader, keeps its own requests.
+
+**Two readers, one stretch.** Before a reader asks the origin for a range it claims it. A second reader that wants bytes inside a claim follows the claim's bytes from the store instead of asking again, as long as the claim gets there within 10 s. A recovery open reuses held bytes but can fetch a range still claimed by the stalled playback reader. The playback reader never waits on a side reader: it takes the stretch over, the side reader's request ends, and the side reader follows the playback reader's bytes. A reader stops its request once the next 8 MiB are already held, and continues from the store.
+
+**Sharing the link.** A subtitle side reader still leaves the link to the video while the video fetches, but only for reads that would go to the origin: a read the store serves goes through. A waiting side reader ends its own request rather than filling its window, and the 60 s valve that lets it take the link back fires only while the video has at least 30 s buffered ([Sharing the link with video](architecture-native.md#sharing-the-link-with-video)).
+
+**Memory.** The store holds at most `sourceByteStoreMemoryBytes` (64 MiB on iOS, tvOS and visionOS, 256 MiB on macOS). It keeps the source's head and tail and the 24 MiB behind and 32 MiB ahead of the playback reader first, then what lies ahead of any reader, and drops what every reader has passed. A block that is worth less than all it would replace is not kept.
+
+**Disk.** A complete 4 MiB block that memory lets go of moves to the session's segment cache folder and is read back from there. It shares the session cache budget ([`sessionCacheByteBudget`](#session-cache-budget-and-status)) with the segments, which come first: the store may hold on disk only what the segments leave, and drops its least recently used blocks as they grow. Live sessions keep no blocks on disk. A session with `sessionCacheHardLimitBytes` set or a positive `sessionCacheFreeReserveBytes` keeps shared source bytes in memory only. This leaves all disk writes for these two caches subject to the segment writer's admission checks. `SessionCacheStatus.sourceStoreDiskBytes` reports the disk tier.
+
+**Lifetime.** Created at load, kept across scrub restarts, reopens and reloads, and dropped by `stop()` and the next `load()`. A background teardown empties it, so a suspended app holds no source bytes. An item staged with [`preloadNext`](#handing-over-the-next-audio-track) is another source, so it opens without the store, and the crossing into it replaces the store with an empty one. When a response reports a different length, `ETag` (strong) or `Last-Modified` than the first one, the store empties and stays off for the session, and the log says `[SourceByteStore] validators changed`.
+
+**One-request origins.** With [`heldSourceConnection`](#heldsourceconnection) or [`sequentialOrigin`](#sequentialorigin) (declared, or found by the reader) the playback reader's one request writes everything it brings into the store, and the side readers read only from it: they send no request of their own. Without `sharesSourceBytes` these sessions are unchanged.
+
+What a side reader does there:
+
+- It reads what the store holds, and waits for bytes the playback reader has not reached yet. The playback reader's writes wake it, never a timer.
+- While its demuxer is still opening, it waits only for bytes up to 32 MiB ahead of the playback reader. A container's open reads its trailing elements (Matroska keeps Tags and Cues near the end), and on a sequential origin the playback reader gets there only after the whole file. Such a read ends at once with end of file, as on a truncated file, and the open goes on without them. The same holds while a subtitle reader prewarms its index right after the open. On a sequential origin that side reader then seeks by byte estimate instead of the Matroska index.
+- When no playback reader is at or before its position (it has passed, or a restart has not registered the new one yet), it waits 2 seconds before it gives up.
+- Giving up after the open is an I/O error, not end of file, until a seek moves the reader. So a subtitle reader restarts later instead of taking the track for finished. During the open it is end of file.
+- A side reader whose open finds neither the source's length nor its head in the store does not open.
+
+A sequential origin's GET is kept only when its answer states the length (`Content-Length`). Once the session ends, a reader that outlives it (an extractor `makeFrameExtractor()` returned and the host kept) reads the origin again. A session that ends in an error keeps the ban until `stop()` or the next load, because its readers may still be mounted and would otherwise all ask the origin at once.
+
+**Ignored** for live sources, custom readers and `nativeRemoteHLS`. **Names the session**: a reload that changes it is refused.
+
+`aetherctl play --shares-source-bytes` turns it on; its tick and end summary count network and store bytes per reader.
 
 #### `sequentialOrigin`
 

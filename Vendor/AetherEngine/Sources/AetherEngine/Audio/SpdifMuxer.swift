@@ -13,6 +13,7 @@ import AetherLibavutil
 /// | AC-3, DTS core | 2 | source rate | one frame |
 /// | E-AC-3 | 2 | 4 x source rate | six audio blocks |
 /// | DTS-HD (type IV) | 2 | 192 kHz (`dtshd_rate`) | one frame, the core alone for each frame that does not fit |
+/// | DTS-HD (type IV, HBR) | 8 | 192 kHz (`dtshd_rate` 768000) | one frame, the same fallback, rarely needed |
 /// | TrueHD | 8 | 192 kHz (HDMI high bit rate) | 24 access units in one Dolby MAT frame |
 ///
 /// Not thread-safe: the owner serialises `write` and `reset`.
@@ -24,6 +25,9 @@ final class SpdifMuxer {
         case dts
         /// DTS carrying an HD extension (Master Audio, High Resolution), sent whole as type IV.
         case dtsHD
+        /// DTS-HD over HDMI high bit rate: the same type IV bursts at four times the rate, carried as
+        /// eight channels at 192 kHz like TrueHD's MAT. Fits a DTS:X peak the stereo transport cannot.
+        case dtsHDHighBitRate
         case trueHD
 
         var description: String {
@@ -32,17 +36,18 @@ final class SpdifMuxer {
             case .eac3: return "E-AC-3"
             case .dts: return "DTS"
             case .dtsHD: return "DTS-HD"
+            case .dtsHDHighBitRate: return "DTS-HD (HBR)"
             case .trueHD: return "TrueHD"
             }
         }
 
-        var channels: Int { self == .trueHD ? 8 : 2 }
+        var channels: Int { self == .trueHD || self == .dtsHDHighBitRate ? 8 : 2 }
 
         func outputSampleRate(sourceSampleRate: Int) -> Int {
             switch self {
             case .ac3, .dts: return sourceSampleRate
             case .eac3: return sourceSampleRate * 4
-            case .dtsHD, .trueHD: return 192_000
+            case .dtsHD, .dtsHDHighBitRate, .trueHD: return 192_000
             }
         }
     }
@@ -66,6 +71,17 @@ final class SpdifMuxer {
     private final class Sink {
         var bytes: [UInt8] = []
     }
+
+    /// How long the core alone goes out after a DTS-HD frame too large for the transport (AE#1302).
+    static let dtsHDFallbackSeconds: Int = {
+        guard let raw = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_DTSHD_FALLBACK_S"] else { return 0 }
+        guard let seconds = Int(raw), (0...60).contains(seconds) else {
+            EngineLog.emit("[Passthrough] AETHER_BITSTREAM_DTSHD_FALLBACK_S=\(raw) is not 0 to 60 whole seconds; "
+                           + "using 0", category: .swPlayback)
+            return 0
+        }
+        return seconds
+    }()
 
     init(codec: Codec, codecpar source: UnsafePointer<AVCodecParameters>) throws {
         self.codec = codec
@@ -140,12 +156,14 @@ final class SpdifMuxer {
             throw MuxError.noMuxer
         }
         var options: OpaquePointer?
-        if codec == .dtsHD {
-            av_dict_set(&options, "dtshd_rate", "192000", 0)
+        if codec == .dtsHD || codec == .dtsHDHighBitRate {
+            // The muxer counts its rate in stereo frames: 768000 fills eight channels at 192 kHz.
+            av_dict_set(&options, "dtshd_rate", codec == .dtsHD ? "192000" : "768000", 0)
             // FFmpeg's default sends the core alone for 60 s after one frame too large for the transport.
             // A DTS:X track overflows several times a second, so the core never let go (AE#1302).
-            // 0 strips only the frame that does not fit.
-            av_dict_set(&options, "dtshd_fallback_time", "0", 0)
+            // 0 strips only the frame that does not fit. AETHER_BITSTREAM_DTSHD_FALLBACK_S (whole seconds, 0 to
+            // 60) holds the core that long instead, to hear whether fewer switches drop out less.
+            av_dict_set(&options, "dtshd_fallback_time", "\(Self.dtsHDFallbackSeconds)", 0)
         }
         let status = avformat_write_header(context, &options)
         // The muxer takes out every option it knows. One left over is a misspelled name, ignored silently.

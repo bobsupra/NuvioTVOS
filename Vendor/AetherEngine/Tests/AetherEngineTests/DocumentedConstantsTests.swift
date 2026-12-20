@@ -18,6 +18,17 @@ import AetherLibavcodec
 /// Adding a number to the docs? Pin it here in the same commit.
 @MainActor
 final class DocumentedConstantsTests: XCTestCase {
+    /// docs/formats.md › Preparing the session: the bitstream settle times and the renderer's detour (AE#1302).
+    func testBitstreamPrepareTimesMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(BitstreamOutput.remoteIOSettleSeconds, 0.5)
+        XCTAssertEqual(BitstreamOutput.rendererSettleSeconds, 2)
+        XCTAssertEqual(BitstreamOutput.eightChannelSettleSeconds, 2)
+        XCTAssertEqual(BitstreamOutput.rendererDetourSeconds, 4)
+        assertDocumented("0.5 s for stereo through Remote IO, 2 s after a detour and for eight channels", docs)
+        assertDocumented("(`4000,2000` is the renderer's pair)", docs)
+    }
+
     /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
     func testEWALanczosLimitsMatchDocumentation() throws {
         let docs = try documentation()
@@ -922,10 +933,37 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("once sixteen units agreed", try felDocument())
     }
 
+    /// docs/api.md › `sharesSourceBytes` quotes the store's block size, budgets and claim rules.
+    func testSourceByteStoreNumbersMatchDocumentation() throws {
+        XCTAssertEqual(SourceByteStore.blockSize, 4 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.mobileMemoryBudgetBytes, 64 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.macOSMemoryBudgetBytes, 256 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.skipRunBytes, 8 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.pumpAnchorBytes, 24 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.pumpAheadBytes, 32 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.sideFollowSeconds, 10)
+        let docs = try documentation()
+        assertDocumented("one in-memory store of source bytes in 4 MiB blocks", docs)
+        assertDocumented("(64 MiB on iOS, tvOS and visionOS, 256 MiB on macOS)", docs)
+        assertDocumented("as long as the claim gets there within 10 s", docs)
+        assertDocumented("once the next 8 MiB are already held", docs)
+        assertDocumented("the 24 MiB behind and 32 MiB ahead of the playback reader", docs)
+    }
+
     // MARK: - Projection (docs/api.md, Projection)
 
     func testFrontHalfBoundToleranceMatchesDocumentation() throws {
         XCTAssertEqual(VideoProjection.frontHalfBoundTolerance, 0.01)
         assertDocumented("Up to 1% of the width either way still reads `.halfEquirectangular`", try documentation())
+    }
+
+    // MARK: - Live stall catch-up (docs/api.md, Catching up after a stall)
+
+    func testLiveStallCatchUpLeadMatchesDocumentation() throws {
+        XCTAssertEqual(LiveReloadPolicy.stallCatchUpLeadSeconds, 0.5)
+        XCTAssertEqual(LiveReloadPolicy.stallCatchUpHardLimitTargetDurations, 4)
+        assertDocumented("lets playback advance for half a second while the producer processes a burst",
+                         try documentation())
+        assertDocumented("or after up to four when the backlog is already in the segment cache", try documentation())
     }
 }

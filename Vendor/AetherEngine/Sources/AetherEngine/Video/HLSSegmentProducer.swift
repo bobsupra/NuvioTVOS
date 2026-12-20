@@ -405,6 +405,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// Fires synchronously on the pump thread per finalized live segment (index, duration, startSeconds, discontinuous).
     var onLiveSegmentFinalized: (@Sendable (Int, Double, Double, Bool) -> Void)?
+    /// `liveSourceStarvationTimeoutSeconds` for this producer. Only a test changes it, through
+    /// `HLSVideoEngine.liveStallClocksLiftedForTesting`; set before the pump starts.
+    var sourceStarvationTimeoutSeconds = HLSSegmentProducer.liveSourceStarvationTimeoutSeconds
     /// AE#684: the sound a finalized live segment carries (index, first and last audio packet on the
     /// output axis, seconds). Fired just before `onLiveSegmentFinalized` for the same index.
     var onLiveSegmentSound: (@Sendable (Int, Double, Double) -> Void)?
@@ -1020,13 +1023,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
         videoPtsAdvanceSeconds: Double,
         consecutiveHolds: Int,
         servingOutageRunway: Bool = false,
-        hasEverProduced: Bool = true
+        hasEverProduced: Bool = true,
+        starvationTimeoutSeconds: TimeInterval = liveSourceStarvationTimeoutSeconds
     ) -> NoCutStallAction {
         let isWedge = hasEverProduced && readRate >= liveWedgeProgressRateThreshold
         guard hasEverProduced else {
-            return stalledFor > liveSourceStarvationTimeoutSeconds ? .exitForRetune : .keepReading
+            return stalledFor > starvationTimeoutSeconds ? .exitForRetune : .keepReading
         }
-        let timeout = isWedge ? liveSegmentStallTimeoutSeconds : liveSourceStarvationTimeoutSeconds
+        let timeout = isWedge ? liveSegmentStallTimeoutSeconds : starvationTimeoutSeconds
         guard stalledFor > timeout else { return .keepReading }
         if isWedge,
            videoPtsAdvanceSeconds >= liveSlowDeliveryPtsAdvanceSeconds,
@@ -1269,6 +1273,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var _packetsWrittenCount: Int = 0
     /// Set only while this producer's pump runs; the diagnostics object owns its own timer and lock.
     private var pumpStartupDiagnostics: HLSStartupDiagnostics?
+#if TrueHDObjectAudio || DTSXObjectAudio
+    private let spatialWorkerLock = NSLock()
+    private var pumpSpatialWorker: SpatialAudioWorker?
+#endif
     var packetsWrittenCount: Int {
         packetCounterLock.lock()
         defer { packetCounterLock.unlock() }
@@ -1556,6 +1564,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         freeUnreplayedPregateAudio()
         audioCadence = nil
         audioCadenceChecked = false
+        audioCadenceSilenceEncodable = nil
         pregateAudioReplaySorted = false
         pregateAudioOverflowLogged = false
         pregateVideoDropCount = 0
@@ -3452,6 +3461,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
         pumpQoSCurrent = desired
         pumpRelaxationRate.suspend()
         pthread_set_qos_class_self_np(desired, 0)
+#if TrueHDObjectAudio || DTSXObjectAudio
+        setSpatialWorkerQoS(desired)
+#endif
         // Read the class back: a thread that was opted out of the QoS system silently keeps the old
         // one, and then the whole mechanism is a no-op that still looks configured.
         EngineLog.emit(
@@ -3464,8 +3476,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// AE#850: while relaxed, compare the content this pump demuxes against wall time, and stop
     /// relaxing for the rest of the session once `.utility` has proved slower than real time. The
-    /// demux position stands for production because the bridge and the muxer run on this thread (the
-    /// APAC encode queue inherits its class), so a pump that demuxes slowly produces slowly.
+    /// demux position stands for production: muxing stays on this thread, and spatial rendering
+    /// overlaps it on a bounded worker that follows this pump's QoS.
     private func measurePumpRelaxationRate(nowNanos: UInt64, dts: Int64) {
         guard !isLive, !pumpRelaxationRefused, pumpQoSCurrent == QOS_CLASS_UTILITY,
               dts != Int64.min, sourceVideoTbSeconds > 0 else { return }
@@ -3496,6 +3508,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
         pumpQoSCurrent = QOS_CLASS_USER_INITIATED
         pumpRelaxationRate.suspend()
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0)
+#if TrueHDObjectAudio || DTSXObjectAudio
+        setSpatialWorkerQoS(QOS_CLASS_USER_INITIATED)
+#endif
         EngineLog.emit(
             "[HLSSegmentProducer] pump qos -> userInitiated for unwind (now=\(QoSClass.name(qos_class_self())))",
             category: .session
@@ -3508,9 +3523,83 @@ final class HLSSegmentProducer: @unchecked Sendable {
         shouldStop = true
         let neverStarted = !pumpStarted
         stateLock.unlock()
+#if TrueHDObjectAudio || DTSXObjectAudio
+        spatialWorkerLock.lock()
+        let spatialWorker = pumpSpatialWorker
+        spatialWorkerLock.unlock()
+        spatialWorker?.cancel()
+#endif
         if neverStarted { markPumpFinished() }
         cache.wakeWaiters()
     }
+
+#if TrueHDObjectAudio || DTSXObjectAudio
+    private func installSpatialWorker(_ worker: SpatialAudioWorker) {
+        spatialWorkerLock.lock()
+        pumpSpatialWorker = worker
+        spatialWorkerLock.unlock()
+        worker.setQualityOfService(pumpQoSCurrent)
+        // stop() may race startup before the worker was published.
+        if checkShouldStop() { worker.cancel() }
+    }
+
+    private func setSpatialWorkerQoS(_ qos: qos_class_t) {
+        spatialWorkerLock.lock()
+        let worker = pumpSpatialWorker
+        spatialWorkerLock.unlock()
+        worker?.setQualityOfService(qos)
+    }
+
+    private func clearSpatialWorker(_ worker: SpatialAudioWorker) {
+        spatialWorkerLock.lock()
+        if pumpSpatialWorker === worker { pumpSpatialWorker = nil }
+        spatialWorkerLock.unlock()
+    }
+
+    @available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *)
+    private func makeSpatialWorkerIfAvailable() -> SpatialAudioWorker? {
+        guard let bridge = audioConfig?.bridge as? SpatialAudioBridge else { return nil }
+        let generation = bridge.feedGeneration()
+        return SpatialAudioWorker { [weak self, bridge] packet in
+            guard let self else { return [] }
+            return try self.feedSpatialAudioBridge(bridge, expectedGeneration: generation, packet: packet)
+        }
+    }
+
+    @available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *)
+    private func feedSpatialAudioBridge(
+        _ bridge: SpatialAudioBridge,
+        expectedGeneration: UInt64,
+        packet: UnsafePointer<AVPacket>
+    ) throws -> [UnsafeMutablePointer<AVPacket>] {
+        guard let diagnostics = pumpStartupDiagnostics else {
+            return try bridge.feed(packet: packet, expectedGeneration: expectedGeneration)
+        }
+        return try diagnostics.measure(.bridgeFeed) {
+            try bridge.feed(packet: packet, expectedGeneration: expectedGeneration)
+        }
+    }
+
+    private func drainSpatialWorker(
+        _ worker: SpatialAudioWorker,
+        audio: AudioConfig,
+        waitUntilAvailable: Bool,
+        maximumResults: Int? = nil
+    ) -> Bool {
+        worker.drain(waitUntilAvailable: waitUntilAvailable, maximumResults: maximumResults) { result in
+            if let error = result.error {
+                EngineLog.emit(
+                    "[HLSSegmentProducer] audio bridge.feed failed at pkt#\(result.sourcePacketNumber): \(error)",
+                    category: .session
+                )
+                return true
+            }
+            guard writeBridgedAudio(result.packets, audio: audio) else { return false }
+            if !isLive, let bridge = audio.bridge { noteBridgeFilledGaps(bridge) }
+            return true
+        }
+    }
+#endif
 
     private func markPumpFinished() {
         finishCondition.lock()
@@ -4101,7 +4190,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// Arm the watchdog and the timer that reads it. Live only: a sequential source finalizes on
     /// its own plan and has no live edge to fall behind.
     private func startNoCutWatchdog() {
-        let watchdog = NoCutStallWatchdog(videoTimeBaseSeconds: sourceVideoTbSeconds)
+        let watchdog = NoCutStallWatchdog(videoTimeBaseSeconds: sourceVideoTbSeconds,
+                                          starvationTimeoutSeconds: sourceStarvationTimeoutSeconds)
         // AE#446 round 8: the window used to begin at the first cut, which is stamped when the video
         // gate opens. A source that stops before it delivers one video packet therefore had no
         // deadline at all: nothing to time out, nothing logged, the host never told. Arm the window
@@ -4234,6 +4324,19 @@ final class HLSSegmentProducer: @unchecked Sendable {
         var packetsRead = 0
         var lastError: Int32 = 0
         var exitReason: PumpExitReason = .eof
+#if TrueHDObjectAudio || DTSXObjectAudio
+        var spatialWorker: SpatialAudioWorker?
+        if #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) {
+            spatialWorker = makeSpatialWorkerIfAvailable()
+        }
+        if let spatialWorker {
+            installSpatialWorker(spatialWorker)
+            EngineLog.emit(
+                "[HLSSegmentProducer] spatial audio worker started (qos=userInitiated, maxPackets=32)",
+                category: .session
+            )
+        }
+#endif
         // AE#406: the no-cut window used to live in this loop's locals, which is what tied the
         // decision to the read the loop is parked in. It lives in the watchdog now, and a timer
         // reads it; this loop only reports what it read and observes the verdict.
@@ -4304,6 +4407,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 }
                 var pktPtr: UnsafeMutablePointer<AVPacket>? = packet
                 defer { trackedPacketFree(&pktPtr) }
+
+#if TrueHDObjectAudio || DTSXObjectAudio
+                if let spatialWorker, let audio = audioConfig,
+                   !drainSpatialWorker(spatialWorker, audio: audio, waitUntilAvailable: false) {
+                    exitReason = .muxerFailed
+                    break readLoop
+                }
+#endif
 
                 // Drop matroska BlockAddition side data (HDR10+/DV RPU ~6 KB/entry; metadata lives in bitstream for HEVC).
                 // Exception: check AV_PKT_DATA_NEW_EXTRADATA first (live only: program boundary SPS/PPS change detection).
@@ -4674,6 +4785,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                 let driftTicks = SourceTimestampBounds.difference(measuredShift, candidate)
                                 let tbSec = tb.den > 0
                                     ? Double(tb.num) / Double(tb.den) : 0
+#if TrueHDObjectAudio || DTSXObjectAudio
+                                if let spatialWorker {
+                                    guard drainSpatialWorker(spatialWorker, audio: audio, waitUntilAvailable: true) else {
+                                        exitReason = .muxerFailed
+                                        break readLoop
+                                    }
+                                    if checkShouldStop() { exitReason = .stopRequested; break readLoop }
+                                }
+#endif
                                 bridge.noteTimelineJump(
                                     deltaSeconds: Double(driftTicks) * tbSec
                                 )
@@ -4729,6 +4849,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                 let driftTicks = SourceTimestampBounds.difference(audioShiftPts, derivedShift)
                                 let tbSec = tb.den > 0
                                     ? Double(tb.num) / Double(tb.den) : 0
+#if TrueHDObjectAudio || DTSXObjectAudio
+                                if let spatialWorker {
+                                    guard drainSpatialWorker(spatialWorker, audio: audio, waitUntilAvailable: true) else {
+                                        exitReason = .muxerFailed
+                                        break readLoop
+                                    }
+                                    if checkShouldStop() { exitReason = .stopRequested; break readLoop }
+                                }
+#endif
                                 bridge.noteTimelineJump(
                                     deltaSeconds: Double(driftTicks) * tbSec
                                 )
@@ -5381,6 +5510,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     }
                     // Live: keyframe cutter uses shifted pts. VOD: unused; routing uses prev.dts at look-behind site.
                     let isVideoKeyframe = (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
+#if TrueHDObjectAudio || DTSXObjectAudio
+                    if isLive, isVideoKeyframe, let spatialWorker, let audio = audioConfig {
+                        if !drainSpatialWorker(spatialWorker, audio: audio, waitUntilAvailable: true) {
+                            exitReason = .muxerFailed
+                            break readLoop
+                        }
+                        if checkShouldStop() { exitReason = .stopRequested; break readLoop }
+                    }
+#endif
                     // #731: a bridge that encodes on its own queue hands packets back a feed or more
                     // late, and they are routed by the cutter (sequential origins) and the open muxer
                     // (the `max` in `ensureMuxer`). Settle it before this packet advances the cutter
@@ -5394,6 +5532,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         let lookBehindCuts = pendingVideoPkt != nil && currentMuxer != nil
                             && pendingVideoSegIndex > currentMuxerSegmentIndex
                         if advancesCutter || lookBehindCuts {
+#if TrueHDObjectAudio || DTSXObjectAudio
+                            if let spatialWorker {
+                                if !drainSpatialWorker(spatialWorker, audio: audio, waitUntilAvailable: true) {
+                                    exitReason = .muxerFailed
+                                    break readLoop
+                                }
+                                if checkShouldStop() { exitReason = .stopRequested; break readLoop }
+                            }
+#endif
                             if !writeBridgedAudio(settleAudioBridge(bridge), audio: audio) {
                                 exitReason = .muxerFailed
                                 break readLoop
@@ -5519,6 +5666,28 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
                 if let audio = audioConfig, isAudioPkt {
                     if let bridge = audio.bridge {
+#if TrueHDObjectAudio || DTSXObjectAudio
+                        if let spatialWorker {
+                            pumpStartupDiagnostics?.noteBridgePacket(bytes: Int(packet.pointee.size))
+                            submitSpatialAudio: while true {
+                                switch spatialWorker.submit(&pktPtr, sourcePacketNumber: packetsRead) {
+                                case .submitted:
+                                    break submitSpatialAudio
+                                case .full:
+                                    if !drainSpatialWorker(spatialWorker, audio: audio, waitUntilAvailable: true,
+                                                           maximumResults: 1) {
+                                        exitReason = .muxerFailed
+                                        break readLoop
+                                    }
+                                    if checkShouldStop() { exitReason = .stopRequested; break readLoop }
+                                case .closed:
+                                    exitReason = checkShouldStop() ? .stopRequested : .muxerFailed
+                                    break readLoop
+                                }
+                            }
+                            continue
+                        }
+#endif
                         let flacPackets: [UnsafeMutablePointer<AVPacket>]
                         do {
                             flacPackets = try feedAudioBridge(bridge, packet: packet)
@@ -5602,6 +5771,26 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if case .eof = exitReason, checkShouldStop() {
             exitReason = .stopRequested
         }
+
+#if TrueHDObjectAudio || DTSXObjectAudio
+        if let spatialWorker {
+            if case .eof = exitReason {
+                spatialWorker.finishSubmissions()
+                if let audio = audioConfig,
+                   !drainSpatialWorker(spatialWorker, audio: audio, waitUntilAvailable: true) {
+                    exitReason = .muxerFailed
+                }
+                if case .eof = exitReason, checkShouldStop() { exitReason = .stopRequested }
+            }
+            if case .eof = exitReason {
+                // The EOF path already closed submissions before draining.
+            } else {
+                spatialWorker.cancel()
+            }
+            spatialWorker.waitUntilExited()
+            clearSpatialWorker(spatialWorker)
+        }
+#endif
 
         // muxerFailed from a backpressure break is a wedge (host re-anchors) or a stop (teardown), not a real failure.
         if case .muxerFailed = exitReason {
@@ -5924,6 +6113,21 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// state when the gate re-aims, and with the producer on a restart.
     private var audioCadence: AudioCadenceLedger?
     private var audioCadenceChecked = false
+    private var audioCadenceSilenceEncodable: Bool?
+
+    /// Whether this track's silence encodes at all, asked once with zero frames. A shortened frame
+    /// whose fill then fails would start the next fragment early by the step.
+    private func audioCadenceSilenceEncodes(_ audio: AudioConfig) -> Bool {
+        if let known = audioCadenceSilenceEncodable { return known }
+        let outcome = AudioTailPadding.streamSilence(codecpar: audio.codecpar, startTicks: 0, endTicks: 0,
+                                                     timeBase: AVRational(num: 1, den: 1), frames: 0,
+                                                     write: { silent in
+            var pkt: UnsafeMutablePointer<AVPacket>? = silent
+            trackedPacketFree(&pkt)
+        })
+        if case .streamed = outcome { audioCadenceSilenceEncodable = true } else { audioCadenceSilenceEncodable = false }
+        return audioCadenceSilenceEncodable!
+    }
     private var audioCadenceFills = 0
     private var audioCadenceFrames = 0
 
@@ -6455,6 +6659,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // The hole fill already wrote silence up to this packet; a remainder waits for the next one.
             if holeFrames == 0 { fillAudioCadence(before: packet, audio: audio, muxer: muxer) }
             settleAudioHoles(muxer: muxer)
+            if let nextDts, nextDts != Int64.min, dts != Int64.min,
+               let start = audioCadence?.fillStart(
+                   afterWriting: dts, before: av_rescale_q(nextDts, audio.inputTimeBase, muxer.muxerAudioTimeBase)),
+               start > dts, packet.pointee.duration > start - dts, audioCadenceSilenceEncodes(audio) {
+                packet.pointee.duration = start - dts
+            }
         }
         let prime = copyAudioPrimeCandidate(packet)
         let corrupt = (packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0

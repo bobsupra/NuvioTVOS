@@ -86,7 +86,7 @@ final class NativeAVPlayerHost {
     /// engine because the host owns none of it. Set at mount, read only while classifying a failure.
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
     /// #50: latched on first .playing; discriminates startup failures (never played) from mid-playback transients. .failed and timeControlStatus KVOs are unsynchronized, so instantaneous status is unreliable. Reset with the item on a reused host.
-    private var hasEverPlayed = false
+    private(set) var hasEverPlayed = false
     /// True when the active item was mounted via an in-place recovery swap (`inPlaceSwap: true`),
     /// where no cold-startup watchdogs are armed; ensures `failedToPlayToEndTime` before the first
     /// frame still escalates to item-death revive instead of being silently dropped.
@@ -741,6 +741,20 @@ final class NativeAVPlayerHost {
         }
         if item.preferredForwardBufferDuration != target {
             item.preferredForwardBufferDuration = target
+        }
+    }
+
+    /// Update the VOD steady-state target without changing an in-flight startup or seek buffer.
+    func setVODSteadyStateForwardBufferDuration(_ seconds: Double) {
+        guard seconds.isFinite, seconds > 0,
+              !sessionContract.isLive,
+              let old = sessionContract.steadyStateForwardBufferDuration,
+              old != seconds else { return }
+
+        let shouldApplyImmediately = playerItem?.preferredForwardBufferDuration == old && !seekInFlight
+        sessionContract.steadyStateForwardBufferDuration = seconds
+        if shouldApplyImmediately {
+            applyPreferredForwardBufferDuration(steadyState: true)
         }
     }
 

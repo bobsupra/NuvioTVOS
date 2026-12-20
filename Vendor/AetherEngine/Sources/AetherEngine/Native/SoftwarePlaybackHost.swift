@@ -447,7 +447,7 @@ final class SoftwarePlaybackHost {
     /// The host's object-audio setting, set before `load`. Anything but `.off` lets Atmos tracks reach
     /// the renderer as Atmos instead of as the PCM decode of their core.
     var objectAudioRendering: ObjectAudioRendering = .off
-    /// `LoadOptions.audioBitstreamPassthrough`.
+    /// `LoadOptions.audioBitstreamPassthroughCodecs`.
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
@@ -1711,6 +1711,13 @@ final class SoftwarePlaybackHost {
         packetCacheStorage: SoftwarePacketCacheStorage = .automatic,
         sessionCacheByteBudget: Int? = nil
     ) async throws {
+        let loadStart = DispatchTime.now().uptimeNanoseconds
+        func loadElapsedMs(since start: UInt64, to end: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Int {
+            end >= start ? Int((end - start) / 1_000_000) : 0
+        }
+        var audioOpenMs = 0
+        var repositionMs = 0
+        var cacheMs = 0
         if stopRequested {
             dem.markClosed()
             BlockingWork.detached { dem.close() }
@@ -1752,7 +1759,7 @@ final class SoftwarePlaybackHost {
         // by-type fallback (live-only) is what keeps SW-routed live TS from coming up silent.
         let bestAudioIdx = dem.audioStreamIndex
         let resolvedAudioIdx = Self.resolveAudioStreamIndex(
-            explicit: audioSourceStreamIndex,
+            explicit: audioSourceStreamIndex.flatMap { dem.isSelectableAudioStream($0) ? $0 : nil },
             bestStream: bestAudioIdx,
             firstByType: dem.firstAudioStreamIndexByType,
             isLive: isLive
@@ -1776,6 +1783,7 @@ final class SoftwarePlaybackHost {
             + "duration=\(String(format: "%.1f", dem.duration))s",
             category: .swPlayback
         )
+        let selectStart = DispatchTime.now().uptimeNanoseconds
 
         // A Profile 7 FEL session on a freshly opened demuxer (the load's probe completes its own) still
         // has the empty hvcC of an in-band-parameter-set source: complete it, or the verdict below sends
@@ -1970,6 +1978,8 @@ final class SoftwarePlaybackHost {
         let onFrame = upscaledFrameHandler(baseOnFrame, decoder: videoDecoder, frameRate: stagedFrameRate)
         Self.prepareForPlayback(videoDecoder)
 
+        let videoOpenStart = DispatchTime.now().uptimeNanoseconds
+        let selectMs = loadElapsedMs(since: selectStart, to: videoOpenStart)
         if vStream.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_VP9 {
             let opened = try VideoDecoderOpener.openPreferredOrFallback(
                 preferred: videoDecoder,
@@ -1990,6 +2000,7 @@ final class SoftwarePlaybackHost {
         } else {
             try videoDecoder.open(stream: vStream, onFrame: onFrame)
         }
+        let videoOpenMs = loadElapsedMs(since: videoOpenStart)
 
         videoDecoder.onFirstHDR10PlusDetected = { [weak self] in
             guard let self, !self.stripsHDR10Plus else { return }
@@ -2038,7 +2049,9 @@ final class SoftwarePlaybackHost {
                     throw NSError(domain: "AetherEngineTestHook", code: -462, userInfo: [
                         NSLocalizedDescriptionKey: "audio pipeline forced to fail (TEST-ONLY)"])
                 }
+                let audioOpenStart = DispatchTime.now().uptimeNanoseconds
                 let made = try await makeAudioProducer(demuxer: dem, streamIndex: resolvedAudioIdx, isLive: isLive)
+                audioOpenMs = loadElapsedMs(since: audioOpenStart)
                 // A stop() can land on the suspension above, as on the ones below.
                 guard !stopRequested else { made.producer.close(); return }
                 self.audioDecoder = made.producer
@@ -2168,8 +2181,10 @@ final class SoftwarePlaybackHost {
             let sourceStart = SWClockAnchorPolicy.sourceSeconds(forSession: start, sessionZeroSeconds: zero)
             // #254: same off-main, deadline-bounded reposition the transport seek uses. A resume into a
             // remote source that has to scan for its landing would otherwise block the main thread here.
+            let repositionStart = DispatchTime.now().uptimeNanoseconds
             let outcome = await reposition(dem, sourceStart, Self.seekBudgetSeconds, seekQueue,
                                            { [weak self] in self?.stopRequested ?? true })
+            repositionMs = loadElapsedMs(since: repositionStart)
             // Like the others (the audio route choice, the cache setup, the primer wait), this
             // suspension is a place a stop() can land mid-load. Arming the clock and publishing isReady on a session already torn down would
             // hand the engine a host it has stopped.
@@ -2193,6 +2208,7 @@ final class SoftwarePlaybackHost {
         // SOURCE, and re-reading a file is a page-cache hit. Measured on a file:// session, the
         // cache wrote 14 MB of temporary chunks in 25 s (the source bitrate) for a seek that would
         // have cost nothing anyway.
+        let cacheStart = DispatchTime.now().uptimeNanoseconds
         if !isLive, dem.isSourceSeekable, !dem.readsSourceDirectly {
             let video = SoftwarePacketReadAhead.Stream(index: videoStreamIndex,
                                                        numerator: vtb.num, denominator: vtb.den)
@@ -2263,6 +2279,7 @@ final class SoftwarePlaybackHost {
             directLiveReadAhead = source
             source?.packets.start()
         }
+        cacheMs = loadElapsedMs(since: cacheStart)
 
         // The Atmos decoder registration started when the route was chosen and has run alongside the
         // resume seek and the cache setup; only what is left of its window is waited out here, and
@@ -2271,6 +2288,13 @@ final class SoftwarePlaybackHost {
         guard !stopRequested else { return }
 
         startTimeUpdates()
+        EngineLog.emit(
+            "[SWHost] load timings: total=\(loadElapsedMs(since: loadStart))ms "
+            + "select=\(selectMs)ms videoOpen=\(videoOpenMs)ms "
+            + "audioOpen=\(audioOpenMs)ms reposition=\(repositionMs)ms "
+            + "cache=\(cacheMs)ms",
+            category: .swPlayback
+        )
         isReady = true
     }
 
