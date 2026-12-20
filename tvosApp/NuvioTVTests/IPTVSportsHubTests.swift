@@ -1210,7 +1210,7 @@ final class IPTVSportsHubTests: XCTestCase {
             XCTAssertTrue(soccerLeague.isSoccer)
         }
         for nonSoccer in [
-            IPTVSportsLeague.all, .nfl, .nba, .nhl, .mlb, .ufc, .boxing, .f1
+            IPTVSportsLeague.all, .nfl, .nba, .nhl, .mlb, .ufc, .boxing, .f1, .pdcDarts
         ] {
             XCTAssertFalse(nonSoccer.isSoccer)
         }
@@ -1500,5 +1500,343 @@ final class IPTVSportsHubTests: XCTestCase {
             ufcEnrichedFromTSDB.first?.artworkURL?.absoluteString,
             "https://r2.thesportsdb.com/images/media/event/thumb/ufc_fn_296.jpg"
         )
+    }
+
+    func testPDCDartsParsingDeduplicationAndChannelMatching() throws {
+        XCTAssertEqual(IPTVSportsLeague.pdcDarts.displayName, "PDC Darts")
+        XCTAssertNil(IPTVSportsLeague.pdcDarts.espnPath)
+        XCTAssertFalse(IPTVSportsLeague.pdcDarts.isCombat)
+        XCTAssertFalse(IPTVSportsLeague.pdcDarts.isSoccer)
+
+        // 1. Day event with session matchups in strResult (scheduled + completed)
+        let richDayJSON: [String: Any] = [
+            "events": [
+                [
+                    "idEvent": "2654327",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strLeagueBadge": "https://r2.thesportsdb.com/images/media/league/badge/pdc.png",
+                    "strEvent": "Paddy Power World Darts Championship Round 2 Day 1",
+                    "dateEvent": "2026-12-20",
+                    "strTime": "00:00:00",
+                    "strStatus": "",
+                    "strVenue": "Alexandra Palace",
+                    "strThumb": "https://r2.thesportsdb.com/images/media/event/thumb/wc_day1.jpg",
+                    "strResult": "Afternoon Session (1230 GMT)\r\n1 Man Lok Leung 3-0 Richard Veenstra (3-0, 3-1, 3-2)\r\nCor Dekker v Ian White\r\n\r\nEvening Session (1900 GMT)\r\nLuke Littler v Adam Sevada"
+                ],
+                [
+                    "idEvent": "9999999",
+                    "idLeague": "9999",
+                    "strLeague": "Other League",
+                    "strEvent": "Ignored Event",
+                    "dateEvent": "2026-12-20"
+                ]
+            ]
+        ]
+
+        // Duplicate sparse payload for the same event ID should lose to the richer payload.
+        let sparseDuplicateJSON: [String: Any] = [
+            "events": [
+                [
+                    "idEvent": "2654327",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strLeagueBadge": "https://r2.thesportsdb.com/images/media/league/badge/pdc.png",
+                    "strEvent": "Paddy Power World Darts Championship Round 2 Day 1",
+                    "dateEvent": "2026-12-20",
+                    "strTime": "00:00:00",
+                    "strStatus": "",
+                    "strResult": ""
+                ],
+                [
+                    "idEvent": "2654329",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strLeagueBadge": "https://r2.thesportsdb.com/images/media/league/badge/pdc.png",
+                    "strEvent": "Paddy Power World Darts Championship Round 2 Day 2",
+                    "dateEvent": "2026-12-21",
+                    "strTime": "00:00:00",
+                    "strStatus": "",
+                    "strVenue": "Alexandra Palace",
+                    "strResult": ""
+                ]
+            ]
+        ]
+
+        let parsed = IPTVSportsChannelMatcher.parseTheSportsDBPDCDartsPayloads([
+            try JSONSerialization.data(withJSONObject: sparseDuplicateJSON),
+            try JSONSerialization.data(withJSONObject: richDayJSON)
+        ])
+
+        XCTAssertEqual(parsed.count, 4)
+
+        let completed = try XCTUnwrap(parsed.first { $0.awayTeam == "Man Lok Leung" })
+        XCTAssertEqual(completed.state, .final)
+        XCTAssertEqual(completed.awayScore, "3")
+        XCTAssertEqual(completed.homeScore, "0")
+        XCTAssertEqual(completed.statusText, "3-0, 3-1, 3-2")
+
+        let afternoon = try XCTUnwrap(parsed.first { $0.awayTeam == "Cor Dekker" })
+        XCTAssertEqual(afternoon.state, .upcoming)
+        XCTAssertEqual(afternoon.homeTeam, "Ian White")
+        XCTAssertEqual(afternoon.statusText, "Afternoon Session")
+        XCTAssertEqual(afternoon.artworkURL?.absoluteString, "https://r2.thesportsdb.com/images/media/event/thumb/wc_day1.jpg")
+        XCTAssertEqual(afternoon.startDate, ISO8601DateFormatter().date(from: "2026-12-20T12:30:00Z"))
+
+        let evening = try XCTUnwrap(parsed.first { $0.awayTeam == "Luke Littler" })
+        XCTAssertEqual(evening.state, .upcoming)
+        XCTAssertEqual(evening.homeTeam, "Adam Sevada")
+        XCTAssertEqual(evening.statusText, "Evening Session")
+        XCTAssertEqual(evening.startDate, ISO8601DateFormatter().date(from: "2026-12-20T19:00:00Z"))
+
+        let fallbackDay = try XCTUnwrap(parsed.first { $0.id == "pdcDarts:tsdb:2654329" })
+        XCTAssertEqual(fallbackDay.state, .upcoming)
+        XCTAssertEqual(fallbackDay.awayTeam, "")
+        XCTAssertEqual(fallbackDay.homeAbbrev, "PDC")
+        XCTAssertEqual(fallbackDay.homeLogoURL?.absoluteString, "https://r2.thesportsdb.com/images/media/league/badge/pdc.png")
+        XCTAssertEqual(fallbackDay.statusText, "Alexandra Palace")
+        XCTAssertEqual(fallbackDay.startDate, ISO8601DateFormatter().date(from: "2026-12-21T12:30:00Z"))
+
+        // 2. Channel matching & conflicting sport tag isolation
+        let srcID = UUID()
+        let dartsChannel = IPTVBaseChannel(
+            id: "ch-darts", sourceID: srcID, sourceName: "UK Sports", rawChannelID: "1",
+            name: "UK: Sky Sports Darts HD", logoURL: nil, group: "Sports", category: "Sports",
+            guideID: "sky.darts", brandColorIndex: 0, logoText: "DAR",
+            streamURL: URL(string: "https://example.test/darts.m3u8")
+        )
+        let dartsNewsChannel = IPTVBaseChannel(
+            id: "ch-darts-news", sourceID: srcID, sourceName: "UK Sports", rawChannelID: "2",
+            name: "Sky Sports Darts News", logoURL: nil, group: "News", category: "News",
+            guideID: nil, brandColorIndex: 1, logoText: "NEW",
+            streamURL: URL(string: "https://example.test/news.m3u8")
+        )
+        let mainEventChannel = IPTVBaseChannel(
+            id: "ch-main", sourceID: srcID, sourceName: "UK Sports", rawChannelID: "3",
+            name: "Sky Sports Main Event HD", logoURL: nil, group: "Sports", category: "Sports",
+            guideID: "sky.main", brandColorIndex: 2, logoText: "SKM",
+            streamURL: URL(string: "https://example.test/main.m3u8")
+        )
+
+        let eveningStart = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T19:00:00Z"))
+        let day2Start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-21T12:30:00Z"))
+        let guide: [String: [IPTVProgramme]] = [
+            "sky.darts": [
+                IPTVProgramme(
+                    channelID: "sky.darts",
+                    title: "World Darts Championship: Luke Littler vs Adam Sevada",
+                    start: eveningStart,
+                    end: eveningStart.addingTimeInterval(3600)
+                ),
+                IPTVProgramme(
+                    channelID: "sky.darts",
+                    title: "World Darts Championship Live",
+                    start: day2Start,
+                    end: day2Start.addingTimeInterval(3600)
+                )
+            ],
+            "sky.main": [
+                IPTVProgramme(
+                    channelID: "sky.main",
+                    title: "PDC Darts: World Darts Championship",
+                    start: day2Start,
+                    end: day2Start.addingTimeInterval(3600)
+                )
+            ]
+        ]
+
+        let matched = IPTVSportsChannelMatcher.match(
+            events: [evening, fallbackDay],
+            channels: [dartsChannel, dartsNewsChannel, mainEventChannel],
+            guideByChannel: guide,
+            now: eveningStart
+        )
+
+        let eveningMatch = try XCTUnwrap(matched.first { $0.event.id == evening.id })
+        XCTAssertEqual(eveningMatch.channelMatches.first?.channel.id, dartsChannel.id)
+        XCTAssertEqual(eveningMatch.channelMatches.first?.confidence, .confident)
+        XCTAssertFalse(eveningMatch.matchedChannels.contains { $0.id == dartsNewsChannel.id })
+
+        let day2Match = try XCTUnwrap(matched.first { $0.event.id == fallbackDay.id })
+        XCTAssertEqual(day2Match.channelMatches.first?.channel.id, dartsChannel.id)
+        XCTAssertEqual(day2Match.channelMatches.first?.confidence, .confident)
+        XCTAssertTrue(day2Match.channelMatches.contains { $0.channel.id == mainEventChannel.id && $0.confidence == .epg })
+
+        // Non-darts events must still reject darts-tagged channels.
+        let nflEvent = IPTVSportsEvent(
+            id: "nfl:test-darts-conflict",
+            league: .nfl,
+            name: "Away at Home",
+            shortName: "AWY @ HOM",
+            homeTeam: "Home Team",
+            awayTeam: "Away Team",
+            homeAbbrev: "HOM",
+            awayAbbrev: "AWY",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Scheduled",
+            state: .upcoming,
+            startDate: eveningStart,
+            broadcasts: ["Sky Sports"]
+        )
+        let nflMatched = IPTVSportsChannelMatcher.match(
+            events: [nflEvent],
+            channels: [dartsChannel],
+            guideByChannel: [:],
+            now: eveningStart
+        )
+        XCTAssertTrue(nflMatched.first?.matchedChannels.isEmpty == true)
+
+        // EPG discovery includes PDC/Darts programmes.
+        XCTAssertTrue(IPTVChannelFilter.isSportsEventTitle("PDC World Darts Championship"))
+        XCTAssertFalse(IPTVChannelFilter.isSportsEventTitle("Darts Highlights"))
+    }
+
+    func testPDCDartsAPIKeyStoreAndV2LivescoreMerge() throws {
+        final class InMemoryKeyStorage: IPTVPDCDartsAPIKeyStorage, @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [String: String] = [:]
+
+            func read(profileID: String) -> String? {
+                lock.withLock { values[profileID] }
+            }
+
+            func write(_ apiKey: String, profileID: String) {
+                lock.withLock { values[profileID] = apiKey }
+            }
+
+            func remove(profileID: String) {
+                lock.withLock { values.removeValue(forKey: profileID) }
+            }
+        }
+
+        let storage = InMemoryKeyStorage()
+        XCTAssertNil(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-a", storage: storage))
+
+        IPTVPDCDartsAPIKeyStore.save("  tsdb-v2-secret  ", profileID: "profile-a", storage: storage)
+        XCTAssertEqual(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-a", storage: storage), "tsdb-v2-secret")
+        XCTAssertNil(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-b", storage: storage))
+
+        // Saving whitespace removes the stored key cleanly.
+        IPTVPDCDartsAPIKeyStore.save("   ", profileID: "profile-a", storage: storage)
+        XCTAssertNil(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-a", storage: storage))
+
+        IPTVPDCDartsAPIKeyStore.save("key-1", profileID: "profile-a", storage: storage)
+        IPTVPDCDartsAPIKeyStore.remove(profileID: "profile-a", storage: storage)
+        XCTAssertNil(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-a", storage: storage))
+
+        // Parse TSDB v2 livescore payload (filters strictly to PDC Darts).
+        let liveJSON: [String: Any] = [
+            "livescore": [
+                [
+                    "idEvent": "2999001",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strEvent": "Luke Littler vs Adam Sevada",
+                    "strHomeTeam": "Adam Sevada",
+                    "strAwayTeam": "Luke Littler",
+                    "intHomeScore": 1,
+                    "intAwayScore": 2,
+                    "strStatus": "Live",
+                    "strProgress": "Set 4",
+                    "dateEvent": "2026-12-20",
+                    "strEventTime": "19:00:00"
+                ],
+                [
+                    "idEvent": "2999002",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strEvent": "Michael van Gerwen vs Gerwyn Price",
+                    "strHomeTeam": "Michael van Gerwen",
+                    "strAwayTeam": "Gerwyn Price",
+                    "intHomeScore": "3",
+                    "intAwayScore": "2",
+                    "strStatus": "Live",
+                    "strProgress": "Leg 9",
+                    "dateEvent": "2026-12-20",
+                    "strEventTime": "20:15:00"
+                ],
+                [
+                    "idEvent": "8888001",
+                    "idLeague": "4328",
+                    "strLeague": "English Premier League",
+                    "strEvent": "Arsenal vs Chelsea",
+                    "intHomeScore": 1,
+                    "intAwayScore": 0,
+                    "strStatus": "Live"
+                ]
+            ]
+        ]
+
+        let liveEvents = IPTVSportsChannelMatcher.parseTheSportsDBV2PDCDartsLivescores(
+            data: try JSONSerialization.data(withJSONObject: liveJSON)
+        )
+        XCTAssertEqual(liveEvents.count, 2)
+        XCTAssertEqual(liveEvents[0].state, .live)
+        XCTAssertEqual(liveEvents[0].awayScore, "2")
+        XCTAssertEqual(liveEvents[0].homeScore, "1")
+        XCTAssertEqual(liveEvents[0].statusText, "Set 4")
+
+        // Null livescore degrades cleanly.
+        XCTAssertTrue(
+            IPTVSportsChannelMatcher.parseTheSportsDBV2PDCDartsLivescores(
+                data: Data(#"{"livescore":null}"#.utf8)
+            ).isEmpty
+        )
+
+        // Merging replaces matching scheduled card (preserving v1 artwork) and keeps unmatched live + upcoming cards.
+        let scheduledMatch = IPTVSportsEvent(
+            id: "pdcDarts:tsdb:2654327:m1",
+            league: .pdcDarts,
+            name: "Luke Littler vs Adam Sevada",
+            shortName: "Luke Littler vs Adam Sevada",
+            homeTeam: "Adam Sevada",
+            awayTeam: "Luke Littler",
+            homeAbbrev: "SEVA",
+            awayAbbrev: "LITT",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            artworkURL: URL(string: "https://r2.thesportsdb.com/images/media/event/thumb/wc_day1.jpg"),
+            statusText: "Evening Session",
+            state: .upcoming,
+            startDate: try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T19:00:00Z")),
+            broadcasts: []
+        )
+        let otherUpcoming = IPTVSportsEvent(
+            id: "pdcDarts:tsdb:2654329",
+            league: .pdcDarts,
+            name: "World Darts Championship Day 2",
+            shortName: "World Darts Championship Day 2",
+            homeTeam: "World Darts Championship Day 2",
+            awayTeam: "",
+            homeAbbrev: "PDC",
+            awayAbbrev: "",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Alexandra Palace",
+            state: .upcoming,
+            startDate: try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-21T12:30:00Z")),
+            broadcasts: []
+        )
+
+        let merged = IPTVSportsChannelMatcher.mergePDCDartsEvents(
+            schedule: [scheduledMatch, otherUpcoming],
+            live: liveEvents
+        )
+        XCTAssertEqual(merged.count, 3)
+        let mergedLittler = try XCTUnwrap(merged.first { $0.awayTeam == "Luke Littler" })
+        XCTAssertEqual(mergedLittler.state, .live)
+        XCTAssertEqual(mergedLittler.awayScore, "2")
+        XCTAssertEqual(mergedLittler.homeScore, "1")
+        XCTAssertEqual(mergedLittler.statusText, "Set 4")
+        XCTAssertEqual(mergedLittler.artworkURL?.absoluteString, "https://r2.thesportsdb.com/images/media/event/thumb/wc_day1.jpg")
+        XCTAssertTrue(merged.contains { $0.homeTeam == "Michael van Gerwen" && $0.state == .live })
+        XCTAssertTrue(merged.contains { $0.id == otherUpcoming.id && $0.state == .upcoming })
     }
 }

@@ -5,7 +5,8 @@ enum IPTVChannelFilter {
         "nfl", "mlb", "nhl", "nba", "wnba", "nascar", "ufc", "pga", "lpga",
         "fifa", "uefa", "f1", "formula1",
         "wimbledon", "olympics", "olympic", "ncaa",
-        "mls", "xfl", "boxing", "mma", "hockey", "pwhl", "tennis", "golf", "rugby", "cricket"
+        "mls", "xfl", "boxing", "mma", "hockey", "pwhl", "tennis", "golf", "rugby", "cricket",
+        "darts", "pdc"
     ]
     private static let excludedSportsListingTokens: Set<String> = [
         "studio", "news", "highlights", "highlight", "recap", "replay", "rerun",
