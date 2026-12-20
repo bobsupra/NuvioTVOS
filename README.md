@@ -49,20 +49,20 @@ Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.5.9** is the latest tvOS release.
+**Beta 3.6.0** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.9/NuvioTV-3.5.9-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.9) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.6.0/NuvioTV-3.6.0-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.6.0) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.5.9
+### New in Beta 3.6.0
 
-- **Settings Assistant, Guides & What's New:** Ask AI inside Settings search with 28 step-by-step guides, screenshots, and jump links, plus a dedicated **What's New** category and parsed changelogs in the in-app update notice (#926, #927, #931).
-- **Direct `libass` Subtitles & Persistent Sync:** Blink-free direct `libass` ASS rendering (#946), smooth motion-tracked signs (#953), and persistent manual **AutoSubSync** results and **AudioSync** delays across reopens.
-- **HDMI Bitstream, AetherEngine 7.84.0 & MPVKit 1.1.1:** Added HDMI bitstream passthrough, progressive deinterlacing, Fast VOD Start, `rv34`/`spdif` FFmpegBuild support, and slow-source seek freeze fix (#949).
-- **Launch Animation, Seasonal Effects & App Icons:** Added animated Lottie launch splash (#932), holiday Santa hat & snowfall (#936), seasonal icons, and standalone **App Icon** selection with the new **Liquid Glass** icon (#941).
-- **Home, Sports Hub, Trackers & Fixes:** Added stream filter result counts (#948/#954), **Show Add-on Catalogs** and **Show on Home** for Jellyfin/Emby (#950), expanded **Sports Hub**, Simkl TVDB mapping, **AI/ML API** provider (#942), `ProviderCredentialStore` deadlock fix (#955), and `Remember Last Profile` fix (#943).
+- **HDMI Bitstream, Adaptive Buffering & Audio Controls:** Added **TrueHD+Compressed** and **DTS-HD HBR** HDMI bitstream options, live audio format/shaping HUD telemetry, per-device audio delay, **Still Watching** prompt, and adaptive VOD buffering with Hybrid Disk Cache improvements.
+- **Frame-Accurate ASS Subtitles & AutoSubSync:** Synchronized `libass` ASS subtitles to the video clock with blink-free skips (#969), kept top subtitles anchored with controls (#957), upgraded AutoSubSync for MP4 + Silero VAD v5, and repaired Arabic/RTL subtitle artifacts.
+- **YouTube Trailers Restored (#962):** Resolved YouTube trailers through the visionOS HLS client with selectable auto-generated captions and automatic HD fallback from sub-720p localized trailers.
+- **Essential Mode, Phone Setup QR & What's New:** Added **Essential Mode** filtering across Settings, a Liquid Glass **Phone Setup** QR sheet, deep-linked **What's New** entries, and relocated **Fast VOD Start & Seeking** under **Audio & Video Processing**.
+- **Usenet, Library, Sports Hub & Stability:** Added **Usenet Fallback** & **More Settings**, anime-to-IMDb conversion for plugins (#964), Library watch statuses, **Continue Watching → On Select** (#963), Trakt/Simkl credential sync, **PDC Darts** & **TheSportsDB v2**, AIOStreams safe rollback (#960), and localized Top Shelf **Featured** titles (#959).
 
 ### Built-in Player
 
