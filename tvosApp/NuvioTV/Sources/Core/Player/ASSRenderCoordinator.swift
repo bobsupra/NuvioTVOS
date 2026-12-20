@@ -3,6 +3,7 @@ import Combine
 import CoreText
 import CoreMedia
 import QuartzCore
+import UIKit
 import AetherEngine
 
 /// Bridges AetherEngine's raw ASS events to libass (`LibassSubtitleRenderer`).
@@ -32,6 +33,8 @@ final class ASSRenderCoordinator {
 
     private(set) var renderer: LibassSubtitleRenderer?
     let reloadSignal = PassthroughSubject<ReloadEvent, Never>()
+    /// The presentation thread draws this channel's frames while it plays (`ASSMetalPresenter`).
+    let presentationDrive: ASSPresentationDrive
     var onRendererChanged: ((LibassSubtitleRenderer?) -> Void)?
 
     private let player: AetherEngine
@@ -58,7 +61,18 @@ final class ASSRenderCoordinator {
     private var displayLink: CADisplayLink?
     private var isRendering = false
     private var inFlightTarget: RenderTarget?
-    private var pendingRender: (offset: TimeInterval, reloadRevision: Int?, isRequiredReloadRender: Bool)?
+    private var pendingRender: (offset: TimeInterval, reloadRevision: Int?, isRequiredReloadRender: Bool, scheduled: Bool)?
+    /// While playing, a frame is drawn ahead, for the screen refresh it will show on, and waits
+    /// here until that refresh (`presentDueFrames`), as mpv has a frame's subtitles drawn before
+    /// the frame shows. Drawing for the time of the request and showing the result once ready put
+    /// every frame a render late, later in heavy scenes, and a line that ended blanked all lines
+    /// until the next frame was drawn.
+    private var readyFrames: [(snapshot: ASSRenderSnapshot, target: RenderTarget)] = []
+    /// How long a frame takes from request to its completion on the main thread, in seconds
+    /// (a peak that decays), so frames are asked for that far ahead.
+    private var renderCost: CFTimeInterval = 0.02
+    /// The newest request was for a frame drawn ahead, not for the time it was made.
+    private var latestRequestIsScheduled = false
     private var reloadRevision = 0
     private var reloadInFlightRevision: Int?
     private var requiredReloadPasses = 0
@@ -83,6 +97,8 @@ final class ASSRenderCoordinator {
     /// The last skip (a jump of the clock). For a moment after it, a frame asked for a time on
     /// the skip's other side (the picture not there yet) draws the skip's target instead.
     private var lastJump: (from: Double, to: Double, at: CFTimeInterval)?
+    /// Whether the presentation thread draws the frames now (`drivePresentationIfPossible`).
+    private var isDrivingPresentation = false
     static let jumpSettleSeconds: CFTimeInterval = 1.5
 
     private struct OfferKey: Hashable {
@@ -112,6 +128,8 @@ final class ASSRenderCoordinator {
     init(player: AetherEngine, channel: SubtitleChannel = .primary) {
         self.player = player
         self.channel = channel
+        presentationDrive = ASSPresentationDrive()
+        ASSGPUContext.prepare()
     }
 
     func setSubtitleDelay(_ seconds: Double) {
@@ -124,6 +142,8 @@ final class ASSRenderCoordinator {
         lastCanvas = (size, scale)
         if bottomLift > 0 { applyLinePosition() }
         guard let renderer, renderer === changedRenderer else { return }
+        stopDrivingPresentation()
+        readyFrames.removeAll()
         let revision: Int
         if let inFlight = reloadInFlightRevision {
             revision = inFlight
@@ -178,15 +198,17 @@ final class ASSRenderCoordinator {
                 guard let self else { return }
                 if abs(sourceTime - self.lastSourceTime) > 1.0 {
                     self.recordJump(from: self.lastSourceTime, to: sourceTime)
-                    self.dropStalePendingRender(at: sourceTime - self.subtitleDelaySeconds)
+                    self.dropStalePendingRender(at: sourceTime + self.displayLead - self.subtitleDelaySeconds)
                 }
                 self.lastSourceTime = sourceTime
                 self.lastSourceTimeWallClock = CACurrentMediaTime()
+                self.updateVideoClock()
                 self.flushIfDue()
                 self.swapPreparedRendererIfDue()
                 // When paused or seeking, CADisplayLink is inactive, so clock ticks update the frame
+                // (for the picture, which leads the clock by the display's latency, paused too)
                 if self.player.state != .playing {
-                    self.requestRender(at: sourceTime - self.subtitleDelaySeconds)
+                    self.requestRender(at: sourceTime + self.displayLead - self.subtitleDelaySeconds)
                 }
             }
             .store(in: &cancellables)
@@ -195,10 +217,12 @@ final class ASSRenderCoordinator {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] state in
                 guard let self else { return }
+                self.updateVideoClock()
                 if state == .playing {
                     self.startDisplayLink()
                 } else {
                     self.stopDisplayLink()
+                    self.readyFrames.removeAll()
                     let time = self.currentPlaybackTime() - self.subtitleDelaySeconds
                     self.requestRender(at: time)
                 }
@@ -222,6 +246,8 @@ final class ASSRenderCoordinator {
         isRendering = false
         inFlightTarget = nil
         pendingRender = nil
+        readyFrames.removeAll()
+        latestRequestIsScheduled = false
         reloadRevision &+= 1
         reloadInFlightRevision = nil
         requiredReloadPasses = 0
@@ -306,7 +332,8 @@ final class ASSRenderCoordinator {
         let renderer = LibassSubtitleRenderer(
             fontsDirectory: directory,
             fonts: fonts,
-            dialogueFontScale: dialogueFontScale
+            dialogueFontScale: dialogueFontScale,
+            gpuFrames: ASSGPUContext.ready != nil
         )
         if bottomLift > 0 { renderer.setLinePosition(linePosition) }
         return renderer
@@ -339,6 +366,7 @@ final class ASSRenderCoordinator {
     }
 
     private func install(_ renderer: LibassSubtitleRenderer) {
+        stopDrivingPresentation()
         preparedRenderer = nil
         preparedReadyAt = nil
         if self.renderer != nil {
@@ -350,6 +378,7 @@ final class ASSRenderCoordinator {
             resetPublishedSnapshot()
             resetSnapshotCache()
         }
+        readyFrames.removeAll()
         // A new renderer gets the whole script once (`flushIfDue`), then later lines appended.
         hasLoadedInitialTrack = false
         loadedEventCount = 0
@@ -357,6 +386,7 @@ final class ASSRenderCoordinator {
             pendingReload = true
         }
         self.renderer = renderer
+        updateVideoClock()
         onRendererChanged?(renderer)
         let initialTime = currentPlaybackTime() - subtitleDelaySeconds
         requestRender(at: initialTime)
@@ -374,16 +404,289 @@ final class ASSRenderCoordinator {
     }
 
     private func stopDisplayLink() {
+        stopDrivingPresentation()
         displayLink?.invalidate()
         displayLink = nil
     }
 
+    /// Tells the presentation thread the software route's clock, which the video-timed output
+    /// shows frames by (nil on AVPlayer's route).
+    private func updateVideoClock() {
+        presentationDrive.setVideoClock(player.softwarePresentationTimebase, lead: displayLead)
+    }
+
     @objc private func handleDisplayLink(_ link: CADisplayLink) {
-        guard player.state == .playing else { return }
+        updateVideoClock()
+        guard player.state == .playing else {
+            stopDrivingPresentation()
+            return
+        }
         flushIfDue()
         swapPreparedRendererIfDue()
-        let targetTime = currentPlaybackTime(targetTimestamp: link.targetTimestamp)
-        requestRender(at: targetTime - subtitleDelaySeconds)
+        if drivePresentationIfPossible() { return }
+        let targetTime = currentPlaybackTime(
+            targetTimestamp: Self.sampleTime(ofRefreshAt: link.targetTimestamp, refresh: Self.refreshInterval(of: link))
+        ) - subtitleDelaySeconds
+        guard canDrawAhead else {
+            readyFrames.removeAll()
+            requestRender(at: targetTime)
+            return
+        }
+        presentDueFrames(at: targetTime)
+        requestFrameAhead()
+    }
+
+    /// Hands the frames to the presentation thread while they are drawn ahead and a Metal
+    /// presenter shows this renderer: it draws one for each refresh and shows it there, so a busy
+    /// main thread holds none of them. The plan carries what the thread needs for the time of a
+    /// refresh (the timebase, the display lead, the delay), renewed on each refresh here. True
+    /// while the thread draws.
+    private func drivePresentationIfPossible() -> Bool {
+        guard canDrawAhead, let renderer,
+              presentationDrive.hasPresenter(for: ObjectIdentifier(renderer)) else {
+            stopDrivingPresentation()
+            return false
+        }
+        let rendererID = ObjectIdentifier(renderer)
+        let lead = displayLead
+        if let timebase = player.softwarePresentationTimebase {
+            presentationDrive.setPlan(
+                rendererID: rendererID, timebase: timebase, shift: lead - subtitleDelaySeconds, lead: lead
+            )
+        } else if let timebase = player.currentAVPlayer?.currentItem?.timebase,
+                  let itemTime = Self.timebaseTime(timebase, atHostTime: CACurrentMediaTime()) {
+            presentationDrive.setPlan(
+                rendererID: rendererID,
+                timebase: timebase,
+                shift: sourceTime(forItemSeconds: itemTime) - itemTime + lead - subtitleDelaySeconds,
+                lead: lead
+            )
+        } else {
+            stopDrivingPresentation()
+            return false
+        }
+        if !isDrivingPresentation {
+            isDrivingPresentation = true
+            readyFrames.removeAll()
+            // What shows is the thread's now.
+            resetPublishedSnapshot()
+        }
+        return true
+    }
+
+    /// Frames come from here again (before a reload, a skip, a pause or a new renderer).
+    private func stopDrivingPresentation() {
+        presentationDrive.clear()
+        isDrivingPresentation = false
+    }
+
+    /// Frames are drawn ahead while playing, except during a reload (it has its own passes) and
+    /// while the picture settles after a skip (`settledOffset` corrects those times).
+    private var canDrawAhead: Bool {
+        displayLink != nil
+            && player.state == .playing
+            && reloadInFlightRevision == nil
+            && !isSettlingJump
+    }
+
+    /// Asks for the frame of the refresh it will be ready for: the render takes `renderCost`,
+    /// and a frame ready between two refreshes shows on the later one.
+    private func requestFrameAhead() {
+        // The presentation thread draws every refresh, so it shows any change on the next one.
+        if isDrivingPresentation, canDrawAhead { return }
+        guard canDrawAhead, let link = displayLink else {
+            requestRender(at: currentPlaybackTime() - subtitleDelaySeconds)
+            return
+        }
+        let refresh = Self.refreshInterval(of: link)
+        let nextRefresh = Self.upcomingRefresh(
+            target: link.targetTimestamp, refresh: refresh, now: CACurrentMediaTime()
+        )
+        let showAt = nextRefresh + Self.presentationLead(renderCost: renderCost, refresh: refresh)
+        requestRender(
+            at: currentPlaybackTime(targetTimestamp: Self.sampleTime(ofRefreshAt: showAt, refresh: refresh))
+                - subtitleDelaySeconds,
+            scheduled: true
+        )
+    }
+
+    /// The media time of the next screen refresh, the one a frame shown now appears on, as its
+    /// subtitles are drawn for it (`sampleTime`).
+    private func nextRefreshTime() -> TimeInterval {
+        let target = displayLink.map {
+            let refresh = Self.refreshInterval(of: $0)
+            return Self.sampleTime(
+                ofRefreshAt: Self.upcomingRefresh(target: $0.targetTimestamp, refresh: refresh, now: CACurrentMediaTime()),
+                refresh: refresh
+            )
+        }
+        return currentPlaybackTime(targetTimestamp: target) - subtitleDelaySeconds
+    }
+
+    /// The host time a refresh's subtitles are drawn for: the middle of the time that refresh is
+    /// on screen, not its start. The video changes on the refresh nearest its frame's time, so a
+    /// frame time just after a refresh's start was already on screen there while subtitles drawn
+    /// for the start still showed the line before it. On an Apple TV at 50 Hz with 25 fps video,
+    /// every sign then stepped one refresh (20 ms) after the video for a whole playback, which
+    /// read as the signs shaking against what they follow.
+    nonisolated static func sampleTime(ofRefreshAt timestamp: CFTimeInterval, refresh: CFTimeInterval) -> CFTimeInterval {
+        guard timestamp.isFinite, refresh.isFinite, refresh > 0 else { return timestamp }
+        return timestamp + refresh / 2
+    }
+
+    /// The display link's last target, or the refresh after it on the same grid once that has
+    /// passed (a request between two display link calls), so frames are drawn for refresh times.
+    nonisolated static func upcomingRefresh(
+        target: CFTimeInterval,
+        refresh: CFTimeInterval,
+        now: CFTimeInterval
+    ) -> CFTimeInterval {
+        guard target.isFinite, refresh.isFinite, refresh > 0, now.isFinite else { return now }
+        guard now > target else { return target }
+        return target + ((now - target) / refresh).rounded(.up) * refresh
+    }
+
+    nonisolated static func refreshInterval(of link: CADisplayLink) -> CFTimeInterval {
+        let measured = link.targetTimestamp - link.timestamp
+        let interval = measured.isFinite && measured > 0 ? measured : link.duration
+        return interval.isFinite && interval > 0 ? min(max(interval, 1.0 / 240), 1.0 / 20) : 1.0 / 60
+    }
+
+    /// How far past the next refresh to draw: whole refreshes covering the render's cost and a
+    /// little for the hop to the main thread, at least two. With one, a quick render that came
+    /// back a little late (a new line's glyphs, a busy main thread) missed its refresh and its
+    /// sign showed a refresh late; a frame drawn early only waits in `readyFrames`.
+    nonisolated static func presentationLead(renderCost: CFTimeInterval, refresh: CFTimeInterval) -> CFTimeInterval {
+        let refresh = refresh.isFinite && refresh > 0 ? refresh : 1.0 / 60
+        let cost = renderCost.isFinite ? min(max(renderCost, 0), 0.3) : 0
+        let refreshes = max(2, ((cost * 1.25 + 0.004) / refresh).rounded(.up))
+        return refreshes * refresh
+    }
+
+    /// The last of `offsets` (in time order) due by `displayTime`: a frame drawn for a refresh
+    /// shows on it, and a late one at once.
+    nonisolated static func dueFrameIndex(
+        offsets: [TimeInterval],
+        displayTime: TimeInterval,
+        tolerance: TimeInterval
+    ) -> Int? {
+        offsets.lastIndex { $0 <= displayTime + tolerance }
+    }
+
+    /// Whether the picture on screen goes although no newer frame is ready: after a skip, or when
+    /// no line shows at `displayTime` any more. A line that ended while others still show stays
+    /// drawn until the next frame (a refresh or so), instead of all lines blinking off meanwhile.
+    nonisolated static func shouldClearWithoutReplacement(
+        published: RenderTarget,
+        playbackRevision: Int,
+        displayTime: TimeInterval,
+        identityAtDisplayTime: () -> [String]
+    ) -> Bool {
+        guard published.playbackRevision == playbackRevision else { return true }
+        if published.validity.contains(displayTime) { return false }
+        return identityAtDisplayTime().isEmpty
+    }
+
+    /// Shows the newest ready frame due by `displayTime`, or clears an expired picture with
+    /// nothing to follow it.
+    private func presentDueFrames(at displayTime: TimeInterval) {
+        guard reloadInFlightRevision == nil, !isDrivingPresentation, let renderer else { return }
+        let rendererID = ObjectIdentifier(renderer)
+        readyFrames = readyFrames.compactMap { frame in
+            guard frame.target.rendererID == rendererID,
+                  frame.target.rendererGeneration == generation,
+                  frame.target.playbackRevision == playbackRevision else { return nil }
+            return onCurrentTimeline(frame.target).map { (frame.snapshot, $0) }
+        }
+        let tolerance = displayLink.map { Self.refreshInterval(of: $0) / 2 } ?? 0.008
+        if let index = Self.dueFrameIndex(
+            offsets: readyFrames.map(\.target.offset),
+            displayTime: displayTime,
+            tolerance: tolerance
+        ) {
+            let due = readyFrames[index]
+            readyFrames.removeFirst(index + 1)
+            rememberPublishedSnapshot(due.snapshot, target: due.target)
+            reloadSignal.send(.frameRendered(due.snapshot))
+            return
+        }
+        guard let published = lastPublishedSnapshot,
+              published.image != nil,
+              let publishedTarget = lastPublishedTarget,
+              publishedTarget.rendererID == rendererID,
+              Self.shouldClearWithoutReplacement(
+                  published: publishedTarget,
+                  playbackRevision: playbackRevision,
+                  displayTime: displayTime,
+                  identityAtDisplayTime: {
+                      Self.dialogueIdentityState(in: self.events.prefix(self.timelineEventCount), at: displayTime).identity
+                  }
+              ) else { return }
+        let target = renderTarget(at: displayTime, for: renderer)
+        let cleared = ASSRenderSnapshot(
+            offset: displayTime,
+            image: nil,
+            dialogueIdentity: target.identity,
+            rendererGeneration: target.rendererGeneration,
+            rendererID: target.rendererID
+        )
+        rememberPublishedSnapshot(cleared, target: target)
+        reloadSignal.send(.frameRendered(cleared))
+    }
+
+    /// A frame drawn before lines were added still holds if the lines active at its time are
+    /// the same (new lines nearly always start later). It comes back restamped with the current
+    /// timeline, so the check runs once per frame rather than on every refresh it waits for.
+    private func onCurrentTimeline(_ target: RenderTarget) -> RenderTarget? {
+        if target.timelineRevision == timelineRevision { return target }
+        let state = Self.dialogueIdentityState(in: events.prefix(timelineEventCount), at: target.offset)
+        guard state.identity == target.identity else { return nil }
+        return RenderTarget(
+            offset: target.offset,
+            identity: target.identity,
+            validity: state.validity,
+            rendererGeneration: target.rendererGeneration,
+            rendererID: target.rendererID,
+            timelineRevision: timelineRevision,
+            playbackRevision: target.playbackRevision
+        )
+    }
+
+    /// A frame drawn ahead waits for its refresh; one that came late shows at once.
+    private func acceptFrameDrawnAhead(_ snapshot: ASSRenderSnapshot, target: RenderTarget) {
+        guard canDrawAhead,
+              !isDrivingPresentation,
+              let renderer,
+              target.rendererID == ObjectIdentifier(renderer),
+              target.rendererGeneration == generation,
+              target.playbackRevision == playbackRevision else { return }
+        readyFrames.removeAll { $0.target.offset >= target.offset }
+        readyFrames.append((snapshot, target))
+        if readyFrames.count > 8 { readyFrames.removeFirst(readyFrames.count - 8) }
+        presentDueFrames(at: nextRefreshTime())
+    }
+
+    private func noteRenderCost(_ seconds: CFTimeInterval) {
+        guard seconds.isFinite, seconds >= 0 else { return }
+        let refresh = displayLink.map { Self.refreshInterval(of: $0) } ?? 1.0 / 60
+        renderCost = Self.nextRenderCost(current: renderCost, measured: seconds, refresh: refresh)
+    }
+
+    /// The cost to plan the next frame with. It rises by at most one refresh per render and falls
+    /// slowly. A render is timed until its frame is back on the main thread, so a stall there (the
+    /// player's periodic progress save holds it 0.1 to 0.2 s on an Apple TV) reads as one slow
+    /// render. Taken whole, it drew the next frame that far ahead, and the picture held for every
+    /// refresh in between: a 0.2 s stall froze the signs for 0.3 s.
+    nonisolated static func nextRenderCost(
+        current: CFTimeInterval,
+        measured: CFTimeInterval,
+        refresh: CFTimeInterval
+    ) -> CFTimeInterval {
+        let refresh = refresh.isFinite && refresh > 0 ? refresh : 1.0 / 60
+        let current = current.isFinite && current >= 0 ? current : 0
+        guard measured.isFinite, measured >= 0 else { return current }
+        if measured >= current { return min(measured, current + refresh) }
+        return current * 0.9 + measured * 0.1
     }
 
     /// Evaluates the media time at the display link's host-time target. The software path's
@@ -392,16 +695,17 @@ final class ASSRenderCoordinator {
     private func currentPlaybackTime(targetTimestamp: CFTimeInterval? = nil) -> Double {
         let now = CACurrentMediaTime()
         let targetHostTime = targetTimestamp.flatMap { $0.isFinite ? $0 : nil } ?? now
+        let displayLead = self.displayLead
 
         if let timebase = player.softwarePresentationTimebase,
            let sourceTime = Self.timebaseTime(timebase, atHostTime: targetHostTime) {
-            return sourceTime
+            return sourceTime + displayLead
         }
 
         if let avPlayer = player.currentAVPlayer {
             if let timebase = avPlayer.currentItem?.timebase,
                let itemTime = Self.timebaseTime(timebase, atHostTime: targetHostTime) {
-                return sourceTime(forItemSeconds: itemTime)
+                return sourceTime(forItemSeconds: itemTime) + displayLead
             }
 
             let t = avPlayer.currentTime()
@@ -410,14 +714,19 @@ final class ASSRenderCoordinator {
                 let itemTime = targetTimestamp == nil
                     ? t.seconds
                     : Self.timeAtTarget(currentTime: t.seconds, rate: rate, now: now, target: targetHostTime)
-                return sourceTime(forItemSeconds: itemTime)
+                return sourceTime(forItemSeconds: itemTime) + displayLead
             }
         }
 
         let elapsed = targetHostTime - lastSourceTimeWallClock
         let canAdvance = player.state == .playing && player.sourceTimeFollowsPicture
         let runningElapsed = canAdvance && elapsed >= 0 && elapsed < 0.5 ? elapsed : 0
-        return lastSourceTime + runningElapsed
+        return lastSourceTime + runningElapsed + displayLead
+    }
+
+    /// The video's lead over the clock on this display (`videoDisplayLead`).
+    private var displayLead: Double {
+        Self.videoDisplayLead(calibratedLatency: UIScreen.main.calibratedLatency)
     }
 
     private func sourceTime(forItemSeconds itemSeconds: Double) -> Double {
@@ -431,6 +740,17 @@ final class ASSRenderCoordinator {
         let time = CMSyncConvertTime(hostClockTime, from: CMClockGetHostTimeClock(), to: timebase)
         guard time.isValid, !time.isIndefinite, time.seconds.isFinite else { return nil }
         return time.seconds
+    }
+
+    /// How far ahead of the clock AVFoundation shows the video. With a display latency known to the
+    /// system (`UIScreen.calibratedLatency`), each frame is presented that much early so it reaches
+    /// the panel with its sound, and the composed picture shows the frame for clock + latency. The
+    /// subtitle layer is drawn for the clock and gets no such correction. On an Apple TV 4K (3rd
+    /// generation) the libass signs trailed the picture by 80 ms (two frames), paused too, on the
+    /// software and the native route alike. MPVKit draws picture and subtitles into one image.
+    nonisolated static func videoDisplayLead(calibratedLatency: CFTimeInterval) -> Double {
+        guard calibratedLatency.isFinite, calibratedLatency > 0 else { return 0 }
+        return min(calibratedLatency, 0.5)
     }
 
     nonisolated static func timeAtTarget(
@@ -527,24 +847,31 @@ final class ASSRenderCoordinator {
     private func requestRender(
         at requestedOffset: TimeInterval,
         reloadRevision: Int? = nil,
-        isRequiredReloadRender: Bool = false
+        isRequiredReloadRender: Bool = false,
+        scheduled: Bool = false
     ) {
         guard let renderer else { return }
+        // While playing, frames are drawn ahead for every refresh; any other ordinary request
+        // (new lines, a lift, a font scale) is drawn by the next of them.
+        if !scheduled, reloadRevision == nil, !isRequiredReloadRender, canDrawAhead {
+            requestFrameAhead()
+            return
+        }
         let offset = settledOffset(requestedOffset)
         let target = renderTarget(at: offset, for: renderer)
         latestRequestedTarget = target
-        invalidatePublishedFrameIfNeeded(for: target)
+        latestRequestIsScheduled = scheduled
+        // A frame drawn ahead is for a later refresh; what is on screen now is `presentDueFrames`'s.
+        if !scheduled { invalidatePublishedFrameIfNeeded(for: target) }
         if isRendering {
             if let pendingRender {
-                self.pendingRender = (
-                    offset,
-                    reloadRevision ?? pendingRender.reloadRevision,
-                    pendingRender.isRequiredReloadRender || isRequiredReloadRender
-                )
+                let revision = reloadRevision ?? pendingRender.reloadRevision
+                let required = pendingRender.isRequiredReloadRender || isRequiredReloadRender
+                self.pendingRender = (offset, revision, required, scheduled && revision == nil && !required)
             } else if isRequiredReloadRender {
-                self.pendingRender = (offset, reloadRevision, true)
+                self.pendingRender = (offset, reloadRevision, true, false)
             } else {
-                self.pendingRender = (offset, nil, false)
+                self.pendingRender = (offset, nil, false, scheduled)
             }
             return
         }
@@ -554,6 +881,7 @@ final class ASSRenderCoordinator {
         inFlightTarget = target
         let captureGeneration = generation
         let captureRendererID = ObjectIdentifier(renderer)
+        let requestedAt = CACurrentMediaTime()
         renderer.loadFrame(offset: offset) { [weak self] image in
             let snapshot = ASSRenderSnapshot(
                 offset: offset,
@@ -567,6 +895,13 @@ final class ASSRenderCoordinator {
                       self.renderer === renderer else { return }
                 self.isRendering = false
                 self.inFlightTarget = nil
+                if scheduled, reloadRevision == nil, !isRequiredReloadRender {
+                    self.noteRenderCost(CACurrentMediaTime() - requestedAt)
+                    self.acceptFrameDrawnAhead(snapshot, target: target)
+                    self.startPendingRender()
+                    self.flushIfDue()
+                    return
+                }
                 let latestTarget = self.latestRequestedTarget ?? target
                 let transition = Self.renderTransitionDecision(
                     from: target,
@@ -584,7 +919,8 @@ final class ASSRenderCoordinator {
                         self.pendingRender = (
                             self.currentPlaybackTime() - self.subtitleDelaySeconds,
                             reloadRevision,
-                            true
+                            true,
+                            false
                         )
                     }
                 }
@@ -614,24 +950,33 @@ final class ASSRenderCoordinator {
                     )
                     self.reloadSignal.send(.finished(finishedSnapshot))
                 } else if reloadRevision == nil, self.reloadInFlightRevision == nil,
-                          !isRequiredReloadRender {
+                          !isRequiredReloadRender, !self.isDrivingPresentation {
                     if canPublishSnapshot {
                         self.rememberPublishedSnapshot(snapshot, target: target)
                         self.reloadSignal.send(.frameRendered(snapshot))
-                    } else {
+                    } else if !self.latestRequestIsScheduled {
                         self.invalidatePublishedFrameIfNeeded(for: latestTarget)
                     }
                 }
-                if let next = self.pendingRender {
-                    self.pendingRender = nil
-                    self.requestRender(
-                        at: next.offset,
-                        reloadRevision: next.reloadRevision,
-                        isRequiredReloadRender: next.isRequiredReloadRender
-                    )
-                }
+                self.startPendingRender()
                 self.flushIfDue()
             }
+        }
+    }
+
+    /// The request that waited for the frame in flight; one drawn ahead is asked for afresh,
+    /// for the refresh it can now be ready for.
+    private func startPendingRender() {
+        guard let next = pendingRender else { return }
+        pendingRender = nil
+        if next.scheduled {
+            requestFrameAhead()
+        } else {
+            requestRender(
+                at: next.offset,
+                reloadRevision: next.reloadRevision,
+                isRequiredReloadRender: next.isRequiredReloadRender
+            )
         }
     }
 
@@ -792,7 +1137,7 @@ final class ASSRenderCoordinator {
     private func dropStalePendingRender(at offset: TimeInterval) {
         guard let pending = pendingRender else { return }
         if pending.isRequiredReloadRender {
-            pendingRender = (offset, pending.reloadRevision, true)
+            pendingRender = (offset, pending.reloadRevision, true, false)
         } else {
             pendingRender = nil
         }
@@ -828,6 +1173,8 @@ final class ASSRenderCoordinator {
     }
 
     private func beginReload(renderer: LibassSubtitleRenderer, builder: ASSScriptBuilder) {
+        stopDrivingPresentation()
+        readyFrames.removeAll()
         reloadRevision &+= 1
         let revision = reloadRevision
         reloadInFlightRevision = revision
@@ -866,15 +1213,17 @@ final class ASSRenderCoordinator {
             && elapsed < 0.5
             ? elapsed
             : 0
-        let clock = lastSourceTime + running - subtitleDelaySeconds
+        let clock = lastSourceTime + running + displayLead - subtitleDelaySeconds
         let forward = jump.to > jump.from
         guard forward ? offset < clock - 0.5 : offset > clock + 0.5 else { return offset }
         return clock
     }
 
     private func recordJump(from: Double, to: Double) {
+        stopDrivingPresentation()
         lastJump = (from, to, CACurrentMediaTime())
         playbackRevision &+= 1
+        readyFrames.removeAll()
     }
 
     private static func fontsDirectory(itemID: String) -> URL {
@@ -940,3 +1289,4 @@ final class ASSRenderCoordinator {
         }
     }
 }
+

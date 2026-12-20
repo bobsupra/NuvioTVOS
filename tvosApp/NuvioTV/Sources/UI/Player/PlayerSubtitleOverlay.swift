@@ -86,6 +86,7 @@ struct PlayerSubtitleOverlay: View {
     }
 
     private var secondaryActiveCues: [SubtitleCue] {
+        guard playback.drawsSecondaryCues else { return [] }
         let time = secondaryEvaluationTime
         return playback.secondaryCues.filter { cue in
             time >= cue.startTime && time <= cue.endTime
@@ -176,6 +177,7 @@ struct PlayerSubtitleOverlay: View {
                             renderer: renderer,
                             reloadSignal: playback.assReloadSignal,
                             onCanvasSizeChanged: playback.onASSCanvasSizeChanged,
+                            presentationDrive: playback.assPresentationDrive,
                             bottomLift: -controlsVisibleOffset,
                             onBottomLiftChanged: playback.onASSBottomLiftChanged
                         )
@@ -264,6 +266,7 @@ struct PlayerSubtitleOverlay: View {
                             renderer: secondaryRenderer,
                             reloadSignal: playback.secondaryASSReloadSignal,
                             onCanvasSizeChanged: playback.onSecondaryASSCanvasSizeChanged,
+                            presentationDrive: playback.secondaryASSPresentationDrive,
                             bottomLift: -controlsVisibleOffset,
                             onBottomLiftChanged: playback.onSecondaryASSBottomLiftChanged
                         )

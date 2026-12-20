@@ -77,6 +77,9 @@ final class AetherSubtitleOverlayState: ObservableObject {
     let secondaryASSReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
     var onASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
     var onSecondaryASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
+    /// Each channel's coordinator's, for the presentation thread (`ASSPresentationDrive`).
+    var assPresentationDrive: ASSPresentationDrive?
+    var secondaryASSPresentationDrive: ASSPresentationDrive?
     /// The points the ASS renderers lift their bottom lines by, over the player controls.
     var onASSBottomLiftChanged: ((CGFloat) -> Void)?
     var onSecondaryASSBottomLiftChanged: ((CGFloat) -> Void)?
@@ -4467,6 +4470,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         if engine.isAwaitingDisplaySwitch {
             displayStr += " · Mode switch in flight"
         }
+        let displayLatency = UIScreen.main.calibratedLatency
+        if displayLatency.isFinite, displayLatency > 0 {
+            displayStr += " · latency \(String(format: "%.0f", displayLatency * 1000)) ms"
+        }
 
         let deliveryStr = Self.audioDeliveryDescription(
             engine.audioDelivery,
@@ -4669,6 +4676,16 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         subtitleOverlayState.onSecondaryASSBottomLiftChanged = { [weak self] points in
             self?.secondaryASSCoordinator.setBottomLift(points)
+        }
+        subtitleOverlayState.assPresentationDrive = assCoordinator.presentationDrive
+        subtitleOverlayState.secondaryASSPresentationDrive = secondaryASSCoordinator.presentationDrive
+        // The software route's frame times, so libass subtitles show with the frames they belong
+        // to (`ASSVideoTimedOutput`).
+        let primaryDrive = assCoordinator.presentationDrive
+        let secondaryDrive = secondaryASSCoordinator.presentationDrive
+        resolvedEngine.setSoftwareVideoFrameTimeObserver { frame in
+            primaryDrive.noteVideoFrame(presentation: frame.presentation, generation: frame.generation)
+            secondaryDrive.noteVideoFrame(presentation: frame.presentation, generation: frame.generation)
         }
         assCoordinator.onRendererChanged = { [weak self] renderer in
             guard let self else { return }
