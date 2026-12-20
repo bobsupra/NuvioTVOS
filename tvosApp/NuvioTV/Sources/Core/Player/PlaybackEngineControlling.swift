@@ -274,6 +274,7 @@ protocol PlaybackEngineControlling: AnyObject {
     var isPlayerEnded: Bool { get }
     var isAtEndOfFile: Bool { get }
     var hasCoherentTimeSample: Bool { get }
+    var isConfirmedVODPlaylist: Bool { get }
     var hasFirstFrameReadyForDisplay: Bool { get }
     var durationMs: Int64 { get }
     var positionMs: Int64 { get }
@@ -321,6 +322,7 @@ extension PlaybackEngineControlling {
     var discTitles: [PlaybackDiscTitleInfo] { [] }
     var selectedDiscTitleId: Int? { nil }
     var isAwaitingDisplaySwitch: Bool { false }
+    var isConfirmedVODPlaylist: Bool { false }
     var isSubtitleLoading: Bool { false }
     var rebufferProgress: PlaybackRebufferProgress? { nil }
     var onRebufferProgressChanged: ((PlaybackRebufferProgress?) -> Void)? {

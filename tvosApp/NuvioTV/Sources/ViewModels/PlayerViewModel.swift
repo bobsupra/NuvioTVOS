@@ -1803,9 +1803,21 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
+    private static func isExplicitLiveChannel(meta: NuvioMeta) -> Bool {
+        if IPTVLivePlaybackBridge.shared.isActive { return true }
+        switch meta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "channel", "channels", "iptv", "livetv", "live-tv", "live_tv", "radio":
+            return true
+        default:
+            break
+        }
+        let lowerId = meta.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowerId.hasPrefix("iptv:") || lowerId.hasPrefix("channel:")
+    }
+
     static func isLiveStream(meta: NuvioMeta, url: URL?) -> Bool {
         let lowerId = meta.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowerId.hasPrefix("catchup:") { return false }
+        if lowerId.hasPrefix("catchup:") || lowerId.hasPrefix("recap:") { return false }
         if isLiveContentType(meta.type) { return true }
         let typeLower = meta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let id = lowerId
@@ -4518,12 +4530,18 @@ class PlayerViewModel: ObservableObject {
         UsenetEngineManager.shared.reportDuration(rawDuration, playbackURL: activeStreamURL)
 
         // An unavailable duration is unknown, not evidence of a live stream.
-        // Keep recognized channel/source hints, including a URL resolved after load.
+        // Keep recognized channel/source hints, including a URL resolved after load,
+        // unless AetherEngine proved on initial join that the playlist is finished VOD.
         if let activeMeta {
             let sourceIsLive = Self.isLiveStream(
                 meta: activeMeta, url: activeStreamURL.flatMap(URL.init(string:))
             )
-            if sourceIsLive {
+            if c.isConfirmedVODPlaylist,
+               !Self.isExplicitLiveChannel(meta: activeMeta),
+               c.durationMs > 0,
+               c.hasCoherentTimeSample {
+                if isLiveStream { isLiveStream = false }
+            } else if sourceIsLive {
                 if !isLiveStream { isLiveStream = true }
             } else if isLiveStream, c.durationMs > 0, c.hasCoherentTimeSample {
                 isLiveStream = false

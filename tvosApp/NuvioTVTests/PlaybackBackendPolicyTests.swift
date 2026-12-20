@@ -4886,19 +4886,31 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             type: "sports",
             genres: ["Sport"]
         )
+        let recapSports = NuvioMeta(
+            id: "recap:highfly-match-1",
+            name: "Match Recap",
+            type: "sport",
+            genres: ["Sport"]
+        )
         XCTAssertFalse(tedLasso.isSports)
         XCTAssertFalse(tedLasso.isLiveOrChannelContent)
         XCTAssertFalse(rocky.isSports)
         XCTAssertFalse(rocky.isLiveOrChannelContent)
         XCTAssertFalse(catchupSports.isSports)
+        XCTAssertFalse(recapSports.isSports)
         let queryOnlySportPath = URL(string: "https://cdn.example.test/episode.mp4?token=nuvio_sport")!
         let sportPath = URL(string: "https://cdn.example.test/nuvio_sport/episode.mp4")!
         XCTAssertFalse(PlayerViewModel.isLiveStream(meta: tedLasso, url: nil))
         XCTAssertFalse(PlayerViewModel.isLiveStream(meta: catchupSports, url: nil))
+        XCTAssertFalse(PlayerViewModel.isLiveStream(meta: recapSports, url: nil))
         XCTAssertFalse(PlayerViewModel.isLiveStream(meta: tedLasso, url: queryOnlySportPath))
         XCTAssertTrue(PlayerViewModel.isLiveStream(meta: tedLasso, url: sportPath))
         XCTAssertFalse(PlayerViewModel.isLiveStream(
             meta: catchupSports,
+            url: sportPath
+        ))
+        XCTAssertFalse(PlayerViewModel.isLiveStream(
+            meta: recapSports,
             url: sportPath
         ))
         XCTAssertTrue(DetailsPlaybackPrewarmPolicy.shouldPrewarm(

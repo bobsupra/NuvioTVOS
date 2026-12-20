@@ -256,7 +256,7 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
     /// Do not treat VOD genre tags (e.g. "Sport" on movies or series) as live sports streams.
     var isSports: Bool {
         let idLower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if idLower.hasPrefix("catchup:") {
+        if idLower.hasPrefix("catchup:") || idLower.hasPrefix("recap:") {
             return false
         }
         let typeLower = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

@@ -3203,6 +3203,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     private(set) var isPlayerEnded = false
     private(set) var isAtEndOfFile = false
     private(set) var hasCoherentTimeSample = false
+    var isConfirmedVODPlaylist: Bool { engine.isConfirmedVODPlaylist }
     private(set) var durationMs: Int64 = 0
     private(set) var positionMs: Int64 = 0
     private(set) var bufferedMs: Int64 = 0
@@ -7250,7 +7251,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 updatedAt: Date(),
                 engine: "aether",
                 route: engine.videoRoute.rawValue,
-                isLive: engine.isLive || activePlaybackRequest?.isLiveStream == true,
+                isLive: !engine.isConfirmedVODPlaylist && (engine.isLive || activePlaybackRequest?.isLiveStream == true),
                 transportPreference: nil,
                 playbackPhase: resolvedPhase,
                 videoCodec: videoCodec,
@@ -7796,7 +7797,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     }
 
     private var isLivePlayback: Bool {
-        engine.isLive || activePlaybackRequest?.isLiveStream == true
+        !engine.isConfirmedVODPlaylist && (engine.isLive || activePlaybackRequest?.isLiveStream == true)
     }
 
     private func startPictureAreaScanIfNeeded() {
