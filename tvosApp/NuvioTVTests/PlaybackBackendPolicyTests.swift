@@ -4294,7 +4294,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: adjacentAt60ms, isSeeking: false
+                from: firstFrame, to: adjacentAt60ms
             ),
             .stale,
             "The prior 60 ms case remains outside the adjacent-event grace window."
@@ -4304,7 +4304,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: adjacentAt120ms, isSeeking: false
+                from: firstFrame, to: adjacentAt120ms
             ),
             .stale,
             "A completion 120 ms beyond its validity remains rejected."
@@ -4315,7 +4315,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: adjacentAt30ms, isSeeking: false
+                from: firstFrame, to: adjacentAt30ms
             ),
             .adjacentSuccessor
         )
@@ -4324,7 +4324,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: adjacentAt30ms, to: expiredTarget, isSeeking: false
+                from: adjacentAt30ms, to: expiredTarget
             ),
             .stale
         )
@@ -4337,7 +4337,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: nextRevision, isSeeking: false
+                from: firstFrame, to: nextRevision
             ),
             .stale,
             "A completion from an obsolete timeline revision cannot be accepted."
@@ -4351,7 +4351,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: afterSeek, isSeeking: true
+                from: firstFrame, to: afterSeek
             ),
             .stale,
             "A cut/seek cannot use the adjacent-event allowance."
@@ -4411,8 +4411,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
                 let shouldClear = ASSRenderCoordinator.shouldClearVisibleFrame(
                     from: publishedTarget,
                     to: latestTarget,
-                    replacement: completedTarget,
-                    isSeeking: false
+                    replacement: completedTarget
                 )
                 XCTAssertFalse(shouldClear, "A queued one-frame-late replacement keeps the current sign visible.")
                 if shouldClear {
@@ -4429,8 +4428,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
 
             let completion = ASSRenderCoordinator.renderTransitionDecision(
                 from: completedTarget,
-                to: latestTarget,
-                isSeeking: false
+                to: latestTarget
             )
             XCTAssertNotEqual(completion, .stale, "Each queued render completes only one adjacent cue late.")
             XCTAssertNotNil(completedSnapshot.image)
@@ -4469,8 +4467,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
             from: try XCTUnwrap(publishedTarget),
             to: expiredTarget,
-            replacement: completedTarget,
-            isSeeking: false
+            replacement: completedTarget
         ))
         reloadSignal.send(.frameRendered(ASSRenderSnapshot(
             offset: endOffset,
@@ -4484,8 +4481,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
                 from: completedTarget,
-                to: expiredTarget,
-                isSeeking: false
+                to: expiredTarget
             ),
             .stale,
             "A late callback after expiry cannot revive the last sign."
@@ -4508,7 +4504,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             renderer: renderer
         )
         XCTAssertFalse(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: nextSign, replacement: nextSign, isSeeking: false
+            from: oldSign, to: nextSign, replacement: nextSign
         ))
 
         let replacementAfterGap = assRenderTarget(
@@ -4518,7 +4514,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             renderer: renderer
         )
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: replacementAfterGap, replacement: replacementAfterGap, isSeeking: false
+            from: oldSign, to: replacementAfterGap, replacement: replacementAfterGap
         ), "A delayed replacement cannot bridge an actual gap between signs.")
 
         let dialogueOnly = assRenderTarget(
@@ -4528,19 +4524,19 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             renderer: renderer
         )
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: dialogueOnly, replacement: dialogueOnly, isSeeking: false
+            from: oldSign, to: dialogueOnly, replacement: dialogueOnly
         ), "Pure sign removal clears immediately even while dialogue remains active.")
 
         let gap = assRenderTarget(identity: [], validity: 1.1..<1.3, at: 1.15, renderer: renderer)
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: gap, replacement: nextSign, isSeeking: false
+            from: oldSign, to: gap, replacement: nextSign
         ))
 
         let afterGap = assRenderTarget(
             identity: ["sign-after-gap"], validity: 1.3..<1.4, at: 1.31, renderer: renderer
         )
         XCTAssertEqual(
-            ASSRenderCoordinator.renderTransitionDecision(from: oldSign, to: afterGap, isSeeking: false),
+            ASSRenderCoordinator.renderTransitionDecision(from: oldSign, to: afterGap),
             .stale
         )
 
@@ -4552,8 +4548,118 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             playbackRevision: 8
         )
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: afterSeek, replacement: afterSeek, isSeeking: true
+            from: oldSign, to: afterSeek, replacement: nil
+        ), "Nothing drawn for after the skip: the frame from before it goes.")
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: oldSign, to: afterSeek, replacement: nextSign
+        ), "A frame still drawing for before the skip replaces nothing after it.")
+    }
+
+    @MainActor
+    func testASSFrameFromBeforeASkipStaysUntilTheFirstOneAfterIt() throws {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        let beforeSkip = assRenderTarget(
+            identity: ["title", "dialogue"],
+            validity: 10.0..<12.0,
+            at: 10.5,
+            renderer: renderer,
+            playbackRevision: 7
+        )
+        let afterSkip = assRenderTarget(
+            identity: ["title", "sign"],
+            validity: 20.4..<20.44,
+            at: 20.41,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertFalse(
+            ASSRenderCoordinator.shouldClearVisibleFrame(
+                from: beforeSkip, to: afterSkip, replacement: afterSkip
+            ),
+            "The picture has moved already: a blank before the new subtitles would only blink."
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(from: beforeSkip, to: afterSkip),
+            .stale,
+            "The frame from before the skip is never shown as one for after it."
+        )
+    }
+
+    @MainActor
+    func testASSSignsFollowingEachOtherAfterASkipKeepTheHold() throws {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        // Both after the same skip (one playback revision): the settle that follows a skip is
+        // ordinary play, so a sign stays until the next one it runs into is drawn.
+        let sign = assRenderTarget(
+            identity: ["title", "sign-20.40"],
+            validity: 20.40..<20.44,
+            at: 20.42,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        let nextSign = assRenderTarget(
+            identity: ["title", "sign-20.44"],
+            validity: 20.44..<20.48,
+            at: 20.45,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertFalse(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: sign, to: nextSign, replacement: nextSign
         ))
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(from: sign, to: nextSign),
+            .adjacentSuccessor
+        )
+    }
+
+    @MainActor
+    func testASSFrameStaysWhenTheClockStepsBackAsPlaybackResumes() throws {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        // Drawn while the picture waited at the skip's frame; the engine then starts its clock
+        // about a quarter of a second earlier.
+        let waiting = assRenderTarget(
+            identity: ["title", "sign-20.40"],
+            validity: 20.40..<20.44,
+            at: 20.41,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        let resumed = assRenderTarget(
+            identity: ["title", "sign-20.16"],
+            validity: 20.16..<20.20,
+            at: 20.17,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertFalse(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: waiting, to: resumed, replacement: resumed
+        ), "The earlier frame is on its way: no blank before it.")
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: waiting, to: resumed, replacement: nil
+        ), "Nothing drawing for the earlier time: the later frame goes.")
+
+        let longBefore = assRenderTarget(
+            identity: ["title", "sign-19.60"],
+            validity: 19.60..<19.64,
+            at: 19.61,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: waiting, to: longBefore, replacement: longBefore
+        ), "More than a clock's step back is not held.")
+
+        let nothingThen = assRenderTarget(
+            identity: [],
+            validity: 20.10..<20.30,
+            at: 20.17,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: waiting, to: nothingThen, replacement: nothingThen
+        ), "Nothing shows at the earlier time: the picture goes at once.")
     }
 
     func testASSFramesAreDrawnAheadByTheRefreshesARenderTakes() {

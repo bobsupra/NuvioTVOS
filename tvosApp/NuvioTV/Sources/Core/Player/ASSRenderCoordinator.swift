@@ -124,6 +124,7 @@ final class ASSRenderCoordinator {
 
     nonisolated static let adjacentTransitionGraceSeconds = 0.05
     nonisolated static let visibleReplacementHoldSeconds = 0.12
+    nonisolated static let clockStepBackHoldSeconds = 0.5
 
     init(player: AetherEngine, channel: SubtitleChannel = .primary) {
         self.player = player
@@ -765,10 +766,13 @@ final class ASSRenderCoordinator {
         return currentTime + lead * runningRate
     }
 
+    /// Frames on either side of a skip carry different playback revisions, so neither rule here
+    /// takes one for the other. After the skip the new revision's frames follow each other as in
+    /// play: treating the whole settle as a seek cleared the subtitles at every change for 1.5 s,
+    /// a blank refresh or two until the next frame came back.
     nonisolated static func renderTransitionDecision(
         from snapshot: RenderTarget,
-        to latest: RenderTarget,
-        isSeeking: Bool
+        to latest: RenderTarget
     ) -> RenderTransitionDecision {
         guard snapshot.playbackRevision == latest.playbackRevision else { return .stale }
         if snapshot.timelineRevision == latest.timelineRevision,
@@ -781,7 +785,6 @@ final class ASSRenderCoordinator {
         let snapshotEvents = Set(snapshot.identity)
         let latestEvents = Set(latest.identity)
         guard snapshot.timelineRevision == latest.timelineRevision,
-              !isSeeking,
               !snapshotEvents.isEmpty,
               !latestEvents.isEmpty,
               !latestEvents.isSubset(of: snapshotEvents),
@@ -800,28 +803,48 @@ final class ASSRenderCoordinator {
     nonisolated static func shouldClearVisibleFrame(
         from published: RenderTarget,
         to latest: RenderTarget,
-        replacement: RenderTarget?,
-        isSeeking: Bool
+        replacement: RenderTarget?
     ) -> Bool {
-        if published.playbackRevision == latest.playbackRevision,
-           published.identity == latest.identity {
+        if published.playbackRevision != latest.playbackRevision {
+            // A skip. The picture has already moved by the time it is seen here (the engine's
+            // time follows the frame on screen), so clearing first only put a blank of a refresh
+            // or a few between the old subtitles and the new: the old frame stays until the
+            // first one drawn after the skip replaces it.
+            guard let replacement else { return true }
+            return replacement.playbackRevision != latest.playbackRevision
+                || replacement.rendererID != latest.rendererID
+                || replacement.rendererGeneration != latest.rendererGeneration
+        }
+        if published.identity == latest.identity {
             return false
         }
         let publishedEvents = Set(published.identity)
         let latestEvents = Set(latest.identity)
-        if published.playbackRevision == latest.playbackRevision,
-           !publishedEvents.isEmpty,
+        if !publishedEvents.isEmpty,
            publishedEvents.isSubset(of: latestEvents) {
             return false
         }
-        if renderTransitionDecision(from: published, to: latest, isSeeking: isSeeking) != .stale {
+        if renderTransitionDecision(from: published, to: latest) != .stale {
+            return false
+        }
+        // The engine's clock starts a little before the picture a skip shows (a quarter of a
+        // second on the test file) and so steps back once playback resumes: the frame drawn for
+        // the waiting picture stays until the one for the earlier time is drawn, as across the
+        // skip itself, instead of a blank in between.
+        if !latestEvents.isEmpty,
+           latest.offset < published.offset,
+           published.offset - latest.offset <= clockStepBackHoldSeconds,
+           let replacement,
+           replacement.playbackRevision == latest.playbackRevision,
+           replacement.rendererID == latest.rendererID,
+           replacement.rendererGeneration == latest.rendererGeneration,
+           renderTransitionDecision(from: replacement, to: latest) == .current {
             return false
         }
         // A gap or a pure removal (for example a sign ending over dialogue) must clear now.
         guard !publishedEvents.isEmpty,
               !latestEvents.isEmpty,
               !latestEvents.isSubset(of: publishedEvents),
-              !isSeeking,
               published.timelineRevision == latest.timelineRevision,
               published.playbackRevision == latest.playbackRevision,
               published.validity.upperBound.isFinite,
@@ -834,7 +857,7 @@ final class ASSRenderCoordinator {
               replacement.validity.upperBound >= published.validity.upperBound - 0.000_001,
               replacement.rendererID == latest.rendererID,
               replacement.rendererGeneration == latest.rendererGeneration,
-              renderTransitionDecision(from: replacement, to: latest, isSeeking: false) != .stale else {
+              renderTransitionDecision(from: replacement, to: latest) != .stale else {
             return true
         }
         return false
@@ -861,8 +884,6 @@ final class ASSRenderCoordinator {
         let target = renderTarget(at: offset, for: renderer)
         latestRequestedTarget = target
         latestRequestIsScheduled = scheduled
-        // A frame drawn ahead is for a later refresh; what is on screen now is `presentDueFrames`'s.
-        if !scheduled { invalidatePublishedFrameIfNeeded(for: target) }
         if isRendering {
             if let pendingRender {
                 let revision = reloadRevision ?? pendingRender.reloadRevision
@@ -873,12 +894,17 @@ final class ASSRenderCoordinator {
             } else {
                 self.pendingRender = (offset, nil, false, scheduled)
             }
+            if !scheduled { invalidatePublishedFrameIfNeeded(for: target) }
             return
         }
 
         isRendering = true
         pendingRender = nil
         inFlightTarget = target
+        // Checked once this frame is on its way, so a sign it directly follows stays until it
+        // comes instead of a blank in between. A frame drawn ahead is for a later refresh; what
+        // is on screen now is `presentDueFrames`'s.
+        if !scheduled { invalidatePublishedFrameIfNeeded(for: target) }
         let captureGeneration = generation
         let captureRendererID = ObjectIdentifier(renderer)
         let requestedAt = CACurrentMediaTime()
@@ -903,11 +929,7 @@ final class ASSRenderCoordinator {
                     return
                 }
                 let latestTarget = self.latestRequestedTarget ?? target
-                let transition = Self.renderTransitionDecision(
-                    from: target,
-                    to: latestTarget,
-                    isSeeking: self.isSettlingJump
-                )
+                let transition = Self.renderTransitionDecision(from: target, to: latestTarget)
                 let canPublishSnapshot = latestTarget.rendererID == captureRendererID
                     && latestTarget.rendererGeneration == captureGeneration
                     && target.timelineRevision == latestTarget.timelineRevision
@@ -1022,12 +1044,13 @@ final class ASSRenderCoordinator {
         let queuedReplacement = pendingRender.map { next in
             renderTarget(at: settledOffset(next.offset), for: renderer)
         }
-        let replacement = inFlightTarget ?? queuedReplacement
+        // A frame still in flight from before a skip is no replacement; the one queued after it is.
+        let current = inFlightTarget.flatMap { $0.playbackRevision == target.playbackRevision ? $0 : nil }
+        let replacement = current ?? queuedReplacement ?? inFlightTarget
         guard Self.shouldClearVisibleFrame(
             from: publishedTarget,
             to: target,
-            replacement: replacement,
-            isSeeking: isSettlingJump
+            replacement: replacement
         ) else { return }
 
         let cleared = ASSRenderSnapshot(
