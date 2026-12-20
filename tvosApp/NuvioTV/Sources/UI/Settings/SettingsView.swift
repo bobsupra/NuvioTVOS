@@ -4392,22 +4392,42 @@ enum ProfileStartupSettings {
         choosesOnReturn ? returnsFromExternalPlayer : remembers
     }
 
+    /// Whether a launch opens the last profile directly, accounting for profile PIN lock.
+    /// The first return after an external player skips the PIN as well as Choose Profile on Return.
+    static func allowsLastProfileAtLaunch(
+        remembers: Bool,
+        choosesOnReturn: Bool,
+        returnsFromExternalPlayer: Bool,
+        pinProtected: Bool
+    ) -> Bool {
+        opensLastProfileAtLaunch(
+            remembers: remembers,
+            choosesOnReturn: choosesOnReturn,
+            returnsFromExternalPlayer: returnsFromExternalPlayer
+        ) && (!pinProtected || returnsFromExternalPlayer)
+    }
+
     /// Whether coming back from the background shows Who's Watching. Choose Profile on Return
     /// asks, except on the first return after an external player. Otherwise, with Remember Last
     /// Profile or after that external player, a profile without a PIN opens straight away and
-    /// one with a PIN opens after less than `pinGracePeriod` away. No active profile (nil)
-    /// counts as one with a PIN.
+    /// one with a PIN also opens on the first return from an external player, when built-in
+    /// playback was open as Nuvio went to the background, or after less than `pinGracePeriod` away.
+    /// No active profile (nil) counts as one with a PIN and is still gated by `pinGracePeriod`.
     static func asksAfterBackground(
         remembers: Bool,
         choosesOnReturn: Bool,
         returnsFromExternalPlayer: Bool,
+        returnsToBuiltInPlayer: Bool = false,
         pinProtected: Bool?,
         awayFor: TimeInterval,
         pinGracePeriod: TimeInterval
     ) -> Bool {
         if choosesOnReturn && !returnsFromExternalPlayer { return true }
         guard remembers || choosesOnReturn else { return true }
-        return (pinProtected ?? true) && awayFor >= pinGracePeriod
+        guard let pinProtected else { return awayFor >= pinGracePeriod }
+        guard pinProtected else { return false }
+        if returnsFromExternalPlayer || returnsToBuiltInPlayer { return false }
+        return awayFor >= pinGracePeriod
     }
 }
 
