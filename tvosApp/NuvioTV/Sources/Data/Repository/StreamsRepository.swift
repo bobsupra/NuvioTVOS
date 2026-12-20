@@ -666,8 +666,9 @@ final class StreamsRepository: ObservableObject {
         // AIOStreams is still starting: its group waits for it.
         let startingAIO = AIOStreamsHost.startingAddonURL(besides: enabledURLs) != nil
         // Plugin scrapers run beside the add-ons, one group each (Android parity); an AniList
-        // title is asked by its IMDb id, as add-ons that don't take anilist: ids are.
-        let pluginVideoId = await Self.pluginVideoId(for: videoId)
+        // title is asked by its IMDb id, as add-ons that don't take anilist: ids are, and so is
+        // an anime id no integration converts, when a plugin is on to ask.
+        let pluginVideoId = await Self.pluginVideoId(for: videoId, hasPlugins: !PluginStreamDiscovery.targets(type: type).isEmpty)
         guard !Task.isCancelled else { return }
         let pluginTargets = PluginStreamDiscovery.targets(type: type, videoID: pluginVideoId)
 
@@ -964,12 +965,18 @@ final class StreamsRepository: ObservableObject {
     }
 
     /// The id plugins are asked by: the title's own; an AniList title's IMDb id (plugins take
-    /// IMDb and TMDB ids), as add-ons that don't take anilist: ids are asked by it; or the IMDb
-    /// id of a title whose id has an add-on's prefix.
-    nonisolated static func pluginVideoId(for videoId: String) async -> String {
+    /// IMDb and TMDB ids), as add-ons that don't take anilist: ids are asked by it; the IMDb id
+    /// of an anime id no anime integration converts (the Kitsu add-on's titles: Usenet Direct
+    /// searches by IMDb), when there are plugins to ask; or the IMDb id of a title whose id has
+    /// an add-on's prefix.
+    nonisolated static func pluginVideoId(for videoId: String, hasPlugins: Bool = true) async -> String {
         if let imdbID = imdbRequestID(forAddonPrefixed: videoId) { return imdbID }
-        guard AniListMetaBuilder.isAniListID(videoId) || AnimeSource.isOtherSourceTitle(videoId) else { return videoId }
-        return await AniListStreamIds.alternatives(for: videoId).first { $0.hasPrefix("tt") } ?? videoId
+        if AniListMetaBuilder.isAniListID(videoId) || AnimeSource.isOtherSourceTitle(videoId),
+           let converted = await AniListStreamIds.alternatives(for: videoId).first(where: { $0.hasPrefix("tt") }) {
+            return converted
+        }
+        guard hasPlugins else { return videoId }
+        return await AniListStreamIds.pluginIMDbID(for: videoId) ?? videoId
     }
 
     /// The converted ids of an AniList title for the AIOStreams addon
