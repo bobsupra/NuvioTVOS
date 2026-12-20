@@ -4694,7 +4694,7 @@ private struct AccountSettingsView: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_account_icloud_sync_subtitle",
-                        fallback: "Sync themes, layout, player preferences, and integration keys across Apple TVs on this iCloud account"
+                        fallback: "Sync themes, layout, and player preferences across Apple TVs on this iCloud account"
                     ),
                     isOn: $iCloudSyncEnabled,
                     accentColor: accentColor
@@ -9568,12 +9568,13 @@ private struct IntegrationSettingsView: View {
             ) {
                 SettingsTextFieldRow(
                     title: L10n.string("tvos_settings_simkl_client_id_title", fallback: "Simkl Client ID"),
-                    subtitle: L10n.string("tvos_settings_simkl_client_id_subtitle", fallback: "Create an API app at simkl.com/settings/developer — stored only on this Apple TV"),
+                    subtitle: L10n.string("tvos_settings_simkl_client_id_subtitle", fallback: "Create an API app at simkl.com/settings/developer — syncs with your Nuvio account"),
                     placeholder: L10n.string("debrid_not_set", fallback: "Not set"),
                     text: $simklClientIDDraft,
                     onCommit: {
                         simklClientID = simklClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                         simklViewModel.credentialsDidChange()
+                        NuvioSyncManager.current?.pushProviderCredential(.simklClientID)
                     }
                 )
 
@@ -9653,6 +9654,7 @@ private struct IntegrationSettingsView: View {
                         traktClientID = trimmed
                         TraktConfig.setClientID(trimmed, in: profileStore)
                         traktViewModel.credentialsDidChange()
+                        NuvioSyncManager.current?.pushProviderCredentials([.traktClientID, .traktRedirectURI])
                     }
                 )
 
@@ -9670,6 +9672,7 @@ private struct IntegrationSettingsView: View {
                         traktClientSecret = trimmed
                         TraktConfig.setClientSecret(trimmed, in: profileStore)
                         traktViewModel.credentialsDidChange()
+                        NuvioSyncManager.current?.pushProviderCredential(.traktClientSecret)
                     }
                 )
 
@@ -9679,7 +9682,10 @@ private struct IntegrationSettingsView: View {
                     placeholder: TraktConfig.defaultRedirectURI,
                     text: $traktRedirectURIDraft,
                     fieldWidth: 460,
-                    onCommit: commitTraktRedirectURI
+                    onCommit: {
+                        commitTraktRedirectURI()
+                        NuvioSyncManager.current?.pushProviderCredential(.traktRedirectURI)
+                    }
                 )
 
                 TraktConnectionSettingsCard(
@@ -9942,6 +9948,10 @@ private struct IntegrationSettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ProfileSettings.settingsChangedNotification).receive(on: RunLoop.main)) { _ in
             refreshDebridCredentials()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProviderCredentialStore.changedNotification).receive(on: RunLoop.main)) { _ in
+            refreshDebridCredentials()
+            refreshTrackerCredentials()
         }
         .alert(
             L10n.string("tvos_settings_p2p_consent_title", fallback: "P2P Torrent Streaming"),
@@ -10252,6 +10262,33 @@ private struct IntegrationSettingsView: View {
         if debridProvider != nextDebridProvider { debridProvider = nextDebridProvider }
     }
 
+    private func refreshTrackerCredentials() {
+        var traktChanged = false
+        let nextTraktID = TraktConfig.clientID(in: profileStore)
+        if traktClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) != nextTraktID {
+            traktClientIDDraft = nextTraktID
+            traktChanged = true
+        }
+        let nextTraktSecret = TraktConfig.clientSecret(in: profileStore)
+        if traktClientSecretDraft.trimmingCharacters(in: .whitespacesAndNewlines) != nextTraktSecret {
+            traktClientSecretDraft = nextTraktSecret
+            traktChanged = true
+        }
+        let nextTraktRedirect = TraktConfig.redirectURI(in: profileStore)
+        if traktRedirectURIDraft.trimmingCharacters(in: .whitespacesAndNewlines) != nextTraktRedirect {
+            traktRedirectURIDraft = nextTraktRedirect
+            traktChanged = true
+        }
+        if traktChanged {
+            traktViewModel.credentialsDidChange()
+        }
+        let nextSimklID = SimklConfig.clientID(in: profileStore)
+        if simklClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) != nextSimklID {
+            simklClientIDDraft = nextSimklID
+            simklViewModel.credentialsDidChange()
+        }
+    }
+
     private func receiveSyncedAddonSummary(_ syncedAddons: [SyncedAddon]) {
         addonSummarySyncedAddons = syncedAddons
         addonSummaryCount = AddonsSettingsSection.displayedRowCount(using: syncedAddons)
@@ -10337,6 +10374,7 @@ private struct IntegrationSettingsView: View {
         TraktConfig.setClientID(trimmedID, in: profileStore)
         TraktConfig.setClientSecret(trimmedSecret, in: profileStore)
         traktViewModel.credentialsDidChange()
+        NuvioSyncManager.current?.pushProviderCredentials([.traktClientID, .traktClientSecret, .traktRedirectURI])
         guard traktViewModel.credentialsConfigured else { return }
         showingTraktLogin = true
     }
@@ -10350,6 +10388,7 @@ private struct IntegrationSettingsView: View {
     private func connectSimkl() {
         simklClientID = simklClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         simklViewModel.credentialsDidChange()
+        NuvioSyncManager.current?.pushProviderCredential(.simklClientID)
         guard simklViewModel.credentialsConfigured else { return }
         showingSimklLogin = true
     }

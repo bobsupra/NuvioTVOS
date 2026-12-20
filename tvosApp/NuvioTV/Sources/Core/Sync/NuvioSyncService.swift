@@ -177,6 +177,7 @@ final class NuvioSyncManager: ObservableObject {
     /// and custom names that tvOS doesn't render. `sync_push_addons` replaces
     /// the whole set, so a reorder must round-trip these untouched.
     private var lastPulledAddonRows: [RemoteAddon] = []
+    private var providerCredentialPushTask: Task<Void, Never>?
 
     // These are lifetime dependencies, not callbacks. Retaining them guarantees
     // that a delayed sync always sees the same live profile storage attached by
@@ -2122,8 +2123,9 @@ final class NuvioSyncManager: ObservableObject {
         return nil
     }
 
-    /// Applies the account's MDBList and TMDB keys (non-empty ones only).
-    /// A failure leaves the stored keys as they are.
+    /// Applies the account's provider credentials (MDBList, TMDB, debrid,
+    /// Trakt app, and Simkl app — non-empty values only).
+    /// A failure leaves the stored values as they are.
     private func pullProviderCredentials(session: AuthSession, remoteProfileId: Int, localProfileId: String) async {
         do {
             let rows = try await client.pullProviderCredentials(session: session, remoteProfileId: remoteProfileId)
@@ -2145,40 +2147,59 @@ final class NuvioSyncManager: ObservableObject {
     /// Sends a key saved on this Apple TV to the account, merged into the
     /// rows the account already has.
     func pushProviderCredential(_ provider: ProviderCredentialSync.Provider) {
+        pushProviderCredentials([provider])
+    }
+
+    /// Sends one or more provider credentials saved on this Apple TV in a
+    /// single serialized pull-merge-push so concurrent or multi-field saves
+    /// never overwrite each other.
+    func pushProviderCredentials(_ providers: [ProviderCredentialSync.Provider]) {
         guard NSClassFromString("XCTestCase") == nil else { return }
-        guard provider.isPushed else { return }
-        Task { @MainActor in
+        let pushable = providers.filter(\.isPushed)
+        guard !pushable.isEmpty else { return }
+        let previousTask = providerCredentialPushTask
+        let task = Task { @MainActor in
+            await previousTask?.value
             guard let authManager, let profileViewModel,
                   let key = currentSyncKey(), completedInitialPullKeys.contains(key),
                   let session = await authManager.validSessionForSync(),
                   let activeProfile = profileViewModel.activeProfile ?? profileViewModel.profiles.first else { return }
             let remoteProfileId = ProfileSyncIndexStore.remoteId(for: activeProfile, in: profileViewModel.profiles)
-            let value = ProviderCredentialStore.string(
-                forKey: provider.localKey,
-                in: ProfileSettings.store(for: activeProfile.id),
-                profileScope: activeProfile.id
-            )?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            // An empty field never clears the account's key: leaving the field
-            // without typing commits it too.
-            guard !value.isEmpty else { return }
+            let store = ProfileSettings.store(for: activeProfile.id)
+            var valuesToPush: [ProviderCredentialSync.Provider: String] = [:]
+            for provider in pushable {
+                let value = ProviderCredentialSync.localValue(
+                    for: provider,
+                    in: store,
+                    profileScope: activeProfile.id
+                )
+                // An empty field never clears the account's key: leaving the field
+                // without typing commits it too.
+                guard !value.isEmpty else { continue }
+                valuesToPush[provider] = value
+            }
+            guard !valuesToPush.isEmpty else { return }
             do {
                 try ensureStillSyncing(profileId: activeProfile.id, accountId: session.userId)
                 let rows = try await client.pullProviderCredentials(session: session, remoteProfileId: remoteProfileId)
-                guard ProviderCredentialSync.remoteKeys(in: rows)[provider] != value else { return }
+                let remoteKeys = ProviderCredentialSync.remoteKeys(in: rows)
+                let changed = valuesToPush.filter { remoteKeys[$0.key] != $0.value }
+                guard !changed.isEmpty else { return }
                 try ensureStillSyncing(profileId: activeProfile.id, accountId: session.userId)
                 try await client.pushProviderCredentials(
                     session: session,
                     remoteProfileId: remoteProfileId,
-                    rows: ProviderCredentialSync.pushRows(merging: provider, value: value, into: rows)
+                    rows: ProviderCredentialSync.pushRows(merging: changed, into: rows)
                 )
-                print("Nuvio sync pushed provider credential: \(provider.rawValue)")
+                let pushedNames = changed.keys.map(\.rawValue).sorted().joined(separator: ", ")
+                print("Nuvio sync pushed provider credentials: \(pushedNames)")
             } catch is CancellationError {
                 return
             } catch {
                 print("Nuvio provider credential push failed: \(error.localizedDescription)")
             }
         }
+        providerCredentialPushTask = task
     }
 
     private func pushLocalSnapshots(scopes: SyncPushScope = .all) async {
