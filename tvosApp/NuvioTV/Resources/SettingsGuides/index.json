@@ -89,7 +89,10 @@
         "varování",
         "varovani",
         "always use my servers",
-        "429"
+        "429",
+        "fallback",
+        "automatic fallback",
+        "more settings"
       ]
     },
     {
@@ -334,7 +337,13 @@
         "hat",
         "snow",
         "holiday",
-        "winter"
+        "winter",
+        "essential mode",
+        "phone setup",
+        "qr",
+        "backup",
+        "debrid template",
+        "stream template"
       ]
     },
     {
@@ -518,7 +527,10 @@
         "převíjení",
         "previjeni",
         "tlačítka",
-        "tlacitka"
+        "tlacitka",
+        "still watching",
+        "auto pause",
+        "binge"
       ]
     },
     {
@@ -528,6 +540,9 @@
       "keywords": [
         "atmos",
         "dts",
+        "dts-hd",
+        "dts:x",
+        "dtsx",
         "truehd",
         "spatial",
         "prostorov",
@@ -538,6 +553,10 @@
         "bitstream",
         "passthrough",
         "iec 61937",
+        "hbr",
+        "high bit rate",
+        "sonos",
+        "q990",
         "soundbar",
         "subwoofer",
         "bass",
@@ -790,7 +809,9 @@
         "resolve playable links",
         "tb",
         "rd",
-        "pm"
+        "pm",
+        "stream template",
+        "debrid template"
       ]
     },
     {
@@ -949,6 +970,8 @@
         "ufc",
         "boxing",
         "f1",
+        "pdc darts",
+        "darts",
         "pengu",
         "user-agent",
         "transport",
@@ -1109,7 +1132,12 @@
         "pip",
         "post-play",
         "recommended for you",
-        "up next"
+        "up next",
+        "audio delay",
+        "per device",
+        "hdmi",
+        "airplay",
+        "airpods"
       ]
     },
     {
@@ -1163,7 +1191,13 @@
         "rekapitul",
         "year in review",
         "surprise me",
-        "recent searches"
+        "recent searches",
+        "status",
+        "watching",
+        "plan to watch",
+        "on hold",
+        "completed",
+        "dropped"
       ]
     }
   ]
