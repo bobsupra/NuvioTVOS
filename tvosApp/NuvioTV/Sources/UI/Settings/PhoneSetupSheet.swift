@@ -12,48 +12,58 @@ struct PhoneSetupSheet: View {
     @State private var statusMessage: String?
 
     var body: some View {
-        VStack(spacing: 28) {
-            Text(L10n.string("phone_setup_sheet_title", fallback: "Set Up From Phone"))
-                .font(.system(size: 38, weight: .bold))
-                .foregroundStyle(.white)
+        ZStack {
+            Color.black.opacity(0.32)
+                .ignoresSafeArea()
 
-            Text(L10n.string("phone_setup_sheet_subtitle", fallback: "Scan on the same Wi-Fi to back up or restore settings (.json) and add Stremio add-ons."))
-                .font(.system(size: 22))
-                .foregroundStyle(.white.opacity(0.75))
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 760)
+            VStack(spacing: 28) {
+                Text(L10n.string("phone_setup_sheet_title", fallback: "Set Up From Phone"))
+                    .font(.system(size: 38, weight: .bold))
+                    .foregroundStyle(.white)
 
-            switch serverState {
-            case .ready(let url):
-                SettingsQRCodeCard(
-                    title: L10n.string("phone_setup_qr_caption", fallback: "Open on your phone — active while this screen stays open"),
-                    link: url.absoluteString
-                )
-            case .starting, .stopped:
-                ProgressView()
-                    .scaleEffect(1.4)
-                    .padding(40)
-            case .failed:
-                Text(L10n.string("phone_setup_server_failed", fallback: "Could not start the local setup server. Check Wi-Fi or Ethernet."))
+                Text(L10n.string("phone_setup_sheet_subtitle", fallback: "Scan on the same Wi-Fi to back up or restore settings (.json), add Stremio add-ons, and edit Debrid templates."))
                     .font(.system(size: 22))
-                    .foregroundStyle(.red.opacity(0.9))
-            }
+                    .foregroundStyle(.white.opacity(0.75))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 720)
 
-            if let statusMessage {
-                Text(statusMessage)
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(accentColor)
-            }
+                switch serverState {
+                case .ready(let url):
+                    SettingsQRCodeCard(
+                        title: L10n.string("phone_setup_qr_caption", fallback: "Open on your phone — active while this screen stays open"),
+                        link: url.absoluteString
+                    )
+                    .padding(.vertical, 6)
+                case .starting, .stopped:
+                    ProgressView()
+                        .scaleEffect(1.4)
+                        .padding(40)
+                case .failed:
+                    Text(L10n.string("phone_setup_server_failed", fallback: "Could not start the local setup server. Check Wi-Fi or Ethernet."))
+                        .font(.system(size: 22))
+                        .foregroundStyle(.red.opacity(0.9))
+                }
 
-            Button(L10n.string("common_done", fallback: "Done")) {
-                dismiss()
+                if let statusMessage {
+                    Text(statusMessage)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(accentColor)
+                }
+
+                Button(L10n.string("common_done", fallback: "Done")) {
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(accentColor)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(accentColor)
+            .padding(.horizontal, 56)
+            .padding(.vertical, 44)
+            .frame(maxWidth: 880)
+            .modifier(LiquidGlassSurface(cornerRadius: AppPanelStyle.outerCornerRadius, prominent: true))
+            .shadow(color: .black.opacity(0.42), radius: 36, y: 18)
+            .padding(48)
         }
-        .padding(48)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.92).ignoresSafeArea())
         .onAppear {
             startServer()
         }

@@ -134,6 +134,7 @@ struct WhatsNewSettingsView: View {
             }
             .sheet(isPresented: $showingPhoneSetup) {
                 PhoneSetupSheet(accentColor: accentColor)
+                    .presentationBackground(.clear)
             }
 
             SettingsGroup(
