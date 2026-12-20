@@ -62,7 +62,7 @@ For a disc image (ISO, Blu-ray folder): the disc's titles, to pick the main film
 
 ### Audio
 - The file's audio tracks.
-- **Audio Adjustments**: **Enhance Dialogue**, **Loudness Target** (Night Listening −20 LUFS, Quiet Source Boost −16 LUFS, Cinema / Standard −24 LUFS), **Reduce Loud Sounds**, **Audio Delay** (−3 to +3 s), **Amplification** (PCM, 0 to 10 dB; not with Aether), **Persist between sessions**, **Audio Output**. Volume itself: Siri Remote ± or hold the TV button.
+- **Audio Adjustments**: **Enhance Dialogue**, **Loudness Target** (Night Listening −20 LUFS, Quiet Source Boost −16 LUFS, Cinema / Standard −24 LUFS), **Reduce Loud Sounds**, **Audio Delay** (−3 to +3 s), **Persist between sessions**, **Remember per audio device** (saves separate delays for HDMI TV, AVR, AirPlay, and AirPods/Bluetooth and switches automatically when the output route changes), **Amplification** (PCM, 0 to 10 dB; not with Aether), **Audio Output**. Volume itself: Siri Remote ± or hold the TV button.
 - **Secondary Audio** (Audio from Another Source…): plays the audio track of another stream of the same title, automatically synced with the video you're watching. Use it for a dub or a commentary that only another release has. **Re-sync Secondary Audio Here**, **Change Secondary Audio Source…**, **Remove Secondary Audio**.
 
 ### Speed
