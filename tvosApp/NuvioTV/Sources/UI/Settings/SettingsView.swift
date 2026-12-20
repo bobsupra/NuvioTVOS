@@ -19874,6 +19874,7 @@ private struct SideloadUpdatesSheet: View {
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @State private var serverDraft = ""
     @State private var showingDevices = false
+    @State private var showingAtvloadlyPage = false
 
     var body: some View {
         ZStack {
@@ -19921,6 +19922,29 @@ private struct SideloadUpdatesSheet: View {
                                     Task { await atvloadlyService.refresh() }
                                 }
                             )
+                            if AddonSetupWebKit.isAvailable,
+                               let server = AtvloadlyClient.serverURL(from: atvloadlyService.serverAddress) {
+                                SettingsActionRow(
+                                    title: L10n.string("atvloadly_open_web", fallback: "Open atvloadly"),
+                                    subtitle: L10n.string(
+                                        "atvloadly_open_web_subtitle",
+                                        fallback: "Its web page at the address above, in the built-in browser. It is also a bookmark there."
+                                    ),
+                                    value: "",
+                                    accentColor: accentColor
+                                ) {
+                                    showingAtvloadlyPage = true
+                                }
+                                .fullScreenCover(isPresented: $showingAtvloadlyPage) {
+                                    AddonSetupBrowserView(
+                                        startURL: server,
+                                        installsAddons: false,
+                                        onInstall: { _ in },
+                                        onClose: { showingAtvloadlyPage = false }
+                                    )
+                                    .ignoresSafeArea()
+                                }
+                            }
                             SettingsToggleRow(
                                 title: L10n.string("atvloadly_auto_install", fallback: "Install Updates Automatically"),
                                 subtitle: L10n.string(
@@ -22863,6 +22887,9 @@ private struct AddonsSettingsSection: View {
     @ObservedObject private var aio = AIOStreamsHost.shared
     @State private var aioPlacedBefore: String? = AIOStreamsHost.addonPlacedBefore(in: ProfileSettings.current)
     @State private var aioManifestAddon: SyncedAddon?
+    @State private var showingAddonSetupBrowser = false
+    /// The add-on whose configuration page is open in the setup browser.
+    @State private var configuringAddon: SyncedAddon?
 
     private var isReadOnly: Bool {
         NuvioSyncManager.current?.isActiveProfileAddonsReadOnly == true
@@ -22918,6 +22945,38 @@ private struct AddonsSettingsSection: View {
                             }
                         }
                     )
+
+                    if AddonSetupWebKit.isAvailable {
+                        SettingsActionRow(
+                            title: L10n.string("tvos_settings_addon_install_browser_title", fallback: "Install Add-on via Browser"),
+                            subtitle: L10n.string(
+                                "tvos_settings_addon_install_browser_subtitle",
+                                fallback: "Type an add-on's address or pick a bookmark. Its Install button adds it to Nuvio."
+                            ),
+                            value: "",
+                            accentColor: accentColor
+                        ) {
+                            showingAddonSetupBrowser = true
+                        }
+                        .fullScreenCover(isPresented: $showingAddonSetupBrowser) {
+                            AddonSetupBrowserView(
+                                asksForAddress: true,
+                                configurableAddons: browserConfigurableAddons,
+                                onReconfigure: { addonID, manifestURL in
+                                    if let addon = syncedAddons.first(where: { $0.id == addonID }) {
+                                        reconfigureAddon(addon, withManifest: manifestURL)
+                                    }
+                                },
+                                onInstall: { manifestURL in
+                                    addonURLInput = manifestURL
+                                    addonNameInput = ""
+                                    addAddonFromInput()
+                                },
+                                onClose: { showingAddonSetupBrowser = false }
+                            )
+                            .ignoresSafeArea()
+                        }
+                    }
                 }
 
                 // One list with the AIOStreams row among the synced ones, each with its own
@@ -22936,6 +22995,10 @@ private struct AddonsSettingsSection: View {
                                     canMoveUp: displayedPosition(ofSynced: index) > 0,
                                     canMoveDown: displayedPosition(ofSynced: index) < displayedRowCount - 1,
                                     onEnabledChange: isReadOnly ? nil : { isEnabled in setAddonEnabled(at: index, isEnabled: isEnabled) },
+                                    onConfigure: isReadOnly || !addon.isConfigurable || !AddonSetupWebKit.isAvailable
+                                        || AddonSetupInstallLink.configurePageURL(forManifest: addon.url) == nil
+                                        ? nil
+                                        : { configuringAddon = addon },
                                     onRename: isReadOnly ? nil : {
                                         if renamingAddonID == addon.id {
                                             renamingAddonID = nil
@@ -23014,6 +23077,15 @@ private struct AddonsSettingsSection: View {
                 accentColor: accentColor,
                 addonsSignature: streamAddonManifestURL + "\n" + streamAddonManifestURLs + "\n" + streamAddonManifestStates
             )
+        }
+        .fullScreenCover(item: $configuringAddon) { addon in
+            AddonSetupBrowserView(
+                startURL: AddonSetupInstallLink.configurePageURL(forManifest: addon.url),
+                isReconfiguring: true,
+                onInstall: { manifestURL in reconfigureAddon(addon, withManifest: manifestURL) },
+                onClose: { configuringAddon = nil }
+            )
+            .ignoresSafeArea()
         }
         .task(id: "\(syncRefreshGeneration)\n\(streamAddonManifestURL)\n\(streamAddonManifestURLs)\n\(streamAddonManifestStates)") {
             await loadSyncedAddons()
@@ -23196,6 +23268,68 @@ private struct AddonsSettingsSection: View {
         guard !isReadOnly, syncedAddons.indices.contains(index) else { return }
         let removed = syncedAddons.remove(at: index)
         persistSyncedAddons(removedAddon: removed)
+    }
+
+    /// The add-on's configuration page installed a new configuration: its row,
+    /// position, state and name move to the new manifest instead of a second
+    /// copy being added. Keeps the add-on ID so its catalogs stay where they are.
+    /// Installed add-ons with a configuration page (the ones with a gear), for
+    /// the browser's start page.
+    private var browserConfigurableAddons: [AddonSetupConfigurableAddon] {
+        guard !isReadOnly else { return [] }
+        return syncedAddons.compactMap { addon in
+            guard addon.isConfigurable,
+                  let page = AddonSetupInstallLink.configurePageURL(forManifest: addon.url) else { return nil }
+            return AddonSetupConfigurableAddon(id: addon.id, name: addon.name, configurePage: page)
+        }
+    }
+
+    /// Install on an add-on's configuration page updates that add-on only when
+    /// it hands back the same add-on (its manifest id): a site offering several
+    /// add-ons may hand back another one, which is added instead.
+    private func reconfigureAddon(_ old: SyncedAddon, withManifest manifestInput: String) {
+        Task { @MainActor in
+            if let oldID = old.manifestID,
+               let newURL = CinemetaCatalogRepository.normalizedManifestURL(from: manifestInput),
+               let newID = await StremioManifest.fetch(from: newURL)?.id,
+               newID != oldID {
+                addonURLInput = manifestInput
+                addonNameInput = ""
+                addAddonFromInput()
+                return
+            }
+            replaceAddon(old, withManifest: manifestInput)
+        }
+    }
+
+    private func replaceAddon(_ old: SyncedAddon, withManifest manifestInput: String) {
+        guard !isReadOnly,
+              let newURL = CinemetaCatalogRepository.normalizedManifestURL(from: manifestInput),
+              newURL != old.url else { return }
+        guard let index = syncedAddons.firstIndex(where: { $0.id == old.id }) else {
+            addonURLInput = manifestInput
+            addonNameInput = ""
+            addAddonFromInput()
+            return
+        }
+        let aioWasBefore = aioPlacedBefore == old.url.absoluteString
+        if syncedAddons.contains(where: { $0.url == newURL }) {
+            let removed = syncedAddons.remove(at: index)
+            persistSyncedAddons(removedAddon: removed)
+        } else {
+            var updated = SyncedAddon(url: newURL, isEnabled: old.isEnabled, customName: old.customName)
+            updated.name = old.name
+            updated.manifestID = old.manifestID
+            updated.version = old.version
+            updated.description = old.description
+            updated.logoURL = old.logoURL
+            updated.isConfigurable = old.isConfigurable
+            syncedAddons[index] = updated
+            persistSyncedAddons(removedAddon: old)
+        }
+        if aioWasBefore, let at = syncedAddons.firstIndex(where: { $0.url == newURL }) {
+            placeAIOAddon(at: at)
+        }
     }
 
     private func saveRenamedAddon(at index: Int) {
@@ -23549,6 +23683,8 @@ private struct SyncedAddon: Identifiable {
     /// logo nor an icon.
     var logoURL: URL?
     var isEnabled: Bool
+    /// The manifest says it has a configuration page.
+    var isConfigurable = false
 
     var id: String { url.absoluteString }
 
@@ -23576,6 +23712,7 @@ private struct SyncedAddon: Identifiable {
         version = manifest.version
         description = manifest.description
         logoURL = manifest.artworkURL(relativeTo: url)
+        isConfigurable = manifest.behaviorHints?.configurable == true
     }
 
     var subtitle: String {
@@ -23593,6 +23730,7 @@ struct StremioManifest: Decodable {
     /// Stremio manifests carry `logo` (wide/wordmark) and/or `icon` (square).
     let logo: String?
     let icon: String?
+    let behaviorHints: StremioManifestBehaviorHints?
 
     /// Absolute artwork URL, preferring the logo. A manifest may give a path
     /// relative to its own location ("/logo.png"), which has to be resolved
@@ -23614,6 +23752,20 @@ struct StremioManifest: Decodable {
             return nil
         }
         return try? JSONDecoder().decode(StremioManifest.self, from: data)
+    }
+}
+
+/// The manifest hints Settings reads. Decoding never fails, so an odd value
+/// here cannot cost the whole manifest.
+struct StremioManifestBehaviorHints: Decodable {
+    /// The add-on has a `/configure` page.
+    let configurable: Bool
+
+    private enum CodingKeys: String, CodingKey { case configurable }
+
+    init(from decoder: Decoder) throws {
+        let container = try? decoder.container(keyedBy: CodingKeys.self)
+        configurable = (try? container?.decodeIfPresent(Bool.self, forKey: .configurable)) == true
     }
 }
 
@@ -23672,6 +23824,8 @@ private struct SyncedAddonSettingsRow: View {
     var canMoveUp: Bool = false
     var canMoveDown: Bool = false
     var onEnabledChange: ((Bool) -> Void)? = nil
+    /// Opens the add-on's configuration page; nil hides the gear.
+    var onConfigure: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     /// Called with `true` for up, `false` for down. nil hides the arrows.
@@ -23682,6 +23836,11 @@ private struct SyncedAddonSettingsRow: View {
     var body: some View {
         HStack(spacing: 14) {
             rowButton
+
+            if let onConfigure {
+                AddonReorderButton(systemImage: "gearshape", disabled: false, action: onConfigure)
+                    .accessibilityLabel(L10n.string("tvos_settings_addon_configure", fallback: "Configure"))
+            }
 
             if let onRename {
                 AddonReorderButton(systemImage: "pencil", disabled: false, action: onRename)
