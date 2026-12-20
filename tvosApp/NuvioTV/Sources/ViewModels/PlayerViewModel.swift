@@ -4067,7 +4067,10 @@ class PlayerViewModel: ObservableObject {
 
     private func updatePlaybackDebugHUD(from controller: PlaybackEngineControlling, force: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
-        let backendChanged = playbackDebugHUDBackend != activeEngineKind
+        let enabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
+        // The backend is recorded only once the HUD has shown for it, so with the HUD off it
+        // always reads as changed: that skipped the cadence and ran this on every 4 Hz tick.
+        let backendChanged = enabled && playbackDebugHUDBackend != activeEngineKind
         // One 1s cadence drives both the always-on speed sampler and the visible HUD, so the graph
         // holds the last 5 minutes of real samples whether or not the overlay is open.
         if !force && !backendChanged {
@@ -4077,9 +4080,11 @@ class PlayerViewModel: ObservableObject {
         }
         lastPlaybackDebugHUDRefreshUptime = now
 
-        let enabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
         let wasEnabled = isPlaybackDebugEnabled
-        isPlaybackDebugEnabled = enabled
+        // A published value announces a change on every set; this one invalidated the whole
+        // player view, 20 to 30 ms of SwiftUI work on an Apple TV's efficiency cores, longer
+        // than a refresh, so the subtitle signs skipped refreshes.
+        if isPlaybackDebugEnabled != enabled { isPlaybackDebugEnabled = enabled }
 
         var info = controller.playbackDebugInfo
         enrichDebugInfoWithSource(&info)
@@ -10621,6 +10626,11 @@ class PlayerViewModel: ObservableObject {
         eventAction: TraktScrobbleAction? = nil,
         isPeriodicHeartbeat: Bool = false
     ) {
+        // A save of its own (pausing, stopping, leaving, the end of a title) announces what the
+        // periodic saves kept quiet, whether or not it writes anything itself.
+        defer {
+            if force || !isPeriodicHeartbeat { ProgressAnnouncements.releaseOwed() }
+        }
         guard !isLiveStream else {
             print("[ContinueWatching][Player] saveProgress skipped: isLiveStream=true")
             return
@@ -10731,6 +10741,9 @@ class PlayerViewModel: ObservableObject {
         #if DEBUG
         print("[ContinueWatching][Player] completesPlayback=\(completesPlayback) (ep=\(epString))")
         #endif
+        // The periodic save of a title still playing writes quietly: see `ProgressAnnouncements`.
+        let isQuietHeartbeat = isPeriodicHeartbeat && !force && !completesPlayback
+        if isQuietHeartbeat { ProgressAnnouncements.beginHolding() }
         if !completesPlayback && !usesWatchPartySharedSource {
             LastPlaybackStreamStore.save(
                 metaId: activeMeta.id,
@@ -10792,6 +10805,16 @@ class PlayerViewModel: ObservableObject {
                     season: season,
                     episode: episode,
                     episodeId: currentEpisodeVideo?.id
+                )
+            }
+        }
+        if isQuietHeartbeat {
+            ProgressAnnouncements.endHolding()
+            // What Nuvio Sync did on the Continue Watching notification it no longer gets.
+            if shouldSaveNuvioSyncProgress {
+                NuvioSyncManager.current?.schedulePush(
+                    scope: .progress,
+                    delay: NuvioSyncManager.progressHeartbeatInterval
                 )
             }
         }

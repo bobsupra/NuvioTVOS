@@ -181,6 +181,51 @@ final class PlaybackPerformanceDefaultsTests: XCTestCase {
     }
 
     @MainActor
+    func testSubtitleOverlayStaysQuietWhileLibassDrawsTheChannel() {
+        let state = AetherSubtitleOverlayState()
+        var publishes = 0
+        let observation = state.objectWillChange.sink { publishes += 1 }
+        defer { observation.cancel() }
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        let events = (0..<200).map {
+            SubtitleCue(id: $0, startTime: Double($0) / 10, endTime: Double($0) / 10 + 0.05, body: .text("{\\pos(10,10)}sign \($0)"))
+        }
+
+        state.updateASS(renderer: renderer, isActive: true)
+        XCTAssertFalse(state.drawsPrimaryCues)
+        XCTAssertTrue(state.drawsSecondaryCues)
+        publishes = 0
+        // The track list refreshes four times a second and hands over the same renderer each time.
+        for _ in 0..<4 {
+            state.updateASS(renderer: renderer, isActive: true)
+            state.updateSecondaryASS(renderer: nil, isActive: false)
+        }
+        XCTAssertEqual(publishes, 0)
+        // The drain hands over the track's events, and the clock crosses one of them every tick.
+        state.updateCues(events)
+        for tick in 0...200 { state.updateSourceTime(Double(tick) / 10 + 0.02) }
+        XCTAssertEqual(publishes, 0)
+        XCTAssertEqual(state.sourceTime, 20.02, accuracy: 1e-9)
+
+        // A second channel the overlay draws still announces its own boundaries.
+        state.updateSecondaryCues([SubtitleCue(id: 900, startTime: 21, endTime: 22, body: .text("dialogue"))])
+        let afterSecondary = publishes
+        XCTAssertEqual(afterSecondary, 1)
+        state.updateSourceTime(21.5)
+        XCTAssertEqual(publishes, afterSecondary + 1)
+
+        // Without libass the events are the overlay's again, and each boundary is announced.
+        state.updateASS(renderer: nil, isActive: false)
+        XCTAssertTrue(state.drawsPrimaryCues)
+        let afterRenderer = publishes
+        XCTAssertGreaterThan(afterRenderer, afterSecondary + 1)
+        state.updateSourceTime(0.02)
+        XCTAssertEqual(publishes, afterRenderer + 1)
+        state.updateSourceTime(0.12)
+        XCTAssertEqual(publishes, afterRenderer + 2)
+    }
+
+    @MainActor
     func testSubtitleOverlayPublishesOnCueBoundariesNotClockTicks() {
         let state = AetherSubtitleOverlayState()
         var publishes = 0

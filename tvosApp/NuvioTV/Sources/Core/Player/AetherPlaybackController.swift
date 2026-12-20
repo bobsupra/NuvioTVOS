@@ -59,8 +59,9 @@ struct AetherSceneFrameAnalysisIdentity: Equatable, @unchecked Sendable {
 /// whole player screen while still making cue changes immediately visible.
 @MainActor
 final class AetherSubtitleOverlayState: ObservableObject {
-    @Published private(set) var cues: [SubtitleCue] = []
-    @Published private(set) var secondaryCues: [SubtitleCue] = []
+    /// Announced by `updateCues` itself: not while libass draws the channel (`drawsPrimaryCues`).
+    private(set) var cues: [SubtitleCue] = []
+    private(set) var secondaryCues: [SubtitleCue] = []
     /// The newest presentation time. Deliberately not `@Published`: the clock ticks ten times
     /// a second, and publishing each tick rebuilt the full-screen overlay (and re-laid-out the
     /// outlined cue text) ten times a second for a picture that changes once every few seconds.
@@ -76,6 +77,9 @@ final class AetherSubtitleOverlayState: ObservableObject {
     let secondaryASSReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
     var onASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
     var onSecondaryASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
+    /// Each channel's coordinator's, for the presentation thread (`ASSPresentationDrive`).
+    var assPresentationDrive: ASSPresentationDrive?
+    var secondaryASSPresentationDrive: ASSPresentationDrive?
     /// The points the ASS renderers lift their bottom lines by, over the player controls.
     var onASSBottomLiftChanged: ((CGFloat) -> Void)?
     var onSecondaryASSBottomLiftChanged: ((CGFloat) -> Void)?
@@ -91,32 +95,38 @@ final class AetherSubtitleOverlayState: ObservableObject {
     private var visibleCueIDs: [Int] = []
     private var visibleSecondaryCueIDs: [Int] = []
 
+    /// Whether the overlay draws a channel's cues itself. While libass draws one, its cues are
+    /// the ASS track's events, which the overlay neither draws as text nor holds pictures for.
+    /// Heavy typesetting has thousands of them, and lines that change every frame: tracking which
+    /// are on screen woke the overlay ten times a second, and each time it filtered every event
+    /// of the track again, on the main thread, the one that also shows the libass frames.
+    var drawsPrimaryCues: Bool { assRenderer == nil }
+    var drawsSecondaryCues: Bool { secondaryASSRenderer == nil }
+
     func updateCues(_ cues: [SubtitleCue], appliesDelay: Bool = true) {
+        if drawsPrimaryCues { objectWillChange.send() }
         self.cues = cues
         self.primaryAppliesDelay = appliesDelay
-        let evalTime = appliesDelay ? sourceTime - subtitleDelaySeconds : sourceTime
-        visibleCueIDs = Self.visibleCueIDs(in: cues, at: evalTime)
+        visibleCueIDs = primaryVisibleCueIDs()
     }
 
     func updateSecondaryCues(_ cues: [SubtitleCue], appliesDelay: Bool = true) {
+        if drawsSecondaryCues { objectWillChange.send() }
         self.secondaryCues = cues
         self.secondaryAppliesDelay = appliesDelay
-        let evalTime = appliesDelay ? sourceTime - subtitleDelaySeconds : sourceTime
-        visibleSecondaryCueIDs = Self.visibleCueIDs(in: cues, at: evalTime)
+        visibleSecondaryCueIDs = secondaryVisibleCueIDs()
     }
 
     func updateSourceTime(_ seconds: Double) {
         let time = seconds.isFinite ? max(0, seconds) : 0
-        let primaryTime = primaryAppliesDelay ? time - subtitleDelaySeconds : time
-        let secondaryTime = secondaryAppliesDelay ? time - subtitleDelaySeconds : time
-        let visible = Self.visibleCueIDs(in: cues, at: primaryTime)
-        let visibleSecondary = Self.visibleCueIDs(in: secondaryCues, at: secondaryTime)
+        sourceTime = time
+        let visible = primaryVisibleCueIDs()
+        let visibleSecondary = secondaryVisibleCueIDs()
         if visible != visibleCueIDs || visibleSecondary != visibleSecondaryCueIDs {
             objectWillChange.send()
             visibleCueIDs = visible
             visibleSecondaryCueIDs = visibleSecondary
         }
-        sourceTime = time
     }
 
     func updateSubtitleDelay(_ seconds: Double) {
@@ -124,8 +134,19 @@ final class AetherSubtitleOverlayState: ObservableObject {
         guard delay != subtitleDelaySeconds else { return }
         objectWillChange.send()
         subtitleDelaySeconds = delay
-        visibleCueIDs = Self.visibleCueIDs(in: cues, at: primaryAppliesDelay ? sourceTime - delay : sourceTime)
-        visibleSecondaryCueIDs = Self.visibleCueIDs(in: secondaryCues, at: secondaryAppliesDelay ? sourceTime - delay : sourceTime)
+        visibleCueIDs = primaryVisibleCueIDs()
+        visibleSecondaryCueIDs = secondaryVisibleCueIDs()
+    }
+
+    /// The cues the overlay draws at `sourceTime`; none while libass draws the channel.
+    private func primaryVisibleCueIDs() -> [Int] {
+        guard drawsPrimaryCues else { return [] }
+        return Self.visibleCueIDs(in: cues, at: primaryAppliesDelay ? sourceTime - subtitleDelaySeconds : sourceTime)
+    }
+
+    private func secondaryVisibleCueIDs() -> [Int] {
+        guard drawsSecondaryCues else { return [] }
+        return Self.visibleCueIDs(in: secondaryCues, at: secondaryAppliesDelay ? sourceTime - subtitleDelaySeconds : sourceTime)
     }
 
     /// Same test as `PlayerSubtitleOverlay.activeCues`, so the two never disagree on a boundary.
@@ -148,17 +169,23 @@ final class AetherSubtitleOverlayState: ObservableObject {
         fillPictureArea = area
     }
 
+    /// Called on every refresh of the track list (four times a second while playing). Setting a
+    /// published value announces a change even when it is equal, and each announcement made the
+    /// subtitle overlay re-evaluate, so only changes are set.
     func updateASS(renderer: LibassSubtitleRenderer?, isActive: Bool) {
-        assRenderer = renderer
-        isASSActive = isActive
+        if assRenderer !== renderer { assRenderer = renderer }
+        if isASSActive != isActive { isASSActive = isActive }
+        visibleCueIDs = primaryVisibleCueIDs()
     }
 
     func updateSecondaryASS(renderer: LibassSubtitleRenderer?, isActive: Bool) {
-        secondaryASSRenderer = renderer
-        isSecondaryASSActive = isActive
+        if secondaryASSRenderer !== renderer { secondaryASSRenderer = renderer }
+        if isSecondaryASSActive != isActive { isSecondaryASSActive = isActive }
+        visibleSecondaryCueIDs = secondaryVisibleCueIDs()
     }
 
     func reset() {
+        objectWillChange.send()
         cues = []
         secondaryCues = []
         sourceTime = 0
@@ -4443,6 +4470,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         if engine.isAwaitingDisplaySwitch {
             displayStr += " · Mode switch in flight"
         }
+        let displayLatency = UIScreen.main.calibratedLatency
+        if displayLatency.isFinite, displayLatency > 0 {
+            displayStr += " · latency \(String(format: "%.0f", displayLatency * 1000)) ms"
+        }
 
         let deliveryStr = Self.audioDeliveryDescription(
             engine.audioDelivery,
@@ -4645,6 +4676,16 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         subtitleOverlayState.onSecondaryASSBottomLiftChanged = { [weak self] points in
             self?.secondaryASSCoordinator.setBottomLift(points)
+        }
+        subtitleOverlayState.assPresentationDrive = assCoordinator.presentationDrive
+        subtitleOverlayState.secondaryASSPresentationDrive = secondaryASSCoordinator.presentationDrive
+        // The software route's frame times, so libass subtitles show with the frames they belong
+        // to (`ASSVideoTimedOutput`).
+        let primaryDrive = assCoordinator.presentationDrive
+        let secondaryDrive = secondaryASSCoordinator.presentationDrive
+        resolvedEngine.setSoftwareVideoFrameTimeObserver { frame in
+            primaryDrive.noteVideoFrame(presentation: frame.presentation, generation: frame.generation)
+            secondaryDrive.noteVideoFrame(presentation: frame.presentation, generation: frame.generation)
         }
         assCoordinator.onRendererChanged = { [weak self] renderer in
             guard let self else { return }
