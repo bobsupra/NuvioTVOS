@@ -64,7 +64,7 @@ Always check your indexer's rules: some forbid streaming tools whatever the addr
 
 An add-on can send its own servers with each stream (AIOStreams' NNTP service does: the servers entered there, with their connection count, 5 by default). Nuvio then uses the add-on's servers first and yours as the fallback; the same server (host and username) is used once, with the add-on's settings. [Always Use My Servers](setting:usenet_prefer_own_title) ignores the add-on's servers and uses only yours, with your connections, priorities and Tune result. Turn it on when the same provider is in AIOStreams and in Nuvio.
 
-## Settings (Settings › Integrations › Usenet)
+## Settings (Settings › Integrations › Usenet › More Settings)
 
 ![Settings › Integrations › Usenet › Performance Profile](images/integrations-usenet-performance-profile.jpg)
 
@@ -75,6 +75,7 @@ An add-on can send its own servers with each stream (AIOStreams' NNTP service do
 - [Requests per Connection](setting:usenet_pipeline_title) (default 1; 2 or 4): asks each connection for several articles at once. Helps with few connections or a distant server.
 - [Check Availability on Usenet](setting:usenet_auto_check_title) (default Off; first 3, 5, 10 or All): when the stream list opens, those Usenet streams are checked on your servers and each card shows the result. Each check downloads the NZB, which counts against the indexer's download limit.
 - [Played Releases First](setting:usenet_played_first_title): releases that played on your servers lately come first among their add-on's streams; incomplete ones always go last.
+- [Automatic Usenet Fallback](setting:usenet_auto_fallback_title) (off): when an NZB fails during preparation or playback, tries up to 5 following Usenet sources in displayed order.
 - [Always Use My Servers](setting:usenet_prefer_own_title): see Servers from an add-on.
 - [Save to Nuvio Account](setting:usenet_sync_title): keeps the servers and their passwords in this profile of the Nuvio account, so a reinstall or another Apple TV gets them back. Turning it off removes them from the account.
 

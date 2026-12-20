@@ -18,12 +18,13 @@ Languages: Settings › Playback › Audio & Subtitle Languages and AutoSubSync.
 - [Secondary Subtitle Position](setting:tvos_settings_secondary_subtitle_position) (default Auto; Top, Above Primary, Bottom, Stacked Above Primary): where a second subtitle track shows when two are on. Auto puts it at the bottom when the first is ASS signs and songs, and at the top when it's dialogue.
 
 ## AutoSubSync
-Lines add-on subtitles up with the timing of the subtitles inside the video (MKV). Only the subtitle being played is checked; it switches to the synced copy within seconds, and a different intro or a cut scene gets a shift of its own. Works with debrid, Usenet and media servers.
+Lines add-on subtitles up with the timing of the subtitles inside the video (MKV and MP4). Only the subtitle being played is checked; it switches to the synced copy within seconds, and a different intro or a cut scene gets a shift of its own. Works with debrid, Usenet and media servers.
 
 ![Settings › Playback › AutoSubSync › Use AutoSubSync](images/playback-autosubsync-use-autosubsync.jpg)
 
 - [Use AutoSubSync](setting:tvos_settings_subtitle_autosync) (off).
 - [AutoSubSync Tolerance](setting:tvos_settings_subtitle_autosync_tolerance) (0, 100, 200, 300 or 500 ms): corrections this small or smaller are ignored.
+- [Sync by Audio Fallback](setting:tvos_settings_subtitle_autosync_audio_fallback) (off, AetherEngine only): when AutoSubSync has no reference or can't find a match, listens to speech automatically and tests same-language alternatives.
 - The original timing stays available in the player's subtitle settings; the InSight panel has an AutoSubSync tab.
 
 ## Subtitle Style

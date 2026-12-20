@@ -49,20 +49,20 @@ Download the latest Apple TV `.ipa` from [Releases](https://github.com/bobsupra/
 ## Latest tvOS Beta
 
 <!-- BEGIN LATEST_BETA -->
-**Beta 3.5.8** is the latest tvOS release.
+**Beta 3.5.9** is the latest tvOS release.
 
-[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.8/NuvioTV-3.5.8-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.8) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
+[Quick download (.ipa)](https://github.com/bobsupra/NuvioTVOS/releases/download/tvos-beta-3.5.9/NuvioTV-3.5.9-unsigned-release.ipa) · [Read the release notes](https://github.com/bobsupra/NuvioTVOS/releases/tag/tvos-beta-3.5.9) · [Report a bug or suggest an idea](https://github.com/bobsupra/NuvioTVOS/issues/new/choose)
 <!-- END LATEST_BETA -->
 
 The IPA requires a compatible tvOS development or sideloading signing workflow before installation.
 
-### New in Beta 3.5.8
+### New in Beta 3.5.9
 
-- **Yearly Viewing Recap:** Added a **Year Recap** experience in **Library** powered by a new watch session log store and soundtrack playback.
-- **Searchable Settings:** Added **Search settings** with 690+ indexed options across categories and nested setup pages (including AIOStreams & Plugins), typo tolerance, inline switch toggles, and Back-to-result focus restoration.
-- **Speech Subtitles & Tracker Ratings:** Added real-time on-device speech-to-text subtitles, dual-subtitle display, seamless engine switching, and direct rating across **Trakt**, **Simkl**, **WeTrakr**, **MDBList**, **AniList**, **MAL**, and **Kitsu**.
-- **AetherEngine 7.82.0 & EWA Lanczos Upscaling:** Added radial **EWA Lanczos** upscaling presets (**Balanced**, **Sharp**, **Sharpest 4-Tap**), remote HLS audio renditions, audio-only Atmos/DTS:X rendering, letterbox clean-aperture (`clap`) zoom support, and FFmpegBuild 4.1.2/4.1.3 updates.
-- **Node.js r3, Plex Collections & Polish:** Fixed AIOStreams 2.39.0 `spawn()` crashes on tvOS, added personal Plex collections on Home, sized Skip capsules dynamically (#910), fixed seek-as-pause (#898), Trakt 401 refresh (#899), and Grid hero focus restoration (#891).
+- **Settings Assistant, Guides & What's New:** Ask AI inside Settings search with 28 step-by-step guides, screenshots, and jump links, plus a dedicated **What's New** category and parsed changelogs in the in-app update notice (#926, #927, #931).
+- **Direct `libass` Subtitles & Persistent Sync:** Blink-free direct `libass` ASS rendering (#946), smooth motion-tracked signs (#953), and persistent manual **AutoSubSync** results and **AudioSync** delays across reopens.
+- **HDMI Bitstream, AetherEngine 7.84.0 & MPVKit 1.1.1:** Added HDMI bitstream passthrough, progressive deinterlacing, Fast VOD Start, `rv34`/`spdif` FFmpegBuild support, and slow-source seek freeze fix (#949).
+- **Launch Animation, Seasonal Effects & App Icons:** Added animated Lottie launch splash (#932), holiday Santa hat & snowfall (#936), seasonal icons, and standalone **App Icon** selection with the new **Liquid Glass** icon (#941).
+- **Home, Sports Hub, Trackers & Fixes:** Added stream filter result counts (#948/#954), **Show Add-on Catalogs** and **Show on Home** for Jellyfin/Emby (#950), expanded **Sports Hub**, Simkl TVDB mapping, **AI/ML API** provider (#942), `ProviderCredentialStore` deadlock fix (#955), and `Remember Last Profile` fix (#943).
 
 ### Built-in Player
 

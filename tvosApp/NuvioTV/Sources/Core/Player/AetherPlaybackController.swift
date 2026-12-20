@@ -76,6 +76,9 @@ final class AetherSubtitleOverlayState: ObservableObject {
     let secondaryASSReloadSignal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
     var onASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
     var onSecondaryASSCanvasSizeChanged: ((LibassSubtitleRenderer, CGSize, CGFloat) -> Void)?
+    /// The points the ASS renderers lift their bottom lines by, over the player controls.
+    var onASSBottomLiftChanged: ((CGFloat) -> Void)?
+    var onSecondaryASSBottomLiftChanged: ((CGFloat) -> Void)?
 
     /// Whether each channel's cues shift by `subtitleDelaySeconds`.
     /// On-device generated captions are already aligned to decoded audio and ignore manual offset.
@@ -4637,6 +4640,12 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         subtitleOverlayState.onSecondaryASSCanvasSizeChanged = { [weak self] renderer, size, scale in
             self?.secondaryASSCoordinator.canvasDidChange(for: renderer, size: size, scale: scale)
         }
+        subtitleOverlayState.onASSBottomLiftChanged = { [weak self] points in
+            self?.assCoordinator.setBottomLift(points)
+        }
+        subtitleOverlayState.onSecondaryASSBottomLiftChanged = { [weak self] points in
+            self?.secondaryASSCoordinator.setBottomLift(points)
+        }
         assCoordinator.onRendererChanged = { [weak self] renderer in
             guard let self else { return }
             self.subtitleOverlayState.updateASS(renderer: renderer, isActive: self.activeASSTrackID != nil)
@@ -5757,7 +5766,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         )
     }
 
-    static func audioDeliveryDescription(_ delivery: AudioDelivery, decoder: String?) -> String {
+    nonisolated static func audioDeliveryDescription(_ delivery: AudioDelivery, decoder: String?) -> String {
         let activeDecoder = decoder?.trimmingCharacters(in: .whitespacesAndNewlines)
         switch delivery {
         case .none:
@@ -5765,7 +5774,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         case .noAudioInSource:
             return "None (Silent Source)"
         case .streamCopy:
-            return "Stream-copy (fMP4 bitstream preserved)"
+            guard let activeDecoder, !activeDecoder.isEmpty else {
+                return "Stream-copy (fMP4 bitstream preserved)"
+            }
+            return activeDecoder
         case .bridged:
             guard let activeDecoder, !activeDecoder.isEmpty else { return "Bridged (re-encode)" }
             return "Bridged (\(activeDecoder))"
@@ -6138,6 +6150,20 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let hdr10ToneMapChoice = ProfileSettings.current.string(forKey: SettingsKey.hdr10ToneMapTargetPeakNits)
         let videoProcessing = Self.resolvedVideoProcessingOptions(choice: hdr10ToneMapChoice)
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
+        let bitstreamChoice = ProfileSettings.current.string(forKey: SettingsKey.hdmiBitstreamPassthrough)
+        let bitstreamPassthrough = Self.resolvedBitstreamPassthrough(choice: bitstreamChoice)
+        let progressiveDeinterlacing = Self.isProgressiveDeinterlacingEnabled(
+            storedValue: ProfileSettings.current.object(forKey: SettingsKey.progressiveDeinterlacing) as? Bool
+        )
+        let fastVODStartEnabled = Self.isFastVODStartEnabled(
+            storedValue: ProfileSettings.current.object(forKey: SettingsKey.fastVODStart) as? Bool
+        )
+        let effectiveSequentialOrigin = forceSequentialOrigin || request.forceSequentialOrigin
+        let fastVODOptions = Self.resolvedFastVODStartOptions(
+            enabled: fastVODStartEnabled,
+            isLive: isLive,
+            sequentialOrigin: effectiveSequentialOrigin
+        )
         let initialAudioShaping = currentAudioShaping()
         // Bound find_stream_info probe budget for remote VOD streams (#68, #461).
         // The 50 MiB default reads over the network to completion for sparse attachments (fonts, cover art),
@@ -6239,6 +6265,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             // nudge/reload hitch whenever the sampler misreads a healthy picture.
             nativeVideoFrameRecovery: isLive
         )
+        builtOptions.audioBitstreamPassthrough = bitstreamPassthrough.standard
+        builtOptions.audioBitstreamPassthroughLossless = bitstreamPassthrough.lossless
+        builtOptions.deinterlaceDecomb = progressiveDeinterlacing
+        builtOptions.sourceTailPrefetchBytes = fastVODOptions.sourceTailPrefetchBytes
+        builtOptions.boundsResumedHeadFetch = fastVODOptions.boundsResumedHeadFetch
+        builtOptions.vodSegmentDuration = fastVODOptions.vodSegmentDuration
+        builtOptions.vodStartsPromptly = fastVODOptions.vodStartsPromptly
         builtOptions.softwarePathHardwareDecode = softwarePathHardwareDecode
         let options = builtOptions
 
@@ -7252,15 +7285,17 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let isSharedRemoteCommandCenter = center === MPRemoteCommandCenter.shared()
         let action: @MainActor @Sendable (PlayerRemoteIntent) -> Void = { [weak self] intent in
             guard let self else { return }
-            transportTrace("source=MPRemoteCommand action intent=\(intent) center=\(isSharedRemoteCommandCenter ? "shared" : "session") state=\(self.engine.state) watchParty=\(self.watchPartyRemoteIntent != nil)")
-            if let handler = self.watchPartyRemoteIntent { _ = handler(intent); return }
-            if case .toggle = intent {
+            let resolvedIntent = intent.resolvingPauseAsPlay(self.engine.pauseCommandMeansPlay)
+            let resolutionTrace = intent == resolvedIntent ? "" : " resolvedIntent=\(resolvedIntent)"
+            transportTrace("source=MPRemoteCommand action intent=\(intent)\(resolutionTrace) center=\(isSharedRemoteCommandCenter ? "shared" : "session") state=\(self.engine.state) watchParty=\(self.watchPartyRemoteIntent != nil)")
+            if let handler = self.watchPartyRemoteIntent { _ = handler(resolvedIntent); return }
+            if case .toggle = resolvedIntent {
                 switch self.engine.state {
                 case .loading, .playing, .paused, .seeking: break
                 case .idle, .ended, .error: return
                 }
             }
-            guard let intent = intent.localIntent(positionMs: self.positionMs, isPlaying: self.isTransportPlaying) else { return }
+            guard let intent = resolvedIntent.localIntent(positionMs: self.positionMs, isPlaying: self.isTransportPlaying) else { return }
             switch intent {
             case .play: self.playPlayback()
             case .pause: self.pausePlayback()
@@ -7354,6 +7389,54 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
 
     /// Upscaling stays enabled by default; users can opt out in Settings.
     nonisolated static let defaultUpscalingEnabled = true
+    nonisolated static let defaultProgressiveDeinterlacingEnabled = true
+    nonisolated static let defaultFastVODStartEnabled = true
+
+    nonisolated static func isProgressiveDeinterlacingEnabled(
+        storedValue: Bool? = ProfileSettings.current.object(forKey: SettingsKey.progressiveDeinterlacing) as? Bool
+    ) -> Bool {
+        storedValue ?? defaultProgressiveDeinterlacingEnabled
+    }
+
+    nonisolated static func isFastVODStartEnabled(
+        storedValue: Bool? = ProfileSettings.current.object(forKey: SettingsKey.fastVODStart) as? Bool
+    ) -> Bool {
+        storedValue ?? defaultFastVODStartEnabled
+    }
+
+    nonisolated static func resolvedBitstreamPassthrough(
+        choice: String?
+    ) -> (standard: Bool, lossless: Bool) {
+        switch choice?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "compressed":
+            return (true, false)
+        case "lossless":
+            return (true, true)
+        default:
+            return (false, false)
+        }
+    }
+
+    nonisolated static func resolvedFastVODStartOptions(
+        enabled: Bool,
+        isLive: Bool,
+        sequentialOrigin: Bool
+    ) -> (
+        sourceTailPrefetchBytes: Int?,
+        boundsResumedHeadFetch: Bool,
+        vodSegmentDuration: Double?,
+        vodStartsPromptly: Bool
+    ) {
+        guard enabled, !isLive else {
+            return (nil, false, nil, false)
+        }
+        return (
+            sourceTailPrefetchBytes: sequentialOrigin ? nil : 512 * 1024,
+            boundsResumedHeadFetch: true,
+            vodSegmentDuration: 2.0,
+            vodStartsPromptly: true
+        )
+    }
 
     nonisolated static func resolvedUpscaleConfiguration(
         choice: String?,

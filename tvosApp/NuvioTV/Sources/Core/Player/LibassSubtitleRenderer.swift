@@ -30,6 +30,9 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
     private var library: OpaquePointer?
     private var renderer: OpaquePointer?
     private var track: UnsafeMutablePointer<ASS_Track>?
+    /// How many of the track's events have their ReadOrder, and the latest start among them (ms).
+    private var numberedCount = 0
+    private var latestNumberedStart = Int64.min
     private var currentImage: ASSFrameImage?
     private var pixelScale: CGFloat = 1
 
@@ -116,6 +119,18 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
         }
     }
 
+    /// Lifts bottom-aligned lines by `percent` of the way to the top (libass's line position;
+    /// 0 is where the script puts them). Lines at the top or in the middle, and lines placed
+    /// with `\pos` or `\move` (signs), stay where they are, as in mpv's `sub-pos`.
+    func setLinePosition(_ percent: Double) {
+        queue.async { [weak self] in
+            guard let self, let renderer = self.renderer else { return }
+            Self.libassLock.withLock {
+                ass_set_line_position(renderer, percent)
+            }
+        }
+    }
+
     // MARK: - Canvas
 
     /// The overlay's size in points and the screen scale; libass draws at size × scale pixels.
@@ -146,6 +161,9 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
                     // Without the closing NUL; libass copies the text.
                     return ass_read_memory(library, base, buffer.count - 1, nil)
                 }
+                // A whole script comes in script order, so its events are numbered already.
+                self.numberedCount = Int(self.track?.pointee.n_events ?? 0)
+                self.latestNumberedStart = self.track.map(Self.latestStart) ?? .min
             }
         }
     }
@@ -161,14 +179,46 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
                 text.withCString { pointer in
                     ass_process_data(track, pointer, size)
                 }
-                Self.numberEventsAsScriptOrder(track)
+                self.numberNewEvents(track)
             }
         }
     }
 
     /// libass stacks the events of one layer by ReadOrder. A whole script numbers them in script
-    /// order (by start, then arrival), and lines added later start at 0, so they are numbered
-    /// again the same way.
+    /// order (by start, then arrival), and lines added later start at 0. Lines added in start
+    /// order, as playback brings them, continue the count; only a line starting before one
+    /// already there (after a skip back) numbers them all again. Numbering them all for every
+    /// line took longer and longer on a track with thousands of lines (motion-tracked signs are
+    /// a line per frame), and the subtitles stopped updating meanwhile.
+    private func numberNewEvents(_ track: UnsafeMutablePointer<ASS_Track>) {
+        let count = Int(track.pointee.n_events)
+        defer { numberedCount = count }
+        guard count > numberedCount, let events = track.pointee.events else { return }
+        var latest = latestNumberedStart
+        var inOrder = true
+        for index in numberedCount..<count {
+            if events[index].Start < latest {
+                inOrder = false
+                break
+            }
+            latest = events[index].Start
+        }
+        if inOrder {
+            for index in numberedCount..<count {
+                events[index].ReadOrder = Int32(clamping: index)
+            }
+            latestNumberedStart = latest
+        } else {
+            Self.numberEventsAsScriptOrder(track)
+            latestNumberedStart = Self.latestStart(track)
+        }
+    }
+
+    private static func latestStart(_ track: UnsafeMutablePointer<ASS_Track>) -> Int64 {
+        guard let events = track.pointee.events else { return .min }
+        return (0..<Int(track.pointee.n_events)).reduce(Int64.min) { max($0, events[$1].Start) }
+    }
+
     private static func numberEventsAsScriptOrder(_ track: UnsafeMutablePointer<ASS_Track>) {
         let count = Int(track.pointee.n_events)
         guard count > 0, let events = track.pointee.events else { return }

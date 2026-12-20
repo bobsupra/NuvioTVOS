@@ -33,6 +33,7 @@ enum SettingsSearchPage: String, CaseIterable, Codable, Sendable {
     case subtitlePresets
     case sideloadUpdates
     case aioStreams
+    case usenetSettings
     case pluginWebSetup
 }
 

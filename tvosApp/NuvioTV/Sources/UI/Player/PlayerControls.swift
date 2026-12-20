@@ -4094,6 +4094,7 @@ struct PlayerSettingsPanel: View {
         case extOffsetMinus, extOffsetPlus
         case ampMinus, ampPlus
         case persist
+        case persistPerDevice
         case secondaryPick
         case secondaryResync
         case secondaryRemove
@@ -5577,6 +5578,14 @@ struct PlayerSettingsPanel: View {
                         focusKey: .audioControl(.persist)
                     ) {
                         viewModel.setAudioDelayPersistEnabled(!viewModel.isAudioDelayPersistEnabled)
+                    }
+
+                    toggleRow(
+                        title: L10n.string("player_remember_audio_delay_per_device", fallback: "Remember per audio device"),
+                        isOn: viewModel.isAudioDelayPerDeviceEnabled,
+                        focusKey: .audioControl(.persistPerDevice)
+                    ) {
+                        viewModel.setAudioDelayPerDeviceEnabled(!viewModel.isAudioDelayPerDeviceEnabled)
                     }
 
                     audioOutputSection

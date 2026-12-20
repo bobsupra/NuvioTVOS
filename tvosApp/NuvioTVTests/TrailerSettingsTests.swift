@@ -185,7 +185,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { state.language },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "tmdb1234567"
             },
@@ -219,7 +219,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { "en-US" },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "tmdb1234567"
             },
@@ -247,7 +247,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { state.language },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "tmdb1234567"
             },
@@ -274,7 +274,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { state.language },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.trailerIdLookups += 1
                 return "tmdb1234567"
             },
@@ -354,7 +354,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { "en-US" },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in "ge_ABjtYx88" },
+            trailerYouTubeIdProvider: { _, _ in "ge_ABjtYx88" },
             refreshedTrailerIdsProvider: { _ in nil },
             trailerioProvider: { _, _ in nil },
             youtubeSourceProvider: { _, _, _, isPreview in
@@ -378,7 +378,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { "en-US" },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "tmdb1234567"
             },
@@ -411,7 +411,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { "en-US" },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "tmdb1234567"
             },
@@ -446,7 +446,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { state.language },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "tmdbde12345"
             },
@@ -484,7 +484,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { state.language },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "tmdbde12345"
             },
@@ -518,7 +518,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             preferredLanguageProvider: { "en-US" },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "ge_ABjtYx88"
             },
@@ -547,6 +547,94 @@ final class TrailerSettingsTests: XCTestCase {
         XCTAssertEqual(state.calls, ["trailerio", "imdb:tt12332200", "tmdb", "youtube:ge_ABjtYx88"])
     }
 
+    /// A resolver for a Czech user whose localized YouTube trailer tops out at
+    /// `localizedHeight`; the English YouTube trailer reaches `englishHeight`.
+    private func lowResolutionResolver(
+        _ state: TrailerResolverTestState,
+        mode: TrailerSourceMode = .auto,
+        localizedHeight: Int = 272,
+        englishHeight: Int = 1080,
+        trailerio: Bool = true,
+        imdb: Bool = true
+    ) -> YouTubeTrailerResolver {
+        YouTubeTrailerResolver(
+            sourceModeProvider: { mode },
+            preferredLanguageProvider: { "cs-CZ" },
+            configurationIdentityProvider: { state.configuration },
+            trailerYouTubeIdProvider: { _, language in
+                state.calls.append("tmdb:\(language)")
+                return language.hasPrefix("en") ? "englishHD01" : "czechSD0001"
+            },
+            refreshedTrailerIdsProvider: { _ in nil },
+            trailerioProvider: { _, _ in
+                state.calls.append("trailerio")
+                return trailerio ? TrailerPlaybackSource(videoUrl: "https://trailerio.test/1080p.mp4") : nil
+            },
+            imdbTrailerProvider: { _ in
+                state.calls.append("imdb")
+                return imdb ? TrailerPlaybackSource(videoUrl: "https://imdb.test/1080p.mp4") : nil
+            },
+            youtubeSourceProvider: { videoID, _, _, _ in
+                state.calls.append("youtube:\(videoID)")
+                return TrailerPlaybackSource(
+                    videoUrl: "https://youtube.test/\(videoID).m3u8",
+                    videoHeight: videoID == "englishHD01" ? englishHeight : localizedHeight
+                )
+            }
+        )
+    }
+
+    private let lowResolutionMeta = NuvioMeta(id: "tt0468569", name: "The Dark Knight", imdbId: "tt0468569", type: "movie")
+
+    func testLocalizedTrailerInHDIsKept() async {
+        let state = TrailerResolverTestState()
+        let source = await lowResolutionResolver(state, localizedHeight: 1080).resolve(for: lowResolutionMeta)
+
+        XCTAssertEqual(source?.videoUrl, "https://youtube.test/czechSD0001.m3u8")
+        XCTAssertEqual(state.calls, ["tmdb:cs-CZ", "youtube:czechSD0001"])
+    }
+
+    func testLocalizedTrailerBelowHDGivesWayToTrailerio() async {
+        let state = TrailerResolverTestState()
+        let source = await lowResolutionResolver(state).resolve(for: lowResolutionMeta)
+
+        XCTAssertEqual(source?.videoUrl, "https://trailerio.test/1080p.mp4")
+        XCTAssertEqual(state.calls, ["tmdb:cs-CZ", "youtube:czechSD0001", "trailerio"])
+    }
+
+    func testLocalizedTrailerBelowHDGivesWayToTheEnglishYouTubeTrailer() async {
+        let state = TrailerResolverTestState()
+        let source = await lowResolutionResolver(state, trailerio: false, imdb: false).resolve(for: lowResolutionMeta)
+
+        XCTAssertEqual(source?.videoUrl, "https://youtube.test/englishHD01.m3u8")
+        XCTAssertEqual(state.calls, [
+            "tmdb:cs-CZ", "youtube:czechSD0001", "trailerio", "imdb", "tmdb:en-US", "youtube:englishHD01"
+        ])
+    }
+
+    func testLocalizedTrailerBelowHDIsKeptWithoutAnEnglishOneInHD() async {
+        let state = TrailerResolverTestState()
+        let source = await lowResolutionResolver(state, englishHeight: 360, trailerio: false, imdb: false)
+            .resolve(for: lowResolutionMeta)
+
+        XCTAssertEqual(source?.videoUrl, "https://youtube.test/czechSD0001.m3u8")
+    }
+
+    func testYouTubeOnlyModeFallsBackToTheEnglishYouTubeTrailerOnly() async {
+        let state = TrailerResolverTestState()
+        let source = await lowResolutionResolver(state, mode: .youtubeOnly).resolve(for: lowResolutionMeta)
+
+        XCTAssertEqual(source?.videoUrl, "https://youtube.test/englishHD01.m3u8")
+        XCTAssertEqual(state.calls, ["tmdb:cs-CZ", "youtube:czechSD0001", "tmdb:en-US", "youtube:englishHD01"])
+    }
+
+    func testUnknownHeightCountsAsHD() {
+        XCTAssertFalse(TrailerPlaybackSource(videoUrl: "https://a.test/v.m3u8").isBelowHD)
+        XCTAssertFalse(TrailerPlaybackSource(videoUrl: "https://a.test/v.m3u8", videoHeight: 0).isBelowHD)
+        XCTAssertTrue(TrailerPlaybackSource(videoUrl: "https://a.test/v.m3u8", videoHeight: 480).isBelowHD)
+        XCTAssertFalse(TrailerPlaybackSource(videoUrl: "https://a.test/v.m3u8", videoHeight: 720).isBelowHD)
+    }
+
     func testImdbCandidateScoringPrefersLanguage() {
         let enScoreEnglish = YouTubeTrailerResolver.scoreImdbVideoName("Official English Trailer", preferredLanguage: "en-US")
         let enScoreFrench = YouTubeTrailerResolver.scoreImdbVideoName("Jojo's Bizarre Adventure: Stone Ocean (French Trailer 3 Subtitled)", preferredLanguage: "en-US")
@@ -568,7 +656,7 @@ final class TrailerSettingsTests: XCTestCase {
         YouTubeTrailerResolver(
             preferredLanguageProvider: { state.language },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return nil
             },
@@ -753,7 +841,7 @@ final class TrailerSettingsTests: XCTestCase {
             sourceModeProvider: { .auto },
             preferredLanguageProvider: { state.language },
             configurationIdentityProvider: { state.configuration },
-            trailerYouTubeIdProvider: { _ in
+            trailerYouTubeIdProvider: { _, _ in
                 state.calls.append("tmdb")
                 return "tmdbLoc1234"
             },
@@ -823,7 +911,7 @@ final class TrailerSettingsTests: XCTestCase {
         let trailerioOnlySuccess = YouTubeTrailerResolver(
             sourceModeProvider: { .trailerioOnly },
             preferredLanguageProvider: { "fr-FR" },
-            trailerYouTubeIdProvider: { _ in trailerioState.calls.append("tmdb"); return "yt123456789" },
+            trailerYouTubeIdProvider: { _, _ in trailerioState.calls.append("tmdb"); return "yt123456789" },
             trailerioProvider: { imdb, _ in
                 trailerioState.calls.append("trailerio:\(imdb)")
                 return TrailerPlaybackSource(videoUrl: "https://trailerio.test/rt.mp4", providerKind: .trailerio, providerName: "Rotten Tomatoes 1080p")
@@ -839,7 +927,7 @@ final class TrailerSettingsTests: XCTestCase {
         let trailerioOnlyMiss = YouTubeTrailerResolver(
             sourceModeProvider: { .trailerioOnly },
             preferredLanguageProvider: { "en-US" },
-            trailerYouTubeIdProvider: { _ in trailerioMissState.calls.append("tmdb"); return "yt123456789" },
+            trailerYouTubeIdProvider: { _, _ in trailerioMissState.calls.append("tmdb"); return "yt123456789" },
             trailerioProvider: { _, _ in trailerioMissState.calls.append("trailerio"); return nil },
             imdbTrailerProvider: { _ in
                 trailerioMissState.calls.append("imdb")
@@ -866,7 +954,7 @@ final class TrailerSettingsTests: XCTestCase {
         let directOnly = YouTubeTrailerResolver(
             sourceModeProvider: { .directOnly },
             preferredLanguageProvider: { "de-DE" },
-            trailerYouTubeIdProvider: { _ in directState.calls.append("tmdb"); return "yt123456789" },
+            trailerYouTubeIdProvider: { _, _ in directState.calls.append("tmdb"); return "yt123456789" },
             trailerioProvider: { _, _ in directState.calls.append("trailerio"); return nil },
             imdbTrailerProvider: { imdb in directState.calls.append("imdb:\(imdb)"); return nil },
             youtubeSourceProvider: { _, _, _, _ in
@@ -883,7 +971,7 @@ final class TrailerSettingsTests: XCTestCase {
         let youtubeOnly = YouTubeTrailerResolver(
             sourceModeProvider: { .youtubeOnly },
             preferredLanguageProvider: { "de-DE" },
-            trailerYouTubeIdProvider: { _ in ytState.calls.append("tmdb"); return "ytDe1234567" },
+            trailerYouTubeIdProvider: { _, _ in ytState.calls.append("tmdb"); return "ytDe1234567" },
             trailerioProvider: { _, _ in ytState.calls.append("trailerio"); return nil },
             imdbTrailerProvider: { _ in ytState.calls.append("imdb"); return nil },
             youtubeSourceProvider: { videoID, _, _, _ in
@@ -962,7 +1050,7 @@ final class TrailerSettingsTests: XCTestCase {
         let resolver = YouTubeTrailerResolver(
             sourceModeProvider: { .auto },
             preferredLanguageProvider: { "en-US" },
-            trailerYouTubeIdProvider: { meta in state.calls.append("tmdb:\(meta.id)"); return "yt123456789" },
+            trailerYouTubeIdProvider: { meta, _ in state.calls.append("tmdb:\(meta.id)"); return "yt123456789" },
             trailerioProvider: { imdb, _ in state.calls.append("trailerio:\(imdb)"); return nil },
             imdbTrailerProvider: { imdb in state.calls.append("imdb:\(imdb)"); return nil },
             youtubeSourceProvider: { videoID, _, _, _ in

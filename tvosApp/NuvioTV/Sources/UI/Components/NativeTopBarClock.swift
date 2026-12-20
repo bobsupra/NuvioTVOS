@@ -511,3 +511,102 @@ private struct NativeTopBarClockMarker: UIViewRepresentable {
         }
     }
 }
+
+/// Observes `UIFocusSystem` transitions from the native tvOS top `UITabBar`
+/// downward into a tab's content so split sidebar views can redirect focus
+/// into their left rail instead of dropping into the right-hand content pane.
+struct TopBarEntryFocusObserver: UIViewRepresentable {
+    let isEnabled: Bool
+    let onEnterFromTopBar: () -> Void
+
+    static func shouldRedirect(
+        previousIsTabBar: Bool,
+        nextIsTabBar: Bool,
+        hasNextFocusItem: Bool,
+        focusHeading: UIFocusHeading,
+        isEnabled: Bool
+    ) -> Bool {
+        isEnabled
+            && previousIsTabBar
+            && !nextIsTabBar
+            && hasNextFocusItem
+            && focusHeading.contains(.down)
+    }
+
+    func makeUIView(context: Context) -> TopBarEntryFocusObserverView {
+        let view = TopBarEntryFocusObserverView()
+        view.isUserInteractionEnabled = false
+        view.isEnabled = isEnabled
+        view.onEnterFromTopBar = onEnterFromTopBar
+        return view
+    }
+
+    func updateUIView(_ uiView: TopBarEntryFocusObserverView, context: Context) {
+        uiView.isEnabled = isEnabled
+        uiView.onEnterFromTopBar = onEnterFromTopBar
+        uiView.syncObserver()
+    }
+}
+
+final class TopBarEntryFocusObserverView: UIView {
+    var isEnabled = false
+    var onEnterFromTopBar: (() -> Void)?
+    private var focusObserver: NSObjectProtocol?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncObserver()
+    }
+
+    deinit {
+        stopObserving()
+    }
+
+    func syncObserver() {
+        if isEnabled, window != nil {
+            guard focusObserver == nil else { return }
+            focusObserver = NotificationCenter.default.addObserver(
+                forName: UIFocusSystem.didUpdateNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                let context = note.userInfo?[UIFocusSystem.focusUpdateContextUserInfoKey] as? UIFocusUpdateContext
+                MainActor.assumeIsolated {
+                    self?.handleFocusUpdate(context)
+                }
+            }
+        } else {
+            stopObserving()
+        }
+    }
+
+    private func stopObserving() {
+        if let focusObserver {
+            NotificationCenter.default.removeObserver(focusObserver)
+            self.focusObserver = nil
+        }
+    }
+
+    private func handleFocusUpdate(_ context: UIFocusUpdateContext?) {
+        guard isEnabled,
+              window?.isKeyWindow == true,
+              let context,
+              TopBarEntryFocusObserver.shouldRedirect(
+                  previousIsTabBar: Self.isInsideTabBar(context.previouslyFocusedItem),
+                  nextIsTabBar: Self.isInsideTabBar(context.nextFocusedItem),
+                  hasNextFocusItem: context.nextFocusedItem != nil,
+                  focusHeading: context.focusHeading,
+                  isEnabled: isEnabled
+              ) else { return }
+        onEnterFromTopBar?()
+    }
+
+    private static func isInsideTabBar(_ item: UIFocusItem?) -> Bool {
+        var env: UIFocusEnvironment? = item
+        while let current = env {
+            if current is UITabBar { return true }
+            env = current.parentFocusEnvironment
+        }
+        return false
+    }
+}

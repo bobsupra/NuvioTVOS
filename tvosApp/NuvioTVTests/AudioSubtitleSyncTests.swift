@@ -162,4 +162,270 @@ final class AudioSubtitleSyncTests: XCTestCase {
         XCTAssertFalse(AudioSyncGap.isClear(at: 13, shown: shown, from: 0, to: 1.5))
         XCTAssertTrue(AudioSyncGap.isClear(at: 16, shown: shown, from: 0, to: 0.5))
     }
+
+    func testProvisionalEarlyEstimateAppliesAfterTwoAgreeingHitsAndConfirms() {
+        var tracker = AudioShiftTracker()
+        let prov1 = AudioSyncEstimate(
+            shift: 1.8, standout: 6.0, rival: 0.5, halvesApart: 0.2,
+            lines: 6, heard: 25, speech: 0.4, isProvisional: true)
+        let prov2 = AudioSyncEstimate(
+            shift: 2.0, standout: 6.5, rival: 0.45, halvesApart: 0.2,
+            lines: 6, heard: 28, speech: 0.4, isProvisional: true)
+        XCTAssertEqual(tracker.take(prov1), .hold)
+        XCTAssertEqual(tracker.take(prov2), .apply(2.0))
+        tracker.didApply(2.0, provisional: true)
+        XCTAssertTrue(tracker.appliedIsProvisional)
+
+        // Confirmed estimate agreeing within 0.3 s clears provisional flag without jumping.
+        let confirm = AudioSyncEstimate(
+            shift: 2.1, standout: 8.0, rival: 0.4, halvesApart: 0.05,
+            lines: 20, heard: 45, speech: 0.4, isProvisional: false)
+        XCTAssertEqual(tracker.take(confirm), .keep)
+        XCTAssertFalse(tracker.appliedIsProvisional)
+    }
+
+    func testWideFiftyFiveSecondShiftIsFound() throws {
+        let subtitle = lines(seed: 42)
+        let (levels, first) = window(soundtrack(subtitle, shift: 55.0))
+        let estimate = try XCTUnwrap(AudioSubtitleSync.estimate(levels: levels, firstFrame: first, lines: subtitle))
+        XCTAssertEqual(estimate.shift, 55.1, accuracy: 0.2)
+        XCTAssertTrue(estimate.isSure, estimate.doubt ?? "")
+    }
+
+    func testFPSScaleSearchDetectsPALSpeedup() throws {
+        // Generate 90 dialogue lines around 1000 s so a 25/23.976 scale change shifts significantly
+        // across the 150 s window (~6.4 s drift, breaking unit-scale match).
+        var numbers = Numbers(state: 99)
+        var t = 900.0
+        var target: [ClosedRange<Double>] = []
+        for i in 0..<70 {
+            let gap = i % 9 == 8 ? 5.0 : 0.6 + 2.2 * numbers.next()
+            let len = 1.2 + 2.4 * numbers.next()
+            t += gap
+            target.append(t...(t + len))
+            t += len
+        }
+        let scale = 25.0 / 23.976
+        let scaledLines = target.map { ($0.lowerBound * scale)...($0.upperBound * scale) }
+        let full = soundtrack(scaledLines, shift: 0.0, seconds: 1400)
+        let startSec = 1000.0
+        let first = Int(startSec * 50)
+        let slice = Array(full[first..<(first + 7500)])
+        let estimate = try XCTUnwrap(AudioSubtitleSync.estimate(
+            levels: slice, firstFrame: first, lines: target, allowScaleSearch: true))
+        XCTAssertEqual(estimate.scale, scale, accuracy: 0.001)
+        XCTAssertTrue(estimate.isSure, estimate.doubt ?? "")
+    }
+
+    // MARK: ASR Word-Anchor Sync
+
+    func testTextCuesParseSRTAndASSAndSkipPureSDH() {
+        let srt = """
+        1
+        00:00:01,000 --> 00:00:03,000
+        [door slams]
+
+        2
+        00:00:05,000 --> 00:00:07,500
+        <i>Commander, prepare the shuttle.</i>
+        """
+        let srtCues = SubtitleTiming.textCues(in: srt, format: .srt)
+        XCTAssertEqual(srtCues.count, 1)
+        XCTAssertEqual(srtCues[0].start, 5.0, accuracy: 0.001)
+        XCTAssertEqual(srtCues[0].text, "<i>Commander, prepare the shuttle.</i>")
+
+        let ass = """
+        [Events]
+        Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+        Dialogue: 0,0:00:10.00,0:00:12.00,Default,,0,0,0,,{\\an8}Launching in three seconds.
+        Dialogue: 0,0:00:14.00,0:00:15.00,Signs,,0,0,0,,CAUTION
+        """
+        let assCues = SubtitleTiming.textCues(in: ass, format: .ass)
+        XCTAssertEqual(assCues.count, 1)
+        XCTAssertEqual(assCues[0].text, "Launching in three seconds.")
+    }
+
+    func testWordAnchorMatcherFindsConfidentOffsetAndRejectsWrongTranscript() throws {
+        let cues: [(start: Double, end: Double, text: String)] = [
+            (10.0, 13.0, "Commander prepare the hyperdrive engines now"),
+            (20.0, 23.0, "Atmospheric pressure dropping across sector seven"),
+            (32.0, 35.0, "Evacuate all personnel before detonation occurs"),
+            (45.0, 48.0, "Navigation telemetry confirms orbital insertion"),
+        ]
+        let matcher = WordAnchorMatcher(cues: cues)
+        let shift = 4.25
+        let heard: [HeardWordAnchor] = [
+            HeardWordAnchor(time: 10.0 + shift, text: "Commander", segment: 0),
+            HeardWordAnchor(time: 10.5 + shift, text: "prepare", segment: 0),
+            HeardWordAnchor(time: 11.5 + shift, text: "hyperdrive", segment: 0),
+            HeardWordAnchor(time: 20.0 + shift, text: "Atmospheric", segment: 1),
+            HeardWordAnchor(time: 20.6 + shift, text: "pressure", segment: 1),
+            HeardWordAnchor(time: 32.0 + shift, text: "Evacuate", segment: 2),
+            HeardWordAnchor(time: 32.7 + shift, text: "personnel", segment: 2),
+            HeardWordAnchor(time: 45.0 + shift, text: "Navigation", segment: 3),
+            HeardWordAnchor(time: 45.6 + shift, text: "telemetry", segment: 3),
+        ]
+        let fit = try XCTUnwrap(matcher.fit(heard: heard))
+        XCTAssertTrue(fit.isConfident)
+        XCTAssertEqual(fit.scale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(fit.shift, shift, accuracy: 0.25)
+
+        let unrelated: [HeardWordAnchor] = [
+            HeardWordAnchor(time: 10, text: "breakfast", segment: 0),
+            HeardWordAnchor(time: 20, text: "pancakes", segment: 1),
+            HeardWordAnchor(time: 30, text: "blueberry", segment: 2),
+        ]
+        XCTAssertNil(matcher.fit(heard: unrelated))
+    }
+
+    func testWordAnchorMatcherDetectsPALSpeedupAcrossLongSpan() throws {
+        let cues: [(start: Double, end: Double, text: String)] = [
+            (100.0, 102.0, "Alpha bravo charlie"),
+            (220.0, 222.0, "Delta echo foxtrot"),
+            (360.0, 362.0, "Golf hotel india"),
+            (500.0, 502.0, "Juliett kilo lima"),
+            (640.0, 642.0, "Mike november oscar"),
+            (780.0, 782.0, "Papa quebec romeo"),
+        ]
+        let matcher = WordAnchorMatcher(cues: cues)
+        let scale = 25.0 / 23.976
+        var heard: [HeardWordAnchor] = []
+        for (seg, cue) in cues.enumerated() {
+            let words = cue.text.split(separator: " ").map(String.init)
+            let dur = cue.end - cue.start
+            for (k, w) in words.enumerated() {
+                let subTime = cue.start + dur * Double(k) / Double(words.count)
+                heard.append(HeardWordAnchor(time: subTime * scale + 2.0, text: w, segment: seg))
+            }
+        }
+        let fit = try XCTUnwrap(matcher.fit(heard: heard))
+        XCTAssertTrue(fit.isConfident)
+        XCTAssertEqual(fit.scale, scale, accuracy: 0.001)
+        XCTAssertEqual(fit.shift, 2.0, accuracy: 0.3)
+    }
+
+    func testHeardWordAnchorSegmentsBySilenceGap() {
+        let spoken: [SpokenWord] = [
+            SpokenWord(text: "Hello", start: 1.0, end: 1.4, confidence: 1.0),
+            SpokenWord(text: "world", start: 1.5, end: 1.9, confidence: 1.0),
+            SpokenWord(text: "again", start: 3.5, end: 4.0, confidence: 1.0),
+        ]
+        let anchors = HeardWordAnchor.from(spokenWords: spoken)
+        XCTAssertEqual(anchors.map(\.segment), [0, 0, 1])
+    }
+
+    func testSubtitleASRBridgeCombinesTargetAndEnglishFit() throws {
+        let englishRef = lines(seed: 42).map { SubtitleTimingCue(start: $0.lowerBound, end: $0.upperBound) }
+        // Foreign target is shifted +3.0 s relative to English reference.
+        let foreignTarget = englishRef.map { SubtitleTimingCue(start: $0.start + 3.0, end: $0.end + 3.0) }
+        // English reference is shifted +2.0 s relative to audio.
+        let englishFit = WordAnchorFit(
+            scale: 1.0, shift: 2.0, score: 8.0, segments: 5, runnerUp: 0.5, span: 120.0, anchorTime: 60.0)
+        let combined = try XCTUnwrap(SubtitleASRBridge.combine(
+            targetCues: foreignTarget,
+            englishReferenceCues: englishRef,
+            englishFit: englishFit))
+        // Target -> English is -3.0, English -> Audio is +2.0 => Target -> Audio is -1.0.
+        XCTAssertEqual(combined.scale, 1.0, accuracy: 0.001)
+        XCTAssertEqual(combined.offset, -1.0, accuracy: 0.2)
+    }
+
+    func testAlignAgainstLiveReferenceMatchesPartialTranscriptAndRejectsShortSpan() throws {
+        // Realistic irregular dialogue cues across a full film/episode.
+        var numbers = Numbers(state: 314)
+        var t = 10.0
+        var full: [SubtitleTimingCue] = []
+        for i in 0..<250 {
+            let gap = i % 7 == 6 ? 5.5 : 0.4 + 3.2 * numbers.next()
+            let len = 1.1 + 2.8 * numbers.next()
+            t += gap
+            full.append(SubtitleTimingCue(start: t, end: t + len))
+            t += len
+        }
+        // Live Generated English cues heard over ~140 s (30 lines) on the audio clock (+3.2 s later).
+        let generatedSlice = full[20..<50].map {
+            SubtitleTimingCue(start: $0.start + 3.2, end: $0.end + 3.2)
+        }
+        let result = try XCTUnwrap(SubtitleASRBridge.alignAgainstLiveReference(
+            targetCues: full,
+            generatedCues: generatedSlice))
+        XCTAssertEqual(result.mapping.offset, 3.2, accuracy: 0.2)
+        XCTAssertGreaterThanOrEqual(result.fit.coverage, 0.80)
+
+        // Too-short span (< 60 s) should not align yet.
+        let tooShort = (0..<22).map { i in
+            SubtitleTimingCue(start: 10.0 + Double(i) * 2.0, end: 11.5 + Double(i) * 2.0)
+        }
+        XCTAssertNil(SubtitleASRBridge.alignAgainstLiveReference(targetCues: full, generatedCues: tooShort))
+    }
+
+    // MARK: Silero VAD v5
+
+    func testSileroVadLoadsBundledWeightsAndProducesValidProbabilities() throws {
+        let weights = try XCTUnwrap(SileroVadWeights.bundled(), "silero_vad_v5_16k.bin should be bundled")
+        let vad = SileroVad(weights: weights)
+        let silence = [Float](repeating: 0, count: SileroVad.chunkSamples)
+        let silenceProb = silence.withUnsafeBufferPointer { vad.process($0) }
+        XCTAssertGreaterThanOrEqual(silenceProb, 0)
+        XCTAssertLessThanOrEqual(silenceProb, 1)
+        XCTAssertLessThan(silenceProb, 0.5, "silence should have low speech probability")
+
+        // Repeated calls should remain finite and bounded.
+        let loudTone = (0..<SileroVad.chunkSamples).map { Float(0.3 * sin(2 * .pi * 440 * Double($0) / 16_000)) }
+        let toneProb = loudTone.withUnsafeBufferPointer { vad.process($0) }
+        XCTAssertTrue(toneProb.isFinite)
+        XCTAssertGreaterThanOrEqual(toneProb, 0)
+        XCTAssertLessThanOrEqual(toneProb, 1)
+    }
+
+    func testSileroVadMeterDownsamples48kHzAndMapsTo50HzGrid() throws {
+        let weights = try XCTUnwrap(SileroVadWeights.bundled())
+        let meter = SileroVadMeter(weights: weights, sampleRate: 48_000)
+        let samples = [Float](repeating: 0, count: 48_000) // 1 s at 48 kHz
+        let frames = samples.withUnsafeBufferPointer { meter.add($0, at: 10.0, discontinuity: true) }
+        XCTAssertFalse(frames.isEmpty, "1 s of audio should emit VAD frames after warmup")
+        XCTAssertTrue(frames.allSatisfy { $0.frame >= 500 && $0.probability >= 0 && $0.probability <= 1 })
+    }
+
+    func testEstimateWorksDirectlyOnVadProbabilities() throws {
+        let subtitle = lines(seed: 42)
+        let count = 7500
+        let first = 3250
+        let shift = 3.4
+        var probs = [Float](repeating: 0.05, count: count)
+        for line in subtitle {
+            let s = Int(((line.lowerBound + shift) * 50).rounded()) - first
+            let e = Int(((line.upperBound + shift) * 50).rounded()) - first
+            guard max(s, 0) < min(e, count) else { continue }
+            for i in max(s, 0)..<min(e, count) { probs[i] = 0.92 }
+        }
+        let estimate = try XCTUnwrap(AudioSubtitleSync.estimate(
+            levels: probs, firstFrame: first, lines: subtitle, isProbability: true))
+        XCTAssertEqual(estimate.shift, shift, accuracy: 0.15)
+        XCTAssertTrue(estimate.isSure, estimate.doubt ?? "")
+    }
+
+    func testSileroVadSpeechGateSkipsSilenceAndKeepsShortEdges() throws {
+        let gate = try XCTUnwrap(SileroVadSpeechGate.bundled())
+        let silence48k = [Float](repeating: 0, count: 48_000 * 2) // 2 s silence at 48 kHz
+        XCTAssertFalse(gate.containsSpeech(samples: silence48k, sampleRate: 48_000))
+
+        let shortEdge = [Float](repeating: 0, count: 200)
+        XCTAssertTrue(gate.containsSpeech(samples: shortEdge, sampleRate: 16_000), "short edges never dropped")
+    }
+
+    func testFFTCorrelationMatchesDirectConvolution() {
+        var numbers = Numbers(state: 2026)
+        let lo = 100
+        let hi = 900
+        let shifts = 600
+        let lines = (0..<(hi + shifts + 50)).map { _ in Float(numbers.next() - 0.5) }
+        let audio = (0..<hi).map { _ in Float(numbers.next() - 0.5) }
+
+        let fft = AudioSubtitleSync.correlate(lines, audio, from: lo, to: hi, shifts: shifts)
+        let direct = AudioSubtitleSync.correlateDirect(lines, audio, from: lo, to: hi, shifts: shifts)
+        XCTAssertEqual(fft.count, direct.count)
+        let maxDiff = zip(fft, direct).map { abs($0 - $1) }.max() ?? .infinity
+        XCTAssertLessThan(maxDiff, 0.01, "FFT cross-correlation should match direct vDSP_conv (maxDiff=\(maxDiff))")
+    }
 }

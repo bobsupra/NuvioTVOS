@@ -211,6 +211,81 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertEqual(ewaSharp, "EWA Lanczos Sharp · 1280×720 → 3840×2160")
     }
 
+    func testBitstreamPassthroughProgressiveDeinterlaceAndFastVODStartOptions() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdmiBitstreamPassthrough))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.progressiveDeinterlacing))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.fastVODStart))
+
+        // HDMI bitstream passthrough presets
+        let off = AetherPlaybackController.resolvedBitstreamPassthrough(choice: nil)
+        XCTAssertFalse(off.standard)
+        XCTAssertFalse(off.lossless)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "off").standard, false)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "compressed").standard, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "compressed").lossless, false)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "lossless").standard, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "lossless").lossless, true)
+
+        // Progressive-aware deinterlacing defaults on and can be toggled off
+        XCTAssertTrue(AetherPlaybackController.isProgressiveDeinterlacingEnabled(storedValue: nil))
+        XCTAssertTrue(AetherPlaybackController.isProgressiveDeinterlacingEnabled(storedValue: true))
+        XCTAssertFalse(AetherPlaybackController.isProgressiveDeinterlacingEnabled(storedValue: false))
+
+        // Fast VOD start & seeking options
+        XCTAssertTrue(AetherPlaybackController.isFastVODStartEnabled(storedValue: nil))
+        let vodFast = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: true, isLive: false, sequentialOrigin: false
+        )
+        XCTAssertEqual(vodFast.sourceTailPrefetchBytes, 512 * 1024)
+        XCTAssertTrue(vodFast.boundsResumedHeadFetch)
+        XCTAssertEqual(vodFast.vodSegmentDuration, 2.0)
+        XCTAssertTrue(vodFast.vodStartsPromptly)
+
+        let vodSequential = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: true, isLive: false, sequentialOrigin: true
+        )
+        XCTAssertNil(vodSequential.sourceTailPrefetchBytes)
+        XCTAssertTrue(vodSequential.boundsResumedHeadFetch)
+        XCTAssertEqual(vodSequential.vodSegmentDuration, 2.0)
+        XCTAssertTrue(vodSequential.vodStartsPromptly)
+
+        let liveDisabled = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: true, isLive: true, sequentialOrigin: false
+        )
+        XCTAssertNil(liveDisabled.sourceTailPrefetchBytes)
+        XCTAssertFalse(liveDisabled.boundsResumedHeadFetch)
+        XCTAssertNil(liveDisabled.vodSegmentDuration)
+        XCTAssertFalse(liveDisabled.vodStartsPromptly)
+
+        let vodTurnedOff = AetherPlaybackController.resolvedFastVODStartOptions(
+            enabled: false, isLive: false, sequentialOrigin: false
+        )
+        XCTAssertNil(vodTurnedOff.sourceTailPrefetchBytes)
+        XCTAssertFalse(vodTurnedOff.boundsResumedHeadFetch)
+        XCTAssertNil(vodTurnedOff.vodSegmentDuration)
+        XCTAssertFalse(vodTurnedOff.vodStartsPromptly)
+
+        // Debug HUD & Scene Info should surface IEC 61937 bitstream passthrough and specific stream-copy pipelines.
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(
+                .streamCopy,
+                decoder: "EAC3 → receiver (IEC 61937, 48 kHz)"
+            ),
+            "EAC3 → receiver (IEC 61937, 48 kHz)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(
+                .streamCopy,
+                decoder: "Stream-copy (EAC3+JOC Atmos)"
+            ),
+            "Stream-copy (EAC3+JOC Atmos)"
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.audioDeliveryDescription(.streamCopy, decoder: nil),
+            "Stream-copy (fMP4 bitstream preserved)"
+        )
+    }
+
     func testBinauralAudioSettingModesAndAudioShapingPrecedence() {
         XCTAssertEqual(AetherPlaybackController.defaultBinauralMode, "off")
         XCTAssertFalse(AetherPlaybackController.isBinauralAudioEnabled(mode: nil, isHeadphoneRoute: true))

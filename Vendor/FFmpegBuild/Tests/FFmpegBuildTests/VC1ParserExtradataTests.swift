@@ -220,7 +220,7 @@ struct VC1ParserExtradataTests {
 /// `enum AVCodecID` from major 63 (FFmpeg 9, `FF_API_PARSER_CODECID` gone). Swift imports the two as
 /// different parameter types, so overload resolution on the function reference picks whichever one
 /// the headers declare and this file compiles against both. AetherEngine has the same helper.
-private func parserInit(_ codecID: AVCodecID) -> UnsafeMutablePointer<AVCodecParserContext>? {
+func parserInit(_ codecID: AVCodecID) -> UnsafeMutablePointer<AVCodecParserContext>? {
     callParserInit(av_parser_init, codecID)
 }
 

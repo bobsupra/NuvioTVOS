@@ -415,6 +415,25 @@ public struct LibraryView: View {
                         }
 
                         FilterMenu(
+                            label: "\(L10n.string("library_filter_status", fallback: "Status")): \(viewModel.statusFilter?.localizedTitle ?? L10n.string("library_type_all", fallback: "All"))"
+                        ) {
+                            Button { viewModel.statusFilter = nil } label: {
+                                menuItem(
+                                    L10n.string("library_type_all", fallback: "All"),
+                                    selected: viewModel.statusFilter == nil
+                                )
+                            }
+                            ForEach(LibraryListStatus.allCases) { status in
+                                Button { viewModel.statusFilter = status } label: {
+                                    menuItem(
+                                        status.localizedTitle,
+                                        selected: viewModel.statusFilter == status
+                                    )
+                                }
+                            }
+                        }
+
+                        FilterMenu(
                             label: "\(L10n.string("library_filter_genre", fallback: "Genre")): \(viewModel.genreFilter ?? L10n.string("library_type_all", fallback: "All"))"
                         ) {
                             Button { viewModel.genreFilter = nil } label: {
@@ -831,6 +850,18 @@ public struct LibraryView: View {
                                     (overlayRestoreItemID != nil && overlayRestoreItemID != item.id)
                                         || !watchedContextIsCurrent
                                 )
+                                .contextMenu {
+                                    ForEach(LibraryListStatus.available(for: item.contentType)) { status in
+                                        Button {
+                                            viewModel.setStatus(status, for: item)
+                                        } label: {
+                                            Label(
+                                                status.localizedTitle,
+                                                systemImage: viewModel.status(for: item) == status ? "checkmark" : status.symbolName
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

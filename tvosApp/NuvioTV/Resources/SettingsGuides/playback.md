@@ -11,6 +11,7 @@ Where: Settings › Playback. The player, what happens around playback (next epi
 - [Forward Subtitles Externally](setting:tvos_settings_forward_subtitles_externally) (on): sends your preferred add-on subtitles to Infuse or VLC with the stream.
 - [Frame Rate Matching](setting:tvos_settings_frame_rate_matching) (default Always; choices Off, On start/stop, Always): switches the TV's refresh rate to the video's. Apple TV's own Settings › Video and Audio › Match Content › Match Frame Rate must be on too.
 - [Buffer Profile](setting:tvos_settings_buffer_profile) (default Auto; choices Auto, Conservative, Medium, Large, Max, Ultra): how much of the stream is kept ahead. AetherEngine stores stream segments on disk, MPVKit caches packets on disk. Larger helps unstable connections and big files.
+- [Fast VOD Start & Seeking](setting:tvos_settings_fast_vod_start) (on): starts and seeks remote VOD streams sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only).
 - [Audio & Video Processing](setting:tvos_settings_audio_video_processing): opens the processing settings (see the audio and video processing guide).
 - [Generated Subtitles (English)](setting:tvos_settings_generated_subtitles) (off): on-device English speech-to-text subtitles for English audio when the file has no English dialogue track (AetherEngine only; ~230 MB–630 MB download on first use). Choose Standard (110M) or High Accuracy (Ultra) in [Generated Subtitles Model](setting:tvos_settings_generated_subtitles_model) (saved per device).
 
@@ -19,6 +20,7 @@ Where: Settings › Playback. The player, what happens around playback (next epi
 ![Settings › Playback › Playback Behavior › Auto-Play Next Episode](images/playback-playback-behavior-auto-play-next-episode.jpg)
 
 - [Auto-Play Next Episode](setting:tvos_settings_auto_play_next_episode) (on): plays the next episode when one ends; the Next Episode prompt can cancel it.
+- [Still Watching Prompt](setting:tvos_settings_still_watching_prompt) (off): pauses after 3 consecutive auto-played episodes with a 60-second countdown asking whether to continue watching or exit.
 - [Post-Play Recommendations](setting:tvos_settings_post_play_recommendations) (on): at the end of a movie or series, recommendations with trailer previews and quick play.
 - [Show current time](setting:player_show_current_time) (on): the Apple TV's clock in the player while paused.
 - [Show estimated finish time](setting:player_show_finish_time) (on): when the video will end, in the controls.

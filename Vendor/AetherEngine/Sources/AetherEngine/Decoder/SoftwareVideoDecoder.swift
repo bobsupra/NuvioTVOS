@@ -207,13 +207,34 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// applied to the filter there (mutating it mid-stream would need a graph rebuild).
     var deinterlaceConfig = DeinterlaceConfig()
 
-    /// #544: decode on the calling thread with no frame-level threading. Set before .
+    /// True when a GPU stage takes every frame this decoder emits (the upscaler's pipeline). A VideoToolbox
+    /// frame whose format already matches the decoder's own pool then goes out uncopied, marked for
+    /// `PoolFrameCopier`, which copies only the frames the stage passes through. Set before `open`.
+    var handsPoolFramesToStage = false
+    private var loggedPoolHandOver = false
+
+    /// #544: decode on the calling thread with no frame-level threading. Set before `open`; the
+    /// still extractor is the only caller, everything on a playback path wants the parallel default.
     var decodesSingleThreaded = false
 
     /// H.264 and HEVC decode through libavcodec's VideoToolbox hwaccel when the host sets this before
     /// `open`; libavcodec still parses the stream, so captions, timestamps and the deinterlacer stay as
     /// they are, and a stream VideoToolbox refuses is decoded in software. See `LoadOptions.softwarePathHardwareDecode`.
     var prefersVideoToolbox = false
+
+    /// Whether this decoder's frames come from VideoToolbox: the hwaccel opened, and VideoToolbox has
+    /// neither refused the stream's format nor failed its way back to software. True from the open on,
+    /// before the first frame, the way the native path names its decoder at load.
+    var decodesInVideoToolbox: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return videoToolboxParameters != nil && !videoToolboxChoice.refused && reportedVideoToolboxDecodes != false
+    }
+
+    /// Sodalite#276: fires when `decodesInVideoToolbox` turns out different from what was last reported
+    /// (the first hardware frame, a refused format, the fallback to software), so Stats for Nerds follows
+    /// the decode instead of the open. Runs on the decode thread with the decoder's lock held: hop, never block.
+    var onVideoToolboxDecodeChange: (@Sendable (Bool) -> Void)?
 
     /// H.264 4:2:2 / 4:4:4 stays on the CPU where the routing sends it to this path because the hardware
     /// decoder is too slow to show it (`VideoRoutingPolicy.nativeRendersNon420H264`): the hwaccel would
@@ -257,6 +278,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private var videoToolboxFrames = 0
     private var videoToolboxFailures = 0
     private var loggedVideoToolboxRefusal = false
+    private var reportedVideoToolboxDecodes: Bool?
     private var hardwareTransferFrame: UnsafeMutablePointer<AVFrame>?
 
     private static let choosesVideoToolbox: @convention(c) (UnsafeMutablePointer<AVCodecContext>?, UnsafePointer<AVPixelFormat>?) -> AVPixelFormat = { ctx, fmts in
@@ -547,8 +569,15 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         videoToolboxFrames = 0
         videoToolboxFailures = 0
         loggedVideoToolboxRefusal = false
+        reportedVideoToolboxDecodes = nil
         videoToolboxChoice.chosen = false
         videoToolboxChoice.refused = false
+    }
+
+    private func reportVideoToolboxDecodes(_ decodes: Bool) {
+        guard reportedVideoToolboxDecodes != decodes else { return }
+        reportedVideoToolboxDecodes = decodes
+        onVideoToolboxDecodeChange?(decodes)
     }
 
     private func leaveVideoToolboxIfItFails() {
@@ -562,6 +591,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         avcodec_free_context(&codecContext)
         codecContext = software
         releaseVideoToolbox()
+        reportVideoToolboxDecodes(false)
         EngineLog.emit("[SWDecoder] VideoToolbox failed \(videoToolboxFailures) packets before its first frame; "
                        + "libavcodec decodes in software from the next keyframe", category: .swPlayback)
     }
@@ -576,15 +606,19 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         guard videoToolboxParameters != nil else { return }
         if f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
             videoToolboxFrames += 1
+            reportVideoToolboxDecodes(true)
             if videoToolboxFrames == 1 {
                 EngineLog.emit("[SWDecoder] VideoToolbox decodes: first hardware frame \(f.pointee.width)x\(f.pointee.height)",
                                category: .swPlayback)
             }
-        } else if !loggedVideoToolboxRefusal {
-            loggedVideoToolboxRefusal = true
-            EngineLog.emit("[SWDecoder] VideoToolbox refused \(f.pointee.width)x\(f.pointee.height) "
-                           + "\(av_get_pix_fmt_name(AVPixelFormat(rawValue: f.pointee.format)).map { String(cString: $0) } ?? "?"); "
-                           + "libavcodec decodes in software", category: .swPlayback)
+        } else {
+            reportVideoToolboxDecodes(false)
+            if !loggedVideoToolboxRefusal {
+                loggedVideoToolboxRefusal = true
+                EngineLog.emit("[SWDecoder] VideoToolbox refused \(f.pointee.width)x\(f.pointee.height) "
+                               + "\(av_get_pix_fmt_name(AVPixelFormat(rawValue: f.pointee.format)).map { String(cString: $0) } ?? "?"); "
+                               + "libavcodec decodes in software", category: .swPlayback)
+            }
         }
     }
 
@@ -656,7 +690,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if let epoch, epoch != _feedEpoch { lock.unlock(); return }
         guard let ctx = codecContext else { lock.unlock(); return }
         performance.videoPacketCalls &+= 1
-        var decodeStarted = DispatchTime.now().uptimeNanoseconds
+        let decodeStarted = DispatchTime.now().uptimeNanoseconds
         var sendRet = avcodec_send_packet(ctx, packet)
         let sendElapsed = DispatchTime.now().uptimeNanoseconds - decodeStarted
         performance.videoDecodeNanoseconds &+= sendElapsed
@@ -899,6 +933,10 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
 
         let pixelBuffer: CVPixelBuffer
+        // A graph frame handed over uncopied: its hold is parked until the stage takes it in `submit`, and
+        // whatever no stage took is dropped once delivery returned.
+        var parkedHold: CVPixelBuffer?
+        defer { if let parkedHold { _ = PoolFrameCopier.takeHold(for: parkedHold) } }
         if f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
             // Hardware deinterlace path: the frame wraps a CVPixelBuffer from FFmpeg's
             // VideoToolbox hwframes pool (data[3]). Do NOT hand that buffer to the display
@@ -910,7 +948,28 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             guard let raw = f.pointee.data.3 else { return }
             let src = Unmanaged<CVPixelBuffer>.fromOpaque(UnsafeRawPointer(raw)).takeUnretainedValue()
             let transferStart = fromGraph ? DispatchTime.now().uptimeNanoseconds : 0
-            let transferred = transferToOwnPool(src)
+            // A graph frame is handed over only with a reference to it that the stage keeps: FFmpeg's pool
+            // reuses the buffer as soon as the last one goes, and `emitFilteredFramesLocked` unrefs `f`
+            // right after this returns.
+            let srcFormat = CVPixelBufferGetPixelFormatType(src)
+            let ownFormat = OutputFormat(tenBit: use10Bit, fullRange: false).pixelFormatType
+            let graphHold = handsPoolFramesToStage && fromGraph && srcFormat == ownFormat
+                ? HeldFrame(cloning: f) : nil
+            let handsOver = Self.handsOverUncopied(
+                stageFollows: handsPoolFramesToStage, fromGraph: fromGraph, graphFrameHeld: graphHold != nil,
+                format: srcFormat, ownFormat: ownFormat)
+            if handsOver {
+                if let graphHold {
+                    PoolFrameCopier.hold(graphHold, for: src)
+                    parkedHold = src
+                }
+                PoolFrameCopier.mark(src)
+                if !loggedPoolHandOver {
+                    loggedPoolHandOver = true
+                    EngineLog.emit("[SWDecoder] VideoToolbox frames go to the stage without the pool copy", category: .swPlayback)
+                }
+            }
+            let transferred = handsOver ? src : transferToOwnPool(src)
             if fromGraph { deinterlaceTiming.addTransfer(ms: Self.elapsedMs(since: transferStart)) }
             if let copied = transferred {
                 pixelBuffer = copied
@@ -1155,6 +1214,19 @@ loggedOutputFormat = nil
     /// GPU-side copy of a hw-deinterlace filter frame into a buffer from our own pool.
     /// Returns nil when the session or pool cannot be created or the transfer fails; the
     /// caller then passes the filter's buffer through as a last resort.
+    /// AE#1266: whether a VideoToolbox frame goes to the stage without the copy into our pool. A stage
+    /// reads the buffer and writes its own pool, so the copy is only needed for a frame it passes through,
+    /// and only a frame already in our format is handed over (the copy also converts range and depth).
+    /// A frame from the deinterlace graph only with `graphFrameHeld`: its buffers come from FFmpeg's
+    /// hwframes pool, an `AVBufferPool` that hands the same `CVPixelBuffer` to the next field as soon as
+    /// the last `AVFrame` reference goes, whatever retains the buffer itself, so without a held reference
+    /// the stage would read the next field's pixels. A decoder output wraps the session's own buffer, which
+    /// is only reused once nothing retains it.
+    static func handsOverUncopied(stageFollows: Bool, fromGraph: Bool, graphFrameHeld: Bool,
+                                  format: OSType, ownFormat: OSType) -> Bool {
+        stageFollows && (!fromGraph || graphFrameHeld) && format == ownFormat
+    }
+
     private func transferToOwnPool(_ src: CVPixelBuffer) -> CVPixelBuffer? {
         if transferSession == nil {
             var session: VTPixelTransferSession?

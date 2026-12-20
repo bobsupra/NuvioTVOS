@@ -2,8 +2,13 @@ import Foundation
 import MediaPlayer
 
 /// Values copied out of MediaPlayer callbacks before crossing to the main actor.
-enum PlayerRemoteIntent: Sendable {
+enum PlayerRemoteIntent: Sendable, Equatable {
     case play, pause, toggle, position(Double), skip(Double)
+
+    func resolvingPauseAsPlay(_ pauseCommandMeansPlay: Bool) -> Self {
+        if case .pause = self, pauseCommandMeansPlay { return .play }
+        return self
+    }
 
     static func skipInterval(_ interval: Double, isForward: Bool) -> Self? {
         guard interval.isFinite, interval >= 0 else { return nil }

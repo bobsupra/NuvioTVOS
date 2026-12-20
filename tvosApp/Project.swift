@@ -49,8 +49,8 @@ let signingXCConfig: Path = .relativeToManifest("Configurations/Signing.xcconfig
 // MARK: - Shared values
 
 let bundleID = "com.pyksel.nuviotvos"
-let marketingVersion = "3.5.8"
-let projectVersion = "89"
+let marketingVersion = "3.5.9"
+let projectVersion = "90"
 // LibTrueHD 3.0.0 requires tvOS 18; APAC rendering itself is gated to tvOS 26+.
 let tvOSDeployment = "18.0"
 
@@ -103,7 +103,8 @@ let debugSettings: SettingsDictionary = [
 ]
 
 let releaseSettings: SettingsDictionary = [
-    "COPY_PHASE_STRIP": "YES",
+    // Avoid running strip on already-signed embedded frameworks and TopShelf.appex during copy phases.
+    "COPY_PHASE_STRIP": "NO",
     "ENABLE_NS_ASSERTIONS": "NO",
     "MTL_ENABLE_DEBUG_INFO": "NO",
     "VALIDATE_PRODUCT": "YES",
@@ -163,6 +164,8 @@ let appTarget: Target = .target(
         "NuvioTV/Resources/SceneModels/YuNet.mlpackage",
         "NuvioTV/Resources/SceneModels/SFace-LICENSE.txt",
         "NuvioTV/Resources/SceneModels/YuNet-LICENSE.txt",
+        // Silero VAD v5 (16 kHz, float16, MIT License) for AudioSubtitleSync speech detection.
+        "NuvioTV/Resources/silero_vad_v5_16k.bin",
         // AIOStreams in Nuvio (AIOStreamsHost): the installer and starter, as a
         // folder. AIOStreams itself is downloaded from its official image.
         .folderReference(path: "NuvioTV/AIOInstaller"),

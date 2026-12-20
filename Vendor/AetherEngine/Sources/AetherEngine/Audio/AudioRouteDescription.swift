@@ -37,7 +37,136 @@ enum AudioRouteDescription {
         #endif
     }
 
+    /// AE#1287: every route read for a log line runs here, never on the main actor. The session
+    /// getters are synchronous XPC calls to the audio server, and right after a load (or a return to
+    /// the foreground) the HDMI or AirPlay route is renegotiating and the server takes 2 to 5 s to
+    /// answer. Field hang reports caught the main thread blocked in `current()` that long. Serial, so
+    /// one read is outstanding at a time and the lines keep their order.
+    static let readQueue = DispatchQueue(label: "com.aetherengine.audioroute.read", qos: .utility)
+
+    /// Reads the route on `readQueue` and logs the line `line` builds from it. Returns at once.
+    static func log(
+        category: EngineLog.Category,
+        read: @escaping @Sendable () -> String? = { current() },
+        _ line: @escaping @Sendable (String) -> String
+    ) {
+        readQueue.async {
+            guard let route = read() else { return }
+            EngineLog.emit(line(route), category: category)
+        }
+    }
+
+    /// AE#1287: the route as the engine's playback decisions need it, read on `readQueue` and kept in
+    /// memory, so a decision on the main actor or under a lock never waits on the audio server. The
+    /// shared cache starts observing route changes on its first `refresh()` and re-reads on each, then
+    /// posts `didRefresh` on the main queue. Its users: `AtmosOutputActivator` (the ports) and the
+    /// renderer's clock start in `AudioOutput` (the output latency).
+    static let routeCache = RouteCache()
+
+    final class RouteCache: @unchecked Sendable {
+        /// Posted on the main queue after a read landed, with the cache as the object.
+        static let didRefresh = Notification.Name("AetherEngine.AudioRouteDescription.RouteCache.didRefresh")
+
+        private let readPorts: @Sendable () -> [String]
+        private let readLatency: @Sendable () -> Double?
+        private let observesRouteChanges: Bool
+        private let lock = NSLock()
+        private var ports: [String]?
+        private var latency: Double?
+        /// Bumped by `storeOutputLatency`: a read queued before it must not land over the value it stored.
+        private var latencyEpoch: UInt64 = 0
+        private var observing = false
+
+        init(readPorts: @escaping @Sendable () -> [String] = RouteCache.sessionPorts,
+             readLatency: @escaping @Sendable () -> Double? = RouteCache.sessionLatency,
+             observesRouteChanges: Bool = true) {
+            self.readPorts = readPorts
+            self.readLatency = readLatency
+            self.observesRouteChanges = observesRouteChanges
+        }
+
+        /// The output port types as last read, nil before the first read landed.
+        var outputPortTypes: [String]? { lock.withLock { ports } }
+
+        /// The output latency in seconds as last read or stored, nil before either.
+        var outputLatency: Double? { lock.withLock { latency } }
+
+        /// For a caller that is already off the main actor and has just read the session, the way
+        /// `applyRendererAudioSession` reads it right after activation.
+        func storeOutputLatency(_ seconds: Double) {
+            lock.withLock {
+                latency = seconds
+                latencyEpoch &+= 1
+            }
+        }
+
+        /// Reads the route on `readQueue`, posts `didRefresh`, then calls `then` on the main queue.
+        func refresh(then: (@MainActor @Sendable () -> Void)? = nil) {
+            let install = observesRouteChanges && lock.withLock {
+                defer { observing = true }
+                return !observing
+            }
+            #if os(iOS) || os(tvOS)
+            if install {
+                _ = NotificationCenter.default.addObserver(
+                    forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
+                ) { [weak self] _ in self?.refresh() }
+            }
+            #else
+            _ = install
+            #endif
+            let epoch = lock.withLock { latencyEpoch }
+            readQueue.async { [self] in
+                let ports = readPorts()
+                let latency = readLatency()
+                lock.withLock {
+                    self.ports = ports
+                    if latencyEpoch == epoch, let latency { self.latency = latency }
+                }
+                // `main.async`, not a Task: landings keep the order of their reads.
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: Self.didRefresh, object: self)
+                    if let then { MainActor.assumeIsolated(then) }
+                }
+            }
+        }
+
+        static let sessionPorts: @Sendable () -> [String] = {
+            #if os(iOS) || os(tvOS)
+            AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+            #else
+            []
+            #endif
+        }
+
+        static let sessionLatency: @Sendable () -> Double? = {
+            #if os(iOS) || os(tvOS)
+            AVAudioSession.sharedInstance().outputLatency
+            #else
+            0
+            #endif
+        }
+    }
+
     #if os(iOS) || os(tvOS)
+    /// The channel counts the native host's downmix warnings compare a track against.
+    struct Channels: Sendable {
+        /// The first port's channel count or the session's output count, whichever is larger.
+        let current: Int
+        let maximum: Int
+    }
+
+    /// `Channels`, read on `readQueue` (AE#1287).
+    static func channels() async -> Channels {
+        await AVFoundationOffMain.read((), on: readQueue) { _ in
+            let session = AVAudioSession.sharedInstance()
+            return Channels(
+                current: max(session.currentRoute.outputs.first?.channels?.count ?? 0,
+                             session.outputNumberOfChannels),
+                maximum: session.maximumOutputNumberOfChannels)
+        }
+    }
+
     private static func portDescription(_ port: AVAudioSessionPortDescription) -> String {
         var fields = ["ch=\(port.channels?.count ?? -1)"]
         if let labels = port.channels?.map(\.channelLabel), !labels.isEmpty {
@@ -72,16 +201,15 @@ enum AudioRouteDescription {
         _ = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: session, queue: nil
         ) { note in
+            // `queue: nil` runs this on the posting thread, which can be main (AE#1287): read on `readQueue`.
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).map(String.init) ?? "?"
-            guard let route = current() else { return }
-            EngineLog.emit("[AetherEngine] audioRoute changed reason=\(reason) \(route)", category: .engine)
+            AudioRouteDescription.log(category: .engine) { "[AetherEngine] audioRoute changed reason=\(reason) \($0)" }
         }
         for (name, what) in [(AVAudioSession.renderingModeChangeNotification, "rendering mode"),
                              (AVAudioSession.renderingCapabilitiesChangeNotification, "rendering capabilities"),
                              (AVAudioSession.spatialPlaybackCapabilitiesChangedNotification, "spatial playback")] {
             _ = NotificationCenter.default.addObserver(forName: name, object: session, queue: nil) { _ in
-                guard let route = current() else { return }
-                EngineLog.emit("[AetherEngine] audioRoute \(what) changed \(route)", category: .engine)
+                AudioRouteDescription.log(category: .engine) { "[AetherEngine] audioRoute \(what) changed \($0)" }
             }
         }
     }()

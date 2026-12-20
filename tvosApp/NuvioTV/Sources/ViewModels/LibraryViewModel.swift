@@ -28,6 +28,8 @@ public class LibraryViewModel: ObservableObject {
     @Published public var groupOption: GroupOption = .none
     @Published public var contentTypeFilter: String?
     @Published public var genreFilter: String?
+    @Published public var statusFilter: LibraryListStatus?
+    @Published private(set) var statusMap: [String: LibraryListStatus] = LibraryStore.statusMap()
     @Published private(set) var mdbListLists: [MdbListUserList] = []
     @Published private(set) var selectedMdbListListID: Int?
     @Published private(set) var displayedWatchedContext: LibraryWatchedContext?
@@ -297,6 +299,7 @@ public class LibraryViewModel: ObservableObject {
         displayedSource = source
         displayedWatchedContext = watchedContext
         self.items = items
+        self.statusMap = LibraryStore.statusMap(forProfileId: watchedContext.profileId)
         validateFilters()
         return true
     }
@@ -895,12 +898,23 @@ public class LibraryViewModel: ObservableObject {
         }
     }
     
+    public func status(for item: StremioMeta) -> LibraryListStatus {
+        statusMap[item.id] ?? .planToWatch
+    }
+
+    public func setStatus(_ status: LibraryListStatus, for item: StremioMeta) {
+        LibraryStore.setStatus(status, for: item.asNuvioMeta)
+        statusMap[item.id] = status
+        itemsRevision &+= 1
+    }
+
     private struct GroupedItemsKey: Equatable {
         let itemsRevision: UInt64
         let sortOption: SortOption
         let groupOption: GroupOption
         let contentTypeFilter: String?
         let genreFilter: String?
+        let statusFilter: LibraryListStatus?
     }
 
     /// The library filtered, sorted and grouped for the grid.
@@ -914,7 +928,8 @@ public class LibraryViewModel: ObservableObject {
             sortOption: sortOption,
             groupOption: groupOption,
             contentTypeFilter: contentTypeFilter,
-            genreFilter: genreFilter
+            genreFilter: genreFilter,
+            statusFilter: statusFilter
         )
         if let memo = groupedItemsMemo, memo.key == key { return memo.value }
         let value = computeSortedAndGroupedItems()
@@ -930,7 +945,8 @@ public class LibraryViewModel: ObservableObject {
             let matchesGenre = genreFilter == nil || item.genres?.contains(where: {
                 $0.caseInsensitiveCompare(genreFilter ?? "") == .orderedSame
             }) == true
-            return matchesType && matchesGenre
+            let matchesStatus = statusFilter == nil || (statusMap[item.id] ?? .planToWatch) == statusFilter
+            return matchesType && matchesGenre && matchesStatus
         }
 
         let sorted: [StremioMeta]

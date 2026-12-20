@@ -4252,6 +4252,51 @@ struct ContentView: View {
     /// returning a ready-to-play stream. Used both to advance to the next episode
     /// and to reload a fresh link for the current title when one expires or fails.
     /// `excludingURLs` skips sources already tried this session (failover).
+    /// Returns true when a stream matches the preferred binge group and is eligible
+    /// for automatic selection, letting `collectStreams` return before slower add-ons finish.
+    nonisolated static func streamMatchesPreferredBingeGroup(
+        _ stream: NuvioStream,
+        preferredBingeGroup: String,
+        episodeTarget: StreamEpisodeTarget?,
+        includeDebridOrTorrent: Bool,
+        cachedOnly: Bool,
+        excludingURLs: Set<String> = []
+    ) -> Bool {
+        guard !stream.isNotPlayable else { return false }
+        let target = preferredBingeGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return false }
+        guard let candidateGroup = (stream.bingeGroup ?? StreamQualityTags.syntheticBingeGroup(for: stream))?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              candidateGroup.caseInsensitiveCompare(target) == .orderedSame else {
+            return false
+        }
+        if let episodeTarget,
+           episodeTarget.match(filename: stream.filename ?? "") == .mismatch {
+            return false
+        }
+        if let urlString = stream.directURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !urlString.isEmpty {
+            if excludingURLs.contains(urlString)
+                || UsenetEngineManager.isExcluded(sourceURL: urlString, excludedPlaybackURLs: excludingURLs) {
+                return false
+            }
+            if let episodeTarget, let url = URL(string: urlString),
+               episodeTarget.match(url: url) == .mismatch {
+                return false
+            }
+            return true
+        }
+        guard includeDebridOrTorrent,
+              let infoHash = stream.effectiveInfoHash,
+              !infoHash.isEmpty else {
+            return false
+        }
+        if cachedOnly && stream.isCached != true {
+            return false
+        }
+        return true
+    }
+
     private static func resolveStream(
         contentId: String,
         type: String,
@@ -4273,14 +4318,6 @@ struct ContentView: View {
                 allowsMismatch: Self.allowsEpisodeMismatch(type: type, contentId: contentId)
             )
         }()
-        let streams = await StreamsRepository.shared.collectStreams(
-            type: type,
-            videoId: contentId,
-            season: resolvedEpisodeTarget?.season,
-            episode: resolvedEpisodeTarget?.episode,
-            forceRefresh: forceRefresh || !excludingURLs.isEmpty
-        )
-        guard !streams.isEmpty else { return nil }
 
         let store = ProfileSettings.store(for: profileId)
         let matchSubtitles = store.object(forKey: SettingsKey.smartSubtitleMatching) as? Bool ?? true
@@ -4305,6 +4342,33 @@ struct ContentView: View {
             ? LastStreamQualityStore.load(metaId: metaIdForTags, profileId: profileId)
                 ?? LastStreamQualityStore.load(metaId: contentId, profileId: profileId)
             : nil
+        let preferredBingeGroup = preferredTags?.bingeGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let earlyMatch: (([NuvioStream]) -> Bool)? = preferredBingeGroup
+            .flatMap { $0.isEmpty ? nil : $0 }
+            .map { targetGroup in
+                { streams in
+                    streams.contains { stream in
+                        Self.streamMatchesPreferredBingeGroup(
+                            stream,
+                            preferredBingeGroup: targetGroup,
+                            episodeTarget: resolvedEpisodeTarget,
+                            includeDebridOrTorrent: includeDebridOrTorrent,
+                            cachedOnly: cachedOnly,
+                            excludingURLs: excludingURLs
+                        )
+                    }
+                }
+            }
+
+        let streams = await StreamsRepository.shared.collectStreams(
+            type: type,
+            videoId: contentId,
+            season: resolvedEpisodeTarget?.season,
+            episode: resolvedEpisodeTarget?.episode,
+            forceRefresh: forceRefresh || !excludingURLs.isEmpty,
+            earlyMatch: earlyMatch
+        )
+        guard !streams.isEmpty else { return nil }
         let subtitleLanguages = matchSubtitles && !useTopResult && !preserveAddonOrder ? languages : []
         let ranked = StreamPickerListBuilder.automaticStreams(
             streams: streams,
@@ -6270,7 +6334,7 @@ private struct TVMainTabView: View {
     @FocusState private var railProfileFocus: String?
     /// Counts the times focus has left the Nuvio sidebar for the page.
     @State private var nuvioRailExitCount = 0
-    @State private var selectedSettingsCategory: SettingsCategory = .account
+    @State private var selectedSettingsCategory: SettingsCategory = WhatsNewSettings.isDismissed() ? .account : .whatsNew
     /// Settings' search, kept here as the category is: see `SettingsSearchState`.
     @State private var settingsSearch = SettingsSearchState()
     @State private var collectionDestinations: [CollectionHomeDestination] = []
@@ -10349,11 +10413,12 @@ struct TVHomeView: View {
                                     if isCalendarToday {
                                         openCalendarTodayCard(meta, restoreCardID: cardKey)
                                     } else if let item = continueWatchingByMetaId[meta.id] {
-                                        if item.isUpNextEntry && !item.hasAired && !item.isAiringToday {
+                                        if ContinueWatchingSelectAction.current().opensDetails(for: item) {
                                             navigateToDetailsFromHome(
                                                 id: meta.id,
                                                 type: meta.type,
-                                                restoreCardID: cardKey
+                                                restoreCardID: cardKey,
+                                                preserveCollectionOrigin: !ContinueWatchingSortPolicy.isUpcomingItem(item)
                                             )
                                         } else {
                                             prepareForOverlayPresentation(restoreCardID: cardKey)
@@ -12235,11 +12300,12 @@ struct TVHomeView: View {
                     } else if (section.id == TVHomeSection.continueWatchingId || section.id == TVHomeSection.upcomingId),
                         let item = continueWatchingByMetaId[meta.id]
                     {
-                        if item.isUpNextEntry && !item.hasAired && !item.isAiringToday {
+                        if ContinueWatchingSelectAction.current().opensDetails(for: item) {
                             navigateToDetailsFromHome(
                                 id: meta.id,
                                 type: meta.type,
-                                restoreCardID: cardKey
+                                restoreCardID: cardKey,
+                                preserveCollectionOrigin: !ContinueWatchingSortPolicy.isUpcomingItem(item)
                             )
                         } else {
                             prepareForOverlayPresentation(restoreCardID: cardKey)
@@ -17677,7 +17743,8 @@ final class TVHomeStore: ObservableObject {
         guard TopShelfFeedStore.isAvailable else { return }
         TopShelfConfigurationStore.setLabels(
             starring: L10n.string("details_cast", fallback: "Cast"),
-            director: L10n.string("details_director", fallback: "Director"))
+            director: L10n.string("details_director", fallback: "Director"),
+            featured: L10n.string("tvos_topshelf_featured", fallback: "Featured"))
         TopShelfFeedStore.writeCatalogRows(Self.topShelfCatalogRows(from: sections))
     }
 

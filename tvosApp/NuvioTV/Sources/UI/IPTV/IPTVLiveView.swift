@@ -117,6 +117,7 @@ struct IPTVLiveView: View {
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.amoledSurfaces) private var amoledSurfaces = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @State private var inlinePreviewPlayer: AVPlayer?
     @State private var inlinePreviewIsReady = false
     @State private var inlinePreviewChannelID: String?
@@ -745,6 +746,13 @@ struct IPTVLiveView: View {
             .padding(.bottom, activeSidebarItem == .sportsNow ? 0 : 22)
             .ignoresSafeArea(.container, edges: activeSidebarItem == .sportsNow ? .bottom : [])
         }
+        .background {
+            TopBarEntryFocusObserver(
+                isEnabled: isTopBarEntryObserverEnabled,
+                onEnterFromTopBar: returnToSidebarCurrentTab
+            )
+            .frame(width: 0, height: 0)
+        }
         .sheet(isPresented: $showingCredentialsModal) {
             credentialsModalView
         }
@@ -1159,6 +1167,17 @@ struct IPTVLiveView: View {
         let lower = startOfHour(guideNow.addingTimeInterval(-IPTVGuideRefreshPolicy.lookBehind))
         let upper = startOfHour(guideNow.addingTimeInterval(IPTVGuideRefreshPolicy.lookAhead - guidePageDuration))
         guidePageStartOverride = min(max(guidePageStart.addingTimeInterval(interval), lower), upper)
+    }
+
+    private var isTopBarEntryObserverEnabled: Bool {
+        useTopNavigation
+            && isActive
+            && fullscreenPreview == nil
+            && !isFullscreenPreviewTransitionActive
+            && !showingCredentialsModal
+            && !showingVODCategoryManager
+            && !showingPhoneSetupSheet
+            && renamingVODCategoryID == nil
     }
 
     private func returnToSidebarCurrentTab() {
@@ -4939,6 +4958,22 @@ enum IPTVLiveFocusPolicy {
         tab == activeTab || focusedTab != nil
     }
 
+    static func shouldRedirectTopBarEntry(
+        previousIsTabBar: Bool,
+        nextIsTabBar: Bool,
+        hasNextFocusItem: Bool,
+        focusHeading: UIFocusHeading,
+        isEnabled: Bool
+    ) -> Bool {
+        TopBarEntryFocusObserver.shouldRedirect(
+            previousIsTabBar: previousIsTabBar,
+            nextIsTabBar: nextIsTabBar,
+            hasNextFocusItem: hasNextFocusItem,
+            focusHeading: focusHeading,
+            isEnabled: isEnabled
+        )
+    }
+
     static func showsInlinePreview(for tab: IPTVLiveView.IPTVNavTab) -> Bool {
         switch tab {
         case .movies, .series, .sportsNow, .guide, .settings:
@@ -7031,7 +7066,7 @@ private final class IPTVInlineAetherPreviewController {
             }
 
         PlaybackDiagnosticLogStore.installAetherEngineHandlerIfNeeded()
-        let options = LoadOptions(
+        var options = LoadOptions(
             displayCriteriaOwner: .host,
             httpHeaders: headers,
             matchContentEnabled: false,
@@ -7054,6 +7089,7 @@ private final class IPTVInlineAetherPreviewController {
             autoplay: true,
             nativeVideoFrameRecovery: true
         )
+        options.deinterlaceDecomb = AetherPlaybackController.isProgressiveDeinterlacingEnabled()
 
         loadTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.generation == gen else { return }

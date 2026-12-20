@@ -353,6 +353,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var griddedVideoPackets = 0
     private var retimedVideoPackets = 0
     private var offGridVideoPackets = 0
+    /// AE#1273: where the last written video sample ends (decode time plus duration, muxer time base) and
+    /// the segment it went into. Pump thread only.
+    private var lastVideoSampleEnd: (segment: Int, end: Int64)?
     private let videoConfig: StreamConfig
     var audioConfig: AudioConfig?
 
@@ -422,9 +425,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// the append playlist whose EXTINF must match the media actually muxed. Set only for
     /// sequential-origin sessions; nil keeps the historical VOD behavior byte-identical.
     var onSequentialSegmentFinalized: (@Sendable (Int, Double) -> Void)?
-    /// Fired once when the pump reaches true source EOF (not a stop/teardown): the append
-    /// playlist completes with ENDLIST.
-    var onSequentialSourceEnded: (@Sendable () -> Void)?
     /// Item-axis start (seconds) per VOD segment, recorded at the #65 ledger site as each
     /// segment opens. Pump-thread only.
     private var vodSegmentStartByIndex: [Int: Double] = [:]
@@ -557,9 +557,18 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// own DV/color signaling so the program's overrides are dropped) or a same-PID in-band parameter-set change
     /// (encoder restart / regional splice on the same program, whose overrides must be kept). Read by rotateMuxer.
     private var pendingReinitIsAdCreative: Bool = false
+    /// AE#1269: the pending rotation changes the video codec (a live feed that switched from HEVC to
+    /// H.264 or back on the same PID). Only the log label reads it; the overrides follow isAdCreative.
+    private var pendingReinitIsCodecChange: Bool = false
+    /// AE#1269: the codec the current muxer's video track was written for. Starts as the probed codec
+    /// and moves with every reconstructed rotation, so a feed that switched codec is watched in its new one.
+    private var muxerVideoCodec: AVCodecID
+    private var liveCodecSwitchCount = 0
+    /// AE#1269: the join gate opened on a keyframe of another codec than the session probed.
+    private var pendingJoinIsCodecChange = false
 
     /// Ad creative's video config from in-band SPS/PPS (mid-stream demuxer codecpar has width/height == 0).
-    private var pendingAdVideoConfig: (width: Int32, height: Int32, extradata: [UInt8])?
+    private var pendingAdVideoConfig: ReconstructedVideoConfig?
 
     /// #133 follow-up: Annex-B SPS+PPS backing the CURRENT muxer's avcC box. The fMP4 avcC is frozen at
     /// avformat_write_header, so an in-band parameter-set change on the SAME video PID (encoder restart / regional
@@ -584,13 +593,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var audioLayoutReinitCount = 0
     /// What the current muxer's video track was built from, so a rotation for audio alone rebuilds the
     /// same video track.
-    private var currentMuxerVideoSource: (reconstructed: (width: Int32, height: Int32, extradata: [UInt8])?,
+    private var currentMuxerVideoSource: (reconstructed: ReconstructedVideoConfig?,
                                           isAdCreative: Bool) = (nil, false)
 
     /// #133: initial live-join video config reconstructed from the gating IDR's in-band SPS/PPS. Set when a
     /// mid-stream MPEG-TS join left the probed codecpar at 0x0 (probe joined before any SPS); consumed by the
     /// FIRST allocateMuxer so avformat_write_header gets real dimensions instead of failing -22 (dead channel).
-    private var pendingJoinVideoConfig: (width: Int32, height: Int32, extradata: [UInt8])?
+    private var pendingJoinVideoConfig: ReconstructedVideoConfig?
 
     /// Cross-stream rebase pairing. Video rebase is master; audio derives its shift from its OWN boundary
     /// srcDts and the shared seam OUTPUT position (not the video shift) so differing audio source bases
@@ -1545,6 +1554,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// seek as a timeline discontinuity.
     private func discardPregateScanState() {
         freeUnreplayedPregateAudio()
+        audioCadence = nil
+        audioCadenceChecked = false
         pregateAudioReplaySorted = false
         pregateAudioOverflowLogged = false
         pregateVideoDropCount = 0
@@ -1732,7 +1743,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// source-timebase pts/dts, in decode order. Same lifecycle as `closedCaptionObserver`:
     /// attached after init, re-threaded onto every restart producer.
     var a53CaptionObserver: (@Sendable ([CCDataParser.CCTriplet], Int64, Int64, AVRational) -> Void)?
-    private let a53CodecKind: A53SEIParser.CodecKind?
+    private var a53CodecKind: A53SEIParser.CodecKind?
     private let a53NALFraming: A53SEIParser.NALFraming
 
     /// #133: latched at init. When true, the video gate withholds until a decodable access unit
@@ -1951,6 +1962,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             if let extra { vodH264Configuration = H264ConfigurationTracker(avcC: extra) }
         }
         self.convertP7Active = video.convertP7ToProfile81
+        self.muxerVideoCodec = video.codecpar.pointee.codec_id
         if a53CodecKind == .hevc, video.doviConfig != .strip, Self.hasDolbyVisionRecord(video.codecpar) {
             rpuGapFiller = DoviRpuGapFiller(framing: a53NALFraming)
         }
@@ -2191,6 +2203,23 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // from in-band SPS/PPS because the probe left codecpar at 0x0. Consumed once, here.
             let joinConfig = pendingJoinVideoConfig
             pendingJoinVideoConfig = nil
+            let joinedOnCodecChange = pendingJoinIsCodecChange
+            pendingJoinIsCodecChange = false
+            // AE#1269: a live producer rebuilt inside a running session (a reopen, an in-place rebuild)
+            // must not write its init over `init.mp4`: AVPlayer already holds that one, and when the
+            // channel changed codec since, or a versioned init is in effect at this segment, the old
+            // init does not describe what this producer writes. It registers a version of its own, and
+            // the playlist puts a new EXT-X-MAP in front of its first segment.
+            if Self.firstInitIsVersioned(isLive: isLive,
+                                         sessionHasInit: cache.initData(versionID: 0) != nil,
+                                         versionInEffect: cache.initVersionID(forSegment: effectiveIdx),
+                                         joinedOnCodecChange: joinedOnCodecChange) {
+                return allocateMuxer(initialSegmentIndex: effectiveIdx,
+                                     reconstructedVideoConfig: joinConfig,
+                                     versionedInit: true,
+                                     reason: joinedOnCodecChange ? "rebuilt producer, switched codec"
+                                         : "rebuilt producer under a versioned init")
+            }
             return allocateMuxer(initialSegmentIndex: effectiveIdx, reconstructedVideoConfig: joinConfig)
         }
         // SSAI program switch: new video codec params need a fresh muxer (versioned EXT-X-MAP).
@@ -2249,6 +2278,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         pendingVideoProgramSwitch = false
         let isAdCreative = pendingReinitIsAdCreative
         pendingReinitIsAdCreative = false
+        let isCodecChange = pendingReinitIsCodecChange
+        pendingReinitIsCodecChange = false
         guard let adConfig = pendingAdVideoConfig else {
             EngineLog.emit(
                 "[HLSSegmentProducer] program switch: no parsed ad video config; "
@@ -2263,17 +2294,19 @@ final class HLSSegmentProducer: @unchecked Sendable {
         // #133 follow-up: same trigger and versioned-init path, two origins. SSAI = new video PID (ad creative,
         // its own signaling). Same-PID = in-band SPS/PPS change on the running program (encoder restart / splice),
         // whose DV/color overrides must be kept, so only versionedInit is set, not isAdCreative.
+        let reason = isCodecChange ? "same-PID codec change"
+            : isAdCreative ? "SSAI program switch" : "same-PID parameter-set change"
         EngineLog.emit(
-            "[HLSSegmentProducer] muxer rotation (\(isAdCreative ? "SSAI program switch" : "same-PID parameter-set change")): "
+            "[HLSSegmentProducer] muxer rotation (\(reason)): "
             + "seg-\(finishedIdx) finalized on old init, fresh versioned init for seg-\(newIdx) "
-            + "(\(adConfig.width)x\(adConfig.height))",
+            + "(\(String(cString: avcodec_get_name(adConfig.codec))) \(adConfig.width)x\(adConfig.height))",
             category: .session
         )
         return allocateMuxer(initialSegmentIndex: newIdx,
                              reconstructedVideoConfig: adConfig,
                              versionedInit: true,
                              isAdCreative: isAdCreative,
-                             reason: isAdCreative ? "SSAI program switch" : "same-PID parameter-set change")
+                             reason: reason)
     }
 
     /// Extract H.264 ad video config from in-band Annex-B SPS/PPS. nil on mid-GOP join (no parameter sets).
@@ -2360,13 +2393,77 @@ final class HLSSegmentProducer: @unchecked Sendable {
         audioFollowCandidate = nil
     }
 
-    private func extractAdVideoConfig(_ packet: UnsafeMutablePointer<AVPacket>) -> (width: Int32, height: Int32, extradata: [UInt8])? {
+    /// A video track rebuilt from in-band parameter sets: the codec, its picture size and its
+    /// Annex-B extradata.
+    typealias ReconstructedVideoConfig = (codec: AVCodecID, width: Int32, height: Int32, extradata: [UInt8])
+
+    /// AE#1269: the new track when a live access unit is a random access point of the OTHER codec than
+    /// the one the muxer writes, nil otherwise. Only H.264 and HEVC switch into each other. The source is
+    /// asked only for the codec it is not, so the routine parameter sets every keyframe repeats never
+    /// match. An MPEG-2 or other track is never asked: its start codes (slice 0x07, 0x08, 0x05) read as
+    /// an H.264 SPS, PPS and IDR.
+    static func liveCodecSwitch(from active: AVCodecID,
+                                accessUnit: UnsafeBufferPointer<UInt8>) -> ReconstructedVideoConfig? {
+        if active == AV_CODEC_ID_HEVC {
+            guard let (sps, pps) = H264SPS.extractSPSandPPS(fromAnnexB: accessUnit),
+                  H264SPS.isRandomAccessEntry(fromAnnexB: accessUnit),
+                  let dim = H264SPS.dimensions(fromNAL: sps),
+                  let width = Int32(exactly: dim.width), let height = Int32(exactly: dim.height)
+            else { return nil }
+            return (AV_CODEC_ID_H264, width, height, H264SPS.annexBExtradata(sps: sps, pps: pps))
+        }
+        if active == AV_CODEC_ID_H264 {
+            guard let config = HEVCParameterSets.randomAccessConfig(fromAnnexB: accessUnit),
+                  let width = Int32(exactly: config.width), let height = Int32(exactly: config.height)
+            else { return nil }
+            return (AV_CODEC_ID_HEVC, width, height, config.annexBExtradata)
+        }
+        return nil
+    }
+
+    /// The sample entry tag of a muxer's video track. A track rebuilt in the source's codec keeps the
+    /// route's tag; one rebuilt in another codec (AE#1269, or an H.264 ad creative on an HEVC programme)
+    /// takes that codec's own, or movenc would label H.264 samples `hvc1`.
+    static func videoCodecTag(sourceOverride: String?, reconstructedCodec: AVCodecID?,
+                              dropsProgramSignaling: Bool) -> String? {
+        // A route tag can name signaling the rebuilt track no longer carries (`dvh1` without its DV
+        // record, after a return from H.264), so a track without the programme's signaling takes the
+        // plain tag of its codec.
+        guard let reconstructedCodec, dropsProgramSignaling else { return sourceOverride }
+        if reconstructedCodec == AV_CODEC_ID_H264 { return "avc1" }
+        if reconstructedCodec == AV_CODEC_ID_HEVC { return "hvc1" }
+        return nil
+    }
+
+    /// AE#1269: whether a producer's first init goes in as a version of its own instead of `init.mp4`.
+    /// Only a live producer that is not the session's first one (the session init exists) and whose
+    /// segments the session init would not describe: it joined on a codec change, or a versioned init
+    /// from an earlier producer is in effect at its first segment.
+    static func firstInitIsVersioned(isLive: Bool, sessionHasInit: Bool, versionInEffect: Int,
+                                     joinedOnCodecChange: Bool) -> Bool {
+        isLive && sessionHasInit && (joinedOnCodecChange || versionInEffect != 0)
+    }
+
+    /// AE#1269: the caption parser follows the track once a muxer in another codec is in place, not
+    /// at detection, because it reads packets as they are written and the last frame of the old codec
+    /// is written after the switch was seen. The Dolby Vision P7 conversion and the RPU filler belong
+    /// to the source's HEVC and do not come back; detection already stopped them for the codec-change
+    /// path, this covers the join of a rebuilt producer.
+    private func adoptMuxerVideoCodec(_ codec: AVCodecID) {
+        guard codec != muxerVideoCodec else { return }
+        muxerVideoCodec = codec
+        convertP7Active = false
+        rpuGapFiller = nil
+        a53CodecKind = codec == AV_CODEC_ID_HEVC ? .hevc : codec == AV_CODEC_ID_H264 ? .h264 : nil
+    }
+
+    private func extractAdVideoConfig(_ packet: UnsafeMutablePointer<AVPacket>) -> ReconstructedVideoConfig? {
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return nil }
         let buf = UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))
         guard let (sps, pps) = H264SPS.extractSPSandPPS(fromAnnexB: buf),
               let dim = H264SPS.dimensions(fromNAL: sps) else { return nil }
         guard let width = Int32(exactly: dim.width), let height = Int32(exactly: dim.height) else { return nil }
-        return (width, height,
+        return (AV_CODEC_ID_H264, width, height,
                 H264SPS.annexBExtradata(sps: sps, pps: pps))
     }
 
@@ -2391,14 +2488,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// entry point, an IDR or an immediate intra recovery point (AE#627, see `isRandomAccessEntry`). Returns
     /// the reconstructed (width, height, Annex-B extradata) so a zero-dimension probe codecpar can be
     /// backfilled into the first muxer. nil until such an AU arrives.
-    private func extractJoinVideoConfig(_ packet: UnsafeMutablePointer<AVPacket>) -> (width: Int32, height: Int32, extradata: [UInt8])? {
+    private func extractJoinVideoConfig(_ packet: UnsafeMutablePointer<AVPacket>) -> ReconstructedVideoConfig? {
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return nil }
         let buf = UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))
         guard let (sps, pps) = H264SPS.extractSPSandPPS(fromAnnexB: buf),
               H264SPS.isRandomAccessEntry(fromAnnexB: buf),
               let dim = H264SPS.dimensions(fromNAL: sps) else { return nil }
         guard let width = Int32(exactly: dim.width), let height = Int32(exactly: dim.height) else { return nil }
-        return (width, height,
+        return (AV_CODEC_ID_H264, width, height,
                 H264SPS.annexBExtradata(sps: sps, pps: pps))
     }
 
@@ -2687,7 +2784,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     ///   True only for an SSAI ad creative on a new PID; a same-PID parameter-set change stays in the same program
     ///   and KEEPS the overrides (an HDR-live encoder restart must not lose its color signaling).
     private func allocateMuxer(initialSegmentIndex: Int,
-                               reconstructedVideoConfig: (width: Int32, height: Int32, extradata: [UInt8])? = nil,
+                               reconstructedVideoConfig: ReconstructedVideoConfig? = nil,
                                versionedInit: Bool = false,
                                isAdCreative: Bool = false,
                                reason: String = "") -> MP4SegmentMuxer? {
@@ -2712,7 +2809,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if let reconstructedVideoConfig {
             guard let par = avcodec_parameters_alloc() else { return nil }
             par.pointee.codec_type = AVMEDIA_TYPE_VIDEO
-            par.pointee.codec_id = AV_CODEC_ID_H264
+            par.pointee.codec_id = reconstructedVideoConfig.codec
             par.pointee.width = reconstructedVideoConfig.width
             par.pointee.height = reconstructedVideoConfig.height
             let ed = reconstructedVideoConfig.extradata
@@ -2730,18 +2827,26 @@ final class HLSSegmentProducer: @unchecked Sendable {
             videoCodecpar = videoConfig.codecpar
         }
 
+        // AE#1269: a track rebuilt in another codec than the source's carries none of the programme's
+        // signaling either, whatever asked for the rotation (a codec change, a later SPS change in that
+        // codec, a reopen that joined on it): the route's overrides describe the codec that is gone.
+        let sourceCodec = videoConfig.codecpar.pointee.codec_id
+        let dropsProgramSignaling = isAdCreative
+            || (reconstructedVideoConfig.map { $0.codec != sourceCodec } ?? false)
         let muxerVideo = MP4SegmentMuxer.VideoConfig(
             codecpar: videoCodecpar,
             timeBase: frameGrid?.outputTimeBase ?? videoConfig.timeBase,
-            codecTagOverride: videoConfig.codecTagOverride,
+            codecTagOverride: Self.videoCodecTag(sourceOverride: videoConfig.codecTagOverride,
+                                                 reconstructedCodec: reconstructedVideoConfig?.codec,
+                                                 dropsProgramSignaling: dropsProgramSignaling),
             // Ad creative carries its own signaling; don't force the program's overrides onto it. A same-PID
             // parameter-set change is still the same program, so it keeps them (isAdCreative false).
-            doviConfig: isAdCreative ? .keep : videoConfig.doviConfig,
-            colorOverride: isAdCreative ? nil : videoConfig.colorOverride,
-            extradataOverride: isAdCreative ? nil : videoConfig.extradataOverride,
-            convertsAnnexBSamples: isAdCreative ? false : videoConfig.convertsAnnexBSamples,
-            nalFramingLatch: isAdCreative ? nil : videoConfig.nalFramingLatch,
-            stereo: isAdCreative ? nil : videoConfig.stereo,
+            doviConfig: dropsProgramSignaling ? .keep : videoConfig.doviConfig,
+            colorOverride: dropsProgramSignaling ? nil : videoConfig.colorOverride,
+            extradataOverride: dropsProgramSignaling ? nil : videoConfig.extradataOverride,
+            convertsAnnexBSamples: dropsProgramSignaling ? false : videoConfig.convertsAnnexBSamples,
+            nalFramingLatch: dropsProgramSignaling ? nil : videoConfig.nalFramingLatch,
+            stereo: dropsProgramSignaling ? nil : videoConfig.stereo,
             // A reconstructed init (live only: SSAI, a #133 join, a same-PID SPS change) has no colour or
             // crop to gate on, so it never declares one; the engine passes no area to a live session anyway.
             declaredPictureArea: reconstructedVideoConfig != nil ? nil : videoConfig.declaredPictureArea
@@ -2816,6 +2921,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // Every allocation is primed with the last accepted frame, so its sample entry already
             // carries the newest layout.
             self.currentMuxerVideoSource = (reconstructedVideoConfig, isAdCreative)
+            self.adoptMuxerVideoCodec(reconstructedVideoConfig?.codec ?? sourceCodec)
             self.muxerAudioLayout = audioMoovPrimeFrame.flatMap { AC3FrameLayout(packet: $0) }
             self.audioLayoutGate.reset()
             self.pendingAudioLayoutReinit = false
@@ -3005,16 +3111,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private func takeLineage(audioLeadIn: Double) -> SegmentLineage? {
         let opensEpoch = !adoptedFirstSegment
         adoptedFirstSegment = true
+        let contested = frameGrid?.bandWasContested(segment: currentMuxerSegmentIndex) ?? false
         return writtenAxis.map {
-            SegmentLineage(axis: $0, opensEpoch: opensEpoch, audioLeadInSeconds: audioLeadIn)
+            SegmentLineage(axis: $0, opensEpoch: opensEpoch, gridContested: contested, audioLeadInSeconds: audioLeadIn)
         }
     }
 
     /// AE#1109: how far a kept run has to reach past the pump's head before the pump stops in front
     /// of it. The consumer reaching its end asks for an index the provider restarts at, and AVPlayer
     /// asks a few segments ahead of what it plays, so a run this deep hands that restart a full
-    /// cushion. Same depth and same measure as the provider's rule for keeping a producer on a
-    /// resident backward target (`residentBackwardTargetKeepsProducer`).
+    /// cushion. The provider's forward-wait window, the same measure.
     static let residentRunMinimumDepth = VideoSegmentProvider.forwardWaitWindow
 
     /// AE#1109: whether a run of kept segments from `head` through `frontier` lets the pump stop in
@@ -3045,7 +3151,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// ahead. A segment that ends the run without qualifying is evicted, so the consumer misses there
     /// and the provider restarts a producer at it.
     private func awaitResidentRunHandover(head: Int) -> Bool {
-        guard let axis = writtenAxis,
+        // AE#1273: while this producer's band sits on a slot a continuous producer may not have taken,
+        // its next segment is not interchangeable with an earlier producer's either.
+        guard let axis = writtenAxis, !(frameGrid?.bandWasContested(segment: head - 1) ?? false),
               let run = cache.keepableResidentRun(from: head, axis: axis)
         else { return true }
         let lastIndex = baseIndex + max(0, segmentBoundaries.count - 2)
@@ -4270,6 +4378,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     lastSeenVideoExtradata = nil
                     pendingVideoProgramSwitch = true
                     pendingReinitIsAdCreative = true  // new PID carries its own DV/color signaling; drop program overrides
+                    pendingReinitIsCodecChange = false
                     pendingAdVideoConfig = adConfig
                     activeMuxerVideoExtradata = adConfig.extradata  // #133 follow-up: rebaseline for same-PID PS-change detection
                     convertP7Active = false  // ad creatives are H.264
@@ -4758,8 +4867,18 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         // it never received (green frames) or, when the probe joined before any SPS and left codecpar at 0x0, the first muxer alloc gets 0x0
                         // dimensions and avformat_write_header fails -22, dead-ending the channel. The bounded
                         // live timeout below covers the miss (keyframeStarvation -> reopen), unlike muxerFailed.
-                        let joinConfig = (liveH264AnnexBJoin && isKey && targetSatisfied)
-                            ? extractJoinVideoConfig(packet) : nil
+                        // AE#1269: a producer rebuilt after a reopen starts from the codec the session
+                        // probed, while the channel may have switched since. A keyframe of the other
+                        // codec opens the gate and builds the first init in that codec.
+                        let joinSwitch: ReconstructedVideoConfig? = (isLive && isKey && targetSatisfied
+                            && a53NALFraming == .annexB)
+                            ? packet.pointee.data.flatMap { data in
+                                Self.liveCodecSwitch(
+                                    from: videoConfig.codecpar.pointee.codec_id,
+                                    accessUnit: UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)))
+                            } : nil
+                        let joinConfig = joinSwitch ?? ((liveH264AnnexBJoin && isKey && targetSatisfied)
+                            ? extractJoinVideoConfig(packet) : nil)
                         let joinGateSatisfied = !liveH264AnnexBJoin || joinConfig != nil
                         guard isKey, targetSatisfied, joinGateSatisfied else {
                             if isKey {
@@ -4847,14 +4966,23 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         // config from the gating IDR's in-band SPS/PPS so avformat_write_header gets real
                         // dimensions instead of failing -22.
                         if let joinConfig,
-                           videoConfig.codecpar.pointee.width == 0 || videoConfig.codecpar.pointee.height == 0 {
+                           joinSwitch != nil
+                            || videoConfig.codecpar.pointee.width == 0 || videoConfig.codecpar.pointee.height == 0 {
+                            if let joinSwitch {
+                                EngineLog.emit(
+                                    "[HLSSegmentProducer] AE#1269 joined on a codec change: the source now sends "
+                                    + "\(String(cString: avcodec_get_name(joinSwitch.codec))) "
+                                    + "\(joinSwitch.width)x\(joinSwitch.height), first init built in it",
+                                    category: .session)
+                            }
                             pendingJoinVideoConfig = joinConfig
-                            EngineLog.emit(
+                            pendingJoinIsCodecChange = joinSwitch != nil
+                            if joinSwitch == nil { EngineLog.emit(
                                 "[HLSSegmentProducer] live join: reconstructed video config "
                                 + "\(joinConfig.width)x\(joinConfig.height) from in-band SPS/PPS "
                                 + "(probe codecpar was 0x0)",
                                 category: .session
-                            )
+                            ) }
                         }
                         firstActualVideoDts = packet.pointee.dts
                         markVideoGateOpened()
@@ -4957,7 +5085,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         // new slices decode against a stale avcC (recurring green frames + "non-existing PPS" bursts,
                         // exactly the UK-DVB-via-Xtream report). Route it through the same EXT-X-MAP rotation SSAI uses,
                         // parsing the sets ourselves so it fires whether or not the demuxer emits NEW_EXTRADATA.
-                        if liveH264AnnexBJoin,
+                        if isLive, muxerVideoCodec == AV_CODEC_ID_H264, a53NALFraming == .annexB,
                            (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
                            !pendingVideoProgramSwitch,
                            let incoming = extractAdVideoConfig(packet),
@@ -4977,6 +5105,41 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             pendingReinitIsAdCreative = false
                             pendingAdVideoConfig = incoming
                             activeMuxerVideoExtradata = incoming.extradata
+                        }
+                        // AE#1269: an IPTV feed that switches source behind one connection can change the
+                        // video codec on the same PID (HEVC 1080p50 to H.264 720p25). The muxer's sample
+                        // entry still describes the old codec, so AVPlayer decodes nothing from the seam on
+                        // while audio plays. Rotate to a versioned init built from the new parameter sets,
+                        // the same EXT-X-MAP path an SSAI ad creative takes.
+                        if isLive, a53NALFraming == .annexB,
+                           (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
+                           !pendingVideoProgramSwitch,
+                           let data = packet.pointee.data, packet.pointee.size > 0,
+                           let incoming = Self.liveCodecSwitch(
+                            from: muxerVideoCodec,
+                            accessUnit: UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))) {
+                            liveCodecSwitchCount += 1
+                            EngineLog.emit(
+                                "[HLSSegmentProducer] same-PID codec change #\(liveCodecSwitchCount) on video PID "
+                                + "stream=\(videoStreamIndex): \(String(cString: avcodec_get_name(muxerVideoCodec))) -> "
+                                + "\(String(cString: avcodec_get_name(incoming.codec))) "
+                                + "\(incoming.width)x\(incoming.height); forcing a discontinuity cut + versioned init",
+                                category: .session
+                            )
+                            pendingDiscontinuityFlag = true
+                            pendingForceCutFlag = true
+                            pendingVideoProgramSwitch = true
+                            // A new codec carries its own signaling: the old one's DV record, colour and
+                            // extradata overrides describe a stream that is gone.
+                            pendingReinitIsAdCreative = true
+                            pendingReinitIsCodecChange = true
+                            pendingAdVideoConfig = incoming
+                            activeMuxerVideoExtradata = incoming.extradata
+                            // The P7 conversion and the RPU filler act on packets as they are read, so
+                            // they stop here, on the first packet of the new codec. The caption parser
+                            // acts at write time and follows the muxer (adoptMuxerVideoCodec).
+                            convertP7Active = false
+                            rpuGapFiller = nil
                         }
                     }
                 }
@@ -5642,12 +5805,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// subtitles for the rest of the session (heard on an Apple TV 4K, 2nd generation, at every damaged
     /// stretch of a Matroska file). Silence that decodes to exactly the span it covers keeps the track
     /// on its timestamps: a brief cut in the sound, then the picture, sound and subtitles together.
+    @discardableResult
     private func fillAudioHole(before packet: UnsafeMutablePointer<AVPacket>, audio: AudioConfig,
-                               muxer: MP4SegmentMuxer) {
+                               muxer: MP4SegmentMuxer) -> Int {
         let audioTb = muxer.muxerAudioTimeBase
         guard audioTb.den > 0, muxer.writtenAudioEndPts != Int64.min, packet.pointee.dts != Int64.min,
               let span = Self.audioHoleSpan(writtenEnd: muxer.writtenAudioEndPts, nextDts: packet.pointee.dts,
-                                            timeBase: audioTb) else { return }
+                                            timeBase: audioTb) else { return 0 }
         let from = Double(span.start) * av_q2d(audioTb)
         let to = Double(span.end) * av_q2d(audioTb)
         // Filled whether or not the video lost the stretch too: a gap in the audio alone (Opus DTX,
@@ -5673,7 +5837,95 @@ final class HLSSegmentProducer: @unchecked Sendable {
             EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
                            + "filled with \(written) silent \(encoder) frame(s)", category: .session)
         }
+        return written
     }
+
+    /// AE#1262: silence for timestamps that ran a frame or more ahead of the decoded sound, in steps
+    /// too small for `fillAudioHole` (or hidden from it, since an MP4 frame's duration already spans
+    /// the step). See `AudioCadenceLedger`.
+    private func fillAudioCadence(before packet: UnsafeMutablePointer<AVPacket>, audio: AudioConfig,
+                                  muxer: MP4SegmentMuxer) {
+        if !audioCadenceChecked {
+            audioCadenceChecked = true
+            audioCadence = Self.makeAudioCadenceLedger(audio, timeBase: muxer.muxerAudioTimeBase)
+        }
+        guard packet.pointee.dts != Int64.min, audioCadence != nil else { return }
+        guard let fill = audioCadence?.fill(before: packet.pointee.dts) else {
+            if audioCadence?.gaveUp == true {
+                audioCadence = nil
+                EngineLog.emit("[HLSSegmentProducer] AE#1262 audio timestamps run ahead of the sound faster than "
+                               + "\(String(format: "%.1f", AudioCadenceLedger.maxSmallStepShare * 100)) % at "
+                               + "\(String(format: "%.3f", Double(packet.pointee.dts) * av_q2d(muxer.muxerAudioTimeBase)))s; "
+                               + "no more silence goes in (\(audioCadenceFrames) frame(s) so far)", category: .session)
+            }
+            return
+        }
+        let stamps = fill.timestamps
+        var written = 0
+        let outcome = AudioTailPadding.streamSilence(
+            codecpar: audio.codecpar, startTicks: stamps[0], endTicks: packet.pointee.dts,
+            timeBase: muxer.muxerAudioTimeBase, frames: stamps.count, write: { silent in
+                if written < stamps.count {
+                    let next = written + 1 < stamps.count ? stamps[written + 1] : packet.pointee.dts
+                    silent.pointee.pts = stamps[written]
+                    silent.pointee.dts = stamps[written]
+                    silent.pointee.duration = next - stamps[written]
+                    silent.pointee.stream_index = muxer.audioOutputStreamIndex
+                    if muxer.writePacket(silent).rc >= 0 { written += 1 }
+                }
+                var pkt: UnsafeMutablePointer<AVPacket>? = silent
+                trackedPacketFree(&pkt)
+            })
+        audioCadence?.noteSilence(frames: written)
+        let tb = av_q2d(muxer.muxerAudioTimeBase)
+        let at = Double(packet.pointee.dts) * tb
+        switch outcome {
+        case .unavailable(let reason):
+            audioCadence = nil
+            if fill.isHole { unconfirmedAudioHoles.append((Double(stamps[0]) * tb, at)) }
+            EngineLog.emit("[HLSSegmentProducer] AE#1262 audio drift at \(String(format: "%.3f", at))s not filled: "
+                           + "\(reason); the sound runs ahead of its timestamps from here", category: .session)
+        case .streamed(let encoder, _):
+            audioCadenceFrames += written
+            if fill.isHole {
+                unconfirmedAudioHoles.append((Double(stamps[0]) * tb, at))
+            }
+            if fill.isHole || audioCadenceFills < 3 || audioCadenceFills % 100 == 0 {
+                EngineLog.emit("[HLSSegmentProducer] AE#1262 \(written) silent \(encoder) frame(s) before "
+                               + "\(String(format: "%.3f", at))s keep the sound on its timestamps"
+                               + (fill.isHole ? " (hole)" : "")
+                               + " (fill \(audioCadenceFills + 1), \(audioCadenceFrames) frame(s) so far)",
+                               category: .session)
+            }
+            audioCadenceFills += 1
+        }
+    }
+
+    /// A ledger for codecs whose every frame decodes to the same number of samples and whose silence
+    /// the hole fill can encode: AAC-LC and AC-3. Others play as before.
+    static func makeAudioCadenceLedger(_ audio: AudioConfig, timeBase: AVRational) -> AudioCadenceLedger? {
+        guard audio.bridge == nil else { return nil }
+        let par = audio.codecpar.pointee
+        let samples: Int64
+        switch par.codec_id {
+        case AV_CODEC_ID_AAC:
+            let extradata = par.extradata.map { Array(UnsafeBufferPointer(start: $0, count: Int(par.extradata_size))) } ?? []
+            guard AudioTailPadding.aacIsLowComplexity(profile: par.profile, extradata: extradata) else { return nil }
+            samples = par.frame_size > 0 ? Int64(par.frame_size) : 1024
+        case AV_CODEC_ID_AC3:
+            samples = par.frame_size > 0 ? Int64(par.frame_size) : 1536
+        default:
+            return nil
+        }
+        return AudioCadenceLedger(frameSamples: samples, sampleRate: par.sample_rate, timeBase: timeBase)
+    }
+
+    /// Pump thread. Built on the first stream-copy audio packet; dropped with the rest of the scan
+    /// state when the gate re-aims, and with the producer on a restart.
+    private var audioCadence: AudioCadenceLedger?
+    private var audioCadenceChecked = false
+    private var audioCadenceFills = 0
+    private var audioCadenceFrames = 0
 
     /// AE#1208: the bridged counterpart of `fillAudioHole`. The bridge already filled each gap in its
     /// own codec; here each gap waits, like a stream-copy hole, for the video to say whether it lost
@@ -5801,6 +6053,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// (a corrupt DefaultDuration, a duration derived from the same wrapped clock) reaches the
     /// muxer through exactly this branch whenever there is no usable forward delta, which is the
     /// EOF tail of the very stream the cap exists for.
+    /// AE#1273: the decode time for the first video sample of a new fragment, where the previous sample
+    /// ended, so movenc has no reason to move the sample. Left alone when that end would pass the
+    /// sample's presentation time, or when the decode time is unknown.
+    static func fragmentStartDts(dts: Int64, pts: Int64, previousEnd: Int64) -> Int64 {
+        guard dts != Int64.min, previousEnd != Int64.min, pts == Int64.min || previousEnd <= pts else { return dts }
+        return previousEnd
+    }
+
     static func resolveVideoSampleDuration(
         existingDuration: Int64,
         dts: Int64,
@@ -6009,8 +6269,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         // snapped/unsnapped transitions and off-grid DTS fallbacks with `prev.dts + prev.duration >
         // next.dts`, tripping movenc's `check_pkt` (`Packet duration: -N ... out of range` + `pts has
         // no value`).
-        // The drift band starts afresh with every segment, so a restarted producer writes a segment
-        // exactly as the continuous one did.
+        // The drift band starts afresh with every segment and keeps only the previous segment's side of a
+        // slot, so a restarted producer writes a segment as the continuous one did (AE#1273 has the exception).
         frameGrid?.beginSegment(muxer.currentSegmentIndex)
         let muxerTb = muxer.muxerVideoTimeBase
         let prevPlacement: VideoOutputPlacement
@@ -6078,7 +6338,21 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 offGridVideoPackets += 1
             }
         }
+        // AE#1273: movenc starts a fragment at the decode time where the previous one ended and moves the
+        // first sample's presentation time by the same step. On the grid that end is one frame after the last
+        // decode time, so a band that moved on one slot at the cut had its first frame pulled a slot back,
+        // onto a neighbour (measured). Handing movenc that decode time itself leaves the presentation time
+        // where the grid put it.
+        if prevPlacement.outcome != .passedThrough,
+           let last = lastVideoSampleEnd, last.segment != muxer.currentSegmentIndex {
+            packet.pointee.dts = Self.fragmentStartDts(dts: packet.pointee.dts, pts: packet.pointee.pts,
+                                                       previousEnd: last.end)
+        }
+        // Read before the write, which hands the packet to libavformat.
+        let sampleEnd = packet.pointee.dts != Int64.min && packet.pointee.duration > 0
+            ? (muxer.currentSegmentIndex, packet.pointee.dts &+ packet.pointee.duration) : nil
         let write = writeMuxPacket { muxer.writePacket(packet) }
+        if write.rc >= 0 { lastVideoSampleEnd = sampleEnd }
         if write.rc < 0, !loggedVideoWriteFailure {
             // #369: this rc used to be dropped on the floor; the field failure (movenc rejecting a
             // wrap-scale sample duration) was only findable through libav's own stderr line.
@@ -6174,13 +6448,19 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
         packet.pointee.stream_index = muxer.audioOutputStreamIndex
         av_packet_rescale_ts(packet, audio.inputTimeBase, muxer.muxerAudioTimeBase)
+        let dts = packet.pointee.dts
         if !isLive {
-            fillAudioHole(before: packet, audio: audio, muxer: muxer)
+            let holeFrames = fillAudioHole(before: packet, audio: audio, muxer: muxer)
+            audioCadence?.noteSilence(frames: holeFrames)
+            // The hole fill already wrote silence up to this packet; a remainder waits for the next one.
+            if holeFrames == 0 { fillAudioCadence(before: packet, audio: audio, muxer: muxer) }
             settleAudioHoles(muxer: muxer)
         }
         let prime = copyAudioPrimeCandidate(packet)
         let corrupt = (packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0
-        if writeMuxPacket({ muxer.writePacket(packet) }).rc >= 0, let prime {
+        let wroteAudio = writeMuxPacket({ muxer.writePacket(packet) }).rc >= 0
+        if wroteAudio, dts != Int64.min { audioCadence?.noteWritten(dts: dts) }
+        if wroteAudio, let prime {
             audioMoovPrimeFrame = prime
             noteMuxedAudioLayout(prime, corrupt: corrupt)
             if !corrupt { jocObjectsProbe?.feed(prime) }

@@ -10,8 +10,11 @@
 //   NUVIO_AIO_LAST_START_FAILED=1  the last start never got ready
 //
 // Before AIOStreams starts: a version installed by Update becomes the current
-// one; the previous version comes back when asked to, or when the current
-// one never got ready since it was installed; with no version yet, the
+// one; the previous version comes back when asked to, when the current
+// one never got ready since it was installed, or when it stopped before it
+// answered at its last start (`stoppedBeforeReady`, from nuvio-main.mjs: an
+// older AIOStreams stops at once on a database a newer one has migrated, so
+// going back to it once must not keep it for good); with no version yet, the
 // newest one is installed from the source (image-install.mjs). Then
 // nuvio-main.mjs (next to this file) starts it. A failure here is reported,
 // not fatal: an uncaught error would make Node.js close the whole app.
@@ -71,13 +74,21 @@ try {
 
   const swap = () => {
     [versions.current, versions.previous] = [versions.previous, versions.current];
+    delete versions.stoppedBeforeReady;
   };
+  // A version that answered once can still stop at every start since (an older AIOStreams
+  // on a database a newer one migrated: "Database is at migration 59 but this build only
+  // knows up to 50"). lastReady alone would keep it for good.
+  const stoppedLastTime = Boolean(versions.current) && versions.stoppedBeforeReady === versions.current;
   if (process.env.NUVIO_AIO_USE_PREVIOUS === '1' && installed(versions.previous)) {
     log(`back to the previous version, ${label(versions.previous)}, as asked`);
     swap();
-  } else if (process.env.NUVIO_AIO_LAST_START_FAILED === '1' && versions.current && versions.current !== versions.lastReady
+  } else if (process.env.NUVIO_AIO_LAST_START_FAILED === '1' && versions.current
+             && (versions.current !== versions.lastReady || stoppedLastTime)
              && installed(versions.previous)) {
-    log(`${label(versions.current)} did not start last time: back to ${label(versions.previous)}`);
+    log(stoppedLastTime
+      ? `${label(versions.current)} stopped before it answered last time: back to ${label(versions.previous)}`
+      : `${label(versions.current)} did not start last time: back to ${label(versions.previous)}`);
     swap();
   }
 

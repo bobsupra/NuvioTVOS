@@ -2,6 +2,11 @@
 
 Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, language, app icon and custom poster artwork.
 
+## Experience & Setup
+
+- [Essential Mode](setting:settings_essential_mode_title) (off): hides the Advanced category and power-user tools for a simpler interface. Turn it off here anytime to return to Advanced mode.
+- [Set Up From Phone (QR)](setting:settings_phone_setup_title): opens a temporary local-network QR page to download or restore a secret-free JSON settings backup and add Stremio add-on URLs from your phone keyboard.
+
 ## Card & Poster Style
 
 ![Settings › Appearance › Card & Poster Style › Card Size](images/appearance-card-poster-style-card-size.jpg)

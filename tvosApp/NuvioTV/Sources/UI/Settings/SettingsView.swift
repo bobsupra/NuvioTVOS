@@ -17,6 +17,7 @@ enum AppFocusOutline {
 }
 
 enum SettingsCategory: String, CaseIterable, Identifiable {
+    case whatsNew = "What's New"
     case account = "Account & Profiles"
     case appearance = "Appearance"
     case layout = "Layout & Discovery"
@@ -31,6 +32,8 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     /// Localized category title. `rawValue` stays English for stable identity.
     var title: String {
         switch self {
+        case .whatsNew:
+            return L10n.string("tvos_settings_whats_new", fallback: "What's New")
         case .account:
             return L10n.string("settings_account", fallback: "Account")
         case .appearance:
@@ -52,6 +55,11 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .whatsNew:
+            return L10n.string(
+                "tvos_settings_whats_new_subtitle",
+                fallback: "Explore new features and turn on the ones you want"
+            )
         case .account:
             return L10n.string(
                 "settings_account_subtitle",
@@ -97,6 +105,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 
     var iconName: String {
         switch self {
+        case .whatsNew: return "sparkles"
         case .account: return "person.crop.circle"
         case .appearance: return "paintpalette"
         case .layout: return "rectangle.grid.2x2"
@@ -112,12 +121,13 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
 /// The desktop app's Settings groups, which Settings lists in place of its
 /// categories.
 enum SettingsPageGroup: String, CaseIterable, Identifiable {
-    case you, look, media, services, system
+    case whatsNew, you, look, media, services, system
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .whatsNew: return L10n.string("tvos_settings_whats_new", fallback: "What's New")
         case .you: return L10n.string("tvos_settings_group_you", fallback: "You")
         case .look: return L10n.string("tvos_settings_group_look", fallback: "Look")
         case .media: return L10n.string("tvos_settings_group_media", fallback: "Media")
@@ -128,6 +138,7 @@ enum SettingsPageGroup: String, CaseIterable, Identifiable {
 
     var iconName: String {
         switch self {
+        case .whatsNew: return "sparkles"
         case .you: return "person.fill"
         case .look: return "paintpalette.fill"
         case .media: return "play.fill"
@@ -139,6 +150,8 @@ enum SettingsPageGroup: String, CaseIterable, Identifiable {
     /// The group's pages, in the desktop app's order.
     var pages: [SettingsLeaf] {
         switch self {
+        // What's New has no pages to list: its pane draws the page itself.
+        case .whatsNew: return []
         case .you: return [.acc]
         case .look: return [.app, .lay]
         case .media: return [.cd, .pb]
@@ -150,6 +163,7 @@ enum SettingsPageGroup: String, CaseIterable, Identifiable {
     /// The category whose focus tag the group's pill carries.
     var anchorCategory: SettingsCategory {
         switch self {
+        case .whatsNew: return .whatsNew
         case .you: return .account
         case .look: return .appearance
         case .media: return .playback
@@ -160,6 +174,7 @@ enum SettingsPageGroup: String, CaseIterable, Identifiable {
 
     static func containing(_ category: SettingsCategory) -> SettingsPageGroup {
         switch category {
+        case .whatsNew: return .whatsNew
         case .account: return .you
         case .appearance, .layout: return .look
         case .playback, .subtitles: return .media
@@ -291,7 +306,7 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         case .about: return ["ABOUT", "ANNOUNCEMENTS", nil]
         case .acc: return ["Account", "Profiles"]
         case .adv: return ["STARTUP", "DIAGNOSTICS", "CACHE", "NAVIGATION", "RESET"]
-        case .app: return ["THEME", "DISPLAY", "NUVIO ANDROID TV STYLING"]
+        case .app: return ["EXPERIENCE & SETUP", "THEME", "DISPLAY", "NUVIO ANDROID TV STYLING"]
         case .cd: return ["SOURCES", "DISCOVERY", "SEARCH"]
         case .cs: return ["CONNECTED SERVICES", "ACCOUNTS", "RESULT MANAGEMENT"]
         case .cw: return ["VISIBILITY", "POSTER CARD STYLE", "NEXT UP BEHAVIOR", "SORT ORDER"]
@@ -542,6 +557,7 @@ enum SettingsKey {
     static let continueWatchingVisible = "nuvio.tv.settings.layout.continueWatchingVisible"
     static let continueWatchingLandscape = "nuvio.tv.settings.layout.continueWatchingLandscape"
     static let continueWatchingSort = "nuvio.tv.settings.layout.continueWatchingSort"
+    static let continueWatchingSelectAction = "nuvio.tv.settings.layout.continueWatchingSelectAction"
     static let upNextFromFurthestEpisode = "nuvio.tv.settings.layout.upNextFromFurthestEpisode"
     static let showUnairedNextUp = "nuvio.tv.settings.layout.showUnairedNextUp"
     static let continueWatchingEpisodeRatings = "nuvio.tv.settings.layout.continueWatchingEpisodeRatings"
@@ -654,6 +670,8 @@ enum SettingsKey {
     static let debridProvider = "nuvio.tv.settings.integrations.debridProvider"
     static let debridApiKey = "nuvio.tv.settings.integrations.debridApiKey"
     static let debridEnabled = "nuvio.tv.settings.integrations.debridEnabled"
+    static let debridNameTemplate = "nuvio.tv.settings.integrations.debridNameTemplate"
+    static let debridDescriptionTemplate = "nuvio.tv.settings.integrations.debridDescriptionTemplate"
     static let p2pEnabled = "nuvio.tv.settings.integrations.p2pEnabled"
     /// Settings → Appearance → Sidebar → Live TV.
     static let nativeIPTVEnabled = "nuvio.tv.settings.integrations.nativeIPTVEnabled"
@@ -710,7 +728,9 @@ enum SettingsKey {
     static let upscaleScaler = "nuvio.tv.settings.playback.upscaleScaler"
     static let upscaleLanczosMode = "nuvio.tv.settings.playback.upscaleLanczosMode"
     static let hdr10ToneMapTargetPeakNits = "nuvio.tv.settings.playback.hdr10ToneMapTargetPeakNits"
+    static let progressiveDeinterlacing = "nuvio.tv.settings.playback.progressiveDeinterlacing"
     static let losslessAudioBridge = "nuvio.tv.settings.playback.losslessAudioBridge"
+    static let hdmiBitstreamPassthrough = "nuvio.tv.settings.playback.hdmiBitstreamPassthrough"
     static let preserveSubwooferBassInStereo = "nuvio.tv.settings.playback.preserveSubwooferBassInStereo"
     static let loudnessNormalizer = "nuvio.tv.settings.playback.loudnessNormalizer"
     static let loudnessTargetPreset = "nuvio.tv.settings.playback.loudnessTargetPreset"
@@ -750,6 +770,7 @@ enum SettingsKey {
     static let streamListHideTitle = "nuvio.tv.settings.playback.streamListHideTitle"
     static let streamListHideDescription = "nuvio.tv.settings.playback.streamListHideDescription"
     static let streamListSymbolIcons = "nuvio.tv.settings.playback.streamListSymbolIcons"
+    static let streamListFilterCounts = "nuvio.tv.settings.playback.streamListFilterCounts"
     static let streamListTitleSize = "nuvio.tv.settings.playback.streamListTitleSize"
     static let streamListTitleWeight = "nuvio.tv.settings.playback.streamListTitleWeight"
     static let streamListDetailSize = "nuvio.tv.settings.playback.streamListDetailSize"
@@ -760,6 +781,7 @@ enum SettingsKey {
     static let streamListHeight = "nuvio.tv.settings.playback.streamListHeight"
     static let autoPlayNext = "nuvio.tv.settings.playback.autoPlayNext"
     static let autoPlayNextCountdown = "nuvio.tv.settings.playback.autoPlayNextCountdown"
+    static let stillWatchingPromptEnabled = "nuvio.tv.settings.playback.stillWatchingPromptEnabled"
     static let autoSkipIntro = "nuvio.tv.settings.playback.autoSkipIntro"
     static let autoSkipRecap = "nuvio.tv.settings.playback.autoSkipRecap"
     static let autoSkipOutro = "nuvio.tv.settings.playback.autoSkipOutro"
@@ -789,6 +811,7 @@ enum SettingsKey {
     static let subtitleSize = "nuvio.tv.settings.playback.subtitleSize"
     static let frameRateMatching = "nuvio.tv.settings.playback.frameRateMatching"
     static let networkCache = "nuvio.tv.settings.playback.networkCache"
+    static let fastVODStart = "nuvio.tv.settings.playback.fastVODStart"
     static let hybridDiskCacheEnabled = "nuvio.tv.settings.playback.hybridDiskCacheEnabled"
     static let hybridDiskCacheLimitGB = "nuvio.tv.settings.playback.hybridDiskCacheLimitGB"
     static let playbackTrackSelections = "nuvio.tv.settings.playback.trackSelections"
@@ -827,6 +850,8 @@ enum SettingsKey {
     static let timelineSnapEnabled = "nuvio.tv.settings.playback.timelineSnapEnabled"
     /// AutoSubSync: line add-on subtitles up with the video's embedded subtitles (off by default).
     static let subtitleAutoSync = "nuvio.tv.settings.playback.subtitleAutoSync"
+    /// Automatically fall back to Sync by Audio when AutoSubSync can't find a reference or match.
+    static let subtitleAutoSyncAudioFallback = "nuvio.tv.settings.playback.subtitleAutoSyncAudioFallback"
     /// Corrections up to this many milliseconds keep the subtitle's own timing.
     static let subtitleAutoSyncToleranceMs = "nuvio.tv.settings.playback.subtitleAutoSyncToleranceMs"
     /// On-device English speech-to-text subtitles when English audio has no English dialogue track.
@@ -838,9 +863,12 @@ enum SettingsKey {
     static let showLoadingStatus = "nuvio.tv.settings.playback.showLoadingStatus"
     static let audioDelayPersistEnabled = "nuvio.tv.settings.playback.audioDelayPersistEnabled"
     static let persistentAudioDelayMs = "nuvio.tv.settings.playback.persistentAudioDelayMs"
+    static let audioDelayPerDeviceEnabled = "nuvio.tv.settings.playback.audioDelayPerDeviceEnabled"
+    static let audioDelayPerDeviceMap = "nuvio.tv.settings.playback.audioDelayPerDeviceMap"
     static let sceneFeatureEnabled = "nuvio.tv.settings.playback.sceneFeatureEnabled"
 
     static let fastNavigation = "nuvio.tv.settings.advanced.fastNavigation"
+    static let essentialModeEnabled = "nuvio.tv.settings.appearance.essentialModeEnabled"
     static let smoothFocus = "nuvio.tv.settings.advanced.smoothFocus"
     static let playbackDiagnostics = "nuvio.tv.settings.advanced.playbackDiagnostics"
     static let playbackDebug = "nuvio.tv.settings.advanced.playbackDebug"
@@ -886,7 +914,7 @@ enum SettingsKey {
         homeLayout, sidebarClockFormat, gridRows, gridItemsPerRow, catalogAutoRefreshInterval, homeCatalogShowType, followAddonCatalogOrder, heroEnabled, heroCatalogs, fullscreenHeroBackdrop, homeHeroRatingSource, homeHeroRatingsEnabled, posterLabels, continueWatchingLabels, catalogAddonNames, landscapePosters, customPosterURLPattern, customPosterEnabledScreens, discoverLocation,
         searchStyle, preferAddonArtworkInSearch,
         homeAddonCatalogsVisible,
-        continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
+        continueWatchingVisible, continueWatchingLandscape, continueWatchingSort, continueWatchingSelectAction, upNextFromFurthestEpisode, showUnairedNextUp, continueWatchingEpisodeRatings, continueWatchingBlurNextUp,
         showCalendarTab, showSurpriseMeTab, surpriseMeUseTMDB, surpriseMeUseTrackers, surpriseMeContent, surpriseMeAIProvider, surpriseMeAIModel, settingsAssistantProvider, settingsAssistantModel, aiCatalogMovies, aiCatalogSeries, aiCatalogAnimeMovies, aiCatalogAnimeSeries, showWatchPartyTab, useTopNavigation, homeCalendarToday, calendarFilter, calendarHideSpoilers, calendarCheckAvailability, calendarTvmazeTimes, calendarAniList, calendarAniListPlanning,
         cardCornerRadius, cardSize, liquidGlassCards,
         hideUnreleased, showFullDates, detailsActionsBelowInfo, detailsFocusedButtonTitle, detailsShowPoster, detailsShowParentalGuide,
@@ -926,24 +954,25 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, losslessAudioBridge, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
-        streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons,
+        streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons, streamListFilterCounts,
         streamListTitleSize, streamListTitleWeight, streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
-        autoPlayNext, autoPlayNextCountdown, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
+        autoPlayNext, autoPlayNextCountdown, stillWatchingPromptEnabled, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage, secondaryAudioLanguage, prioritizeSecondaryAudioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
-        forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
+        forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, fastVODStart, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
         externalPlayerForwardSubtitles, assOverrideMode,
         playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowEngineSwitch, playerShowCurrentTime, playerShowFinishTime, playerShowParentalGuide, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
-        subtitleAutoSync, subtitleAutoSyncToleranceMs,
+        subtitleAutoSync, subtitleAutoSyncAudioFallback, subtitleAutoSyncToleranceMs,
         generatedSubtitlesFallback, generatedSubtitlesModelQuality, secondarySubtitlePosition,
-        audioDelayPersistEnabled, persistentAudioDelayMs,
+        audioDelayPersistEnabled, persistentAudioDelayMs, audioDelayPerDeviceEnabled, audioDelayPerDeviceMap,
         sceneFeatureEnabled, sceneTabOrder, sceneTabDisabled,
         fastNavigation, smoothFocus, playbackDiagnostics, playbackDebug, focusHighlighter,
+        essentialModeEnabled, debridNameTemplate, debridDescriptionTemplate,
         iCloudSyncEnabled, iCloudLastSyncDate
     ] + SubtitleStyleKey.all
 }
@@ -2549,6 +2578,13 @@ struct SettingsView: View {
     @FocusState private var focusedLeafRow: SettingsLeaf?
     /// The back button at the top of an open page.
     @FocusState private var pageBackFocused: Bool
+    @AppStorage(SettingsKey.useTopNavigation) private var usesTopNavigation = false
+    @AppStorage(WhatsNewSettings.dismissedVersionKey, store: .standard) private var whatsNewDismissedVersion = ""
+    private var isWhatsNewDismissed: Bool { whatsNewDismissedVersion == WhatsNewSettings.currentVersion }
+    /// The groups the sidebar lists. What's New goes once it is dismissed.
+    private var visibleGroups: [SettingsPageGroup] {
+        WhatsNewSettings.visibleGroups(isDismissed: isWhatsNewDismissed)
+    }
     /// A page is opening or closing, and focus is on its way to a row.
     @State private var pageOpening = false
     /// Generation counter so rapid page open/close transitions don't let an
@@ -2562,6 +2598,7 @@ struct SettingsView: View {
     @FocusState private var searchFieldFocus: SettingsSearchFieldFocus?
     @ObservedObject private var searchNavigator = SettingsSearchNavigator.shared
     @FocusState private var focusedLanguagePreference: LanguagePickerKind?
+    @State private var isSettingsVisible = false
     @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -2715,14 +2752,42 @@ struct SettingsView: View {
             }
         }
         .background(Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea())
+        .background {
+            TopBarEntryFocusObserver(
+                isEnabled: isTopBarEntryObserverEnabled,
+                onEnterFromTopBar: redirectTopBarEntryToSelectedCategory
+            )
+            .frame(width: 0, height: 0)
+        }
         .animation(.easeOut(duration: 0.16), value: presentedLanguagePicker != nil)
         .animation(.easeInOut(duration: 0.18), value: presentedProfilePinMode != nil)
         .onAppear {
+            isSettingsVisible = true
             TVHomeDebugTrace.log("settings.appear category=\(selectedCategory.rawValue)")
         }
         .onDisappear {
+            isSettingsVisible = false
             TVHomeDebugTrace.log("settings.disappear")
             NuvioSyncManager.current?.flushPendingPushes()
+        }
+    }
+
+    private var isTopBarEntryObserverEnabled: Bool {
+        usesTopNavigation
+            && isSettingsVisible
+            && !search.isOpen
+            && !pageOpening
+            && !searchNavigator.isNavigating
+            && presentedLanguagePicker == nil
+            && presentedProfilePinMode == nil
+    }
+
+    private func redirectTopBarEntryToSelectedCategory() {
+        let target = selectedCategory
+        Task { @MainActor in
+            await Task.yield()
+            guard isTopBarEntryObserverEnabled else { return }
+            focusedCategory = target
         }
     }
 
@@ -2952,7 +3017,7 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 12) {
-                    ForEach(SettingsPageGroup.allCases) { group in
+                    ForEach(visibleGroups) { group in
                         let isSelectedGroup = group == groupSelection
                         SettingsCategoryPill(
                             title: group.title,
@@ -3067,6 +3132,23 @@ struct SettingsView: View {
                 }
                 .id(leaf)
             }
+        } else if groupSelection == .whatsNew {
+            // No pages to list: the pane shows What's New itself, as on main.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    SettingsDetailHeader(
+                        title: SettingsCategory.whatsNew.title,
+                        subtitle: SettingsCategory.whatsNew.subtitle,
+                        iconName: SettingsCategory.whatsNew.iconName,
+                        accentColor: accentColor
+                    )
+                    categoryContent(.whatsNew)
+                }
+                .padding(.leading, 44)
+                .padding(.trailing, 72)
+                .padding(.vertical, 56)
+            }
+            .id(groupSelection)
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
@@ -3161,6 +3243,26 @@ struct SettingsView: View {
     @ViewBuilder
     private func categoryContent(_ category: SettingsCategory) -> some View {
         switch category {
+        case .whatsNew:
+            WhatsNewSettingsView(
+                accentColor: accentColor,
+                onOpenCategory: { category in
+                    // To the group that holds the category, with its pages listed.
+                    let group = SettingsPageGroup.containing(category)
+                    groupSelection = group
+                    selectedCategory = group.anchorCategory
+                    leafPath = []
+                    DispatchQueue.main.async { focusedCategory = group.anchorCategory }
+                },
+                onDismiss: {
+                    whatsNewDismissedVersion = WhatsNewSettings.currentVersion
+                    let group = SettingsPageGroup.you
+                    groupSelection = group
+                    selectedCategory = group.anchorCategory
+                    leafPath = []
+                    DispatchQueue.main.async { focusedCategory = group.anchorCategory }
+                }
+            )
         case .account:
             AccountSettingsView(
                 accentColor: accentColor,
@@ -5325,6 +5427,8 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
     @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
+    @State private var showingPhoneSetup = false
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
     @State private var showingCustomPosterSettings = false
@@ -5364,6 +5468,33 @@ private struct AppearanceSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsGroup(
+                title: L10n.string("settings_experience_mode_title", fallback: "Experience & Setup"),
+                subtitle: L10n.string("settings_experience_mode_subtitle", fallback: "Switch between streamlined and full settings, or configure from your phone")
+            ) {
+                SettingsToggleRow(
+                    title: L10n.string("settings_essential_mode_title", fallback: "Essential Mode"),
+                    subtitle: L10n.string("settings_essential_mode_subtitle", fallback: "Hide advanced diagnostics and power-user settings for a simpler experience."),
+                    isOn: $essentialModeEnabled,
+                    accentColor: accentColor
+                )
+                .settingsEntryAnchor()
+
+                SettingsActionRow(
+                    title: L10n.string("settings_phone_setup_title", fallback: "Set Up From Phone (QR)"),
+                    subtitle: L10n.string("settings_phone_setup_subtitle", fallback: "Back up or restore settings JSON and add Stremio add-ons from your phone."),
+                    value: "",
+                    accentColor: accentColor
+                ) {
+                    showingPhoneSetup = true
+                }
+            }
+            .sheet(isPresented: $showingPhoneSetup) {
+                PhoneSetupSheet(accentColor: accentColor)
+                    .modifier(ClearPresentationBackgroundIfAvailable())
+            }
+            .settingsPlaces([SettingsPlace(.app, "EXPERIENCE & SETUP")])
+
+            SettingsGroup(
                 title: L10n.string("settings_poster_card_style", fallback: "Card & Poster Style"),
                 subtitle: L10n.string(
                     "settings_poster_description",
@@ -5389,7 +5520,6 @@ private struct AppearanceSettingsView: View {
                     options: cardSizeOptions,
                     accentColor: accentColor
                 )
-                .settingsEntryAnchor()
                 .onAppear {
                     if CardSizeOption(rawValue: cardSize) == nil {
                         cardSize = CardSizeOption.from(rawValue: cardSize).rawValue
@@ -6618,6 +6748,7 @@ private struct StreamListStyleEditor: View {
     @AppStorage(SettingsKey.streamListHideTitle) private var hideTitle = false
     @AppStorage(SettingsKey.streamListHideDescription) private var hideDescription = false
     @AppStorage(SettingsKey.streamListSymbolIcons) private var symbolIcons = false
+    @AppStorage(SettingsKey.streamListFilterCounts) private var filterCounts = true
 
     @State private var streamBadgeSettingsRevision = 0
     @State private var showingBadgeManager = false
@@ -6632,6 +6763,7 @@ private struct StreamListStyleEditor: View {
             hideTitle: hideTitle,
             hideDescription: hideDescription,
             symbolIcons: symbolIcons,
+            showFilterCounts: filterCounts,
             titleSize: titleSize,
             titleWeight: titleWeight,
             detailSize: detailSize, badgeSize: badgeSize, logoSize: logoSize,
@@ -6670,7 +6802,7 @@ private struct StreamListStyleEditor: View {
                             .font(.system(size: 20, weight: .semibold))
                             .foregroundColor(.white.opacity(0.55))
                         StreamListPreview(style: style, showAddonLogo: showAddonLogo, width: previewWidth)
-                            .id("\(streamBadgeSettingsRevision)_\(showAddonLogo)_\(hideAddonName)_\(hideTitle)_\(hideDescription)_\(hideFileSize)_\(titleSize)_\(titleWeight)_\(nuvioBadges)_\(symbolIcons)")
+                            .id("\(streamBadgeSettingsRevision)_\(showAddonLogo)_\(hideAddonName)_\(hideTitle)_\(hideDescription)_\(hideFileSize)_\(titleSize)_\(titleWeight)_\(nuvioBadges)_\(symbolIcons)_\(filterCounts)")
                     }
                     .padding(.top, 110)
                 }
@@ -6820,6 +6952,13 @@ private struct StreamListStyleEditor: View {
         )
 
         SettingsToggleRow(
+            title: L10n.string("tvos_settings_stream_list_filter_counts", fallback: "Show Result Counts"),
+            subtitle: L10n.string("tvos_settings_stream_list_filter_counts_subtitle", fallback: "Show how many streams each add-on returned in the filters, e.g. Torrentio (393)"),
+            isOn: $filterCounts,
+            accentColor: accentColor
+        )
+
+        SettingsToggleRow(
             title: L10n.string("tvos_settings_stream_list_expand_focused", fallback: "Expand Focused Card (Experimental)"),
             subtitle: L10n.string("tvos_settings_stream_list_expand_focused_subtitle", fallback: "The selected stream shows its whole name and description"),
             isOn: $expandFocused,
@@ -6896,6 +7035,7 @@ private struct StreamListStyleEditor: View {
         hideTitle = false
         hideDescription = false
         symbolIcons = false
+        filterCounts = true
     }
 }
 
@@ -7942,6 +8082,8 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
     @AppStorage(SettingsKey.continueWatchingLandscape) private var continueWatchingLandscape = false
     @AppStorage(SettingsKey.continueWatchingSort) private var continueWatchingSort = "Default"
+    @AppStorage(SettingsKey.continueWatchingSelectAction) private var continueWatchingSelectAction =
+        ContinueWatchingSelectAction.defaultAction.rawValue
     @AppStorage(SettingsKey.upNextFromFurthestEpisode) private var upNextFromFurthestEpisode = true
     @AppStorage(SettingsKey.showUnairedNextUp) private var showUnairedNextUp = true
     @AppStorage(SettingsKey.continueWatchingEpisodeRatings) private var continueWatchingEpisodeRatings = AddonRatingsService.defaultEpisodeRatingsOption
@@ -7952,6 +8094,8 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.revealNextEpisodeSpoilers) private var revealNextEpisodeSpoilers = false
     @AppStorage(SettingsKey.homeCalendarToday) private var homeCalendarToday = true
     @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
+    @State private var showingPhoneSetup = false
     @AppStorage(SettingsKey.hideUnreleased) private var hideUnreleased = false
     @AppStorage(SettingsKey.showFullDates) private var showFullDates = true
     @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
@@ -8294,6 +8438,18 @@ private struct LayoutDiscoverySettingsView: View {
                     NotificationCenter.default.post(name: ContinueWatchingStore.changedNotification, object: nil)
                 }
                 .settingsLeaf(.cw, section: "SORT ORDER")
+
+                SettingsOptionRow(
+                    title: L10n.string("layout_cw_click_action", fallback: "On Select"),
+                    subtitle: ContinueWatchingSelectAction.stored(continueWatchingSelectAction).localizedDescription,
+                    selection: $continueWatchingSelectAction,
+                    options: ContinueWatchingSelectAction.allCases.map(\.rawValue),
+                    accentColor: accentColor,
+                    optionLabel: { ContinueWatchingSelectAction.stored($0).localizedTitle }
+                )
+                .opacity(continueWatchingVisible ? 1 : 0.46)
+                .disabled(!continueWatchingVisible)
+                .settingsLeaf(.cw, section: "NEXT UP BEHAVIOR")
 
                 SettingsToggleRow(
                     title: L10n.string(
@@ -10174,11 +10330,11 @@ private struct IntegrationSettingsView: View {
             }
             .settingsPlaces([SettingsPlace(.pbP2p, "P2P STREAMING")])
 
-            SMBSettingsSection(accentColor: accentColor)
-            .settingsLeaf(.servers, section: nil)
-
             UsenetSettingsSection(accentColor: accentColor)
             .settingsLeaf(.usenet, section: nil)
+
+            SMBSettingsSection(accentColor: accentColor)
+            .settingsLeaf(.servers, section: nil)
 
             JellyfinSettingsSection(serverKind: .jellyfin, accentColor: accentColor)
             .settingsLeaf(.servers, section: nil)
@@ -16535,6 +16691,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.streamSortOption) private var streamSortOption = StreamSortOption.quality.rawValue
     @AppStorage(SettingsKey.recommendedStreamSort) private var recommendedStreamSort = false
     @AppStorage(SettingsKey.autoPlayNext) private var autoPlayNext = true
+    @AppStorage(SettingsKey.stillWatchingPromptEnabled) private var stillWatchingPromptEnabled = false
     @AppStorage(SettingsKey.autoSkipIntro) private var autoSkipIntro = false
     @AppStorage(SettingsKey.autoSkipRecap) private var autoSkipRecap = false
     @AppStorage(SettingsKey.autoSkipOutro) private var autoSkipOutro = false
@@ -16549,6 +16706,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.timelineEndingColor) private var timelineEndingColor = PlaybackChapters.defaultEndingColor
     @AppStorage(SettingsKey.timelineSegmentsEnabled) private var timelineSegmentsEnabled = false
     @AppStorage(SettingsKey.subtitleAutoSync) private var subtitleAutoSync = false
+    @AppStorage(SettingsKey.subtitleAutoSyncAudioFallback) private var subtitleAutoSyncAudioFallback = false
     @AppStorage(SettingsKey.subtitleAutoSyncToleranceMs) private var subtitleAutoSyncToleranceMs = 0
     @State private var seekrKeyCheck: SeekrKeyCheck = .unchecked
     @State private var seekrKeyCheckTask: Task<Void, Never>?
@@ -16573,6 +16731,7 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.preferredSubtitleFormat) private var preferredSubtitleFormat = SubtitleFormatPreference.auto.rawValue
     @AppStorage(SettingsKey.frameRateMatching) private var frameRateMatching = "Always"
     @AppStorage(SettingsKey.networkCache) private var networkCache = "Auto"
+    @AppStorage(SettingsKey.fastVODStart) private var fastVODStart = AetherPlaybackController.defaultFastVODStartEnabled
     @AppStorage(SettingsKey.assOverrideMode) private var assOverrideMode = "Off"
     @AppStorage(SettingsKey.secondarySubtitlePosition) private var secondarySubtitlePosition = DualSubtitlePosition.auto.rawValue
     @AppStorage(SettingsKey.playerShowPiP) private var playerShowPiP = true
@@ -16771,6 +16930,17 @@ private struct PlaybackSettingsView: View {
                 )
                 .settingsLeaf(.pbBuffer, section: "Buffer and cache")
 
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_fast_vod_start", fallback: "Fast VOD Start & Seeking"),
+                    subtitle: L10n.string(
+                        "tvos_settings_fast_vod_start_subtitle",
+                        fallback: "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only)."
+                    ),
+                    isOn: $fastVODStart,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.pbBuffer, section: "Buffer and cache")
+
                 SettingsActionRow(
                     title: L10n.string("tvos_settings_audio_video_processing", fallback: "Audio & Video Processing"),
                     subtitle: L10n.string(
@@ -16903,6 +17073,18 @@ private struct PlaybackSettingsView: View {
                 )
                 .disabled(!subtitleAutoSync)
                 .settingsLeaf(.pbSubs, section: "Subtitles")
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_subtitle_autosync_audio_fallback", fallback: "Sync by Audio Fallback"),
+                    subtitle: L10n.string(
+                        "tvos_settings_subtitle_autosync_audio_fallback_subtitle",
+                        fallback: "Automatically listen to speech and test same-language alternatives when AutoSubSync can't match (AetherEngine only)."
+                    ),
+                    isOn: $subtitleAutoSyncAudioFallback,
+                    accentColor: accentColor
+                )
+                .disabled(!subtitleAutoSync)
+                .settingsLeaf(.pbSubs, section: "Subtitles")
             }
             .settingsPlaces([SettingsPlace(.pbSubs, "Subtitles")])
 
@@ -16950,6 +17132,17 @@ private struct PlaybackSettingsView: View {
                         fallback: "Play the next episode after the current episode fully ends. You can cancel from the Next Episode prompt."
                     ),
                     isOn: $autoPlayNext,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.pbUpnext, section: "NEXT EPISODE")
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_still_watching_prompt", fallback: "Still Watching Prompt"),
+                    subtitle: L10n.string(
+                        "tvos_settings_still_watching_prompt_subtitle",
+                        fallback: "Pause after 3 consecutive auto-played episodes and ask if you're still watching."
+                    ),
+                    isOn: $stillWatchingPromptEnabled,
                     accentColor: accentColor
                 )
                 .settingsLeaf(.pbUpnext, section: "NEXT EPISODE")
@@ -17684,7 +17877,7 @@ private struct PlaybackSettingsView: View {
 }
 
 @MainActor
-private struct GeneratedSubtitlesSettingsRow: View {
+struct GeneratedSubtitlesSettingsRow: View {
     let accentColor: Color
 
     @ObservedObject private var modelStore = SpeechModelStore.shared
@@ -17754,6 +17947,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.trueHDSpatialAudio) private var trueHDSpatialAudio = SpatialAudioSettings.defaultEnabled
     @AppStorage(SettingsKey.trueHDSpatialAudioLayout) private var trueHDSpatialAudioLayout = SpatialAudioSettings.defaultLayout.rawValue
     @AppStorage(SettingsKey.losslessAudioBridge) private var losslessAudioBridge = false
+    @AppStorage(SettingsKey.hdmiBitstreamPassthrough) private var hdmiBitstreamPassthrough = "off"
     @AppStorage(SettingsKey.preserveSubwooferBassInStereo) private var preserveSubwooferBassInStereo = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
@@ -17767,6 +17961,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
     @AppStorage(SettingsKey.upscaleLanczosMode) private var upscaleLanczosMode = "off"
     @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
+    @AppStorage(SettingsKey.progressiveDeinterlacing) private var progressiveDeinterlacing = AetherPlaybackController.defaultProgressiveDeinterlacingEnabled
     @AppStorage(SettingsKey.softwarePathHardwareDecode) private var softwarePathHardwareDecode = false
     @AppStorage(SettingsKey.hybridDiskCacheEnabled) private var hybridDiskCacheEnabled = false
     @AppStorage(SettingsKey.hybridDiskCacheLimitGB) private var hybridDiskCacheLimitGB = 20
@@ -17777,6 +17972,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @State private var videoCacheSizeBytes: Int64?
 
     private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
+    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "lossless"]
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
     private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
@@ -17840,6 +18036,45 @@ private struct AudioVideoProcessingSettingsSection: View {
                     ),
                     isOn: $losslessAudioBridge,
                     accentColor: accentColor
+                )
+
+                SettingsOptionRow(
+                    title: L10n.string(
+                        "tvos_settings_hdmi_bitstream_passthrough",
+                        fallback: "HDMI Bitstream Passthrough (Experimental)"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_settings_hdmi_bitstream_passthrough_subtitle",
+                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed covers AC-3, E-AC-3 Atmos, and DTS core (works via TV/eARC); Lossless adds TrueHD and DTS-HD MA for AVRs connected directly to Apple TV. Applies next playback."
+                    ),
+                    selection: Binding(
+                        get: {
+                            hdmiBitstreamPassthroughModes.contains(hdmiBitstreamPassthrough)
+                                ? hdmiBitstreamPassthrough
+                                : "off"
+                        },
+                        set: { newValue in
+                            hdmiBitstreamPassthrough = newValue
+                        }
+                    ),
+                    options: hdmiBitstreamPassthroughModes,
+                    accentColor: accentColor,
+                    optionLabel: { mode in
+                        switch mode {
+                        case "compressed":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_compressed",
+                                fallback: "Compressed (AC-3 / E-AC-3 / DTS)"
+                            )
+                        case "lossless":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_lossless",
+                                fallback: "Lossless (+ TrueHD / DTS-HD)"
+                            )
+                        default:
+                            return L10n.string("tvos_settings_upscale_off", fallback: "Off")
+                        }
+                    }
                 )
 
                 SettingsToggleRow(
@@ -18137,6 +18372,19 @@ private struct AudioVideoProcessingSettingsSection: View {
                 )
                 .disabled(!AetherPlaybackController.supportsHDR10ToneMapping)
                 .opacity(AetherPlaybackController.supportsHDR10ToneMapping ? 1 : 0.46)
+
+                SettingsToggleRow(
+                    title: L10n.string(
+                        "tvos_settings_progressive_deinterlacing",
+                        fallback: "Progressive-Aware Deinterlacing"
+                    ),
+                    subtitle: L10n.string(
+                        "tvos_settings_progressive_deinterlacing_subtitle",
+                        fallback: "Weaves progressive frames carried inside 1080i or 480i interlaced streams to keep full vertical detail on A14+ Apple TVs, while still deinterlacing true motion. Applies next playback."
+                    ),
+                    isOn: $progressiveDeinterlacing,
+                    accentColor: accentColor
+                )
 
                 SettingsToggleRow(
                     title: L10n.string(
@@ -30291,7 +30539,7 @@ private struct SettingsDetailHeader: View {
     }
 }
 
-private struct SettingsGroup<Content: View>: View {
+struct SettingsGroup<Content: View>: View {
     let title: String
     let subtitle: String
     @ViewBuilder let content: Content
@@ -30313,10 +30561,12 @@ private struct SettingsGroup<Content: View>: View {
                         .font(.appFont(size: 28, weight: .bold))
                         .foregroundColor(.white)
 
-                    Text(subtitle)
-                        .font(.appFont(size: 18, weight: .medium))
-                        .foregroundColor(.white.opacity(0.56))
-                        .fixedSize(horizontal: false, vertical: true)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.appFont(size: 18, weight: .medium))
+                            .foregroundColor(.white.opacity(0.56))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 VStack(spacing: 12) {
@@ -30335,7 +30585,7 @@ private struct SettingsGroup<Content: View>: View {
     }
 }
 
-private struct SettingsToggleRow: View {
+struct SettingsToggleRow: View {
     let title: String
     let subtitle: String
     @Binding var isOn: Bool
@@ -30382,7 +30632,7 @@ private struct SettingsToggleRow: View {
     }
 }
 
-private struct SettingsOptionRow: View {
+struct SettingsOptionRow: View {
     let title: String
     let subtitle: String
     @Binding var selection: String
@@ -30444,7 +30694,7 @@ private struct SettingsOptionRow: View {
 /// Like `SettingsOptionRow` but presents all options in a dropdown-style picker
 /// (the app's confirmation-dialog pattern) instead of cycling one-by-one — nicer
 /// when a list has several entries, e.g. Preferred Audio.
-private struct SettingsChoiceRow: View {
+struct SettingsChoiceRow: View {
     let title: String
     let subtitle: String
     @Binding var selection: String
@@ -30819,7 +31069,7 @@ private final class HiddenSettingsUITextField: UITextField {
     override var canBecomeFocused: Bool { false }
 }
 
-private struct SettingsActionRow: View {
+struct SettingsActionRow: View {
     let title: String
     let subtitle: String
     let value: String
@@ -30915,7 +31165,7 @@ private struct SettingsSwatchRow: View {
 }
 
 /// The App Icon choices as a row of icon tiles, drawn like the theme swatches.
-private struct SettingsAppIconRow: View {
+struct SettingsAppIconRow: View {
     @Binding var selection: String
     let accentColor: Color
     let title: String
@@ -31325,11 +31575,13 @@ private final class UsenetTuneModel: ObservableObject {
         failure = nil
         progress = nil
         applied = false
+        let onProgress: @Sendable (UsenetTuneProgress) -> Void = { [weak self] progress in
+            guard let owner = self else { return }
+            Task { @MainActor in owner.progress = progress }
+        }
         task = Task { [weak self] in
             do {
-                let result = try await tuner.run { progress in
-                    Task { @MainActor [weak self] in self?.progress = progress }
-                }
+                let result = try await tuner.run(progress: onProgress)
                 self?.result = result
                 self?.state = .finished
             } catch is CancellationError {
@@ -31615,19 +31867,51 @@ private struct UsenetSettingsSection: View {
     @State private var editingServer: UsenetSavedServer?
     @State private var tuningServer: UsenetSavedServer?
     @State private var isAddingServer = false
-    @State private var profile = UsenetSettings.profile().rawValue
-    @State private var prefersOwnServers = UsenetSettings.prefersOwnServers()
-    @State private var speedLimit = String(UsenetSettings.speedLimitMbps())
-    @State private var autoCheck = String(UsenetSettings.autoCheckCount())
-    @State private var pipeline = String(UsenetSettings.pipelineDepth())
-    @State private var playedFirst = UsenetSettings.playedFirst()
+    @State private var showingUsenetSettings = false
     @State private var syncToAccount = UsenetSettings.syncChoice() ?? false
+
+    private var enabledServers: [UsenetSavedServer] {
+        model.servers.filter(\.isEnabled)
+    }
+
+    private var statusTitle: String {
+        switch enabledServers.count {
+        case 0:
+            return model.servers.isEmpty
+                ? L10n.string("usenet_status_no_servers_title", fallback: "No Server Added")
+                : L10n.string("usenet_status_disabled_title", fallback: "Servers Disabled")
+        case 1:
+            return L10n.format("usenet_status_ready_one", fallback: "Ready: %@", enabledServers[0].displayName)
+        default:
+            return L10n.format("usenet_status_ready_count", fallback: "Ready: %d servers", enabledServers.count)
+        }
+    }
+
+    private var statusSubtitle: String {
+        if !enabledServers.isEmpty {
+            return L10n.string(
+                "usenet_status_ready_subtitle",
+                fallback: "This profile can stream NZB sources using these Usenet providers."
+            )
+        }
+        return model.servers.isEmpty
+            ? L10n.string(
+                "usenet_status_no_servers_subtitle",
+                fallback: "Add a server below, or stream with Usenet servers sent by add-ons."
+            )
+            : L10n.string(
+                "usenet_status_disabled_subtitle",
+                fallback: "Enable a saved server below, or stream with Usenet servers sent by add-ons."
+            )
+    }
 
     var body: some View {
         SettingsGroup(
             title: L10n.string("usenet_group_title", fallback: "Usenet"),
             subtitle: L10n.string("usenet_group_subtitle", fallback: "Stream NZB sources on this Apple TV with your own Usenet provider")
         ) {
+            IntegrationStatusRow(logo: .usenet, title: statusTitle, subtitle: statusSubtitle)
+
             SettingsActionRow(
                 title: L10n.string("usenet_add_server", fallback: "Add Server"),
                 subtitle: L10n.string("usenet_add_server_subtitle", fallback: "Host, port and login of your provider (e.g. Eweka, Newshosting)"),
@@ -31649,79 +31933,15 @@ private struct UsenetSettingsSection: View {
                 )
             }
 
-            SettingsChoiceRow(
-                title: L10n.string("usenet_profile_title", fallback: "Performance Profile"),
-                subtitle: L10n.string("usenet_profile_subtitle", fallback: "Memory for buffered articles and how far ahead to read (32 / 64 / 128 MB)"),
-                selection: $profile,
-                options: UsenetMemoryProfile.allCases.map(\.rawValue),
-                optionLabels: Dictionary(uniqueKeysWithValues: UsenetMemoryProfile.allCases.map { ($0.rawValue, $0.title) }),
-                accentColor: accentColor
-            )
-
-            SettingsChoiceRow(
-                title: L10n.string("usenet_speed_limit_title", fallback: "Speed Limit"),
-                subtitle: L10n.string("usenet_speed_limit_subtitle", fallback: "Cap downloads while playing so buffering doesn't saturate your connection. 1080p needs about 5–10 Mbit/s, 4K remux up to 80."),
-                selection: $speedLimit,
-                options: UsenetSettings.speedLimitOptions.map(String.init),
-                optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.speedLimitOptions.map {
-                    (String($0), $0 == 0 ? L10n.string("usenet_speed_unlimited", fallback: "Unlimited") : "\($0) Mbit/s")
-                }),
-                accentColor: accentColor
-            )
-
-            SettingsChoiceRow(
-                title: L10n.string("usenet_pipeline_title", fallback: "Requests per Connection"),
+            SettingsActionRow(
+                title: L10n.string("usenet_more_settings", fallback: "More Settings"),
                 subtitle: L10n.string(
-                    "usenet_pipeline_subtitle",
-                    fallback: "Read-ahead asks each connection for several articles at once instead of waiting for the server between them. Helps with few connections or a distant server; what the player waits for always comes first."
+                    "usenet_more_settings_subtitle",
+                    fallback: "Performance profile, speed limit, disk read-ahead, availability checks, and fallback"
                 ),
-                selection: $pipeline,
-                options: UsenetSettings.pipelineOptions.map(String.init),
-                optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.pipelineOptions.map {
-                    (String($0), $0 == 1 ? L10n.string("usenet_pipeline_off", fallback: "Off") : "\($0)")
-                }),
+                value: L10n.string("tvos_settings_open", fallback: "Open"),
                 accentColor: accentColor,
-                subtitleLineLimit: 4
-            )
-
-            UsenetDiskReadAheadRows(accentColor: accentColor)
-
-            SettingsChoiceRow(
-                title: L10n.string("usenet_auto_check_title", fallback: "Check Availability on Usenet"),
-                subtitle: L10n.string(
-                    "usenet_auto_check_subtitle",
-                    fallback: "When the stream list opens, the first Usenet streams are checked on your servers and each card shows the result. Every check downloads the stream's NZB, which counts against your indexer's API and download limits, so a premium indexer account is recommended."
-                ),
-                selection: $autoCheck,
-                options: UsenetSettings.autoCheckOptions.map(String.init),
-                optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.autoCheckOptions.map { count -> (String, String) in
-                    let label: String
-                    switch count {
-                    case 0: label = L10n.string("usenet_auto_check_off", fallback: "Off")
-                    case -1: label = L10n.string("usenet_auto_check_all", fallback: "All")
-                    default: label = L10n.format("usenet_auto_check_first", fallback: "First %d", count)
-                    }
-                    return (String(count), label)
-                }),
-                accentColor: accentColor,
-                subtitleLineLimit: 4
-            )
-
-            SettingsToggleRow(
-                title: L10n.string("usenet_played_first_title", fallback: "Played Releases First"),
-                subtitle: L10n.string(
-                    "usenet_played_first_subtitle",
-                    fallback: "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last."
-                ),
-                isOn: $playedFirst,
-                accentColor: accentColor
-            )
-
-            SettingsToggleRow(
-                title: L10n.string("usenet_prefer_own_title", fallback: "Always Use My Servers"),
-                subtitle: L10n.string("usenet_prefer_own_subtitle", fallback: "Ignore servers an add-on sends with its streams. When off, yours are the fallback."),
-                isOn: $prefersOwnServers,
-                accentColor: accentColor
+                action: { showingUsenetSettings = true }
             )
 
             // Written only from the toggle: a profile that never chose leaves
@@ -31742,6 +31962,152 @@ private struct UsenetSettingsSection: View {
                 accentColor: accentColor
             )
         }
+        .onReceive(NotificationCenter.default.publisher(for: .usenetServersChanged)) { _ in
+            model.reload()
+            // An account pull may have brought servers and settings in.
+            syncToAccount = UsenetSettings.syncChoice() ?? false
+        }
+        .sheet(isPresented: $isAddingServer) {
+            UsenetServerEditSheet(server: nil, accentColor: accentColor)
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+        .fullScreenCover(item: $tuningServer) { server in
+            UsenetTuneSheet(server: server, accentColor: accentColor)
+        }
+        .sheet(item: $editingServer) { server in
+            UsenetServerEditSheet(server: server, accentColor: accentColor)
+                .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+        .settingsSearchPage(.usenetSettings, isPresented: $showingUsenetSettings)
+        .fullScreenCover(isPresented: $showingUsenetSettings) {
+            SettingsFeatureSettingsSheet(
+                title: L10n.string("usenet_more_settings_title", fallback: "Usenet Settings"),
+                subtitle: L10n.string(
+                    "usenet_more_settings_manage_subtitle",
+                    fallback: "Buffering, speed limits, availability checks, and fallback apply to both your own servers and servers sent by add-ons."
+                )
+            ) {
+                UsenetMoreSettingsSection(accentColor: accentColor)
+            }
+            .modifier(ClearPresentationBackgroundIfAvailable())
+        }
+    }
+}
+
+private struct UsenetMoreSettingsSection: View {
+    let accentColor: Color
+
+    @State private var profile = UsenetSettings.profile().rawValue
+    @State private var prefersOwnServers = UsenetSettings.prefersOwnServers()
+    @State private var speedLimit = String(UsenetSettings.speedLimitMbps())
+    @State private var autoCheck = String(UsenetSettings.autoCheckCount())
+    @State private var pipeline = String(UsenetSettings.pipelineDepth())
+    @State private var playedFirst = UsenetSettings.playedFirst()
+    @State private var autoFallback = UsenetSettings.autoFallback()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            SettingsGroup(
+                title: L10n.string("usenet_performance_group_title", fallback: "Performance & Buffering"),
+                subtitle: L10n.string(
+                    "usenet_performance_group_subtitle",
+                    fallback: "Memory, download speed, request pipelining, and disk read-ahead"
+                )
+            ) {
+                SettingsChoiceRow(
+                    title: L10n.string("usenet_profile_title", fallback: "Performance Profile"),
+                    subtitle: L10n.string("usenet_profile_subtitle", fallback: "Memory for buffered articles and how far ahead to read (32 / 64 / 128 MB)"),
+                    selection: $profile,
+                    options: UsenetMemoryProfile.allCases.map(\.rawValue),
+                    optionLabels: Dictionary(uniqueKeysWithValues: UsenetMemoryProfile.allCases.map { ($0.rawValue, $0.title) }),
+                    accentColor: accentColor
+                )
+
+                SettingsChoiceRow(
+                    title: L10n.string("usenet_speed_limit_title", fallback: "Speed Limit"),
+                    subtitle: L10n.string("usenet_speed_limit_subtitle", fallback: "Cap downloads while playing so buffering doesn't saturate your connection. 1080p needs about 5–10 Mbit/s, 4K remux up to 80."),
+                    selection: $speedLimit,
+                    options: UsenetSettings.speedLimitOptions.map(String.init),
+                    optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.speedLimitOptions.map {
+                        (String($0), $0 == 0 ? L10n.string("usenet_speed_unlimited", fallback: "Unlimited") : "\($0) Mbit/s")
+                    }),
+                    accentColor: accentColor
+                )
+
+                SettingsChoiceRow(
+                    title: L10n.string("usenet_pipeline_title", fallback: "Requests per Connection"),
+                    subtitle: L10n.string(
+                        "usenet_pipeline_subtitle",
+                        fallback: "Read-ahead asks each connection for several articles at once instead of waiting for the server between them. Helps with few connections or a distant server; what the player waits for always comes first."
+                    ),
+                    selection: $pipeline,
+                    options: UsenetSettings.pipelineOptions.map(String.init),
+                    optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.pipelineOptions.map {
+                        (String($0), $0 == 1 ? L10n.string("usenet_pipeline_off", fallback: "Off") : "\($0)")
+                    }),
+                    accentColor: accentColor,
+                    subtitleLineLimit: 4
+                )
+
+                UsenetDiskReadAheadRows(accentColor: accentColor)
+            }
+
+            SettingsGroup(
+                title: L10n.string("usenet_streams_group_title", fallback: "Streams & Fallback"),
+                subtitle: L10n.string(
+                    "usenet_streams_group_subtitle",
+                    fallback: "Availability checks, stream ordering, fallback behavior, and server selection"
+                )
+            ) {
+                SettingsChoiceRow(
+                    title: L10n.string("usenet_auto_check_title", fallback: "Check Availability on Usenet"),
+                    subtitle: L10n.string(
+                        "usenet_auto_check_subtitle",
+                        fallback: "When the stream list opens, the first Usenet streams are checked on your servers and each card shows the result. Every check downloads the stream's NZB, which counts against your indexer's API and download limits, so a premium indexer account is recommended."
+                    ),
+                    selection: $autoCheck,
+                    options: UsenetSettings.autoCheckOptions.map(String.init),
+                    optionLabels: Dictionary(uniqueKeysWithValues: UsenetSettings.autoCheckOptions.map { count -> (String, String) in
+                        let label: String
+                        switch count {
+                        case 0: label = L10n.string("usenet_auto_check_off", fallback: "Off")
+                        case -1: label = L10n.string("usenet_auto_check_all", fallback: "All")
+                        default: label = L10n.format("usenet_auto_check_first", fallback: "First %d", count)
+                        }
+                        return (String(count), label)
+                    }),
+                    accentColor: accentColor,
+                    subtitleLineLimit: 4
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("usenet_played_first_title", fallback: "Played Releases First"),
+                    subtitle: L10n.string(
+                        "usenet_played_first_subtitle",
+                        fallback: "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last."
+                    ),
+                    isOn: $playedFirst,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("usenet_auto_fallback_title", fallback: "Automatic Usenet Fallback"),
+                    subtitle: L10n.string(
+                        "usenet_auto_fallback_subtitle",
+                        fallback: "Try up to 5 following Usenet sources when an NZB fails during preparation or playback."
+                    ),
+                    isOn: $autoFallback,
+                    accentColor: accentColor
+                )
+
+                SettingsToggleRow(
+                    title: L10n.string("usenet_prefer_own_title", fallback: "Always Use My Servers"),
+                    subtitle: L10n.string("usenet_prefer_own_subtitle", fallback: "Ignore servers an add-on sends with its streams. When off, yours are the fallback."),
+                    isOn: $prefersOwnServers,
+                    accentColor: accentColor
+                )
+            }
+        }
         .onChange(of: profile) { _, value in
             UsenetSettings.setProfile(UsenetMemoryProfile(rawValue: value) ?? .balanced)
         }
@@ -31760,24 +32126,13 @@ private struct UsenetSettingsSection: View {
         .onChange(of: playedFirst) { _, value in
             UsenetSettings.setPlayedFirst(value)
         }
+        .onChange(of: autoFallback) { _, value in
+            UsenetSettings.setAutoFallback(value)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .usenetServersChanged)) { _ in
-            model.reload()
-            // An account pull may have brought servers and settings in.
-            syncToAccount = UsenetSettings.syncChoice() ?? false
             profile = UsenetSettings.profile().rawValue
             prefersOwnServers = UsenetSettings.prefersOwnServers()
             speedLimit = String(UsenetSettings.speedLimitMbps())
-        }
-        .sheet(isPresented: $isAddingServer) {
-            UsenetServerEditSheet(server: nil, accentColor: accentColor)
-                .modifier(ClearPresentationBackgroundIfAvailable())
-        }
-        .fullScreenCover(item: $tuningServer) { server in
-            UsenetTuneSheet(server: server, accentColor: accentColor)
-        }
-        .sheet(item: $editingServer) { server in
-            UsenetServerEditSheet(server: server, accentColor: accentColor)
-                .modifier(ClearPresentationBackgroundIfAvailable())
         }
     }
 }

@@ -44,8 +44,14 @@ final class ASSRenderCoordinator {
     private var pendingReload = false
     /// The renderer on screen has had its whole script; later cues are appended.
     private var hasLoadedInitialTrack = false
-    /// The events (`start|end|line`) the renderer on screen has.
-    private var loadedEventKeys = Set<String>()
+    /// The script's events in the order they came (`builder` holds the same ones), with the
+    /// times libass sees. Only added to, so a new cue costs the same however long the track is.
+    private var events: [(start: Double, end: Double, identity: String)] = []
+    /// How many of `events` the renderer on screen has.
+    private var loadedEventCount = 0
+    /// How many of `events` the dialogue timeline covers (`renderTarget`, `swapPreparedRendererIfDue`):
+    /// the ones last given to a renderer, kept across a renderer swap until its reload.
+    private var timelineEventCount = 0
     private var lastSourceTime = 0.0
     private var lastSourceTimeWallClock = CACurrentMediaTime()
     private var subtitleDelaySeconds = 0.0
@@ -61,7 +67,6 @@ final class ASSRenderCoordinator {
     private var latestRequestedTarget: RenderTarget?
     private var lastPublishedSnapshot: ASSRenderSnapshot?
     private var lastPublishedTarget: RenderTarget?
-    private var loadedDialogueTimeline: [(start: Double, end: Double, identity: String)] = []
     private var installedFontKeys = Set<String>()
     private var dialogueFontScale: Double?
     /// A renderer with newly arrived fonts, made while the one on screen keeps drawing.
@@ -73,6 +78,8 @@ final class ASSRenderCoordinator {
     /// The longest wait for a gap between lines before the prepared renderer takes over anyway.
     static let swapGapWait: CFTimeInterval = 8
     private var lastCanvas: (size: CGSize, scale: CGFloat)?
+    /// How far the bottom lines are lifted, in points, while the player controls cover them.
+    private var bottomLift: CGFloat = 0
     /// The last skip (a jump of the clock). For a moment after it, a frame asked for a time on
     /// the skip's other side (the picture not there yet) draws the skip's target instead.
     private var lastJump: (from: Double, to: Double, at: CFTimeInterval)?
@@ -115,6 +122,7 @@ final class ASSRenderCoordinator {
 
     func canvasDidChange(for changedRenderer: LibassSubtitleRenderer, size: CGSize, scale: CGFloat) {
         lastCanvas = (size, scale)
+        if bottomLift > 0 { applyLinePosition() }
         guard let renderer, renderer === changedRenderer else { return }
         let revision: Int
         if let inFlight = reloadInFlightRevision {
@@ -208,14 +216,15 @@ final class ASSRenderCoordinator {
         offered.removeAll(keepingCapacity: false)
         pendingReload = false
         hasLoadedInitialTrack = false
-        loadedEventKeys.removeAll(keepingCapacity: false)
+        events.removeAll(keepingCapacity: false)
+        loadedEventCount = 0
+        timelineEventCount = 0
         isRendering = false
         inFlightTarget = nil
         pendingRender = nil
         reloadRevision &+= 1
         reloadInFlightRevision = nil
         requiredReloadPasses = 0
-        loadedDialogueTimeline.removeAll(keepingCapacity: false)
         installedFontKeys.removeAll(keepingCapacity: false)
         dialogueFontScale = nil
         preparedRenderer = nil
@@ -223,6 +232,32 @@ final class ASSRenderCoordinator {
         lastJump = nil
         resetPublishedSnapshot()
         resetSnapshotCache()
+    }
+
+    /// Lifts the bottom lines by `points` above the player controls (0: where the script puts
+    /// them). Lines at the top stay, so they don't go off the picture. Drawn at once, also
+    /// while paused.
+    func setBottomLift(_ points: CGFloat) {
+        let points = max(0, points)
+        guard bottomLift != points else { return }
+        bottomLift = points
+        applyLinePosition()
+        requestRender(at: currentPlaybackTime() - subtitleDelaySeconds)
+    }
+
+    /// libass's line position for a lift of `points` on a canvas `height` points tall.
+    nonisolated static func linePosition(lift points: CGFloat, canvasHeight height: CGFloat) -> Double {
+        guard points > 0, height > 1 else { return 0 }
+        return min(100, Double(points / height * 100))
+    }
+
+    private var linePosition: Double {
+        Self.linePosition(lift: bottomLift, canvasHeight: lastCanvas?.size.height ?? 0)
+    }
+
+    private func applyLinePosition() {
+        renderer?.setLinePosition(linePosition)
+        preparedRenderer?.setLinePosition(linePosition)
     }
 
     /// Applied to the renderers in place; the next frame is drawn with it.
@@ -268,11 +303,13 @@ final class ASSRenderCoordinator {
     }
 
     private func makeRenderer(at directory: URL, fonts: [FontAttachment]) -> LibassSubtitleRenderer {
-        LibassSubtitleRenderer(
+        let renderer = LibassSubtitleRenderer(
             fontsDirectory: directory,
             fonts: fonts,
             dialogueFontScale: dialogueFontScale
         )
+        if bottomLift > 0 { renderer.setLinePosition(linePosition) }
+        return renderer
     }
 
     /// Loads the subtitles into `prepared` and draws one frame with it, off screen: the fonts and
@@ -295,7 +332,7 @@ final class ASSRenderCoordinator {
     private func swapPreparedRendererIfDue() {
         guard let prepared = preparedRenderer, let readyAt = preparedReadyAt else { return }
         let time = currentPlaybackTime() - subtitleDelaySeconds
-        let inGap = Self.dialogueIdentityState(in: loadedDialogueTimeline, at: time).identity.isEmpty
+        let inGap = Self.dialogueIdentityState(in: events.prefix(timelineEventCount), at: time).identity.isEmpty
         let waited = CACurrentMediaTime() - readyAt
         guard inGap || waited >= Self.swapGapWait else { return }
         install(prepared)
@@ -315,7 +352,7 @@ final class ASSRenderCoordinator {
         }
         // A new renderer gets the whole script once (`flushIfDue`), then later lines appended.
         hasLoadedInitialTrack = false
-        loadedEventKeys.removeAll(keepingCapacity: false)
+        loadedEventCount = 0
         if !offered.isEmpty {
             pendingReload = true
         }
@@ -617,7 +654,7 @@ final class ASSRenderCoordinator {
             )
         }
 
-        let state = Self.dialogueIdentityState(in: loadedDialogueTimeline, at: offset)
+        let state = Self.dialogueIdentityState(in: events.prefix(timelineEventCount), at: offset)
         return RenderTarget(
             offset: offset,
             identity: state.identity,
@@ -685,20 +722,19 @@ final class ASSRenderCoordinator {
         dialogueIdentityState(in: timeline, at: offset).identity
     }
 
-    nonisolated static func dialogueIdentityState(
-        in timeline: [(start: Double, end: Double, identity: String)],
+    nonisolated static func dialogueIdentityState<Timeline: Collection>(
+        in timeline: Timeline,
         at offset: TimeInterval
-    ) -> (identity: [String], validity: Range<Double>) {
+    ) -> (identity: [String], validity: Range<Double>)
+    where Timeline.Element == (start: Double, end: Double, identity: String) {
         var identity: [String] = []
         var lower = -Double.infinity
         var upper = Double.infinity
         for event in timeline {
             // Even an unchanged composite can cross into a different ASS event.
             // Reuse its identity only until the next start or end boundary.
-            for boundary in [event.start, event.end] {
-                if boundary <= offset { lower = max(lower, boundary) }
-                else { upper = min(upper, boundary) }
-            }
+            if event.start <= offset { lower = max(lower, event.start) } else { upper = min(upper, event.start) }
+            if event.end <= offset { lower = max(lower, event.end) } else { upper = min(upper, event.end) }
             if offset >= event.start, offset < event.end {
                 identity.append(eventKey(event))
             }
@@ -717,12 +753,34 @@ final class ASSRenderCoordinator {
         for cue in cues {
             guard case .text(let raw) = cue.body,
                   offered.insert(OfferKey(id: cue.id, endTime: cue.endTime)).inserted else { continue }
-            if builder.add(rawEventText: raw, start: cue.startTime, end: cue.endTime) {
+            // One line at a time, so the builder says which ones are new.
+            for line in raw.split(separator: "\n", omittingEmptySubsequences: true) {
+                let rawLine = String(line)
+                guard builder.add(rawEventText: rawLine, start: cue.startTime, end: cue.endTime),
+                      let event = Self.scriptEvent(rawLine, start: cue.startTime, end: cue.endTime) else { continue }
+                events.append(event)
                 added = true
             }
         }
         if added { pendingReload = true }
         flushIfDue()
+    }
+
+    /// The `Dialogue:` line `ASSScriptBuilder` writes for a raw event line
+    /// (`ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`), with its times
+    /// rounded to the centiseconds the line carries.
+    nonisolated static func scriptEvent(
+        _ rawLine: String, start: Double, end: Double
+    ) -> (start: Double, end: Double, identity: String)? {
+        let fields = rawLine.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false)
+        guard fields.count == 9, Int(fields[0]) != nil else { return nil }
+        let tail = fields[2...].joined(separator: ",")
+        let line = "Dialogue: \(fields[1]),\(ASSScriptBuilder.timestamp(start)),\(ASSScriptBuilder.timestamp(end)),\(tail)"
+        return (scriptTime(start), scriptTime(end), line)
+    }
+
+    private nonisolated static func scriptTime(_ seconds: Double) -> Double {
+        Double(Int((max(0, seconds) * 100).rounded())) / 100
     }
 
     /// A frame queued for the time before a seek is stale and goes. A pass that a reload in
@@ -765,7 +823,7 @@ final class ASSRenderCoordinator {
             hasLoadedInitialTrack = true
             beginReload(renderer: renderer, builder: builder)
         } else {
-            appendNewEvents(to: renderer, from: builder)
+            appendNewEvents(to: renderer)
         }
     }
 
@@ -774,25 +832,22 @@ final class ASSRenderCoordinator {
         let revision = reloadRevision
         reloadInFlightRevision = revision
         requiredReloadPasses = 1
-        let timeline = builder.eventIdentitySnapshot()
-        loadedDialogueTimeline = timeline
+        loadedEventCount = events.count
+        timelineEventCount = events.count
         timelineRevision &+= 1
         resetSnapshotCache()
-        loadedEventKeys = Set(timeline.map { Self.eventKey($0) })
         reloadSignal.send(.began)
         renderer.loadTrack(content: builder.script())
         let time = currentPlaybackTime() - subtitleDelaySeconds
         requestRender(at: time, reloadRevision: revision, isRequiredReloadRender: true)
     }
 
-    private func appendNewEvents(to renderer: LibassSubtitleRenderer, from builder: ASSScriptBuilder) {
-        let timeline = builder.eventIdentitySnapshot()
-        var lines: [String] = []
-        for event in timeline where loadedEventKeys.insert(Self.eventKey(event)).inserted {
-            lines.append(event.identity)
-        }
-        loadedDialogueTimeline = timeline
-        guard !lines.isEmpty else { return }
+    /// Only the lines that came since the renderer last had them.
+    private func appendNewEvents(to renderer: LibassSubtitleRenderer) {
+        guard loadedEventCount < events.count else { return }
+        let lines = events[loadedEventCount...].map { $0.identity }
+        loadedEventCount = events.count
+        timelineEventCount = events.count
         timelineRevision &+= 1
         resetSnapshotCache()
         renderer.appendEvents(lines)

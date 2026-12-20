@@ -406,17 +406,21 @@ class PlayerViewModel: ObservableObject {
     @Published private(set) var subtitleAutoSyncReports: [String: SubtitleAutoSyncReport] = [:]
     /// Add-on subtitles the viewer switched back to their own timing.
     @Published private(set) var subtitleAutoSyncOriginals: Set<String> = []
+    /// Subtitles where the viewer explicitly requested embedded AutoSubSync over audio fallback.
+    var audioSyncPreferredEmbeddedURLs: Set<String> = []
     /// Synced copy URL → the add-on subtitle URL it was made from.
     private var subtitleAutoSyncCopies: [String: String] = [:]
     /// The playing file as Auto Sync reads it, resolved per load.
     private var subtitleAutoSyncSourceTask: Task<SubtitleAutoSyncSource?, Never>?
-    private var subtitleAutoSyncPlayback: (url: URL, headers: [String: String], fileKey: String, isLive: Bool)?
+    var subtitleAutoSyncPlayback: (url: URL, headers: [String: String], fileKey: String, isLive: Bool)?
     private var subtitleAutoSyncTasks: [String: Task<Void, Never>] = [:]
     /// Sync by Audio: what it is doing, the run, and the audio heard in this
     /// playback (kept for a restart).
     @Published var audioSyncStatus: AudioSyncStatus?
     var audioSyncRun: AudioSyncRun?
     var audioSyncHeard: (generation: UInt64, listener: AudioSyncListener)?
+    var audioSyncHeardWords: (generation: UInt64, words: SpokenWordStore)?
+    var didRestoreAudioSyncDelay = false
     /// True while installed subtitle add-ons are still returning results.
     @Published var isLoadingExternalSubtitles: Bool = false
     /// Current mpv `sub-delay`, in milliseconds. Per-session, not persisted.
@@ -424,10 +428,10 @@ class PlayerViewModel: ObservableObject {
     @Published private(set) var subtitleStyle = SubtitleStyle.current
     /// Session-only override used when AI Subtitle auto-select is disabled.
     @Published private(set) var isAISubtitleTranslationManuallyEnabled = false
-    /// Current audio delay in milliseconds. Persisted across sessions when `isAudioDelayPersistEnabled` is true.
-    @Published var audioDelayMs: Int = ProfileSettings.current.bool(forKey: SettingsKey.audioDelayPersistEnabled)
-        ? ProfileSettings.current.integer(forKey: SettingsKey.persistentAudioDelayMs)
-        : 0
+    /// Current audio delay in milliseconds. Persisted per output device when `isAudioDelayPerDeviceEnabled`
+    /// is true, or globally across sessions when `isAudioDelayPersistEnabled` is true.
+    @Published var audioDelayMs: Int = PlayerViewModel.initialAudioDelayMs()
+    private var audioDelayRouteChangeTask: Task<Void, Never>?
     /// PCM amplification in whole dB (0…10), applied as mpv software volume.
     /// Per-session, not persisted.
     @Published var audioAmplificationDb: Int = 0
@@ -546,6 +550,7 @@ class PlayerViewModel: ObservableObject {
     private var isAdvanceInFlight: Bool = false
     private var advanceGeneration: UInt64 = 0
     private var lastAdvancedEpisodeId: String? = nil
+    private var failedAutoAdvanceEpisodeId: String? = nil
     private var autoHiddenNextEpisodeCard = false
     private var nextEpisodeAutoHideDeadline: Date?
     private var nextEpisodeAutoPlayDeadline: Date?
@@ -553,12 +558,18 @@ class PlayerViewModel: ObservableObject {
     private var preResolvedNextEpisodeTask: Task<PreparedNextStream?, Never>?
     private var preResolvedNextEpisodeId: String?
     private var preResolvedNextStream: PreparedNextStream?
+    private var preResolvedStreamWarmTask: Task<Void, Never>?
+    private var preResolvedStreamWarmURL: URL?
     private var preResolvedStreamWarmToken: UUID?
     /// While a next-episode resolver is outstanding, engine polls still describe
     /// the previous episode and must not mark that old frame as the new load.
     private var pendingAdvanceResolutionGeneration: UInt64?
     private var autoPlayNextEnabled = false
     private var autoPlayNextCountdownSeconds = 10
+    @Published private(set) var stillWatchingCountdown: Int?
+    @Published private(set) var didRequestStillWatchingExit = false
+    private var consecutiveAutoPlayCount = 0
+    private var stillWatchingTimerTask: Task<Void, Never>?
     /// Fallback when IntroDB has no ending marker: show the Next Episode card
     /// this many seconds before the end. When an ending skip exists, the card
     /// arms at the same moment as Skip Ending instead.
@@ -1399,7 +1410,10 @@ class PlayerViewModel: ObservableObject {
         metadataEnrichmentTask?.cancel()
         scrubThumbnailTask?.cancel()
         preResolvedNextEpisodeTask?.cancel()
-        if let url = preResolvedNextStream?.url {
+        preResolvedStreamWarmTask?.cancel()
+        let warmURL = preResolvedStreamWarmURL
+        let nextStreamURL = preResolvedNextStream?.url
+        if let url = warmURL ?? nextStreamURL {
             AetherEngine.discardPrewarmedSource(url: url)
         }
         if let token = preResolvedStreamWarmToken {
@@ -2052,7 +2066,7 @@ class PlayerViewModel: ObservableObject {
         self.hasClearedDismissalsForCurrentPlaybackSession = false
         if !preserveSessionPreferences {
             self.subtitleDelayMs = 0
-            self.audioDelayMs = isAudioDelayPersistEnabled ? persistentAudioDelayMs : 0
+            self.audioDelayMs = Self.initialAudioDelayMs()
             self.audioAmplificationDb = 0
         }
         self.skipIntervals = []
@@ -2068,6 +2082,7 @@ class PlayerViewModel: ObservableObject {
         self.skipSegmentAutoHideDeadline = nil
         self.showNextEpisodeCard = false
         cancelPreResolvedNextEpisode()
+        self.failedAutoAdvanceEpisodeId = nil
         self.nextEpisodeCountdown = nil
         self.autoHiddenNextEpisodeCard = false
         self.nextEpisodeAutoHideDeadline = nil
@@ -2574,6 +2589,7 @@ class PlayerViewModel: ObservableObject {
         }
         if currentEpisodeVideo?.id != resolvedCurrentEpisode?.id {
             lastAdvancedEpisodeId = nil
+            failedAutoAdvanceEpisodeId = nil
         }
         currentEpisodeVideo = resolvedCurrentEpisode
         reconcileContentWarningsForCurrentItem()
@@ -2830,7 +2846,7 @@ class PlayerViewModel: ObservableObject {
               time.current / time.duration >= 0.5 else {
             return false
         }
-        if let ending = skipIntervals.first(where: \.isEnding) {
+        if let ending = effectiveSkipIntervals.first(where: \.isEnding) {
             return time.current >= max(ending.startTime - Self.skipSegmentStartLead - Self.nextEpisodePreResolveLeadSeconds, 0)
         }
         return time.remaining <= (Self.nextCardLeadSeconds + Self.nextEpisodePreResolveLeadSeconds)
@@ -2894,9 +2910,15 @@ class PlayerViewModel: ObservableObject {
         let episodeId = next.id
         preResolvedNextEpisodeId = episodeId
         preResolvedNextStream = nil
+        print("[NextEpisode] pre-resolve started for S\(next.season)E\(next.episode) (usenetAhead=\(preparesUsenetAhead))")
 
         preResolvedNextEpisodeTask = Task { @MainActor [weak self] in
             guard let self else { return nil }
+            defer {
+                if self.preResolvedNextEpisodeId == episodeId {
+                    self.preResolvedNextEpisodeTask = nil
+                }
+            }
             let prepared = preparesUsenetAhead
                 ? await UsenetPreparation.$isAhead.withValue(true) { await resolver(next, nil) }
                 : await resolver(next, nil)
@@ -2906,37 +2928,67 @@ class PlayerViewModel: ObservableObject {
                 return nil
             }
             self.preResolvedNextStream = prepared
+            guard let prepared else {
+                print("[NextEpisode] pre-resolve returned nil for S\(next.season)E\(next.episode)")
+                return nil
+            }
+            print("[NextEpisode] pre-resolve ready for S\(next.season)E\(next.episode) (provider=\(prepared.provider ?? "unknown"))")
             // A Usenet stream got ready ahead has no local URL to warm until it starts.
-            if let prepared, UsenetStreamSpec(url: prepared.url) == nil {
+            // Run warming in its own task so `advance()` uses `prepared` immediately
+            // without waiting on the 5s range probe or 8 MB prewarm fetch.
+            if UsenetStreamSpec(url: prepared.url) == nil {
                 let token = UUID()
-                self.preResolvedStreamWarmToken = token
+                let warmURL = prepared.url
+                let warmHeaders = prepared.httpHeaders
                 let profileID = ProfileSettings.activeProfileID ?? ""
-                _ = await PlaybackStreamCacheManager.shared.warmRangeProbeMemo(
-                    url: prepared.url,
-                    headers: prepared.httpHeaders,
-                    profileID: profileID,
-                    token: token
-                )
-                _ = await AetherEngine.prewarm(
-                    url: prepared.url,
-                    httpHeaders: prepared.httpHeaders
-                )
+                self.preResolvedStreamWarmTask?.cancel()
+                if let previousURL = self.preResolvedStreamWarmURL, previousURL != warmURL {
+                    AetherEngine.discardPrewarmedSource(url: previousURL)
+                }
+                if let previousToken = self.preResolvedStreamWarmToken {
+                    PlaybackStreamCacheManager.discardRangeProbeMemo(token: previousToken)
+                }
+                self.preResolvedStreamWarmURL = warmURL
+                self.preResolvedStreamWarmToken = token
+                self.preResolvedStreamWarmTask = Task { [weak self] in
+                    _ = await PlaybackStreamCacheManager.shared.warmRangeProbeMemo(
+                        url: warmURL,
+                        headers: warmHeaders,
+                        profileID: profileID,
+                        token: token
+                    )
+                    guard !Task.isCancelled else { return }
+                    _ = await AetherEngine.prewarm(
+                        url: warmURL,
+                        httpHeaders: warmHeaders
+                    )
+                    await MainActor.run {
+                        guard let self, self.preResolvedStreamWarmToken == token else { return }
+                        self.preResolvedStreamWarmTask = nil
+                    }
+                }
             }
             return prepared
         }
     }
 
-    private func cancelPreResolvedNextEpisode() {
-        if let url = preResolvedNextStream?.url {
-            AetherEngine.discardPrewarmedSource(url: url)
-        }
+    private func cancelPreResolvedNextEpisode(preservingPrewarmFor preservedURL: URL? = nil) {
+        let preservePrewarm = preservedURL != nil && preResolvedStreamWarmURL == preservedURL
         preResolvedNextEpisodeTask?.cancel()
         preResolvedNextEpisodeTask = nil
         preResolvedNextStream = nil
         preResolvedNextEpisodeId = nil
-        if let token = preResolvedStreamWarmToken {
-            preResolvedStreamWarmToken = nil
-            PlaybackStreamCacheManager.discardRangeProbeMemo(token: token)
+        if !preservePrewarm {
+            preResolvedStreamWarmTask?.cancel()
+            preResolvedStreamWarmTask = nil
+            if let url = preResolvedStreamWarmURL {
+                AetherEngine.discardPrewarmedSource(url: url)
+                preResolvedStreamWarmURL = nil
+            }
+            if let token = preResolvedStreamWarmToken {
+                preResolvedStreamWarmToken = nil
+                PlaybackStreamCacheManager.discardRangeProbeMemo(token: token)
+            }
         }
     }
 
@@ -3216,7 +3268,68 @@ class PlayerViewModel: ObservableObject {
     /// Play the next episode now (the card's Play button).
     func playNextEpisode() {
         guard !isAdvanceInFlight, !isAwaitingStreamStart else { return }
+        consecutiveAutoPlayCount = 0
+        failedAutoAdvanceEpisodeId = nil
+        dismissStillWatchingPrompt(exit: false)
         advance()
+    }
+
+    func continueFromStillWatchingPrompt() {
+        consecutiveAutoPlayCount = 0
+        dismissStillWatchingPrompt(exit: false)
+        advance()
+    }
+
+    func stopFromStillWatchingPrompt() {
+        consecutiveAutoPlayCount = 0
+        dismissStillWatchingPrompt(exit: true)
+    }
+
+    private func shouldInterceptAutoAdvanceForStillWatching() -> Bool {
+        guard let next = nextEpisode,
+              autoPlayNextEnabled,
+              !isAutoPlayCancelled,
+              !isStandalonePlaybackSession,
+              watchPartyPlayerBridge == nil else {
+            return false
+        }
+        let hasAired = EpisodeReleasePolicy.hasAired(next.released, in: seriesEpisodes)
+            || EpisodeReleasePolicy.isAiringToday(next.released)
+        let enabled = ProfileSettings.current.bool(forKey: SettingsKey.stillWatchingPromptEnabled)
+        return StillWatchingPolicy.shouldPrompt(
+            enabled: enabled,
+            autoPlayNextEnabled: autoPlayNextEnabled,
+            nextEpisodeHasAired: hasAired,
+            consecutiveAutoPlayCount: consecutiveAutoPlayCount
+        )
+    }
+
+    private func presentStillWatchingPrompt() {
+        guard stillWatchingCountdown == nil else { return }
+        clearNextEpisodeCard()
+        showControls = false
+        didRequestStillWatchingExit = false
+        pause()
+        stillWatchingCountdown = StillWatchingPolicy.countdownSeconds
+        stillWatchingTimerTask?.cancel()
+        stillWatchingTimerTask = Task { @MainActor [weak self] in
+            for remaining in stride(from: StillWatchingPolicy.countdownSeconds - 1, through: 0, by: -1) {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, !self.didShutdown, self.stillWatchingCountdown != nil else { return }
+                self.stillWatchingCountdown = remaining
+            }
+            guard !Task.isCancelled, let self, !self.didShutdown, self.stillWatchingCountdown != nil else { return }
+            self.stopFromStillWatchingPrompt()
+        }
+    }
+
+    private func dismissStillWatchingPrompt(exit: Bool) {
+        stillWatchingTimerTask?.cancel()
+        stillWatchingTimerTask = nil
+        stillWatchingCountdown = nil
+        if exit {
+            didRequestStillWatchingExit = true
+        }
     }
 
     func cancelAutoPlay() {
@@ -3323,11 +3436,7 @@ class PlayerViewModel: ObservableObject {
             if let preResolved {
                 prepared = preResolved
             } else if let inFlightResolution {
-                if let resolved = await inFlightResolution.value {
-                    prepared = resolved
-                } else {
-                    prepared = await resolver(next, startupToken)
-                }
+                prepared = await inFlightResolution.value
             } else {
                 prepared = await resolver(next, startupToken)
             }
@@ -3345,15 +3454,18 @@ class PlayerViewModel: ObservableObject {
             }
             guard let prepared else {
                 // Couldn't resolve a stream for the next episode: disarm so the
-                // ended handler doesn't retry, and fall back to the normal
-                // end-of-playback flow (which returns to the details screen).
+                // ended handler doesn't loop, inform the user, and fall back to
+                // the normal end-of-playback state (manual Play can still retry).
+                print("[NextEpisode] advance failed for S\(next.season)E\(next.episode): no playable stream")
                 self.clearPendingAdvanceResolution(generation: gen)
                 self.isAdvanceInFlight = false
                 self.isAdvancingEpisode = false
                 self.isAwaitingStreamStart = false
                 self.lastAdvancedEpisodeId = nil
+                self.failedAutoAdvanceEpisodeId = next.id
                 self.cancelStartupBenchmark(token: startupToken)
                 self.status = .ended
+                self.showPlayerToast(L10n.string("player_next_episode_failed", fallback: "Couldn't start the next episode"))
                 return
             }
             // Got ready ahead while Usenet played: start it now (its NZB, file and check are
@@ -3375,7 +3487,9 @@ class PlayerViewModel: ObservableObject {
                         self.isAdvancingEpisode = false
                         self.isAwaitingStreamStart = false
                         self.lastAdvancedEpisodeId = nil
+                        self.failedAutoAdvanceEpisodeId = next.id
                         self.status = .ended
+                        self.showPlayerToast(L10n.string("player_next_episode_failed", fallback: "Couldn't start the next episode"))
                     }
                     self.cancelStartupBenchmark(token: startupToken)
                     return
@@ -3481,7 +3595,7 @@ class PlayerViewModel: ObservableObject {
             )
         }
         clearNextEpisodeCard()
-        cancelPreResolvedNextEpisode()
+        cancelPreResolvedNextEpisode(preservingPrewarmFor: prepared.url)
         isReloadingStream = false
         isSwitchingSource = false
         showControls = false
@@ -4921,8 +5035,15 @@ class PlayerViewModel: ObservableObject {
                         )
                     }
                 }
-                if autoPlayNextEnabled && !isAutoPlayCancelled {
-                    advance()
+                if autoPlayNextEnabled && !isAutoPlayCancelled,
+                   failedAutoAdvanceEpisodeId != nextEpisode?.id {
+                    if shouldInterceptAutoAdvanceForStillWatching() {
+                        presentStillWatchingPrompt()
+                        return
+                    }
+                    if advance() {
+                        consecutiveAutoPlayCount += 1
+                    }
                     return
                 }
             }
@@ -6135,9 +6256,17 @@ class PlayerViewModel: ObservableObject {
         let skipsToEnd = interval.isEnding && postCredits == nil
         // With auto-play on, skipping the ending is playing the next episode:
         // start it directly instead of seeking to the end of the file.
-        if skipsToEnd, autoPlayNextEnabled, !isAutoPlayCancelled, advance() {
-            showControls = false
-            return
+        if skipsToEnd, autoPlayNextEnabled, !isAutoPlayCancelled,
+           failedAutoAdvanceEpisodeId != nextEpisode?.id {
+            if shouldInterceptAutoAdvanceForStillWatching() {
+                presentStillWatchingPrompt()
+                return
+            }
+            if advance() {
+                consecutiveAutoPlayCount += 1
+                showControls = false
+                return
+            }
         }
         if skipsToEnd {
             postPlayController.showImmediately()
@@ -7652,26 +7781,50 @@ class PlayerViewModel: ObservableObject {
     }
 
     /// Shifts subtitle timing; positive shows captions later.
-    func setSubtitleDelayMs(_ ms: Int) {
+    func setSubtitleDelayMs(_ ms: Int, fromAudioSync: Bool = false) {
         let clamped = min(max(ms, -30_000), 30_000)
         subtitleDelayMs = clamped
         sessionCoordinator.updateSubtitleDelay(Double(clamped) / 1_000)
         engine.setSubtitleDelay(Double(clamped) / 1000.0)
+        if !fromAudioSync {
+            clearSavedAudioSyncDelayIfMatchingCurrentSubtitle()
+        }
     }
 
     /// Shifts audio timing; positive delays the audio.
     func setAudioDelayMs(_ ms: Int) {
-        let clamped = min(max(ms, -3_000), 3_000)
+        let clamped = AudioDelayRouteStore.clamp(ms)
         audioDelayMs = clamped
-        if isAudioDelayPersistEnabled {
+        if isAudioDelayPerDeviceEnabled {
+            if let route = AudioOutputRouteIdentity.current() {
+                AudioDelayRouteStore.setDelayMs(clamped, forRouteKey: route.key)
+            }
+        } else if isAudioDelayPersistEnabled {
             ProfileSettings.current.set(clamped, forKey: SettingsKey.persistentAudioDelayMs)
         }
         sessionCoordinator.updateAudioDelay(Double(clamped) / 1_000)
         engine.setAudioDelay(Double(clamped) / 1000.0)
     }
 
+    static func initialAudioDelayMs() -> Int {
+        if ProfileSettings.current.bool(forKey: SettingsKey.audioDelayPerDeviceEnabled) {
+            if let route = AudioOutputRouteIdentity.current(),
+               let stored = AudioDelayRouteStore.delayMs(forRouteKey: route.key) {
+                return stored
+            }
+            return 0
+        }
+        return ProfileSettings.current.bool(forKey: SettingsKey.audioDelayPersistEnabled)
+            ? AudioDelayRouteStore.clamp(ProfileSettings.current.integer(forKey: SettingsKey.persistentAudioDelayMs))
+            : 0
+    }
+
     var isAudioDelayPersistEnabled: Bool {
         ProfileSettings.current.bool(forKey: SettingsKey.audioDelayPersistEnabled)
+    }
+
+    var isAudioDelayPerDeviceEnabled: Bool {
+        ProfileSettings.current.bool(forKey: SettingsKey.audioDelayPerDeviceEnabled)
     }
 
     var persistentAudioDelayMs: Int {
@@ -7684,6 +7837,24 @@ class PlayerViewModel: ObservableObject {
             ProfileSettings.current.set(audioDelayMs, forKey: SettingsKey.persistentAudioDelayMs)
         }
         objectWillChange.send()
+    }
+
+    func setAudioDelayPerDeviceEnabled(_ enabled: Bool) {
+        ProfileSettings.current.set(enabled, forKey: SettingsKey.audioDelayPerDeviceEnabled)
+        if enabled, let route = AudioOutputRouteIdentity.current() {
+            AudioDelayRouteStore.setDelayMs(audioDelayMs, forRouteKey: route.key)
+        }
+        objectWillChange.send()
+    }
+
+    private func applyStoredAudioDelayForCurrentRouteIfEnabled() {
+        guard isAudioDelayPerDeviceEnabled,
+              let route = AudioOutputRouteIdentity.current() else { return }
+        let stored = AudioDelayRouteStore.delayMs(forRouteKey: route.key) ?? 0
+        guard audioDelayMs != stored else { return }
+        audioDelayMs = stored
+        sessionCoordinator.updateAudioDelay(Double(stored) / 1_000)
+        engine.setAudioDelay(Double(stored) / 1000.0)
     }
 
     /// PCM amplification in whole dB (0…10).
@@ -7732,6 +7903,7 @@ class PlayerViewModel: ObservableObject {
         subtitleAutoSyncStates = [:]
         subtitleAutoSyncReports = [:]
         subtitleAutoSyncOriginals = []
+        audioSyncPreferredEmbeddedURLs = []
         subtitleAutoSyncCopies = [:]
         resetAudioSync()
         resetGeneratedSubtitles()
@@ -7760,8 +7932,10 @@ class PlayerViewModel: ObservableObject {
         return task
     }
 
-    /// Lines the add-on subtitle up once per file, when AutoSubSync is on. `force` (the
-    /// AutoSubSync tab's button) runs it anyway; pressed again, without the remembered answer.
+    /// Lines the add-on subtitle up once per file, when AutoSubSync is on. When AutoSubSync is
+    /// off, a previously synced copy (or in-sync result) cached for this file is still restored so
+    /// manual Sync Now results survive leaving and reopening the video. `force` (the AutoSubSync
+    /// tab's button) runs it anyway; pressed again, without the remembered answer.
     private func startSubtitleAutoSyncIfNeeded(
         for subtitle: NuvioSubtitle,
         force: Bool = false,
@@ -7769,8 +7943,12 @@ class PlayerViewModel: ObservableObject {
     ) {
         guard subtitleAutoSyncCopies[subtitle.url] == nil, !subtitle.url.hasPrefix("file:") else { return }
         if !force {
-            guard SubtitleAutoSyncSettings.isEnabled(in: ProfileSettings.current),
-                  subtitleAutoSyncStates[subtitle.url] == nil else { return }
+            guard subtitleAutoSyncStates[subtitle.url] == nil else { return }
+            if !SubtitleAutoSyncSettings.isEnabled(in: ProfileSettings.current) {
+                guard let playback = subtitleAutoSyncPlayback else { return }
+                restoreCachedSubtitleAutoSyncIfNeeded(for: subtitle, playback: playback)
+                return
+            }
         }
         guard let sourceTask = subtitleAutoSyncSource(prefetch: false) else { return }
         // Sync Now always checks again (a remembered answer has no details to show).
@@ -7791,14 +7969,47 @@ class PlayerViewModel: ObservableObject {
                     let alternatives = self.availableAlternativeSubtitles(for: subtitle)
                     if !alternatives.isEmpty {
                         SeekPreviewDiagnostics.shared.updateSync("hunting alternatives…")
-                        if let match = await SubtitleAutoSync.shared.findBestAlternative(
-                            candidates: alternatives, source: source, toleranceMs: tolerance) {
+                        final class AltProgressState: @unchecked Sendable {
+                            var url: String?
+                            var score: Double = -1
+                        }
+                        let progressState = AltProgressState()
+                        let match = await SubtitleAutoSync.shared.findBestAlternative(
+                            candidates: alternatives,
+                            source: source,
+                            toleranceMs: tolerance,
+                            onProgress: { [weak self] matchedSubtitle, matchedRun in
+                                await MainActor.run { [weak self] in
+                                    guard let self,
+                                          !Task.isCancelled,
+                                          self.sessionCoordinator.loadGeneration == generation else { return }
+                                    let isUpgrade = progressState.url != nil
+                                    progressState.url = matchedSubtitle.url
+                                    if case .synced(_, let res) = matchedRun.outcome {
+                                        progressState.score = res.qualityScore ?? 0
+                                    }
+                                    self.applyAlternativeSubtitleMatch(
+                                        originalSubtitle: subtitle,
+                                        matchedSubtitle: matchedSubtitle,
+                                        run: matchedRun,
+                                        announce: !isUpgrade)
+                                }
+                            })
+                        if let match {
                             guard !Task.isCancelled, self.sessionCoordinator.loadGeneration == generation else { return }
-                            self.applyAlternativeSubtitleMatch(
-                                originalSubtitle: subtitle,
-                                matchedSubtitle: match.subtitle,
-                                run: match.run,
-                                announce: true)
+                            let finalScore: Double
+                            if case .synced(_, let res) = match.run.outcome {
+                                finalScore = res.qualityScore ?? 0
+                            } else {
+                                finalScore = 0
+                            }
+                            if progressState.url != match.subtitle.url || finalScore > progressState.score + 0.001 {
+                                self.applyAlternativeSubtitleMatch(
+                                    originalSubtitle: subtitle,
+                                    matchedSubtitle: match.subtitle,
+                                    run: match.run,
+                                    announce: progressState.url == nil)
+                            }
                             return
                         }
                     }
@@ -7814,6 +8025,66 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// Restores a cached `.synced` or `.kept(.inSync)` AutoSubSync run without touching the network
+    /// or hunting alternatives. Dispatched onto the next main-actor turn so calling this from
+    /// `selectSubtitle` inside `syncTracks()` never re-enters `syncTracks()`.
+    private func restoreCachedSubtitleAutoSyncIfNeeded(
+        for subtitle: NuvioSubtitle,
+        playback: (url: URL, headers: [String: String], fileKey: String, isLive: Bool)
+    ) {
+        let toleranceMs = SubtitleAutoSyncSettings.toleranceMs(in: ProfileSettings.current)
+        let sourceDescription = UsenetStreamServer.isStreamURL(playback.url)
+            ? "Usenet (preview connection)"
+            : (playback.url.host ?? playback.url.absoluteString)
+        guard let run = Self.cachedSubtitleAutoSyncRun(
+            fileKey: playback.fileKey,
+            subtitleURL: subtitle.url,
+            toleranceMs: toleranceMs,
+            sourceDescription: sourceDescription
+        ) else { return }
+        let generation = sessionCoordinator.loadGeneration
+        let started = Date()
+        subtitleAutoSyncTasks[subtitle.url]?.cancel()
+        subtitleAutoSyncTasks[subtitle.url] = Task { @MainActor [weak self] in
+            guard !Task.isCancelled,
+                  let self,
+                  self.sessionCoordinator.loadGeneration == generation,
+                  self.subtitleAutoSyncStates[subtitle.url] == nil else { return }
+            await SubtitleAutoSync.reportLine(SubtitleAutoSync.hudLine(run.outcome, started: started, cached: true))
+            guard !Task.isCancelled,
+                  self.sessionCoordinator.loadGeneration == generation,
+                  self.subtitleAutoSyncStates[subtitle.url] == nil else { return }
+            self.finishSubtitleAutoSync(subtitle, run: run, announce: false)
+        }
+    }
+
+    nonisolated static func cachedSubtitleAutoSyncRun(
+        fileKey: String,
+        subtitleURL: String,
+        toleranceMs: Int,
+        sourceDescription: String,
+        started: Date = Date()
+    ) -> SubtitleAutoSyncRun? {
+        let key = SubtitleAutoSync.cacheKey(fileKey: fileKey, subtitleURL: subtitleURL)
+        let tolerance = max(Double(toleranceMs) / 1000, SubtitleAutoSyncSettings.minimumCorrection)
+        guard let cached = SubtitleAutoSync.cachedOutcome(key: key, tolerance: tolerance) else { return nil }
+        switch cached {
+        case .synced, .kept(.inSync):
+            break
+        case .kept:
+            return nil
+        }
+        var report = SubtitleAutoSyncReport(source: sourceDescription)
+        report.fromCache = true
+        report.result = SubtitleAutoSync.describe(cached, elapsed: started)
+        if case .synced(_, let result) = cached {
+            report.parts = result.partNotes ?? []
+            report.notes = result.notes ?? []
+            report.warnings = result.warnings ?? []
+        }
+        return SubtitleAutoSyncRun(outcome: cached, report: report)
+    }
+
     /// Same-language external subtitles that can be tried as alternatives when the selected one fails.
     func availableAlternativeSubtitles(for subtitle: NuvioSubtitle) -> [NuvioSubtitle] {
         availableExternalSubtitles.filter { candidate in
@@ -7823,12 +8094,19 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
-    /// Matches subtitle language codes or names (e.g. "en", "eng", "en-US", "English").
+    /// Matches subtitle language codes or names (e.g. "en", "eng", "en-US", "English"), while
+    /// preventing conflicting explicit regional variants (e.g. pt-BR vs pt-PT, es-419 vs es-ES).
     nonisolated static func isSameSubtitleLanguage(_ a: String, _ b: String) -> Bool {
         let cleanA = a.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanB = b.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if cleanA.isEmpty || cleanB.isEmpty { return false }
         if cleanA == cleanB { return true }
+        if let regA = explicitRegionalVariant(cleanA),
+           let regB = explicitRegionalVariant(cleanB),
+           regA.family == regB.family,
+           regA.region != regB.region {
+            return false
+        }
         let prefixA = cleanA.components(separatedBy: CharacterSet(charactersIn: "-_")).first ?? cleanA
         let prefixB = cleanB.components(separatedBy: CharacterSet(charactersIn: "-_")).first ?? cleanB
         if prefixA == prefixB && !prefixA.isEmpty { return true }
@@ -7841,6 +8119,31 @@ class PlayerViewModel: ObservableObject {
         if isPortugueseFamily(normA) && isPortugueseFamily(normB) { return true }
         return SubtitleLanguagePreferences.matches(cleanA, target: cleanB) ||
                SubtitleLanguagePreferences.matches(cleanB, target: cleanA)
+    }
+
+    /// Identifies explicit conflicting regional buckets for Portuguese, Spanish, and Chinese.
+    /// Unqualified codes ("por", "pt", "spa", "es", "zh") return nil so they still match any variant.
+    private nonisolated static func explicitRegionalVariant(_ code: String) -> (family: String, region: String)? {
+        let normalized = code.replacingOccurrences(of: "_", with: "-")
+        switch normalized {
+        case "pob", "pt-br", "brazilian", "portuguese (brazil)": return ("pt", "br")
+        case "pt-pt", "pt-eu", "portuguese (portugal)": return ("pt", "pt")
+        case "spl", "es-la", "es-419", "es-mx", "es-ar", "es-co", "es-cl", "es-pe", "es-us": return ("es", "419")
+        case "es-es", "castilian": return ("es", "es")
+        case "zht", "zh-tw", "zh-hk", "zh-hant", "zh-mo": return ("zh", "hant")
+        case "zhs", "zh-cn", "zh-sg", "zh-hans": return ("zh", "hans")
+        default: return nil
+        }
+    }
+
+    /// Whether an auto-sync issue warrants falling back to Sync by Audio (when enabled in Settings).
+    nonisolated static func shouldFallbackToAudioSync(for issue: SubtitleAutoSyncIssue) -> Bool {
+        switch issue {
+        case .noEmbeddedSubtitles, .noIndex, .notMatroska, .noMatch, .ambiguous, .unsupportedSource, .indexFailed:
+            return true
+        case .inSync, .unsupportedFormat, .downloadFailed, .tooFewLines:
+            return false
+        }
     }
 
     /// Whether an auto-sync issue warrants searching alternative subtitles from add-on providers.
@@ -7867,10 +8170,27 @@ class PlayerViewModel: ObservableObject {
         subtitleAutoSyncReports[originalSubtitle.url] = originalReport
 
         let isOriginalSelected = isExternalSubtitleSelected(originalSubtitle) || activeAddonSubtitle?.url == originalSubtitle.url
-        finishSubtitleAutoSync(matchedSubtitle, run: run, announce: false)
-
         if isOriginalSelected {
-            selectExternalSubtitle(matchedSubtitle)
+            if case .synced = run.outcome {
+                isPrimaryGeneratedSubtitleSelected = false
+                if pendingSelectedSecondaryExternalSubtitleURL == matchedSubtitle.url {
+                    pendingSelectedSecondaryExternalSubtitleURL = nil
+                }
+                saveSubtitleSelection(matchedSubtitle)
+                didApplySavedSubtitleSelection = true
+                didApplySubtitlePreference = true
+                hasExplicitSubtitleSelection = true
+                pendingSelectedExternalSubtitleURL = matchedSubtitle.url
+                finishSubtitleAutoSync(matchedSubtitle, run: run, announce: false)
+                aetherController?.setGeneratedSubtitleChannel(
+                    activeGeneratedSubtitleChannel,
+                    cues: currentGeneratedSubtitleCues()
+                )
+                syncGeneratedSubtitleRecognition()
+            } else {
+                finishSubtitleAutoSync(matchedSubtitle, run: run, announce: false)
+                selectExternalSubtitle(matchedSubtitle)
+            }
             let shift: String
             if case .synced(_, let res) = run.outcome {
                 shift = " (\(res.shortLabel))"
@@ -7884,10 +8204,12 @@ class PlayerViewModel: ObservableObject {
                     matchedName,
                     shift))
             }
+        } else {
+            finishSubtitleAutoSync(matchedSubtitle, run: run, announce: false)
         }
     }
 
-    private func finishSubtitleAutoSync(_ subtitle: NuvioSubtitle, run: SubtitleAutoSyncRun, announce: Bool) {
+    func finishSubtitleAutoSync(_ subtitle: NuvioSubtitle, run: SubtitleAutoSyncRun, announce: Bool) {
         subtitleAutoSyncTasks[subtitle.url] = nil
         subtitleAutoSyncReports[subtitle.url] = run.report
         switch run.outcome {
@@ -7896,26 +8218,62 @@ class PlayerViewModel: ObservableObject {
             let copy = NuvioSubtitle(
                 url: fileURL.absoluteString, language: subtitle.language,
                 label: subtitle.label, source: subtitle.source)
-            let isSelected = isExternalSubtitleSelected(subtitle)
-            // A copy from an earlier run of this subtitle steps aside for the new one.
-            subtitleAutoSyncCopies = subtitleAutoSyncCopies.filter { $0.value != subtitle.url }
-            subtitleAutoSyncCopies[copy.url] = subtitle.url
-            subtitleAutoSyncOriginals.remove(subtitle.url)
-            if let loaded = engine.subtitleTracks.first(where: { $0.externalFilename == copy.url }) {
-                if isSelected { engine.selectSubtitle(loaded.id) }
-            } else {
-                engine.addSubtitle(copy, select: isSelected)
-                addedExternalSubtitleURLs.insert(copy.url)
+            let applyCopy: () -> Void = { [weak self] in
+                guard let self else { return }
+                let isSelected = self.isExternalSubtitleSelected(subtitle)
+                // A copy from an earlier run of this subtitle steps aside for the new one.
+                self.subtitleAutoSyncCopies = self.subtitleAutoSyncCopies.filter { $0.value != subtitle.url }
+                self.subtitleAutoSyncCopies[copy.url] = subtitle.url
+                self.subtitleAutoSyncOriginals.remove(subtitle.url)
+                if let loaded = self.engine.subtitleTracks.first(where: { $0.externalFilename == copy.url }) {
+                    if isSelected { self.engine.selectSubtitle(loaded.id) }
+                } else {
+                    self.engine.addSubtitle(copy, select: isSelected)
+                    self.addedExternalSubtitleURLs.insert(copy.url)
+                }
+                self.syncTracks()
+                if isSelected {
+                    self.restoreAudioSyncDelayIfNeeded(for: subtitle)
+                }
+                if announce {
+                    self.showPlayerToast(L10n.format(
+                        "subtitle_autosync_synced_toast", fallback: "Subtitles synced (%@)", result.shortLabel))
+                }
             }
-            syncTracks()
-            if announce {
-                showPlayerToast(L10n.format(
-                    "subtitle_autosync_synced_toast", fallback: "Subtitles synced (%@)", result.shortLabel))
+            let hasActiveCue = !(currentActiveSubtitleText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            if isExternalSubtitleSelected(subtitle), status == .playing, hasActiveCue {
+                let generation = sessionCoordinator.loadGeneration
+                Task { @MainActor [weak self] in
+                    let deadline = Date().addingTimeInterval(2.5)
+                    while let self,
+                          self.sessionCoordinator.loadGeneration == generation,
+                          self.status == .playing,
+                          !(self.currentActiveSubtitleText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true),
+                          Date() < deadline {
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                    guard let self,
+                          self.sessionCoordinator.loadGeneration == generation,
+                          case .synced(let current)? = self.subtitleAutoSyncStates[subtitle.url],
+                          current == result else { return }
+                    applyCopy()
+                }
+            } else {
+                applyCopy()
             }
         case .kept(let issue):
             subtitleAutoSyncStates[subtitle.url] = .kept(issue)
             if announce || (issue != .inSync && issue != .unsupportedSource) {
                 showPlayerToast("AutoSubSync: " + issue.message)
+            }
+            if !announce,
+               Self.shouldFallbackToAudioSync(for: issue),
+               SubtitleAutoSyncSettings.isAudioFallbackEnabled(in: ProfileSettings.current),
+               activeEngineKind == .aether,
+               isExternalSubtitleSelected(subtitle),
+               !isAudioSyncRunning,
+               !audioSyncPreferredEmbeddedURLs.contains(subtitle.url) {
+                startAudioSync(autoFallback: true)
             }
         }
     }
@@ -7929,6 +8287,10 @@ class PlayerViewModel: ObservableObject {
     /// The Auto Sync tab's button: line the playing add-on subtitle up now.
     func runSubtitleAutoSyncNow() {
         guard let subtitle = activeAddonSubtitle else { return }
+        audioSyncPreferredEmbeddedURLs.insert(subtitle.url)
+        if isAudioSyncRunning {
+            stopAudioSync(reason: "Switched to embedded AutoSubSync")
+        }
         startSubtitleAutoSyncIfNeeded(for: subtitle, force: true)
     }
 
@@ -8004,9 +8366,20 @@ class PlayerViewModel: ObservableObject {
             cues: currentGeneratedSubtitleCues()
         )
         syncGeneratedSubtitleRecognition()
-        if !track.externalFilename.isEmpty,
-           let subtitle = availableExternalSubtitles.first(where: { $0.url == track.externalFilename }) {
-            startSubtitleAutoSyncIfNeeded(for: subtitle)
+        if !track.externalFilename.isEmpty {
+            let subtitle = availableExternalSubtitles.first(where: { $0.url == track.externalFilename })
+                ?? (pendingTrackSelection?.subtitle?.externalURL == track.externalFilename
+                    ? NuvioSubtitle(
+                        url: track.externalFilename,
+                        language: track.language,
+                        label: track.name,
+                        source: "Saved"
+                    )
+                    : nil)
+            if let subtitle {
+                startSubtitleAutoSyncIfNeeded(for: subtitle)
+                restoreAudioSyncDelayIfNeeded(for: subtitle)
+            }
         }
         if persist {
             saveSubtitleSelection(track)
@@ -8707,6 +9080,91 @@ class PlayerViewModel: ObservableObject {
         pendingTrackSelection = selection
     }
 
+    func saveAudioSyncDelay(subtitleURL: String, loadedURL: String?, delayMs: Int, originalDelayMs: Int) {
+        guard let fileKey = subtitleAutoSyncPlayback?.fileKey,
+              !fileKey.isEmpty,
+              !subtitleURL.isEmpty else { return }
+        let entry = PlayerTrackSelection.AudioSync(
+            fileKey: fileKey,
+            subtitleURL: subtitleURL,
+            copyFilename: Self.audioSyncCopyFilename(for: loadedURL, subtitleURL: subtitleURL),
+            delayMs: delayMs,
+            originalDelayMs: originalDelayMs
+        )
+        var selection = pendingTrackSelection ?? PlayerTrackSelection()
+        selection.audioSync = entry
+        selection.updatedAt = Date()
+        pendingTrackSelection = selection
+        guard let activeTrackSelectionKey else { return }
+        PlayerTrackSelectionStore.saveAudioSync(entry, for: activeTrackSelectionKey)
+    }
+
+    func clearSavedAudioSyncDelay(for subtitleURL: String) {
+        if pendingTrackSelection?.audioSync?.subtitleURL == subtitleURL {
+            pendingTrackSelection?.audioSync = nil
+            pendingTrackSelection?.updatedAt = Date()
+        }
+        guard let activeTrackSelectionKey else { return }
+        guard PlayerTrackSelectionStore.selection(for: activeTrackSelectionKey)?.audioSync?.subtitleURL == subtitleURL else {
+            return
+        }
+        PlayerTrackSelectionStore.saveAudioSync(nil, for: activeTrackSelectionKey)
+    }
+
+    private func clearSavedAudioSyncDelayIfMatchingCurrentSubtitle() {
+        guard let saved = pendingTrackSelection?.audioSync else { return }
+        if activeAddonSubtitle?.url == saved.subtitleURL || audioSyncStatus?.subtitleURL == saved.subtitleURL {
+            clearSavedAudioSyncDelay(for: saved.subtitleURL)
+        }
+    }
+
+    func restoreAudioSyncDelayIfNeeded(for subtitle: NuvioSubtitle) {
+        guard !didRestoreAudioSyncDelay,
+              audioSyncRun == nil,
+              activeEngineKind == .aether,
+              let saved = pendingTrackSelection?.audioSync,
+              let playback = subtitleAutoSyncPlayback else { return }
+        let currentLoadedURL = selectedAudioSyncExternalSubtitleURL ?? subtitle.url
+        guard Self.matchesSavedAudioSync(
+            savedFileKey: saved.fileKey,
+            savedSubtitleURL: saved.subtitleURL,
+            savedCopyFilename: saved.copyFilename,
+            fileKey: playback.fileKey,
+            subtitleURL: subtitle.url,
+            loadedURL: currentLoadedURL
+        ) else { return }
+        didRestoreAudioSyncDelay = true
+        guard subtitleDelayMs == 0 else { return }
+        setSubtitleDelayMs(saved.delayMs, fromAudioSync: true)
+        audioSyncStatus = AudioSyncStatus(
+            phase: .stopped(L10n.string("player_autosync_audio_restored", fallback: "Restored")),
+            subtitleURL: subtitle.url,
+            loadedURL: currentLoadedURL,
+            originalDelayMs: saved.originalDelayMs,
+            syncedDelayMs: saved.delayMs,
+            isOriginalTimingSelected: false,
+            applied: Double(saved.delayMs) / 1000.0
+        )
+    }
+
+    nonisolated static func audioSyncCopyFilename(for loadedURL: String?, subtitleURL: String) -> String? {
+        guard let loadedURL, !loadedURL.isEmpty, loadedURL != subtitleURL else { return nil }
+        return URL(string: loadedURL)?.lastPathComponent ?? loadedURL
+    }
+
+    nonisolated static func matchesSavedAudioSync(
+        savedFileKey: String,
+        savedSubtitleURL: String,
+        savedCopyFilename: String?,
+        fileKey: String,
+        subtitleURL: String,
+        loadedURL: String?
+    ) -> Bool {
+        savedFileKey == fileKey
+            && savedSubtitleURL == subtitleURL
+            && savedCopyFilename == audioSyncCopyFilename(for: loadedURL, subtitleURL: subtitleURL)
+    }
+
     private static func effectiveTrackSelection(
         stored: PlayerTrackSelection?,
         session: PlayerTrackSelection?,
@@ -8715,6 +9173,7 @@ class PlayerViewModel: ObservableObject {
         guard stored != nil || session != nil else { return nil }
         var effective = stored ?? PlayerTrackSelection()
         if let audio = session?.audio { effective.audio = audio }
+        effective.audioSync = stored?.audioSync
         if let subtitle = session?.subtitle {
             switch subtitle.kind {
             case .off, .embedded:
@@ -8735,7 +9194,7 @@ class PlayerViewModel: ObservableObject {
                 }
             }
         }
-        return effective.audio == nil && effective.subtitle == nil ? nil : effective
+        return effective.audio == nil && effective.subtitle == nil && effective.audioSync == nil ? nil : effective
     }
 
     private static func matchingExternalSubtitle(
@@ -10960,7 +11419,15 @@ class PlayerViewModel: ObservableObject {
 
     @objc private func handleAudioRouteChange(_ notification: Notification) {
         Task { @MainActor [weak self] in
-            self?.currentAudioRouteDescription = PlaybackSystemMonitor.currentAudioOutputTitle()
+            guard let self else { return }
+            self.currentAudioRouteDescription = PlaybackSystemMonitor.currentAudioOutputTitle()
+            self.audioDelayRouteChangeTask?.cancel()
+            guard self.isAudioDelayPerDeviceEnabled else { return }
+            self.audioDelayRouteChangeTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(AudioDelayRouteStore.routeChangeDebounceSeconds * 1_000_000_000))
+                guard !Task.isCancelled, let self, !self.didShutdown else { return }
+                self.applyStoredAudioDelayForCurrentRouteIfEnabled()
+            }
         }
     }
 }
@@ -10989,8 +11456,17 @@ private struct PlayerTrackSelection: Codable {
         var externalURL: String?
     }
 
+    struct AudioSync: Codable, Equatable {
+        var fileKey: String
+        var subtitleURL: String
+        var copyFilename: String?
+        var delayMs: Int
+        var originalDelayMs: Int
+    }
+
     var audio: Audio?
     var subtitle: Subtitle?
+    var audioSync: AudioSync?
     var updatedAt: Date = Date()
 }
 
@@ -11021,6 +11497,15 @@ private enum PlayerTrackSelectionStore {
         var all = selections()
         var selection = all[key] ?? PlayerTrackSelection()
         selection.subtitle = subtitle
+        selection.updatedAt = Date()
+        all[key] = selection
+        persist(all)
+    }
+
+    static func saveAudioSync(_ audioSync: PlayerTrackSelection.AudioSync?, for key: String) {
+        var all = selections()
+        var selection = all[key] ?? PlayerTrackSelection()
+        selection.audioSync = audioSync
         selection.updatedAt = Date()
         all[key] = selection
         persist(all)
