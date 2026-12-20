@@ -2288,18 +2288,13 @@ struct SettingsView: View {
     @Environment(\.nuvioRailExitCount) private var nuvioRailExitCount
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
     @AppStorage(SettingsKey.useTopNavigation) private var usesTopNavigation = false
-    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(WhatsNewSettings.dismissedVersionKey, store: .standard) private var whatsNewDismissedVersion = ""
     private var isWhatsNewDismissed: Bool { whatsNewDismissedVersion == WhatsNewSettings.currentVersion }
     private var visibleCategories: [SettingsCategory] {
-        let base = WhatsNewSettings.visibleCategories(isDismissed: isWhatsNewDismissed)
-        return essentialModeEnabled ? base.filter { $0 != .advanced } : base
+        WhatsNewSettings.visibleCategories(isDismissed: isWhatsNewDismissed)
     }
     private var visibleGroups: [SettingsPageGroup] {
-        let base = WhatsNewSettings.visibleGroups(isDismissed: isWhatsNewDismissed)
-        return essentialModeEnabled ? base.filter { group in
-            group.categories.contains(where: { $0 != .advanced })
-        } : base
+        WhatsNewSettings.visibleGroups(isDismissed: isWhatsNewDismissed)
     }
     /// A page of the selected group is open in the detail pane. Closed, the
     /// pane lists the group's pages.
@@ -5179,7 +5174,7 @@ private struct AppearanceSettingsView: View {
             ) {
                 SettingsToggleRow(
                     title: L10n.string("settings_essential_mode_title", fallback: "Essential Mode"),
-                    subtitle: L10n.string("settings_essential_mode_subtitle", fallback: "Hide advanced diagnostics and power-user settings for a simpler experience."),
+                    subtitle: L10n.string("settings_essential_mode_subtitle", fallback: "Hide layout customization, plugins, detailed playback tuning, and advanced diagnostics."),
                     isOn: $essentialModeEnabled,
                     accentColor: accentColor
                 )
@@ -7774,7 +7769,6 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.homeCalendarToday) private var homeCalendarToday = true
     @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
-    @State private var showingPhoneSetup = false
     @AppStorage(SettingsKey.hideUnreleased) private var hideUnreleased = false
     @AppStorage(SettingsKey.showFullDates) private var showFullDates = true
     @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
@@ -7977,6 +7971,7 @@ private struct LayoutDiscoverySettingsView: View {
 
             }
 
+            if !essentialModeEnabled {
             SettingsGroup(
                 title: L10n.string("tvos_settings_focused_poster", fallback: "Focused Poster"),
                 subtitle: L10n.string(
@@ -8444,6 +8439,7 @@ private struct LayoutDiscoverySettingsView: View {
             }
 
             TopShelfSettingsGroup(accentColor: accentColor)
+            }
         }
         .onAppear(perform: refreshSummaryCounts)
         .onReceive(NotificationCenter.default.publisher(for: NuvioSyncManager.addonOrderChangedNotification).receive(on: RunLoop.main)) { _ in
@@ -9332,6 +9328,7 @@ private struct IntegrationSettingsView: View {
     @State private var showingSettingsAssistant = false
     @State private var showingTrackingAddons = false
     @AppStorage(SettingsKey.showSurpriseMeTab) private var showSurpriseMeTab = false
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.settingsAssistantProvider) private var settingsAssistantProvider = SurpriseMeAIProvider.off.rawValue
     @State private var showingP2PConsent = false
     @State private var showingAddonsSettings = false
@@ -9449,20 +9446,22 @@ private struct IntegrationSettingsView: View {
                 showingAddonsSettings = true
             }
 
-            SettingsFeatureSummaryCard(
-                featureName: L10n.string("tvos_settings_plugins", fallback: "Plugins"),
-                status: pluginSummaryCount == 1
-                    ? L10n.string("tvos_settings_repositories_added_one", fallback: "1 repository added")
-                    : L10n.format("tvos_settings_repositories_added_other", fallback: "%d repositories added", pluginSummaryCount),
-                actionSubtitle: L10n.string(
-                    "tvos_settings_plugins_open_subtitle",
-                    fallback: "JavaScript providers that run on this Apple TV, added from a manifest link"
-                ),
-                accentColor: accentColor
-            ) {
-                showingPluginsSettings = true
+            if !essentialModeEnabled {
+                SettingsFeatureSummaryCard(
+                    featureName: L10n.string("tvos_settings_plugins", fallback: "Plugins"),
+                    status: pluginSummaryCount == 1
+                        ? L10n.string("tvos_settings_repositories_added_one", fallback: "1 repository added")
+                        : L10n.format("tvos_settings_repositories_added_other", fallback: "%d repositories added", pluginSummaryCount),
+                    actionSubtitle: L10n.string(
+                        "tvos_settings_plugins_open_subtitle",
+                        fallback: "JavaScript providers that run on this Apple TV, added from a manifest link"
+                    ),
+                    accentColor: accentColor
+                ) {
+                    showingPluginsSettings = true
+                }
+                .onAppear { pluginSummaryCount = PluginStore.shared.repositories.count }
             }
-            .onAppear { pluginSummaryCount = PluginStore.shared.repositories.count }
 
             // The original AIOStreams running inside Nuvio (AIOStreamsHost).
             AIOStreamsHostSummaryCard(accentColor: accentColor)
@@ -9645,7 +9644,7 @@ private struct IntegrationSettingsView: View {
             ) {
                 SettingsTextFieldRow(
                     title: L10n.string("tvos_settings_trakt_client_id", fallback: "Trakt Client ID"),
-                    subtitle: L10n.string("tvos_settings_trakt_client_id_subtitle", fallback: "Create an API app at trakt.tv/oauth/applications"),
+                    subtitle: L10n.string("tvos_settings_trakt_client_id_subtitle", fallback: "Create an API app at trakt.tv/oauth/applications — syncs with your Nuvio account"),
                     placeholder: L10n.string("debrid_not_set", fallback: "Not set"),
                     text: $traktClientIDDraft,
                     onCommit: {
@@ -16286,6 +16285,7 @@ private struct PlaybackSettingsView: View {
     let onSubtitleLanguages: () -> Void
 
     @AppStorage(SettingsKey.playerEngine) private var playerEngine = "Auto"
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.externalPlayer) private var externalPlayer = ExternalPlayer.builtIn.rawValue
     @AppStorage(SettingsKey.externalPlayerForwardSubtitles) private var externalPlayerForwardSubtitles = true
     @AppStorage(SettingsKey.smartStreamSelection) private var smartStreamSelection = false
@@ -16477,8 +16477,9 @@ private struct PlaybackSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup(
-                title: L10n.string("tvos_settings_player_audio_video", fallback: "Player & Audio/Video"),
+            if !essentialModeEnabled {
+                SettingsGroup(
+                    title: L10n.string("tvos_settings_player_audio_video", fallback: "Player & Audio/Video"),
                 subtitle: L10n.string(
                     "tvos_settings_player_audio_video_subtitle",
                     fallback: "Engine, audio, and video output"
@@ -16709,6 +16710,7 @@ private struct PlaybackSettingsView: View {
             ) {
                 showingInSightSectionsSettings = true
             }
+            }
 
             SettingsGroup(
                 title: L10n.string("tvos_settings_playback_behavior", fallback: "Playback Behavior"),
@@ -16726,16 +16728,19 @@ private struct PlaybackSettingsView: View {
                     isOn: $autoPlayNext,
                     accentColor: accentColor
                 )
+                .settingsEntryAnchor(essentialModeEnabled)
 
-                SettingsToggleRow(
-                    title: L10n.string("tvos_settings_still_watching_prompt", fallback: "Still Watching Prompt"),
-                    subtitle: L10n.string(
-                        "tvos_settings_still_watching_prompt_subtitle",
-                        fallback: "Pause after 3 consecutive auto-played episodes and ask if you're still watching."
-                    ),
-                    isOn: $stillWatchingPromptEnabled,
-                    accentColor: accentColor
-                )
+                if !essentialModeEnabled {
+                    SettingsToggleRow(
+                        title: L10n.string("tvos_settings_still_watching_prompt", fallback: "Still Watching Prompt"),
+                        subtitle: L10n.string(
+                            "tvos_settings_still_watching_prompt_subtitle",
+                            fallback: "Pause after 3 consecutive auto-played episodes and ask if you're still watching."
+                        ),
+                        isOn: $stillWatchingPromptEnabled,
+                        accentColor: accentColor
+                    )
+                }
 
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_post_play_recommendations", fallback: "Post-Play Recommendations"),
@@ -16747,54 +16752,57 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
 
-                SettingsToggleRow(
-                    title: L10n.string("player_show_current_time", fallback: "Show current time"),
-                    subtitle: L10n.string(
-                        "player_show_current_time_subtitle",
-                        fallback: "Show the Apple TV's current time in the player while playback is paused."
-                    ),
-                    isOn: $playerShowCurrentTime,
-                    accentColor: accentColor
-                )
+                if !essentialModeEnabled {
+                    SettingsToggleRow(
+                        title: L10n.string("player_show_current_time", fallback: "Show current time"),
+                        subtitle: L10n.string(
+                            "player_show_current_time_subtitle",
+                            fallback: "Show the Apple TV's current time in the player while playback is paused."
+                        ),
+                        isOn: $playerShowCurrentTime,
+                        accentColor: accentColor
+                    )
 
-                SettingsToggleRow(
-                    title: L10n.string("player_show_finish_time", fallback: "Show estimated finish time"),
-                    subtitle: L10n.string("player_show_finish_time_subtitle", fallback: "Show when the current video is expected to finish in the player controls."),
-                    isOn: $playerShowFinishTime,
-                    accentColor: accentColor
-                )
+                    SettingsToggleRow(
+                        title: L10n.string("player_show_finish_time", fallback: "Show estimated finish time"),
+                        subtitle: L10n.string("player_show_finish_time_subtitle", fallback: "Show when the current video is expected to finish in the player controls."),
+                        isOn: $playerShowFinishTime,
+                        accentColor: accentColor
+                    )
 
-                SettingsToggleRow(
-                    title: L10n.string("player_show_parental_guide", fallback: "Show parental guide"),
-                    subtitle: L10n.string(
-                        "player_show_parental_guide_subtitle",
-                        fallback: "Show content advisories (violence, profanity, nudity, alcohol & drugs) when playback starts."
-                    ),
-                    isOn: $playerShowParentalGuide,
-                    accentColor: accentColor
-                )
+                    SettingsToggleRow(
+                        title: L10n.string("player_show_parental_guide", fallback: "Show parental guide"),
+                        subtitle: L10n.string(
+                            "player_show_parental_guide_subtitle",
+                            fallback: "Show content advisories (violence, profanity, nudity, alcohol & drugs) when playback starts."
+                        ),
+                        isOn: $playerShowParentalGuide,
+                        accentColor: accentColor
+                    )
 
-                SettingsToggleRow(
-                    title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),
-                    subtitle: L10n.string(
-                        "playback_show_loading_status_sub",
-                        fallback: "Display step-by-step progress while the player is initializing."
-                    ),
-                    isOn: $showLoadingStatus,
-                    accentColor: accentColor
-                )
+                    SettingsToggleRow(
+                        title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),
+                        subtitle: L10n.string(
+                            "playback_show_loading_status_sub",
+                            fallback: "Display step-by-step progress while the player is initializing."
+                        ),
+                        isOn: $showLoadingStatus,
+                        accentColor: accentColor
+                    )
 
-                SettingsToggleRow(
-                    title: L10n.string("details_shuffle_all_series", fallback: "Shuffle for all series"),
-                    subtitle: L10n.string(
-                        "details_shuffle_all_series_subtitle",
-                        fallback: "The Shuffle button normally appears only on shows with stand-alone episodes, such as sitcoms. Turn this on to show it on every series."
-                    ),
-                    isOn: $shuffleAllSeries,
-                    accentColor: accentColor
-                )
+                    SettingsToggleRow(
+                        title: L10n.string("details_shuffle_all_series", fallback: "Shuffle for all series"),
+                        subtitle: L10n.string(
+                            "details_shuffle_all_series_subtitle",
+                            fallback: "The Shuffle button normally appears only on shows with stand-alone episodes, such as sitcoms. Turn this on to show it on every series."
+                        ),
+                        isOn: $shuffleAllSeries,
+                        accentColor: accentColor
+                    )
+                }
             }
 
+            if !essentialModeEnabled {
             SettingsGroup(
                 title: L10n.string("tvos_settings_chapters_skip", fallback: "Chapters & Skip"),
                 subtitle: L10n.string(
@@ -16961,6 +16969,7 @@ private struct PlaybackSettingsView: View {
                 .opacity(TrailerSourceMode.fromStored(trailerSource) == .trailerioOnly ? 0.46 : 1)
                 .disabled(TrailerSourceMode.fromStored(trailerSource) == .trailerioOnly)
             }
+            }
 
             SettingsGroup(
                 title: L10n.string("tvos_settings_smart_stream_selection", fallback: "Smart Stream Selection"),
@@ -16976,6 +16985,7 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
 
+            if !essentialModeEnabled {
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_use_top_result", fallback: "Use Top Result"),
                     subtitle: L10n.string(
@@ -17062,7 +17072,9 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
             }
+            }
 
+            if !essentialModeEnabled {
             SettingsGroup(
                 title: L10n.string("tvos_settings_stream_sources_sorting", fallback: "Source Filters & Sorting"),
                 subtitle: L10n.string(
@@ -17131,6 +17143,7 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
             }
+            }
 
             SettingsGroup(
                 title: L10n.string("tvos_playback_audio_subtitles", fallback: "Audio & Subtitle Languages"),
@@ -17152,31 +17165,33 @@ private struct PlaybackSettingsView: View {
                 }
                 .focused(languageFocus, equals: .audio)
 
-                SettingsActionRow(
-                    title: L10n.string("tvos_playback_preferred_secondary_audio", fallback: "Preferred Secondary Audio"),
-                    subtitle: L10n.string(
-                        "tvos_playback_preferred_secondary_audio_subtitle",
-                        fallback: "Language prioritized when picking a secondary audio source"
-                    ),
-                    value: secondaryAudioLanguageSummary,
-                    accentColor: accentColor
-                ) {
-                    onSecondaryAudioLanguage()
-                }
-                .focused(languageFocus, equals: .secondaryAudio)
+                if !essentialModeEnabled {
+                    SettingsActionRow(
+                        title: L10n.string("tvos_playback_preferred_secondary_audio", fallback: "Preferred Secondary Audio"),
+                        subtitle: L10n.string(
+                            "tvos_playback_preferred_secondary_audio_subtitle",
+                            fallback: "Language prioritized when picking a secondary audio source"
+                        ),
+                        value: secondaryAudioLanguageSummary,
+                        accentColor: accentColor
+                    ) {
+                        onSecondaryAudioLanguage()
+                    }
+                    .focused(languageFocus, equals: .secondaryAudio)
 
-                SettingsToggleRow(
-                    title: L10n.string(
-                        "tvos_playback_prioritize_secondary_audio_language",
-                        fallback: "Prioritize Audio Language in Secondary Sources"
-                    ),
-                    subtitle: L10n.string(
-                        "tvos_playback_prioritize_secondary_audio_language_subtitle",
-                        fallback: "Place sources matching your preferred secondary audio language at the top instead of sorting by video quality first"
-                    ),
-                    isOn: $prioritizeSecondaryAudioLanguage,
-                    accentColor: accentColor
-                )
+                    SettingsToggleRow(
+                        title: L10n.string(
+                            "tvos_playback_prioritize_secondary_audio_language",
+                            fallback: "Prioritize Audio Language in Secondary Sources"
+                        ),
+                        subtitle: L10n.string(
+                            "tvos_playback_prioritize_secondary_audio_language_subtitle",
+                            fallback: "Place sources matching your preferred secondary audio language at the top instead of sorting by video quality first"
+                        ),
+                        isOn: $prioritizeSecondaryAudioLanguage,
+                        accentColor: accentColor
+                    )
+                }
 
                 SettingsActionRow(
                     title: L10n.string(
@@ -17204,53 +17219,55 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
 
-                SettingsToggleRow(
-                    title: L10n.string("tvos_playback_prefer_external_subtitles", fallback: "Prefer External Subtitles"),
-                    subtitle: L10n.string(
-                        "tvos_playback_prefer_external_subtitles_subtitle",
-                        fallback: "Prefer add-on subtitles over embedded file subtitles when matching your preferred language"
-                    ),
-                    isOn: $preferExternalSubtitles,
-                    accentColor: accentColor
-                )
+                if !essentialModeEnabled {
+                    SettingsToggleRow(
+                        title: L10n.string("tvos_playback_prefer_external_subtitles", fallback: "Prefer External Subtitles"),
+                        subtitle: L10n.string(
+                            "tvos_playback_prefer_external_subtitles_subtitle",
+                            fallback: "Prefer add-on subtitles over embedded file subtitles when matching your preferred language"
+                        ),
+                        isOn: $preferExternalSubtitles,
+                        accentColor: accentColor
+                    )
 
-                SettingsChoiceRow(
-                    title: L10n.string("tvos_playback_preferred_subtitle_format", fallback: "Preferred Subtitle Format"),
-                    subtitle: L10n.string(
-                        "tvos_playback_preferred_subtitle_format_subtitle",
-                        fallback: "Prefer a subtitle format when multiple tracks match your language. Falls back if unavailable."
-                    ),
-                    selection: $preferredSubtitleFormat,
-                    options: SubtitleFormatPreference.allCases.map(\.rawValue),
-                    optionLabels: Dictionary(
-                        uniqueKeysWithValues: SubtitleFormatPreference.allCases.map { ($0.rawValue, $0.displayTitle) }
-                    ),
-                    accentColor: accentColor
-                )
+                    SettingsChoiceRow(
+                        title: L10n.string("tvos_playback_preferred_subtitle_format", fallback: "Preferred Subtitle Format"),
+                        subtitle: L10n.string(
+                            "tvos_playback_preferred_subtitle_format_subtitle",
+                            fallback: "Prefer a subtitle format when multiple tracks match your language. Falls back if unavailable."
+                        ),
+                        selection: $preferredSubtitleFormat,
+                        options: SubtitleFormatPreference.allCases.map(\.rawValue),
+                        optionLabels: Dictionary(
+                            uniqueKeysWithValues: SubtitleFormatPreference.allCases.map { ($0.rawValue, $0.displayTitle) }
+                        ),
+                        accentColor: accentColor
+                    )
 
-                SettingsOptionRow(
-                    title: L10n.string("tvos_settings_ass_ssa_override", fallback: "ASS/SSA Override"),
-                    subtitle: L10n.string("tvos_settings_ass_ssa_override_subtitle", fallback: "Off preserves authored styling and positioning. Strip forces dialogue into app style. Scale keeps layout with size adjust. Force applies style aggressively."),
-                    selection: $assOverrideMode,
-                    options: assModes,
-                    accentColor: accentColor
-                )
+                    SettingsOptionRow(
+                        title: L10n.string("tvos_settings_ass_ssa_override", fallback: "ASS/SSA Override"),
+                        subtitle: L10n.string("tvos_settings_ass_ssa_override_subtitle", fallback: "Off preserves authored styling and positioning. Strip forces dialogue into app style. Scale keeps layout with size adjust. Force applies style aggressively."),
+                        selection: $assOverrideMode,
+                        options: assModes,
+                        accentColor: accentColor
+                    )
 
-                GeneratedSubtitlesSettingsRow(accentColor: accentColor)
+                    GeneratedSubtitlesSettingsRow(accentColor: accentColor)
 
-                SettingsChoiceRow(
-                    title: L10n.string("tvos_settings_secondary_subtitle_position", fallback: "Secondary Subtitle Position"),
-                    subtitle: L10n.string(
-                        "tvos_settings_secondary_subtitle_position_subtitle",
-                        fallback: "Where the secondary subtitle track appears when two tracks are active. Auto uses bottom when primary is ASS Signs & Songs and top when primary is dialogue."
-                    ),
-                    selection: $secondarySubtitlePosition,
-                    options: DualSubtitlePosition.allCases.map(\.rawValue),
-                    optionLabels: Dictionary(
-                        uniqueKeysWithValues: DualSubtitlePosition.allCases.map { ($0.rawValue, $0.displayTitle) }
-                    ),
-                    accentColor: accentColor
-                )
+                    SettingsChoiceRow(
+                        title: L10n.string("tvos_settings_secondary_subtitle_position", fallback: "Secondary Subtitle Position"),
+                        subtitle: L10n.string(
+                            "tvos_settings_secondary_subtitle_position_subtitle",
+                            fallback: "Where the secondary subtitle track appears when two tracks are active. Auto uses bottom when primary is ASS Signs & Songs and top when primary is dialogue."
+                        ),
+                        selection: $secondarySubtitlePosition,
+                        options: DualSubtitlePosition.allCases.map(\.rawValue),
+                        optionLabels: Dictionary(
+                            uniqueKeysWithValues: DualSubtitlePosition.allCases.map { ($0.rawValue, $0.displayTitle) }
+                        ),
+                        accentColor: accentColor
+                    )
+                }
             }
 
         }
@@ -17586,7 +17603,7 @@ private struct AudioVideoProcessingSettingsSection: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_settings_hdmi_bitstream_passthrough_subtitle",
-                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed covers AC-3, E-AC-3 Atmos, and DTS core (works via TV/eARC); Lossless adds TrueHD and DTS-HD MA for AVRs connected directly to Apple TV. Applies next playback."
+                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed sends AC-3, E-AC-3 Atmos, and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (for Sonos); Lossless adds DTS-HD MA and DTS:X. Applies next playback."
                     ),
                     selection: Binding(
                         get: {
@@ -19427,6 +19444,7 @@ private struct AdvancedSettingsView: View {
     @AppStorage(PlaybackTimelineRecorder.enabledKey) private var timelineEnabled = false
     @State private var showingPlaybackHistory = false
     @AppStorage(SettingsKey.fastNavigation) private var fastNavigation = false
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.playbackDiagnostics) private var playbackDiagnostics = false
     @AppStorage(SettingsKey.playbackDebug) private var playbackDebug = false
     @State private var isClearingCache = false
@@ -19436,9 +19454,33 @@ private struct AdvancedSettingsView: View {
     @State private var lastTrailerDiagnostic: String = TrailerPlaybackDiagnostics.shared.settingsSummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup(
-                title: L10n.string("advanced_section_performance", fallback: "Navigation"),
+        if essentialModeEnabled {
+            VStack(alignment: .leading, spacing: 22) {
+                SettingsGroup(
+                    title: L10n.string("experience_mode_section_title", fallback: "Experience Mode"),
+                    subtitle: L10n.string(
+                        "experience_mode_switch_to_advanced_header_subtitle",
+                        fallback: "Essential Mode hides layout customization, plugins, detailed playback tuning, and diagnostics."
+                    )
+                ) {
+                    SettingsActionRow(
+                        title: L10n.string("experience_mode_switch_to_advanced", fallback: "Switch to Advanced Mode"),
+                        subtitle: L10n.string(
+                            "experience_mode_switch_to_advanced_subtitle",
+                            fallback: "Show all Nuvio settings, layout editors, plugins, playback controls, and diagnostic tools."
+                        ),
+                        value: L10n.string("experience_mode_essential", fallback: "Essential"),
+                        accentColor: accentColor
+                    ) {
+                        essentialModeEnabled = false
+                    }
+                    .settingsEntryAnchor()
+                }
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 22) {
+                SettingsGroup(
+                    title: L10n.string("advanced_section_performance", fallback: "Navigation"),
                 subtitle: L10n.string(
                     "tvos_advanced_focus",
                     fallback: "Remote focus behavior for dense rows"
@@ -19595,12 +19637,13 @@ private struct AdvancedSettingsView: View {
                     action: resetSettings
                 )
             }
+            }
+            #if os(tvOS)
+            .fullScreenCover(isPresented: $showingPlaybackHistory) {
+                PlaybackDiagnosticHistoryView(accentColor: accentColor)
+            }
+            #endif
         }
-        #if os(tvOS)
-        .fullScreenCover(isPresented: $showingPlaybackHistory) {
-            PlaybackDiagnosticHistoryView(accentColor: accentColor)
-        }
-        #endif
     }
 
     private var cacheActionValue: String {
