@@ -126,7 +126,7 @@
    "kind": "toggle",
    "pages": [],
    "subtitle": "tvos_account_icloud_sync_subtitle",
-   "subtitleText": "Sync themes, layout, player preferences, and integration keys across Apple TVs on this iCloud account",
+   "subtitleText": "Sync themes, layout, and player preferences across Apple TVs on this iCloud account",
    "title": "tvos_account_icloud_sync",
    "titleText": "iCloud Settings Sync"
   },
@@ -199,7 +199,7 @@
    "pages": [],
    "quickToggle": true,
    "subtitle": "settings_essential_mode_subtitle",
-   "subtitleText": "Hide advanced diagnostics and power-user settings for a simpler experience.",
+   "subtitleText": "Hide layout customization, plugins, detailed playback tuning, and advanced diagnostics.",
    "title": "settings_essential_mode_title",
    "titleText": "Essential Mode",
    "valueDefault": false,
@@ -216,7 +216,11 @@
     "import",
     "json",
     "phone",
-    "addons"
+    "addons",
+    "template",
+    "templates",
+    "debrid template",
+    "stream template"
    ],
    "kind": "action",
    "pages": [],
@@ -1794,7 +1798,7 @@
    "kind": "text",
    "pages": [],
    "subtitle": "tvos_settings_simkl_client_id_subtitle",
-   "subtitleText": "Create an API app at simkl.com/settings/developer — stored only on this Apple TV",
+   "subtitleText": "Create an API app at simkl.com/settings/developer — syncs with your Nuvio account",
    "title": "tvos_settings_simkl_client_id_title",
    "titleText": "Simkl Client ID"
   },
@@ -1823,7 +1827,7 @@
    "kind": "text",
    "pages": [],
    "subtitle": "tvos_settings_trakt_client_id_subtitle",
-   "subtitleText": "Create an API app at trakt.tv/oauth/applications",
+   "subtitleText": "Create an API app at trakt.tv/oauth/applications — syncs with your Nuvio account",
    "title": "tvos_settings_trakt_client_id",
    "titleText": "Trakt Client ID"
   },
@@ -5344,6 +5348,7 @@
     "dts",
     "dts-hd",
     "truehd",
+    "sonos",
     "avr",
     "receiver",
     "soundbar"
@@ -5353,9 +5358,40 @@
     "audioVideoProcessing"
    ],
    "subtitle": "tvos_settings_hdmi_bitstream_passthrough_subtitle",
-   "subtitleText": "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed covers AC-3, E-AC-3 Atmos, and DTS core (works via TV/eARC); Lossless adds TrueHD and DTS-HD MA for AVRs connected directly to Apple TV. Applies next playback.",
+   "subtitleText": "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed sends AC-3, E-AC-3 Atmos, and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (for Sonos); Lossless adds DTS-HD MA and DTS:X. Applies next playback.",
    "title": "tvos_settings_hdmi_bitstream_passthrough",
    "titleText": "HDMI Bitstream Passthrough (Experimental)"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_audio_processing",
+   "groupText": "Audio Processing",
+   "keywords": [
+    "dts",
+    "dts-hd",
+    "dtsx",
+    "dts:x",
+    "hbr",
+    "high bit rate",
+    "8-channel",
+    "192 khz",
+    "bitstream",
+    "passthrough",
+    "samsung",
+    "q990",
+    "denon"
+   ],
+   "kind": "toggle",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "quickToggle": true,
+   "subtitle": "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
+   "subtitleText": "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; may play as noise on Denon AVRs. Applies next playback.",
+   "title": "tvos_settings_hdmi_bitstream_dtshd_hbr",
+   "titleText": "DTS-HD High Bit Rate (8-Channel)",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.playback.hdmiBitstreamDTSHDHighBitRate"
   },
   {
    "category": "Playback",
@@ -5948,6 +5984,25 @@
    "subtitleText": "Clears every value on this screen",
    "title": "subtitle_reset_defaults",
    "titleText": "Reset Defaults"
+  },
+  {
+   "category": "Advanced",
+   "group": "experience_mode_section_title",
+   "groupText": "Experience Mode",
+   "keywords": [
+    "essential",
+    "advanced",
+    "full",
+    "restore",
+    "mode",
+    "show all"
+   ],
+   "kind": "action",
+   "pages": [],
+   "subtitle": "experience_mode_switch_to_advanced_subtitle",
+   "subtitleText": "Show all Nuvio settings, layout editors, plugins, playback controls, and diagnostic tools.",
+   "title": "experience_mode_switch_to_advanced",
+   "titleText": "Switch to Advanced Mode"
   },
   {
    "category": "Advanced",
@@ -9266,6 +9321,15 @@
    "subtitleText": "Restore the default subtitle appearance",
    "title": "subtitle_style_reset",
    "titleText": "Reset"
+  },
+  {
+   "category": "Advanced",
+   "kind": "group",
+   "pages": [],
+   "subtitle": "experience_mode_switch_to_advanced_header_subtitle",
+   "subtitleText": "Essential Mode hides layout customization, plugins, detailed playback tuning, and diagnostics.",
+   "title": "experience_mode_section_title",
+   "titleText": "Experience Mode"
   },
   {
    "category": "Advanced",
