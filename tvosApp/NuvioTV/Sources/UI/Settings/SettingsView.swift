@@ -2730,7 +2730,12 @@ struct SettingsView: View {
     /// Goes to a setting a search found: its category (and page), focus on its row.
     private func openSearchResult(_ entry: SettingsSearchEntry) {
         search.openResult(entry.id)
-        searchNavigator.go(to: entry)
+        openSettingEntry(entry, returnsToResults: true)
+    }
+
+    /// Goes to a setting directly (for example from What's New), focusing and highlighting its row.
+    private func openSettingEntry(_ entry: SettingsSearchEntry, returnsToResults: Bool) {
+        searchNavigator.go(to: entry, returnsToResults: returnsToResults)
         guard let category = entry.settingsCategory else { return }
         if usesGroups { groupPageOpen = true }
         selectedCategory = category
@@ -2949,6 +2954,9 @@ struct SettingsView: View {
         case .whatsNew:
             WhatsNewSettingsView(
                 accentColor: accentColor,
+                onOpenSetting: { entry in
+                    openSettingEntry(entry, returnsToResults: false)
+                },
                 onOpenCategory: { category in
                     selectedCategory = category
                     groupPageOpen = false
@@ -16342,7 +16350,6 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.preferredSubtitleFormat) private var preferredSubtitleFormat = SubtitleFormatPreference.auto.rawValue
     @AppStorage(SettingsKey.frameRateMatching) private var frameRateMatching = "Always"
     @AppStorage(SettingsKey.networkCache) private var networkCache = "Auto"
-    @AppStorage(SettingsKey.fastVODStart) private var fastVODStart = AetherPlaybackController.defaultFastVODStartEnabled
     @AppStorage(SettingsKey.assOverrideMode) private var assOverrideMode = "Off"
     @AppStorage(SettingsKey.secondarySubtitlePosition) private var secondarySubtitlePosition = DualSubtitlePosition.auto.rawValue
     @AppStorage(SettingsKey.playerShowPiP) private var playerShowPiP = true
@@ -16534,16 +16541,6 @@ private struct PlaybackSettingsView: View {
                     ),
                     selection: $networkCache,
                     options: cacheModes,
-                    accentColor: accentColor
-                )
-
-                SettingsToggleRow(
-                    title: L10n.string("tvos_settings_fast_vod_start", fallback: "Fast VOD Start & Seeking"),
-                    subtitle: L10n.string(
-                        "tvos_settings_fast_vod_start_subtitle",
-                        fallback: "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only)."
-                    ),
-                    isOn: $fastVODStart,
                     accentColor: accentColor
                 )
 
@@ -17521,6 +17518,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
     @AppStorage(SettingsKey.progressiveDeinterlacing) private var progressiveDeinterlacing = AetherPlaybackController.defaultProgressiveDeinterlacingEnabled
     @AppStorage(SettingsKey.softwarePathHardwareDecode) private var softwarePathHardwareDecode = false
+    @AppStorage(SettingsKey.fastVODStart) private var fastVODStart = AetherPlaybackController.defaultFastVODStartEnabled
     @AppStorage(SettingsKey.hybridDiskCacheEnabled) private var hybridDiskCacheEnabled = false
     @AppStorage(SettingsKey.hybridDiskCacheLimitGB) private var hybridDiskCacheLimitGB = 20
 
@@ -17985,6 +17983,16 @@ private struct AudioVideoProcessingSettingsSection: View {
                     fallback: "Persistent stream cache on Apple TV SSD for instant seeks and rewinds"
                 )
             ) {
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_fast_vod_start", fallback: "Fast VOD Start & Seeking"),
+                    subtitle: L10n.string(
+                        "tvos_settings_fast_vod_start_subtitle",
+                        fallback: "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only)."
+                    ),
+                    isOn: $fastVODStart,
+                    accentColor: accentColor
+                )
+
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_hybrid_disk_cache", fallback: "Hybrid Disk Cache"),
                     subtitle: L10n.string(

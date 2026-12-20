@@ -33,6 +33,7 @@ Where: Settings › Playback › Audio & Video Processing. AetherEngine only (MP
 
 ![Settings › Playback › Audio & Video Processing › Disk Cache › Hybrid Disk Cache](images/playback-audio-video-processing-disk-cache-hybrid-disk-cache.jpg)
 
+- [Fast VOD Start & Seeking](setting:tvos_settings_fast_vod_start) (on): starts and seeks remote VOD streams sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only).
 - [Hybrid Disk Cache](setting:tvos_settings_hybrid_disk_cache) (off): a three-tier stream cache on the Apple TV's storage (what's needed now, 10 minutes ahead, and the whole file in the background) for instant seeking and rewinding.
 - [Disk Cache Limit](setting:tvos_settings_disk_cache_limit) (5, 10, 20, 30 or 50 GB): older titles are removed first. [Clear Video Cache](setting:tvos_settings_clear_video_cache) empties it.
 

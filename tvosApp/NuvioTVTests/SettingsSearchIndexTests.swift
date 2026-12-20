@@ -274,4 +274,21 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertTrue(navigator.returnsToResults)
         navigator.cancel()
     }
+
+    @MainActor
+    func testWhatsNewOpenTargetsResolveAndHighlightWithoutReturningToSearchResults() throws {
+        let index = try bundledIndex()
+        let autoSync = try XCTUnwrap(WhatsNewSettings.searchEntry(title: "tvos_settings_subtitle_autosync", in: index))
+        XCTAssertEqual(autoSync.settingsCategory, .playback)
+
+        let aiProvider = try XCTUnwrap(WhatsNewSettings.searchEntry(title: "surprise_me_ai_provider", page: .surpriseMe, in: index))
+        XCTAssertEqual(aiProvider.settingsCategory, .integrations)
+        XCTAssertEqual(aiProvider.pages, [.surpriseMe])
+
+        let navigator = SettingsSearchNavigator.shared
+        navigator.go(to: aiProvider, returnsToResults: false)
+        XCTAssertFalse(navigator.returnsToResults)
+        XCTAssertTrue(navigator.isGoing(into: .integrations))
+        navigator.cancel()
+    }
 }

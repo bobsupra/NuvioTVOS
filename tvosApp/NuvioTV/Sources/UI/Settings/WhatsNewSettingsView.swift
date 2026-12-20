@@ -23,10 +23,21 @@ enum WhatsNewSettings {
             ? SettingsPageGroup.allCases.filter { $0 != .whatsNew }
             : SettingsPageGroup.allCases
     }
+
+    static func searchEntry(
+        title: String,
+        page: SettingsSearchPage? = nil,
+        in index: SettingsSearchIndex = .shared
+    ) -> SettingsSearchEntry? {
+        index.entries.first { entry in
+            entry.title == title && (page.map { entry.pages.contains($0) } ?? true)
+        }
+    }
 }
 
 struct WhatsNewSettingsView: View {
     let accentColor: Color
+    let onOpenSetting: (SettingsSearchEntry) -> Void
     let onOpenCategory: (SettingsCategory) -> Void
     let onDismiss: () -> Void
 
@@ -129,7 +140,7 @@ struct WhatsNewSettingsView: View {
                     ),
                     value: L10n.string("tvos_settings_open", fallback: "Open"),
                     accentColor: accentColor,
-                    action: { onOpenCategory(.playback) }
+                    action: { openSetting(title: "tvos_settings_subtitle_autosync", fallback: .playback) }
                 )
             }
             .sheet(isPresented: $showingPhoneSetup) {
@@ -366,7 +377,7 @@ struct WhatsNewSettingsView: View {
                     ),
                     value: L10n.string("tvos_settings_open", fallback: "Open"),
                     accentColor: accentColor,
-                    action: { onOpenCategory(.integrations) }
+                    action: { openSetting(title: "surprise_me_ai_provider", page: .surpriseMe, fallback: .integrations) }
                 )
             }
 
@@ -385,6 +396,14 @@ struct WhatsNewSettingsView: View {
                     action: onDismiss
                 )
             }
+        }
+    }
+
+    private func openSetting(title: String, page: SettingsSearchPage? = nil, fallback: SettingsCategory) {
+        if let entry = WhatsNewSettings.searchEntry(title: title, page: page) {
+            onOpenSetting(entry)
+        } else {
+            onOpenCategory(fallback)
         }
     }
 }
