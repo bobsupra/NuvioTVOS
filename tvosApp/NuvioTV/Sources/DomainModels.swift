@@ -693,16 +693,20 @@ public class ProfileViewModel: ObservableObject {
 
         #if os(tvOS) && !targetEnvironment(simulator)
         // Physical tvOS containers typically deny writes to Application Support
-        // (NSCocoaErrorDomain Code=513 / EPERM). Keep using an existing
-        // Application Support store if present, otherwise probe Library/Nuvio
-        // and Caches first to avoid noisy launch failures.
+        // and Library/Nuvio (NSCocoaErrorDomain Code=513 / EPERM). Keep using
+        // an existing store if present, otherwise probe Caches first to avoid
+        // noisy launch failures.
         if let appSupportURL,
            fileManager.fileExists(atPath: appSupportURL.appendingPathComponent("profiles.json").path) {
             candidates.append(appSupportURL)
         }
-        candidates.append(libraryNuvioURL)
+        if fileManager.fileExists(atPath: libraryNuvioURL.appendingPathComponent("nuvio-profiles.json").path)
+            || fileManager.fileExists(atPath: libraryNuvioURL.appendingPathComponent("profiles.json").path) {
+            candidates.append(libraryNuvioURL)
+        }
         if let cachesURL { candidates.append(cachesURL) }
         candidates.append(homeCachesURL)
+        candidates.append(libraryNuvioURL)
         if let appSupportURL { candidates.append(appSupportURL) }
         candidates.append(homeAppSupportURL)
         if let documentsURL { candidates.append(documentsURL) }
