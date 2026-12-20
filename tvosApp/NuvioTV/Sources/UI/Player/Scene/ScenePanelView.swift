@@ -547,9 +547,19 @@ struct ScenePanelView: View {
                 
                 // Section 3: AUDIO STREAM
                 telemetryCard(title: "AUDIO STREAM", width: 540, height: 256) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         infoRow(label: "Codec", value: info.audioCodec)
                         infoRow(label: "Channels", value: info.audioChannels)
+                        if let outputFormat = info.audioOutputFormat, !outputFormat.isEmpty {
+                            infoRow(
+                                label: "App output",
+                                value: outputFormat,
+                                valueColor: info.audioStereoFoldedWarning ? .yellow : .white
+                            )
+                        }
+                        if let shapingDetail = info.audioShapingDetail, !shapingDetail.isEmpty {
+                            infoRow(label: "Audio shaping", value: shapingDetail)
+                        }
                         infoRow(label: "Language", value: info.audioLanguage)
                         infoRow(label: "Bitrate", value: info.audioBitrate)
                         infoRow(label: "A/V producer gap", value: formattedAVSyncGap(info.avSyncGapMs))
@@ -614,7 +624,7 @@ struct ScenePanelView: View {
         }
     }
 
-    private func infoRow(label: String, value: String, lineLimit: Int = 1) -> some View {
+    private func infoRow(label: String, value: String, lineLimit: Int = 1, valueColor: Color = .white) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
             Text(label)
                 .font(.system(size: 15, weight: .regular))
@@ -626,7 +636,7 @@ struct ScenePanelView: View {
             
             Text(value)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white)
+                .foregroundColor(valueColor)
                 .lineLimit(lineLimit)
                 .truncationMode(.tail)
                 .multilineTextAlignment(.trailing)

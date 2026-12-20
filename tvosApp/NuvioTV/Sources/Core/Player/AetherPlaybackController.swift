@@ -4566,6 +4566,17 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             ? (engine.sourceVideoScan.isInterlaced ? "\(width)×\(height) (\(height)i)" : "\(width)×\(height)")
             : "Unknown"
 
+        let audioOutput = engine.state == .loading || engine.audioDelivery == .none
+            ? (outputFormat: String?.none, shapingDetail: String?.none, stereoFoldedWarning: false)
+            : Self.audioOutputTelemetry(
+                sourceChannels: audioSource.channels,
+                delivery: engine.audioDelivery,
+                pipeline: audioSource.pipeline,
+                shaping: currentAudioShaping(),
+                shapingState: engine.audioShapingState,
+                route: routeStr
+            )
+
         return PlaybackDebugInfo(
             player: "AetherEngine",
             pipeline: engine.playbackBackend.rawValue.capitalized,
@@ -4595,6 +4606,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             audioSourceChannels: audioSource.channels,
             audioSpatialFormat: audioSource.spatialFormat,
             audioPipeline: structuredAudioPipeline,
+            audioOutputFormat: audioOutput.outputFormat,
+            audioShapingDetail: audioOutput.shapingDetail,
+            audioStereoFoldedWarning: audioOutput.stereoFoldedWarning,
             avSyncGapMs: avSyncGapMs,
             video: videoStr,
             hdr: sourceRange,
@@ -5806,6 +5820,122 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             spatialFormat,
             visiblePipeline
         )
+    }
+
+    nonisolated static func audioOutputTelemetry(
+        sourceChannels: Int?,
+        delivery: AudioDelivery,
+        pipeline: String?,
+        shaping: AudioShaping,
+        shapingState: AudioShapingState,
+        route: String
+    ) -> (outputFormat: String?, shapingDetail: String?, stereoFoldedWarning: Bool) {
+        switch delivery {
+        case .none, .noAudioInSource, .droppedNoPipeline:
+            return (nil, nil, false)
+        case .streamCopy, .bridged, .decoded, .playerManaged:
+            break
+        }
+
+        let clamped = shaping.clamped
+        let pipelineText = pipeline ?? ""
+        let pipelineIndicatesShaped = pipelineText.localizedCaseInsensitiveContains("(shaped)")
+        let shapingApplied = clamped.isActive && (shapingState == .applied || pipelineIndicatesShaped)
+
+        let shapingDetail: String?
+        if shapingApplied {
+            var reasons: [String] = []
+            if clamped.binaural {
+                reasons.append("Binaural")
+            }
+            if let cap = clamped.maxChannels, cap < 8 {
+                if cap == 2 && clamped.lfeMixDB != nil && !clamped.binaural {
+                    reasons.append("Stereo + LFE fold")
+                } else {
+                    reasons.append("Max \(cap)ch")
+                }
+            }
+            if clamped.dialogueGainDB > 0 {
+                let db = clamped.dialogueGainDB
+                let formatted = abs(db.rounded() - db) < 0.05
+                    ? String(format: "%.0f", db)
+                    : String(format: "%.1f", db)
+                reasons.append("Dialogue +\(formatted) dB")
+            }
+            if let compressor = clamped.compressor {
+                reasons.append(compressor == .night ? "Night mode" : "Compressor")
+            }
+            if let targetLUFS = clamped.loudnessTargetLUFS {
+                reasons.append(String(format: "Loudness %.0f LUFS", targetLUFS))
+            }
+            shapingDetail = reasons.isEmpty ? clamped.summary : reasons.joined(separator: " · ")
+        } else if clamped.isActive && shapingState == .unavailable {
+            shapingDetail = "Unavailable (bypassed)"
+        } else {
+            shapingDetail = nil
+        }
+
+        let lowerRoute = route.lowercased()
+        let isSpeakerOrHDMIRoute = !lowerRoute.isEmpty
+            && !lowerRoute.contains("headphone")
+            && !lowerRoute.contains("bluetooth")
+            && !lowerRoute.contains("airpods")
+            && !lowerRoute.contains("airplay")
+
+        // Check spatial speaker bed layouts (e.g. "TrueHD Atmos → APAC 9.1.6", "EAC3 Atmos → PCM 7.1.4").
+        let bedLayouts = ["9.1.6", "7.1.4", "5.1.4", "7.1.2", "5.1.2"]
+        if let bed = bedLayouts.first(where: { pipelineText.contains($0) }) {
+            if shapingApplied && clamped.binaural {
+                return ("Stereo (2.0ch binaural)", shapingDetail, isSpeakerOrHDMIRoute)
+            }
+            return ("\(bed) Atmos bed", shapingDetail, false)
+        }
+
+        guard let source = sourceChannels, source > 0 else {
+            if shapingApplied && clamped.binaural {
+                return ("Stereo (2.0ch binaural)", shapingDetail, isSpeakerOrHDMIRoute)
+            }
+            if shapingApplied, let cap = clamped.maxChannels, cap == 2 {
+                return ("Stereo (2.0ch)", shapingDetail, isSpeakerOrHDMIRoute)
+            }
+            return (nil, shapingDetail, false)
+        }
+
+        var outputChannels = source
+        var isBinauralOutput = false
+        if shapingApplied {
+            if let cap = clamped.maxChannels, cap < 8 {
+                outputChannels = min(outputChannels, cap)
+            }
+            if clamped.binaural && source > 2 && outputChannels > 2 {
+                outputChannels = 2
+                isBinauralOutput = true
+            } else if clamped.binaural && source > 2 && outputChannels == 2 {
+                isBinauralOutput = true
+            }
+        }
+
+        if delivery == .bridged {
+            if pipelineText.contains("→ EAC3 bridge") {
+                outputChannels = min(outputChannels, 6)
+            } else if pipelineText.contains("→ FLAC bridge") {
+                outputChannels = min(outputChannels, 8)
+            }
+        }
+
+        let baseLabel: String
+        switch outputChannels {
+        case 1: baseLabel = "Mono (1ch)"
+        case 2: baseLabel = isBinauralOutput ? "Stereo (2.0ch binaural)" : "Stereo (2.0ch)"
+        case 6: baseLabel = "Surround (5.1ch)"
+        case 8: baseLabel = "Surround (7.1ch)"
+        default: baseLabel = "Surround (\(outputChannels)ch)"
+        }
+
+        let foldedToStereo = outputChannels == 2 && source > 2
+        let outputFormat = foldedToStereo ? "\(baseLabel) · folded from \(source)ch" : baseLabel
+        let warning = foldedToStereo && isSpeakerOrHDMIRoute
+        return (outputFormat, shapingDetail, warning)
     }
 
     nonisolated static func audioDeliveryDescription(_ delivery: AudioDelivery, decoder: String?) -> String {

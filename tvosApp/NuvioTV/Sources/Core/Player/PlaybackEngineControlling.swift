@@ -66,6 +66,9 @@ struct PlaybackDebugInfo: Equatable {
     var audioSourceChannels: Int? = nil
     var audioSpatialFormat: String? = nil
     var audioPipeline: String? = nil
+    var audioOutputFormat: String? = nil
+    var audioShapingDetail: String? = nil
+    var audioStereoFoldedWarning: Bool = false
     var avSyncGapMs: Double? = nil
 
     // SOURCE section
@@ -138,6 +141,9 @@ struct PlaybackDebugInfo: Equatable {
         audioSourceChannels: Int? = nil,
         audioSpatialFormat: String? = nil,
         audioPipeline: String? = nil,
+        audioOutputFormat: String? = nil,
+        audioShapingDetail: String? = nil,
+        audioStereoFoldedWarning: Bool = false,
         avSyncGapMs: Double? = nil,
         addon: String = "",
         provider: String = "",
@@ -195,6 +201,9 @@ struct PlaybackDebugInfo: Equatable {
         self.audioSourceChannels = audioSourceChannels
         self.audioSpatialFormat = audioSpatialFormat
         self.audioPipeline = audioPipeline
+        self.audioOutputFormat = audioOutputFormat
+        self.audioShapingDetail = audioShapingDetail
+        self.audioStereoFoldedWarning = audioStereoFoldedWarning
         self.avSyncGapMs = avSyncGapMs
         self.addon = addon
         self.provider = provider

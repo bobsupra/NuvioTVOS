@@ -10425,6 +10425,9 @@ class PlayerViewModel: ObservableObject {
             audioBitrate: audioBitrate,
             audioSpatialFormat: audioSpatialFormat,
             audioDecoder: audioDecoder,
+            audioOutputFormat: reportedValue([debug?.audioOutputFormat]),
+            audioShapingDetail: reportedValue([debug?.audioShapingDetail]),
+            audioStereoFoldedWarning: debug?.audioStereoFoldedWarning ?? false,
             avSyncGapMs: Self.sceneAVSyncGap(debug: debug)
         )
     }
