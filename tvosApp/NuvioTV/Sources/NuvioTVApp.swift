@@ -9154,17 +9154,25 @@ struct TVHomeView: View {
             // Keep TVHomeView mounted in TabView across tab switches so that
             // tab transitions are instantaneous (0ms) and focus/scroll state is preserved.
             // 1 & 2. Crossfading Backdrop + readability gradient scrims
-            HomeHeroBackdropView(
-                url: showsLoading
-                    ? collectionLoadingBackdropURL
-                    : (isGridLayout ? nil : homeBackdropURL),
-                alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
-                fullscreenHeroBackdrop: fullscreenHeroBackdrop,
-                homeLayout: homeLayout,
-                amoled: amoled,
-                bodyColor: bodyColor
-            )
-            .equatable()
+            // In TV App the hero slideshow owns the artwork, so drop `HomeHeroBackdropView`
+            // instead of passing `url: nil` — `CrossfadingBackdrop` keeps its last loaded image
+            // on `nil`, which bled through TV App's dark page.
+            if TVAppHome.isActive(homeLayout) && !showsLoading {
+                Color.nuvioBackground(amoled: amoled, body: bodyColor)
+                    .ignoresSafeArea()
+            } else {
+                HomeHeroBackdropView(
+                    url: showsLoading
+                        ? collectionLoadingBackdropURL
+                        : (isGridLayout ? nil : homeBackdropURL),
+                    alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
+                    fullscreenHeroBackdrop: fullscreenHeroBackdrop,
+                    homeLayout: homeLayout,
+                    amoled: amoled,
+                    bodyColor: bodyColor
+                )
+                .equatable()
+            }
 
             // 3. Scrollable catalog rows overlay, with pinned Hero at the top
             VStack(alignment: .leading, spacing: 0) {
