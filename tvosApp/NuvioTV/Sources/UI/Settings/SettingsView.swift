@@ -491,6 +491,35 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         }
     }
 
+    /// With Desktop Settings Layout off: the pages a category of the classic list opens from
+    /// its own rows. They are the screens that used to be sheets opened from that category, and
+    /// the managers that are pages of their own. Every other page's options are drawn in the
+    /// category itself.
+    static func classicPages(for category: SettingsCategory, essentialMode: Bool) -> [SettingsLeaf] {
+        switch category {
+        case .layout: return [.homeCatalogs, .coll, .detailSections]
+        case .integrations:
+            let pages: [SettingsLeaf] = [.addons, .plugins, .aiostreams, .trackingAddons, .surprise, .aiSubtitles]
+            // Plugins stay out of Essential Mode, as their card did.
+            return essentialMode ? pages.filter { $0 != .plugins } : pages
+        case .playback: return [.playerButtons, .insightSections]
+        case .advanced: return [.diagHistory]
+        default: return []
+        }
+    }
+
+    /// With Desktop Settings Layout off: the classic category that leads to `leaf` and the
+    /// pages to open from it, outermost first. Nil for a page whose options the classic list
+    /// draws in a category.
+    static func classicRoute(to leaf: SettingsLeaf) -> (category: SettingsCategory, pages: [SettingsLeaf])? {
+        for category in SettingsCategory.allCases {
+            for page in classicPages(for: category, essentialMode: false) {
+                if let pages = page.pages(to: leaf) { return (category, pages) }
+            }
+        }
+        return nil
+    }
+
     /// The category views that hold this page's options. Each is drawn with
     /// only the rows tagged for this page.
     var sources: [SettingsCategory] {
@@ -3245,7 +3274,8 @@ struct SettingsView: View {
                             guideReturn: $search.guideReturn,
                             onOpen: openSearchResult
                         )
-                    } else if useDesktopSettingsLayout {
+                    } else if useDesktopSettingsLayout || !leafPath.isEmpty {
+                        // The classic list opens its managers as pages too.
                         groupedPane
                     } else {
                         flatPane
@@ -3255,7 +3285,7 @@ struct SettingsView: View {
                 .focusSection()
                 // Grouped pages take focus through their back button; in the flat list,
                 // lock to the first row until the pane has been entered once.
-                .environment(\.settingsEntryLocked, useDesktopSettingsLayout ? false : (focusedCategory != nil && !detailVisited))
+                .environment(\.settingsEntryLocked, useDesktopSettingsLayout || !leafPath.isEmpty ? false : (focusedCategory != nil && !detailVisited))
                 // Back closes the open page in grouped mode, or returns focus to the sidebar.
                 .onExitCommand {
                     if search.isOpen {
@@ -3267,7 +3297,8 @@ struct SettingsView: View {
                         returnToSearchResults()
                         return
                     }
-                    guard useDesktopSettingsLayout, !leafPath.isEmpty else {
+                    // A page is open, in either layout: Back closes it.
+                    guard !leafPath.isEmpty else {
                         focusedCategory = selectedCategory
                         return
                     }
@@ -3546,6 +3577,16 @@ struct SettingsView: View {
     private func openSettingEntry(_ entry: SettingsSearchEntry, returnsToResults: Bool) {
         searchNavigator.go(to: entry, returnsToResults: returnsToResults)
         guard useDesktopSettingsLayout else {
+            // A setting on one of the classic list's pages: open the pages down to it. An
+            // account's page is listed only while the account is connected.
+            if let leaf = entry.settingsLeaf, let route = SettingsLeaf.classicRoute(to: leaf),
+               route.pages.allSatisfy(\.isListed) {
+                selectedCategory = route.category
+                leafPath = route.pages
+                DispatchQueue.main.async { detailVisited = true }
+                return
+            }
+            leafPath = []
             guard let category = entry.settingsCategory else { return }
             selectedCategory = category
             DispatchQueue.main.async { detailVisited = true }
@@ -3683,6 +3724,7 @@ struct SettingsView: View {
                             accentColor: accentColor
                         ) {
                             selectedCategory = category
+                            leafPath = []
                             leaveSearch()
                         }
                         .focused($focusedCategory, equals: category)
@@ -3725,6 +3767,12 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     selectedCategoryHeader
+                    // The category's managers, which are pages and no longer sheets.
+                    let classicPages = SettingsLeaf.classicPages(for: selectedCategory, essentialMode: essentialModeEnabled)
+                    if !classicPages.isEmpty {
+                        leafRows(classicPages, lockToFirst: false)
+                            .modifier(SettingsSectionCard())
+                    }
                     categoryContent(selectedCategory)
                 }
                 .onAppear { searchNavigator.categoryShown(selectedCategory) }
