@@ -6,7 +6,8 @@ Where: Settings › Layout & Discovery. How Home, the details page, search and C
 
 ![Settings › Layout › Home Layout › Layout](images/layout-discovery-home-layout-layout.jpg)
 
-- [Layout](setting:tvos_layout_layout) (default Default; choices Compact, Default, Poster Grid): Default and Compact show catalogs as rows under a hero that follows the focused title; Poster Grid opens on a slideshow hero and shows each catalog as a poster grid.
+- [Layout](setting:tvos_layout_layout) (default Default; choices Compact, Default, Poster Grid, TV App): Default and Compact show catalogs as rows under a hero that follows the focused title; Poster Grid opens on a slideshow hero and shows each catalog as a poster grid; TV App opens on a full-screen hero above one row per catalog, like the Apple TV app's Home.
+- [Page Appearance](setting:tvos_layout_tv_app_page) (default Light; choices Light, Dark, System; TV App only): the page under TV App's rows. Light is the Apple TV app's light page, Dark is Nuvio's own background, and System follows tvOS's appearance.
 - [Grid Rows](setting:tvos_layout_grid_rows) (default 3, 1–10, Poster Grid only): rows of posters per catalog.
 - [Grid Items Per Row](setting:tvos_layout_grid_items_per_row) (default 7; 4–20, or See All to page through the whole catalog; Poster Grid only).
 - [Hero Section](setting:tvos_layout_hero) (on): featured artwork above the rows. [Fullscreen Hero Backdrop](setting:layout_fullscreen_hero_backdrop) (on): the hero backdrop fills the screen.

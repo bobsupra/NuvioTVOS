@@ -274,6 +274,12 @@ struct PosterCard: View {
 
     @Environment(\.cardAppearance) private var cardAppearance
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    /// TV App's light page: no ring, the focused card grows and casts a shadow, and the label is dark.
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
+    @Environment(\.tvAppPage) private var tvAppPage
+    /// TV App: in Continue Watching, Upcoming or Today a landscape card is the smaller
+    /// Continue Watching card.
+    @Environment(\.tvAppContinueRow) private var tvAppContinueRow
     private var customPosterURLPattern: String { cardAppearance.customPosterURLPattern }
     private var customPosterEnabledScreens: String { cardAppearance.customPosterEnabledScreens }
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
@@ -596,6 +602,11 @@ struct PosterCard: View {
                 }
             }
             .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius)
+            .modifier(TVAppFocusLift(
+                isFocused: showsFocusedAppearance,
+                isActive: tvAppPage,
+                animates: smoothFocusAnimations
+            ))
 
             if showsPosterTitle {
                 MarqueeText(
@@ -647,10 +658,11 @@ struct PosterCard: View {
                 if continueEpisodeText != nil {
                     continueLandscapeSummary
                 } else if continueProgress != nil || continueRemainingText != nil {
-                    MarqueeText(meta.name, size: 28, weight: .semibold, color: .white,
+                    let scale = landscapeOverlayScale
+                    MarqueeText(meta.name, size: 28 * scale, weight: .semibold, color: .white,
                                 isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
                         .frame(maxWidth: cardWidth * 0.82, alignment: .leading)
-                        .padding(EdgeInsets(top: 22, leading: 22, bottom: 54, trailing: 22))
+                        .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
                 } else if let logoURL = landscapeLogoURL {
                     CachedRemoteImage(
                         url: logoURL,
@@ -674,26 +686,27 @@ struct PosterCard: View {
     }
 
     private var continueLandscapeSummary: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let scale = landscapeOverlayScale
+        return VStack(alignment: .leading, spacing: 3) {
             if showsContinueWatchingLabels, let continueEpisodeText {
-                MarqueeText(continueEpisodeText, size: 25, weight: .medium, color: .white,
+                MarqueeText(continueEpisodeText, size: 25 * scale, weight: .medium, color: .white,
                             isActive: showsFocusedAppearance)
             }
 
-            MarqueeText(meta.name, size: 28, weight: .semibold, color: .white,
+            MarqueeText(meta.name, size: 28 * scale, weight: .semibold, color: .white,
                         isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
 
             if showsContinueWatchingLabels, let continueEpisodeTitleText, !continueEpisodeTitleText.isEmpty {
                 if !(hideUnwatchedEpisodeTitles
                     && continueIsUpNext
                     && !(revealNextEpisodeSpoilers && continueEpisodeSpoilerRevealable)) {
-                    MarqueeText(continueEpisodeTitleText, size: 23, weight: .medium, color: .white.opacity(0.66),
+                    MarqueeText(continueEpisodeTitleText, size: 23 * scale, weight: .medium, color: .white.opacity(0.66),
                                 isActive: showsFocusedAppearance, minimumScaleFactor: 0.82)
                 }
             }
         }
         .frame(maxWidth: cardWidth * 0.70, alignment: .leading)
-        .padding(EdgeInsets(top: 22, leading: 22, bottom: 54, trailing: 22))
+        .padding(EdgeInsets(top: 22 * scale, leading: 22 * scale, bottom: 54 * scale, trailing: 22 * scale))
     }
 
     private var fallbackTitle: some View {
@@ -828,21 +841,24 @@ struct PosterCard: View {
     private var continueProgressOverlay: some View {
         if let continueProgress, !continueIsUpNext {
             let progress = CGFloat(min(max(continueProgress, 0), 1))
-            let width = max(0, cardWidth - 44)
+            let scale = landscapeOverlayScale
+            let inset = 22 * scale
+            let barHeight = 8 * scale
+            let width = max(0, cardWidth - inset * 2)
 
             VStack {
                 Spacer(minLength: 0)
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(Color.white.opacity(0.38))
-                        .frame(width: width, height: 8)
+                        .frame(width: width, height: barHeight)
 
                     Capsule()
                         .fill(Color.white)
-                        .frame(width: max(8, width * progress), height: 8)
+                        .frame(width: max(barHeight, width * progress), height: barHeight)
                 }
-                .padding(.leading, 22)
-                .padding(.bottom, 16)
+                .padding(.leading, inset)
+                .padding(.bottom, 16 * scale)
             }
             .frame(width: cardWidth, height: cardHeight, alignment: .bottomLeading)
         }
@@ -947,7 +963,19 @@ struct PosterCard: View {
         return isLandscape && (landscapeArtworkPrepared || landscapeArtworkURL == nil)
     }
 
+    /// TV App: the Apple TV app's sizes, where each shape has a height of its own.
+    private var isTVAppLayout: Bool { TVAppHome.isActive(effectiveHomeLayout) }
+
+    /// The card's shape as drawn, for TV App's sizes.
+    private var drawnShape: CollectionTileShape {
+        if effectiveLandscape { return .landscape }
+        return tileShape == .square || meta.tileShape == .square ? .square : .poster
+    }
+
     private var cardWidth: CGFloat {
+        if isTVAppLayout {
+            return round(TVAppHome.cardSize(drawnShape, continueRow: tvAppContinueRow).width * cardSizeScale)
+        }
         if effectiveLandscape {
             return round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
         }
@@ -961,29 +989,38 @@ struct PosterCard: View {
     /// when a landscape card is displayed. The artwork remains landscape,
     /// but tvOS should use the leading edge for vertical row matching.
     private var layoutWidth: CGFloat {
-        if effectiveLandscape {
-            return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
-        }
-        if tileShape == .square || meta.tileShape == .square {
+        if tileShape == .square || meta.tileShape == .square, !effectiveLandscape {
             return cardWidth
+        }
+        if isTVAppLayout {
+            return round(TVAppHome.cardSize(.poster).width * cardSizeScale)
         }
         return round((effectiveHomeLayout == "Compact" ? 170 : 210) * cardSizeScale)
     }
 
     private var cardHeight: CGFloat {
-        round((effectiveHomeLayout == "Compact" ? 255 : 315) * cardSizeScale)
+        if isTVAppLayout {
+            return round(TVAppHome.cardSize(drawnShape, continueRow: tvAppContinueRow).height * cardSizeScale)
+        }
+        return round((effectiveHomeLayout == "Compact" ? 255 : 315) * cardSizeScale)
     }
 
     private var totalCardHeight: CGFloat {
         cardHeight + (showsPosterTitle ? 36 : 0)
     }
 
+    /// TV App's landscape cards are 320 or 410 wide instead of 560, so the text, logo and
+    /// progress bar drawn over them are smaller too.
+    private var landscapeOverlayScale: CGFloat {
+        isTVAppLayout ? 0.8 : 1
+    }
+
     private var landscapeLogoWidth: CGFloat {
-        275
+        275 * landscapeOverlayScale
     }
 
     private var landscapeLogoHeight: CGFloat {
-        84
+        84 * landscapeOverlayScale
     }
 
     private var cardCornerRadius: CGFloat {
@@ -1022,13 +1059,26 @@ struct PosterCard: View {
         displayScale: CGFloat = 2.0
     ) -> PosterArtworkCache.PrefetchRequest? {
         let effectiveLayout = homeLayout == "Classic" ? "Modern" : homeLayout
-        let cardHeight: CGFloat = round((effectiveLayout == "Compact" ? 255 : 315) * cardSizeScale)
+        // TV App: a landscape tile asks for TV App's Continue Watching size, at which PosterCard
+        // draws Continue Watching, Upcoming and Today (`isContinueOrUpcomingCard`). Any other
+        // tile asks for the poster size: Home passes .poster for its grid rows, and
+        // PosterGridCard draws every title there at that size, square ones too.
+        let isTVApp = TVAppHome.isActive(effectiveLayout)
+        let tvAppSize = TVAppHome.cardSize(
+            tileShape == .landscape ? .landscape : .poster,
+            continueRow: isContinueOrUpcomingCard
+        )
+        let cardHeight: CGFloat = isTVApp
+            ? round(tvAppSize.height * cardSizeScale)
+            : round((effectiveLayout == "Compact" ? 255 : 315) * cardSizeScale)
         let isAlwaysLandscape = tileShape == .landscape
         let width: CGFloat
         let rawURL: String?
 
         if isAlwaysLandscape {
-            width = round((effectiveLayout == "Compact" ? 454 : 560) * cardSizeScale)
+            width = isTVApp
+                ? round(tvAppSize.width * cardSizeScale)
+                : round((effectiveLayout == "Compact" ? 454 : 560) * cardSizeScale)
             if continueEpisodeText != nil,
                let continueEpisodeArtworkURL, !continueEpisodeArtworkURL.isEmpty {
                 rawURL = continueEpisodeArtworkURL
@@ -1047,7 +1097,7 @@ struct PosterCard: View {
                 )
             }
         } else if tileShape == .square || meta.tileShape == .square {
-            width = cardHeight
+            width = isTVApp ? round(tvAppSize.width * cardSizeScale) : cardHeight
             rawURL = CustomPosterURLResolver.resolve(
                 pattern: customPosterURLPattern,
                 meta: meta,
@@ -1056,7 +1106,9 @@ struct PosterCard: View {
                 shape: "square"
             ) ?? meta.posterUrl
         } else {
-            width = round((effectiveLayout == "Compact" ? 170 : 210) * cardSizeScale)
+            width = isTVApp
+                ? round(tvAppSize.width * cardSizeScale)
+                : round((effectiveLayout == "Compact" ? 170 : 210) * cardSizeScale)
             rawURL = CustomPosterURLResolver.resolve(
                 pattern: customPosterURLPattern,
                 meta: meta,
@@ -1146,15 +1198,20 @@ struct PosterCard: View {
     }
 
     private var artworkDecodeWidth: CGFloat {
-        effectiveLandscape ? round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale) : cardWidth
+        effectiveLandscape ? landscapeArtworkDecodeWidth : cardWidth
     }
 
     private var landscapeArtworkDecodeWidth: CGFloat {
-        round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
+        if isTVAppLayout {
+            return round(TVAppHome.cardSize(.landscape, continueRow: tvAppContinueRow).width * cardSizeScale)
+        }
+        return round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
     }
 
+    /// No ring on TV App's page: the focused card grows instead (`TVAppFocusLift`).
     private var focusedBorderWidth: CGFloat {
-        showsFocusedAppearance ? (effectiveFocusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width) : 0
+        guard showsFocusedAppearance, !tvAppPage else { return 0 }
+        return effectiveFocusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
     }
 
     private func reportNativeFocus(_ focused: Bool) {
@@ -1163,17 +1220,18 @@ struct PosterCard: View {
 
     // Only the focused card casts a shadow. A shadow is drawn in a pass of its own for each
     // card, every frame a row moves, and the faint one under resting cards barely shows on
-    // the dark background.
+    // the dark background. On TV App's page `TVAppFocusLift` draws the shadow instead.
     private var shadowOpacity: Double {
-        showsFocusedAppearance ? 0.24 : 0
+        showsFocusedAppearance && !tvAppPage ? 0.24 : 0
     }
 
     private var shadowRadius: CGFloat {
-        showsFocusedAppearance ? 10 : 0
+        showsFocusedAppearance && !tvAppPage ? 10 : 0
     }
 
     private var titleColor: Color {
-        showsFocusedAppearance ? .white : .white.opacity(0.55)
+        let base: Color = tvAppLightPage ? TVAppHome.text : .white
+        return showsFocusedAppearance ? base : base.opacity(tvAppLightPage ? 0.7 : 0.55)
     }
 
     private var showsFocusedAppearance: Bool {
@@ -1882,6 +1940,10 @@ struct PosterGridCard: View {
     @FocusState private var focused: Bool
     @State private var didRequestInitialFocus = false
     @Environment(\.cardAppearance) private var cardAppearance
+    /// TV App's light page: dark labels and placeholders.
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
+    /// TV App's page, light or dark: no ring, and a larger lift with a softer shadow.
+    @Environment(\.tvAppPage) private var tvAppPage
     private var posterLabels: Bool { cardAppearance.posterLabels }
     private var smoothFocus: Bool { cardAppearance.smoothFocus }
     private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
@@ -1950,24 +2012,28 @@ struct PosterGridCard: View {
             }
             .overlay(
                 shape.stroke(
-                    showsFocusedAppearance ? AppFocusOutline.color : .clear,
+                    showsFocusedAppearance && !tvAppPage ? AppFocusOutline.color : .clear,
                     lineWidth: focusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
                 )
             )
             // Only the focused card casts a shadow (see PosterCard).
             .shadow(
-                color: .black.opacity(showsFocusedAppearance ? 0.5 : 0),
-                radius: showsFocusedAppearance ? 16 : 0
+                color: .black.opacity(
+                    showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusShadowOpacity : 0.5) : 0
+                ),
+                radius: showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusShadowRadius : 16) : 0,
+                y: showsFocusedAppearance && tvAppPage ? TVAppHome.focusShadowY : 0
             )
 
             if posterLabels || forceShowLabels {
+                let labelColor: Color = tvAppLightPage ? TVAppHome.text : .white
                 VStack(alignment: .leading, spacing: 3) {
                     MarqueeText(meta.name, size: 20, weight: .semibold,
-                                color: showsFocusedAppearance ? .white : .white.opacity(0.78),
+                                color: showsFocusedAppearance ? labelColor : labelColor.opacity(0.78),
                                 isActive: showsFocusedAppearance)
                     Text(subtitle)
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(.white.opacity(0.45))
+                        .foregroundColor(labelColor.opacity(tvAppLightPage ? 0.6 : 0.45))
                         .lineLimit(1)
                 }
                 .frame(width: width, alignment: .leading)
@@ -1975,7 +2041,7 @@ struct PosterGridCard: View {
         }
         Button(action: action) {
             cardContent
-                .scaleEffect(showsFocusedAppearance ? 1.06 : 1.0)
+                .scaleEffect(showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusScale : 1.06) : 1.0)
         }
         .buttonStyle(PosterCardButtonStyle(onNativeFocusChange: { focused in
             if focused { onFocus?(meta) } else { onBlur?(meta) }
@@ -2016,11 +2082,13 @@ struct PosterGridCard: View {
     }
 
     private var placeholder: some View {
-        ZStack {
-            Rectangle().fill(Color.white.opacity(0.07))
+        // Dark on TV App's light page, where a faint white card would not show.
+        let ink: Color = tvAppLightPage ? TVAppHome.text : .white
+        return ZStack {
+            Rectangle().fill(ink.opacity(tvAppLightPage ? 0.1 : 0.07))
             Image(systemName: meta.type == "series" ? "tv" : "film")
                 .font(.system(size: 40))
-                .foregroundColor(.white.opacity(0.25))
+                .foregroundColor(ink.opacity(tvAppLightPage ? 0.35 : 0.25))
         }
     }
 
@@ -2402,8 +2470,11 @@ struct LoadingPosterCard: View {
 struct ArtworkPlaceholder: View {
     let hasArtworkURL: Bool
     let cornerRadius: CGFloat
+    /// TV App's light page: a faint white card would not show on it, so it is drawn dark.
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
 
     var body: some View {
+        let ink: Color = tvAppLightPage ? TVAppHome.text : .white
         ZStack {
             Color.clear
 
@@ -2412,12 +2483,12 @@ struct ArtworkPlaceholder: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 42, height: 42)
-                    .foregroundColor(.white.opacity(0.38))
+                    .foregroundColor(ink.opacity(tvAppLightPage ? 0.35 : 0.38))
             }
         }
         .background(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color.white.opacity(0.07))
+                .fill(ink.opacity(tvAppLightPage ? 0.1 : 0.07))
         )
     }
 }

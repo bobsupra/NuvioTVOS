@@ -10,13 +10,13 @@ final class HomeLayoutOptionTests: XCTestCase {
     }
 
     func testLayoutsAreListedByShownName() {
-        XCTAssertEqual(HomeLayoutOption.sorted.map(HomeLayoutOption.label), ["Compact", "Default", "Poster Grid"])
+        XCTAssertEqual(HomeLayoutOption.sorted.map(HomeLayoutOption.label), ["Compact", "Default", "Poster Grid", "TV App"])
     }
 
     func testStoredValuesAreUnchanged() {
         // A profile keeps its layout: only the shown names change.
-        XCTAssertEqual(Set(HomeLayoutOption.stored), ["Modern", "Grid View", "Compact"])
-        XCTAssertEqual(HomeLayoutOption.sorted, ["Compact", "Modern", "Grid View"])
+        XCTAssertEqual(Set(HomeLayoutOption.stored), ["Modern", "Grid View", "Compact", TVAppHome.layout])
+        XCTAssertEqual(HomeLayoutOption.sorted, ["Compact", "Modern", "Grid View", TVAppHome.layout])
     }
 
     func testAnUnknownStoredValueKeepsItsOwnLabel() {

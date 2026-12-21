@@ -955,14 +955,27 @@
     "default",
     "grid view",
     "modern",
-    "compact"
+    "compact",
+    "tv app",
+    "apple tv"
    ],
    "kind": "option",
    "pages": [],
-   "subtitle": "tvos_layout_layout_subtitle_v2",
-   "subtitleText": "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters.",
+   "subtitle": "tvos_layout_layout_subtitle_tv_app",
+   "subtitleText": "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app.",
    "title": "tvos_layout_layout",
    "titleText": "Layout"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_layout_home",
+   "groupText": "Home Layout",
+   "kind": "option",
+   "pages": [],
+   "subtitle": "tvos_layout_tv_app_page_subtitle",
+   "subtitleText": "The page under TV App's rows: light as in the Apple TV app, dark, or as tvOS's own appearance.",
+   "title": "tvos_layout_tv_app_page",
+   "titleText": "Page Appearance"
   },
   {
    "category": "Layout & Discovery",

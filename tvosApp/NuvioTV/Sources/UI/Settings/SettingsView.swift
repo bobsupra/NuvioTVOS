@@ -180,6 +180,8 @@ enum SettingsKey {
     static let reduceMotion = "nuvio.tv.settings.appearance.reduceMotion"
 
     static let homeLayout = "nuvio.tv.settings.layout.homeLayout"
+    /// TV App's page under the rows: Light, Dark or System (`TVAppHome.PageAppearance`).
+    static let tvAppPageAppearance = "nuvio.tv.settings.layout.tvAppPageAppearance"
     static let sidebarClockFormat = "nuvio.tv.settings.layout.sidebarClockFormat"
     static let gridRows = "nuvio.tv.settings.layout.gridRows"
     static let gridItemsPerRow = "nuvio.tv.settings.layout.gridItemsPerRow"
@@ -5848,7 +5850,7 @@ private struct CardStyleLivePreview: View {
 /// as they are, so a profile keeps its layout.
 enum HomeLayoutOption {
     /// Classic was never a distinct layout (behaved like Modern).
-    static let stored = ["Modern", "Grid View", "Compact"]
+    static let stored = ["Modern", "Grid View", "Compact", TVAppHome.layout]
 
     /// What the row shows for a stored value. "Modern" is the default rows layout and "Grid
     /// View" a slideshow hero over a poster grid, so they are named for that.
@@ -5877,6 +5879,8 @@ private struct HomeLayoutLivePreview: View {
     var gridRows: Int = TVHomeGridLayout.defaultRows
     var gridItemsPerRow: Int = TVHomeGridLayout.defaultItemsPerRow
     let accentColor: Color
+    /// TV App: the page under the rows is dark (Page Appearance).
+    var tvAppPageIsDark = false
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
@@ -6002,6 +6006,11 @@ private struct HomeLayoutLivePreview: View {
                             )
                         )
                     }
+
+                    // TV App without the hero: the whole screen is the light page.
+                    if TVAppHome.isActive(layout) && !heroEnabled && !tvAppPageIsDark {
+                        TVAppHome.pageBackground
+                    }
                 }
 
                 // Screen Layout Contents
@@ -6013,7 +6022,12 @@ private struct HomeLayoutLivePreview: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                     }
 
-                    if layout == "Grid View" {
+                    // Under TV App's hero only the top of the first row shows, as on Home.
+                    if TVAppHome.isActive(layout) {
+                        tvAppRowsSection
+                            .frame(height: heroEnabled ? 58 : nil, alignment: .top)
+                            .transition(.opacity)
+                    } else if TVHomeLayout.isGrid(layout) {
                         // Under the slideshow hero only the top of the first row shows, as
                         // on Home: the row is laid out 50 points tall and runs off the
                         // bottom edge.
@@ -6296,17 +6310,77 @@ private struct HomeLayoutLivePreview: View {
         }
     }
 
+    // MARK: - TV App Layout: one row for each catalog on a light page
+
+    /// The Apple TV app's Home: dark titles over a light page, larger posters, and a focused
+    /// poster that grows instead of drawing a ring. Under the hero the page starts where the
+    /// art ends.
+    private var tvAppRowsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(["Popular - Movies", "Popular - Series"].enumerated()), id: \.offset) { row, title in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        let ink: Color = tvAppPageIsDark ? .white : TVAppHome.text
+                        Text(title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(ink)
+                        if catalogAddonNames {
+                            Text(row == 0 ? "Cinemeta" : "TMDB")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundColor(ink.opacity(0.75))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(ink.opacity(tvAppPageIsDark ? 0.14 : 0.08), in: Capsule())
+                        }
+                    }
+
+                    HStack(spacing: 12) {
+                        ForEach(0..<9, id: \.self) { idx in
+                            let item = movies[(idx + row) % movies.count]
+                            miniPortraitCard(
+                                width: 72,
+                                height: 108,
+                                item: item,
+                                isFocused: row == 0 && idx == 0,
+                                onLightPage: true
+                            )
+                        }
+                    }
+                    // The focused poster grows past the leading edge, so the row is not clipped
+                    // there; it still runs off the trailing edge.
+                    .padding(.leading, 4)
+                    .frame(width: 600, alignment: .leading)
+                }
+            }
+        }
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(alignment: .top) {
+            // A dark page is Nuvio's own background, the preview's own.
+            if !tvAppPageIsDark {
+                TVAppHome.pageBackground
+                    .padding(.horizontal, -20)
+                    .padding(.bottom, -8)
+            }
+        }
+    }
+
     // MARK: - Mini Portrait Card
 
+    /// - Parameter onLightPage: TV App's card: no ring, it grows with a shadow, and its label is
+    ///   dark unless the page is (`tvAppPageIsDark`).
     private func miniPortraitCard(
         width: CGFloat,
         height: CGFloat,
         item: MovieItem,
         isFocused: Bool = false,
-        isPeeking: Bool = false
+        isPeeking: Bool = false,
+        onLightPage: Bool = false
     ) -> some View {
         let radius = cardCornerRadius(forWidth: width, isLandscape: false)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let showsRing = isFocused && !onLightPage
+        let labelColor: Color = onLightPage && !tvAppPageIsDark ? TVAppHome.text : .white
 
         return VStack(alignment: .leading, spacing: 2) {
             ZStack(alignment: .topTrailing) {
@@ -6341,15 +6415,17 @@ private struct HomeLayoutLivePreview: View {
             .overlay(
                 shape
                     .stroke(
-                        isFocused ? AppFocusOutline.color : Color.clear,
-                        lineWidth: isFocused ? 2 : 0
+                        showsRing ? AppFocusOutline.color : Color.clear,
+                        lineWidth: showsRing ? 2 : 0
                     )
             )
+            .shadow(color: .black.opacity(isFocused && onLightPage ? 0.3 : 0), radius: 4, y: 2)
+            .scaleEffect(isFocused && onLightPage ? TVAppHome.focusScale : 1)
 
             if posterLabels && !isPeeking {
                 Text(item.title)
                     .font(.system(size: 7, weight: isFocused ? .bold : .medium))
-                    .foregroundColor(isFocused ? .white : .white.opacity(0.65))
+                    .foregroundColor(isFocused ? labelColor : labelColor.opacity(0.65))
                     .lineLimit(1)
                     .frame(width: width, alignment: .leading)
             }
@@ -7840,6 +7916,7 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.detailsFocusedButtonTitle) private var detailsFocusedButtonTitle = DetailsActionButtonLook.focusedButtonTitleByDefault
     @AppStorage(SettingsKey.detailsShowPoster) private var detailsShowPoster = false
     @AppStorage(SettingsKey.detailsShowParentalGuide) private var detailsShowParentalGuide = false
+    @AppStorage(SettingsKey.tvAppPageAppearance) private var tvAppPageAppearance = TVAppHome.PageAppearance.light.rawValue
     @State private var showingHomeCatalogOrderSettings = false
     @State private var showingCollectionsSettings = false
     @State private var showingDetailsSectionsSettings = false
@@ -7873,16 +7950,17 @@ private struct LayoutDiscoverySettingsView: View {
                     posterLabels: posterLabels,
                     catalogAddonNames: catalogAddonNames,
                     landscapePosters: landscapePosters,
-                    gridRows: gridRows,
-                    gridItemsPerRow: gridItemsPerRow,
-                    accentColor: accentColor
+                    gridRows: TVHomeLayout.effectiveGridRows(gridRows, layout: homeLayout),
+                    gridItemsPerRow: TVHomeLayout.effectiveGridItemsPerRow(gridItemsPerRow, layout: homeLayout),
+                    accentColor: accentColor,
+                    tvAppPageIsDark: TVAppHome.pageIsDark(tvAppPageAppearance)
                 )
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_layout_layout", fallback: "Layout"),
                     subtitle: L10n.string(
-                        "tvos_layout_layout_subtitle_v2",
-                        fallback: "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters."
+                        "tvos_layout_layout_subtitle_tv_app",
+                        fallback: "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app."
                     ),
                     selection: $homeLayout,
                     options: layouts,
@@ -7892,6 +7970,21 @@ private struct LayoutDiscoverySettingsView: View {
                 .settingsEntryAnchor()
                 .onAppear {
                     if homeLayout == "Classic" { homeLayout = "Modern" }
+                }
+
+                if TVAppHome.isActive(homeLayout) {
+                    SettingsOptionRow(
+                        title: L10n.string("tvos_layout_tv_app_page", fallback: "Page Appearance"),
+                        subtitle: L10n.string(
+                            "tvos_layout_tv_app_page_subtitle",
+                            fallback: "The page under TV App's rows: light as in the Apple TV app, dark, or as tvOS's own appearance."
+                        ),
+                        selection: $tvAppPageAppearance,
+                        options: TVAppHome.PageAppearance.allCases.map(\.rawValue),
+                        accentColor: accentColor,
+                        optionLabel: { TVAppHome.PageAppearance(rawValue: $0)?.label ?? $0 }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
                 SettingsToggleRow(
@@ -7904,12 +7997,15 @@ private struct LayoutDiscoverySettingsView: View {
                     accentColor: accentColor
                 )
 
-                if homeLayout == "Grid View" {
+                if TVHomeLayout.isGrid(homeLayout) {
                     HeroCatalogSelectionRow(
                         selectionData: $heroCatalogsData,
                         accentColor: accentColor
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                if homeLayout == "Grid View" {
 
                     SettingsStepperRow(
                         title: L10n.string(
@@ -26512,9 +26608,10 @@ private struct CollectionsSettingsSection: View {
                 case .templates:
                     CollectionTemplatesFlowSheet(accentColor: accentColor) { payload in
                         collections.append(payload)
-                        CollectionsStore.saveLocalEdit(collections)
+                        let saved = CollectionsStore.saveLocalEdit(collections)
                         let title = (payload["title"] as? String) ?? "Collection"
                         showToast(title)
+                        return saved
                     }
                 case .editor(let index):
                     CollectionEditorSheet(
@@ -26522,7 +26619,7 @@ private struct CollectionsSettingsSection: View {
                         existing: index.flatMap { collections[safe: $0] },
                         onSave: { payload in
                             if let index {
-                                guard collections.indices.contains(index) else { return }
+                                guard collections.indices.contains(index) else { return false }
                                 // Preserve unknown Android-only keys by merging onto the existing dict.
                                 var merged = collections[index]
                                 for (key, value) in payload { merged[key] = value }
@@ -26530,7 +26627,7 @@ private struct CollectionsSettingsSection: View {
                             } else {
                                 collections.append(payload)
                             }
-                            CollectionsStore.saveLocalEdit(collections)
+                            return CollectionsStore.saveLocalEdit(collections)
                         }
                     )
                 }
@@ -26757,7 +26854,8 @@ private struct CollectionsGlassButton: View {
 /// so every service, source, logo, and Home option remains user-editable.
 private struct CollectionTemplatesFlowSheet: View {
     let accentColor: Color
-    let onSave: ([String: Any]) -> Void
+    /// Saves the collection; false when it was not saved.
+    let onSave: ([String: Any]) -> Bool
 
     private enum Template {
         case streamingServices
@@ -27961,7 +28059,8 @@ private struct CollectionEditorSheet: View {
     let accentColor: Color
     let existing: [String: Any]?
     var createsNew = false
-    let onSave: ([String: Any]) -> Void
+    /// Saves the collection; false when it was not saved.
+    let onSave: ([String: Any]) -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String = ""
@@ -27973,6 +28072,8 @@ private struct CollectionEditorSheet: View {
     @State private var sidebarLayoutLocked = false
     @State private var folders: [[String: Any]] = []
     @State private var sourcePicker: FolderSourcePicker?
+    /// Each folder's TV App card by folder id. Saved with the collection, on this Apple TV only.
+    @State private var tvAppCardStyles: [String: TVAppHome.FolderCardStyle] = [:]
 
     private var isNew: Bool { existing == nil || createsNew }
 
@@ -28146,6 +28247,7 @@ private struct CollectionEditorSheet: View {
                             ForEach(Array(folders.enumerated()), id: \.offset) { index, folder in
                                 CollectionFolderEditorCard(
                                     folder: binding(forFolderAt: index),
+                                    tvAppCardStyle: tvAppCardStyleBinding(forFolderAt: index),
                                     accentColor: accentColor,
                                     onAddCatalog: { sourcePicker = .catalogs(index) },
                                     onAddTmdb: { sourcePicker = .tmdb(folderIndex: index, sourceIndex: nil, initialSource: nil) },
@@ -28247,6 +28349,13 @@ private struct CollectionEditorSheet: View {
         showAllTab = (existing["showAllTab"] as? Bool) ?? true
         showFocusedHero = (existing["showFocusedHero"] as? Bool) ?? true
         folders = (existing["folders"] as? [[String: Any]]) ?? []
+        if let id = existing["id"] as? String {
+            // A template's payload has no id, so this is an existing collection's.
+            tvAppCardStyles = CollectionTVAppCardStyles.styles(
+                collectionID: id,
+                profileID: CollectionsStore.activeProfileId
+            )
+        }
         if folders.isEmpty {
             folders = [Self.makeEmptyFolder(title: "")]
         }
@@ -28285,8 +28394,9 @@ private struct CollectionEditorSheet: View {
                 savedFolders[0]["title"] = trimmed
             }
         }
+        let collectionID = createsNew ? UUID().uuidString : ((existing?["id"] as? String) ?? UUID().uuidString)
         var payload: [String: Any] = [
-            "id": createsNew ? UUID().uuidString : ((existing?["id"] as? String) ?? UUID().uuidString),
+            "id": collectionID,
             "title": trimmed,
             "pinToTop": pinToTop,
             "focusGlowEnabled": focusGlowEnabled,
@@ -28303,7 +28413,17 @@ private struct CollectionEditorSheet: View {
                 payload[key] = value
             }
         }
-        onSave(payload)
+        if onSave(payload) {
+            // Only with the collection itself. Home rebuilds its collection rows after this
+            // returns: the local save's notification reaches it asynchronously. A removed
+            // folder's style goes with it.
+            let folderIDs = Set(savedFolders.compactMap { $0["id"] as? String })
+            CollectionTVAppCardStyles.setStyles(
+                tvAppCardStyles.filter { folderIDs.contains($0.key) },
+                collectionID: collectionID,
+                profileID: CollectionsStore.activeProfileId
+            )
+        }
         dismiss()
     }
 
@@ -28351,6 +28471,20 @@ private struct CollectionEditorSheet: View {
             set: { newValue in
                 guard folders.indices.contains(index) else { return }
                 folders[index] = newValue
+            }
+        )
+    }
+
+    /// The TV App card of the folder at `index`, kept apart from the synced folder.
+    private func tvAppCardStyleBinding(forFolderAt index: Int) -> Binding<TVAppHome.FolderCardStyle?> {
+        Binding(
+            get: {
+                guard let id = folders[safe: index]?["id"] as? String else { return nil }
+                return tvAppCardStyles[id]
+            },
+            set: { style in
+                guard let id = folders[safe: index]?["id"] as? String else { return }
+                tvAppCardStyles[id] = style
             }
         )
     }
@@ -28531,6 +28665,8 @@ private struct CollectionChipButton: View {
 /// tile shape → hide title → catalogs (addon / TMDB / Trakt).
 private struct CollectionFolderEditorCard: View {
     @Binding var folder: [String: Any]
+    /// Nil: the card has its tile shape's size.
+    @Binding var tvAppCardStyle: TVAppHome.FolderCardStyle?
     let accentColor: Color
     let onAddCatalog: () -> Void
     let onAddTmdb: () -> Void
@@ -28589,6 +28725,14 @@ private struct CollectionFolderEditorCard: View {
 
     private var tileShape: CollectionTileShape {
         CollectionTileShape.fromStored(folder["tileShape"] as? String)
+    }
+
+    private func tvAppCardChips(_ styles: [TVAppHome.FolderCardStyle]) -> some View {
+        ForEach(styles) { style in
+            CollectionChipButton(title: style.label, isSelected: tvAppCardStyle == style) {
+                tvAppCardStyle = style
+            }
+        }
     }
 
     private var sources: [[String: Any]] {
@@ -28823,6 +28967,31 @@ private struct CollectionFolderEditorCard: View {
                     }
                 }
                 CollectionTileShapePreview(shape: tileShape)
+            }
+
+            // MARK: TV App card, kept on this Apple TV
+            labeledSection("TV App card") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        CollectionChipButton(
+                            title: L10n.string("tvos_settings_tv_app_card_same_as_tile_shape", fallback: "Same as tile shape"),
+                            isSelected: tvAppCardStyle == nil
+                        ) {
+                            tvAppCardStyle = nil
+                        }
+                        tvAppCardChips([.poster, .landscape])
+                    }
+                    HStack(spacing: 12) {
+                        tvAppCardChips([.smallLandscape, .featured])
+                    }
+                }
+                Text(L10n.string(
+                    "tvos_settings_tv_app_card_subtitle",
+                    fallback: "The folder's card on Home in the TV App layout, at the Apple TV app's sizes. Saved on this Apple TV only, so other devices keep the tile shape."
+                ))
+                .font(.system(size: 17, weight: .medium))
+                .foregroundColor(.white.opacity(0.6))
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             // MARK: Hide title
