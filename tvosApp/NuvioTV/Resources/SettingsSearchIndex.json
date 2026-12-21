@@ -951,18 +951,18 @@
    "groupText": "Home Layout",
    "keywords": [
     "home screen",
+    "poster grid",
+    "default",
     "grid view",
     "modern",
     "compact"
    ],
    "kind": "option",
    "pages": [],
-   "subtitle": "tvos_layout_layout_subtitle",
-   "subtitleText": "Modern and Compact use rows; Grid View shows each catalog in a poster grid",
+   "subtitle": "tvos_layout_layout_subtitle_v2",
+   "subtitleText": "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters.",
    "title": "tvos_layout_layout",
-   "titleText": "Layout",
-   "valueDefault": "Modern",
-   "valueKey": "nuvio.tv.settings.layout.homeLayout"
+   "titleText": "Layout"
   },
   {
    "category": "Layout & Discovery",
