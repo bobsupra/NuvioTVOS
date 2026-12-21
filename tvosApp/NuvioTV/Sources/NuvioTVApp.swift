@@ -65,20 +65,46 @@ struct NuvioTVApp: App {
 
     var body: some Scene {
         WindowGroup {
-            // When the app only hosts unit tests, keep Home off screen: it reloads
-            // add-on rows (fetching their manifests) whenever tests change add-on
-            // settings, which skews tests that count those requests.
-            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-                Color.black
-            } else {
-                // CS3Bridge: while a CloudStream extension is prepared, its progress and nothing else.
-                CS3BusyGate {
-                    ContentView()
-                        .environmentObject(atvloadlyService)
-                        .overlay { CardDisintegrationOverlay() }
+            Group {
+                // When the app only hosts unit tests, keep Home off screen: it reloads
+                // add-on rows (fetching their manifests) whenever tests change add-on
+                // settings, which skews tests that count those requests.
+                if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                    Color.black
+                } else {
+                    // CS3Bridge: while a CloudStream extension is prepared, its progress and nothing else.
+                    CS3BusyGate {
+                        ContentView()
+                            .environmentObject(atvloadlyService)
+                            .overlay { CardDisintegrationOverlay() }
+                    }
+                    .overlay { LaunchSplashOverlay() }
                 }
-                .overlay { LaunchSplashOverlay() }
             }
+            .background { DarkWindowPin() }
+        }
+    }
+}
+
+/// Keeps Nuvio dark whatever tvOS's appearance by setting the window's override.
+///
+/// Info.plist's UIUserInterfaceStyle and `.preferredColorScheme(.dark)` (which sets the root
+/// view controller's override) both make tvOS turn the screen dark while Nuvio is in front,
+/// so the window scene no longer reports the tvOS setting. An override on the window keeps
+/// it there, for TV App's System page appearance (`TVSystemAppearance`).
+private struct DarkWindowPin: UIViewRepresentable {
+    func makeUIView(context: Context) -> PinView {
+        let view = PinView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: PinView, context: Context) {}
+
+    final class PinView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window?.overrideUserInterfaceStyle = .dark
         }
     }
 }
@@ -8537,6 +8563,7 @@ private struct TVHomeSettingsSnapshot: Equatable {
     let showUnairedNextUp: Bool
     let smoothFocus: Bool
     let homeLayout: String
+    let tvAppPageAppearance: String
     let useTopNavigation: Bool
     let gridRows: Int
     let gridItemsPerRow: Int
@@ -8585,6 +8612,7 @@ private struct TVHomeSettingsSnapshot: Equatable {
             showUnairedNextUp: bool(SettingsKey.showUnairedNextUp, true),
             smoothFocus: bool(SettingsKey.smoothFocus, true),
             homeLayout: string(SettingsKey.homeLayout, "Modern"),
+            tvAppPageAppearance: string(SettingsKey.tvAppPageAppearance, TVAppHome.PageAppearance.light.rawValue),
             useTopNavigation: bool(SettingsKey.useTopNavigation, false),
             gridRows: TVHomeLayout.effectiveGridRows(
                 defaults.object(forKey: SettingsKey.gridRows) as? Int ?? TVHomeGridLayout.defaultRows,
@@ -8646,6 +8674,7 @@ private struct TVHomeSettingsObserver: View {
     @AppStorage(SettingsKey.showUnairedNextUp) private var showUnairedNextUp = true
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
+    @AppStorage(SettingsKey.tvAppPageAppearance) private var tvAppPageAppearance = TVAppHome.PageAppearance.light.rawValue
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @AppStorage(SettingsKey.gridRows) private var storedGridRows = TVHomeGridLayout.defaultRows
     @AppStorage(SettingsKey.gridItemsPerRow) private var storedGridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
@@ -8689,6 +8718,7 @@ private struct TVHomeSettingsObserver: View {
             showUnairedNextUp: showUnairedNextUp,
             smoothFocus: smoothFocus,
             homeLayout: homeLayout,
+            tvAppPageAppearance: tvAppPageAppearance,
             useTopNavigation: useTopNavigation,
             gridRows: gridRows,
             gridItemsPerRow: gridItemsPerRow,
@@ -8811,6 +8841,10 @@ struct TVHomeView: View {
     private var showUnairedNextUp: Bool { homeSettings.showUnairedNextUp }
     private var smoothFocus: Bool { homeSettings.smoothFocus }
     private var homeLayout: String { homeSettings.homeLayout }
+    /// TV App: the page under the rows is dark, by choice or because tvOS is.
+    private var tvAppPageIsDark: Bool {
+        TVAppHome.pageIsDark(homeSettings.tvAppPageAppearance)
+    }
     private var useTopNavigation: Bool { homeSettings.useTopNavigation }
     private var gridRows: Int { homeSettings.gridRows }
     private var gridItemsPerRow: Int { homeSettings.gridItemsPerRow }
@@ -10055,6 +10089,11 @@ struct TVHomeView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             handleScenePhaseChange(phase)
+            // TV App, Page Appearance System: TVSystemAppearance follows tvOS's switches on its
+            // own; reading again when Nuvio comes back covers a switch it missed.
+            if phase == .active {
+                TVSystemAppearance.shared.refresh()
+            }
         }
     }
 
@@ -10318,7 +10357,7 @@ struct TVHomeView: View {
                         )
                         .padding(.horizontal, heroBleed)
                         // TV App: the banner sits on the light page, above the hero's art.
-                        .environment(\.tvAppLightPage, isTVApp)
+                        .environment(\.tvAppLightPage, isTVApp && !tvAppPageIsDark)
                     }
 
                     if heroEnabled && !heroItems.isEmpty {
@@ -10582,8 +10621,9 @@ struct TVHomeView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                // TV App: the rows sit on the light page.
-                .environment(\.tvAppLightPage, isTVApp)
+                // TV App: the rows sit on TV App's page, light or dark.
+                .environment(\.tvAppPage, isTVApp)
+                .environment(\.tvAppLightPage, isTVApp && !tvAppPageIsDark)
                 }
                 // The poster grids have a narrower intrinsic width than the screen.
                 // Without this, LazyVStack proposes that width to the hero too,
@@ -10758,9 +10798,10 @@ struct TVHomeView: View {
             // leading edge under the collapsed sidebar, and the focus engine reads
             // that geometry when deciding where a left press should land.
             .scrollClipDisabledIfAvailable()
-            // TV App: the light page under the rows. The hero's art covers it at the top.
+            // TV App: the light page under the rows. The hero's art covers it at the top. A dark
+            // page is Nuvio's own background, already behind Home.
             .background {
-                if isTVApp {
+                if isTVApp && !tvAppPageIsDark {
                     TVAppHome.pageBackground
                         .ignoresSafeArea()
                 }

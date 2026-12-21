@@ -120,6 +120,40 @@ enum TVAppHome {
         LinearGradient(colors: [pageTop, pageBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
+    /// Settings > Look > Layout > Home Layout > Page Appearance: the page under the rows. Light
+    /// is the Apple TV app's light appearance, Dark leaves Nuvio's own dark background, and
+    /// System follows tvOS's appearance.
+    enum PageAppearance: String, CaseIterable {
+        case light = "Light"
+        case dark = "Dark"
+        case system = "System"
+
+        var label: String {
+            switch self {
+            case .light: return L10n.string("tvos_tv_app_page_light", fallback: "Light")
+            case .dark: return L10n.string("tvos_tv_app_page_dark", fallback: "Dark")
+            case .system: return L10n.string("tvos_tv_app_page_system", fallback: "System")
+            }
+        }
+    }
+
+    static func pageIsDark(_ appearance: String, systemIsDark: Bool) -> Bool {
+        switch PageAppearance(rawValue: appearance) ?? .light {
+        case .light: return false
+        case .dark: return true
+        case .system: return systemIsDark
+        }
+    }
+
+    /// Whether TV App's page is dark for this Page Appearance. tvOS's appearance is read only
+    /// for System, so a page set to Light or Dark doesn't redraw when tvOS switches.
+    @MainActor static func pageIsDark(_ appearance: String) -> Bool {
+        pageIsDark(
+            appearance,
+            systemIsDark: PageAppearance(rawValue: appearance) == .system && TVSystemAppearance.shared.isDark
+        )
+    }
+
     /// A row title's colour: dark on the page, white over the hero's artwork or in other layouts.
     static func rowTitleColor(lightPage: Bool, onArt: Bool) -> Color {
         lightPage && !onArt ? text : .white
@@ -127,6 +161,45 @@ enum TVAppHome {
 
     static func rowTitleWeight(lightPage: Bool) -> Font.Weight {
         lightPage ? .semibold : .bold
+    }
+}
+
+/// tvOS's own appearance (Settings > General > Appearance), for the TV App page's System option.
+///
+/// `NuvioTVApp` pins its window to dark, so every view's traits say dark. The window scene sits
+/// above that override and keeps the tvOS setting, including the switches tvOS makes by itself
+/// when Appearance is Automatic. Views that read `isDark` redraw when it changes.
+@MainActor @Observable
+final class TVSystemAppearance {
+    static let shared = TVSystemAppearance()
+
+    private(set) var isDark = false
+    @ObservationIgnored private weak var observedScene: UIWindowScene?
+
+    private init() {
+        refresh()
+    }
+
+    /// Reads the window scene's appearance and, the first time it sees that scene, follows its
+    /// changes.
+    func refresh() {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first else { return }
+        if scene !== observedScene {
+            observedScene = scene
+            scene.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { [weak self] (scene: UIWindowScene, _: UITraitCollection) in
+                self?.apply(scene.traitCollection)
+            }
+        }
+        apply(scene.traitCollection)
+    }
+
+    private func apply(_ traits: UITraitCollection) {
+        let dark = traits.userInterfaceStyle == .dark
+        if isDark != dark {
+            isDark = dark
+        }
     }
 }
 
@@ -142,7 +215,18 @@ private struct TVAppContinueRowKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct TVAppPageKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    /// TV App: Home's rows and cards are on TV App's page, light or dark. A focused card grows
+    /// and casts a shadow instead of drawing a ring.
+    var tvAppPage: Bool {
+        get { self[TVAppPageKey.self] }
+        set { self[TVAppPageKey.self] = newValue }
+    }
+
     /// TV App: the card is in Continue Watching, Upcoming or Today, so a landscape card is the
     /// Apple TV app's Continue Watching size (`TVAppHome.cardSize(_:continueRow:)`).
     var tvAppContinueRow: Bool {
@@ -150,8 +234,8 @@ extension EnvironmentValues {
         set { self[TVAppContinueRowKey.self] = newValue }
     }
 
-    /// TV App: Home's rows and cards sit on the light page. Their text is dark, and a focused
-    /// card grows and casts a shadow instead of drawing a ring.
+    /// TV App: Home's rows and cards sit on the light page, so their text, placeholders and
+    /// glass are drawn for a light background. Off on TV App's dark page (`tvAppPage`).
     var tvAppLightPage: Bool {
         get { self[TVAppLightPageKey.self] }
         set { self[TVAppLightPageKey.self] = newValue }
@@ -2646,6 +2730,7 @@ struct TVCollectionFolderCard: View {
     @State private var didRequestInitialFocus = false
     @Environment(\.cardAppearance) private var cardAppearance
     @Environment(\.tvAppLightPage) private var tvAppLightPage
+    @Environment(\.tvAppPage) private var tvAppPage
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
@@ -2730,20 +2815,20 @@ struct TVCollectionFolderCard: View {
     }
 
     private var focusedBorderColor: Color {
-        guard showFocus, !tvAppLightPage else { return .clear }
+        guard showFocus, !tvAppPage else { return .clear }
         return AppFocusOutline.color
     }
 
     /// TV App draws no ring: the focused card grows instead.
     private var focusedBorderWidth: CGFloat {
-        guard showFocus, !tvAppLightPage else { return 0 }
+        guard showFocus, !tvAppPage else { return 0 }
         return focusHighlighterEnabled ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
     }
 
-    // Only the focused card casts a shadow (see PosterCard). On TV App's light page
+    // Only the focused card casts a shadow (see PosterCard). On TV App's page
     // `TVAppFocusLift` draws it instead.
-    private var shadowOpacity: Double { showFocus && !tvAppLightPage ? 0.5 : 0 }
-    private var shadowRadius: CGFloat { showFocus && !tvAppLightPage ? 16 : 0 }
+    private var shadowOpacity: Double { showFocus && !tvAppPage ? 0.5 : 0 }
+    private var shadowRadius: CGFloat { showFocus && !tvAppPage ? 16 : 0 }
 
     private var focusGifURLString: String? {
         folder.activeFocusGifURLString
@@ -2784,7 +2869,7 @@ struct TVCollectionFolderCard: View {
             artTile
                 .modifier(TVAppFocusLift(
                     isFocused: showFocus,
-                    isActive: tvAppLightPage,
+                    isActive: tvAppPage,
                     animates: smoothFocusAnimations
                 ))
 

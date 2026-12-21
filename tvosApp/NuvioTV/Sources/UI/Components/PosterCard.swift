@@ -276,6 +276,7 @@ struct PosterCard: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     /// TV App's light page: no ring, the focused card grows and casts a shadow, and the label is dark.
     @Environment(\.tvAppLightPage) private var tvAppLightPage
+    @Environment(\.tvAppPage) private var tvAppPage
     /// TV App: in Continue Watching, Upcoming or Today a landscape card is the smaller
     /// Continue Watching card.
     @Environment(\.tvAppContinueRow) private var tvAppContinueRow
@@ -603,7 +604,7 @@ struct PosterCard: View {
             .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius)
             .modifier(TVAppFocusLift(
                 isFocused: showsFocusedAppearance,
-                isActive: tvAppLightPage,
+                isActive: tvAppPage,
                 animates: smoothFocusAnimations
             ))
 
@@ -1207,9 +1208,9 @@ struct PosterCard: View {
         return round((effectiveHomeLayout == "Compact" ? 454 : 560) * cardSizeScale)
     }
 
-    /// No ring on TV App's light page: the focused card grows instead (`TVAppFocusLift`).
+    /// No ring on TV App's page: the focused card grows instead (`TVAppFocusLift`).
     private var focusedBorderWidth: CGFloat {
-        guard showsFocusedAppearance, !tvAppLightPage else { return 0 }
+        guard showsFocusedAppearance, !tvAppPage else { return 0 }
         return effectiveFocusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
     }
 
@@ -1219,13 +1220,13 @@ struct PosterCard: View {
 
     // Only the focused card casts a shadow. A shadow is drawn in a pass of its own for each
     // card, every frame a row moves, and the faint one under resting cards barely shows on
-    // the dark background. On TV App's light page `TVAppFocusLift` draws the shadow instead.
+    // the dark background. On TV App's page `TVAppFocusLift` draws the shadow instead.
     private var shadowOpacity: Double {
-        showsFocusedAppearance && !tvAppLightPage ? 0.24 : 0
+        showsFocusedAppearance && !tvAppPage ? 0.24 : 0
     }
 
     private var shadowRadius: CGFloat {
-        showsFocusedAppearance && !tvAppLightPage ? 10 : 0
+        showsFocusedAppearance && !tvAppPage ? 10 : 0
     }
 
     private var titleColor: Color {
@@ -1939,8 +1940,10 @@ struct PosterGridCard: View {
     @FocusState private var focused: Bool
     @State private var didRequestInitialFocus = false
     @Environment(\.cardAppearance) private var cardAppearance
-    /// TV App's light page: no ring, a larger lift with a softer shadow, and dark labels.
+    /// TV App's light page: dark labels and placeholders.
     @Environment(\.tvAppLightPage) private var tvAppLightPage
+    /// TV App's page, light or dark: no ring, and a larger lift with a softer shadow.
+    @Environment(\.tvAppPage) private var tvAppPage
     private var posterLabels: Bool { cardAppearance.posterLabels }
     private var smoothFocus: Bool { cardAppearance.smoothFocus }
     private var focusHighlighter: Bool { cardAppearance.focusHighlighter }
@@ -2009,17 +2012,17 @@ struct PosterGridCard: View {
             }
             .overlay(
                 shape.stroke(
-                    showsFocusedAppearance && !tvAppLightPage ? AppFocusOutline.color : .clear,
+                    showsFocusedAppearance && !tvAppPage ? AppFocusOutline.color : .clear,
                     lineWidth: focusHighlighter ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
                 )
             )
             // Only the focused card casts a shadow (see PosterCard).
             .shadow(
                 color: .black.opacity(
-                    showsFocusedAppearance ? (tvAppLightPage ? TVAppHome.focusShadowOpacity : 0.5) : 0
+                    showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusShadowOpacity : 0.5) : 0
                 ),
-                radius: showsFocusedAppearance ? (tvAppLightPage ? TVAppHome.focusShadowRadius : 16) : 0,
-                y: showsFocusedAppearance && tvAppLightPage ? TVAppHome.focusShadowY : 0
+                radius: showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusShadowRadius : 16) : 0,
+                y: showsFocusedAppearance && tvAppPage ? TVAppHome.focusShadowY : 0
             )
 
             if posterLabels || forceShowLabels {
@@ -2038,7 +2041,7 @@ struct PosterGridCard: View {
         }
         Button(action: action) {
             cardContent
-                .scaleEffect(showsFocusedAppearance ? (tvAppLightPage ? TVAppHome.focusScale : 1.06) : 1.0)
+                .scaleEffect(showsFocusedAppearance ? (tvAppPage ? TVAppHome.focusScale : 1.06) : 1.0)
         }
         .buttonStyle(PosterCardButtonStyle(onNativeFocusChange: { focused in
             if focused { onFocus?(meta) } else { onBlur?(meta) }

@@ -180,6 +180,8 @@ enum SettingsKey {
     static let reduceMotion = "nuvio.tv.settings.appearance.reduceMotion"
 
     static let homeLayout = "nuvio.tv.settings.layout.homeLayout"
+    /// TV App's page under the rows: Light, Dark or System (`TVAppHome.PageAppearance`).
+    static let tvAppPageAppearance = "nuvio.tv.settings.layout.tvAppPageAppearance"
     static let sidebarClockFormat = "nuvio.tv.settings.layout.sidebarClockFormat"
     static let gridRows = "nuvio.tv.settings.layout.gridRows"
     static let gridItemsPerRow = "nuvio.tv.settings.layout.gridItemsPerRow"
@@ -5855,6 +5857,8 @@ private struct HomeLayoutLivePreview: View {
     var gridRows: Int = TVHomeGridLayout.defaultRows
     var gridItemsPerRow: Int = TVHomeGridLayout.defaultItemsPerRow
     let accentColor: Color
+    /// TV App: the page under the rows is dark (Page Appearance).
+    var tvAppPageIsDark = false
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
@@ -5980,7 +5984,7 @@ private struct HomeLayoutLivePreview: View {
                     }
 
                     // TV App without the hero: the whole screen is the light page.
-                    if TVAppHome.isActive(layout) && !heroEnabled {
+                    if TVAppHome.isActive(layout) && !heroEnabled && !tvAppPageIsDark {
                         TVAppHome.pageBackground
                     }
                 }
@@ -6261,16 +6265,17 @@ private struct HomeLayoutLivePreview: View {
             ForEach(Array(["Popular - Movies", "Popular - Series"].enumerated()), id: \.offset) { row, title in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
+                        let ink: Color = tvAppPageIsDark ? .white : TVAppHome.text
                         Text(title)
                             .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(TVAppHome.text)
+                            .foregroundColor(ink)
                         if catalogAddonNames {
                             Text(row == 0 ? "Cinemeta" : "TMDB")
                                 .font(.system(size: 8, weight: .semibold))
-                                .foregroundColor(TVAppHome.text.opacity(0.75))
+                                .foregroundColor(ink.opacity(0.75))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 1)
-                                .background(TVAppHome.text.opacity(0.08), in: Capsule())
+                                .background(ink.opacity(tvAppPageIsDark ? 0.14 : 0.08), in: Capsule())
                         }
                     }
 
@@ -6296,15 +6301,19 @@ private struct HomeLayoutLivePreview: View {
         .padding(.top, 8)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(alignment: .top) {
-            TVAppHome.pageBackground
-                .padding(.horizontal, -20)
-                .padding(.bottom, -8)
+            // A dark page is Nuvio's own background, the preview's own.
+            if !tvAppPageIsDark {
+                TVAppHome.pageBackground
+                    .padding(.horizontal, -20)
+                    .padding(.bottom, -8)
+            }
         }
     }
 
     // MARK: - Mini Portrait Card
 
-    /// - Parameter onLightPage: TV App's card: no ring, it grows with a shadow, and its label is dark.
+    /// - Parameter onLightPage: TV App's card: no ring, it grows with a shadow, and its label is
+    ///   dark unless the page is (`tvAppPageIsDark`).
     private func miniPortraitCard(
         width: CGFloat,
         height: CGFloat,
@@ -6316,7 +6325,7 @@ private struct HomeLayoutLivePreview: View {
         let radius = cardCornerRadius(forWidth: width, isLandscape: false)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let showsRing = isFocused && !onLightPage
-        let labelColor: Color = onLightPage ? TVAppHome.text : .white
+        let labelColor: Color = onLightPage && !tvAppPageIsDark ? TVAppHome.text : .white
 
         return VStack(alignment: .leading, spacing: 2) {
             ZStack(alignment: .topTrailing) {
@@ -7852,6 +7861,7 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.detailsFocusedButtonTitle) private var detailsFocusedButtonTitle = DetailsActionButtonLook.focusedButtonTitleByDefault
     @AppStorage(SettingsKey.detailsShowPoster) private var detailsShowPoster = false
     @AppStorage(SettingsKey.detailsShowParentalGuide) private var detailsShowParentalGuide = false
+    @AppStorage(SettingsKey.tvAppPageAppearance) private var tvAppPageAppearance = TVAppHome.PageAppearance.light.rawValue
     @State private var showingHomeCatalogOrderSettings = false
     @State private var showingCollectionsSettings = false
     @State private var showingDetailsSectionsSettings = false
@@ -7888,7 +7898,8 @@ private struct LayoutDiscoverySettingsView: View {
                     landscapePosters: landscapePosters,
                     gridRows: TVHomeLayout.effectiveGridRows(gridRows, layout: homeLayout),
                     gridItemsPerRow: TVHomeLayout.effectiveGridItemsPerRow(gridItemsPerRow, layout: homeLayout),
-                    accentColor: accentColor
+                    accentColor: accentColor,
+                    tvAppPageIsDark: TVAppHome.pageIsDark(tvAppPageAppearance)
                 )
 
                 SettingsOptionRow(
@@ -7904,6 +7915,21 @@ private struct LayoutDiscoverySettingsView: View {
                 .settingsEntryAnchor()
                 .onAppear {
                     if homeLayout == "Classic" { homeLayout = "Modern" }
+                }
+
+                if TVAppHome.isActive(homeLayout) {
+                    SettingsOptionRow(
+                        title: L10n.string("tvos_layout_tv_app_page", fallback: "Page Appearance"),
+                        subtitle: L10n.string(
+                            "tvos_layout_tv_app_page_subtitle",
+                            fallback: "The page under TV App's rows: light as in the Apple TV app, dark, or as tvOS's own appearance."
+                        ),
+                        selection: $tvAppPageAppearance,
+                        options: TVAppHome.PageAppearance.allCases.map(\.rawValue),
+                        accentColor: accentColor,
+                        optionLabel: { TVAppHome.PageAppearance(rawValue: $0)?.label ?? $0 }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
                 SettingsToggleRow(

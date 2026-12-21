@@ -970,6 +970,17 @@
    "category": "Layout & Discovery",
    "group": "tvos_layout_home",
    "groupText": "Home Layout",
+   "kind": "option",
+   "pages": [],
+   "subtitle": "tvos_layout_tv_app_page_subtitle",
+   "subtitleText": "The page under TV App's rows: light as in the Apple TV app, dark, or as tvOS's own appearance.",
+   "title": "tvos_layout_tv_app_page",
+   "titleText": "Page Appearance"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_layout_home",
+   "groupText": "Home Layout",
    "keywords": [
     "banner",
     "featured"

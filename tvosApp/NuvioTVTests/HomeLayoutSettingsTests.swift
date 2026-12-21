@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import UIKit
 import Combine
 @testable import NuvioTV
 
@@ -3732,6 +3733,38 @@ final class TVAppHomeLayoutTests: XCTestCase {
         XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: "Modern", shape: .landscape), 315)
         XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: "Compact", shape: .landscape), 255)
         XCTAssertEqual(TVCollectionFolderCardLayout.rowSpacing(layoutMode: "Grid View"), 28)
+    }
+
+    func testPageAppearanceChoosesTheLightOrDarkPage() {
+        XCTAssertFalse(TVAppHome.pageIsDark("Light", systemIsDark: true))
+        XCTAssertTrue(TVAppHome.pageIsDark("Dark", systemIsDark: false))
+        XCTAssertTrue(TVAppHome.pageIsDark("System", systemIsDark: true))
+        XCTAssertFalse(TVAppHome.pageIsDark("System", systemIsDark: false))
+        // An unknown stored value keeps the light page, the layout's first look.
+        XCTAssertFalse(TVAppHome.pageIsDark("", systemIsDark: true))
+        XCTAssertEqual(TVAppHome.PageAppearance.allCases.map(\.rawValue), ["Light", "Dark", "System"])
+    }
+
+    /// The System page appearance reads tvOS's setting from the window scene. Info.plist's
+    /// UIUserInterfaceStyle Dark, or a dark override on the root view controller (what
+    /// `.preferredColorScheme(.dark)` sets), makes tvOS report Dark there whatever its
+    /// setting, so Nuvio stays dark through the window's override (`DarkWindowPin`).
+    @MainActor
+    func testNuvioStaysDarkThroughTheWindowSoTheSceneKeepsTheTVOSAppearance() throws {
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "UIUserInterfaceStyle") as? String, "Automatic")
+        let scene = try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        )
+        let window = try XCTUnwrap(scene.windows.first { $0.rootViewController != nil })
+        let deadline = Date().addingTimeInterval(5)
+        while window.overrideUserInterfaceStyle != .dark, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertEqual(window.overrideUserInterfaceStyle, .dark)
+        XCTAssertEqual(window.traitCollection.userInterfaceStyle, .dark)
+        XCTAssertEqual(window.rootViewController?.overrideUserInterfaceStyle, .unspecified)
+        TVSystemAppearance.shared.refresh()
+        XCTAssertEqual(TVSystemAppearance.shared.isDark, scene.traitCollection.userInterfaceStyle == .dark)
     }
 
     func testRowTitlesAreDarkOnTheLightPageAndWhiteOverTheArt() {
