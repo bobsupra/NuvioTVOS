@@ -224,6 +224,8 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "off").standard, false)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "compressed").standard, true)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "compressed").lossless, false)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "dtshd").standard, true)
+        XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "dtshd").lossless, true)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "truehd").standard, true)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "truehd").lossless, true)
         XCTAssertEqual(AetherPlaybackController.resolvedBitstreamPassthrough(choice: "lossless").standard, true)
@@ -235,6 +237,10 @@ final class SpatialAudioSettingsTests: XCTestCase {
             [.ac3, .eac3, .dts]
         )
         XCTAssertEqual(
+            AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "dtshd"),
+            [.ac3, .eac3, .dts, .dtsHD]
+        )
+        XCTAssertEqual(
             AetherPlaybackController.resolvedBitstreamPassthroughCodecs(choice: "truehd"),
             [.ac3, .eac3, .dts, .trueHD]
         )
@@ -243,7 +249,11 @@ final class SpatialAudioSettingsTests: XCTestCase {
             [.ac3, .eac3, .dts, .dtsHD, .trueHD]
         )
 
-        // DTS-HD HBR (8-channel 192 kHz) only activates when .dtsHD is enabled and storedValue is true
+        // DTS-HD HBR (8-channel 192 kHz) only activates when full Lossless (.dtsHD + .trueHD) is enabled and storedValue is true
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
+            codecs: [.ac3, .eac3, .dts, .dtsHD],
+            storedValue: true
+        ))
         XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDTSHDHighBitRate(
             codecs: [.ac3, .eac3, .dts, .trueHD],
             storedValue: true

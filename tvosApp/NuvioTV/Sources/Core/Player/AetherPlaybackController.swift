@@ -7664,6 +7664,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         switch choice?.trimmingCharacters(in: .whitespacesAndNewlines) {
         case "compressed":
             return BitstreamCodec.compressed
+        case "dtshd":
+            return BitstreamCodec.compressed.union([.dtsHD])
         case "truehd":
             return BitstreamCodec.compressed.union([.trueHD])
         case "lossless":
@@ -7677,7 +7679,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         codecs: Set<BitstreamCodec>,
         storedValue: Bool?
     ) -> Bool {
-        guard codecs.contains(.dtsHD) else { return false }
+        // 8-channel HBR only applies when 8-channel passthrough (Lossless) is active;
+        // the DTS-HD + Compressed (No TrueHD) preset targets 2-channel-only sinks.
+        guard codecs.contains(.dtsHD), codecs.contains(.trueHD) else { return false }
         return storedValue ?? false
     }
 
