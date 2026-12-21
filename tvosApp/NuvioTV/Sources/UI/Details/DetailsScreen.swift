@@ -10043,6 +10043,8 @@ private struct TvDetailsRelatedRow: View {
     private static let firstCards = 3
     private static let cardsPerStep = 3
 
+    /// TV App's sizes are Home's only: this row keeps the Default sizes its step and strip assume.
+    private var cardLayout: String { TVAppHome.isActive(homeLayout) ? "Modern" : homeLayout }
     private var cardWidth: CGFloat { homeLayout == "Compact" ? 170 : 210 }
     private var cardHeight: CGFloat { homeLayout == "Compact" ? 255 : 315 }
     private var spacing: CGFloat { homeLayout == "Compact" ? 22 : 28 }
@@ -10072,7 +10074,7 @@ private struct TvDetailsRelatedRow: View {
                             },
                             externalFocus: externalFocus,
                             externalFocusValue: item.id,
-                            layoutMode: homeLayout,
+                            layoutMode: cardLayout,
                             showPosterLabels: posterLabels,
                             smoothFocusAnimations: smoothFocus,
                             focusHighlighterEnabled: focusHighlighter,

@@ -1288,20 +1288,35 @@
    "groupText": "Home Layout",
    "keywords": [
     "home screen",
+    "poster grid",
+    "default",
     "grid view",
     "modern",
-    "compact"
+    "compact",
+    "tv app",
+    "apple tv"
    ],
    "kind": "option",
    "leaf": "home",
    "pages": [],
    "section": "HOME LAYOUT",
-   "subtitle": "tvos_layout_layout_subtitle",
-   "subtitleText": "Modern and Compact use rows; Grid View shows each catalog in a poster grid",
+   "subtitle": "tvos_layout_layout_subtitle_tv_app",
+   "subtitleText": "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app.",
    "title": "tvos_layout_layout",
-   "titleText": "Layout",
-   "valueDefault": "Modern",
-   "valueKey": "nuvio.tv.settings.layout.homeLayout"
+   "titleText": "Layout"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_layout_home",
+   "groupText": "Home Layout",
+   "kind": "option",
+   "leaf": "home",
+   "pages": [],
+   "section": "HOME LAYOUT",
+   "subtitle": "tvos_layout_tv_app_page_subtitle",
+   "subtitleText": "The page under TV App's rows: light as in the Apple TV app, dark, or as tvOS's own appearance.",
+   "title": "tvos_layout_tv_app_page",
+   "titleText": "Page Appearance"
   },
   {
    "category": "Layout & Discovery",
@@ -7401,6 +7416,21 @@
    "category": "About",
    "group": null,
    "groupText": "atvloadly",
+   "kind": "action",
+   "leaf": "about",
+   "pages": [
+    "sideloadUpdates"
+   ],
+   "section": "ABOUT",
+   "subtitle": "atvloadly_open_web_subtitle",
+   "subtitleText": "Its web page at the address above, in the built-in browser. It is also a bookmark there.",
+   "title": "atvloadly_open_web",
+   "titleText": "Open atvloadly"
+  },
+  {
+   "category": "About",
+   "group": null,
+   "groupText": "atvloadly",
    "kind": "toggle",
    "leaf": "about",
    "pages": [
@@ -8225,6 +8255,16 @@
    "subtitleText": "Custom title for this add-on (e.g. AIOStreams 4K)",
    "title": "tvos_settings_add_on_name_optional",
    "titleText": "Add-on Name (Optional)"
+  },
+  {
+   "category": "Integrations",
+   "kind": "action",
+   "leaf": "addons",
+   "pages": [],
+   "subtitle": "tvos_settings_addon_install_browser_subtitle",
+   "subtitleText": "Type an add-on's address or pick a bookmark. Its Install button adds it to Nuvio.",
+   "title": "tvos_settings_addon_install_browser_title",
+   "titleText": "Install Add-on via Browser"
   },
   {
    "category": "Integrations",

@@ -7172,6 +7172,9 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
     let viewMode: CollectionFolderViewMode
     let showAllTab: Bool
     let showFocusedHero: Bool
+    /// The folder's card on Home in TV App, chosen on this Apple TV (`CollectionTVAppCardStyles`).
+    /// Nil draws the card by its tile shape.
+    let tvAppCardStyle: TVAppHome.FolderCardStyle?
 
     init(
         collectionId: String,
@@ -7179,7 +7182,8 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
         sources: [NuvioCollectionSource],
         viewMode: CollectionFolderViewMode = .tabbedGrid,
         showAllTab: Bool = true,
-        showFocusedHero: Bool = true
+        showFocusedHero: Bool = true,
+        tvAppCardStyle: TVAppHome.FolderCardStyle? = nil
     ) {
         self.collectionId = collectionId
         self.folderId = folder.id
@@ -7199,6 +7203,7 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
         self.viewMode = viewMode
         self.showAllTab = showAllTab
         self.showFocusedHero = showFocusedHero
+        self.tvAppCardStyle = tvAppCardStyle
     }
 
     func showsFocusedHero(homeLayout: String) -> Bool {
@@ -7250,6 +7255,7 @@ struct TVCollectionFolderItem: Identifiable, Hashable, Sendable {
             && lhs.viewMode == rhs.viewMode
             && lhs.showAllTab == rhs.showAllTab
             && lhs.showFocusedHero == rhs.showFocusedHero
+            && lhs.tvAppCardStyle == rhs.tvAppCardStyle
     }
 }
 
@@ -7964,15 +7970,17 @@ enum CollectionsStore {
     /// Persists a local edit and asks the sync manager to push it.
     /// Accepts partial decode (same as applyRemote) so one odd row does not
     /// block saving the rest of the list.
-    static func saveLocalEdit(_ raw: [[String: Any]]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: raw) else { return }
+    /// Returns false when nothing was saved.
+    @discardableResult
+    static func saveLocalEdit(_ raw: [[String: Any]]) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: raw) else { return false }
         let decoded = raw.compactMap { row -> NuvioCollection? in
             guard let item = try? JSONSerialization.data(withJSONObject: row) else { return nil }
             return try? JSONDecoder().decode(NuvioCollection.self, from: item)
         }
         guard raw.isEmpty || !decoded.isEmpty else {
             print("CollectionsStore.saveLocalEdit: refused — no decodable collections")
-            return
+            return false
         }
         cacheLock.lock()
         let key = storageKey
@@ -7995,6 +8003,7 @@ enum CollectionsStore {
                 )
             }
         }
+        return true
     }
 
     /// Merge a local edit into the latest remote blob.

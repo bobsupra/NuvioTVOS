@@ -789,6 +789,8 @@ enum SettingsKey {
     static let reduceMotion = "nuvio.tv.settings.appearance.reduceMotion"
 
     static let homeLayout = "nuvio.tv.settings.layout.homeLayout"
+    /// TV App's page under the rows: Light, Dark or System (`TVAppHome.PageAppearance`).
+    static let tvAppPageAppearance = "nuvio.tv.settings.layout.tvAppPageAppearance"
     static let sidebarClockFormat = "nuvio.tv.settings.layout.sidebarClockFormat"
     static let gridRows = "nuvio.tv.settings.layout.gridRows"
     static let gridItemsPerRow = "nuvio.tv.settings.layout.gridItemsPerRow"
@@ -7147,6 +7149,28 @@ private struct CardStyleLivePreview: View {
 
 // MARK: - Home Layout Live Preview
 
+/// Settings > Layout > Home Layout: the layouts by their shown names. The stored values stay
+/// as they are, so a profile keeps its layout.
+enum HomeLayoutOption {
+    /// Classic was never a distinct layout (behaved like Modern).
+    static let stored = ["Modern", "Grid View", "Compact", TVAppHome.layout]
+
+    /// What the row shows for a stored value. "Modern" is the default rows layout and "Grid
+    /// View" a slideshow hero over a poster grid, so they are named for that.
+    static func label(_ stored: String) -> String {
+        switch stored {
+        case "Modern": return L10n.string("tvos_settings_option_default", fallback: "Default")
+        case "Grid View": return L10n.string("tvos_layout_option_poster_grid", fallback: "Poster Grid")
+        default: return L10n.optionLabel(stored)
+        }
+    }
+
+    /// The stored values, in the alphabetical order of their shown names.
+    static var sorted: [String] {
+        stored.sorted { label($0).localizedCaseInsensitiveCompare(label($1)) == .orderedAscending }
+    }
+}
+
 private struct HomeLayoutLivePreview: View {
     @Environment(\.settingsInCard) private var inCard
     let layout: String
@@ -7159,9 +7183,13 @@ private struct HomeLayoutLivePreview: View {
     var gridRows: Int = TVHomeGridLayout.defaultRows
     var gridItemsPerRow: Int = TVHomeGridLayout.defaultItemsPerRow
     let accentColor: Color
+    /// TV App: the page under the rows is dark (Page Appearance).
+    var tvAppPageIsDark = false
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadius = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.liquidGlassCards) private var liquidGlassCards = true
+    /// Default only: the focused poster widens to its backdrop when this is on.
+    @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
 
     private func cardCornerRadius(forWidth width: CGFloat, isLandscape: Bool = false) -> CGFloat {
         let opt = CardCornerRadiusOption.from(rawValue: cardCornerRadius)
@@ -7282,6 +7310,11 @@ private struct HomeLayoutLivePreview: View {
                             )
                         )
                     }
+
+                    // TV App without the hero: the whole screen is the light page.
+                    if TVAppHome.isActive(layout) && !heroEnabled && !tvAppPageIsDark {
+                        TVAppHome.pageBackground
+                    }
                 }
 
                 // Screen Layout Contents
@@ -7293,8 +7326,17 @@ private struct HomeLayoutLivePreview: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                     }
 
-                    if layout == "Grid View" {
+                    // Under TV App's hero only the top of the first row shows, as on Home.
+                    if TVAppHome.isActive(layout) {
+                        tvAppRowsSection
+                            .frame(height: heroEnabled ? 58 : nil, alignment: .top)
+                            .transition(.opacity)
+                    } else if TVHomeLayout.isGrid(layout) {
+                        // Under the slideshow hero only the top of the first row shows, as
+                        // on Home: the row is laid out 50 points tall and runs off the
+                        // bottom edge.
                         gridViewSection
+                            .frame(height: heroEnabled ? 50 : nil, alignment: .top)
                             .transition(.opacity)
                     } else if layout == "Compact" {
                         compactRowsSection
@@ -7344,7 +7386,7 @@ private struct HomeLayoutLivePreview: View {
         return VStack(alignment: .leading, spacing: 4) {
             // Glowing stylized title logo
             Text("DUNE: PART TWO")
-                .font(.system(size: 24, weight: .black, design: .rounded))
+                .font(.system(size: layout == "Compact" ? 19 : 24, weight: .black, design: .rounded))
                 .foregroundStyle(
                     LinearGradient(
                         colors: [.white, Color(red: 0.85, green: 0.92, blue: 1.0)],
@@ -7364,11 +7406,50 @@ private struct HomeLayoutLivePreview: View {
             Text("Paul Atreides unites with Chani and the Fremen while seeking revenge against the conspirators who destroyed his family.")
                 .font(.system(size: 7.8, weight: .regular))
                 .foregroundColor(.white.opacity(0.68))
-                .lineLimit(2)
+                .lineLimit(layout == "Compact" ? 1 : 2)
                 .frame(maxWidth: 420, alignment: .leading)
                 .lineSpacing(1.5)
+
+            if layout == "Grid View" {
+                heroSlideshowControls
+            }
         }
         .padding(.bottom, 4)
+    }
+
+    /// Poster Grid opens on a slideshow: Play and three round buttons, with the page dots
+    /// centred below them.
+    private var heroSlideshowControls: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                HStack(spacing: 3) {
+                    Image(systemName: "play.fill").font(.system(size: 6, weight: .bold))
+                    Text(L10n.string("action_play", fallback: "Play")).font(.system(size: 7.5, weight: .semibold))
+                }
+                .foregroundColor(.black)
+                .padding(.horizontal, 9)
+                .frame(height: 16)
+                .background(Color.white, in: Capsule())
+
+                ForEach(["plus", "info", "chevron.right"], id: \.self) { symbol in
+                    Image(systemName: symbol)
+                        .font(.system(size: 6.5, weight: .bold))
+                        .foregroundColor(.white.opacity(0.9))
+                        .frame(width: 16, height: 16)
+                        .background(Color.white.opacity(0.16), in: Circle())
+                }
+            }
+
+            HStack(spacing: 3) {
+                ForEach(0..<6, id: \.self) { idx in
+                    Capsule()
+                        .fill(Color.white.opacity(idx == 0 ? 0.9 : 0.3))
+                        .frame(width: idx == 0 ? 12 : 3, height: 3)
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .padding(.top, 3)
     }
 
     // MARK: - Row Header
@@ -7400,66 +7481,50 @@ private struct HomeLayoutLivePreview: View {
                 rowHeader(title: "Popular - Movies", addon: "Cinemeta")
 
                 HStack(spacing: 10) {
-                    // 1. FOCUSED CARD (Expands to 16:9 Landscape Card)
-                    VStack(alignment: .leading, spacing: 2) {
-                        ZStack {
+                    // 1. Focused card. It widens to its backdrop only with that setting on.
+                    if focusedPosterBackdropEnabled && !landscapePosters {
+                        VStack(alignment: .leading, spacing: 2) {
                             LinearGradient(
-                                colors: [
-                                    Color(red: 0.12, green: 0.18, blue: 0.28),
-                                    Color(red: 0.05, green: 0.07, blue: 0.12)
-                                ],
+                                colors: movies[0].colors,
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
+                            .frame(width: 172, height: 98)
+                            .clipShape(miniLandscapeShape)
+                            .modifier(
+                                LiquidGlassCardModifier(
+                                    cornerRadius: miniLandscapeCornerRadius,
+                                    isFocused: true,
+                                    isEnabled: liquidGlassCards
+                                )
+                            )
+                            .overlay(
+                                miniLandscapeShape
+                                    .stroke(AppFocusOutline.color, lineWidth: 2)
+                            )
 
-                            VStack(spacing: 2) {
-                                Text("FOCUS")
-                                    .font(.system(size: 13, weight: .heavy, design: .monospaced))
-                                    .tracking(3)
-                                    .foregroundStyle(
-                                        LinearGradient(
-                                            colors: [.cyan, .white, .orange],
-                                            startPoint: .leading,
-                                            endPoint: .trailing
-                                        )
-                                    )
-                                Text("F E A T U R E S")
-                                    .font(.system(size: 6, weight: .bold))
-                                    .tracking(2)
-                                    .foregroundColor(.white.opacity(0.70))
+                            if posterLabels {
+                                Text(movies[0].title)
+                                    .font(.system(size: 7.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                    .frame(width: 172, alignment: .leading)
                             }
                         }
-                        .frame(width: 172, height: 98)
-                        .clipShape(miniLandscapeShape)
-                        .modifier(
-                            LiquidGlassCardModifier(
-                                cornerRadius: miniLandscapeCornerRadius,
-                                isFocused: true,
-                                isEnabled: liquidGlassCards
-                            )
-                        )
-                        .overlay(
-                            miniLandscapeShape
-                                .stroke(AppFocusOutline.color, lineWidth: 2)
-                        )
-
-                        if posterLabels {
-                            Text("Dune: Part Two")
-                                .font(.system(size: 7.5, weight: .bold))
-                                .foregroundColor(.white)
-                                .lineLimit(1)
-                                .frame(width: 172, alignment: .leading)
-                        }
+                    } else if landscapePosters {
+                        miniLandscapeCard(width: 172, height: 98, item: movies[0], isFocused: true)
+                    } else {
+                        miniPortraitCard(width: 66, height: 98, item: movies[0], isFocused: true)
                     }
 
                     // 2. PORTRAIT / LANDSCAPE POSTER CARDS
                     if landscapePosters {
-                        ForEach(0..<2, id: \.self) { idx in
+                        ForEach(1..<3, id: \.self) { idx in
                             let item = movies[idx % movies.count]
                             miniLandscapeCard(width: 172, height: 98, item: item)
                         }
                     } else {
-                        ForEach(0..<5, id: \.self) { idx in
+                        ForEach(1..<(focusedPosterBackdropEnabled ? 6 : 8), id: \.self) { idx in
                             let item = movies[idx % movies.count]
                             miniPortraitCard(width: 66, height: 98, item: item)
                         }
@@ -7496,22 +7561,26 @@ private struct HomeLayoutLivePreview: View {
                 rowHeader(title: "Popular - Movies", addon: "Cinemeta")
 
                 HStack(spacing: 8) {
-                    ForEach(0..<8, id: \.self) { idx in
+                    ForEach(0..<10, id: \.self) { idx in
                         let item = movies[idx % movies.count]
-                        miniPortraitCard(width: 62, height: 86, item: item, isFocused: idx == 0)
+                        miniPortraitCard(width: 54, height: 80, item: item, isFocused: idx == 0)
                     }
                 }
+                .frame(width: 600, alignment: .leading)
+                .clipped()
             }
 
             VStack(alignment: .leading, spacing: 4) {
                 rowHeader(title: "Popular - Series", addon: "TMDB")
 
                 HStack(spacing: 8) {
-                    ForEach(1..<9, id: \.self) { idx in
+                    ForEach(1..<11, id: \.self) { idx in
                         let item = movies[idx % movies.count]
-                        miniPortraitCard(width: 62, height: 86, item: item)
+                        miniPortraitCard(width: 54, height: 80, item: item)
                     }
                 }
+                .frame(width: 600, alignment: .leading)
+                .clipped()
             }
         }
     }
@@ -7525,11 +7594,11 @@ private struct HomeLayoutLivePreview: View {
             let rowLayoutLabel = TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow)
                 ? "See All · \(gridRows) Rows"
                 : "\(itemsPerRow) × \(gridRows) Grid"
-            rowHeader(title: "All Catalogs Grid", addon: rowLayoutLabel)
+            rowHeader(title: "Popular - Movies", addon: rowLayoutLabel)
 
             ScrollView(.horizontal) {
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(.fixed(75), spacing: 10), count: itemsPerRow),
+                    columns: Array(repeating: GridItem(.fixed(58), spacing: 10), count: itemsPerRow),
                     spacing: 6
                 ) {
                     let previewCount = heroEnabled
@@ -7537,26 +7606,86 @@ private struct HomeLayoutLivePreview: View {
                         : min(itemsPerRow * 2, previewLimit)
                     ForEach(0..<previewCount, id: \.self) { idx in
                         let item = movies[idx % movies.count]
-                        miniPortraitCard(width: 75, height: heroEnabled ? 80 : 92, item: item, isFocused: idx == 0)
+                        miniPortraitCard(width: 58, height: 87, item: item, isFocused: idx == 0)
                     }
                 }
-                .frame(width: CGFloat(itemsPerRow) * 75 + CGFloat(itemsPerRow - 1) * 10, alignment: .leading)
+                .frame(width: CGFloat(itemsPerRow) * 58 + CGFloat(itemsPerRow - 1) * 10, alignment: .leading)
             }
             .scrollIndicators(.hidden)
         }
     }
 
+    // MARK: - TV App Layout: one row for each catalog on a light page
+
+    /// The Apple TV app's Home: dark titles over a light page, larger posters, and a focused
+    /// poster that grows instead of drawing a ring. Under the hero the page starts where the
+    /// art ends.
+    private var tvAppRowsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(["Popular - Movies", "Popular - Series"].enumerated()), id: \.offset) { row, title in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        let ink: Color = tvAppPageIsDark ? .white : TVAppHome.text
+                        Text(title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(ink)
+                        if catalogAddonNames {
+                            Text(row == 0 ? "Cinemeta" : "TMDB")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundColor(ink.opacity(0.75))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(ink.opacity(tvAppPageIsDark ? 0.14 : 0.08), in: Capsule())
+                        }
+                    }
+
+                    HStack(spacing: 12) {
+                        ForEach(0..<9, id: \.self) { idx in
+                            let item = movies[(idx + row) % movies.count]
+                            miniPortraitCard(
+                                width: 72,
+                                height: 108,
+                                item: item,
+                                isFocused: row == 0 && idx == 0,
+                                onLightPage: true
+                            )
+                        }
+                    }
+                    // The focused poster grows past the leading edge, so the row is not clipped
+                    // there; it still runs off the trailing edge.
+                    .padding(.leading, 4)
+                    .frame(width: 600, alignment: .leading)
+                }
+            }
+        }
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(alignment: .top) {
+            // A dark page is Nuvio's own background, the preview's own.
+            if !tvAppPageIsDark {
+                TVAppHome.pageBackground
+                    .padding(.horizontal, -20)
+                    .padding(.bottom, -8)
+            }
+        }
+    }
+
     // MARK: - Mini Portrait Card
 
+    /// - Parameter onLightPage: TV App's card: no ring, it grows with a shadow, and its label is
+    ///   dark unless the page is (`tvAppPageIsDark`).
     private func miniPortraitCard(
         width: CGFloat,
         height: CGFloat,
         item: MovieItem,
         isFocused: Bool = false,
-        isPeeking: Bool = false
+        isPeeking: Bool = false,
+        onLightPage: Bool = false
     ) -> some View {
         let radius = cardCornerRadius(forWidth: width, isLandscape: false)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let showsRing = isFocused && !onLightPage
+        let labelColor: Color = onLightPage && !tvAppPageIsDark ? TVAppHome.text : .white
 
         return VStack(alignment: .leading, spacing: 2) {
             ZStack(alignment: .topTrailing) {
@@ -7591,15 +7720,17 @@ private struct HomeLayoutLivePreview: View {
             .overlay(
                 shape
                     .stroke(
-                        isFocused ? AppFocusOutline.color : Color.clear,
-                        lineWidth: isFocused ? 2 : 0
+                        showsRing ? AppFocusOutline.color : Color.clear,
+                        lineWidth: showsRing ? 2 : 0
                     )
             )
+            .shadow(color: .black.opacity(isFocused && onLightPage ? 0.3 : 0), radius: 4, y: 2)
+            .scaleEffect(isFocused && onLightPage ? TVAppHome.focusScale : 1)
 
             if posterLabels && !isPeeking {
                 Text(item.title)
                     .font(.system(size: 7, weight: isFocused ? .bold : .medium))
-                    .foregroundColor(isFocused ? .white : .white.opacity(0.65))
+                    .foregroundColor(isFocused ? labelColor : labelColor.opacity(0.65))
                     .lineLimit(1)
                     .frame(width: width, alignment: .leading)
             }
@@ -9735,6 +9866,7 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.detailsFocusedButtonTitle) private var detailsFocusedButtonTitle = DetailsActionButtonLook.focusedButtonTitleByDefault
     @AppStorage(SettingsKey.detailsShowPoster) private var detailsShowPoster = false
     @AppStorage(SettingsKey.detailsShowParentalGuide) private var detailsShowParentalGuide = false
+    @AppStorage(SettingsKey.tvAppPageAppearance) private var tvAppPageAppearance = TVAppHome.PageAppearance.light.rawValue
     @State private var showingHomeCatalogOrderSettings = false
     @State private var showingCollectionsSettings = false
     @State private var showingDetailsSectionsSettings = false
@@ -9744,8 +9876,7 @@ private struct LayoutDiscoverySettingsView: View {
     @State private var collectionsSummaryCount = 0
     @State private var detailsSectionsActiveCount = TVDetailsSectionOrder.activeSectionCount()
 
-    /// Classic was never a distinct layout (behaved like Modern).
-    private let layouts = ["Modern", "Grid View", "Compact"]
+    private var layouts: [String] { HomeLayoutOption.sorted }
     // Search is the only screen that currently hosts the full Discover surface.
     // Do not offer Home/Library as dead selections that merely hide Discover.
     private let discoverLocations = ["Search", "Off"]
@@ -9769,27 +9900,44 @@ private struct LayoutDiscoverySettingsView: View {
                     posterLabels: posterLabels,
                     catalogAddonNames: catalogAddonNames,
                     landscapePosters: landscapePosters,
-                    gridRows: gridRows,
-                    gridItemsPerRow: gridItemsPerRow,
-                    accentColor: accentColor
+                    gridRows: TVHomeLayout.effectiveGridRows(gridRows, layout: homeLayout),
+                    gridItemsPerRow: TVHomeLayout.effectiveGridItemsPerRow(gridItemsPerRow, layout: homeLayout),
+                    accentColor: accentColor,
+                    tvAppPageIsDark: TVAppHome.pageIsDark(tvAppPageAppearance)
                 )
                 .settingsLeaf(.home, section: "HOME LAYOUT")
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_layout_layout", fallback: "Layout"),
                     subtitle: L10n.string(
-                        "tvos_layout_layout_subtitle",
-                        fallback: "Modern and Compact use rows; Grid View shows each catalog in a poster grid"
+                        "tvos_layout_layout_subtitle_tv_app",
+                        fallback: "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app."
                     ),
                     selection: $homeLayout,
                     options: layouts,
-                    accentColor: accentColor
+                    accentColor: accentColor,
+                    optionLabel: { HomeLayoutOption.label($0) }
                 )
                 .settingsEntryAnchor()
                 .onAppear {
                     if homeLayout == "Classic" { homeLayout = "Modern" }
                 }
                 .settingsLeaf(.home, section: "HOME LAYOUT")
+
+                if TVAppHome.isActive(homeLayout) {
+                    SettingsOptionRow(
+                        title: L10n.string("tvos_layout_tv_app_page", fallback: "Page Appearance"),
+                        subtitle: L10n.string(
+                            "tvos_layout_tv_app_page_subtitle",
+                            fallback: "The page under TV App's rows: light as in the Apple TV app, dark, or as tvOS's own appearance."
+                        ),
+                        selection: $tvAppPageAppearance,
+                        options: TVAppHome.PageAppearance.allCases.map(\.rawValue),
+                        accentColor: accentColor,
+                        optionLabel: { TVAppHome.PageAppearance(rawValue: $0)?.label ?? $0 }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
 
                 SettingsToggleRow(
                     title: L10n.string("tvos_layout_hero", fallback: "Hero Section"),
@@ -9817,12 +9965,15 @@ private struct LayoutDiscoverySettingsView: View {
                 }
                 .settingsLeaf(.home, section: "HOME LAYOUT")
 
-                if homeLayout == "Grid View" {
+                if TVHomeLayout.isGrid(homeLayout) {
                     HeroCatalogSelectionRow(
                         selectionData: $heroCatalogsData,
                         accentColor: accentColor
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                if homeLayout == "Grid View" {
 
                     SettingsStepperRow(
                         title: L10n.string(
@@ -22852,6 +23003,7 @@ private struct SideloadUpdatesSheet: View {
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
     @State private var serverDraft = ""
     @State private var showingDevices = false
+    @State private var showingAtvloadlyPage = false
 
     var body: some View {
         ZStack {
@@ -22899,6 +23051,29 @@ private struct SideloadUpdatesSheet: View {
                                     Task { await atvloadlyService.refresh() }
                                 }
                             )
+                            if AddonSetupWebKit.isAvailable,
+                               let server = AtvloadlyClient.serverURL(from: atvloadlyService.serverAddress) {
+                                SettingsActionRow(
+                                    title: L10n.string("atvloadly_open_web", fallback: "Open atvloadly"),
+                                    subtitle: L10n.string(
+                                        "atvloadly_open_web_subtitle",
+                                        fallback: "Its web page at the address above, in the built-in browser. It is also a bookmark there."
+                                    ),
+                                    value: "",
+                                    accentColor: accentColor
+                                ) {
+                                    showingAtvloadlyPage = true
+                                }
+                                .fullScreenCover(isPresented: $showingAtvloadlyPage) {
+                                    AddonSetupBrowserView(
+                                        startURL: server,
+                                        installsAddons: false,
+                                        onInstall: { _ in },
+                                        onClose: { showingAtvloadlyPage = false }
+                                    )
+                                    .ignoresSafeArea()
+                                }
+                            }
                             SettingsToggleRow(
                                 title: L10n.string("atvloadly_auto_install", fallback: "Install Updates Automatically"),
                                 subtitle: L10n.string(
@@ -25883,6 +26058,9 @@ private struct AddonsSettingsSection: View {
     @State private var aioManifestAddon: SyncedAddon?
     /// Catalogs of the built-in Cinemeta, for the overview row.
     @State private var builtInCinemetaCatalogCount = 0
+    @State private var showingAddonSetupBrowser = false
+    /// The add-on whose configuration page is open in the setup browser.
+    @State private var configuringAddon: SyncedAddon?
 
     private var isReadOnly: Bool {
         NuvioSyncManager.current?.isActiveProfileAddonsReadOnly == true
@@ -25902,6 +26080,7 @@ private struct AddonsSettingsSection: View {
                     } else {
                         urlRow
                         nameRow
+                        browserRow
                     }
                 }
                 SettingsManagerSection(title: "INSTALLED ADDONS", inCard: false) {
@@ -25918,6 +26097,7 @@ private struct AddonsSettingsSection: View {
                     overviewRow
                     if !isReadOnly {
                         nameRow
+                        browserRow
                     }
                     installedRows
                 }
@@ -25927,6 +26107,15 @@ private struct AddonsSettingsSection: View {
                 accentColor: accentColor,
                 addonsSignature: streamAddonManifestURL + "\n" + streamAddonManifestURLs + "\n" + streamAddonManifestStates
             )
+        }
+        .fullScreenCover(item: $configuringAddon) { addon in
+            AddonSetupBrowserView(
+                startURL: AddonSetupInstallLink.configurePageURL(forManifest: addon.url),
+                isReconfiguring: true,
+                onInstall: { manifestURL in reconfigureAddon(addon, withManifest: manifestURL) },
+                onClose: { configuringAddon = nil }
+            )
+            .ignoresSafeArea()
         }
         .task(id: "\(syncRefreshGeneration)\n\(streamAddonManifestURL)\n\(streamAddonManifestURLs)\n\(streamAddonManifestStates)") {
             await loadSyncedAddons()
@@ -25978,6 +26167,42 @@ private struct AddonsSettingsSection: View {
         )
     }
 
+    /// Opens the add-on setup browser. Hidden where tvOS has no WebKit for it.
+    @ViewBuilder
+    private var browserRow: some View {
+        if AddonSetupWebKit.isAvailable {
+            SettingsActionRow(
+                title: L10n.string("tvos_settings_addon_install_browser_title", fallback: "Install Add-on via Browser"),
+                subtitle: L10n.string(
+                    "tvos_settings_addon_install_browser_subtitle",
+                    fallback: "Type an add-on's address or pick a bookmark. Its Install button adds it to Nuvio."
+                ),
+                value: "",
+                accentColor: accentColor
+            ) {
+                showingAddonSetupBrowser = true
+            }
+            .fullScreenCover(isPresented: $showingAddonSetupBrowser) {
+                AddonSetupBrowserView(
+                    asksForAddress: true,
+                    configurableAddons: browserConfigurableAddons,
+                    onReconfigure: { addonID, manifestURL in
+                        if let addon = syncedAddons.first(where: { $0.id == addonID }) {
+                            reconfigureAddon(addon, withManifest: manifestURL)
+                        }
+                    },
+                    onInstall: { manifestURL in
+                        addonURLInput = manifestURL
+                        addonNameInput = ""
+                        addAddonFromInput()
+                    },
+                    onClose: { showingAddonSetupBrowser = false }
+                )
+                .ignoresSafeArea()
+            }
+        }
+    }
+
     private var refreshRow: some View {
         SettingsActionRow(
             title: L10n.string("tvos_settings_refresh_addons", fallback: "Refresh Add-ons"),
@@ -26019,6 +26244,10 @@ private struct AddonsSettingsSection: View {
                             canMoveUp: displayedPosition(ofSynced: index) > 0,
                             canMoveDown: displayedPosition(ofSynced: index) < displayedRowCount - 1,
                             onEnabledChange: isReadOnly ? nil : { isEnabled in setAddonEnabled(at: index, isEnabled: isEnabled) },
+                            onConfigure: isReadOnly || !addon.isConfigurable || !AddonSetupWebKit.isAvailable
+                                || AddonSetupInstallLink.configurePageURL(forManifest: addon.url) == nil
+                                ? nil
+                                : { configuringAddon = addon },
                             onRename: isReadOnly ? nil : {
                                 if renamingAddonID == addon.id {
                                     renamingAddonID = nil
@@ -26283,6 +26512,69 @@ private struct AddonsSettingsSection: View {
         guard !isReadOnly, syncedAddons.indices.contains(index) else { return }
         let removed = syncedAddons.remove(at: index)
         persistSyncedAddons(removedAddon: removed)
+    }
+
+    /// The add-on's configuration page installed a new configuration: its row,
+    /// position, state and name move to the new manifest instead of a second
+    /// copy being added. Keeps the add-on ID so its catalogs stay where they are.
+    /// Installed add-ons with a configuration page (the ones with a gear), for
+    /// the browser's start page.
+    private var browserConfigurableAddons: [AddonSetupConfigurableAddon] {
+        guard !isReadOnly else { return [] }
+        return syncedAddons.compactMap { addon in
+            guard addon.isConfigurable,
+                  let page = AddonSetupInstallLink.configurePageURL(forManifest: addon.url) else { return nil }
+            return AddonSetupConfigurableAddon(id: addon.id, name: addon.name, configurePage: page)
+        }
+    }
+
+    /// Install on an add-on's configuration page updates that add-on only when
+    /// it hands back the same add-on (its manifest id): a site offering several
+    /// add-ons may hand back another one, which is added instead.
+    private func reconfigureAddon(_ old: SyncedAddon, withManifest manifestInput: String) {
+        Task { @MainActor in
+            if let oldID = old.manifestID,
+               let newURL = CinemetaCatalogRepository.normalizedManifestURL(from: manifestInput),
+               let newID = await StremioManifest.fetch(from: newURL)?.id,
+               newID != oldID {
+                addonURLInput = manifestInput
+                addonNameInput = ""
+                addAddonFromInput()
+                return
+            }
+            replaceAddon(old, withManifest: manifestInput)
+        }
+    }
+
+    private func replaceAddon(_ old: SyncedAddon, withManifest manifestInput: String) {
+        guard !isReadOnly,
+              let newURL = CinemetaCatalogRepository.normalizedManifestURL(from: manifestInput),
+              newURL != old.url else { return }
+        guard let index = syncedAddons.firstIndex(where: { $0.id == old.id }) else {
+            addonURLInput = manifestInput
+            addonNameInput = ""
+            addAddonFromInput()
+            return
+        }
+        let aioWasBefore = aioPlacedBefore == old.url.absoluteString
+        if syncedAddons.contains(where: { $0.url == newURL }) {
+            let removed = syncedAddons.remove(at: index)
+            persistSyncedAddons(removedAddon: removed)
+        } else {
+            var updated = SyncedAddon(url: newURL, isEnabled: old.isEnabled, customName: old.customName)
+            updated.name = old.name
+            updated.manifestID = old.manifestID
+            updated.version = old.version
+            updated.description = old.description
+            updated.logoURL = old.logoURL
+            updated.isConfigurable = old.isConfigurable
+            updated.catalogCount = old.catalogCount
+            syncedAddons[index] = updated
+            persistSyncedAddons(removedAddon: old)
+        }
+        if aioWasBefore, let at = syncedAddons.firstIndex(where: { $0.url == newURL }) {
+            placeAIOAddon(at: at)
+        }
     }
 
     private func saveRenamedAddon(at index: Int) {
@@ -26647,6 +26939,8 @@ private struct SyncedAddon: Identifiable {
     var isEnabled: Bool
     /// Catalogs the manifest declares. Zero until the manifest lands.
     var catalogCount = 0
+    /// The manifest says it has a configuration page.
+    var isConfigurable = false
 
     var id: String { url.absoluteString }
 
@@ -26675,6 +26969,7 @@ private struct SyncedAddon: Identifiable {
         description = manifest.description
         logoURL = manifest.artworkURL(relativeTo: url)
         catalogCount = manifest.catalogs?.count ?? 0
+        isConfigurable = manifest.behaviorHints?.configurable == true
     }
 
     var subtitle: String {
@@ -26692,6 +26987,7 @@ struct StremioManifest: Decodable {
     /// Stremio manifests carry `logo` (wide/wordmark) and/or `icon` (square).
     let logo: String?
     let icon: String?
+    let behaviorHints: StremioManifestBehaviorHints?
 
     /// Absolute artwork URL, preferring the logo. A manifest may give a path
     /// relative to its own location ("/logo.png"), which has to be resolved
@@ -26713,6 +27009,20 @@ struct StremioManifest: Decodable {
             return nil
         }
         return try? JSONDecoder().decode(StremioManifest.self, from: data)
+    }
+}
+
+/// The manifest hints Settings reads. Decoding never fails, so an odd value
+/// here cannot cost the whole manifest.
+struct StremioManifestBehaviorHints: Decodable {
+    /// The add-on has a `/configure` page.
+    let configurable: Bool
+
+    private enum CodingKeys: String, CodingKey { case configurable }
+
+    init(from decoder: Decoder) throws {
+        let container = try? decoder.container(keyedBy: CodingKeys.self)
+        configurable = (try? container?.decodeIfPresent(Bool.self, forKey: .configurable)) == true
     }
 }
 
@@ -26771,6 +27081,8 @@ private struct SyncedAddonSettingsRow: View {
     var canMoveUp: Bool = false
     var canMoveDown: Bool = false
     var onEnabledChange: ((Bool) -> Void)? = nil
+    /// Opens the add-on's configuration page; nil hides the gear.
+    var onConfigure: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
     var onDelete: (() -> Void)? = nil
     /// Called with `true` for up, `false` for down. nil hides the arrows.
@@ -26781,6 +27093,11 @@ private struct SyncedAddonSettingsRow: View {
     var body: some View {
         HStack(spacing: 14) {
             rowButton
+
+            if let onConfigure {
+                AddonReorderButton(systemImage: "gearshape", disabled: false, action: onConfigure)
+                    .accessibilityLabel(L10n.string("tvos_settings_addon_configure", fallback: "Configure"))
+            }
 
             if let onRename {
                 AddonReorderButton(systemImage: "pencil", disabled: false, action: onRename)
@@ -29444,9 +29761,10 @@ private struct CollectionsSettingsSection: View {
                 case .templates:
                     CollectionTemplatesFlowSheet(accentColor: accentColor) { payload in
                         collections.append(payload)
-                        CollectionsStore.saveLocalEdit(collections)
+                        let saved = CollectionsStore.saveLocalEdit(collections)
                         let title = (payload["title"] as? String) ?? "Collection"
                         showToast(title)
+                        return saved
                     }
                 case .editor(let index):
                     CollectionEditorSheet(
@@ -29454,7 +29772,7 @@ private struct CollectionsSettingsSection: View {
                         existing: index.flatMap { collections[safe: $0] },
                         onSave: { payload in
                             if let index {
-                                guard collections.indices.contains(index) else { return }
+                                guard collections.indices.contains(index) else { return false }
                                 // Preserve unknown Android-only keys by merging onto the existing dict.
                                 var merged = collections[index]
                                 for (key, value) in payload { merged[key] = value }
@@ -29462,7 +29780,7 @@ private struct CollectionsSettingsSection: View {
                             } else {
                                 collections.append(payload)
                             }
-                            CollectionsStore.saveLocalEdit(collections)
+                            return CollectionsStore.saveLocalEdit(collections)
                         }
                     )
                 }
@@ -29764,7 +30082,8 @@ private struct CollectionsGlassButton: View {
 /// so every service, source, logo, and Home option remains user-editable.
 private struct CollectionTemplatesFlowSheet: View {
     let accentColor: Color
-    let onSave: ([String: Any]) -> Void
+    /// Saves the collection; false when it was not saved.
+    let onSave: ([String: Any]) -> Bool
 
     private enum Template {
         case streamingServices
@@ -30968,7 +31287,8 @@ private struct CollectionEditorSheet: View {
     let accentColor: Color
     let existing: [String: Any]?
     var createsNew = false
-    let onSave: ([String: Any]) -> Void
+    /// Saves the collection; false when it was not saved.
+    let onSave: ([String: Any]) -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String = ""
@@ -30980,6 +31300,8 @@ private struct CollectionEditorSheet: View {
     @State private var sidebarLayoutLocked = false
     @State private var folders: [[String: Any]] = []
     @State private var sourcePicker: FolderSourcePicker?
+    /// Each folder's TV App card by folder id. Saved with the collection, on this Apple TV only.
+    @State private var tvAppCardStyles: [String: TVAppHome.FolderCardStyle] = [:]
 
     private var isNew: Bool { existing == nil || createsNew }
 
@@ -31153,6 +31475,7 @@ private struct CollectionEditorSheet: View {
                             ForEach(Array(folders.enumerated()), id: \.offset) { index, folder in
                                 CollectionFolderEditorCard(
                                     folder: binding(forFolderAt: index),
+                                    tvAppCardStyle: tvAppCardStyleBinding(forFolderAt: index),
                                     accentColor: accentColor,
                                     onAddCatalog: { sourcePicker = .catalogs(index) },
                                     onAddTmdb: { sourcePicker = .tmdb(folderIndex: index, sourceIndex: nil, initialSource: nil) },
@@ -31254,6 +31577,13 @@ private struct CollectionEditorSheet: View {
         showAllTab = (existing["showAllTab"] as? Bool) ?? true
         showFocusedHero = (existing["showFocusedHero"] as? Bool) ?? true
         folders = (existing["folders"] as? [[String: Any]]) ?? []
+        if let id = existing["id"] as? String {
+            // A template's payload has no id, so this is an existing collection's.
+            tvAppCardStyles = CollectionTVAppCardStyles.styles(
+                collectionID: id,
+                profileID: CollectionsStore.activeProfileId
+            )
+        }
         if folders.isEmpty {
             folders = [Self.makeEmptyFolder(title: "")]
         }
@@ -31292,8 +31622,9 @@ private struct CollectionEditorSheet: View {
                 savedFolders[0]["title"] = trimmed
             }
         }
+        let collectionID = createsNew ? UUID().uuidString : ((existing?["id"] as? String) ?? UUID().uuidString)
         var payload: [String: Any] = [
-            "id": createsNew ? UUID().uuidString : ((existing?["id"] as? String) ?? UUID().uuidString),
+            "id": collectionID,
             "title": trimmed,
             "pinToTop": pinToTop,
             "focusGlowEnabled": focusGlowEnabled,
@@ -31310,7 +31641,17 @@ private struct CollectionEditorSheet: View {
                 payload[key] = value
             }
         }
-        onSave(payload)
+        if onSave(payload) {
+            // Only with the collection itself. Home rebuilds its collection rows after this
+            // returns: the local save's notification reaches it asynchronously. A removed
+            // folder's style goes with it.
+            let folderIDs = Set(savedFolders.compactMap { $0["id"] as? String })
+            CollectionTVAppCardStyles.setStyles(
+                tvAppCardStyles.filter { folderIDs.contains($0.key) },
+                collectionID: collectionID,
+                profileID: CollectionsStore.activeProfileId
+            )
+        }
         dismiss()
     }
 
@@ -31358,6 +31699,20 @@ private struct CollectionEditorSheet: View {
             set: { newValue in
                 guard folders.indices.contains(index) else { return }
                 folders[index] = newValue
+            }
+        )
+    }
+
+    /// The TV App card of the folder at `index`, kept apart from the synced folder.
+    private func tvAppCardStyleBinding(forFolderAt index: Int) -> Binding<TVAppHome.FolderCardStyle?> {
+        Binding(
+            get: {
+                guard let id = folders[safe: index]?["id"] as? String else { return nil }
+                return tvAppCardStyles[id]
+            },
+            set: { style in
+                guard let id = folders[safe: index]?["id"] as? String else { return }
+                tvAppCardStyles[id] = style
             }
         )
     }
@@ -31538,6 +31893,8 @@ private struct CollectionChipButton: View {
 /// tile shape → hide title → catalogs (addon / TMDB / Trakt).
 private struct CollectionFolderEditorCard: View {
     @Binding var folder: [String: Any]
+    /// Nil: the card has its tile shape's size.
+    @Binding var tvAppCardStyle: TVAppHome.FolderCardStyle?
     let accentColor: Color
     let onAddCatalog: () -> Void
     let onAddTmdb: () -> Void
@@ -31596,6 +31953,14 @@ private struct CollectionFolderEditorCard: View {
 
     private var tileShape: CollectionTileShape {
         CollectionTileShape.fromStored(folder["tileShape"] as? String)
+    }
+
+    private func tvAppCardChips(_ styles: [TVAppHome.FolderCardStyle]) -> some View {
+        ForEach(styles) { style in
+            CollectionChipButton(title: style.label, isSelected: tvAppCardStyle == style) {
+                tvAppCardStyle = style
+            }
+        }
     }
 
     private var sources: [[String: Any]] {
@@ -31830,6 +32195,31 @@ private struct CollectionFolderEditorCard: View {
                     }
                 }
                 CollectionTileShapePreview(shape: tileShape)
+            }
+
+            // MARK: TV App card, kept on this Apple TV
+            labeledSection("TV App card") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        CollectionChipButton(
+                            title: L10n.string("tvos_settings_tv_app_card_same_as_tile_shape", fallback: "Same as tile shape"),
+                            isSelected: tvAppCardStyle == nil
+                        ) {
+                            tvAppCardStyle = nil
+                        }
+                        tvAppCardChips([.poster, .landscape])
+                    }
+                    HStack(spacing: 12) {
+                        tvAppCardChips([.smallLandscape, .featured])
+                    }
+                }
+                Text(L10n.string(
+                    "tvos_settings_tv_app_card_subtitle",
+                    fallback: "The folder's card on Home in the TV App layout, at the Apple TV app's sizes. Saved on this Apple TV only, so other devices keep the tile shape."
+                ))
+                .font(.system(size: 17, weight: .medium))
+                .foregroundColor(.white.opacity(0.6))
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             // MARK: Hide title

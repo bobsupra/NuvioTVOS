@@ -129,7 +129,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "tvos_settings_app_icon": ["liquid glass", "arctic blue", "emerald", "rose gold", "copper", "graphite", "nuviotvos", "home screen icon"],
     "tvos_settings_double_back_to_exit": ["quit", "exit app", "confirm exit"],
     # Layout & Discovery
-    "tvos_layout_layout": ["home screen", "grid view", "modern", "compact"],
+    "tvos_layout_layout": ["home screen", "poster grid", "default", "grid view", "modern", "compact", "tv app", "apple tv"],
     "tvos_layout_hero": ["banner", "featured"],
     "layout_ambient_mode": ["screensaver", "idle", "slideshow"],
     "tvos_layout_search_style": ["keyboard", "netflix", "classic", "native", "grid"],

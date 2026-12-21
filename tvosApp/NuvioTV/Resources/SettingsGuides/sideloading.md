@@ -62,7 +62,7 @@ docker run --security-opt seccomp:unconfined -d --name=atvloadly --restart=alway
 
 ![Settings › About › Sideload Updates › atvloadly › Use atvloadly](images/about-sideload-updates-atvloadly-use-atvloadly.jpg)
 
-4. To install future Nuvio updates directly from the TV using `atvloadly`, open Settings › About › Sideload Updates, turn on [Use atvloadly](setting:atvloadly_use), set [Server](setting:atvloadly_server) to your `atvloadly` address (for example `http://192.168.1.10:5533`), pick your [Apple TV](setting:atvloadly_device) if `atvloadly` manages more than one, and check [Status](setting:atvloadly_status). You can also enable [Install Updates Automatically](setting:atvloadly_auto_install), **Check for Updates**, and run [Check Now](setting:release_update_check_now).
+4. To install future Nuvio updates directly from the TV using `atvloadly`, open Settings › About › Sideload Updates, turn on [Use atvloadly](setting:atvloadly_use), set [Server](setting:atvloadly_server) to your `atvloadly` address (for example `http://192.168.1.10:5533`), pick your [Apple TV](setting:atvloadly_device) if `atvloadly` manages more than one, and check [Status](setting:atvloadly_status). You can also enable [Install Updates Automatically](setting:atvloadly_auto_install), **Check for Updates**, and run [Check Now](setting:release_update_check_now). [Open atvloadly](setting:atvloadly_open_web) opens the `atvloadly` page on the TV itself, with a bookmark to Nuvio's latest release on GitHub: see the add-on setup browser guide for installing an update from there.
 
 ## Other sideloading tools and sources
 - **AltStore / SideStore / Feather source (`apps.json`)**: `https://raw.githubusercontent.com/bobsupra/NuvioTVOS/main/apps.json` is updated automatically for every release.
