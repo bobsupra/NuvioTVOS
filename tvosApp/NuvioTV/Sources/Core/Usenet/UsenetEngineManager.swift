@@ -392,7 +392,8 @@ final class UsenetEngineManager: ObservableObject {
         }
         var health: UsenetHealthCheck.Result?
         do {
-            let resolver = UsenetReleaseResolver(nzb: nzb, pool: pool, mustInclude: spec.fileMustInclude, fileIdx: spec.fileIdx)
+            let resolver = UsenetReleaseResolver(nzb: nzb, pool: pool, mustInclude: spec.fileMustInclude, fileIdx: spec.fileIdx,
+                                                 filename: spec.filename)
             let source = try await resolver.resolve()
             try Task.checkCancellation()
             let checked = try await UsenetHealthCheck.check(source, pool: pool)

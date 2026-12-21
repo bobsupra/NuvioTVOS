@@ -890,6 +890,8 @@ enum SettingsKey {
     static let aiCatalogAnimeSeries = "nuvio.tv.settings.integrations.aiCatalogAnimeSeries"
     static let useTopNavigation = "nuvio.tv.settings.layout.useTopNavigation"
     static let useNuvioRail = "nuvio.tv.settings.layout.useNuvioRail"
+    /// Settings → Appearance → Styling → Desktop Settings Layout.
+    static let useDesktopSettingsLayout = "nuvio.tv.settings.appearance.useDesktopSettingsLayout"
     /// Settings → Appearance → Sidebar → Press Back Twice to Exit.
     static let doubleBackToExit = "nuvio.tv.settings.layout.doubleBackToExit"
     static let continueWatchingPerishAnimation = "nuvio.tv.settings.appearance.continueWatchingPerishAnimation"
@@ -1293,6 +1295,8 @@ enum SettingsKey {
         // sidebar or perish animation. They are still in `all`, so a new profile's settings copy
         // and Reset include it.
         useNuvioRail, continueWatchingPerishAnimation,
+        // The Settings layout is this Apple TV's own choice too.
+        useDesktopSettingsLayout,
         // How Back leaves the app belongs to this Apple TV. The other apps
         // have no such setting.
         doubleBackToExit,
@@ -3137,13 +3141,19 @@ struct SettingsView: View {
     /// The back button at the top of an open page.
     @FocusState private var pageBackFocused: Bool
     @AppStorage(SettingsKey.useTopNavigation) private var usesTopNavigation = false
+    @AppStorage(SettingsKey.useDesktopSettingsLayout) private var useDesktopSettingsLayout = false
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(WhatsNewSettings.dismissedVersionKey, store: .standard) private var whatsNewDismissedVersion = ""
     private var isWhatsNewDismissed: Bool { whatsNewDismissedVersion == WhatsNewSettings.currentVersion }
+    private var visibleCategories: [SettingsCategory] {
+        WhatsNewSettings.visibleCategories(isDismissed: isWhatsNewDismissed)
+    }
     /// The groups the sidebar lists. What's New goes once it is dismissed.
     private var visibleGroups: [SettingsPageGroup] {
         WhatsNewSettings.visibleGroups(isDismissed: isWhatsNewDismissed)
     }
+    /// Whether focus has entered the current flat category's detail pane at least once.
+    @State private var detailVisited = false
     /// A page is opening or closing, and focus is on its way to a row.
     @State private var pageOpening = false
     /// Page sections with no row to show (every row hidden by a condition),
@@ -3200,6 +3210,16 @@ struct SettingsView: View {
                     categoryGrid
                         .focusSection()
                         .defaultFocusIfAvailable($focusedCategory, selectedCategory)
+                        .onChange(of: focusedCategory) { _, newValue in
+                            if !useDesktopSettingsLayout && newValue == nil {
+                                detailVisited = true
+                            }
+                        }
+                        .onChange(of: selectedCategory) { oldCat, newCat in
+                            guard !useDesktopSettingsLayout else { return }
+                            TVHomeDebugTrace.log("settings.selectedCategory changed from \(oldCat.rawValue) to \(newCat.rawValue)")
+                            detailVisited = false
+                        }
                         // The open Nuvio sidebar covers the category list, so tvOS
                         // sends Right from it straight into the detail pane. Focus
                         // goes to the selected category instead.
@@ -3225,17 +3245,18 @@ struct SettingsView: View {
                             guideReturn: $search.guideReturn,
                             onOpen: openSearchResult
                         )
-                    } else {
+                    } else if useDesktopSettingsLayout {
                         groupedPane
+                    } else {
+                        flatPane
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .focusSection()
-                // Pages take focus through their back button, so no row
-                // is locked while focus is in the group list.
-                .environment(\.settingsEntryLocked, false)
-                // Back closes the open page. From a group's page list it
-                // returns focus to the group.
+                // Grouped pages take focus through their back button; in the flat list,
+                // lock to the first row until the pane has been entered once.
+                .environment(\.settingsEntryLocked, useDesktopSettingsLayout ? false : (focusedCategory != nil && !detailVisited))
+                // Back closes the open page in grouped mode, or returns focus to the sidebar.
                 .onExitCommand {
                     if search.isOpen {
                         // Back from the search: to the search field, which keeps the query.
@@ -3246,7 +3267,7 @@ struct SettingsView: View {
                         returnToSearchResults()
                         return
                     }
-                    guard !leafPath.isEmpty else {
+                    guard useDesktopSettingsLayout, !leafPath.isEmpty else {
                         focusedCategory = selectedCategory
                         return
                     }
@@ -3274,6 +3295,23 @@ struct SettingsView: View {
                 }
             }
             .onAppear(perform: alignGroupSelection)
+            .onChange(of: useDesktopSettingsLayout) { _, enabled in
+                if enabled {
+                    let group = SettingsPageGroup.containing(selectedCategory)
+                    groupSelection = group
+                    selectedCategory = group.anchorCategory
+                    leafPath = (group == .look && !search.isOpen) ? [.app] : []
+                } else {
+                    let last = leafPath.last
+                    leafPath = []
+                    if last == .app {
+                        selectedCategory = .appearance
+                    } else if let last, let first = last.sources.first {
+                        selectedCategory = first
+                    }
+                    detailVisited = false
+                }
+            }
             .coversPage(windowCoversPage)
             .allowsHitTesting(!windowCoversPage)
 
@@ -3507,6 +3545,12 @@ struct SettingsView: View {
     /// Goes to a setting directly (for example from What's New), focusing and highlighting its row.
     private func openSettingEntry(_ entry: SettingsSearchEntry, returnsToResults: Bool) {
         searchNavigator.go(to: entry, returnsToResults: returnsToResults)
+        guard useDesktopSettingsLayout else {
+            guard let category = entry.settingsCategory else { return }
+            selectedCategory = category
+            DispatchQueue.main.async { detailVisited = true }
+            return
+        }
         guard let leaf = entry.settingsLeaf ?? entry.settingsCategory.flatMap(SettingsLeaf.firstPage(showing:)),
               let route = SettingsPageGroup.route(to: leaf) else { return }
         // An account's settings page is listed only while the account is connected. Until
@@ -3608,6 +3652,7 @@ struct SettingsView: View {
             }
 
             VStack(alignment: .leading, spacing: 12) {
+                if useDesktopSettingsLayout {
                     ForEach(visibleGroups) { group in
                         let isSelectedGroup = group == groupSelection
                         SettingsCategoryPill(
@@ -3625,6 +3670,25 @@ struct SettingsView: View {
                         .focused($focusedCategory, equals: group.anchorCategory)
                         .disabled(!(isSelectedGroup || focusedCategory != nil))
                     }
+                } else {
+                    ForEach(visibleCategories) { category in
+                        let isSelectedCategory = selectedCategory == category
+                        let isFocusedCategory = focusedCategory == category
+                        let isFocusable = isSelectedCategory || focusedCategory != nil
+                        SettingsCategoryPill(
+                            title: category.title,
+                            iconName: category.iconName,
+                            isSelected: isSelectedCategory,
+                            isFocused: isFocusedCategory,
+                            accentColor: accentColor
+                        ) {
+                            selectedCategory = category
+                            leaveSearch()
+                        }
+                        .focused($focusedCategory, equals: category)
+                        .disabled(!isFocusable)
+                    }
+                }
             }
         }
         .padding(.leading, 58)
@@ -3637,10 +3701,48 @@ struct SettingsView: View {
     /// In grouped Settings the pill focus tag is the group's anchor category,
     /// so the selected category has to be that anchor.
     private func alignGroupSelection() {
+        guard useDesktopSettingsLayout else { return }
         groupSelection = .containing(selectedCategory)
         if selectedCategory != groupSelection.anchorCategory {
             selectedCategory = groupSelection.anchorCategory
         }
+    }
+
+    /// The classic flat category pane, with no `settingsPlace` environment tag so every
+    /// category view draws all of its rows and section cards.
+    @ViewBuilder
+    private var flatPane: some View {
+        if selectedCategory == .subtitles {
+            VStack(alignment: .leading, spacing: 28) {
+                selectedCategoryHeader
+                SubtitleStyleSettingsView(accentColor: accentColor)
+            }
+            .onAppear { searchNavigator.categoryShown(selectedCategory) }
+            .padding(.leading, 44)
+            .padding(.trailing, 72)
+            .padding(.top, 56)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    selectedCategoryHeader
+                    categoryContent(selectedCategory)
+                }
+                .onAppear { searchNavigator.categoryShown(selectedCategory) }
+                .padding(.leading, 44)
+                .padding(.trailing, 72)
+                .padding(.vertical, 56)
+            }
+            .id(selectedCategory)
+        }
+    }
+
+    private var selectedCategoryHeader: some View {
+        SettingsDetailHeader(
+            title: selectedCategory.title,
+            subtitle: selectedCategory.subtitle,
+            iconName: selectedCategory.iconName,
+            accentColor: accentColor
+        )
     }
 
     /// Opens a page. The focused row goes away with the list and tvOS would
@@ -3922,20 +4024,32 @@ struct SettingsView: View {
                     openSettingEntry(entry, returnsToResults: false)
                 },
                 onOpenCategory: { category in
-                    // To the group that holds the category, with its pages listed.
-                    let group = SettingsPageGroup.containing(category)
-                    groupSelection = group
-                    selectedCategory = group.anchorCategory
-                    leafPath = []
-                    DispatchQueue.main.async { focusedCategory = group.anchorCategory }
+                    if useDesktopSettingsLayout {
+                        // To the group that holds the category, with its pages listed.
+                        let group = SettingsPageGroup.containing(category)
+                        groupSelection = group
+                        selectedCategory = group.anchorCategory
+                        leafPath = []
+                        DispatchQueue.main.async { focusedCategory = group.anchorCategory }
+                    } else {
+                        selectedCategory = category
+                        detailVisited = false
+                        DispatchQueue.main.async { focusedCategory = category }
+                    }
                 },
                 onDismiss: {
                     whatsNewDismissedVersion = WhatsNewSettings.currentVersion
-                    let group = SettingsPageGroup.you
-                    groupSelection = group
-                    selectedCategory = group.anchorCategory
-                    leafPath = []
-                    DispatchQueue.main.async { focusedCategory = group.anchorCategory }
+                    if useDesktopSettingsLayout {
+                        let group = SettingsPageGroup.you
+                        groupSelection = group
+                        selectedCategory = group.anchorCategory
+                        leafPath = []
+                        DispatchQueue.main.async { focusedCategory = group.anchorCategory }
+                    } else {
+                        selectedCategory = .account
+                        detailVisited = false
+                        DispatchQueue.main.async { focusedCategory = .account }
+                    }
                 }
             )
         case .account:
@@ -6261,6 +6375,7 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.showCalendarTab) private var showCalendarTab = true
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @AppStorage(SettingsKey.useNuvioRail) private var useNuvioRail = false
+    @AppStorage(SettingsKey.useDesktopSettingsLayout) private var useDesktopSettingsLayout = false
     @AppStorage(SettingsKey.doubleBackToExit) private var doubleBackToExit = false
     // Kept on this Apple TV, outside profiles and sync (`NuvioBranding`).
     @AppStorage(NuvioSeason.key, store: .standard) private var seasonalEffects = NuvioSeason.defaultEnabled
@@ -6574,6 +6689,17 @@ private struct AppearanceSettingsView: View {
                     accentColor: accentColor
                 )
                 .disabled(useTopNavigation)
+                .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
+
+                SettingsToggleRow(
+                    title: L10n.string("settings_desktop_layout", fallback: "Desktop Settings Layout"),
+                    subtitle: L10n.string(
+                        "settings_desktop_layout_subtitle",
+                        fallback: "Group Settings into You, Look, Media, Services, and System pages with section headings, like the desktop app. Kept on this Apple TV."
+                    ),
+                    isOn: $useDesktopSettingsLayout,
+                    accentColor: accentColor
+                )
                 .settingsLeaf(.app, section: "NUVIO ANDROID TV STYLING")
 
                 SettingsToggleRow(
@@ -20437,7 +20563,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @State private var videoCacheSizeBytes: Int64?
 
     private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
-    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "truehd", "lossless"]
+    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "dtshd", "truehd", "lossless"]
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
     private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
@@ -20511,7 +20637,7 @@ private struct AudioVideoProcessingSettingsSection: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_settings_hdmi_bitstream_passthrough_subtitle",
-                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed sends AC-3, E-AC-3 Atmos, and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (for Sonos); Lossless adds DTS-HD MA and DTS:X. Applies next playback."
+                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI. Turn off tvOS Continuous Audio Connection and Navigation Clicks (UI clicks mix into bitstreams as loud static). Compressed: AC-3, E-AC-3 Atmos, DTS core; DTS-HD + Compressed: adds 2-ch DTS-HD (for Q990C / Denon / Sony); TrueHD + Compressed: adds TrueHD (for Sonos); Lossless: adds TrueHD and DTS-HD. Applies next playback."
                     ),
                     selection: Binding(
                         get: {
@@ -20531,6 +20657,11 @@ private struct AudioVideoProcessingSettingsSection: View {
                             return L10n.string(
                                 "tvos_settings_hdmi_bitstream_compressed",
                                 fallback: "Compressed (AC-3 / E-AC-3 / DTS)"
+                            )
+                        case "dtshd":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_dtshd",
+                                fallback: "DTS-HD + Compressed (No TrueHD)"
                             )
                         case "truehd":
                             return L10n.string(
@@ -20556,7 +20687,7 @@ private struct AudioVideoProcessingSettingsSection: View {
                         ),
                         subtitle: L10n.string(
                             "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
-                            fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; may play as noise on Denon AVRs. Applies next playback."
+                            fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990D/Q990F soundbars; plays as noise on Q990C, Sony, and Denon AVRs. Applies next playback."
                         ),
                         isOn: $hdmiBitstreamDTSHDHighBitRate,
                         accentColor: accentColor

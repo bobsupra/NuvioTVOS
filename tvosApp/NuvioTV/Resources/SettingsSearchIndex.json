@@ -504,6 +504,32 @@
    "group": "tvos_appearance_styling",
    "groupText": "Styling",
    "keywords": [
+    "desktop",
+    "grouped",
+    "groups",
+    "pages",
+    "flat",
+    "classic",
+    "categories",
+    "settings layout"
+   ],
+   "kind": "toggle",
+   "leaf": "app",
+   "pages": [],
+   "quickToggle": true,
+   "section": "NUVIO ANDROID TV STYLING",
+   "subtitle": "settings_desktop_layout_subtitle",
+   "subtitleText": "Group Settings into You, Look, Media, Services, and System pages with section headings, like the desktop app. Kept on this Apple TV.",
+   "title": "settings_desktop_layout",
+   "titleText": "Desktop Settings Layout",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.appearance.useDesktopSettingsLayout"
+  },
+  {
+   "category": "Appearance",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
+   "keywords": [
     "launch screen",
     "splash",
     "logo"
@@ -6285,16 +6311,21 @@
     "dts-hd",
     "truehd",
     "sonos",
+    "q990c",
+    "denon",
+    "sony",
     "avr",
     "receiver",
-    "soundbar"
+    "soundbar",
+    "navigation clicks",
+    "static"
    ],
    "kind": "option",
    "leaf": "pbAudio",
    "pages": [],
    "section": "AUDIO PROCESSING",
    "subtitle": "tvos_settings_hdmi_bitstream_passthrough_subtitle",
-   "subtitleText": "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed sends AC-3, E-AC-3 Atmos, and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (for Sonos); Lossless adds DTS-HD MA and DTS:X. Applies next playback.",
+   "subtitleText": "Sends undecoded IEC 61937 bitstreams over HDMI. Turn off tvOS Continuous Audio Connection and Navigation Clicks (UI clicks mix into bitstreams as loud static). Compressed: AC-3, E-AC-3 Atmos, DTS core; DTS-HD + Compressed: adds 2-ch DTS-HD (for Q990C / Denon / Sony); TrueHD + Compressed: adds TrueHD (for Sonos); Lossless: adds TrueHD and DTS-HD. Applies next playback.",
    "title": "tvos_settings_hdmi_bitstream_passthrough",
    "titleText": "HDMI Bitstream Passthrough (Experimental)"
   },
@@ -6315,7 +6346,11 @@
     "passthrough",
     "samsung",
     "q990",
-    "denon"
+    "q990c",
+    "q990d",
+    "q990f",
+    "denon",
+    "sony"
    ],
    "kind": "toggle",
    "leaf": "pbAudio",
@@ -6323,7 +6358,7 @@
    "quickToggle": true,
    "section": "AUDIO PROCESSING",
    "subtitle": "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
-   "subtitleText": "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; may play as noise on Denon AVRs. Applies next playback.",
+   "subtitleText": "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990D/Q990F soundbars; plays as noise on Q990C, Sony, and Denon AVRs. Applies next playback.",
    "title": "tvos_settings_hdmi_bitstream_dtshd_hbr",
    "titleText": "DTS-HD High Bit Rate (8-Channel)",
    "valueDefault": false,

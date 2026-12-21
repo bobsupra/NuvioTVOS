@@ -9366,8 +9366,12 @@ enum DetailsActionButtonLook {
 /// The action button's capsule. It stays the same view whether filled or not, so moving focus
 /// resizes and recolours it. `TvDetailsGlassBackground` builds the two looks as different views,
 /// and those fade into each other at their old and new sizes while the row moves.
-private struct TvDetailsActionBackground: ViewModifier {
+struct TvDetailsActionBackground: ViewModifier {
     let filled: Bool
+    /// False leaves the button bare until it is filled, like TV App's next-title chevron.
+    var glassAtRest = true
+    /// The colour of the filled button. TV App's main hero button is light grey.
+    var fill: Color = .white
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -9375,13 +9379,18 @@ private struct TvDetailsActionBackground: ViewModifier {
             // Filled, the white covers the glass, so the glass is turned off. `.identity` draws
             // no glass and keeps this the same view.
             content
-                .background(Color.white.opacity(filled ? 1 : 0), in: Capsule())
-                .glassEffect(filled ? Glass.identity : Glass.regular.interactive(), in: Capsule())
-        } else {
+                .background(fill.opacity(filled ? 1 : 0), in: Capsule())
+                .glassEffect(filled || !glassAtRest ? Glass.identity : Glass.regular.interactive(), in: Capsule())
+        } else if glassAtRest {
             content
-                .background(Color.white.opacity(filled ? 1 : 0), in: Capsule())
+                .background(fill.opacity(filled ? 1 : 0), in: Capsule())
                 .background(.ultraThinMaterial, in: Capsule())
                 .background(Color.black.opacity(filled ? 0 : 0.30), in: Capsule())
+        } else {
+            // A button keeps glassAtRest for its life, so this branch never swaps with the one
+            // above on the same button.
+            content
+                .background(fill.opacity(filled ? 1 : 0), in: Capsule())
         }
     }
 }

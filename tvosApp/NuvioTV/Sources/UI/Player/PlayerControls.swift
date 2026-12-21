@@ -6237,40 +6237,51 @@ private struct PlaybackLogsPage: View {
     @State private var exportURL: URL?
     @State private var exportQRImage: UIImage?
     @State private var exportMessage = ""
+    @State private var exportRequestID = UUID()
 
     private func startDiagnosticsExport() {
         exportServer.stop()
+        let requestID = UUID()
+        exportRequestID = requestID
         exportURL = nil
         exportQRImage = nil
         exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
-        let report = PlaybackDiagnosticsSnapshotStore.shared.makeExportReport(timeline: nil)
-        guard let data = report.encoded() else {
-            exportMessage = L10n.string("diagnostic_export_prepare_failed", fallback: "The diagnostic report could not be prepared.")
-            return
-        }
-        exportServer.start(report: data) { state in
+        DispatchQueue.global(qos: .utility).async {
+            let report = PlaybackDiagnosticsSnapshotStore.shared.makeExportReport(timeline: nil)
+            let data = report.encoded()
             Task { @MainActor in
-                switch state {
-                case .starting:
-                    exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
-                case .ready(let url):
-                    exportURL = url
-                    exportQRImage = QRCode.image(from: url.absoluteString)
-                    exportMessage = L10n.string("diagnostic_export_ready", fallback: "Scan on the same local network to download redacted JSON (credentials and tokens removed).")
-                case .failed:
-                    exportURL = nil
-                    exportQRImage = nil
-                    exportMessage = L10n.string("diagnostic_export_failed", fallback: "Local download could not start. Check the Apple TV network connection.")
-                case .stopped:
-                    exportURL = nil
-                    exportQRImage = nil
-                    exportMessage = ""
+                guard exportRequestID == requestID else { return }
+                guard let data else {
+                    exportMessage = L10n.string("diagnostic_export_prepare_failed", fallback: "The diagnostic report could not be prepared.")
+                    return
+                }
+                exportServer.start(report: data) { state in
+                    Task { @MainActor in
+                        guard exportRequestID == requestID else { return }
+                        switch state {
+                        case .starting:
+                            exportMessage = L10n.string("diagnostic_export_preparing", fallback: "Preparing local download…")
+                        case .ready(let url):
+                            exportURL = url
+                            exportQRImage = QRCode.image(from: url.absoluteString)
+                            exportMessage = L10n.string("diagnostic_export_ready", fallback: "Scan on the same local network to download redacted JSON (credentials and tokens removed).")
+                        case .failed:
+                            exportURL = nil
+                            exportQRImage = nil
+                            exportMessage = L10n.string("diagnostic_export_failed", fallback: "Local download could not start. Check the Apple TV network connection.")
+                        case .stopped:
+                            exportURL = nil
+                            exportQRImage = nil
+                            exportMessage = ""
+                        }
+                    }
                 }
             }
         }
     }
 
     private func stopDiagnosticsExport() {
+        exportRequestID = UUID()
         exportServer.stop()
         exportURL = nil
         exportQRImage = nil

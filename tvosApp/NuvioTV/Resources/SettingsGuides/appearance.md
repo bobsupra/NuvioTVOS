@@ -31,6 +31,7 @@ Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, l
 ![Settings › Appearance › Nuvio Android TV Styling › Nuvio Icon Sidebar](images/appearance-nuvio-android-tv-styling-nuvio-icon-sidebar.jpg)
 
 - [Nuvio Icon Sidebar](setting:settings_nuvio_rail) (off): a slim icon rail like Nuvio on Android TV, desktop and mobile, instead of the Apple TV sidebar. Collection pages aren't listed in it.
+- [Desktop Settings Layout](setting:settings_desktop_layout) (off): group Settings into You, Look, Media, Services and System pages with desktop section headings instead of the flat category list. Kept on this Apple TV only.
 - [Nuvio Branding](setting:tvos_settings_nuvio_branding) (off): the Nuvio launch banner, sign-in and profile loading screens as on Android TV. Kept on this Apple TV only.
 - [Seasonal Effects](setting:tvos_settings_seasonal_effects) (on by default): adds a Christmas hat to the Nuvio logo and Home Screen app icon and light snow on Home from 1 December to 6 January. Respects Reduce Motion and reverts when turned off. Kept on this Apple TV only.
 - [App Icon](setting:tvos_settings_app_icon): the icon of Nuvio on the Apple TV Home Screen, with Nuvio Branding on or off; select one of the eight icons in the row (Original, Arctic Blue, Emerald, Rose Gold, Copper, Graphite, Liquid Glass, or NuvioTVOS, the app's own icon).

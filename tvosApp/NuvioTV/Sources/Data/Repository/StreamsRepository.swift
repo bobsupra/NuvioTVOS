@@ -1951,7 +1951,8 @@ struct StreamAddonStreamDTO: Decodable {
             nzbURL: nzb,
             servers: (servers ?? []).compactMap(UsenetServerConfig.init(url:)),
             fileMustInclude: patterns.isEmpty ? nil : patterns.map { "(?:\($0))" }.joined(separator: "|"),
-            fileIdx: fileIdx
+            fileIdx: fileIdx,
+            filename: UsenetReleaseResolver.videoName(behaviorHints?.filename)
         )
     }
 

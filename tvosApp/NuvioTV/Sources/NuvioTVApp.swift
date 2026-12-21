@@ -9334,17 +9334,25 @@ struct TVHomeView: View {
             // Keep TVHomeView mounted in TabView across tab switches so that
             // tab transitions are instantaneous (0ms) and focus/scroll state is preserved.
             // 1 & 2. Crossfading Backdrop + readability gradient scrims
-            HomeHeroBackdropView(
-                url: showsLoading
-                    ? collectionLoadingBackdropURL
-                    : (isGridLayout ? nil : homeBackdropURL),
-                alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
-                fullscreenHeroBackdrop: fullscreenHeroBackdrop,
-                homeLayout: homeLayout,
-                amoled: amoled,
-                bodyColor: bodyColor
-            )
-            .equatable()
+            // In TV App the hero slideshow owns the artwork, so drop `HomeHeroBackdropView`
+            // instead of passing `url: nil` — `CrossfadingBackdrop` keeps its last loaded image
+            // on `nil`, which bled through TV App's dark page.
+            if TVAppHome.isActive(homeLayout) && !showsLoading {
+                Color.nuvioBackground(amoled: amoled, body: bodyColor)
+                    .ignoresSafeArea()
+            } else {
+                HomeHeroBackdropView(
+                    url: showsLoading
+                        ? collectionLoadingBackdropURL
+                        : (isGridLayout ? nil : homeBackdropURL),
+                    alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
+                    fullscreenHeroBackdrop: fullscreenHeroBackdrop,
+                    homeLayout: homeLayout,
+                    amoled: amoled,
+                    bodyColor: bodyColor
+                )
+                .equatable()
+            }
 
             // 3. Scrollable catalog rows overlay, with pinned Hero at the top
             VStack(alignment: .leading, spacing: 0) {
@@ -10598,6 +10606,19 @@ struct TVHomeView: View {
                             backdropBleed: heroBleed,
                             appleLayout: isTVApp,
                             holdsPage: gridHeroHoldsPage,
+                            shouldAllowUpwardEntry: {
+                                guard isTVApp else { return true }
+                                return TVGridHeroUpwardEntry.allowsUpwardEntry(
+                                    focusedSectionID: focusedSectionId,
+                                    in: sections
+                                )
+                            },
+                            onBlockedUpwardEntry: isTVApp ? {
+                                handleBlockedGridHeroUpwardEntry(
+                                    sections: sections,
+                                    using: verticalScrollProxy
+                                )
+                            } : nil,
                             onFocusChange: { isFocused in
                                 isGridHeroFocused = isFocused
                                 if isFocused {
@@ -10655,6 +10676,7 @@ struct TVHomeView: View {
                                 suppressFocusAnimations: suppressReturnFocusAnimations,
                                 onInitialFocusRequested: { didRequestInitialCardFocus = true },
                                 onFocus: { folder in
+                                    focusWork.upwardFocusTask?.cancel()
                                     recordFocusTransition()
                                     let cardKey = TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder)
                                     acknowledgeNativeProfileCardFocus(cardKey)
@@ -10709,6 +10731,7 @@ struct TVHomeView: View {
                                 suppressFocusAnimations: suppressReturnFocusAnimations,
                                 onInitialFocusRequested: { didRequestInitialCardFocus = true },
                                 onFocus: { meta in
+                                    focusWork.upwardFocusTask?.cancel()
                                     recordFocusTransition()
                                     let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
                                     acknowledgeNativeProfileCardFocus(cardKey)
@@ -10789,6 +10812,7 @@ struct TVHomeView: View {
                                 showAddonName: catalogAddonNames,
                                 onInitialFocusRequested: { didRequestInitialCardFocus = true },
                                 onFocus: { meta in
+                                    focusWork.upwardFocusTask?.cancel()
                                     let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
                                     acknowledgeNativeProfileCardFocus(cardKey)
                                     acknowledgeNativeOverlayFocusRestore(for: cardKey)
@@ -10818,6 +10842,7 @@ struct TVHomeView: View {
                                 onLongPress: onLongPressCard,
                                 onRefreshCatalog: { refreshHomeSection(sectionId: section.id) },
                                 onSeeAllFocus: {
+                                    focusWork.upwardFocusTask?.cancel()
                                     let cardKey = "\(section.id)\u{1}\(TVHomeGridLayout.seeAllID)"
                                     acknowledgeNativeProfileCardFocus(cardKey)
                                     focusedRowIndex = index
@@ -12503,6 +12528,122 @@ struct TVHomeView: View {
             store.lastFocusedCardID = targetCardKey
             setFocusedCardID(targetCardKey)
         }
+    }
+
+    /// Blocks a rapid Up press in TV App from leaping over unbuilt `LazyVStack` rows straight to
+    /// the always-mounted hero slideshow, stepping to the previous content row instead.
+    private func handleBlockedGridHeroUpwardEntry(
+        sections: [TVHomeSection],
+        using proxy: ScrollViewProxy
+    ) {
+        guard TVAppHome.isActive(homeLayout),
+              isActive,
+              !isFullScreenOverlayPresented,
+              !isGridHeroFocused,
+              focusWork.restoringOverlayCardID == nil,
+              let currentSectionID = focusedSectionId,
+              let previousIndex = TVGridHeroUpwardEntry.previousRowIndex(
+                from: currentSectionID,
+                in: sections
+              )
+        else { return }
+
+        let expectedCardID = focusedCardID
+        focusWork.upwardFocusTask?.cancel()
+        focusWork.upwardFocusTask = Task { @MainActor in
+            defer { self.focusWork.upwardFocusTask = nil }
+            await Task.yield()
+            guard !Task.isCancelled,
+                  self.isActive,
+                  !self.isFullScreenOverlayPresented,
+                  !self.isGridHeroFocused,
+                  self.focusWork.restoringOverlayCardID == nil,
+                  self.focusedSectionId == currentSectionID,
+                  self.focusedCardID == expectedCardID
+            else { return }
+
+            await self.moveFocusToPreviousGridRow(
+                to: previousIndex,
+                expectedCardID: expectedCardID,
+                in: sections,
+                using: proxy
+            )
+        }
+    }
+
+    private func moveFocusToPreviousGridRow(
+        to previousIndex: Int,
+        expectedCardID: String?,
+        in sections: [TVHomeSection],
+        using proxy: ScrollViewProxy
+    ) async {
+        guard sections.indices.contains(previousIndex) else { return }
+        let previousSection = sections[previousIndex]
+        let savedIndex = rowScrollStore.index(for: previousSection.id)
+
+        let targetCardKey: String?
+        if !previousSection.collectionFolders.isEmpty {
+            let folderIndex = min(max(savedIndex, 0), previousSection.collectionFolders.count - 1)
+            let folder = previousSection.collectionFolders[folderIndex]
+            targetCardKey = TVHomeCardIdentity.folderKey(
+                rowID: previousSection.id,
+                folder: folder
+            )
+            settleFolderFocus(folder, in: previousSection.id)
+        } else if !previousSection.items.isEmpty {
+            let isGridCatalog = isGridLayout
+                && previousSection.collectionFolders.isEmpty
+                && previousSection.id != TVHomeSection.continueWatchingId
+                && previousSection.id != TVHomeSection.upcomingId
+                && previousSection.id != TVHomeSection.calendarTodayId
+            let itemLimit = isGridCatalog
+                ? min(
+                    previousSection.items.count,
+                    TVHomeGridLayout.previewItemCount(rows: gridRows, itemsPerRow: gridItemsPerRow)
+                )
+                : previousSection.items.count
+            guard itemLimit > 0 else { return }
+            let itemIndex = min(max(savedIndex, 0), itemLimit - 1)
+            let item = previousSection.items[itemIndex]
+            targetCardKey = TVHomeCardIdentity.key(
+                rowID: previousSection.id,
+                item: item
+            )
+            settleCatalogFocus(on: item, in: previousSection.id)
+        } else {
+            targetCardKey = nil
+        }
+
+        focusedSectionId = previousSection.id
+        focusedRowIndex = previousIndex
+        recordFocusTransition()
+
+        let animation = (isFastScrolling || fastNavigation)
+            ? TVHomeLayout.fastVerticalScrollAnimation
+            : TVHomeLayout.verticalScrollAnimation
+        scrollGridPage(
+            proxy,
+            to: previousSection.id,
+            anchor: gridFocusedRowAnchor,
+            animation: animation
+        )
+
+        guard let targetCardKey else { return }
+        store.lastFocusedCardID = targetCardKey
+        setFocusedCardID(targetCardKey)
+
+        // If `previousSection` had been dropped by `LazyVStack`, its card may not exist yet
+        // on the frame `scrollTo` is issued; retry once after layout catches up.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        guard !Task.isCancelled,
+              self.isActive,
+              !self.isFullScreenOverlayPresented,
+              !self.isGridHeroFocused,
+              self.focusWork.restoringOverlayCardID == nil,
+              self.focusedSectionId == previousSection.id,
+              self.focusedCardID == expectedCardID || self.focusedCardID == nil
+        else { return }
+        self.setFocusedCardID(targetCardKey)
     }
 
     private func isHomeRowMaterialized(at index: Int, id: String) -> Bool {
@@ -20065,22 +20206,30 @@ private struct GridHeroActionFocusBoundary<Content: View>: UIViewControllerRepre
     private let content: Content
     private let shouldConsumeArrow: (GridHeroArrow) -> Bool
     private let onArrowPress: (GridHeroArrow) -> Void
+    private let shouldAllowUpwardEntry: () -> Bool
+    private let onBlockedUpwardEntry: (() -> Void)?
 
     init(
         shouldConsumeArrow: @escaping (GridHeroArrow) -> Bool,
         onArrowPress: @escaping (GridHeroArrow) -> Void,
+        shouldAllowUpwardEntry: @escaping () -> Bool = { true },
+        onBlockedUpwardEntry: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.content = content()
         self.shouldConsumeArrow = shouldConsumeArrow
         self.onArrowPress = onArrowPress
+        self.shouldAllowUpwardEntry = shouldAllowUpwardEntry
+        self.onBlockedUpwardEntry = onBlockedUpwardEntry
     }
 
     func makeUIViewController(context: Context) -> GridHeroActionHostingController<Content> {
         GridHeroActionHostingController(
             rootView: content,
             shouldConsumeArrow: shouldConsumeArrow,
-            onArrowPress: onArrowPress
+            onArrowPress: onArrowPress,
+            shouldAllowUpwardEntry: shouldAllowUpwardEntry,
+            onBlockedUpwardEntry: onBlockedUpwardEntry
         )
     }
 
@@ -20091,7 +20240,9 @@ private struct GridHeroActionFocusBoundary<Content: View>: UIViewControllerRepre
         controller.update(
             rootView: content,
             shouldConsumeArrow: shouldConsumeArrow,
-            onArrowPress: onArrowPress
+            onArrowPress: onArrowPress,
+            shouldAllowUpwardEntry: shouldAllowUpwardEntry,
+            onBlockedUpwardEntry: onBlockedUpwardEntry
         )
     }
 
@@ -20110,6 +20261,8 @@ private struct GridHeroActionFocusBoundary<Content: View>: UIViewControllerRepre
 private final class GridHeroActionHostingController<Content: View>: UIHostingController<Content>, UIGestureRecognizerDelegate {
     private var shouldConsumeArrow: (GridHeroArrow) -> Bool
     private var onArrowPress: (GridHeroArrow) -> Void
+    private var shouldAllowUpwardEntry: () -> Bool
+    private var onBlockedUpwardEntry: (() -> Void)?
     private var consumingArrowPress: GridHeroArrow?
     private let directionalPressTarget = GridHeroDirectionalPressTarget()
     private var leftEdgePressRecognizer: UITapGestureRecognizer?
@@ -20118,10 +20271,14 @@ private final class GridHeroActionHostingController<Content: View>: UIHostingCon
     init(
         rootView: Content,
         shouldConsumeArrow: @escaping (GridHeroArrow) -> Bool,
-        onArrowPress: @escaping (GridHeroArrow) -> Void
+        onArrowPress: @escaping (GridHeroArrow) -> Void,
+        shouldAllowUpwardEntry: @escaping () -> Bool = { true },
+        onBlockedUpwardEntry: (() -> Void)? = nil
     ) {
         self.shouldConsumeArrow = shouldConsumeArrow
         self.onArrowPress = onArrowPress
+        self.shouldAllowUpwardEntry = shouldAllowUpwardEntry
+        self.onBlockedUpwardEntry = onBlockedUpwardEntry
         super.init(rootView: rootView)
     }
 
@@ -20148,10 +20305,14 @@ private final class GridHeroActionHostingController<Content: View>: UIHostingCon
     func update(
         rootView: Content,
         shouldConsumeArrow: @escaping (GridHeroArrow) -> Bool,
-        onArrowPress: @escaping (GridHeroArrow) -> Void
+        onArrowPress: @escaping (GridHeroArrow) -> Void,
+        shouldAllowUpwardEntry: @escaping () -> Bool = { true },
+        onBlockedUpwardEntry: (() -> Void)? = nil
     ) {
         self.shouldConsumeArrow = shouldConsumeArrow
         self.onArrowPress = onArrowPress
+        self.shouldAllowUpwardEntry = shouldAllowUpwardEntry
+        self.onBlockedUpwardEntry = onBlockedUpwardEntry
         self.rootView = rootView
     }
 
@@ -20167,6 +20328,11 @@ private final class GridHeroActionHostingController<Content: View>: UIHostingCon
         let isLeftExit = context.focusHeading.contains(.left)
         let isRightExit = context.focusHeading.contains(.right) && shouldConsumeArrow(.right)
         if (isLeftExit || isRightExit), previousIsHosted, !nextIsHosted {
+            return false
+        }
+        let isUpwardEntry = context.focusHeading.contains(.up) && !previousIsHosted && nextIsHosted
+        if isUpwardEntry, !shouldAllowUpwardEntry() {
+            onBlockedUpwardEntry?()
             return false
         }
         return super.shouldUpdateFocus(in: context)
@@ -20326,6 +20492,119 @@ private final class GridHeroActionHostingController<Content: View>: UIHostingCon
 }
 #endif
 
+/// How TV App's hero buttons look and move, after the Apple TV app's. The sizes come from
+/// screenshots of both apps on the same Apple TV at the same scale, the timings from recordings
+/// of the Apple TV app stepped through frame by frame.
+enum TVAppHeroButtonLook {
+    enum Kind {
+        /// Play, or what the title's next step is called.
+        case main
+        /// Add to library, and details.
+        case round
+        /// Next title.
+        case chevron
+    }
+
+    /// Every button is this tall, and the round ones this wide.
+    static let side: CGFloat = 64
+    /// The main button with a short name such as "Play" is 220 points wide in the Apple TV app.
+    static let mainMinWidth: CGFloat = 220
+    /// The glyph changes colour within about 0.05 s either way, so a button losing focus shows
+    /// a white glyph on its fading fill, not a grey one on grey.
+    static let glyphColourDuration: Double = 0.05
+    /// A button taking focus grows, and the chevron slides out, on a spring of this response.
+    static let moveInResponse: Double = 0.35
+
+    /// Only the main button has a name, and it keeps it while another button has focus.
+    static func showsTitle(_ kind: Kind) -> Bool { kind == .main }
+
+    /// Font size of the button's glyph. The chevron is drawn larger than the + and the info.
+    static func glyphSize(_ kind: Kind) -> CGFloat {
+        switch kind {
+        case .main: return 30
+        case .round: return 28.5
+        case .chevron: return 31
+        }
+    }
+
+    /// How much the button grows with focus. The main one goes from 220 to about 230 points.
+    static func focusScale(_ kind: Kind) -> CGFloat { kind == .main ? 1.06 : 1.15 }
+
+    /// The chevron has no glass until it has focus.
+    static func hasGlassAtRest(_ kind: Kind) -> Bool { kind != .chevron }
+
+    /// At rest the bare chevron sits this far toward the button before it. Its circle appears
+    /// there and the two slide out together.
+    static func restOffset(_ kind: Kind, isFocused: Bool) -> CGFloat {
+        kind == .chevron && !isFocused ? -12 : 0
+    }
+
+    /// A button taking focus fills in about 0.1 s. One losing focus fades back over 0.5 s: on an
+    /// Apple TV the Apple TV app's fill is still a quarter there after 0.25 s.
+    static func fillDuration(isFilled: Bool) -> Double { isFilled ? 0.1 : 0.5 }
+
+    /// The button's size and place: a soft spring in, and an ease out as long as the fade.
+    static func moveAnimation(isFocused: Bool) -> Animation {
+        isFocused
+            ? .spring(response: moveInResponse, dampingFraction: 0.85)
+            : .easeOut(duration: fillDuration(isFilled: false))
+    }
+}
+
+/// A hero button in the TV App layout: the Apple TV app's 64 point buttons. Only the focused
+/// one is filled.
+private struct TVAppHeroButtonLabel: View {
+    let systemName: String
+    var title = ""
+    let kind: TVAppHeroButtonLook.Kind
+    let isFocused: Bool
+
+    private var showsTitle: Bool { TVAppHeroButtonLook.showsTitle(kind) }
+    private var hasGlassAtRest: Bool { TVAppHeroButtonLook.hasGlassAtRest(kind) }
+
+    var body: some View {
+        let side = TVAppHeroButtonLook.side
+        HStack(spacing: showsTitle ? 12 : 0) {
+            Image(systemName: systemName)
+                .font(.system(size: TVAppHeroButtonLook.glyphSize(kind), weight: .bold))
+                .accessibilityHidden(true)
+            if showsTitle {
+                Text(title)
+                    .font(.appFont(size: 28, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundColor(isFocused ? .black : .white)
+        .animation(.linear(duration: TVAppHeroButtonLook.glyphColourDuration), value: isFocused)
+        .padding(.horizontal, showsTitle ? 30 : 0)
+        .frame(minWidth: showsTitle ? TVAppHeroButtonLook.mainMinWidth : side, maxWidth: showsTitle ? nil : side, minHeight: side)
+        .frame(height: side)
+        // The Apple TV app's resting glass is nearly black and doesn't lighten the art.
+        .background(Color.black.opacity(hasGlassAtRest && !isFocused ? 0.5 : 0), in: Capsule())
+        .clipShape(Capsule())
+        .modifier(TvDetailsActionBackground(
+            filled: isFocused,
+            glassAtRest: hasGlassAtRest,
+            // The Apple TV app's focused main button is light grey; its round ones are white.
+            fill: kind == .main ? Color(white: 0.9) : .white
+        ))
+        .overlay {
+            // The faint rim of the Apple TV app's resting glass.
+            if hasGlassAtRest {
+                Capsule()
+                    .strokeBorder(Color.white.opacity(isFocused ? 0 : 0.1), lineWidth: 1.5)
+            }
+        }
+        // The fill and the glass change on their own short curve. The button's size and place,
+        // set outside this label, move on a slower one.
+        .animation(.easeOut(duration: TVAppHeroButtonLook.fillDuration(isFilled: isFocused)), value: isFocused)
+        .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: isFocused ? 18 : 0, y: isFocused ? 8 : 0)
+        .offset(x: TVAppHeroButtonLook.restOffset(kind, isFocused: isFocused))
+    }
+}
+
 private struct TvHeroActionButtonStyle: ButtonStyle {
     var onNativeFocusChange: ((Bool) -> Void)? = nil
 
@@ -20439,6 +20718,8 @@ private struct TVGridHeroSlideshowView: View {
     /// Home changes it with the animation of the page scroll it goes with, so the art's edge
     /// and the dots move with the page.
     var holdsPage: Bool = true
+    var shouldAllowUpwardEntry: () -> Bool = { true }
+    var onBlockedUpwardEntry: (() -> Void)? = nil
     var onFocusChange: ((Bool) -> Void)? = nil
     let onSelect: (NuvioMeta) -> Void
 
@@ -21081,7 +21362,9 @@ private struct TVGridHeroSlideshowView: View {
                         setIndex((index + 1) % items.count)
                         focusedTarget = .next
                     }
-                }
+                },
+                shouldAllowUpwardEntry: shouldAllowUpwardEntry,
+                onBlockedUpwardEntry: onBlockedUpwardEntry
             ) {
                 heroActionButtons(item, playTarget: currentPlayTarget)
             }
@@ -21193,26 +21476,35 @@ private struct TVGridHeroSlideshowView: View {
             Button {
                 onPlay(item)
             } label: {
-                HStack(spacing: 16) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 30, weight: .bold))
-                        .accessibilityHidden(true)
+                if appleLayout {
+                    TVAppHeroButtonLabel(
+                        systemName: "play.fill",
+                        title: playTarget?.label ?? L10n.string("action_play", fallback: "Play"),
+                        kind: .main,
+                        isFocused: focusedTarget == .play
+                    )
+                } else {
+                    HStack(spacing: 16) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 30, weight: .bold))
+                            .accessibilityHidden(true)
 
-                    Text(playTarget?.label ?? L10n.string("action_play", fallback: "Play"))
-                        .font(.appFont(size: 32, weight: .medium))
-                        .lineLimit(1)
-                        .accessibilityHidden(true)
+                        Text(playTarget?.label ?? L10n.string("action_play", fallback: "Play"))
+                            .font(.appFont(size: 32, weight: .medium))
+                            .lineLimit(1)
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 44)
+                    .frame(minWidth: 228, minHeight: 98)
+                    .frame(height: 98)
+                    .modifier(TvDetailsGlassBackground(filled: true, shape: Capsule()))
+                    .shadow(
+                        color: .black.opacity(focusedTarget == .play ? 0.35 : 0.18),
+                        radius: focusedTarget == .play ? 18 : 7,
+                        y: 8
+                    )
                 }
-                .foregroundColor(.black)
-                .padding(.horizontal, 44)
-                .frame(minWidth: 228, minHeight: 98)
-                .frame(height: 98)
-                .modifier(TvDetailsGlassBackground(filled: true, shape: Capsule()))
-                .shadow(
-                    color: .black.opacity(focusedTarget == .play ? 0.35 : 0.18),
-                    radius: focusedTarget == .play ? 18 : 7,
-                    y: 8
-                )
             }
             .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
                 nativeFocusTracker.update(target: .play, isFocused: isFocused)
@@ -21220,8 +21512,8 @@ private struct TVGridHeroSlideshowView: View {
             .disabled(playTarget?.isPlayable == false)
             .focused($focusedTarget, equals: .play)
             .focusEffectDisabledIfAvailable()
-            .scaleEffect(focusedTarget == .play ? 1.08 : 1)
-            .animation(.easeOut(duration: 0.14), value: focusedTarget == .play)
+            .scaleEffect(focusedTarget == .play ? heroFocusScale(.main) : 1)
+            .animation(heroButtonAnimation(isFocused: focusedTarget == .play), value: focusedTarget == .play)
             .overlay(alignment: .leading) {
                 // Invisible leading focus trap: catches Left press on Play to navigate to previous slide without shifting button layout
                 if items.count > 1 {
@@ -21239,71 +21531,96 @@ private struct TVGridHeroSlideshowView: View {
             Button {
                 toggleLibraryAction(for: item)
             } label: {
-                Image(systemName: isInLibraryCache ? "checkmark" : "plus")
-                    .font(.system(size: 36, weight: .bold))
-                    .foregroundColor(focusedTarget == .watchlist ? .black : .white)
-                    .frame(width: 98, height: 98)
-                    .modifier(TvDetailsGlassBackground(filled: focusedTarget == .watchlist, shape: Capsule()))
-                    .shadow(
-                        color: .black.opacity(focusedTarget == .watchlist ? 0.35 : 0.18),
-                        radius: focusedTarget == .watchlist ? 18 : 7,
-                        y: 8
+                if appleLayout {
+                    TVAppHeroButtonLabel(
+                        systemName: isInLibraryCache ? "checkmark" : "plus",
+                        kind: .round,
+                        isFocused: focusedTarget == .watchlist
                     )
+                } else {
+                    Image(systemName: isInLibraryCache ? "checkmark" : "plus")
+                        .font(.system(size: 36, weight: .bold))
+                        .foregroundColor(focusedTarget == .watchlist ? .black : .white)
+                        .frame(width: 98, height: 98)
+                        .modifier(TvDetailsGlassBackground(filled: focusedTarget == .watchlist, shape: Capsule()))
+                        .shadow(
+                            color: .black.opacity(focusedTarget == .watchlist ? 0.35 : 0.18),
+                            radius: focusedTarget == .watchlist ? 18 : 7,
+                            y: 8
+                        )
+                }
             }
             .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
                 nativeFocusTracker.update(target: .watchlist, isFocused: isFocused)
             }))
             .focused($focusedTarget, equals: .watchlist)
             .focusEffectDisabledIfAvailable()
-            .scaleEffect(focusedTarget == .watchlist ? 1.08 : 1)
-            .animation(.easeOut(duration: 0.14), value: focusedTarget == .watchlist)
+            .scaleEffect(focusedTarget == .watchlist ? heroFocusScale(.round) : 1)
+            .animation(heroButtonAnimation(isFocused: focusedTarget == .watchlist), value: focusedTarget == .watchlist)
 
             // Details / Info Button (ℹ)
             Button {
                 onSelect(item)
             } label: {
-                Image(systemName: "info")
-                    .font(.system(size: 36, weight: .bold))
-                    .foregroundColor(focusedTarget == .info ? .black : .white)
-                    .frame(width: 98, height: 98)
-                    .modifier(TvDetailsGlassBackground(filled: focusedTarget == .info, shape: Capsule()))
-                    .shadow(
-                        color: .black.opacity(focusedTarget == .info ? 0.35 : 0.18),
-                        radius: focusedTarget == .info ? 18 : 7,
-                        y: 8
+                if appleLayout {
+                    // The Apple TV app's "i" in a ring.
+                    TVAppHeroButtonLabel(
+                        systemName: "info.circle",
+                        kind: .round,
+                        isFocused: focusedTarget == .info
                     )
+                } else {
+                    Image(systemName: "info")
+                        .font(.system(size: 36, weight: .bold))
+                        .foregroundColor(focusedTarget == .info ? .black : .white)
+                        .frame(width: 98, height: 98)
+                        .modifier(TvDetailsGlassBackground(filled: focusedTarget == .info, shape: Capsule()))
+                        .shadow(
+                            color: .black.opacity(focusedTarget == .info ? 0.35 : 0.18),
+                            radius: focusedTarget == .info ? 18 : 7,
+                            y: 8
+                        )
+                }
             }
             .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
                 nativeFocusTracker.update(target: .info, isFocused: isFocused)
             }))
             .focused($focusedTarget, equals: .info)
             .focusEffectDisabledIfAvailable()
-            .scaleEffect(focusedTarget == .info ? 1.08 : 1)
-            .animation(.easeOut(duration: 0.14), value: focusedTarget == .info)
+            .scaleEffect(focusedTarget == .info ? heroFocusScale(.round) : 1)
+            .animation(heroButtonAnimation(isFocused: focusedTarget == .info), value: focusedTarget == .info)
 
             // Next Slide Button (>)
             if items.count > 1 {
                 Button {
                     setIndex((index + 1) % items.count)
                 } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 32, weight: .bold))
-                        .foregroundColor(focusedTarget == .next ? .black : .white)
-                        .frame(width: 98, height: 98)
-                        .modifier(TvDetailsGlassBackground(filled: focusedTarget == .next, shape: Capsule()))
-                        .shadow(
-                            color: .black.opacity(focusedTarget == .next ? 0.35 : 0.18),
-                            radius: focusedTarget == .next ? 18 : 7,
-                            y: 8
+                    if appleLayout {
+                        TVAppHeroButtonLabel(
+                            systemName: "chevron.right",
+                            kind: .chevron,
+                            isFocused: focusedTarget == .next
                         )
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 32, weight: .bold))
+                            .foregroundColor(focusedTarget == .next ? .black : .white)
+                            .frame(width: 98, height: 98)
+                            .modifier(TvDetailsGlassBackground(filled: focusedTarget == .next, shape: Capsule()))
+                            .shadow(
+                                color: .black.opacity(focusedTarget == .next ? 0.35 : 0.18),
+                                radius: focusedTarget == .next ? 18 : 7,
+                                y: 8
+                            )
+                    }
                 }
                 .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
                     nativeFocusTracker.update(target: .next, isFocused: isFocused)
                 }))
                 .focused($focusedTarget, equals: .next)
                 .focusEffectDisabledIfAvailable()
-                .scaleEffect(focusedTarget == .next ? 1.08 : 1)
-                .animation(.easeOut(duration: 0.14), value: focusedTarget == .next)
+                .scaleEffect(focusedTarget == .next ? heroFocusScale(.chevron) : 1)
+                .animation(heroButtonAnimation(isFocused: focusedTarget == .next), value: focusedTarget == .next)
                 .overlay(alignment: .trailing) {
                     // Invisible trailing focus trap: catches Right press on Next button to advance slide
                     Color.clear
@@ -21317,6 +21634,16 @@ private struct TVGridHeroSlideshowView: View {
             }
         }
         .focusSection()
+    }
+
+    /// How much a focused hero button grows. TV App follows the Apple TV app.
+    private func heroFocusScale(_ kind: TVAppHeroButtonLook.Kind) -> CGFloat {
+        appleLayout ? TVAppHeroButtonLook.focusScale(kind) : 1.08
+    }
+
+    /// The animation of a hero button's size and place as focus comes and goes.
+    private func heroButtonAnimation(isFocused: Bool) -> Animation {
+        appleLayout ? TVAppHeroButtonLook.moveAnimation(isFocused: isFocused) : .easeOut(duration: 0.14)
     }
 
     private func heroSubtitleText(_ item: NuvioMeta) -> String? {

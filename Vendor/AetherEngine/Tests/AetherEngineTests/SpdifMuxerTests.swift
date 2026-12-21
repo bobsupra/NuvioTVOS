@@ -1,7 +1,9 @@
 import Testing
 import Foundation
 @testable import AetherEngine
+import AetherLibavformat
 import AetherLibavcodec
+import AetherLibavutil
 import CoreMedia
 
 /// Local-only, like the other media suites: the inputs and `ffmpeg -c copy -f spdif` output live under
@@ -292,5 +294,134 @@ struct SpdifMuxerTests {
         #expect(!options.audioBitstreamPassthroughLossless, "DTS-HD is not in, so the old lossless switch reads off")
         options.audioBitstreamPassthrough = false
         #expect(options.audioBitstreamPassthroughCodecs.isEmpty)
+    }
+}
+
+@Suite("TrueHD MAT continuity across input_timing swings")
+struct TrueHDMATContinuityTests {
+
+    private func makeTrueHDStream() throws -> (UnsafeMutablePointer<AVFormatContext>, UnsafeMutablePointer<AVStream>) {
+        let ctx = try #require(avformat_alloc_context())
+        let stream = try #require(avformat_new_stream(ctx, nil))
+        stream.pointee.time_base = AVRational(num: 1, den: 48_000)
+        stream.pointee.codecpar.pointee.codec_type = AVMEDIA_TYPE_AUDIO
+        stream.pointee.codecpar.pointee.codec_id = AV_CODEC_ID_TRUEHD
+        stream.pointee.codecpar.pointee.sample_rate = 48_000
+        return (ctx, stream)
+    }
+
+    private func makeTrueHDPacket(size: Int, inputTiming: UInt16, pts: Int64, majorSync: Bool) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: size)
+        bytes[2] = UInt8(inputTiming >> 8)
+        bytes[3] = UInt8(inputTiming & 0xFF)
+        if majorSync {
+            bytes[4] = 0xF8
+            bytes[5] = 0x72
+            bytes[6] = 0x6F
+            bytes[7] = 0xBA
+            bytes[8] = 0x00 // ratebits = 0 => 48 kHz, 40 samples/frame
+        }
+        return bytes
+    }
+
+    @Test("TrueHD stays contiguous across an 8.3 ms Atmos peak input_timing swing without overwriting or inserting zeros")
+    func trueHDPeakSwingStaysContiguous() throws {
+        let (ctx, stream) = try makeTrueHDStream()
+        defer { avformat_free_context(ctx) }
+        let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: .trueHD)
+
+        var emitted: [(start: Int64, frames: Int)] = []
+        var inputTiming: UInt16 = 0
+
+        // First two packets lack major sync (mid-stream seek landing) and must be skipped cleanly.
+        for pre in 0..<2 {
+            var raw = makeTrueHDPacket(size: 600, inputTiming: inputTiming, pts: Int64(pre * 40), majorSync: false)
+            raw.withUnsafeMutableBytes { buf in
+                var pkt = AVPacket()
+                pkt.data = buf.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                pkt.size = Int32(buf.count)
+                pkt.pts = Int64(pre * 40)
+                pkt.dts = pkt.pts
+                let buffers = producer.decode(packet: &pkt)
+                #expect(buffers.isEmpty)
+            }
+            inputTiming &+= 40
+        }
+
+        // Feed 1200 AUs (1.0 s): baseline -> 83 ms peak (+8.3 ms FIFO swing) -> 83 ms refill (back to 0).
+        for i in 0..<1200 {
+            let auBytes: Int
+            let deltaT: UInt16
+            if (300..<400).contains(i) {
+                auBytes = 1900
+                deltaT = 44
+            } else if (450..<550).contains(i) {
+                auBytes = 500
+                deltaT = 36
+            } else {
+                auBytes = 600
+                deltaT = 40
+            }
+            if i > 0 { inputTiming &+= deltaT }
+            let pts = Int64((i + 2) * 40)
+            var raw = makeTrueHDPacket(size: auBytes, inputTiming: inputTiming, pts: pts, majorSync: i == 0)
+            raw.withUnsafeMutableBytes { buf in
+                var pkt = AVPacket()
+                pkt.data = buf.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                pkt.size = Int32(buf.count)
+                pkt.pts = pts
+                pkt.dts = pts
+                for buffer in producer.decode(packet: &pkt) {
+                    emitted.append((CMSampleBufferGetPresentationTimeStamp(buffer).value,
+                                    CMSampleBufferGetNumSamples(buffer)))
+                }
+            }
+        }
+
+        #expect(emitted.count >= 45)
+        for (a, b) in zip(emitted, emitted.dropFirst()) {
+            #expect(a.frames == 3840)
+            #expect(a.start + Int64(a.frames) == b.start,
+                    "MAT continuity broken: prev end \(a.start + Int64(a.frames)) != next start \(b.start)")
+        }
+    }
+
+    @Test("TrueHD re-anchors on a true > 250 ms container cut while non-TrueHD keeps 5 ms tolerance")
+    func toleranceByCodecAndRealCut() throws {
+        #expect(SoftwareBitstreamPassthrough.contiguousToleranceFrames(for: .ac3, outputSampleRate: 48_000) == 240)
+        #expect(SoftwareBitstreamPassthrough.contiguousToleranceFrames(for: .eac3, outputSampleRate: 192_000) == 960)
+        #expect(SoftwareBitstreamPassthrough.contiguousToleranceFrames(for: .dtsHDHighBitRate, outputSampleRate: 192_000) == 960)
+        #expect(SoftwareBitstreamPassthrough.contiguousToleranceFrames(for: .trueHD, outputSampleRate: 192_000) == 48_000)
+
+        let (ctx, stream) = try makeTrueHDStream()
+        defer { avformat_free_context(ctx) }
+        let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: .trueHD)
+
+        var emitted: [(start: Int64, frames: Int)] = []
+        var inputTiming: UInt16 = 0
+        for i in 0..<120 {
+            if i > 0 { inputTiming &+= 40 }
+            // Insert a 500 ms container PTS jump at AU 60.
+            let jumpTicks: Int64 = i >= 60 ? 24_000 : 0
+            let pts = Int64(i * 40) + jumpTicks
+            var raw = makeTrueHDPacket(size: 600, inputTiming: inputTiming, pts: pts, majorSync: i == 0)
+            raw.withUnsafeMutableBytes { buf in
+                var pkt = AVPacket()
+                pkt.data = buf.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                pkt.size = Int32(buf.count)
+                pkt.pts = pts
+                pkt.dts = pts
+                for buffer in producer.decode(packet: &pkt) {
+                    emitted.append((CMSampleBufferGetPresentationTimeStamp(buffer).value,
+                                    CMSampleBufferGetNumSamples(buffer)))
+                }
+            }
+        }
+        #expect(emitted.count >= 4)
+        let jumps = zip(emitted, emitted.dropFirst()).filter { $0.0.start + Int64($0.0.frames) != $0.1.start }
+        #expect(jumps.count == 1)
+        if let jump = jumps.first {
+            #expect(jump.1.start - (jump.0.start + Int64(jump.0.frames)) > 48_000)
+        }
     }
 }

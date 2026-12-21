@@ -11350,8 +11350,10 @@ resumeOverride: selection.resumePosition,
     private func scheduleAudioSessionDeactivation() {
         let generation = loadGeneration
         audioSessionDeactivationTask = enqueueAudioSessionTransition { [weak self] in
-            guard let self else { return }
-            guard !Task.isCancelled, await self.loadGeneration == generation else { return }
+            guard !Task.isCancelled else { return }
+            if let self {
+                guard await self.loadGeneration == generation else { return }
+            }
             guard await Self.releaseStillWanted(coordinatorIsEmpty: SharedOutputCoordinator.shared.isEmpty) else {
                 EngineLog.emit("[SharedOutput] release dropped: another engine joined before it ran", category: .engine)
                 return
