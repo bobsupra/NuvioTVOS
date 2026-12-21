@@ -302,6 +302,11 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     /// only from the ingest task's ordered commit path.
     private var streamInitSection: (section: HLSInitSection, bytes: Data)?
 
+    /// Set when the initial playlist fetch on an engine-managed live HLS ingest is already
+    /// finished (`#EXT-X-ENDLIST` or `#EXT-X-PLAYLIST-TYPE:VOD`), so the engine reroutes to
+    /// `nativeRemoteHLS` as VOD instead of joining at the live edge. Guarded by `startLock`.
+    private var _endedOnInitialJoin = false
+
     /// Set when the ingest ended at a segment whose init section changed (or whose carriage did): the
     /// media sequence of that segment, where a fresh reader picks up. Guarded by `startLock`.
     private var _carriageSeamSequence: Int?
@@ -312,6 +317,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     public var terminalError: HLSIngestError? {
         // Keep the public terminal-state contract; the engine consumes the original cause below.
         terminalFailure.map { ($0 as? HLSIngestError) ?? .playlistUnreachable(status: -1) }
+    }
+
+    var endedOnInitialJoin: Bool {
+        startLock.withLock { _endedOnInitialJoin }
     }
 
     var terminalFailure: Error? {
@@ -829,6 +838,26 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                         _upstreamTargetDuration = media.targetDuration
                     }
                 }
+                // A batch a companion stepped over whole (AE#1221) delivered nothing, so the next one
+                // is the join: its first segment is where the stream really starts.
+                let isJoin = !sniffedFirstSegment
+                if role == .mainVideo,
+                   isJoin,
+                   allowsNativeFallback,
+                   followsSessionHeaders,
+                   !media.segments.isEmpty,
+                   media.hasEndList || media.playlistType == .vod {
+                    EngineLog.emit(
+                        "[HLSIngest] playlist is already finished on initial join "
+                        + "(hasEndList=\(media.hasEndList), playlistType=\(media.playlistType.map { "\($0)" } ?? "nil")); "
+                        + "rerouting to nativeRemoteHLS as VOD",
+                        category: .engine
+                    )
+                    startLock.withLock { _endedOnInitialJoin = true }
+                    closeCompanionOnTerminalFailure()
+                    fifo.finish()
+                    return
+                }
                 if media.hasUnsupportedEncryption { throw HLSIngestError.encryptedNotSupported }
                 if let invalidMap = media.invalidMap { throw invalidMap }
                 if media.isEncrypted, !loggedEncryptedDirectPlay {
@@ -847,9 +876,6 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 let servedSegment = media.segments.last?.duration ?? media.targetDuration
                 refreshInterval = min(6, max(1, min(servedSegment, media.targetDuration) / 2))
 
-                // A batch a companion stepped over whole (AE#1221) delivered nothing, so the next one
-                // is the join: its first segment is where the stream really starts.
-                let isJoin = !sniffedFirstSegment
                 let fresh = tracker.newSegments(in: media)
                 if tracker.stallCount > transport.deadlines.stalledRefreshes { throw HLSIngestError.ingestStalled }
                 if pacer != nil, !fresh.isEmpty, tracker.lastBatchRejoinedAtEdge {

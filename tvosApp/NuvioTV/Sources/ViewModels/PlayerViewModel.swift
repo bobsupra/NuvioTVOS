@@ -1803,9 +1803,21 @@ class PlayerViewModel: ObservableObject {
         }
     }
 
+    private static func isExplicitLiveChannel(meta: NuvioMeta) -> Bool {
+        if IPTVLivePlaybackBridge.shared.isActive { return true }
+        switch meta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "channel", "channels", "iptv", "livetv", "live-tv", "live_tv", "radio":
+            return true
+        default:
+            break
+        }
+        let lowerId = meta.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lowerId.hasPrefix("iptv:") || lowerId.hasPrefix("channel:")
+    }
+
     static func isLiveStream(meta: NuvioMeta, url: URL?) -> Bool {
         let lowerId = meta.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lowerId.hasPrefix("catchup:") { return false }
+        if lowerId.hasPrefix("catchup:") || lowerId.hasPrefix("recap:") { return false }
         if isLiveContentType(meta.type) { return true }
         let typeLower = meta.type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let id = lowerId
@@ -4067,7 +4079,10 @@ class PlayerViewModel: ObservableObject {
 
     private func updatePlaybackDebugHUD(from controller: PlaybackEngineControlling, force: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
-        let backendChanged = playbackDebugHUDBackend != activeEngineKind
+        let enabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
+        // The backend is recorded only once the HUD has shown for it, so with the HUD off it
+        // always reads as changed: that skipped the cadence and ran this on every 4 Hz tick.
+        let backendChanged = enabled && playbackDebugHUDBackend != activeEngineKind
         // One 1s cadence drives both the always-on speed sampler and the visible HUD, so the graph
         // holds the last 5 minutes of real samples whether or not the overlay is open.
         if !force && !backendChanged {
@@ -4077,9 +4092,11 @@ class PlayerViewModel: ObservableObject {
         }
         lastPlaybackDebugHUDRefreshUptime = now
 
-        let enabled = ProfileSettings.current.bool(forKey: SettingsKey.playbackDebug)
         let wasEnabled = isPlaybackDebugEnabled
-        isPlaybackDebugEnabled = enabled
+        // A published value announces a change on every set; this one invalidated the whole
+        // player view, 20 to 30 ms of SwiftUI work on an Apple TV's efficiency cores, longer
+        // than a refresh, so the subtitle signs skipped refreshes.
+        if isPlaybackDebugEnabled != enabled { isPlaybackDebugEnabled = enabled }
 
         var info = controller.playbackDebugInfo
         enrichDebugInfoWithSource(&info)
@@ -4513,12 +4530,18 @@ class PlayerViewModel: ObservableObject {
         UsenetEngineManager.shared.reportDuration(rawDuration, playbackURL: activeStreamURL)
 
         // An unavailable duration is unknown, not evidence of a live stream.
-        // Keep recognized channel/source hints, including a URL resolved after load.
+        // Keep recognized channel/source hints, including a URL resolved after load,
+        // unless AetherEngine proved on initial join that the playlist is finished VOD.
         if let activeMeta {
             let sourceIsLive = Self.isLiveStream(
                 meta: activeMeta, url: activeStreamURL.flatMap(URL.init(string:))
             )
-            if sourceIsLive {
+            if c.isConfirmedVODPlaylist,
+               !Self.isExplicitLiveChannel(meta: activeMeta),
+               c.durationMs > 0,
+               c.hasCoherentTimeSample {
+                if isLiveStream { isLiveStream = false }
+            } else if sourceIsLive {
                 if !isLiveStream { isLiveStream = true }
             } else if isLiveStream, c.durationMs > 0, c.hasCoherentTimeSample {
                 isLiveStream = false
@@ -10402,6 +10425,9 @@ class PlayerViewModel: ObservableObject {
             audioBitrate: audioBitrate,
             audioSpatialFormat: audioSpatialFormat,
             audioDecoder: audioDecoder,
+            audioOutputFormat: reportedValue([debug?.audioOutputFormat]),
+            audioShapingDetail: reportedValue([debug?.audioShapingDetail]),
+            audioStereoFoldedWarning: debug?.audioStereoFoldedWarning ?? false,
             avSyncGapMs: Self.sceneAVSyncGap(debug: debug)
         )
     }
@@ -10621,6 +10647,11 @@ class PlayerViewModel: ObservableObject {
         eventAction: TraktScrobbleAction? = nil,
         isPeriodicHeartbeat: Bool = false
     ) {
+        // A save of its own (pausing, stopping, leaving, the end of a title) announces what the
+        // periodic saves kept quiet, whether or not it writes anything itself.
+        defer {
+            if force || !isPeriodicHeartbeat { ProgressAnnouncements.releaseOwed() }
+        }
         guard !isLiveStream else {
             print("[ContinueWatching][Player] saveProgress skipped: isLiveStream=true")
             return
@@ -10731,6 +10762,9 @@ class PlayerViewModel: ObservableObject {
         #if DEBUG
         print("[ContinueWatching][Player] completesPlayback=\(completesPlayback) (ep=\(epString))")
         #endif
+        // The periodic save of a title still playing writes quietly: see `ProgressAnnouncements`.
+        let isQuietHeartbeat = isPeriodicHeartbeat && !force && !completesPlayback
+        if isQuietHeartbeat { ProgressAnnouncements.beginHolding() }
         if !completesPlayback && !usesWatchPartySharedSource {
             LastPlaybackStreamStore.save(
                 metaId: activeMeta.id,
@@ -10792,6 +10826,16 @@ class PlayerViewModel: ObservableObject {
                     season: season,
                     episode: episode,
                     episodeId: currentEpisodeVideo?.id
+                )
+            }
+        }
+        if isQuietHeartbeat {
+            ProgressAnnouncements.endHolding()
+            // What Nuvio Sync did on the Continue Watching notification it no longer gets.
+            if shouldSaveNuvioSyncProgress {
+                NuvioSyncManager.current?.schedulePush(
+                    scope: .progress,
+                    delay: NuvioSyncManager.progressHeartbeatInterval
                 )
             }
         }

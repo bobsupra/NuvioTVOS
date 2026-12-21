@@ -86,7 +86,7 @@ final class NativeAVPlayerHost {
     /// engine because the host owns none of it. Set at mount, read only while classifying a failure.
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
     /// #50: latched on first .playing; discriminates startup failures (never played) from mid-playback transients. .failed and timeControlStatus KVOs are unsynchronized, so instantaneous status is unreliable. Reset with the item on a reused host.
-    private var hasEverPlayed = false
+    private(set) var hasEverPlayed = false
     /// True when the active item was mounted via an in-place recovery swap (`inPlaceSwap: true`),
     /// where no cold-startup watchdogs are armed; ensures `failedToPlayToEndTime` before the first
     /// frame still escalates to item-death revive instead of being silently dropped.
@@ -744,6 +744,20 @@ final class NativeAVPlayerHost {
         }
     }
 
+    /// Update the VOD steady-state target without changing an in-flight startup or seek buffer.
+    func setVODSteadyStateForwardBufferDuration(_ seconds: Double) {
+        guard seconds.isFinite, seconds > 0,
+              !sessionContract.isLive,
+              let old = sessionContract.steadyStateForwardBufferDuration,
+              old != seconds else { return }
+
+        let shouldApplyImmediately = playerItem?.preferredForwardBufferDuration == old && !seekInFlight
+        sessionContract.steadyStateForwardBufferDuration = seconds
+        if shouldApplyImmediately {
+            applyPreferredForwardBufferDuration(steadyState: true)
+        }
+    }
+
     /// Replace the item under a session that survives the swap, keeping the contract that session was
     /// loaded under (#440 round 5).
     ///
@@ -827,7 +841,7 @@ final class NativeAVPlayerHost {
         // the engine's recovery after a stall or a failed start (#65, #93, the readiness gate, the media
         // fallback), which is AVPlayer's to answer, or an AirPlay hand-over onto another route.
         self.vodPromptStart = VODPromptStart(isEnabled: contract.vodStartsPromptly && !contract.isLive)
-        if !inPlaceSwap { self.vodPromptStart.beganLanding(at: mountedStartPosition) }
+        if !inPlaceSwap { self.vodPromptStart.beganLanding(at: mountedStartPosition, now: Self.uptimeSeconds) }
         self.liveJoinImmediateStartSpent = false
         self.liveJoinImmediateStartProbeInFlight = false
         self.liveJoinThinBufferLogged = false
@@ -1001,7 +1015,7 @@ final class NativeAVPlayerHost {
                 return (r.start.seconds, (r.start + r.duration).seconds)
             }
             // Read here and not on the main actor: a busy one would stretch the fill it is measured by.
-            let arrivedAt = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+            let arrivedAt = Self.uptimeSeconds
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 self.noteLoadedRanges(ranges, arrivedAt: arrivedAt)
@@ -2253,6 +2267,9 @@ final class NativeAVPlayerHost {
         avPlayer.playImmediately(atRate: rate)
     }
 
+    /// The clock `noteLoadedRanges` and the VOD landings are read on.
+    nonisolated static var uptimeSeconds: Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 }
+
     /// The item's loaded ranges changed, at `arrivedAt` seconds of the uptime clock. Both levers that wait
     /// for buffer depth are asked again.
     func noteLoadedRanges(_ ranges: [(Double, Double)], arrivedAt: Double) {
@@ -3006,7 +3023,13 @@ final class NativeAVPlayerHost {
     func seek(to seconds: Double, deadlineSeconds: Double?, opensLanding: Bool = true) async -> Bool {
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         noteSeekLanding(seconds)
-        if opensLanding { vodPromptStart.beganLanding(at: seconds) } else { vodPromptStart.endedLanding() }
+        if opensLanding {
+            vodPromptStart.beganLanding(
+                at: seconds, now: Self.uptimeSeconds,
+                bufferedEnd: Self.contiguousBufferedEnd(ranges: loadedVideoRanges, now: seconds))
+        } else {
+            vodPromptStart.endedLanding()
+        }
         seekGeneration &+= 1
         let gen = seekGeneration
         seekInFlight = true

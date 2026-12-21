@@ -66,8 +66,9 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// host that decodes the frame itself can put there. Elsewhere, and with
     /// `AetherEngine.decodesAV1DolbyVisionInSoftware`, `SoftwareVideoDecoder` attaches it.
     static func decodesAV1DolbyVision(stream: UnsafeMutablePointer<AVStream>) -> Bool {
-        canDecodeAV1InHardware && !AV1DolbyVisionRPU.softwareDecodeForced
-            && AV1DolbyVisionRPU.carriesProfile10_1(stream: stream)
+        AV1DolbyVisionRPU.carriesProfile10_1(stream: stream)
+            && !AV1DolbyVisionRPU.softwareDecodeForced
+            && canDecodeAV1InHardware
     }
 
     /// Skip pre-seek RASL frames to avoid the "fast forward" effect; decoded for reference but not delivered.

@@ -179,6 +179,8 @@ enum PluginAIOBridge {
 
     private static func search(_ scraper: PluginScraperRecord, type: String, id: String) async -> [[String: Any]] {
         let begin = Date()
+        // An anime id AIOStreams passes on is asked by its IMDb id, as plugins asked directly are.
+        let id = await StreamsRepository.pluginVideoId(for: id)
         func report(_ outcome: String, tmdb: TimeInterval, wait: TimeInterval, run: TimeInterval) {
             AIOStreamsHost.note(String(
                 format: "AIOStreams asked %@ for %@ %@: %@ in %.1f s (TMDB %.1f s, waiting %.1f s, plugin %.1f s)",

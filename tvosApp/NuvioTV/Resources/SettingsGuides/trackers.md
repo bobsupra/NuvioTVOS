@@ -17,7 +17,7 @@ Where: Settings › Integrations. A tracker keeps your watch history, progress a
 
 ![Settings › Integrations › Trakt › Trakt Client ID](images/integrations-trakt-trakt-client-id.jpg)
 
-1. Create an API app at trakt.tv/oauth/applications and enter [Trakt Client ID](setting:tvos_settings_trakt_client_id) (and [Trakt Redirect URI](setting:tvos_settings_trakt_redirect_uri) exactly as registered; [Trakt Client Secret (optional)](setting:tvos_settings_trakt_client_secret_optional) only for older apps, new ones use PKCE without a secret).
+1. Create an API app at trakt.tv/oauth/applications and enter [Trakt Client ID](setting:tvos_settings_trakt_client_id) (and [Trakt Redirect URI](setting:tvos_settings_trakt_redirect_uri) exactly as registered; [Trakt Client Secret (optional)](setting:tvos_settings_trakt_client_secret_optional) only for older apps, new ones use PKCE without a secret). These sync with your Nuvio account.
 2. [Connect with Trakt](setting:tvos_settings_connect_with_trakt): scan the QR code or enter the code at trakt.tv/activate.
 
 ![Settings › Integrations › Trakt › Watch Stats › Sync Now](images/integrations-trakt-watch-stats-sync-now.jpg)
@@ -34,7 +34,7 @@ Trakt Features:
 
 ![Settings › Integrations › Simkl › Simkl Client ID](images/integrations-simkl-simkl-client-id.jpg)
 
-1. Create an API app at simkl.com/settings/developer with the **Simkl Redirect URI** shown, and enter [Simkl Client ID](setting:tvos_settings_simkl_client_id_title) (stored only on this Apple TV).
+1. Create an API app at simkl.com/settings/developer with the **Simkl Redirect URI** shown, and enter [Simkl Client ID](setting:tvos_settings_simkl_client_id_title) (syncs with your Nuvio account).
 
 ![Settings › Integrations › Simkl › Watch Stats › Sync Now](images/integrations-simkl-watch-stats-sync-now.jpg)
 

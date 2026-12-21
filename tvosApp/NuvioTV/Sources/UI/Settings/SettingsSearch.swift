@@ -406,7 +406,7 @@ final class SettingsSearchNavigator: ObservableObject {
         target != nil || (lateTarget.map { $0.until > Date() } ?? false)
     }
 
-    func go(to entry: SettingsSearchEntry) {
+    func go(to entry: SettingsSearchEntry, returnsToResults: Bool = true) {
         fallbackTask?.cancel()
         let row = entry.anchorTitle.map { Row(title: $0, group: entry.anchorGroup) }
         let group = entry.editor != nil ? entry.focus?.localizedGroup
@@ -416,7 +416,7 @@ final class SettingsSearchNavigator: ObservableObject {
         notice = nil
         lateTarget = nil
         forgetPages()
-        returnsToResults = true
+        self.returnsToResults = returnsToResults
         target = Target(entry: entry, row: row, group: group)
         // The wait for the row starts once its category shows (`categoryShown`): a big
         // category, or Settings built again as the keyboard goes, can take a while.

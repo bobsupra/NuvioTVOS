@@ -335,6 +335,14 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         }
     }
 
+    /// The sections the page draws. In Essential Mode main replaces the
+    /// Advanced category with one Experience Mode group, so the Advanced
+    /// page shows that and the profile startup rows, which come from Account.
+    func sections(essentialMode: Bool) -> [String?] {
+        guard self == .adv, essentialMode else { return sections }
+        return ["EXPERIENCE MODE", "STARTUP"]
+    }
+
     /// The localization key of a section heading.
     static func sectionKey(_ section: String) -> String {
         let slug = section.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "_" }
@@ -731,6 +739,7 @@ enum SettingsKey {
     static let progressiveDeinterlacing = "nuvio.tv.settings.playback.progressiveDeinterlacing"
     static let losslessAudioBridge = "nuvio.tv.settings.playback.losslessAudioBridge"
     static let hdmiBitstreamPassthrough = "nuvio.tv.settings.playback.hdmiBitstreamPassthrough"
+    static let hdmiBitstreamDTSHDHighBitRate = "nuvio.tv.settings.playback.hdmiBitstreamDTSHDHighBitRate"
     static let preserveSubwooferBassInStereo = "nuvio.tv.settings.playback.preserveSubwooferBassInStereo"
     static let loudnessNormalizer = "nuvio.tv.settings.playback.loudnessNormalizer"
     static let loudnessTargetPreset = "nuvio.tv.settings.playback.loudnessTargetPreset"
@@ -954,7 +963,7 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
@@ -2579,6 +2588,7 @@ struct SettingsView: View {
     /// The back button at the top of an open page.
     @FocusState private var pageBackFocused: Bool
     @AppStorage(SettingsKey.useTopNavigation) private var usesTopNavigation = false
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(WhatsNewSettings.dismissedVersionKey, store: .standard) private var whatsNewDismissedVersion = ""
     private var isWhatsNewDismissed: Bool { whatsNewDismissedVersion == WhatsNewSettings.currentVersion }
     /// The groups the sidebar lists. What's New goes once it is dismissed.
@@ -2932,7 +2942,12 @@ struct SettingsView: View {
     /// it, then the focus on its row, which the row's search anchor takes.
     private func openSearchResult(_ entry: SettingsSearchEntry) {
         search.openResult(entry.id)
-        searchNavigator.go(to: entry)
+        openSettingEntry(entry, returnsToResults: true)
+    }
+
+    /// Goes to a setting directly (for example from What's New), focusing and highlighting its row.
+    private func openSettingEntry(_ entry: SettingsSearchEntry, returnsToResults: Bool) {
+        searchNavigator.go(to: entry, returnsToResults: returnsToResults)
         guard let leaf = entry.settingsLeaf ?? entry.settingsCategory.flatMap(SettingsLeaf.firstPage(showing:)),
               let route = SettingsPageGroup.route(to: leaf) else { return }
         groupSelection = route.group
@@ -3107,7 +3122,7 @@ struct SettingsView: View {
                         if !leaf.children.isEmpty {
                             leafRows(leaf.children, lockToFirst: false)
                         }
-                        ForEach(Array(leaf.sections.enumerated()), id: \.offset) { _, section in
+                        ForEach(Array(leaf.sections(essentialMode: essentialModeEnabled).enumerated()), id: \.offset) { _, section in
                             VStack(alignment: .leading, spacing: 14) {
                                 if let section {
                                     Text(L10n.string(SettingsLeaf.sectionKey(section), fallback: section))
@@ -3246,6 +3261,9 @@ struct SettingsView: View {
         case .whatsNew:
             WhatsNewSettingsView(
                 accentColor: accentColor,
+                onOpenSetting: { entry in
+                    openSettingEntry(entry, returnsToResults: false)
+                },
                 onOpenCategory: { category in
                     // To the group that holds the category, with its pages listed.
                     let group = SettingsPageGroup.containing(category)
@@ -4687,22 +4705,42 @@ enum ProfileStartupSettings {
         choosesOnReturn ? returnsFromExternalPlayer : remembers
     }
 
+    /// Whether a launch opens the last profile directly, accounting for profile PIN lock.
+    /// The first return after an external player skips the PIN as well as Choose Profile on Return.
+    static func allowsLastProfileAtLaunch(
+        remembers: Bool,
+        choosesOnReturn: Bool,
+        returnsFromExternalPlayer: Bool,
+        pinProtected: Bool
+    ) -> Bool {
+        opensLastProfileAtLaunch(
+            remembers: remembers,
+            choosesOnReturn: choosesOnReturn,
+            returnsFromExternalPlayer: returnsFromExternalPlayer
+        ) && (!pinProtected || returnsFromExternalPlayer)
+    }
+
     /// Whether coming back from the background shows Who's Watching. Choose Profile on Return
     /// asks, except on the first return after an external player. Otherwise, with Remember Last
     /// Profile or after that external player, a profile without a PIN opens straight away and
-    /// one with a PIN opens after less than `pinGracePeriod` away. No active profile (nil)
-    /// counts as one with a PIN.
+    /// one with a PIN also opens on the first return from an external player, when built-in
+    /// playback was open as Nuvio went to the background, or after less than `pinGracePeriod` away.
+    /// No active profile (nil) counts as one with a PIN and is still gated by `pinGracePeriod`.
     static func asksAfterBackground(
         remembers: Bool,
         choosesOnReturn: Bool,
         returnsFromExternalPlayer: Bool,
+        returnsToBuiltInPlayer: Bool = false,
         pinProtected: Bool?,
         awayFor: TimeInterval,
         pinGracePeriod: TimeInterval
     ) -> Bool {
         if choosesOnReturn && !returnsFromExternalPlayer { return true }
         guard remembers || choosesOnReturn else { return true }
-        return (pinProtected ?? true) && awayFor >= pinGracePeriod
+        guard let pinProtected else { return awayFor >= pinGracePeriod }
+        guard pinProtected else { return false }
+        if returnsFromExternalPlayer || returnsToBuiltInPlayer { return false }
+        return awayFor >= pinGracePeriod
     }
 }
 
@@ -4981,7 +5019,7 @@ private struct AccountSettingsView: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_account_icloud_sync_subtitle",
-                        fallback: "Sync themes, layout, player preferences, and integration keys across Apple TVs on this iCloud account"
+                        fallback: "Sync themes, layout, and player preferences across Apple TVs on this iCloud account"
                     ),
                     isOn: $iCloudSyncEnabled,
                     accentColor: accentColor
@@ -5473,7 +5511,7 @@ private struct AppearanceSettingsView: View {
             ) {
                 SettingsToggleRow(
                     title: L10n.string("settings_essential_mode_title", fallback: "Essential Mode"),
-                    subtitle: L10n.string("settings_essential_mode_subtitle", fallback: "Hide advanced diagnostics and power-user settings for a simpler experience."),
+                    subtitle: L10n.string("settings_essential_mode_subtitle", fallback: "Hide layout customization, plugins, detailed playback tuning, and advanced diagnostics."),
                     isOn: $essentialModeEnabled,
                     accentColor: accentColor
                 )
@@ -8095,7 +8133,6 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.homeCalendarToday) private var homeCalendarToday = true
     @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
     @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
-    @State private var showingPhoneSetup = false
     @AppStorage(SettingsKey.hideUnreleased) private var hideUnreleased = false
     @AppStorage(SettingsKey.showFullDates) private var showFullDates = true
     @AppStorage(SettingsKey.focusedPosterBackdropEnabled) private var focusedPosterBackdropEnabled = true
@@ -8311,6 +8348,7 @@ private struct LayoutDiscoverySettingsView: View {
             }
             .settingsPlaces([SettingsPlace(.home, "HOME LAYOUT"), SettingsPlace(.home, "HERO CATALOGS"), SettingsPlace(.cw, "NEXT UP BEHAVIOR"), SettingsPlace(.poster, "POSTER CARD STYLE")])
 
+            if !essentialModeEnabled {
             SettingsGroup(
                 title: L10n.string("tvos_settings_focused_poster", fallback: "Focused Poster"),
                 subtitle: L10n.string(
@@ -8814,6 +8852,7 @@ private struct LayoutDiscoverySettingsView: View {
 
             TopShelfSettingsGroup(accentColor: accentColor)
             .settingsLeaf(.topshelf, section: nil)
+            }
         }
         .onAppear(perform: refreshSummaryCounts)
         .onReceive(NotificationCenter.default.publisher(for: NuvioSyncManager.addonOrderChangedNotification).receive(on: RunLoop.main)) { _ in
@@ -9704,6 +9743,7 @@ private struct IntegrationSettingsView: View {
     @State private var showingSettingsAssistant = false
     @State private var showingTrackingAddons = false
     @AppStorage(SettingsKey.showSurpriseMeTab) private var showSurpriseMeTab = false
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.settingsAssistantProvider) private var settingsAssistantProvider = SurpriseMeAIProvider.off.rawValue
     @State private var showingP2PConsent = false
     @State private var showingAddonsSettings = false
@@ -9822,21 +9862,23 @@ private struct IntegrationSettingsView: View {
             }
             .settingsLeaf(.cd, section: "SOURCES")
 
-            SettingsFeatureSummaryCard(
-                featureName: L10n.string("tvos_settings_plugins", fallback: "Plugins"),
-                status: pluginSummaryCount == 1
-                    ? L10n.string("tvos_settings_repositories_added_one", fallback: "1 repository added")
-                    : L10n.format("tvos_settings_repositories_added_other", fallback: "%d repositories added", pluginSummaryCount),
-                actionSubtitle: L10n.string(
-                    "tvos_settings_plugins_open_subtitle",
-                    fallback: "JavaScript providers that run on this Apple TV, added from a manifest link"
-                ),
-                accentColor: accentColor
-            ) {
-                showingPluginsSettings = true
+            if !essentialModeEnabled {
+                SettingsFeatureSummaryCard(
+                    featureName: L10n.string("tvos_settings_plugins", fallback: "Plugins"),
+                    status: pluginSummaryCount == 1
+                        ? L10n.string("tvos_settings_repositories_added_one", fallback: "1 repository added")
+                        : L10n.format("tvos_settings_repositories_added_other", fallback: "%d repositories added", pluginSummaryCount),
+                    actionSubtitle: L10n.string(
+                        "tvos_settings_plugins_open_subtitle",
+                        fallback: "JavaScript providers that run on this Apple TV, added from a manifest link"
+                    ),
+                    accentColor: accentColor
+                ) {
+                    showingPluginsSettings = true
+                }
+                .onAppear { pluginSummaryCount = PluginStore.shared.repositories.count }
+                .settingsLeaf(.cd, section: "SOURCES")
             }
-            .onAppear { pluginSummaryCount = PluginStore.shared.repositories.count }
-            .settingsLeaf(.cd, section: "SOURCES")
 
             // The original AIOStreams running inside Nuvio (AIOStreamsHost).
             AIOStreamsHostSummaryCard(accentColor: accentColor)
@@ -9952,12 +9994,13 @@ private struct IntegrationSettingsView: View {
             ) {
                 SettingsTextFieldRow(
                     title: L10n.string("tvos_settings_simkl_client_id_title", fallback: "Simkl Client ID"),
-                    subtitle: L10n.string("tvos_settings_simkl_client_id_subtitle", fallback: "Create an API app at simkl.com/settings/developer — stored only on this Apple TV"),
+                    subtitle: L10n.string("tvos_settings_simkl_client_id_subtitle", fallback: "Create an API app at simkl.com/settings/developer — syncs with your Nuvio account"),
                     placeholder: L10n.string("debrid_not_set", fallback: "Not set"),
                     text: $simklClientIDDraft,
                     onCommit: {
                         simklClientID = simklClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                         simklViewModel.credentialsDidChange()
+                        NuvioSyncManager.current?.pushProviderCredential(.simklClientID)
                     }
                 )
                 .settingsLeaf(.trk, section: "Accounts")
@@ -10038,7 +10081,7 @@ private struct IntegrationSettingsView: View {
             ) {
                 SettingsTextFieldRow(
                     title: L10n.string("tvos_settings_trakt_client_id", fallback: "Trakt Client ID"),
-                    subtitle: L10n.string("tvos_settings_trakt_client_id_subtitle", fallback: "Create an API app at trakt.tv/oauth/applications"),
+                    subtitle: L10n.string("tvos_settings_trakt_client_id_subtitle", fallback: "Create an API app at trakt.tv/oauth/applications — syncs with your Nuvio account"),
                     placeholder: L10n.string("debrid_not_set", fallback: "Not set"),
                     text: $traktClientIDDraft,
                     onCommit: {
@@ -10047,6 +10090,7 @@ private struct IntegrationSettingsView: View {
                         traktClientID = trimmed
                         TraktConfig.setClientID(trimmed, in: profileStore)
                         traktViewModel.credentialsDidChange()
+                        NuvioSyncManager.current?.pushProviderCredentials([.traktClientID, .traktRedirectURI])
                     }
                 )
                 .settingsLeaf(.trk, section: "Accounts")
@@ -10065,6 +10109,7 @@ private struct IntegrationSettingsView: View {
                         traktClientSecret = trimmed
                         TraktConfig.setClientSecret(trimmed, in: profileStore)
                         traktViewModel.credentialsDidChange()
+                        NuvioSyncManager.current?.pushProviderCredential(.traktClientSecret)
                     }
                 )
                 .settingsLeaf(.trk, section: "Accounts")
@@ -10075,7 +10120,10 @@ private struct IntegrationSettingsView: View {
                     placeholder: TraktConfig.defaultRedirectURI,
                     text: $traktRedirectURIDraft,
                     fieldWidth: 460,
-                    onCommit: commitTraktRedirectURI
+                    onCommit: {
+                        commitTraktRedirectURI()
+                        NuvioSyncManager.current?.pushProviderCredential(.traktRedirectURI)
+                    }
                 )
                 .settingsLeaf(.trk, section: "Accounts")
 
@@ -10370,6 +10418,10 @@ private struct IntegrationSettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ProfileSettings.settingsChangedNotification).receive(on: RunLoop.main)) { _ in
             refreshDebridCredentials()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ProviderCredentialStore.changedNotification).receive(on: RunLoop.main)) { _ in
+            refreshDebridCredentials()
+            refreshTrackerCredentials()
         }
         .alert(
             L10n.string("tvos_settings_p2p_consent_title", fallback: "P2P Torrent Streaming"),
@@ -10680,6 +10732,33 @@ private struct IntegrationSettingsView: View {
         if debridProvider != nextDebridProvider { debridProvider = nextDebridProvider }
     }
 
+    private func refreshTrackerCredentials() {
+        var traktChanged = false
+        let nextTraktID = TraktConfig.clientID(in: profileStore)
+        if traktClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) != nextTraktID {
+            traktClientIDDraft = nextTraktID
+            traktChanged = true
+        }
+        let nextTraktSecret = TraktConfig.clientSecret(in: profileStore)
+        if traktClientSecretDraft.trimmingCharacters(in: .whitespacesAndNewlines) != nextTraktSecret {
+            traktClientSecretDraft = nextTraktSecret
+            traktChanged = true
+        }
+        let nextTraktRedirect = TraktConfig.redirectURI(in: profileStore)
+        if traktRedirectURIDraft.trimmingCharacters(in: .whitespacesAndNewlines) != nextTraktRedirect {
+            traktRedirectURIDraft = nextTraktRedirect
+            traktChanged = true
+        }
+        if traktChanged {
+            traktViewModel.credentialsDidChange()
+        }
+        let nextSimklID = SimklConfig.clientID(in: profileStore)
+        if simklClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) != nextSimklID {
+            simklClientIDDraft = nextSimklID
+            simklViewModel.credentialsDidChange()
+        }
+    }
+
     private func receiveSyncedAddonSummary(_ syncedAddons: [SyncedAddon]) {
         addonSummarySyncedAddons = syncedAddons
         addonSummaryCount = AddonsSettingsSection.displayedRowCount(using: syncedAddons)
@@ -10765,6 +10844,7 @@ private struct IntegrationSettingsView: View {
         TraktConfig.setClientID(trimmedID, in: profileStore)
         TraktConfig.setClientSecret(trimmedSecret, in: profileStore)
         traktViewModel.credentialsDidChange()
+        NuvioSyncManager.current?.pushProviderCredentials([.traktClientID, .traktClientSecret, .traktRedirectURI])
         guard traktViewModel.credentialsConfigured else { return }
         showingTraktLogin = true
     }
@@ -10778,6 +10858,7 @@ private struct IntegrationSettingsView: View {
     private func connectSimkl() {
         simklClientID = simklClientIDDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         simklViewModel.credentialsDidChange()
+        NuvioSyncManager.current?.pushProviderCredential(.simklClientID)
         guard simklViewModel.credentialsConfigured else { return }
         showingSimklLogin = true
     }
@@ -16675,6 +16756,7 @@ private struct PlaybackSettingsView: View {
     let onSubtitleLanguages: () -> Void
 
     @AppStorage(SettingsKey.playerEngine) private var playerEngine = "Auto"
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.externalPlayer) private var externalPlayer = ExternalPlayer.builtIn.rawValue
     @AppStorage(SettingsKey.externalPlayerForwardSubtitles) private var externalPlayerForwardSubtitles = true
     @AppStorage(SettingsKey.smartStreamSelection) private var smartStreamSelection = false
@@ -16731,7 +16813,6 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.preferredSubtitleFormat) private var preferredSubtitleFormat = SubtitleFormatPreference.auto.rawValue
     @AppStorage(SettingsKey.frameRateMatching) private var frameRateMatching = "Always"
     @AppStorage(SettingsKey.networkCache) private var networkCache = "Auto"
-    @AppStorage(SettingsKey.fastVODStart) private var fastVODStart = AetherPlaybackController.defaultFastVODStartEnabled
     @AppStorage(SettingsKey.assOverrideMode) private var assOverrideMode = "Off"
     @AppStorage(SettingsKey.secondarySubtitlePosition) private var secondarySubtitlePosition = DualSubtitlePosition.auto.rawValue
     @AppStorage(SettingsKey.playerShowPiP) private var playerShowPiP = true
@@ -16866,8 +16947,9 @@ private struct PlaybackSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup(
-                title: L10n.string("tvos_settings_player_audio_video", fallback: "Player & Audio/Video"),
+            if !essentialModeEnabled {
+                SettingsGroup(
+                    title: L10n.string("tvos_settings_player_audio_video", fallback: "Player & Audio/Video"),
                 subtitle: L10n.string(
                     "tvos_settings_player_audio_video_subtitle",
                     fallback: "Engine, audio, and video output"
@@ -16926,17 +17008,6 @@ private struct PlaybackSettingsView: View {
                     ),
                     selection: $networkCache,
                     options: cacheModes,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbBuffer, section: "Buffer and cache")
-
-                SettingsToggleRow(
-                    title: L10n.string("tvos_settings_fast_vod_start", fallback: "Fast VOD Start & Seeking"),
-                    subtitle: L10n.string(
-                        "tvos_settings_fast_vod_start_subtitle",
-                        fallback: "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only)."
-                    ),
-                    isOn: $fastVODStart,
                     accentColor: accentColor
                 )
                 .settingsLeaf(.pbBuffer, section: "Buffer and cache")
@@ -17117,6 +17188,7 @@ private struct PlaybackSettingsView: View {
                 showingInSightSectionsSettings = true
             }
             .settingsLeaf(.pbIface, section: "Player interface")
+            }
 
             SettingsGroup(
                 title: L10n.string("tvos_settings_playback_behavior", fallback: "Playback Behavior"),
@@ -17135,17 +17207,20 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
                 .settingsLeaf(.pbUpnext, section: "NEXT EPISODE")
+                .settingsEntryAnchor(essentialModeEnabled)
 
-                SettingsToggleRow(
-                    title: L10n.string("tvos_settings_still_watching_prompt", fallback: "Still Watching Prompt"),
-                    subtitle: L10n.string(
-                        "tvos_settings_still_watching_prompt_subtitle",
-                        fallback: "Pause after 3 consecutive auto-played episodes and ask if you're still watching."
-                    ),
-                    isOn: $stillWatchingPromptEnabled,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbUpnext, section: "NEXT EPISODE")
+                if !essentialModeEnabled {
+                    SettingsToggleRow(
+                        title: L10n.string("tvos_settings_still_watching_prompt", fallback: "Still Watching Prompt"),
+                        subtitle: L10n.string(
+                            "tvos_settings_still_watching_prompt_subtitle",
+                            fallback: "Pause after 3 consecutive auto-played episodes and ask if you're still watching."
+                        ),
+                        isOn: $stillWatchingPromptEnabled,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbUpnext, section: "NEXT EPISODE")
+                }
 
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_post_play_recommendations", fallback: "Post-Play Recommendations"),
@@ -17158,60 +17233,63 @@ private struct PlaybackSettingsView: View {
                 )
                 .settingsLeaf(.pbUpnext, section: "NEXT EPISODE")
 
-                SettingsToggleRow(
-                    title: L10n.string("player_show_current_time", fallback: "Show current time"),
-                    subtitle: L10n.string(
-                        "player_show_current_time_subtitle",
-                        fallback: "Show the Apple TV's current time in the player while playback is paused."
-                    ),
-                    isOn: $playerShowCurrentTime,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbIface, section: "Player interface")
+                if !essentialModeEnabled {
+                    SettingsToggleRow(
+                        title: L10n.string("player_show_current_time", fallback: "Show current time"),
+                        subtitle: L10n.string(
+                            "player_show_current_time_subtitle",
+                            fallback: "Show the Apple TV's current time in the player while playback is paused."
+                        ),
+                        isOn: $playerShowCurrentTime,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbIface, section: "Player interface")
 
-                SettingsToggleRow(
-                    title: L10n.string("player_show_finish_time", fallback: "Show estimated finish time"),
-                    subtitle: L10n.string("player_show_finish_time_subtitle", fallback: "Show when the current video is expected to finish in the player controls."),
-                    isOn: $playerShowFinishTime,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbIface, section: "Player interface")
+                    SettingsToggleRow(
+                        title: L10n.string("player_show_finish_time", fallback: "Show estimated finish time"),
+                        subtitle: L10n.string("player_show_finish_time_subtitle", fallback: "Show when the current video is expected to finish in the player controls."),
+                        isOn: $playerShowFinishTime,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbIface, section: "Player interface")
 
-                SettingsToggleRow(
-                    title: L10n.string("player_show_parental_guide", fallback: "Show parental guide"),
-                    subtitle: L10n.string(
-                        "player_show_parental_guide_subtitle",
-                        fallback: "Show content advisories (violence, profanity, nudity, alcohol & drugs) when playback starts."
-                    ),
-                    isOn: $playerShowParentalGuide,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbIface, section: "Player interface")
+                    SettingsToggleRow(
+                        title: L10n.string("player_show_parental_guide", fallback: "Show parental guide"),
+                        subtitle: L10n.string(
+                            "player_show_parental_guide_subtitle",
+                            fallback: "Show content advisories (violence, profanity, nudity, alcohol & drugs) when playback starts."
+                        ),
+                        isOn: $playerShowParentalGuide,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbIface, section: "Player interface")
 
-                SettingsToggleRow(
-                    title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),
-                    subtitle: L10n.string(
-                        "playback_show_loading_status_sub",
-                        fallback: "Display step-by-step progress while the player is initializing."
-                    ),
-                    isOn: $showLoadingStatus,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbIface, section: "Player interface")
+                    SettingsToggleRow(
+                        title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),
+                        subtitle: L10n.string(
+                            "playback_show_loading_status_sub",
+                            fallback: "Display step-by-step progress while the player is initializing."
+                        ),
+                        isOn: $showLoadingStatus,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbIface, section: "Player interface")
 
-                SettingsToggleRow(
-                    title: L10n.string("details_shuffle_all_series", fallback: "Shuffle for all series"),
-                    subtitle: L10n.string(
-                        "details_shuffle_all_series_subtitle",
-                        fallback: "The Shuffle button normally appears only on shows with stand-alone episodes, such as sitcoms. Turn this on to show it on every series."
-                    ),
-                    isOn: $shuffleAllSeries,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.detail, section: "APPEARANCE")
+                    SettingsToggleRow(
+                        title: L10n.string("details_shuffle_all_series", fallback: "Shuffle for all series"),
+                        subtitle: L10n.string(
+                            "details_shuffle_all_series_subtitle",
+                            fallback: "The Shuffle button normally appears only on shows with stand-alone episodes, such as sitcoms. Turn this on to show it on every series."
+                        ),
+                        isOn: $shuffleAllSeries,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.detail, section: "APPEARANCE")
+                }
             }
             .settingsPlaces([SettingsPlace(.pbUpnext, "NEXT EPISODE"), SettingsPlace(.pbIface, "Player interface"), SettingsPlace(.detail, "APPEARANCE")])
 
+            if !essentialModeEnabled {
             SettingsGroup(
                 title: L10n.string("tvos_settings_chapters_skip", fallback: "Chapters & Skip"),
                 subtitle: L10n.string(
@@ -17394,6 +17472,7 @@ private struct PlaybackSettingsView: View {
                 .settingsLeaf(.hover, section: "TRAILER")
             }
             .settingsPlaces([SettingsPlace(.hover, "TRAILER"), SettingsPlace(.detail, "APPEARANCE")])
+            }
 
             SettingsGroup(
                 title: L10n.string("tvos_settings_smart_stream_selection", fallback: "Smart Stream Selection"),
@@ -17410,6 +17489,7 @@ private struct PlaybackSettingsView: View {
                 )
                 .settingsLeaf(.pbStream, section: "STREAM AUTO-PLAY")
 
+            if !essentialModeEnabled {
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_use_top_result", fallback: "Use Top Result"),
                     subtitle: L10n.string(
@@ -17503,8 +17583,10 @@ private struct PlaybackSettingsView: View {
                 )
                 .settingsLeaf(.pbSubs, section: "Subtitles")
             }
+            }
             .settingsPlaces([SettingsPlace(.pbStream, "STREAM AUTO-PLAY"), SettingsPlace(.pbStream, "STREAM SELECTION"), SettingsPlace(.pbUpnext, "NEXT EPISODE"), SettingsPlace(.pbSubs, "Subtitles")])
 
+            if !essentialModeEnabled {
             SettingsGroup(
                 title: L10n.string("tvos_settings_stream_sources_sorting", fallback: "Source Filters & Sorting"),
                 subtitle: L10n.string(
@@ -17580,6 +17662,7 @@ private struct PlaybackSettingsView: View {
                 .settingsLeaf(.pbStream, section: "SOURCE FILTERS & SORTING")
             }
             .settingsPlaces([SettingsPlace(.cs, "RESULT MANAGEMENT"), SettingsPlace(.pbStream, "SOURCE FILTERS & SORTING")])
+            }
 
             SettingsGroup(
                 title: L10n.string("tvos_playback_audio_subtitles", fallback: "Audio & Subtitle Languages"),
@@ -17602,33 +17685,35 @@ private struct PlaybackSettingsView: View {
                 .focused(languageFocus, equals: .audio)
                 .settingsLeaf(.pbAudio, section: "Audio")
 
-                SettingsActionRow(
-                    title: L10n.string("tvos_playback_preferred_secondary_audio", fallback: "Preferred Secondary Audio"),
-                    subtitle: L10n.string(
-                        "tvos_playback_preferred_secondary_audio_subtitle",
-                        fallback: "Language prioritized when picking a secondary audio source"
-                    ),
-                    value: secondaryAudioLanguageSummary,
-                    accentColor: accentColor
-                ) {
-                    onSecondaryAudioLanguage()
-                }
-                .focused(languageFocus, equals: .secondaryAudio)
-                .settingsLeaf(.pbAudio, section: "Audio")
+                if !essentialModeEnabled {
+                    SettingsActionRow(
+                        title: L10n.string("tvos_playback_preferred_secondary_audio", fallback: "Preferred Secondary Audio"),
+                        subtitle: L10n.string(
+                            "tvos_playback_preferred_secondary_audio_subtitle",
+                            fallback: "Language prioritized when picking a secondary audio source"
+                        ),
+                        value: secondaryAudioLanguageSummary,
+                        accentColor: accentColor
+                    ) {
+                        onSecondaryAudioLanguage()
+                    }
+                    .focused(languageFocus, equals: .secondaryAudio)
+                    .settingsLeaf(.pbAudio, section: "Audio")
 
-                SettingsToggleRow(
-                    title: L10n.string(
-                        "tvos_playback_prioritize_secondary_audio_language",
-                        fallback: "Prioritize Audio Language in Secondary Sources"
-                    ),
-                    subtitle: L10n.string(
-                        "tvos_playback_prioritize_secondary_audio_language_subtitle",
-                        fallback: "Place sources matching your preferred secondary audio language at the top instead of sorting by video quality first"
-                    ),
-                    isOn: $prioritizeSecondaryAudioLanguage,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbAudio, section: "Audio")
+                    SettingsToggleRow(
+                        title: L10n.string(
+                            "tvos_playback_prioritize_secondary_audio_language",
+                            fallback: "Prioritize Audio Language in Secondary Sources"
+                        ),
+                        subtitle: L10n.string(
+                            "tvos_playback_prioritize_secondary_audio_language_subtitle",
+                            fallback: "Place sources matching your preferred secondary audio language at the top instead of sorting by video quality first"
+                        ),
+                        isOn: $prioritizeSecondaryAudioLanguage,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbAudio, section: "Audio")
+                }
 
                 SettingsActionRow(
                     title: L10n.string(
@@ -17658,58 +17743,60 @@ private struct PlaybackSettingsView: View {
                 )
                 .settingsLeaf(.pbSubs, section: "Subtitles")
 
-                SettingsToggleRow(
-                    title: L10n.string("tvos_playback_prefer_external_subtitles", fallback: "Prefer External Subtitles"),
-                    subtitle: L10n.string(
-                        "tvos_playback_prefer_external_subtitles_subtitle",
-                        fallback: "Prefer add-on subtitles over embedded file subtitles when matching your preferred language"
-                    ),
-                    isOn: $preferExternalSubtitles,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbSubs, section: "Subtitles")
+                if !essentialModeEnabled {
+                    SettingsToggleRow(
+                        title: L10n.string("tvos_playback_prefer_external_subtitles", fallback: "Prefer External Subtitles"),
+                        subtitle: L10n.string(
+                            "tvos_playback_prefer_external_subtitles_subtitle",
+                            fallback: "Prefer add-on subtitles over embedded file subtitles when matching your preferred language"
+                        ),
+                        isOn: $preferExternalSubtitles,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbSubs, section: "Subtitles")
 
-                SettingsChoiceRow(
-                    title: L10n.string("tvos_playback_preferred_subtitle_format", fallback: "Preferred Subtitle Format"),
-                    subtitle: L10n.string(
-                        "tvos_playback_preferred_subtitle_format_subtitle",
-                        fallback: "Prefer a subtitle format when multiple tracks match your language. Falls back if unavailable."
-                    ),
-                    selection: $preferredSubtitleFormat,
-                    options: SubtitleFormatPreference.allCases.map(\.rawValue),
-                    optionLabels: Dictionary(
-                        uniqueKeysWithValues: SubtitleFormatPreference.allCases.map { ($0.rawValue, $0.displayTitle) }
-                    ),
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbSubs, section: "Subtitles")
+                    SettingsChoiceRow(
+                        title: L10n.string("tvos_playback_preferred_subtitle_format", fallback: "Preferred Subtitle Format"),
+                        subtitle: L10n.string(
+                            "tvos_playback_preferred_subtitle_format_subtitle",
+                            fallback: "Prefer a subtitle format when multiple tracks match your language. Falls back if unavailable."
+                        ),
+                        selection: $preferredSubtitleFormat,
+                        options: SubtitleFormatPreference.allCases.map(\.rawValue),
+                        optionLabels: Dictionary(
+                            uniqueKeysWithValues: SubtitleFormatPreference.allCases.map { ($0.rawValue, $0.displayTitle) }
+                        ),
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbSubs, section: "Subtitles")
 
-                SettingsOptionRow(
-                    title: L10n.string("tvos_settings_ass_ssa_override", fallback: "ASS/SSA Override"),
-                    subtitle: L10n.string("tvos_settings_ass_ssa_override_subtitle", fallback: "Off preserves authored styling and positioning. Strip forces dialogue into app style. Scale keeps layout with size adjust. Force applies style aggressively."),
-                    selection: $assOverrideMode,
-                    options: assModes,
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbSubs, section: "SUBTITLE RENDERING")
+                    SettingsOptionRow(
+                        title: L10n.string("tvos_settings_ass_ssa_override", fallback: "ASS/SSA Override"),
+                        subtitle: L10n.string("tvos_settings_ass_ssa_override_subtitle", fallback: "Off preserves authored styling and positioning. Strip forces dialogue into app style. Scale keeps layout with size adjust. Force applies style aggressively."),
+                        selection: $assOverrideMode,
+                        options: assModes,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbSubs, section: "SUBTITLE RENDERING")
 
-                GeneratedSubtitlesSettingsRow(accentColor: accentColor)
-                .settingsLeaf(.pbSubs, section: "Subtitles")
+                    GeneratedSubtitlesSettingsRow(accentColor: accentColor)
+                    .settingsLeaf(.pbSubs, section: "Subtitles")
 
-                SettingsChoiceRow(
-                    title: L10n.string("tvos_settings_secondary_subtitle_position", fallback: "Secondary Subtitle Position"),
-                    subtitle: L10n.string(
-                        "tvos_settings_secondary_subtitle_position_subtitle",
-                        fallback: "Where the secondary subtitle track appears when two tracks are active. Auto uses bottom when primary is ASS Signs & Songs and top when primary is dialogue."
-                    ),
-                    selection: $secondarySubtitlePosition,
-                    options: DualSubtitlePosition.allCases.map(\.rawValue),
-                    optionLabels: Dictionary(
-                        uniqueKeysWithValues: DualSubtitlePosition.allCases.map { ($0.rawValue, $0.displayTitle) }
-                    ),
-                    accentColor: accentColor
-                )
-                .settingsLeaf(.pbSubs, section: "SUBTITLE RENDERING")
+                    SettingsChoiceRow(
+                        title: L10n.string("tvos_settings_secondary_subtitle_position", fallback: "Secondary Subtitle Position"),
+                        subtitle: L10n.string(
+                            "tvos_settings_secondary_subtitle_position_subtitle",
+                            fallback: "Where the secondary subtitle track appears when two tracks are active. Auto uses bottom when primary is ASS Signs & Songs and top when primary is dialogue."
+                        ),
+                        selection: $secondarySubtitlePosition,
+                        options: DualSubtitlePosition.allCases.map(\.rawValue),
+                        optionLabels: Dictionary(
+                            uniqueKeysWithValues: DualSubtitlePosition.allCases.map { ($0.rawValue, $0.displayTitle) }
+                        ),
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbSubs, section: "SUBTITLE RENDERING")
+                }
             }
             .settingsPlaces([SettingsPlace(.pbAudio, "Audio"), SettingsPlace(.pbSubs, "Subtitles"), SettingsPlace(.pbSubs, "SUBTITLE RENDERING")])
 
@@ -17948,6 +18035,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.trueHDSpatialAudioLayout) private var trueHDSpatialAudioLayout = SpatialAudioSettings.defaultLayout.rawValue
     @AppStorage(SettingsKey.losslessAudioBridge) private var losslessAudioBridge = false
     @AppStorage(SettingsKey.hdmiBitstreamPassthrough) private var hdmiBitstreamPassthrough = "off"
+    @AppStorage(SettingsKey.hdmiBitstreamDTSHDHighBitRate) private var hdmiBitstreamDTSHDHighBitRate = false
     @AppStorage(SettingsKey.preserveSubwooferBassInStereo) private var preserveSubwooferBassInStereo = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
@@ -17963,6 +18051,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
     @AppStorage(SettingsKey.progressiveDeinterlacing) private var progressiveDeinterlacing = AetherPlaybackController.defaultProgressiveDeinterlacingEnabled
     @AppStorage(SettingsKey.softwarePathHardwareDecode) private var softwarePathHardwareDecode = false
+    @AppStorage(SettingsKey.fastVODStart) private var fastVODStart = AetherPlaybackController.defaultFastVODStartEnabled
     @AppStorage(SettingsKey.hybridDiskCacheEnabled) private var hybridDiskCacheEnabled = false
     @AppStorage(SettingsKey.hybridDiskCacheLimitGB) private var hybridDiskCacheLimitGB = 20
 
@@ -17972,7 +18061,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @State private var videoCacheSizeBytes: Int64?
 
     private let spatialAudioOptions = ["off"] + SpatialSpeakerLayout.allCases.map(\.rawValue)
-    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "lossless"]
+    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "truehd", "lossless"]
     private let dualLayerRoutes = ["softwareHost", "avPlayerOutput"]
     private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
@@ -18045,7 +18134,7 @@ private struct AudioVideoProcessingSettingsSection: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_settings_hdmi_bitstream_passthrough_subtitle",
-                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed covers AC-3, E-AC-3 Atmos, and DTS core (works via TV/eARC); Lossless adds TrueHD and DTS-HD MA for AVRs connected directly to Apple TV. Applies next playback."
+                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed sends AC-3, E-AC-3 Atmos, and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (for Sonos); Lossless adds DTS-HD MA and DTS:X. Applies next playback."
                     ),
                     selection: Binding(
                         get: {
@@ -18066,6 +18155,11 @@ private struct AudioVideoProcessingSettingsSection: View {
                                 "tvos_settings_hdmi_bitstream_compressed",
                                 fallback: "Compressed (AC-3 / E-AC-3 / DTS)"
                             )
+                        case "truehd":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_truehd",
+                                fallback: "TrueHD + Compressed (No DTS-HD)"
+                            )
                         case "lossless":
                             return L10n.string(
                                 "tvos_settings_hdmi_bitstream_lossless",
@@ -18076,6 +18170,21 @@ private struct AudioVideoProcessingSettingsSection: View {
                         }
                     }
                 )
+
+                if hdmiBitstreamPassthrough == "lossless" {
+                    SettingsToggleRow(
+                        title: L10n.string(
+                            "tvos_settings_hdmi_bitstream_dtshd_hbr",
+                            fallback: "DTS-HD High Bit Rate (8-Channel)"
+                        ),
+                        subtitle: L10n.string(
+                            "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
+                            fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; may play as noise on Denon AVRs. Applies next playback."
+                        ),
+                        isOn: $hdmiBitstreamDTSHDHighBitRate,
+                        accentColor: accentColor
+                    )
+                }
 
                 SettingsToggleRow(
                     title: L10n.string(
@@ -18407,6 +18516,16 @@ private struct AudioVideoProcessingSettingsSection: View {
                     fallback: "Persistent stream cache on Apple TV SSD for instant seeks and rewinds"
                 )
             ) {
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_fast_vod_start", fallback: "Fast VOD Start & Seeking"),
+                    subtitle: L10n.string(
+                        "tvos_settings_fast_vod_start_subtitle",
+                        fallback: "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only)."
+                    ),
+                    isOn: $fastVODStart,
+                    accentColor: accentColor
+                )
+
                 SettingsToggleRow(
                     title: L10n.string("tvos_settings_hybrid_disk_cache", fallback: "Hybrid Disk Cache"),
                     subtitle: L10n.string(
@@ -19866,6 +19985,7 @@ private struct AdvancedSettingsView: View {
     @AppStorage(PlaybackTimelineRecorder.enabledKey) private var timelineEnabled = false
     @State private var showingPlaybackHistory = false
     @AppStorage(SettingsKey.fastNavigation) private var fastNavigation = false
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @AppStorage(SettingsKey.playbackDiagnostics) private var playbackDiagnostics = false
     @AppStorage(SettingsKey.playbackDebug) private var playbackDebug = false
     @State private var isClearingCache = false
@@ -19875,9 +19995,34 @@ private struct AdvancedSettingsView: View {
     @State private var lastTrailerDiagnostic: String = TrailerPlaybackDiagnostics.shared.settingsSummary
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            SettingsGroup(
-                title: L10n.string("advanced_section_performance", fallback: "Navigation"),
+        if essentialModeEnabled {
+            VStack(alignment: .leading, spacing: 22) {
+                SettingsGroup(
+                    title: L10n.string("experience_mode_section_title", fallback: "Experience Mode"),
+                    subtitle: L10n.string(
+                        "experience_mode_switch_to_advanced_header_subtitle",
+                        fallback: "Essential Mode hides layout customization, plugins, detailed playback tuning, and diagnostics."
+                    )
+                ) {
+                    SettingsActionRow(
+                        title: L10n.string("experience_mode_switch_to_advanced", fallback: "Switch to Advanced Mode"),
+                        subtitle: L10n.string(
+                            "experience_mode_switch_to_advanced_subtitle",
+                            fallback: "Show all Nuvio settings, layout editors, plugins, playback controls, and diagnostic tools."
+                        ),
+                        value: L10n.string("experience_mode_essential", fallback: "Essential"),
+                        accentColor: accentColor
+                    ) {
+                        essentialModeEnabled = false
+                    }
+                    .settingsEntryAnchor()
+                }
+                .settingsPlaces([SettingsPlace(.adv, "EXPERIENCE MODE")])
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 22) {
+                SettingsGroup(
+                    title: L10n.string("advanced_section_performance", fallback: "Navigation"),
                 subtitle: L10n.string(
                     "tvos_advanced_focus",
                     fallback: "Remote focus behavior for dense rows"
@@ -20051,12 +20196,13 @@ private struct AdvancedSettingsView: View {
                 .settingsLeaf(.adv, section: "RESET")
             }
             .settingsPlaces([SettingsPlace(.adv, "RESET")])
+            }
+            #if os(tvOS)
+            .fullScreenCover(isPresented: $showingPlaybackHistory) {
+                PlaybackDiagnosticHistoryView(accentColor: accentColor)
+            }
+            #endif
         }
-        #if os(tvOS)
-        .fullScreenCover(isPresented: $showingPlaybackHistory) {
-            PlaybackDiagnosticHistoryView(accentColor: accentColor)
-        }
-        #endif
     }
 
     private var cacheActionValue: String {

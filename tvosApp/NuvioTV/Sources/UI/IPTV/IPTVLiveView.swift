@@ -532,6 +532,7 @@ struct IPTVLiveView: View {
                         )
                     } else if activeSidebarItem == .sportsNow {
                         IPTVSportsHubView(
+                            profileID: profileID,
                             channels: preparedLineup.baseChannels,
                             epgSportsChannels: liveEPGSportsChannels,
                             guideByChannel: guideByChannel,

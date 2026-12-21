@@ -727,6 +727,8 @@ actor PlaybackStreamCacheServer {
     /// about a second of read-ahead, and an origin that keeps refusing is probed once a minute.
     private var readAheadBackoffStreak = 0
     private var readAheadResumeAt: Date?
+    private var activeTailDemandCount = 0
+    private var initialChunkStreamBatchID: UUID?
     private static let readAheadBackoffMaxSeconds: TimeInterval = 60
 
     static func defaultMaxConcurrentUpstream(physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
@@ -757,6 +759,7 @@ actor PlaybackStreamCacheServer {
         maxConcurrentUpstream: Int? = nil,
         freeSpaceProvider: PlaybackStreamDiskCache.FreeSpaceProvider? = nil,
         demandBatchJoinGrace: TimeInterval = 2.5,
+        upstreamSession: URLSession? = nil,
         thermalStateProvider: @escaping @Sendable () -> ProcessInfo.ThermalState = {
             ProcessInfo.processInfo.thermalState
         }
@@ -797,6 +800,21 @@ actor PlaybackStreamCacheServer {
         )
         self.knownDiskChunks = self.diskCache.initialCachedChunkIndices
 
+        self.urlSession = upstreamSession ?? Self.makeUpstreamSession(
+            remoteURL: remoteURL, sessionConfiguration: sessionConfiguration,
+            configuredMaxConcurrentUpstream: self.configuredMaxConcurrentUpstream
+        )
+    }
+
+    static func makeUpstreamSession(
+        remoteURL: URL,
+        sessionConfiguration: URLSessionConfiguration? = nil,
+        configuredMaxConcurrentUpstream: Int? = nil
+    ) -> URLSession {
+        let resolvedConcurrency = configuredMaxConcurrentUpstream ?? Self.defaultMaxConcurrentUpstream()
+        let isRemoteHTTP = remoteURL.scheme == "http" || remoteURL.scheme == "https"
+        let effectiveCap = configuredMaxConcurrentUpstream
+            ?? (isRemoteHTTP ? min(6, resolvedConcurrency) : resolvedConcurrency)
         let config = sessionConfiguration ?? URLSessionConfiguration.default
         // Twenty seconds without a byte is a stalled connection. The whole-transfer limit is only a
         // backstop: at 60 s a batch (32 MiB as the app configures it) had to average 4.5 Mbit/s per
@@ -804,22 +822,42 @@ actor PlaybackStreamCacheServer {
         // session exactly when the link was already the slow part.
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = Self.upstreamResourceTimeoutSeconds
-        config.httpMaximumConnectionsPerHost = max(8, self.configuredMaxConcurrentUpstream + 2)
-        self.urlSession = URLSession(configuration: config)
+        config.httpMaximumConnectionsPerHost = max(8, effectiveCap + 2)
+        return URLSession(configuration: config)
     }
 
     // MARK: - Server Lifecycle
 
-    func start() async throws -> URL {
+    func start(
+        initialChunk: Data? = nil,
+        initialChunkStream: AsyncThrowingStream<Data, Error>? = nil,
+        cancelInitialChunkStream: (@Sendable () -> Void)? = nil
+    ) async throws -> URL {
+        if let initialChunk {
+            let expectedBytes = Int(diskCache.byteRange(forChunk: 0).count)
+            guard expectedBytes > 0, initialChunk.count == expectedBytes else {
+                cancelInitialChunkStream?()
+                throw PlaybackStreamRangeError.invalidBodyLength
+            }
+        }
         stopped = false
-        if let listener, listener.state == .ready { return localURL }
+        if let listener, listener.state == .ready {
+            cancelInitialChunkStream?()
+            return localURL
+        }
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = false
         params.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: "127.0.0.1", port: .any
         )
-        let listener = try NWListener(using: params)
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: params)
+        } catch {
+            cancelInitialChunkStream?()
+            throw error
+        }
 
         let incoming = AsyncStream<NWConnection> { continuation in
             listener.newConnectionHandler = { continuation.yield($0) }
@@ -829,6 +867,7 @@ actor PlaybackStreamCacheServer {
         let bound = await Self.bind(listener, on: queue)
 
         guard bound, let actualPort = listener.port?.rawValue else {
+            cancelInitialChunkStream?()
             throw TorrentEngineError.failedToStart
         }
         self.listener = listener
@@ -836,9 +875,77 @@ actor PlaybackStreamCacheServer {
         diskCacheLog.notice("PlaybackStreamCacheServer started on 127.0.0.1:\(actualPort)")
         recordDiagnostic("local range server started port=\(actualPort)")
 
+        if let initialChunk, !knownDiskChunks.contains(0) {
+            cancelInitialChunkStream?()
+            recentChunks[0] = initialChunk
+            recentChunkOrder = [0]
+            enqueueInitialChunkPersistence(initialChunk)
+        } else if let initialChunkStream, !knownDiskChunks.contains(0) {
+            registerInitialChunkStream(
+                initialChunkStream,
+                cancel: cancelInitialChunkStream
+            )
+        } else {
+            cancelInitialChunkStream?()
+        }
+
         acceptTask = Task { await self.acceptLoop(incoming) }
         startBackgroundWorkers()
         return localURL
+    }
+
+    private func registerInitialChunkStream(
+        _ stream: AsyncThrowingStream<Data, Error>,
+        cancel: (@Sendable () -> Void)?
+    ) {
+        let expectedBytes = Int(diskCache.byteRange(forChunk: 0).count)
+        guard expectedBytes > 0 else {
+            cancel?()
+            return
+        }
+        let batch = PlaybackStreamSharedBatch(priority: .demand, startChunk: 0, count: 1)
+        initialChunkStreamBatchID = batch.id
+        demandOwnedBatchIDs.insert(batch.id)
+        let task = Task<Bool, Never> { [weak self] in
+            defer { batch.finish() }
+            var assembled = Data(capacity: expectedBytes)
+            do {
+                for try await piece in stream {
+                    guard !Task.isCancelled else {
+                        cancel?()
+                        await self?.removeCompletedBatch(batch, count: 1)
+                        return false
+                    }
+                    guard assembled.count + piece.count <= expectedBytes else {
+                        throw PlaybackStreamRangeError.invalidBodyLength
+                    }
+                    assembled.append(piece)
+                }
+                guard assembled.count == expectedBytes, !Task.isCancelled else {
+                    throw PlaybackStreamRangeError.invalidBodyLength
+                }
+                batch.publish(0, data: assembled)
+                await self?.finishInitialChunkStreamSuccess(batch)
+                return true
+            } catch {
+                cancel?()
+                await self?.removeCompletedBatch(batch, count: 1)
+                return false
+            }
+        }
+        inFlightBatchFetches[0] = (batch, task)
+    }
+
+    private func finishInitialChunkStreamSuccess(_ batch: PlaybackStreamSharedBatch) {
+        guard !stopped else {
+            removeCompletedBatch(batch, count: 1)
+            return
+        }
+        resetTransportRetryBackoff()
+        noteUpstreamSuccess()
+        lastSuccessfulFetchAt = Date()
+        enqueuePersistence(batch, priority: .demand)
+        removeCompletedBatch(batch, count: 1)
     }
 
     private nonisolated static func bind(_ listener: NWListener, on queue: DispatchQueue) async -> Bool {
@@ -907,6 +1014,8 @@ actor PlaybackStreamCacheServer {
         inFlightDemandFetches.removeAll()
         activeUpstreamFetches = 0
         activeDemandFetches = 0
+        activeTailDemandCount = 0
+        initialChunkStreamBatchID = nil
         queuedDemandWaiters = 0
         listener?.cancel()
         listener = nil
@@ -951,6 +1060,7 @@ actor PlaybackStreamCacheServer {
     private func performForwardFillStep() async -> Bool {
         guard !diskWriteCoolingDown else { return false }
         guard pendingWrites.count < maxBatchChunks * 2 else { return false }
+        guard initialChunkStreamBatchID == nil, activeTailDemandCount == 0 else { return true }
         checkThrottleRecovery()
         let coolingDown = throttleUntil.map { $0 > Date() } ?? false
         let transportCoolingDown = transportRetryNotBefore.map { $0 > Date() } ?? false
@@ -1070,6 +1180,7 @@ actor PlaybackStreamCacheServer {
         guard thermalState != .serious && thermalState != .critical else { return false }
         guard !diskWriteCoolingDown else { return false }
         guard pendingWrites.count < maxBatchChunks * 2 else { return false }
+        guard initialChunkStreamBatchID == nil, activeTailDemandCount == 0 else { return false }
         checkThrottleRecovery()
         let coolingDown = throttleUntil.map { $0 > Date() } ?? false
         let transportCoolingDown = transportRetryNotBefore.map { $0 > Date() } ?? false
@@ -1273,7 +1384,10 @@ actor PlaybackStreamCacheServer {
     }
 
     private func executeTailSpanFetch(_ range: Range<Int64>) async -> Data? {
-        guard !stopped, !Task.isCancelled, await acquireFetchSlot(priority: .demand) else { return nil }
+        guard !stopped, !Task.isCancelled else { return nil }
+        activeTailDemandCount += 1
+        defer { activeTailDemandCount = max(0, activeTailDemandCount - 1) }
+        guard await acquireFetchSlot(priority: .demand) else { return nil }
         var holdsDemandSlot = true
         defer {
             if holdsDemandSlot { releaseFetchSlot(priority: .demand) }
@@ -1368,8 +1482,25 @@ actor PlaybackStreamCacheServer {
         return await executeDemandFetch(index, singleChunk: singleChunkDemand)
     }
 
+    private func isTailChunk(_ index: Int) -> Bool {
+        let total = diskCache.totalChunks
+        return total > 2 && index >= total - 2
+    }
+
     private func executeDemandFetch(_ index: Int, singleChunk: Bool) async -> Data? {
-        let count = singleChunk ? 1 : maxBatchChunks
+        let tailChunk = isTailChunk(index)
+        if tailChunk { activeTailDemandCount += 1 }
+        defer {
+            if tailChunk { activeTailDemandCount = max(0, activeTailDemandCount - 1) }
+        }
+        let count: Int
+        if singleChunk {
+            count = 1
+        } else if activeTailDemandCount > 0, !tailChunk, index <= 1 {
+            count = min(maxBatchChunks, 2)
+        } else {
+            count = maxBatchChunks
+        }
         let fetched = await fetchAndCacheBatch(
             startingAt: index, count: count,
             priority: .demand, awaitFirstChunk: true
@@ -1544,6 +1675,9 @@ actor PlaybackStreamCacheServer {
         }
         demandOwnedBatchIDs.remove(batch.id)
         preemptedBackgroundBatchIDs.remove(batch.id)
+        if initialChunkStreamBatchID == batch.id {
+            initialChunkStreamBatchID = nil
+        }
     }
 
     private func executeBatchFetch(
@@ -1666,6 +1800,17 @@ actor PlaybackStreamCacheServer {
                                              playhead: effectiveAnchorOffset, evictsBehind: evictsBehind))
         }
         if persistenceTask == nil, !pendingWrites.isEmpty {
+            persistenceTask = Task { await self.drainPersistence() }
+        }
+    }
+
+    private func enqueueInitialChunkPersistence(_ data: Data) {
+        guard !stopped, shouldPersistToDisk(), pendingWrites.count < maxBatchChunks * 4 else { return }
+        guard writingChunk != 0, !pendingWrites.contains(where: { $0.index == 0 }) else {
+            return
+        }
+        pendingWrites.append(PendingWrite(index: 0, data: data, playhead: 0, evictsBehind: nil))
+        if persistenceTask == nil {
             persistenceTask = Task { await self.drainPersistence() }
         }
     }

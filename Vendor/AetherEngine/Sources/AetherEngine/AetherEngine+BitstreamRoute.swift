@@ -21,26 +21,29 @@ extension AetherEngine {
     /// detour changes the route itself. A request that meets a load or a rebuild in flight is kept and
     /// runs when it ends.
     func reconcileBitstreamRoute(reason: String) {
-        guard loadedOptions.audioBitstreamPassthrough else { return }
+        guard loadedOptions.sendsAnyBitstream else { return }
         guard state != .loading, !bitstreamReanchorInFlight, !bitstreamPrepareInFlight else {
             bitstreamReconcileOwed = true
             return
         }
         bitstreamReconcileOwed = false
         let sends = sessionSendsBitstream
-        let stop = sends && !bitstreamPassthroughCandidate()
+        let candidate = bitstreamPassthroughCandidate()
+        let stop = sends && !candidate
         let start = !sends && bitstreamYieldedToSpeed && (desiredRate ?? 1) == 1
-        guard stop || start else { return }
+        let retransport = sends && candidate && bitstreamTransportChangedUnderHost
+        guard stop || start || retransport else { return }
         guard Self.audioDelayRecutIsPossible(state: state, isLive: isLive, liveWindow: liveWindow),
               sessionReloadRefusal == nil else {
-            EngineLog.emit("[Passthrough] \(reason): would \(stop ? "stop" : "start") the bursts, but this "
+            EngineLog.emit("[Passthrough] \(reason): would \(stop ? "stop" : retransport ? "move" : "start") the bursts, but this "
                            + "session cannot rebuild at the playhead; the next load decides", category: .engine)
             return
         }
         bitstreamYieldedToSpeed = stop && (desiredRate ?? 1) != 1
+        bitstreamTransportChangedUnderHost = false
         bitstreamReanchorInFlight = true
-        EngineLog.emit("[Passthrough] \(reason): rebuilding at the playhead to \(stop ? "decode" : "send bursts")",
-                       category: .engine)
+        let goal = stop ? "decode" : retransport ? "send bursts on another transport" : "send bursts"
+        EngineLog.emit("[Passthrough] \(reason): rebuilding at the playhead to \(goal)", category: .engine)
         Task { @MainActor in
             do { try await self.reloadAtCurrentPosition() } catch {
                 EngineLog.emit("[Passthrough] rebuild for \(reason) did not finish: \(error)", category: .engine)
@@ -48,5 +51,57 @@ extension AetherEngine {
             self.bitstreamReanchorInFlight = false
             if self.bitstreamReconcileOwed { self.reconcileBitstreamRoute(reason: "after the rebuild") }
         }
+    }
+
+    /// Remote IO did not start or went away, so the renderer plays the bursts: the stopgap receivers have
+    /// turned into noise. The first time a source sees it, the session rebuilds at the playhead and the
+    /// bursts get a fresh Remote IO. The second time, the source decodes. An interruption counts as
+    /// neither: its end rebuilds (`bitstreamRemoteIORetryOwed`). A media services reset rebuilds without
+    /// counting. Reports from a host that is no longer the session's are dropped.
+    func bitstreamOutputFailureReporter(for host: AnyObject) -> @Sendable (BurstOutputFailure) -> Void {
+        let id = ObjectIdentifier(host)
+        return { [weak self] failure in
+            Task { @MainActor in self?.noteBitstreamOutputFailure(failure, from: id) }
+        }
+    }
+
+    func noteBitstreamOutputFailure(_ failure: BurstOutputFailure, from host: ObjectIdentifier) {
+        let current = softwareHost.map(ObjectIdentifier.init) ?? audioHost.map(ObjectIdentifier.init)
+        guard current == host, sessionSendsBitstream, let source = trackLedgerSource else { return }
+        if failure.kind == .interrupted {
+            bitstreamRemoteIORetryOwed = true
+            EngineLog.emit("[Passthrough] \(failure.reason); rebuilding when it ends", category: .engine)
+            return
+        }
+        guard failure.counts else {
+            bitstreamTransportChangedUnderHost = true
+            reconcileBitstreamRoute(reason: "\(failure.reason), rebuilding")
+            return
+        }
+        let count = Self.bitstreamFailureCount(after: bitstreamOutputFailures, on: source)
+        bitstreamOutputFailures = (source, count)
+        if count == 1 { bitstreamTransportChangedUnderHost = true }
+        reconcileBitstreamRoute(reason: count == 1 ? "\(failure.reason), trying Remote IO again"
+                                                   : "\(failure.reason) again, decoding this source")
+    }
+
+    /// The count after one more counted failure on `source`: up by one on the same source, 1 on another.
+    nonisolated static func bitstreamFailureCount(after previous: (source: String, count: Int)?, on source: String) -> Int {
+        previous?.source == source ? (previous?.count ?? 0) + 1 : 1
+    }
+
+    /// The interruption that took Remote IO ended: the bursts get a fresh one at the playhead.
+    func settleBitstreamRetryAfterInterruption() {
+        guard bitstreamRemoteIORetryOwed else { return }
+        bitstreamRemoteIORetryOwed = false
+        guard sessionSendsBitstream else { return }
+        bitstreamTransportChangedUnderHost = true
+        reconcileBitstreamRoute(reason: "the interruption that took Remote IO ended")
+    }
+
+    /// Whether Remote IO failed this source twice (`noteBitstreamOutputFailure`).
+    var bitstreamOutputGaveUp: Bool {
+        guard let failures = bitstreamOutputFailures else { return false }
+        return failures.count >= 2 && failures.source == trackLedgerSource
     }
 }

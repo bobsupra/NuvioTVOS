@@ -614,6 +614,11 @@ struct RouteDrivenDynamicRangeStateTests {
         let hevc = DVCodecpar(profile: 8, blCompatibilityID: 1)
         #expect(avcodec_parameters_copy(stream.pointee.codecpar, hevc.ptr) >= 0)
         #expect(!SoftwarePlaybackHost.decoderAttachesAV1DolbyVisionRPU(software, stream: stream))
+        #expect(!HardwareVideoDecoder.decodesAV1DolbyVision(stream: stream))
+
+        // Plain H.264 is rejected before touching VideoToolbox capability probes.
+        stream.pointee.codecpar.pointee.codec_id = AV_CODEC_ID_H264
+        #expect(!HardwareVideoDecoder.decodesAV1DolbyVision(stream: stream))
     }
 
     // MARK: - Reset

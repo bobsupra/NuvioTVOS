@@ -33,6 +33,7 @@ private final class PlayerControlsTestEngine: PlaybackEngineControlling {
     var isPlayerEnded = false
     var isAtEndOfFile = false
     var hasCoherentTimeSample = false
+    var isConfirmedVODPlaylist = false
     var hasFirstFrameReadyForDisplay = false
     var durationMs: Int64 = 0
     var positionMs: Int64 = 0
@@ -369,6 +370,28 @@ final class ActionPlaybackSessionTests: XCTestCase {
         engine.hasCoherentTimeSample = true
         model.pollForTesting(using: engine)
         XCTAssertFalse(model.isLiveStream, "A coherent finite timeline may resolve the removed hint")
+    }
+
+    @MainActor
+    func testConfirmedVODPlaylistClearsHeuristicLiveSportModeButNotExplicitChannel() throws {
+        let recapURL = try XCTUnwrap(URL(string: "https://cdn.example.test/recap/playlist.m3u8"))
+        let sportRecap = NuvioMeta(id: "sf:finished-match", name: "Full Match Replay", type: "sport")
+        let sportModel = makeModel(playbackMeta: sportRecap, playbackURL: recapURL, resumeFrom: nil)
+        defer { sportModel.shutdown() }
+        XCTAssertTrue(sportModel.isLiveStream)
+
+        let vodEngine = sample(duration: 5_400_000, position: 0)
+        vodEngine.hasCoherentTimeSample = true
+        vodEngine.isConfirmedVODPlaylist = true
+        sportModel.pollForTesting(using: vodEngine)
+        XCTAssertFalse(sportModel.isLiveStream, "A finished VOD HLS playlist must leave live mode for sports replays")
+
+        let channel = NuvioMeta(id: "channel:sports", name: "Sports TV", type: "channel")
+        let channelModel = makeModel(playbackMeta: channel, playbackURL: recapURL, resumeFrom: nil)
+        defer { channelModel.shutdown() }
+        XCTAssertTrue(channelModel.isLiveStream)
+        channelModel.pollForTesting(using: vodEngine)
+        XCTAssertTrue(channelModel.isLiveStream, "An explicit live channel must stay in live mode")
     }
 
     @MainActor

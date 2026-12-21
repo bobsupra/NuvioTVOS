@@ -4347,6 +4347,65 @@ enum StreamSortOption: String, CaseIterable, Identifiable, Sendable {
 /// state so focus movement cannot re-filter/sort, and unit tests can assert
 /// caching/identity behavior without mounting SwiftUI.
 enum StreamPickerListBuilder {
+    /// What changed relative to the viewer's currently focused stream row during a list rebuild.
+    enum AnchorChange: Equatable {
+        /// No anchor row is focused, or the anchor row was removed.
+        case applyImmediately
+        /// All rows before and at the anchor row are unchanged; changes are strictly below.
+        case changedBelowAnchorOnly
+        /// Rows before (or at) the anchor row were inserted, removed, or reordered.
+        case changedAboveAnchor(newRowsAboveCount: Int)
+    }
+
+    /// Compares the currently displayed row focus IDs with a proposed list around `anchorID`.
+    /// Used to keep the focused stream card still when late add-on results arrive or reorder above it.
+    static func anchorChange(
+        from currentRowIDs: [String],
+        to proposedRowIDs: [String],
+        anchorID: String?
+    ) -> AnchorChange {
+        guard let anchorID,
+              let oldIndex = currentRowIDs.firstIndex(of: anchorID),
+              let newIndex = proposedRowIDs.firstIndex(of: anchorID) else {
+            return .applyImmediately
+        }
+        if oldIndex == newIndex && currentRowIDs[..<oldIndex] == proposedRowIDs[..<newIndex] {
+            return .changedBelowAnchorOnly
+        }
+        let previousAbove = Set(currentRowIDs[..<oldIndex])
+        let newAboveCount = proposedRowIDs[..<newIndex].reduce(0) { count, id in
+            previousAbove.contains(id) ? count : count + 1
+        }
+        return .changedAboveAnchor(newRowsAboveCount: newAboveCount)
+    }
+
+    /// True when two cache keys differ only by background arrivals (a new add-on revision or
+    /// Usenet availability order), not by a user-selected filter, sort, or setting change.
+    static func isBackgroundListUpdate(
+        from previous: StreamPickerListCacheKey?,
+        to next: StreamPickerListCacheKey
+    ) -> Bool {
+        guard let previous else { return false }
+        return previous.selectedAddonId == next.selectedAddonId
+            && previous.sortOption == next.sortOption
+            && previous.includeDebrid == next.includeDebrid
+            && previous.cachedOnly == next.cachedOnly
+            && previous.preserveAddonStreams == next.preserveAddonStreams
+            && previous.episodeTarget == next.episodeTarget
+            && previous.preferAV1Sources == next.preferAV1Sources
+            && previous.usenetPlayedFirst == next.usenetPlayedFirst
+            && (previous.revision != next.revision || previous.usenetOrder != next.usenetOrder)
+    }
+
+    /// Short window after the stream list moves under the viewer during which Select is ignored,
+    /// so a click already in flight cannot launch a different stream.
+    static let listMovedClickGuardDuration: TimeInterval = 0.6
+
+    static func shouldIgnoreSelection(now: TimeInterval, guardedUntil: TimeInterval?) -> Bool {
+        guard let guardedUntil else { return false }
+        return now < guardedUntil
+    }
+
     /// The row that takes the focus when the focused row [focused], at [oldIndex] before the
     /// list was rebuilt, went further down because it's incomplete: the one now at its old
     /// place. Nil when the focus stays on [focused].
@@ -13866,6 +13925,14 @@ private struct TvStreamPickerOverlay: View {
     /// themselves (`TvUsenetAvailabilityReader`), so this view does not.
     @State private var usenetRows = StreamPickerUsenetRows.empty
     @State private var usenetOrderRevision = UsenetAvailabilityChecker.shared.orderRevision
+    /// True when background results that would insert or reorder rows above the focused
+    /// stream are held back until focus leaves the list (or the user filters/sorts/refreshes).
+    @State private var hasPendingListUpdate = false
+    /// Count of newly arrived rows waiting above the focused stream (0 if only reordered).
+    @State private var pendingAboveCount = 0
+    /// Monotonic uptime deadline until which a direct Select on a stream card is ignored
+    /// after the list moves underneath the viewer.
+    @State private var listMovedGuardUntil: TimeInterval?
     /// The cards' actions go through this, so a card that skips redrawing still reaches
     /// the list's current `select` (`TvStreamCard` is Equatable).
     @State private var cardActions = TvStreamCardActions()
@@ -14056,6 +14123,9 @@ private struct TvStreamPickerOverlay: View {
                 if let newValue, activePickerRowFocusIDs.contains(newValue) {
                     lastFocusedSourceRowID = newValue
                 }
+                if let newValue, newValue.hasPrefix("filter::"), hasPendingListUpdate {
+                    flushPendingListUpdate()
+                }
                 // Focusing a source must not request its URL: even a small
                 // range probe can cause an add-on to add or download a release.
                 guard newValue == nil else { return }
@@ -14228,7 +14298,41 @@ private struct TvStreamPickerOverlay: View {
         )
     }
 
+    private func armListMovedClickGuard() {
+        let now = ProcessInfo.processInfo.systemUptime
+        listMovedGuardUntil = max(
+            listMovedGuardUntil ?? now,
+            now + StreamPickerListBuilder.listMovedClickGuardDuration
+        )
+    }
+
+    private func isSelectionGuarded() -> Bool {
+        StreamPickerListBuilder.shouldIgnoreSelection(
+            now: ProcessInfo.processInfo.systemUptime,
+            guardedUntil: listMovedGuardUntil
+        )
+    }
+
+    private func currentAnchorRowID(in rowIDs: [String]) -> String? {
+        if let focusedItem {
+            return rowIDs.contains(focusedItem) ? focusedItem : nil
+        }
+        if didSeedStreamFocus, let lastFocusedSourceRowID, rowIDs.contains(lastFocusedSourceRowID) {
+            return lastFocusedSourceRowID
+        }
+        return nil
+    }
+
+    private func flushPendingListUpdate() {
+        hasPendingListUpdate = false
+        pendingAboveCount = 0
+        refreshDisplayedStreamsIfNeeded(allowHold: false)
+    }
+
     private func select(_ stream: NuvioStream, player: ExternalPlayer?) {
+        if player == nil, isSelectionGuarded() {
+            return
+        }
         guard let reason = stream.unavailabilityReason else {
             let hasDebrid = DebridResolver(store: ProfileSettings.current).isEnabled
             let hasP2P = TorrentSettings.isEnabled()
@@ -14244,23 +14348,40 @@ private struct TvStreamPickerOverlay: View {
     }
 
     /// Rebuilds the cached list only when derivation inputs actually change.
-    private func refreshDisplayedStreamsIfNeeded() {
+    private func refreshDisplayedStreamsIfNeeded(allowHold: Bool = true) {
         let key = listCacheKey
         guard key != displayedStreamsCacheKey else {
-            refreshLastPlayedSourceMatch(in: displayedStreams, rowFocusIDs: displayedStreamRowFocusIDs)
-            promotedDisplayedStreams = StreamPickerListBuilder.promotingPlayableSource(
-                at: lastPlayedSourceIndex,
+            hasPendingListUpdate = false
+            pendingAboveCount = 0
+            let lastPlayed = resolveLastPlayedSourceMatch(in: displayedStreams, rowFocusIDs: displayedStreamRowFocusIDs)
+            let candidatePromotedStreams = StreamPickerListBuilder.promotingPlayableSource(
+                at: lastPlayed.index,
                 in: displayedStreams
             )
-            promotedDisplayedStreamRowFocusIDs = StreamPickerListBuilder.promotingRowFocusIDs(
-                at: lastPlayedSourceIndex,
+            let candidatePromotedRowFocusIDs = StreamPickerListBuilder.promotingRowFocusIDs(
+                at: lastPlayed.index,
                 in: displayedStreamRowFocusIDs
             )
+            if allowHold,
+               let anchorID = currentAnchorRowID(in: activePickerRowFocusIDs),
+               case .changedAboveAnchor(let newAboveCount) = StreamPickerListBuilder.anchorChange(
+                   from: activePickerRowFocusIDs,
+                   to: candidatePromotedRowFocusIDs,
+                   anchorID: anchorID
+               ) {
+                hasPendingListUpdate = true
+                pendingAboveCount = newAboveCount
+                return
+            }
+            applyLastPlayedSourceMatch(lastPlayed)
+            promotedDisplayedStreams = candidatePromotedStreams
+            promotedDisplayedStreamRowFocusIDs = candidatePromotedRowFocusIDs
             refreshUsenetRows()
             return
         }
         // The row the viewer is on, and where it is, for a release found incomplete under it.
         let rowIDsBefore = activeSourceRowFocusIDs
+        let pickerRowIDsBefore = activePickerRowFocusIDs
         let focusedBefore = focusedItem
         let focusedIndexBefore = focusedBefore.flatMap { id in rowIDsBefore.firstIndex(of: id) }
         // Usenet releases known incomplete after their add-on's other streams (and, with Played
@@ -14285,6 +14406,60 @@ private struct TvStreamPickerOverlay: View {
             groups: groups,
             selectedAddonId: selectedAddonId
         )
+        let refreshedRowFocusIDs = StreamPickerListBuilder.rowFocusIDs(
+            for: refreshedStreams,
+            inSourceOrder: sourceStreams
+        )
+        let candidateLastPlayed = resolveLastPlayedSourceMatch(in: refreshedStreams, rowFocusIDs: refreshedRowFocusIDs)
+        let candidatePromotedStreams = StreamPickerListBuilder.promotingPlayableSource(
+            at: candidateLastPlayed.index,
+            in: refreshedStreams
+        )
+        let candidatePromotedRowFocusIDs = StreamPickerListBuilder.promotingRowFocusIDs(
+            at: candidateLastPlayed.index,
+            in: refreshedRowFocusIDs
+        )
+        let candidateSourceRowsWithIDs: [TvStreamPickerRow] = {
+            let rows = zip(candidatePromotedStreams, candidatePromotedRowFocusIDs).map {
+                TvStreamPickerRow(stream: $0, focusID: $1)
+            }
+            guard pickerSortOption == .recommended,
+                  let candidateLastPlayedFocusID = candidateLastPlayed.rowFocusID else { return rows }
+            return rows.filter { $0.focusID != candidateLastPlayedFocusID }
+        }()
+        let candidateSourceRowIDs = candidateSourceRowsWithIDs.map(\.focusID)
+        let isBackgroundUpdate = StreamPickerListBuilder.isBackgroundListUpdate(
+            from: displayedStreamsCacheKey,
+            to: key
+        )
+        let incompleteReplacement = StreamPickerListBuilder.rowTakingPlace(
+            of: focusedBefore,
+            wasAt: focusedIndexBefore,
+            in: candidateSourceRowIDs,
+            isIncomplete: { id in
+                candidateSourceRowsWithIDs.first(where: { $0.focusID == id }).map {
+                    UsenetAvailabilityChecker.shared.isIncomplete($0.stream)
+                } ?? false
+            }
+        )
+        let anchorID = currentAnchorRowID(in: pickerRowIDsBefore)
+        let anchorChange = StreamPickerListBuilder.anchorChange(
+            from: pickerRowIDsBefore,
+            to: candidatePromotedRowFocusIDs,
+            anchorID: anchorID
+        )
+        // Hold background arrivals that would insert or reorder rows above the focused stream,
+        // keeping the focused card still. Let the incomplete-Usenet swap (#872) proceed.
+        if allowHold,
+           isBackgroundUpdate,
+           incompleteReplacement == nil,
+           case .changedAboveAnchor(let newAboveCount) = anchorChange {
+            hasPendingListUpdate = true
+            pendingAboveCount = newAboveCount
+            return
+        }
+        hasPendingListUpdate = false
+        pendingAboveCount = 0
         displayedStreams = refreshedStreams
         cachedOnlyHidAllStreams = StreamPickerListBuilder.cachedOnlyFilteredOutAllStreams(
             streams: streams,
@@ -14296,23 +14471,20 @@ private struct TvStreamPickerOverlay: View {
             includeUnknownCacheStatus: true,
             displayedCount: refreshedStreams.count
         )
-        displayedStreamRowFocusIDs = StreamPickerListBuilder.rowFocusIDs(
-            for: refreshedStreams,
-            inSourceOrder: sourceStreams
-        )
+        displayedStreamRowFocusIDs = refreshedRowFocusIDs
         displayedStreamsCacheKey = key
-        refreshLastPlayedSourceMatch(in: refreshedStreams, rowFocusIDs: displayedStreamRowFocusIDs)
-        promotedDisplayedStreams = StreamPickerListBuilder.promotingPlayableSource(
-            at: lastPlayedSourceIndex,
-            in: refreshedStreams
-        )
-        promotedDisplayedStreamRowFocusIDs = StreamPickerListBuilder.promotingRowFocusIDs(
-            at: lastPlayedSourceIndex,
-            in: displayedStreamRowFocusIDs
-        )
+        applyLastPlayedSourceMatch(candidateLastPlayed)
+        promotedDisplayedStreams = candidatePromotedStreams
+        promotedDisplayedStreamRowFocusIDs = candidatePromotedRowFocusIDs
         refreshUsenetRows()
         let rowIDs = activeSourceRowFocusIDs
-        keepFocusInPlace(ifIncomplete: focusedBefore, wasAt: focusedIndexBefore, in: rowIDs)
+        if let incompleteReplacement {
+            armListMovedClickGuard()
+            lastFocusedSourceRowID = incompleteReplacement
+            grabFocus(incompleteReplacement, attempt: 0)
+        } else if isBackgroundUpdate, case .changedAboveAnchor = anchorChange {
+            armListMovedClickGuard()
+        }
         // Keep the row the viewer is on inside the rendered page. While focus
         // is in flight after a rebuild, that is the row that last held it.
         let focusedIndex = focusedItem.flatMap { id in rowIDs.firstIndex(of: id) }
@@ -14320,30 +14492,25 @@ private struct TvStreamPickerOverlay: View {
         visibleStreamLimit = max(StreamPickerListBuilder.defaultPageSize, (focusedIndex ?? -1) + 1)
     }
 
-    /// A release the availability check finds incomplete while it's focused goes last; the
-    /// focus stays where it was, on the stream that moves up into its place, instead of going
-    /// down the list with it.
-    private func keepFocusInPlace(ifIncomplete focused: String?, wasAt oldIndex: Int?, in rowIDs: [String]) {
-        let rows = activeSourceRowsWithFocusIDs
-        guard let replacement = StreamPickerListBuilder.rowTakingPlace(
-            of: focused,
-            wasAt: oldIndex,
-            in: rowIDs,
-            isIncomplete: { id in
-                rows.first(where: { $0.focusID == id }).map { UsenetAvailabilityChecker.shared.isIncomplete($0.stream) } ?? false
-            }
-        ) else { return }
-        lastFocusedSourceRowID = replacement
-        grabFocus(replacement, attempt: 0)
+    private struct ResolvedLastPlayedSource {
+        let match: LastManualSourceStore.Match?
+        let stream: NuvioStream?
+        let rowFocusID: String?
+        let index: Int?
+
+        static let none = ResolvedLastPlayedSource(match: nil, stream: nil, rowFocusID: nil, index: nil)
     }
 
-    private func refreshLastPlayedSourceMatch(in streams: [NuvioStream], rowFocusIDs: [String]) {
+    private func applyLastPlayedSourceMatch(_ resolved: ResolvedLastPlayedSource) {
+        lastPlayedSourceMatch = resolved.match
+        lastPlayedSourceStream = resolved.stream
+        lastPlayedSourceIndex = resolved.index
+        lastPlayedSourceRowFocusID = resolved.rowFocusID
+    }
+
+    private func resolveLastPlayedSourceMatch(in streams: [NuvioStream], rowFocusIDs: [String]) -> ResolvedLastPlayedSource {
         guard let scope = rememberedSourceScope else {
-            lastPlayedSourceMatch = nil
-            lastPlayedSourceStream = nil
-            lastPlayedSourceRowFocusID = nil
-            lastPlayedSourceIndex = nil
-            return
+            return .none
         }
         let playableIndices = streams.indices.filter {
             !streams[$0].isNotPlayable && streams[$0].unavailabilityReason == nil
@@ -14373,16 +14540,14 @@ private struct TvStreamPickerOverlay: View {
             season: scope.season, episode: scope.episode
         ), let index = eligibleIndices.first(where: { streams[$0].id == match.sourceID }),
            rowFocusIDs.indices.contains(index) else {
-            lastPlayedSourceMatch = nil
-            lastPlayedSourceStream = nil
-            lastPlayedSourceRowFocusID = nil
-            lastPlayedSourceIndex = nil
-            return
+            return .none
         }
-        lastPlayedSourceMatch = match
-        lastPlayedSourceStream = streams[index]
-        lastPlayedSourceIndex = index
-        lastPlayedSourceRowFocusID = rowFocusIDs[index]
+        return ResolvedLastPlayedSource(
+            match: match,
+            stream: streams[index],
+            rowFocusID: rowFocusIDs[index],
+            index: index
+        )
     }
 
     @MainActor
@@ -15037,9 +15202,50 @@ private struct TvStreamPickerOverlay: View {
             AppPanelStyle.shape()
                 .stroke(Color.white.opacity(0.10), lineWidth: 1)
         )
+        .overlay(alignment: .top) {
+            if hasPendingListUpdate {
+                pendingResultsBanner
+                    .offset(y: -18)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: hasPendingListUpdate)
         .task(id: speedCandidates.map(\.id).joined(separator: "|")) {
             checkSpeed(of: speedCandidates)
         }
+    }
+
+    private var pendingResultsBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(.system(size: 20, weight: .semibold))
+            Text(
+                pendingAboveCount > 0
+                    ? L10n.format(
+                        pendingAboveCount == 1
+                            ? "details_new_source_above_singular"
+                            : "details_new_sources_above_plural",
+                        fallback: pendingAboveCount == 1
+                            ? "1 new source above · Press Up to show"
+                            : "%d new sources above · Press Up to show",
+                        pendingAboveCount
+                    )
+                    : L10n.string(
+                        "details_sources_updated_above",
+                        fallback: "Sources updated above · Press Up to show"
+                    )
+            )
+            .font(.system(size: 20, weight: .semibold))
+            .lineLimit(1)
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(Color.black.opacity(0.84)))
+        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
+        .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
     }
 
     static let speedCheckCandidateCount = 3
@@ -15212,6 +15418,7 @@ private struct TvStreamPickerOverlay: View {
                     visibleStreamLimit = max(visibleStreamLimit, index + 1)
                     restoredSourceFocusID = last
                     sourceFocusScrollRequest &+= 1
+                    armListMovedClickGuard()
                     // The row may be far down a lazy list now. Scroll to it
                     // first, and ask for focus once it has had time to render.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
@@ -15263,6 +15470,10 @@ private struct TvStreamPickerOverlay: View {
         guard !isResolvingDebrid else { return }
         didSeedStreamFocus = false
         restoredSourceFocusID = nil
+        lastFocusedSourceRowID = nil
+        hasPendingListUpdate = false
+        pendingAboveCount = 0
+        listMovedGuardUntil = nil
         isRefreshing = true
         onRefresh?()
 

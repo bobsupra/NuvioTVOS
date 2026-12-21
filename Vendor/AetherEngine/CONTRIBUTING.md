@@ -47,17 +47,34 @@ Why each one:
 3. A full parallel run blocks every worker of the global dispatch pool. Measured with 192 workers blocked, the global queue had not started a block after 35 seconds, while a detached thread ran in 3 milliseconds.
 4. Swift cancellation is cooperative (a task stops only where it checks for cancellation), so a test parked in a blocking syscall never sees the `.timeLimit` trait. The job then dies at its own `timeout-minutes` and the log, test name included, is lost. Measured on this suite: a launch helper parked in `FileHandle.availableData` ran past a one minute limit for more than ten, and the only trace was the subprocess in the runner's orphan-process cleanup. Give the cancellation handler whatever ends the call (close the handle, kill the subprocess). `Support/PythonOrigin.swift` is the worked example.
 
-CI enforces the mechanical parts with `Scripts/check-test-hygiene.py`: no `try? await Task.sleep` and no `DispatchQueue.global().async` (or `asyncAfter`) under `Tests/`, and no `.timeLimit` under two minutes (a green run has hundreds of tests above 60 s; use `.minutes(3)`). A line that is a real exception says why, with `// hygiene: allow <reason>` on it.
+CI runs the suite in two tiers. A test file that drives an `AetherEngine`, a player host, an `AVPlayer`, the HLS engine, a loopback origin, or a component with its own timers (segment provider, producer, frame extractor) is an integration test. `Scripts/test-tiers.py` sorts every file by what it uses, so a new test lands in its tier without a list to update. The gate tier runs fully parallel. The integration tier runs four tests at a time in its own job, because on a fully parallel runner a test's task could wait tens of seconds for its turn while an engine clock ran out. That was the cause of nearly every red main run in December 2026. To run one tier locally:
+
+```bash
+swift test --skip "$(python3 Scripts/test-tiers.py filter)"     # gate
+swift test --filter "$(python3 Scripts/test-tiers.py filter)" --experimental-maximum-parallelization-width 4
+```
+
+A test that goes red without a code reason is a flake. Look it up on the flake census issue ([#1325](https://github.com/superuser404notfound/AetherEngine/issues/1325)), which a nightly job fills from three passes of the suite. A listed flake does not block an unrelated merge. It gets fixed in a planned batch, with a reproduction, on its own branch.
+
+CI enforces the mechanical parts with `Scripts/check-test-hygiene.py`: no `try? await Task.sleep` and no `DispatchQueue.global().async` (or `asyncAfter`) under `Tests/`, and no `.timeLimit` under three minutes (a green run has hundreds of tests above 60 s and trivial ones near 100 s; use `.minutes(3)`). A line that is a real exception says why, with `// hygiene: allow <reason>` on it.
 
 A suite or test with `.offCooperativePoolOneLane` needs a `.timeLimit` of at least ten minutes, and the lint checks that too. Every suite with that trait shares one lane, and the time a case waits for it counts against its limit. A new GPU suite with three minutes timed out on CI while its first case was still waiting behind the other GPU suites (274 s in the queue). Five minutes went the same way on 2026-12-12, when a test that only computes two numbers ran out at 332 s.
 
 The lane is for long CPU or GPU loops. A suite whose cases take milliseconds takes `.offCooperativePool` instead, which keeps it off the cooperative pool without the queue.
 
+Build a large fixture with a loop over a raw pointer, never with `map` over a range. `swift test` builds without optimisation, and there a per-byte closure costs about 65 ns, so a 32 MB fixture took 2.2 s. The source byte store suites built dozens of 4 to 32 MB fixtures that way and spent 140 CPU seconds on them. On the 3-core runner that pushed unrelated tests past their three-minute limits. `Support/PatternBytes.swift` fills the same bytes about 27 times faster.
+
 A test that holds a request at a gated origin must not race the engine's own clocks either. Rule 2 covers the test's waits, and the code under test has deadlines of its own. A live ingest reader ends a request that sends no bytes after 10 s, and a CI runner can leave a test unscheduled for longer than that, so the reader frees the slot before the test looks. Such a suite takes `.patientLiveIngest` (`Support/PatientLiveIngest.swift`), which sets the reader's request, resource, admission and slot-wait limits past the time limit through `HLSLiveIngestReader.deadlinesForTesting`. It reaches only readers built on the test's own task tree. The trait covers the whole suite, so a test whose subject is one of those limits goes in a suite without it. Main CI was red for half a day after PR #1147 because its tests raced the 10 s limit.
 
 A live playlist that never grows is a clock too. Seven refreshes without a new segment end the ingest as `ingestStalled`, about 18 s in for 6 s segments. A test that waits for a reader state on such a playlist takes `.patientPlaylistStall`, which lifts only that rule. `.patientLiveIngest` leaves it alone on purpose, because some tests end their load through it. Three tests failed every night on the one-thread runner until they had it.
 
+Outage handling adds two more clocks. After 4.5 s of silence at 3 s segments the source counts as late, the window can close, and the item is swapped when the source returns. After 35 s without a cut the producer gives the source up. A test about a stall at the edge runs its load inside `HLSVideoEngine.$liveStallClocksLiftedForTesting.withValue(true)`, which lifts both. A slow start on a loaded runner spent the 4.5 s before the stall (AE#1304).
+
+A step the test must take between two engine events goes in a sink on the engine's own report, not in the test task. The test task can be left unscheduled for tens of seconds, and any engine clock shorter than that gap then decides the result. The AE#1304 stall test releases its backlog from an `engine.$isBuffering` sink and samples the landing from `engine.clock.$currentTime`, and its task only waits for the last sample.
+
 Where the code under test has a short timer of its own for something the test drives step by step (the 0.3 s settle of a scrub into the timeline gap, the 10 s cushion wait before the font read), give the test a seam to lengthen it, or read the decision the code made instead of timing it.
+
+A budget the code under test spends on the wall clock gets the same seam. `PictureAreaSurvey.run` takes a `SurveyDeadline`, so a test about the measured area passes one that never runs out, and a test about abandoning a stuck still ends it by hand (AE#1260).
 
 The same goes for a helper the test parks itself. A waiter on a background thread with a 0.4 s timeout gave up before the test task got round to looking for it, the test then waited for a waiter that was gone, and the whole CI job hung. Give such a waiter a timeout past the time limit, and let whatever the test does next wake it.
 

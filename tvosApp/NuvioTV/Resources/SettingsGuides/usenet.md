@@ -64,7 +64,7 @@ Always check your indexer's rules: some forbid streaming tools whatever the addr
 
 An add-on can send its own servers with each stream (AIOStreams' NNTP service does: the servers entered there, with their connection count, 5 by default). Nuvio then uses the add-on's servers first and yours as the fallback; the same server (host and username) is used once, with the add-on's settings. [Always Use My Servers](setting:usenet_prefer_own_title) ignores the add-on's servers and uses only yours, with your connections, priorities and Tune result. Turn it on when the same provider is in AIOStreams and in Nuvio.
 
-## Settings (Settings › Integrations › Usenet › More Settings)
+## Settings (Settings › Integrations › Usenet › [More Settings](setting:usenet_more_settings))
 
 ![Settings › Integrations › Usenet › Performance Profile](images/integrations-usenet-performance-profile.jpg)
 

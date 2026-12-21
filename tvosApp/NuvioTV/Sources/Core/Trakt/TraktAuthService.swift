@@ -2429,14 +2429,7 @@ struct TraktProgressService {
             path: "sync/playback/episodes",
             service: service
         )
-        async let watchedShowsRequest: [TraktWatchedShowDTO]? = fetchList(
-            TraktWatchedShowDTO.self,
-            // Trakt stopped including the season/episode breakdown in the
-            // default watched-show response. Up Next needs that progress,
-            // while the compact response only tells us that the show exists.
-            path: "sync/watched/shows?extended=progress",
-            service: service
-        )
+        async let watchedShowsRequest = fetchWatchedShows(service: service)
         async let episodeHistoryRequest: [TraktEpisodeHistoryDTO]? = fetchList(
             TraktEpisodeHistoryDTO.self,
             path: "users/me/history/episodes?page=1&limit=100",
@@ -2445,12 +2438,24 @@ struct TraktProgressService {
 
         async let droppedShowsRequest = fetchDroppedShowIDs(service: service)
 
-        let (movies, episodes, watchedShows, episodeHistory) = await (
+        let (movies, episodes, watchedShowsResult, episodeHistory) = await (
             moviesRequest,
             episodesRequest,
             watchedShowsRequest,
             episodeHistoryRequest
         )
+        let watchedShows: [TraktWatchedShowDTO]?
+        switch watchedShowsResult {
+        case .complete(let shows):
+            watchedShows = shows
+        case .failedFirstPage:
+            watchedShows = nil
+        case .failedSubsequentPage:
+            #if DEBUG
+            print("[ContinueWatching] Trakt watched shows pagination failed after page 1")
+            #endif
+            return nil
+        }
         #if DEBUG
         print(
             "[ContinueWatching] Trakt lists movies=\(movies?.count.description ?? "failed") "
@@ -2481,6 +2486,17 @@ struct TraktProgressService {
             nextUpSeed(from: $0, preferFurthestEpisode: preferFurthestEpisode)
         }) {
             guard !playbackIDs.contains(seed.contentID) else { continue }
+            if let current = upNextSeedsByContentID[seed.contentID] {
+                guard UpNextEpisodeSelectionPolicy.prefers(
+                    candidateSeason: seed.season ?? 0,
+                    candidateEpisode: seed.episode ?? 0,
+                    candidateWatchedAt: seed.lastUpdated,
+                    over: current.season ?? 0,
+                    currentEpisode: current.episode ?? 0,
+                    currentWatchedAt: current.lastUpdated,
+                    preferFurthestEpisode: preferFurthestEpisode
+                ) else { continue }
+            }
             upNextSeedsByContentID[seed.contentID] = seed
         }
         for history in episodeHistory.orEmpty {
@@ -2611,6 +2627,64 @@ struct TraktProgressService {
             page += 1
         }
         return ids
+    }
+
+    enum WatchedShowsFetchResult {
+        case complete([TraktWatchedShowDTO])
+        case failedFirstPage
+        case failedSubsequentPage
+    }
+
+    static func fetchWatchedShows(
+        service: TraktAuthService
+    ) async -> WatchedShowsFetchResult {
+        var shows: [TraktWatchedShowDTO] = []
+        var page = 1
+
+        while page <= TraktWatchedHistoryPagination.maxPages {
+            guard !Task.isCancelled else {
+                return page == 1 ? .failedFirstPage : .failedSubsequentPage
+            }
+            // Trakt stopped including the season/episode breakdown in the
+            // default watched-show response and paginates the endpoint.
+            // Up Next needs that progress across every page.
+            let path = "sync/watched/shows?page=\(page)&limit=\(TraktWatchedHistoryPagination.pageLimit)&extended=progress"
+            let response: HTTPResult<[TraktWatchedShowDTO]>
+            do {
+                response = try await service.authorizedGetResult(path: path)
+            } catch {
+                #if DEBUG
+                print("[ContinueWatching] Trakt GET \(path) failed: \(error.localizedDescription)")
+                #endif
+                return page == 1 ? .failedFirstPage : .failedSubsequentPage
+            }
+            guard (200..<300).contains(response.statusCode),
+                  let pageItems = response.value else {
+                #if DEBUG
+                print(
+                    "[ContinueWatching] Trakt GET \(path) failed: status=\(response.statusCode) "
+                        + (response.errorMessage ?? "empty response")
+                )
+                #endif
+                return page == 1 ? .failedFirstPage : .failedSubsequentPage
+            }
+
+            if pageItems.isEmpty {
+                return .complete(shows)
+            }
+            shows.append(contentsOf: pageItems)
+
+            guard TraktWatchedHistoryPagination.shouldFetchNextPage(
+                page: page,
+                itemCount: pageItems.count,
+                pageCount: TraktWatchedHistoryPagination.pageCount(from: response.headers)
+            ) else {
+                return .complete(shows)
+            }
+            page += 1
+        }
+
+        return .failedSubsequentPage
     }
 
     private static func fetchList<Element: Decodable>(

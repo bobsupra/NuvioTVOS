@@ -149,6 +149,7 @@ extension AetherEngine {
                               selectTitleID: activeDiscTitleID,
                               discImageHint: loadedOptions.discImageHint,
                               decryption: loadedOptions.decryption,
+                              sourceByteStore: sourceByteStore,
                               yieldWhile: sessionYieldSignal())
     }
 
