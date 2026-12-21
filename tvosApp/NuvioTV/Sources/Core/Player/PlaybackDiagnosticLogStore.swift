@@ -1,6 +1,161 @@
 import Foundation
+import AVFoundation
 import OSLog
 import AetherEngine
+
+/// Local-only A/B overrides for AetherEngine's dynamic `AETHER_BITSTREAM_*` switches so remote IPA
+/// testers can isolate receiver/soundbar behavior without Xcode environment variables.
+/// Every mapped flag is re-read by `RemoteIOBurstOutput` on playback start.
+enum BitstreamDiagnosticOverrides {
+    private static let keyPrefix = "nuvio.tv.diagnostics.bitstream."
+    static let mediaClockDisabledKey = keyPrefix + "mediaClockDisabled"
+    static let keepMovieModeKey = keyPrefix + "keepMovieMode"
+    static let rendererCopyModeKey = keyPrefix + "rendererCopyMode"
+    static let useLegacyRendererKey = keyPrefix + "useLegacyRenderer"
+    static let idlePauseBurstsKey = keyPrefix + "idlePauseBursts"
+
+    static let envNoMediaClock = "AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK"
+    static let envKeepMode = "AETHER_BITSTREAM_REMOTEIO_KEEP_MODE"
+    static let envRendererCopy = "AETHER_BITSTREAM_REMOTEIO_RENDERER_COPY"
+    static let envSilentRenderer = "AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER"
+    static let envLegacyRenderer = "AETHER_BITSTREAM_RENDERER"
+    static let envIdle = "AETHER_BITSTREAM_IDLE"
+
+    static let allEnvKeys = [
+        envNoMediaClock,
+        envKeepMode,
+        envRendererCopy,
+        envSilentRenderer,
+        envLegacyRenderer,
+        envIdle
+    ]
+
+    enum RendererCopyMode: String, CaseIterable, Sendable {
+        case none
+        case mutedCopy
+        case silentZeros
+
+        var label: String {
+            switch self {
+            case .none: return "None (Default)"
+            case .mutedCopy: return "Muted Copy"
+            case .silentZeros: return "Silent Zeros"
+            }
+        }
+    }
+
+    private static let applyLock = NSLock()
+    nonisolated(unsafe) private static var didApply = false
+
+    static func mediaClockDisabled(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: mediaClockDisabledKey)
+    }
+
+    static func keepMovieMode(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: keepMovieModeKey)
+    }
+
+    static func rendererCopyMode(defaults: UserDefaults = .standard) -> RendererCopyMode {
+        RendererCopyMode(rawValue: defaults.string(forKey: rendererCopyModeKey) ?? "") ?? .none
+    }
+
+    static func useLegacyRenderer(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: useLegacyRendererKey)
+    }
+
+    static func idlePauseBursts(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: idlePauseBurstsKey)
+    }
+
+    static func setMediaClockDisabled(_ value: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: mediaClockDisabledKey)
+        applyStored(defaults: defaults)
+    }
+
+    static func setKeepMovieMode(_ value: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: keepMovieModeKey)
+        applyStored(defaults: defaults)
+    }
+
+    static func setRendererCopyMode(_ mode: RendererCopyMode, defaults: UserDefaults = .standard) {
+        defaults.set(mode.rawValue, forKey: rendererCopyModeKey)
+        applyStored(defaults: defaults)
+    }
+
+    static func setUseLegacyRenderer(_ value: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: useLegacyRendererKey)
+        applyStored(defaults: defaults)
+    }
+
+    static func setIdlePauseBursts(_ value: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(value, forKey: idlePauseBurstsKey)
+        applyStored(defaults: defaults)
+    }
+
+    static func resetAll(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: mediaClockDisabledKey)
+        defaults.removeObject(forKey: keepMovieModeKey)
+        defaults.removeObject(forKey: rendererCopyModeKey)
+        defaults.removeObject(forKey: useLegacyRendererKey)
+        defaults.removeObject(forKey: idlePauseBurstsKey)
+        applyStored(defaults: defaults)
+    }
+
+    static func applyStoredIfNeeded(defaults: UserDefaults = .standard) {
+        applyLock.lock()
+        let shouldApply = !didApply
+        didApply = true
+        applyLock.unlock()
+        guard shouldApply else { return }
+        applyStored(defaults: defaults)
+    }
+
+    static func applyStored(defaults: UserDefaults = .standard) {
+        applyLock.lock()
+        defer { applyLock.unlock() }
+        didApply = true
+        setFlag(envNoMediaClock, value: mediaClockDisabled(defaults: defaults) ? "1" : nil)
+        setFlag(envKeepMode, value: keepMovieMode(defaults: defaults) ? "1" : nil)
+        switch rendererCopyMode(defaults: defaults) {
+        case .none:
+            setFlag(envRendererCopy, value: nil)
+            setFlag(envSilentRenderer, value: nil)
+        case .mutedCopy:
+            setFlag(envRendererCopy, value: "1")
+            setFlag(envSilentRenderer, value: nil)
+        case .silentZeros:
+            setFlag(envRendererCopy, value: "1")
+            setFlag(envSilentRenderer, value: "1")
+        }
+        setFlag(envLegacyRenderer, value: useLegacyRenderer(defaults: defaults) ? "1" : nil)
+        setFlag(envIdle, value: idlePauseBursts(defaults: defaults) ? "pause" : nil)
+    }
+
+    static func hasActiveOverride(defaults: UserDefaults = .standard) -> Bool {
+        mediaClockDisabled(defaults: defaults)
+            || keepMovieMode(defaults: defaults)
+            || rendererCopyMode(defaults: defaults) != .none
+            || useLegacyRenderer(defaults: defaults)
+            || idlePauseBursts(defaults: defaults)
+    }
+
+    static func activeEnvOverrides() -> [String: String] {
+        let env = ProcessInfo.processInfo.environment
+        var result: [String: String] = [:]
+        for (key, value) in env where key.hasPrefix("AETHER_BITSTREAM_") {
+            result[key] = value
+        }
+        return result
+    }
+
+    private static func setFlag(_ key: String, value: String?) {
+        if let value {
+            setenv(key, value, 1)
+        } else {
+            unsetenv(key)
+        }
+    }
+}
 
 enum PlaybackDiagnosticSystemLogLevel: Sendable {
     case notice

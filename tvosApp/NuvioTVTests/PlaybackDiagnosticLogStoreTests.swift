@@ -210,4 +210,37 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
         XCTAssertEqual(errorLog?.domain, "NSURLErrorDomain")
         XCTAssertNil(errorLog?.statusCode)
     }
+
+    func testBitstreamDiagnosticOverridesSetAndClearEnvVars() {
+        let suiteName = "nuvio.tests.bitstream-overrides.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer {
+            BitstreamDiagnosticOverrides.resetAll(defaults: defaults)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        BitstreamDiagnosticOverrides.resetAll(defaults: defaults)
+        XCTAssertFalse(BitstreamDiagnosticOverrides.hasActiveOverride(defaults: defaults))
+        XCTAssertNil(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envNoMediaClock])
+
+        BitstreamDiagnosticOverrides.setMediaClockDisabled(true, defaults: defaults)
+        BitstreamDiagnosticOverrides.setKeepMovieMode(true, defaults: defaults)
+        BitstreamDiagnosticOverrides.setRendererCopyMode(.silentZeros, defaults: defaults)
+        BitstreamDiagnosticOverrides.setUseLegacyRenderer(true, defaults: defaults)
+        BitstreamDiagnosticOverrides.setIdlePauseBursts(true, defaults: defaults)
+
+        XCTAssertTrue(BitstreamDiagnosticOverrides.hasActiveOverride(defaults: defaults))
+        XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envNoMediaClock], "1")
+        XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envKeepMode], "1")
+        XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envRendererCopy], "1")
+        XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envSilentRenderer], "1")
+        XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envLegacyRenderer], "1")
+        XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envIdle], "pause")
+
+        BitstreamDiagnosticOverrides.resetAll(defaults: defaults)
+        XCTAssertFalse(BitstreamDiagnosticOverrides.hasActiveOverride(defaults: defaults))
+        for key in BitstreamDiagnosticOverrides.allEnvKeys {
+            XCTAssertNil(ProcessInfo.processInfo.environment[key])
+        }
+    }
 }
