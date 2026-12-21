@@ -698,6 +698,52 @@ final class SpeechCaptionsAndDualSubtitlesTests: XCTestCase {
         XCTAssertTrue(delivered.allSatisfy { $0.1.lowerBound >= 200 })
     }
 
+    /// A FLAC track through the software decoder skips 0.256 s every 20.7 s. That gap is filled
+    /// with silence, so a 30 s window still fills and its words keep their place.
+    func testSpeechWordRecognizerBridgesAShortTimelineSkip() async {
+        let recorder = PipelineRecorder()
+        let (stream, continuation) = AsyncStream.makeStream(of: AudioTapBuffer.self)
+
+        let task = Task {
+            await SpeechWordRecognizer.runPipeline(
+                audio: stream,
+                windowConfig: SpeechWindowConfig(window: 30, context: 2.5, step: 25),
+                transcribeCut: { cut, sampleRate in
+                    await recorder.recordCompleted(cut.keeps)
+                    // The 30 s window holds the skipped 0.256 s as silence.
+                    let gapStart = Int((20.0 * sampleRate).rounded())
+                    let gapEnd = Int((20.256 * sampleRate).rounded())
+                    let silent = cut.start == 0
+                        && cut.samples[gapStart..<gapEnd].allSatisfy { $0 == 0 }
+                        && cut.samples[gapEnd] == 0.5 && cut.samples[gapStart - 1] == 0.5
+                    return RecognizedSpeechWindow(
+                        words: [SpokenWord(text: silent ? "bridged" : "shifted", start: cut.start + 25, end: cut.start + 25.5, confidence: 1)],
+                        leftContext: nil
+                    )
+                },
+                onWords: { words, range, _, epoch in
+                    await recorder.recordDelivered(words, range: range, epoch: epoch)
+                }
+            )
+        }
+
+        func audible(_ buffer: AudioTapBuffer) -> AudioTapBuffer {
+            let channel = buffer.buffer.floatChannelData![0]
+            for i in 0..<Int(buffer.buffer.frameLength) { channel[i] = 0.5 }
+            return buffer
+        }
+        continuation.yield(audible(tapBuffer(at: 0, duration: 20, discontinuity: true)))
+        continuation.yield(audible(tapBuffer(at: 20.256, duration: 15, discontinuity: false)))
+        continuation.finish()
+        await task.value
+
+        let completed = await recorder.completed
+        let delivered = await recorder.delivered
+        XCTAssertEqual(completed.first?.lowerBound, 0, "the skip didn't start the window over")
+        XCTAssertEqual(delivered.first?.0.first?.text, "bridged")
+        XCTAssertEqual(delivered.first?.0.first?.start ?? 0, 25, accuracy: 0.001)
+    }
+
     func testSpeechWordRecognizerFlushesFinalPartialWindowOnNormalEndOfStream() async {
         let recorder = PipelineRecorder()
         let (stream, continuation) = AsyncStream.makeStream(of: AudioTapBuffer.self)

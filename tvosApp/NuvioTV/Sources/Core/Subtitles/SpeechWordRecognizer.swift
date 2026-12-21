@@ -460,6 +460,9 @@ private final class PipelineCoordinator: @unchecked Sendable {
     }
 
     static let maxPendingCuts = 8
+    /// The longest forward jump in the tap's timeline that is filled with silence instead of
+    /// starting the window over (see `WindowBuffer.bridgeGap`).
+    static let maxBridgedGap = 1.0
 
     private let lock = NSLock()
     private let windowConfig: SpeechWindowConfig
@@ -528,9 +531,13 @@ private final class PipelineCoordinator: @unchecked Sendable {
             seekJustSatisfied = true
         }
 
-        let timelineGap = buffer.hasTimelineGap(at: chunk.sourceTime)
-        let isDiscontinuity = chunk.discontinuity || timelineGap
         let rateChanged = chunkRate > 0 && chunkRate != currentSampleRate
+        var timelineGap = buffer.hasTimelineGap(at: chunk.sourceTime)
+        if timelineGap, !chunk.discontinuity, !rateChanged,
+           buffer.bridgeGap(to: chunk.sourceTime, upTo: Self.maxBridgedGap) {
+            timelineGap = false
+        }
+        let isDiscontinuity = chunk.discontinuity || timelineGap
 
         var taskToCancel: Task<Void, Never>?
         if isDiscontinuity && hasAudioInCurrentEpoch {
@@ -696,6 +703,17 @@ nonisolated struct WindowBuffer {
     func hasTimelineGap(at time: Double, tolerance: Double = 0.25) -> Bool {
         guard let expected = expectedNextTime, time.isFinite else { return false }
         return abs(time - expected) > tolerance
+    }
+
+    /// Fills a short forward jump in the timeline with silence so the audio after it keeps its
+    /// place. Some sources skip a little now and then (a FLAC track through the software decoder
+    /// jumps 0.256 s every 20.7 s); starting over there never left a 30 s window whole.
+    mutating func bridgeGap(to time: Double, upTo maximum: Double) -> Bool {
+        guard let expected = expectedNextTime, time.isFinite else { return false }
+        let gap = time - expected
+        guard gap > 0, gap <= maximum else { return false }
+        samples.append(contentsOf: repeatElement(Float(0), count: Int((gap * sampleRate).rounded())))
+        return true
     }
 
     mutating func append(_ new: UnsafeBufferPointer<Float>, at time: Double, restart: Bool) {
