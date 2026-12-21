@@ -191,6 +191,8 @@ struct UsenetReleaseResolver {
     let pool: UsenetConnectionPool
     let mustInclude: String?
     let fileIdx: Int?
+    /// The video the add-on named (`UsenetStreamSpec.filename`).
+    var filename: String? = nil
 
     /// More files than this to identify means a broken or abusive NZB.
     private static let maxIdentified = 400
@@ -265,7 +267,7 @@ struct UsenetReleaseResolver {
         }
         entries.sort { $0.order < $1.order }
 
-        guard let chosen = Self.choose(entries, mustInclude: mustInclude, fileIdx: fileIdx) else {
+        guard let chosen = Self.choose(entries, mustInclude: mustInclude, fileIdx: fileIdx, filename: filename) else {
             if let mustInclude, !mustInclude.isEmpty,
                entries.count > 1 || entries.contains(where: { Self.isDiscImageName($0.name) }) {
                 // A pack without the wanted episode: never play another one instead.
@@ -278,7 +280,9 @@ struct UsenetReleaseResolver {
             throw UsenetError.noPlayableFile
         }
         usenetLog.notice("usenet: playing \(chosen.name, privacy: .public)")
-        let subtitles = Self.subtitleFiles(files: files, names: names, mustInclude: mustInclude)
+        // The add-on's file, when that is what plays: only the subtitles named like it.
+        let namedFile = Self.isNamed(chosen.name, filename) ? Self.pattern(forFilename: filename) : nil
+        let subtitles = Self.subtitleFiles(files: files, names: names, mustInclude: mustInclude ?? namedFile)
         if !subtitles.isEmpty { usenetLog.notice("usenet: \(subtitles.count) subtitle file(s) beside it") }
 
         // 3. Map its bytes.
@@ -996,9 +1000,11 @@ struct UsenetReleaseResolver {
         return body.isEmpty ? trimmed : body
     }
 
-    /// `fileMustInclude` (a regex, case-insensitive) wins, then `fileIdx`
-    /// among the entries in NZB order, then the largest entry.
-    static func choose(_ entries: [UsenetPlayableEntry], mustInclude: String?, fileIdx: Int?) -> UsenetPlayableEntry? {
+    /// `fileMustInclude` (a regex, case-insensitive) wins, then the file the add-on named,
+    /// then `fileIdx` among the entries in NZB order, then the largest entry. A named file
+    /// that isn't there is passed by: the name may be the upload's, before obfuscation.
+    static func choose(_ entries: [UsenetPlayableEntry], mustInclude: String?, fileIdx: Int?,
+                       filename: String? = nil) -> UsenetPlayableEntry? {
         let candidates = entries.filter { !isSample($0.name) || entries.count == 1 }
         if let mustInclude, !mustInclude.isEmpty {
             let regex = try? NSRegularExpression(pattern: mustInclude, options: [.caseInsensitive])
@@ -1014,8 +1020,32 @@ struct UsenetReleaseResolver {
             // A disc holds several episodes, and which of its titles is the wanted one isn't known.
             if candidates.contains(where: { isDiscImageName($0.name) }) { return nil }
         }
+        if let named = entries.first(where: { isNamed($0.name, filename) }) { return named }
         if let fileIdx, entries.indices.contains(fileIdx) { return entries[fileIdx] }
         return (candidates.isEmpty ? entries : candidates).max { $0.size < $1.size }
+    }
+
+    /// Whether a file in the release is the one the add-on named: the same name, its
+    /// folders and letter case aside.
+    static func isNamed(_ name: String, _ filename: String?) -> Bool {
+        guard let filename = videoName(filename) else { return false }
+        return videoName(name)?.caseInsensitiveCompare(filename) == .orderedSame
+    }
+
+    /// A video file name from an add-on hint, its folders left out; nil for anything else
+    /// (a release title names no file in it).
+    static func videoName(_ hint: String?) -> String? {
+        guard let raw = hint?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let name = raw.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? raw
+        guard DebridVideo.isPlayable(name), (name as NSString).deletingPathExtension.count >= 3 else { return nil }
+        return name
+    }
+
+    /// A named video as a `fileMustInclude`-style pattern: its name without the extension,
+    /// so subtitles named like it fit too.
+    static func pattern(forFilename filename: String?) -> String? {
+        guard let name = videoName(filename) else { return nil }
+        return NSRegularExpression.escapedPattern(for: (name as NSString).deletingPathExtension)
     }
 
     private static func isSample(_ name: String) -> Bool {
@@ -1557,7 +1587,7 @@ extension UsenetReleaseResolver {
             } catch UsenetError.firstSegmentUnavailable {
                 return (nil, "the first volume's first article is missing")
             }
-            return Self.rarFinding(head: head, password: nzb.password, mustInclude: mustInclude,
+            return Self.rarFinding(head: head, password: nzb.password, mustInclude: mustInclude ?? Self.pattern(forFilename: filename),
                                    setBytes: bytesOf(set), anyVolume: false, label: names[leader])
         }
         if sevenZipBytes > 0, sevenZipBytes >= max(plainBytes, unknownBytes) {
@@ -1578,7 +1608,7 @@ extension UsenetReleaseResolver {
             case .video, .discImage:
                 return (nil, "obfuscated video, not packed")
             case .rar:
-                return Self.rarFinding(head: head, password: nzb.password, mustInclude: mustInclude,
+                return Self.rarFinding(head: head, password: nzb.password, mustInclude: mustInclude ?? Self.pattern(forFilename: filename),
                                        setBytes: unknownBytes, anyVolume: true, label: "obfuscated volume")
             case .sevenZip:
                 guard unknown.count == 1 else { return (nil, "obfuscated 7z of several volumes, not read by a check") }
@@ -1670,7 +1700,7 @@ extension UsenetReleaseResolver {
         } catch UsenetError.firstSegmentUnavailable, UsenetError.releaseIncomplete {
             return (nil, "7z, an article its file list needs is missing")
         }
-        if let chosen = Self.choose(entries, mustInclude: mustInclude, fileIdx: nil), let detail = details[set] {
+        if let chosen = Self.choose(entries, mustInclude: mustInclude, fileIdx: nil, filename: filename), let detail = details[set] {
             do {
                 _ = try sevenZipSource(chosen.name, indices: set, detail: detail)
                 return (.stored, "7z, \(chosen.name) stored")
