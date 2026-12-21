@@ -20266,6 +20266,119 @@ private final class GridHeroActionHostingController<Content: View>: UIHostingCon
 }
 #endif
 
+/// How TV App's hero buttons look and move, after the Apple TV app's. The sizes come from
+/// screenshots of both apps on the same Apple TV at the same scale, the timings from recordings
+/// of the Apple TV app stepped through frame by frame.
+enum TVAppHeroButtonLook {
+    enum Kind {
+        /// Play, or what the title's next step is called.
+        case main
+        /// Add to library, and details.
+        case round
+        /// Next title.
+        case chevron
+    }
+
+    /// Every button is this tall, and the round ones this wide.
+    static let side: CGFloat = 64
+    /// The main button with a short name such as "Play" is 220 points wide in the Apple TV app.
+    static let mainMinWidth: CGFloat = 220
+    /// The glyph changes colour within about 0.05 s either way, so a button losing focus shows
+    /// a white glyph on its fading fill, not a grey one on grey.
+    static let glyphColourDuration: Double = 0.05
+    /// A button taking focus grows, and the chevron slides out, on a spring of this response.
+    static let moveInResponse: Double = 0.35
+
+    /// Only the main button has a name, and it keeps it while another button has focus.
+    static func showsTitle(_ kind: Kind) -> Bool { kind == .main }
+
+    /// Font size of the button's glyph. The chevron is drawn larger than the + and the info.
+    static func glyphSize(_ kind: Kind) -> CGFloat {
+        switch kind {
+        case .main: return 30
+        case .round: return 28.5
+        case .chevron: return 31
+        }
+    }
+
+    /// How much the button grows with focus. The main one goes from 220 to about 230 points.
+    static func focusScale(_ kind: Kind) -> CGFloat { kind == .main ? 1.06 : 1.15 }
+
+    /// The chevron has no glass until it has focus.
+    static func hasGlassAtRest(_ kind: Kind) -> Bool { kind != .chevron }
+
+    /// At rest the bare chevron sits this far toward the button before it. Its circle appears
+    /// there and the two slide out together.
+    static func restOffset(_ kind: Kind, isFocused: Bool) -> CGFloat {
+        kind == .chevron && !isFocused ? -12 : 0
+    }
+
+    /// A button taking focus fills in about 0.1 s. One losing focus fades back over 0.5 s: on an
+    /// Apple TV the Apple TV app's fill is still a quarter there after 0.25 s.
+    static func fillDuration(isFilled: Bool) -> Double { isFilled ? 0.1 : 0.5 }
+
+    /// The button's size and place: a soft spring in, and an ease out as long as the fade.
+    static func moveAnimation(isFocused: Bool) -> Animation {
+        isFocused
+            ? .spring(response: moveInResponse, dampingFraction: 0.85)
+            : .easeOut(duration: fillDuration(isFilled: false))
+    }
+}
+
+/// A hero button in the TV App layout: the Apple TV app's 64 point buttons. Only the focused
+/// one is filled.
+private struct TVAppHeroButtonLabel: View {
+    let systemName: String
+    var title = ""
+    let kind: TVAppHeroButtonLook.Kind
+    let isFocused: Bool
+
+    private var showsTitle: Bool { TVAppHeroButtonLook.showsTitle(kind) }
+    private var hasGlassAtRest: Bool { TVAppHeroButtonLook.hasGlassAtRest(kind) }
+
+    var body: some View {
+        let side = TVAppHeroButtonLook.side
+        HStack(spacing: showsTitle ? 12 : 0) {
+            Image(systemName: systemName)
+                .font(.system(size: TVAppHeroButtonLook.glyphSize(kind), weight: .bold))
+                .accessibilityHidden(true)
+            if showsTitle {
+                Text(title)
+                    .font(.appFont(size: 28, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .foregroundColor(isFocused ? .black : .white)
+        .animation(.linear(duration: TVAppHeroButtonLook.glyphColourDuration), value: isFocused)
+        .padding(.horizontal, showsTitle ? 30 : 0)
+        .frame(minWidth: showsTitle ? TVAppHeroButtonLook.mainMinWidth : side, maxWidth: showsTitle ? nil : side, minHeight: side)
+        .frame(height: side)
+        // The Apple TV app's resting glass is nearly black and doesn't lighten the art.
+        .background(Color.black.opacity(hasGlassAtRest && !isFocused ? 0.5 : 0), in: Capsule())
+        .clipShape(Capsule())
+        .modifier(TvDetailsActionBackground(
+            filled: isFocused,
+            glassAtRest: hasGlassAtRest,
+            // The Apple TV app's focused main button is light grey; its round ones are white.
+            fill: kind == .main ? Color(white: 0.9) : .white
+        ))
+        .overlay {
+            // The faint rim of the Apple TV app's resting glass.
+            if hasGlassAtRest {
+                Capsule()
+                    .strokeBorder(Color.white.opacity(isFocused ? 0 : 0.1), lineWidth: 1.5)
+            }
+        }
+        // The fill and the glass change on their own short curve. The button's size and place,
+        // set outside this label, move on a slower one.
+        .animation(.easeOut(duration: TVAppHeroButtonLook.fillDuration(isFilled: isFocused)), value: isFocused)
+        .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: isFocused ? 18 : 0, y: isFocused ? 8 : 0)
+        .offset(x: TVAppHeroButtonLook.restOffset(kind, isFocused: isFocused))
+    }
+}
+
 private struct TvHeroActionButtonStyle: ButtonStyle {
     var onNativeFocusChange: ((Bool) -> Void)? = nil
 
@@ -21137,26 +21250,35 @@ private struct TVGridHeroSlideshowView: View {
             Button {
                 onPlay(item)
             } label: {
-                HStack(spacing: 16) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 30, weight: .bold))
-                        .accessibilityHidden(true)
+                if appleLayout {
+                    TVAppHeroButtonLabel(
+                        systemName: "play.fill",
+                        title: playTarget?.label ?? L10n.string("action_play", fallback: "Play"),
+                        kind: .main,
+                        isFocused: focusedTarget == .play
+                    )
+                } else {
+                    HStack(spacing: 16) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 30, weight: .bold))
+                            .accessibilityHidden(true)
 
-                    Text(playTarget?.label ?? L10n.string("action_play", fallback: "Play"))
-                        .font(.appFont(size: 32, weight: .medium))
-                        .lineLimit(1)
-                        .accessibilityHidden(true)
+                        Text(playTarget?.label ?? L10n.string("action_play", fallback: "Play"))
+                            .font(.appFont(size: 32, weight: .medium))
+                            .lineLimit(1)
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 44)
+                    .frame(minWidth: 228, minHeight: 98)
+                    .frame(height: 98)
+                    .modifier(TvDetailsGlassBackground(filled: true, shape: Capsule()))
+                    .shadow(
+                        color: .black.opacity(focusedTarget == .play ? 0.35 : 0.18),
+                        radius: focusedTarget == .play ? 18 : 7,
+                        y: 8
+                    )
                 }
-                .foregroundColor(.black)
-                .padding(.horizontal, 44)
-                .frame(minWidth: 228, minHeight: 98)
-                .frame(height: 98)
-                .modifier(TvDetailsGlassBackground(filled: true, shape: Capsule()))
-                .shadow(
-                    color: .black.opacity(focusedTarget == .play ? 0.35 : 0.18),
-                    radius: focusedTarget == .play ? 18 : 7,
-                    y: 8
-                )
             }
             .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
                 nativeFocusTracker.update(target: .play, isFocused: isFocused)
@@ -21164,8 +21286,8 @@ private struct TVGridHeroSlideshowView: View {
             .disabled(playTarget?.isPlayable == false)
             .focused($focusedTarget, equals: .play)
             .focusEffectDisabledIfAvailable()
-            .scaleEffect(focusedTarget == .play ? 1.08 : 1)
-            .animation(.easeOut(duration: 0.14), value: focusedTarget == .play)
+            .scaleEffect(focusedTarget == .play ? heroFocusScale(.main) : 1)
+            .animation(heroButtonAnimation(isFocused: focusedTarget == .play), value: focusedTarget == .play)
             .overlay(alignment: .leading) {
                 // Invisible leading focus trap: catches Left press on Play to navigate to previous slide without shifting button layout
                 if items.count > 1 {
@@ -21183,71 +21305,96 @@ private struct TVGridHeroSlideshowView: View {
             Button {
                 toggleLibraryAction(for: item)
             } label: {
-                Image(systemName: isInLibraryCache ? "checkmark" : "plus")
-                    .font(.system(size: 36, weight: .bold))
-                    .foregroundColor(focusedTarget == .watchlist ? .black : .white)
-                    .frame(width: 98, height: 98)
-                    .modifier(TvDetailsGlassBackground(filled: focusedTarget == .watchlist, shape: Capsule()))
-                    .shadow(
-                        color: .black.opacity(focusedTarget == .watchlist ? 0.35 : 0.18),
-                        radius: focusedTarget == .watchlist ? 18 : 7,
-                        y: 8
+                if appleLayout {
+                    TVAppHeroButtonLabel(
+                        systemName: isInLibraryCache ? "checkmark" : "plus",
+                        kind: .round,
+                        isFocused: focusedTarget == .watchlist
                     )
+                } else {
+                    Image(systemName: isInLibraryCache ? "checkmark" : "plus")
+                        .font(.system(size: 36, weight: .bold))
+                        .foregroundColor(focusedTarget == .watchlist ? .black : .white)
+                        .frame(width: 98, height: 98)
+                        .modifier(TvDetailsGlassBackground(filled: focusedTarget == .watchlist, shape: Capsule()))
+                        .shadow(
+                            color: .black.opacity(focusedTarget == .watchlist ? 0.35 : 0.18),
+                            radius: focusedTarget == .watchlist ? 18 : 7,
+                            y: 8
+                        )
+                }
             }
             .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
                 nativeFocusTracker.update(target: .watchlist, isFocused: isFocused)
             }))
             .focused($focusedTarget, equals: .watchlist)
             .focusEffectDisabledIfAvailable()
-            .scaleEffect(focusedTarget == .watchlist ? 1.08 : 1)
-            .animation(.easeOut(duration: 0.14), value: focusedTarget == .watchlist)
+            .scaleEffect(focusedTarget == .watchlist ? heroFocusScale(.round) : 1)
+            .animation(heroButtonAnimation(isFocused: focusedTarget == .watchlist), value: focusedTarget == .watchlist)
 
             // Details / Info Button (ℹ)
             Button {
                 onSelect(item)
             } label: {
-                Image(systemName: "info")
-                    .font(.system(size: 36, weight: .bold))
-                    .foregroundColor(focusedTarget == .info ? .black : .white)
-                    .frame(width: 98, height: 98)
-                    .modifier(TvDetailsGlassBackground(filled: focusedTarget == .info, shape: Capsule()))
-                    .shadow(
-                        color: .black.opacity(focusedTarget == .info ? 0.35 : 0.18),
-                        radius: focusedTarget == .info ? 18 : 7,
-                        y: 8
+                if appleLayout {
+                    // The Apple TV app's "i" in a ring.
+                    TVAppHeroButtonLabel(
+                        systemName: "info.circle",
+                        kind: .round,
+                        isFocused: focusedTarget == .info
                     )
+                } else {
+                    Image(systemName: "info")
+                        .font(.system(size: 36, weight: .bold))
+                        .foregroundColor(focusedTarget == .info ? .black : .white)
+                        .frame(width: 98, height: 98)
+                        .modifier(TvDetailsGlassBackground(filled: focusedTarget == .info, shape: Capsule()))
+                        .shadow(
+                            color: .black.opacity(focusedTarget == .info ? 0.35 : 0.18),
+                            radius: focusedTarget == .info ? 18 : 7,
+                            y: 8
+                        )
+                }
             }
             .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
                 nativeFocusTracker.update(target: .info, isFocused: isFocused)
             }))
             .focused($focusedTarget, equals: .info)
             .focusEffectDisabledIfAvailable()
-            .scaleEffect(focusedTarget == .info ? 1.08 : 1)
-            .animation(.easeOut(duration: 0.14), value: focusedTarget == .info)
+            .scaleEffect(focusedTarget == .info ? heroFocusScale(.round) : 1)
+            .animation(heroButtonAnimation(isFocused: focusedTarget == .info), value: focusedTarget == .info)
 
             // Next Slide Button (>)
             if items.count > 1 {
                 Button {
                     setIndex((index + 1) % items.count)
                 } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 32, weight: .bold))
-                        .foregroundColor(focusedTarget == .next ? .black : .white)
-                        .frame(width: 98, height: 98)
-                        .modifier(TvDetailsGlassBackground(filled: focusedTarget == .next, shape: Capsule()))
-                        .shadow(
-                            color: .black.opacity(focusedTarget == .next ? 0.35 : 0.18),
-                            radius: focusedTarget == .next ? 18 : 7,
-                            y: 8
+                    if appleLayout {
+                        TVAppHeroButtonLabel(
+                            systemName: "chevron.right",
+                            kind: .chevron,
+                            isFocused: focusedTarget == .next
                         )
+                    } else {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 32, weight: .bold))
+                            .foregroundColor(focusedTarget == .next ? .black : .white)
+                            .frame(width: 98, height: 98)
+                            .modifier(TvDetailsGlassBackground(filled: focusedTarget == .next, shape: Capsule()))
+                            .shadow(
+                                color: .black.opacity(focusedTarget == .next ? 0.35 : 0.18),
+                                radius: focusedTarget == .next ? 18 : 7,
+                                y: 8
+                            )
+                    }
                 }
                 .buttonStyle(TvHeroActionButtonStyle(onNativeFocusChange: { isFocused in
                     nativeFocusTracker.update(target: .next, isFocused: isFocused)
                 }))
                 .focused($focusedTarget, equals: .next)
                 .focusEffectDisabledIfAvailable()
-                .scaleEffect(focusedTarget == .next ? 1.08 : 1)
-                .animation(.easeOut(duration: 0.14), value: focusedTarget == .next)
+                .scaleEffect(focusedTarget == .next ? heroFocusScale(.chevron) : 1)
+                .animation(heroButtonAnimation(isFocused: focusedTarget == .next), value: focusedTarget == .next)
                 .overlay(alignment: .trailing) {
                     // Invisible trailing focus trap: catches Right press on Next button to advance slide
                     Color.clear
@@ -21261,6 +21408,16 @@ private struct TVGridHeroSlideshowView: View {
             }
         }
         .focusSection()
+    }
+
+    /// How much a focused hero button grows. TV App follows the Apple TV app.
+    private func heroFocusScale(_ kind: TVAppHeroButtonLook.Kind) -> CGFloat {
+        appleLayout ? TVAppHeroButtonLook.focusScale(kind) : 1.08
+    }
+
+    /// The animation of a hero button's size and place as focus comes and goes.
+    private func heroButtonAnimation(isFocused: Bool) -> Animation {
+        appleLayout ? TVAppHeroButtonLook.moveAnimation(isFocused: isFocused) : .easeOut(duration: 0.14)
     }
 
     private func heroSubtitleText(_ item: NuvioMeta) -> String? {
