@@ -26394,9 +26394,10 @@ private struct CollectionsSettingsSection: View {
                 case .templates:
                     CollectionTemplatesFlowSheet(accentColor: accentColor) { payload in
                         collections.append(payload)
-                        CollectionsStore.saveLocalEdit(collections)
+                        let saved = CollectionsStore.saveLocalEdit(collections)
                         let title = (payload["title"] as? String) ?? "Collection"
                         showToast(title)
+                        return saved
                     }
                 case .editor(let index):
                     CollectionEditorSheet(
@@ -26404,7 +26405,7 @@ private struct CollectionsSettingsSection: View {
                         existing: index.flatMap { collections[safe: $0] },
                         onSave: { payload in
                             if let index {
-                                guard collections.indices.contains(index) else { return }
+                                guard collections.indices.contains(index) else { return false }
                                 // Preserve unknown Android-only keys by merging onto the existing dict.
                                 var merged = collections[index]
                                 for (key, value) in payload { merged[key] = value }
@@ -26412,7 +26413,7 @@ private struct CollectionsSettingsSection: View {
                             } else {
                                 collections.append(payload)
                             }
-                            CollectionsStore.saveLocalEdit(collections)
+                            return CollectionsStore.saveLocalEdit(collections)
                         }
                     )
                 }
@@ -26639,7 +26640,8 @@ private struct CollectionsGlassButton: View {
 /// so every service, source, logo, and Home option remains user-editable.
 private struct CollectionTemplatesFlowSheet: View {
     let accentColor: Color
-    let onSave: ([String: Any]) -> Void
+    /// Saves the collection; false when it was not saved.
+    let onSave: ([String: Any]) -> Bool
 
     private enum Template {
         case streamingServices
@@ -27843,7 +27845,8 @@ private struct CollectionEditorSheet: View {
     let accentColor: Color
     let existing: [String: Any]?
     var createsNew = false
-    let onSave: ([String: Any]) -> Void
+    /// Saves the collection; false when it was not saved.
+    let onSave: ([String: Any]) -> Bool
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: String = ""
@@ -27855,6 +27858,8 @@ private struct CollectionEditorSheet: View {
     @State private var sidebarLayoutLocked = false
     @State private var folders: [[String: Any]] = []
     @State private var sourcePicker: FolderSourcePicker?
+    /// Each folder's TV App card by folder id. Saved with the collection, on this Apple TV only.
+    @State private var tvAppCardStyles: [String: TVAppHome.FolderCardStyle] = [:]
 
     private var isNew: Bool { existing == nil || createsNew }
 
@@ -28028,6 +28033,7 @@ private struct CollectionEditorSheet: View {
                             ForEach(Array(folders.enumerated()), id: \.offset) { index, folder in
                                 CollectionFolderEditorCard(
                                     folder: binding(forFolderAt: index),
+                                    tvAppCardStyle: tvAppCardStyleBinding(forFolderAt: index),
                                     accentColor: accentColor,
                                     onAddCatalog: { sourcePicker = .catalogs(index) },
                                     onAddTmdb: { sourcePicker = .tmdb(folderIndex: index, sourceIndex: nil, initialSource: nil) },
@@ -28129,6 +28135,13 @@ private struct CollectionEditorSheet: View {
         showAllTab = (existing["showAllTab"] as? Bool) ?? true
         showFocusedHero = (existing["showFocusedHero"] as? Bool) ?? true
         folders = (existing["folders"] as? [[String: Any]]) ?? []
+        if let id = existing["id"] as? String {
+            // A template's payload has no id, so this is an existing collection's.
+            tvAppCardStyles = CollectionTVAppCardStyles.styles(
+                collectionID: id,
+                profileID: CollectionsStore.activeProfileId
+            )
+        }
         if folders.isEmpty {
             folders = [Self.makeEmptyFolder(title: "")]
         }
@@ -28167,8 +28180,9 @@ private struct CollectionEditorSheet: View {
                 savedFolders[0]["title"] = trimmed
             }
         }
+        let collectionID = createsNew ? UUID().uuidString : ((existing?["id"] as? String) ?? UUID().uuidString)
         var payload: [String: Any] = [
-            "id": createsNew ? UUID().uuidString : ((existing?["id"] as? String) ?? UUID().uuidString),
+            "id": collectionID,
             "title": trimmed,
             "pinToTop": pinToTop,
             "focusGlowEnabled": focusGlowEnabled,
@@ -28185,7 +28199,17 @@ private struct CollectionEditorSheet: View {
                 payload[key] = value
             }
         }
-        onSave(payload)
+        if onSave(payload) {
+            // Only with the collection itself. Home rebuilds its collection rows after this
+            // returns: the local save's notification reaches it asynchronously. A removed
+            // folder's style goes with it.
+            let folderIDs = Set(savedFolders.compactMap { $0["id"] as? String })
+            CollectionTVAppCardStyles.setStyles(
+                tvAppCardStyles.filter { folderIDs.contains($0.key) },
+                collectionID: collectionID,
+                profileID: CollectionsStore.activeProfileId
+            )
+        }
         dismiss()
     }
 
@@ -28233,6 +28257,20 @@ private struct CollectionEditorSheet: View {
             set: { newValue in
                 guard folders.indices.contains(index) else { return }
                 folders[index] = newValue
+            }
+        )
+    }
+
+    /// The TV App card of the folder at `index`, kept apart from the synced folder.
+    private func tvAppCardStyleBinding(forFolderAt index: Int) -> Binding<TVAppHome.FolderCardStyle?> {
+        Binding(
+            get: {
+                guard let id = folders[safe: index]?["id"] as? String else { return nil }
+                return tvAppCardStyles[id]
+            },
+            set: { style in
+                guard let id = folders[safe: index]?["id"] as? String else { return }
+                tvAppCardStyles[id] = style
             }
         )
     }
@@ -28413,6 +28451,8 @@ private struct CollectionChipButton: View {
 /// tile shape → hide title → catalogs (addon / TMDB / Trakt).
 private struct CollectionFolderEditorCard: View {
     @Binding var folder: [String: Any]
+    /// Nil: the card has its tile shape's size.
+    @Binding var tvAppCardStyle: TVAppHome.FolderCardStyle?
     let accentColor: Color
     let onAddCatalog: () -> Void
     let onAddTmdb: () -> Void
@@ -28471,6 +28511,14 @@ private struct CollectionFolderEditorCard: View {
 
     private var tileShape: CollectionTileShape {
         CollectionTileShape.fromStored(folder["tileShape"] as? String)
+    }
+
+    private func tvAppCardChips(_ styles: [TVAppHome.FolderCardStyle]) -> some View {
+        ForEach(styles) { style in
+            CollectionChipButton(title: style.label, isSelected: tvAppCardStyle == style) {
+                tvAppCardStyle = style
+            }
+        }
     }
 
     private var sources: [[String: Any]] {
@@ -28705,6 +28753,31 @@ private struct CollectionFolderEditorCard: View {
                     }
                 }
                 CollectionTileShapePreview(shape: tileShape)
+            }
+
+            // MARK: TV App card, kept on this Apple TV
+            labeledSection("TV App card") {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 12) {
+                        CollectionChipButton(
+                            title: L10n.string("tvos_settings_tv_app_card_same_as_tile_shape", fallback: "Same as tile shape"),
+                            isSelected: tvAppCardStyle == nil
+                        ) {
+                            tvAppCardStyle = nil
+                        }
+                        tvAppCardChips([.poster, .landscape])
+                    }
+                    HStack(spacing: 12) {
+                        tvAppCardChips([.smallLandscape, .featured])
+                    }
+                }
+                Text(L10n.string(
+                    "tvos_settings_tv_app_card_subtitle",
+                    fallback: "The folder's card on Home in the TV App layout, at the Apple TV app's sizes. Saved on this Apple TV only, so other devices keep the tile shape."
+                ))
+                .font(.system(size: 17, weight: .medium))
+                .foregroundColor(.white.opacity(0.6))
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             // MARK: Hide title

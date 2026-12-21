@@ -13666,7 +13666,7 @@ struct TVHomeView: View {
         sections.map { section in
             let folders = section.collectionFolders
                 .map {
-                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero):\($0.sources.map(\.routeKey).joined(separator: "\u{1f}"))"
+                    "\($0.id):\($0.tileShape.rawValue):\($0.tvAppCardStyle?.rawValue ?? ""):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero):\($0.sources.map(\.routeKey).joined(separator: "\u{1f}"))"
                 }
                 .joined(separator: ",")
             return "\(section.id)|\(section.title)|\(section.isPinnedCollection)|\(folders)"
@@ -19323,8 +19323,10 @@ final class TVHomeStore: ObservableObject {
 
     nonisolated static func loadCollectionSections() -> [TVHomeSection] {
         let disabledCollectionIDs = TVHomeCatalogOrder.disabledCollectionIds()
+        let profileID = CollectionsStore.activeProfileId
         return CollectionsStore.collections().compactMap { collection in
             guard !disabledCollectionIDs.contains(collection.id), !collection.folders.isEmpty else { return nil }
+            let cardStyles = CollectionTVAppCardStyles.styles(collectionID: collection.id, profileID: profileID)
             let folders = collection.folders.map { folder in
                 TVCollectionFolderItem(
                     collectionId: collection.id,
@@ -19332,7 +19334,8 @@ final class TVHomeStore: ObservableObject {
                     sources: folder.resolvedSources,
                     viewMode: collection.viewMode,
                     showAllTab: collection.showAllTab,
-                    showFocusedHero: collection.showFocusedHero
+                    showFocusedHero: collection.showFocusedHero,
+                    tvAppCardStyle: cardStyles[folder.id]
                 )
             }
             return TVHomeSection(

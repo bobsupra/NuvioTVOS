@@ -110,6 +110,39 @@ enum TVAppHome {
             || sectionID == TVHomeSection.calendarTodayId
     }
 
+    /// A collection folder editor's TV App card: which of the Apple TV app's cards the folder's
+    /// card is on Home. A folder without one has its tile shape's size (`cardSize`). Kept per
+    /// profile on this Apple TV (`CollectionTVAppCardStyles`), so other devices and Nuvio's
+    /// other apps keep the synced tile shape.
+    enum FolderCardStyle: String, CaseIterable, Identifiable, Hashable, Sendable {
+        case poster
+        case landscape
+        case smallLandscape
+        case featured
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .poster: return "Poster"
+            case .landscape: return "Landscape"
+            case .smallLandscape: return "Small landscape"
+            case .featured: return "Featured"
+            }
+        }
+
+        /// The size at the Standard card size, measured in the Apple TV app: its poster, its
+        /// large landscape card, its Continue Watching card and its tall featured card.
+        var size: CGSize {
+            switch self {
+            case .poster: return TVAppHome.cardSize(.poster)
+            case .landscape: return TVAppHome.cardSize(.landscape)
+            case .smallLandscape: return TVAppHome.cardSize(.landscape, continueRow: true)
+            case .featured: return CGSize(width: 560, height: 700)
+            }
+        }
+    }
+
     /// The page below the hero: a cool lavender grey, a little lighter at the top left.
     static let pageTop = Color(red: 188 / 255, green: 193 / 255, blue: 217 / 255)
     static let pageBottom = Color(red: 179 / 255, green: 185 / 255, blue: 198 / 255)
@@ -2313,10 +2346,80 @@ enum TVCollectionFolderCardLayout {
         shape: CollectionTileShape = .poster,
         continueRow: Bool = false
     ) -> CGFloat {
-        cardHeight(layoutMode: layoutMode, scale: scale, shape: shape, continueRow: continueRow)
+        stripHeight(
+            cardHeight: cardHeight(layoutMode: layoutMode, scale: scale, shape: shape, continueRow: continueRow),
+            layoutMode: layoutMode,
+            showsLabels: showsLabels
+        )
+    }
+
+    /// A folder row's strip: its tallest card (cards differ in height only in TV App), the
+    /// optional labels, and the room that card needs above and below when it has focus.
+    static func stripHeight(
+        layoutMode: String,
+        scale: CGFloat = 1.0,
+        showsLabels: Bool,
+        folders: [TVCollectionFolderItem]
+    ) -> CGFloat {
+        let tallest = tallestCardHeight(folders: folders, layoutMode: layoutMode, scale: scale)
+        let padding = folderStripPadding(layoutMode: layoutMode, tallestCardHeight: tallest)
+        return tallest + (showsLabels ? 48 : 0) + padding.top + padding.bottom
+    }
+
+    static func tallestCardHeight(
+        folders: [TVCollectionFolderItem],
+        layoutMode: String,
+        scale: CGFloat = 1.0
+    ) -> CGFloat {
+        folders.map { cardHeight(folder: $0, layoutMode: layoutMode, scale: scale) }.max()
+            ?? cardHeight(layoutMode: layoutMode, scale: scale)
+    }
+
+    /// The room above and below a folder row's cards. TV App's focused card grows by
+    /// `TVAppHome.focusScale` about its centre and casts a shadow, so a card taller than a poster
+    /// needs more than the usual padding: a 700 pt featured card grows 28 pt each way. Rounded to
+    /// whole points, which leaves every tile shape at every card size the usual 24 and 36 pt.
+    static func folderStripPadding(
+        layoutMode: String,
+        tallestCardHeight: CGFloat
+    ) -> (top: CGFloat, bottom: CGFloat) {
+        let top = TVHomeLayout.stripVerticalPadding
+        let bottom = stripBottomPadding(layoutMode: layoutMode)
+        guard TVAppHome.isActive(layoutMode) else { return (top, bottom) }
+        let growth = (tallestCardHeight * (TVAppHome.focusScale - 1) / 2).rounded()
+        return (
+            max(top, growth + TVAppHome.focusShadowRadius - TVAppHome.focusShadowY),
+            max(bottom, growth + TVAppHome.focusShadowRadius + TVAppHome.focusShadowY)
+        )
+    }
+
+    private static func stripHeight(cardHeight: CGFloat, layoutMode: String, showsLabels: Bool) -> CGFloat {
+        cardHeight
             + (showsLabels ? 48 : 0)
             + TVHomeLayout.stripVerticalPadding
             + stripBottomPadding(layoutMode: layoutMode)
+    }
+
+    /// A folder card's size in TV App: its TV App card style on this Apple TV, or else its
+    /// tile shape's size.
+    static func tvAppCardSize(_ folder: TVCollectionFolderItem) -> CGSize {
+        folder.tvAppCardStyle?.size ?? TVAppHome.cardSize(folder.tileShape)
+    }
+
+    /// A folder card's width. The other layouts leave out the TV App card style.
+    static func cardWidth(folder: TVCollectionFolderItem, layoutMode: String, scale: CGFloat = 1.0) -> CGFloat {
+        guard TVAppHome.isActive(layoutMode) else {
+            return cardWidth(shape: folder.tileShape, layoutMode: layoutMode, scale: scale)
+        }
+        return round(tvAppCardSize(folder).width * scale)
+    }
+
+    /// A folder card's height. The other layouts leave out the TV App card style.
+    static func cardHeight(folder: TVCollectionFolderItem, layoutMode: String, scale: CGFloat = 1.0) -> CGFloat {
+        guard TVAppHome.isActive(layoutMode) else {
+            return cardHeight(layoutMode: layoutMode, scale: scale, shape: folder.tileShape)
+        }
+        return round(tvAppCardSize(folder).height * scale)
     }
 
     /// The room under a strip's cards. TV App's focused card grows about 8 pt at the bottom and
@@ -2361,7 +2464,7 @@ enum TVCollectionFolderCardLayout {
         var offset: CGFloat = 0
         let end = min(index, folders.count)
         for i in 0..<end {
-            offset += cardWidth(shape: folders[i].tileShape, layoutMode: layoutMode, scale: scale) + spacing
+            offset += cardWidth(folder: folders[i], layoutMode: layoutMode, scale: scale) + spacing
         }
         return offset
     }
@@ -2460,22 +2563,15 @@ struct TVCollectionFolderRow: View {
 
     private var cardSizeScale: CGFloat { AppCardStyle.cardSizeScale(for: cardSizeRaw) }
 
+    /// As tall as the row's tallest card, which matters only in TV App, where cards differ in
+    /// height.
     private var stripHeight: CGFloat {
         TVCollectionFolderCardLayout.stripHeight(
             layoutMode: homeLayout,
             scale: cardSizeScale,
             showsLabels: showsAnyLabels,
-            shape: tallestShape
+            folders: folders
         )
-    }
-
-    /// The shape of the row's tallest card, which sets the strip's height. It matters only in
-    /// TV App, where shapes differ in height.
-    private var tallestShape: CollectionTileShape {
-        guard TVAppHome.isActive(homeLayout) else { return .poster }
-        return folders.map(\.tileShape).max {
-            TVAppHome.cardSize($0).height < TVAppHome.cardSize($1).height
-        } ?? .poster
     }
 
     private var showsAnyLabels: Bool {
@@ -2496,7 +2592,7 @@ struct TVCollectionFolderRow: View {
 
         for index in focusIndex..<folders.count {
             coveredWidth += TVCollectionFolderCardLayout.cardWidth(
-                shape: folders[index].tileShape,
+                folder: folders[index],
                 layoutMode: layoutMode,
                 scale: cardSizeScale
             ) + spacing
@@ -2588,6 +2684,14 @@ struct TVCollectionFolderRow: View {
             stripWidth: stripWidth,
             layoutMode: rowHomeLayout
         )
+        let stripPadding = TVCollectionFolderCardLayout.folderStripPadding(
+            layoutMode: rowHomeLayout,
+            tallestCardHeight: TVCollectionFolderCardLayout.tallestCardHeight(
+                folders: folders,
+                layoutMode: rowHomeLayout,
+                scale: cardSizeScale
+            )
+        )
 
         return HStack(alignment: .top, spacing: rowSpacing) {
             ForEach(materializedCards) { card in
@@ -2645,8 +2749,8 @@ struct TVCollectionFolderRow: View {
                 scale: cardSizeScale
             )
         )
-        .padding(.top, TVHomeLayout.stripVerticalPadding)
-        .padding(.bottom, TVCollectionFolderCardLayout.stripBottomPadding(layoutMode: rowHomeLayout))
+        .padding(.top, stripPadding.top)
+        .padding(.bottom, stripPadding.bottom)
         .offset(x: horizontalEdgeInset + rowLeading - scrollX)
         .frame(
             width: stripWidth,
@@ -2737,19 +2841,25 @@ struct TVCollectionFolderCard: View {
     private var showFocus: Bool { isFocused || retainFocusAppearance }
 
     private var cardWidth: CGFloat {
-        TVCollectionFolderCardLayout.cardWidth(shape: folder.tileShape, layoutMode: layoutMode, scale: cardSizeScale)
+        TVCollectionFolderCardLayout.cardWidth(folder: folder, layoutMode: layoutMode, scale: cardSizeScale)
     }
 
     private var cardHeight: CGFloat {
-        TVCollectionFolderCardLayout.cardHeight(layoutMode: layoutMode, scale: cardSizeScale, shape: folder.tileShape)
+        TVCollectionFolderCardLayout.cardHeight(folder: folder, layoutMode: layoutMode, scale: cardSizeScale)
     }
 
     /// Keep the focusable surface aligned with the standard portrait column
     /// when a landscape folder is displayed. The artwork remains landscape,
     /// but tvOS should use the leading edge for vertical row matching.
     private var layoutWidth: CGFloat {
-        guard folder.tileShape == .landscape else { return cardWidth }
+        guard drawsLandscape else { return cardWidth }
         return TVCollectionFolderCardLayout.cardWidth(shape: .poster, layoutMode: layoutMode, scale: cardSizeScale)
+    }
+
+    /// In TV App the drawn size decides, since a TV App card style can make a landscape folder
+    /// a poster or a featured card, or a poster folder a landscape card.
+    private var drawsLandscape: Bool {
+        TVAppHome.isActive(layoutMode) ? cardWidth > cardHeight : folder.tileShape == .landscape
     }
 
     private var totalCardHeight: CGFloat {
@@ -2914,6 +3024,11 @@ struct TVCollectionFolderCard: View {
         }
     }
 
+    /// TV App draws a landscape card's artwork whole (`imageCover`).
+    private var showsWholeLandscapeArt: Bool {
+        TVAppHome.isActive(layoutMode) && drawsLandscape
+    }
+
     private func imageCover(url: URL) -> some View {
         ZStack {
             if usesLogoCoverPresentation {
@@ -2939,6 +3054,22 @@ struct TVCollectionFolderCard: View {
                                 .scaledToFit()
                                 .padding(.horizontal, cardWidth * 0.10)
                                 .padding(.vertical, cardHeight * 0.10)
+                        } else if showsWholeLandscapeArt {
+                            // TV App's landscape card is less wide for its height than 16:9
+                            // artwork, and filling it cut the sides off, with any words drawn
+                            // there. The whole picture is shown, over a blurred copy of itself
+                            // that fills the rest of the card.
+                            ZStack {
+                                image
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                                    .frame(width: cardWidth, height: cardHeight)
+                                    .blur(radius: 28, opaque: true)
+                                    .clipped()
+                                image
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fit)
+                            }
                         } else {
                             image
                                 .resizable()
