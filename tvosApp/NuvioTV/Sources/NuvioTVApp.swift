@@ -65,20 +65,46 @@ struct NuvioTVApp: App {
 
     var body: some Scene {
         WindowGroup {
-            // When the app only hosts unit tests, keep Home off screen: it reloads
-            // add-on rows (fetching their manifests) whenever tests change add-on
-            // settings, which skews tests that count those requests.
-            if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-                Color.black
-            } else {
-                // CS3Bridge: while a CloudStream extension is prepared, its progress and nothing else.
-                CS3BusyGate {
-                    ContentView()
-                        .environmentObject(atvloadlyService)
-                        .overlay { CardDisintegrationOverlay() }
+            Group {
+                // When the app only hosts unit tests, keep Home off screen: it reloads
+                // add-on rows (fetching their manifests) whenever tests change add-on
+                // settings, which skews tests that count those requests.
+                if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+                    Color.black
+                } else {
+                    // CS3Bridge: while a CloudStream extension is prepared, its progress and nothing else.
+                    CS3BusyGate {
+                        ContentView()
+                            .environmentObject(atvloadlyService)
+                            .overlay { CardDisintegrationOverlay() }
+                    }
+                    .overlay { LaunchSplashOverlay() }
                 }
-                .overlay { LaunchSplashOverlay() }
             }
+            .background { DarkWindowPin() }
+        }
+    }
+}
+
+/// Keeps Nuvio dark whatever tvOS's appearance by setting the window's override.
+///
+/// Info.plist's UIUserInterfaceStyle and `.preferredColorScheme(.dark)` (which sets the root
+/// view controller's override) both make tvOS turn the screen dark while Nuvio is in front,
+/// so the window scene no longer reports the tvOS setting. An override on the window keeps
+/// it there, for TV App's System page appearance (`TVSystemAppearance`).
+private struct DarkWindowPin: UIViewRepresentable {
+    func makeUIView(context: Context) -> PinView {
+        let view = PinView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: PinView, context: Context) {}
+
+    final class PinView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window?.overrideUserInterfaceStyle = .dark
         }
     }
 }
@@ -7748,7 +7774,8 @@ enum TVHomePrefetchPlanner {
                 meta: meta,
                 tileShape: tileShape,
                 homeLayout: homeLayout,
-                isContinueOrUpcomingCard: isContinueRow,
+                // Today's cards are drawn at the Continue Watching size too.
+                isContinueOrUpcomingCard: TVAppHome.usesContinueCardSize(section.id),
                 continueEpisodeText: continueItem?.episodeLabel,
                 continueEpisodeArtworkURL: continueItem?.episodeThumbnailOverride,
                 customPosterURLPattern: customPosterURLPattern,
@@ -7771,6 +7798,11 @@ private final class TVHomeFocusWork {
     /// built while the profile gate was up went on reporting card focus to the gate after it
     /// had lifted, each move writing Home's state and so redrawing Home.
     var isProfileFocusPendingNow = false
+    /// When Home first appeared, for the launch cover's wait for the hero's titles.
+    var startupHeroWaitStart: ContinuousClock.Instant?
+    /// The card that took Home's first focus behind the launch cover, until another card or
+    /// the hero has focus (`TVHomeStartupFocus.movesToLateHero`).
+    var startupFirstFocusCard: String?
     struct VisibleSectionsSignature: Equatable {
         let cwVisible: Bool
         let cwPlaceholder: Bool
@@ -8001,6 +8033,8 @@ struct TVReauthBannerView: View {
     var onDismiss: (() -> Void)? = nil
     @FocusState private var isButtonFocused: Bool
     @FocusState private var isDismissFocused: Bool
+    /// TV App's light page is behind the banner there: a dark base keeps its white text readable.
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
 
     var body: some View {
         HStack(spacing: 20) {
@@ -8066,6 +8100,10 @@ struct TVReauthBannerView: View {
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Color(red: 1.0, green: 0.72, blue: 0.2).opacity(0.12))
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(Color.black.opacity(tvAppLightPage ? 0.72 : 0))
+                )
                 .overlay(
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .stroke(Color(red: 1.0, green: 0.72, blue: 0.2).opacity(0.32), lineWidth: 1.2)
@@ -8530,6 +8568,7 @@ private struct TVHomeSettingsSnapshot: Equatable {
     let showUnairedNextUp: Bool
     let smoothFocus: Bool
     let homeLayout: String
+    let tvAppPageAppearance: String
     let useTopNavigation: Bool
     let gridRows: Int
     let gridItemsPerRow: Int
@@ -8578,9 +8617,16 @@ private struct TVHomeSettingsSnapshot: Equatable {
             showUnairedNextUp: bool(SettingsKey.showUnairedNextUp, true),
             smoothFocus: bool(SettingsKey.smoothFocus, true),
             homeLayout: string(SettingsKey.homeLayout, "Modern"),
+            tvAppPageAppearance: string(SettingsKey.tvAppPageAppearance, TVAppHome.PageAppearance.light.rawValue),
             useTopNavigation: bool(SettingsKey.useTopNavigation, false),
-            gridRows: defaults.object(forKey: SettingsKey.gridRows) as? Int ?? TVHomeGridLayout.defaultRows,
-            gridItemsPerRow: defaults.object(forKey: SettingsKey.gridItemsPerRow) as? Int ?? TVHomeGridLayout.defaultItemsPerRow,
+            gridRows: TVHomeLayout.effectiveGridRows(
+                defaults.object(forKey: SettingsKey.gridRows) as? Int ?? TVHomeGridLayout.defaultRows,
+                layout: string(SettingsKey.homeLayout, "Modern")
+            ),
+            gridItemsPerRow: TVHomeLayout.effectiveGridItemsPerRow(
+                defaults.object(forKey: SettingsKey.gridItemsPerRow) as? Int ?? TVHomeGridLayout.defaultItemsPerRow,
+                layout: string(SettingsKey.homeLayout, "Modern")
+            ),
             heroCatalogsData: defaults.data(forKey: SettingsKey.heroCatalogs) ?? Data(),
             posterLabels: bool(SettingsKey.posterLabels, false),
             catalogAddonNames: bool(SettingsKey.catalogAddonNames, true),
@@ -8633,9 +8679,12 @@ private struct TVHomeSettingsObserver: View {
     @AppStorage(SettingsKey.showUnairedNextUp) private var showUnairedNextUp = true
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
     @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
+    @AppStorage(SettingsKey.tvAppPageAppearance) private var tvAppPageAppearance = TVAppHome.PageAppearance.light.rawValue
     @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
-    @AppStorage(SettingsKey.gridRows) private var gridRows = TVHomeGridLayout.defaultRows
-    @AppStorage(SettingsKey.gridItemsPerRow) private var gridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
+    @AppStorage(SettingsKey.gridRows) private var storedGridRows = TVHomeGridLayout.defaultRows
+    @AppStorage(SettingsKey.gridItemsPerRow) private var storedGridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
+    private var gridRows: Int { TVHomeLayout.effectiveGridRows(storedGridRows, layout: homeLayout) }
+    private var gridItemsPerRow: Int { TVHomeLayout.effectiveGridItemsPerRow(storedGridItemsPerRow, layout: homeLayout) }
     @AppStorage(SettingsKey.heroCatalogs) private var heroCatalogsData = Data()
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
     @AppStorage(SettingsKey.catalogAddonNames) private var catalogAddonNames = true
@@ -8674,6 +8723,7 @@ private struct TVHomeSettingsObserver: View {
             showUnairedNextUp: showUnairedNextUp,
             smoothFocus: smoothFocus,
             homeLayout: homeLayout,
+            tvAppPageAppearance: tvAppPageAppearance,
             useTopNavigation: useTopNavigation,
             gridRows: gridRows,
             gridItemsPerRow: gridItemsPerRow,
@@ -8796,9 +8846,15 @@ struct TVHomeView: View {
     private var showUnairedNextUp: Bool { homeSettings.showUnairedNextUp }
     private var smoothFocus: Bool { homeSettings.smoothFocus }
     private var homeLayout: String { homeSettings.homeLayout }
+    /// TV App: the page under the rows is dark, by choice or because tvOS is.
+    private var tvAppPageIsDark: Bool {
+        TVAppHome.pageIsDark(homeSettings.tvAppPageAppearance)
+    }
     private var useTopNavigation: Bool { homeSettings.useTopNavigation }
     private var gridRows: Int { homeSettings.gridRows }
     private var gridItemsPerRow: Int { homeSettings.gridItemsPerRow }
+    /// Grid View or TV App: the hero slideshow above grid-style catalogs.
+    private var isGridLayout: Bool { TVHomeLayout.isGrid(homeLayout) }
     private var heroCatalogsData: Data { homeSettings.heroCatalogsData }
     private var posterLabels: Bool { homeSettings.posterLabels }
     private var catalogAddonNames: Bool { homeSettings.catalogAddonNames }
@@ -8929,12 +8985,18 @@ struct TVHomeView: View {
     @State private var browsingSection: TVHomeSection?
     @State private var browsePresentationGeneration = 0
     @State private var gridHeroIndex = 0
+    /// The launch cover has waited `TVHomeStartupFocus.heroWaitLimit` for the hero's titles.
+    @State private var heroStartupWaitExpired = false
     @State private var didRequestInitialGridHeroFocus = false
     /// The Grid hero owns its own focus state, so `focusedCardID` goes nil while
     /// it is focused. Home still holds focus then, and arming the focus restore
     /// there would let `defaultFocus` reclaim focus the moment Menu tries to
     /// hand it to the sidebar.
     @State private var isGridHeroFocused = false
+    /// TV App: the hero had focus last, so its art fills the screen behind the first row,
+    /// whose title is white over it. False once a row's card takes focus; the sidebar opening
+    /// from the hero leaves it true.
+    @State private var gridHeroHoldsPage = true
     @State private var nativeProfileFocusedCardKey: String?
     @State private var didNativeFocusGridHero = false
     /// Becomes true once any Home card or hero receives native focus (or Home
@@ -8953,6 +9015,8 @@ struct TVHomeView: View {
     @State private var scrollToTopGeneration = 0
     @State private var targetScrollToTopSectionId: String?
     @State private var viewportRestoreGeneration = 0
+    /// An animated page scroll that SwiftUI has not ended yet (`scrollGridPage`).
+    @State private var gridPageScrollNeedsSettle = false
 
     private var activeFocusRestrictionCardID: String? {
         overlayRestoreCardID
@@ -9000,7 +9064,7 @@ struct TVHomeView: View {
     /// redraws that row, not all of Home: a change of `focusedCardID` redrew Home on every move,
     /// though its body doesn't read it. Grid View keeps Home's.
     private var usesRowFocus: Bool {
-        homeLayout != "Grid View"
+        !isGridLayout
     }
 
     /// The card holding focus: what the rows reported, or (Grid View) Home's focus state.
@@ -9093,7 +9157,7 @@ struct TVHomeView: View {
             HomeHeroBackdropView(
                 url: showsLoading
                     ? collectionLoadingBackdropURL
-                    : (homeLayout == "Grid View" ? nil : homeBackdropURL),
+                    : (isGridLayout ? nil : homeBackdropURL),
                 alignment: focusedCollectionFolder != nil ? .topTrailing : .center,
                 fullscreenHeroBackdrop: fullscreenHeroBackdrop,
                 homeLayout: homeLayout,
@@ -9132,7 +9196,7 @@ struct TVHomeView: View {
                 } else {
                     // Header Hero Meta block (static, outside the rows). Folder
                     // focus swaps poster meta for emoji + folder title (browse-style).
-                    if heroEnabled && homeLayout != "Grid View" {
+                    if heroEnabled && !isGridLayout {
                         if let folder = focusedCollectionFolder {
                             TVCollectionFolderHeroView(folder: folder)
                                 .equatable()
@@ -9164,7 +9228,7 @@ struct TVHomeView: View {
                             0,
                             (UIScreen.main.bounds.width - proxy.size.width) / 2
                         )
-                        if homeLayout == "Grid View" {
+                        if isGridLayout {
                             // Grid Home has no row strip to hold open, so a
                             // skeleton there would just be an empty heading.
                             // This proxy is laid out inside the horizontal safe
@@ -9407,7 +9471,7 @@ struct TVHomeView: View {
                     .allowsHitTesting(false)
             }
         }
-        .task(id: "\(contentIdentity.profileId):\(contentIdentity.catalogRevision):\(tmdbHomeSettingsKey):\(homeLayout == "Grid View"): \(collectionHome == nil || isActive)") {
+        .task(id: "\(contentIdentity.profileId):\(contentIdentity.catalogRevision):\(tmdbHomeSettingsKey):\(isGridLayout): \(collectionHome == nil || isActive)") {
             guard collectionHome == nil || isActive else { return }
             if collectionHome == nil {
                 isLoading = store.mainCatalogIsLoading
@@ -9432,7 +9496,7 @@ struct TVHomeView: View {
                 identity: identity,
                 catalogInputSignature: currentInputSignature,
                 tmdbSettingsKey: tmdbHomeSettingsKey,
-                isGridLayout: homeLayout == "Grid View"
+                isGridLayout: isGridLayout
             )
             if collectionHome == nil, store.isLoaded(for: identity) {
                 lastLoadedInputSignature = store.loadedCatalogInputSignature
@@ -9936,6 +10000,31 @@ struct TVHomeView: View {
         .onChange(of: profileGateReadiness) { _, _ in
             reportProfileGateReadiness()
         }
+        // The hero's titles came after the launch cover lifted on a card: the hero takes
+        // focus while nothing has been pressed (`TVHomeStartupFocus.movesToLateHero`).
+        .onChange(of: profileGateStartupFocusTarget == .gridHero) { _, heroIsTarget in
+            guard heroIsTarget, let start = focusWork.startupHeroWaitStart else { return }
+            guard TVHomeStartupFocus.movesToLateHero(
+                coverLifted: !isProfileFocusPending,
+                firstFocusCard: focusWork.startupFirstFocusCard,
+                focusedCard: currentFocusedCardID,
+                homeInFront: isActive && !isFullScreenOverlayPresented,
+                sinceHomeAppeared: ContinuousClock.now - start
+            ) else { return }
+            TVHomeDebugTrace.log("home.startupFocus late hero takes focus")
+            focusWork.startupFirstFocusCard = nil
+            gridHeroFocusRequestGeneration &+= 1
+        }
+        // The launch cover waits this long for the hero's titles, then Home opens on a card.
+        // Counted from the first time Home appears, so a restart of this task doesn't start
+        // the wait again.
+        .task {
+            let start = focusWork.startupHeroWaitStart ?? .now
+            focusWork.startupHeroWaitStart = start
+            let remaining = TVHomeStartupFocus.heroWaitLimit - (ContinuousClock.now - start)
+            if remaining > .zero { try? await Task.sleep(for: remaining) }
+            if !Task.isCancelled, !heroStartupWaitExpired { heroStartupWaitExpired = true }
+        }
         .onChange(of: isProfileFocusPending, initial: true) { _, pending in
             focusWork.isProfileFocusPendingNow = pending
         }
@@ -10032,6 +10121,11 @@ struct TVHomeView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             handleScenePhaseChange(phase)
+            // TV App, Page Appearance System: TVSystemAppearance follows tvOS's switches on its
+            // own; reading again when Nuvio comes back covers a switch it missed.
+            if phase == .active {
+                TVSystemAppearance.shared.refresh()
+            }
         }
     }
 
@@ -10276,6 +10370,8 @@ struct TVHomeView: View {
     @ViewBuilder
     private func homeGrid(sections: [TVHomeSection], heroBleed: CGFloat) -> some View {
         let heroItems = heroEnabled ? gridHeroItems : []
+        let isTVApp = TVAppHome.isActive(homeLayout)
+        let showsHero = heroEnabled && !heroItems.isEmpty
         ScrollViewReader { verticalScrollProxy in
             ScrollView(.vertical) {
                 // The hero stays outside the lazy stack, so it always exists: after Down
@@ -10292,6 +10388,8 @@ struct TVHomeView: View {
                             }
                         )
                         .padding(.horizontal, heroBleed)
+                        // TV App: the banner sits on the light page, above the hero's art.
+                        .environment(\.tvAppLightPage, isTVApp && !tvAppPageIsDark)
                     }
 
                     if heroEnabled && !heroItems.isEmpty {
@@ -10318,18 +10416,29 @@ struct TVHomeView: View {
                                 playTitleFromHome(id: selectedMeta.id, type: selectedMeta.type, fromGridHero: true)
                             },
                             backdropBleed: heroBleed,
+                            appleLayout: isTVApp,
+                            holdsPage: gridHeroHoldsPage,
                             onFocusChange: { isFocused in
                                 isGridHeroFocused = isFocused
                                 if isFocused {
                                     hasReceivedNativeHomeFocusSinceLaunch = true
                                     focusedCardID = nil
                                     focusedSectionId = nil
+                                    // TV App: the hero has focus, so its art fills the screen again.
+                                    // Not while a card restore is pending: the hero can hold focus for
+                                    // a moment before the restored card takes it.
+                                    if pendingInitialFocusCardKey == nil, overlayRestoreCardID == nil {
+                                        setGridHeroHoldsPage(true)
+                                    }
                                     let animation = (isFastScrolling || fastNavigation)
                                         ? TVHomeLayout.fastVerticalScrollAnimation
                                         : TVHomeLayout.verticalScrollAnimation
-                                    withAnimation(animation) {
-                                        verticalScrollProxy.scrollTo("home-grid-hero-top", anchor: .top)
-                                    }
+                                    scrollGridPage(
+                                        verticalScrollProxy,
+                                        to: "home-grid-hero-top",
+                                        anchor: .top,
+                                        animation: animation
+                                    )
                                 }
                                 let wasHeroFocused = didNativeFocusGridHero
                                 didNativeFocusGridHero = isProfileFocusPending && isFocused
@@ -10346,6 +10455,9 @@ struct TVHomeView: View {
 
                 LazyVStack(alignment: .leading, spacing: TVHomeGridLayout.sectionSpacing) {
                     ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                        // TV App: the first row's title is over the hero's art while the hero
+                        // holds the page.
+                        let titleOnArt = isTVApp && showsHero && gridHeroHoldsPage && index == 0
                         if !section.collectionFolders.isEmpty {
                             TVCollectionFolderRow(
                                 id: section.id,
@@ -10385,6 +10497,7 @@ struct TVHomeView: View {
                                     )
                                 }
                             )
+                            .environment(\.tvAppRowTitleOnArt, titleOnArt)
                             .id(section.id)
                         } else if section.id == TVHomeSection.continueWatchingId || section.id == TVHomeSection.upcomingId
                                     || section.id == TVHomeSection.calendarTodayId {
@@ -10483,6 +10596,7 @@ struct TVHomeView: View {
                                 onRemoveFromContinueWatching: onRemoveFromContinueWatching,
                                 onRefreshCatalog: { refreshHomeSection(sectionId: section.id) }
                             )
+                            .environment(\.tvAppRowTitleOnArt, titleOnArt)
                             .id(section.id)
                         } else {
                             TVHomeCatalogGridSection(
@@ -10533,11 +10647,15 @@ struct TVHomeView: View {
                                 onSeeAll: { browsingSection = section }
                             )
                             .padding(.bottom, TVHomeLayout.stripVerticalPadding)
+                            .environment(\.tvAppRowTitleOnArt, titleOnArt)
                             .id(section.id)
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // TV App: the rows sit on TV App's page, light or dark.
+                .environment(\.tvAppPage, isTVApp)
+                .environment(\.tvAppLightPage, isTVApp && !tvAppPageIsDark)
                 }
                 // The poster grids have a narrower intrinsic width than the screen.
                 // Without this, LazyVStack proposes that width to the hero too,
@@ -10624,9 +10742,12 @@ struct TVHomeView: View {
                         let animation = (isFastScrolling || fastNavigation)
                             ? TVHomeLayout.fastVerticalScrollAnimation
                             : TVHomeLayout.verticalScrollAnimation
-                        withAnimation(animation) {
-                            verticalScrollProxy.scrollTo("home-grid-hero-top", anchor: .top)
-                        }
+                        scrollGridPage(
+                            verticalScrollProxy,
+                            to: "home-grid-hero-top",
+                            anchor: .top,
+                            animation: animation
+                        )
                     } else if wasFocused {
                         // The first row already shows under the hero, so the focus engine
                         // sees nothing to scroll when Down moves into it. The page stayed on
@@ -10645,10 +10766,41 @@ struct TVHomeView: View {
                             let animation = (isFastScrolling || fastNavigation)
                                 ? TVHomeLayout.fastVerticalScrollAnimation
                                 : TVHomeLayout.verticalScrollAnimation
-                            withAnimation(animation) {
-                                verticalScrollProxy.scrollTo(sectionID, anchor: .top)
-                            }
+                            scrollGridPage(
+                                verticalScrollProxy,
+                                to: sectionID,
+                                anchor: gridFocusedRowAnchor,
+                                animation: animation
+                            )
                         }
+                    }
+                }
+                // TV App: a hero that took focus while a card restore was pending, and kept it
+                // after the restore was dropped, fills the screen then.
+                .onChange(of: gridHeroOwnsFocus) { _, ownsFocus in
+                    if ownsFocus { setGridHeroHoldsPage(true) }
+                }
+                // The hero's titles came after a row's card took first focus at launch. The hero
+                // then pushed that row down under its art, to the bottom of the screen, the row
+                // below was not laid out, and Down did nothing. Bring the row to where Down from
+                // the hero leaves it. Only with one row per catalog: in the other grid layouts a
+                // focused card can sit rows down a catalog, below that catalog's top.
+                .onChange(of: showsHero) { _, shows in
+                    guard shows, TVHomeLayout.showsOneRowPerCatalog(homeLayout) else { return }
+                    DispatchQueue.main.async {
+                        guard isActive,
+                              !isGridHeroFocused,
+                              pendingInitialFocusCardKey == nil,
+                              overlayRestoreCardID == nil,
+                              let sectionID = focusedSectionId,
+                              let cardID = focusedCardID,
+                              cardID.hasPrefix("\(sectionID)\u{1}") else { return }
+                        scrollGridPage(
+                            verticalScrollProxy,
+                            to: sectionID,
+                            anchor: gridFocusedRowAnchor,
+                            animation: TVHomeLayout.verticalScrollAnimation
+                        )
                     }
                 }
                 .task(id: profileGateFocusRequestSignature) {
@@ -10661,21 +10813,31 @@ struct TVHomeView: View {
                     let animation = (isFastScrolling || fastNavigation)
                         ? TVHomeLayout.fastVerticalScrollAnimation
                         : TVHomeLayout.verticalScrollAnimation
-                    withAnimation(animation) {
-                        if heroEnabled && !heroItems.isEmpty && isGridHeroFocused {
-                            verticalScrollProxy.scrollTo("home-grid-hero-top", anchor: .top)
-                        } else if let targetId = targetScrollToTopSectionId ?? firstFocusableSectionId {
-                            verticalScrollProxy.scrollTo(targetId, anchor: .top)
-                        }
+                    if heroEnabled && !heroItems.isEmpty && isGridHeroFocused {
+                        scrollGridPage(verticalScrollProxy, to: "home-grid-hero-top", anchor: .top, animation: animation)
+                    } else if let targetId = targetScrollToTopSectionId ?? firstFocusableSectionId {
+                        scrollGridPage(verticalScrollProxy, to: targetId, anchor: .top, animation: animation)
                     }
                 }
             }
             .scrollIndicators(.hidden)
+            // Ends each animated page scroll once the page stops (`scrollGridPage`).
+            .onScrollPhaseChange { _, phase in
+                settleGridPageScroll(verticalScrollProxy, phase: phase)
+            }
             // Lets the hero's backdrop paint past this scroll view's bounds. Only
             // clipping is relaxed — widening the scroll view itself would push its
             // leading edge under the collapsed sidebar, and the focus engine reads
             // that geometry when deciding where a left press should land.
             .scrollClipDisabledIfAvailable()
+            // TV App: the light page under the rows. The hero's art covers it at the top. A dark
+            // page is Nuvio's own background, already behind Home.
+            .background {
+                if isTVApp && !tvAppPageIsDark {
+                    TVAppHome.pageBackground
+                        .ignoresSafeArea()
+                }
+            }
         }
     }
 
@@ -10699,7 +10861,7 @@ struct TVHomeView: View {
                 keys = section.collectionFolders.map {
                     TVHomeCardIdentity.folderKey(rowID: section.id, folder: $0)
                 }
-            } else if homeLayout == "Grid View",
+            } else if isGridLayout,
                       section.id != TVHomeSection.continueWatchingId,
                       section.id != TVHomeSection.upcomingId,
                       section.id != TVHomeSection.calendarTodayId {
@@ -10775,7 +10937,7 @@ struct TVHomeView: View {
               let section = visibleSections.first(where: { $0.id == row.id }),
               !section.isLoadingPlaceholder else { return nil }
 
-        let isGridCatalog = homeLayout == "Grid View"
+        let isGridCatalog = isGridLayout
             && section.collectionFolders.isEmpty
             && section.id != TVHomeSection.continueWatchingId
             && section.id != TVHomeSection.upcomingId
@@ -11374,8 +11536,22 @@ struct TVHomeView: View {
         return nil
     }
 
+    /// The hero's titles are on their way with the catalogs, so the launch cover waits for
+    /// them (`TVHomeStartupFocus`).
+    private var startupFocusWaitsForHero: Bool {
+        guard homeLayout == "Grid View", heroEnabled else { return false }
+        let loadSettled = store.isLoaded(for: contentIdentity)
+            || profileGateFailedLoadIdentity == contentIdentity
+        return TVHomeStartupFocus.waitsForHero(
+            heroShown: true,
+            heroHasTitles: !gridHeroItems.isEmpty,
+            heroTitlesPending: !loadSettled,
+            waitExpired: heroStartupWaitExpired
+        )
+    }
+
     private var profileGateStartupFocusTarget: TVHomeProfileFocusTarget? {
-        if homeLayout == "Grid View", heroEnabled, !gridHeroItems.isEmpty {
+        if isGridLayout, heroEnabled, !gridHeroItems.isEmpty {
             return .gridHero
         }
         for (index, section) in visibleSections.enumerated() {
@@ -11428,6 +11604,11 @@ struct TVHomeView: View {
                     targetSignature: target.signature
                 )
             }
+            // A card has focus, but the hero's titles are on their way: the launch cover stays
+            // until they come and the hero takes focus, or the wait runs out.
+            if startupFocusWaitsForHero {
+                return .waiting(hasFocusableContent: true, targetSignature: target.signature)
+            }
             return .ready(
                 targetSignature: target.signature,
                 storeLoaded: store.isLoaded(for: contentIdentity)
@@ -11448,7 +11629,7 @@ struct TVHomeView: View {
         "\(isStartupSidebarFocusHandoffPending)|\(isProfileFocusPending)|\(isActive)|\(profileGateGeneration)|\(contentIdentity.profileId)|"
             + "\(contentIdentity.catalogRevision)|\(store.isLoaded(for: contentIdentity))|"
             + "\(profileGateFailedLoadIdentity == contentIdentity)|\(isLoading)|"
-            + "\(profileGateStartupFocusTarget?.signature ?? "none")|\(isFullScreenOverlayPresented)"
+            + "\(profileGateStartupFocusTarget?.signature ?? "none")|\(isFullScreenOverlayPresented)|\(startupFocusWaitsForHero)"
     }
 
     private func reportProfileGateReadiness() {
@@ -11459,7 +11640,20 @@ struct TVHomeView: View {
 
     private func acknowledgeNativeProfileCardFocus(_ cardKey: String) {
         hasReceivedNativeHomeFocusSinceLaunch = true
+        // A card has focus, so the hero has not. The hero's own focus change clears this, but
+        // not when the hero went away while focused or refused a focus request.
+        if isGridHeroFocused { isGridHeroFocused = false }
+        // TV App: a row has focus, so the hero's art ends above the first row. Written only on
+        // the change, since every card's focus comes through here.
+        if gridHeroHoldsPage, TVAppHome.isActive(homeLayout) {
+            setGridHeroHoldsPage(false)
+        }
+        // Another card has focus now: a press moved it, so a late hero leaves it alone.
+        if let first = focusWork.startupFirstFocusCard, first != cardKey {
+            focusWork.startupFirstFocusCard = nil
+        }
         guard isProfileFocusPending, focusWork.isProfileFocusPendingNow else { return }
+        focusWork.startupFirstFocusCard = cardKey
         didNativeFocusGridHero = false
         nativeProfileFocusedCardKey = cardKey
         TVHomeDebugTrace.log("home.profileGate.nativeCardFocus key=\(cardKey) target=\(profileGateStartupFocusTarget?.signature ?? "none")")
@@ -11566,7 +11760,7 @@ struct TVHomeView: View {
     // MARK: - Back Navigation (Two-Step Exit Command)
 
     private var currentBackAction: TVHomeBackAction {
-        let hasHero = (homeLayout == "Grid View" && heroEnabled && !gridHeroItems.isEmpty)
+        let hasHero = (isGridLayout && heroEnabled && !gridHeroItems.isEmpty)
 
         let currentSection: TVHomeSection? = {
             if let focusedCardID = currentFocusedCardID,
@@ -11908,8 +12102,103 @@ struct TVHomeView: View {
         store.lastFocusedCardID = nil
         if !keepsSlide { gridHeroIndex = 0 }
         isGridHeroFocused = true
+        // TV App: the page goes back to the hero now, even if the hero's own focus change
+        // comes late or not at all, so its art fills the screen again.
+        setGridHeroHoldsPage(true)
         gridHeroFocusRequestGeneration &+= 1
         scrollToTopGeneration &+= 1
+    }
+
+    /// The hero has focus, and not only for a moment while focus comes back to a card: on a
+    /// return from another tab, or from Details or the player, the hero can hold focus
+    /// briefly before the restored card takes it.
+    private var gridHeroOwnsFocus: Bool {
+        isGridHeroFocused && pendingInitialFocusCardKey == nil && overlayRestoreCardID == nil
+    }
+
+    /// TV App: sets whether the hero's art fills the screen. The art's edge, the slideshow
+    /// dots and the first row's title colour change with the curve of the page scroll they
+    /// go with, the fast one under Fast Navigation or fast scrolling, and at once while a
+    /// card restore is pending.
+    private func setGridHeroHoldsPage(_ holdsPage: Bool) {
+        guard gridHeroHoldsPage != holdsPage else { return }
+        let isRestoringFocus = pendingInitialFocusCardKey != nil || overlayRestoreCardID != nil
+        let animation: Animation? = isRestoringFocus
+            ? nil
+            : ((isFastScrolling || fastNavigation)
+                ? TVHomeLayout.fastVerticalScrollAnimation
+                : TVHomeLayout.verticalScrollAnimation)
+        withAnimation(animation) {
+            gridHeroHoldsPage = holdsPage
+        }
+    }
+
+    /// Where a grid row sits once it has focus below the hero. TV App keeps the hero showing
+    /// above the first row, as the Apple TV app keeps its hero's buttons there. The row sits a
+    /// little below the middle rather than at the bottom edge, so the next row is on screen too
+    /// and Down has somewhere to go.
+    private var gridFocusedRowAnchor: UnitPoint {
+        TVHomeLayout.showsOneRowPerCatalog(homeLayout) ? UnitPoint(x: 0.5, y: 0.62) : .top
+    }
+
+    /// Scrolls the grid's page with an animation. In the layouts with one row per catalog it is
+    /// ended by `settleGridPageScroll` once the page stops.
+    ///
+    /// SwiftUI ends an animated `scrollTo` on the scroll view's first update after the animation,
+    /// by setting the offset again without one. With nothing else changing, that update came
+    /// only with the next focus move. Down from Continue Watching then moved focus to Spotlight,
+    /// partly below the screen, and the focus engine began scrolling to it; SwiftUI's update put
+    /// the page back where the animation had ended and stopped that scroll. Spotlight stayed cut
+    /// off, the row below it was never laid out, and Down did nothing more.
+    ///
+    /// The other grid layouts keep scrolling as before: a catalog there is several rows of cards
+    /// tall, so scrolling to the focused catalog could take the page away from the focused row.
+    private func scrollGridPage(
+        _ proxy: ScrollViewProxy,
+        to id: String,
+        anchor: UnitPoint,
+        animation: Animation
+    ) {
+        if TVHomeLayout.showsOneRowPerCatalog(homeLayout) {
+            gridPageScrollNeedsSettle = true
+        }
+        withAnimation(animation) {
+            proxy.scrollTo(id, anchor: anchor)
+        }
+    }
+
+    /// Once the page stops after `scrollGridPage`, scrolls without animation by the least that
+    /// shows what has focus: the hero, or the focused card's row. The page stays put when that
+    /// is in view already, as it is once the animation or the focus engine's scroll has ended,
+    /// and SwiftUI's animated scroll ends while nothing else is scrolling. A row that a quick
+    /// second Down focused while SwiftUI stopped the focus engine's scroll comes into view.
+    /// With focus outside the rows (the sidebar, a card restore pending on the hero), it waits
+    /// for the next stop.
+    private func settleGridPageScroll(_ proxy: ScrollViewProxy, phase: ScrollPhase) {
+        guard phase == .idle, gridPageScrollNeedsSettle else { return }
+        // Home Layout changed to a multi-row grid since the scroll: those layouts are not settled.
+        guard TVHomeLayout.showsOneRowPerCatalog(homeLayout) else {
+            gridPageScrollNeedsSettle = false
+            return
+        }
+        let target: String
+        if gridHeroOwnsFocus {
+            target = "home-grid-hero-top"
+        } else if !isGridHeroFocused,
+                  let sectionID = focusedSectionId,
+                  let cardID = focusedCardID,
+                  cardID.hasPrefix("\(sectionID)\u{1}") {
+            target = sectionID
+        } else {
+            return
+        }
+        gridPageScrollNeedsSettle = false
+        TVHomeDebugTrace.log("home.gridPageScroll settle id=\(target)")
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            proxy.scrollTo(target, anchor: nil)
+        }
     }
 
     private var firstFocusableSectionId: String? {
@@ -12404,7 +12693,7 @@ struct TVHomeView: View {
             if let cardIndex = section.collectionFolders.firstIndex(where: { TVHomeCardIdentity.folderKey(rowID: section.id, folder: $0) == focusKey }) {
                 return (sectionIndex, section.id, cardIndex)
             }
-            if homeLayout == "Grid View",
+            if isGridLayout,
                section.collectionFolders.isEmpty,
                section.id != TVHomeSection.continueWatchingId,
                section.id != TVHomeSection.upcomingId,
@@ -12454,7 +12743,7 @@ struct TVHomeView: View {
         for section: TVHomeSection,
         cardIndex: Int
     ) -> (gridRowIndex: Int, anchor: UnitPoint) {
-        let isGridCatalogSection = homeLayout == "Grid View"
+        let isGridCatalogSection = isGridLayout
             && section.collectionFolders.isEmpty
             && section.id != TVHomeSection.continueWatchingId
             && section.id != TVHomeSection.upcomingId
@@ -12493,7 +12782,7 @@ struct TVHomeView: View {
     }
 
     private func retargetOutOfPreviewGridFocusIfNeeded(in sections: [TVHomeSection]) {
-        guard homeLayout == "Grid View",
+        guard isGridLayout,
               !TVHomeGridLayout.showsAllItems(itemsPerRow: gridItemsPerRow),
               let focusKey = initialFocusCardKey else { return }
         for section in sections {
@@ -12727,7 +13016,8 @@ struct TVHomeView: View {
     private func effectiveTileShape(for section: TVHomeSection) -> CollectionTileShape {
         if section.id == TVHomeSection.continueWatchingId || section.id == TVHomeSection.upcomingId
             || section.id == TVHomeSection.calendarTodayId {
-            return continueWatchingLandscape ? .landscape : .poster
+            // TV App: landscape cards, as in the Apple TV app's Continue Watching row.
+            return continueWatchingLandscape || TVAppHome.isActive(homeLayout) ? .landscape : .poster
         }
         if section.isCollectionRow {
             return section.tileShape
@@ -13119,7 +13409,7 @@ struct TVHomeView: View {
             identity: identity,
             catalogInputSignature: inputSignature,
             tmdbSettingsKey: tmdbHomeSettingsKey,
-            isGridLayout: homeLayout == "Grid View"
+            isGridLayout: isGridLayout
         )
         // Returning from a card: the catalog is still cached in the store, so
         // skip the network round-trip. The saved card re-focuses itself via
@@ -13432,7 +13722,7 @@ struct TVHomeView: View {
         sections.map { section in
             let folders = section.collectionFolders
                 .map {
-                    "\($0.id):\($0.tileShape.rawValue):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero):\($0.sources.map(\.routeKey).joined(separator: "\u{1f}"))"
+                    "\($0.id):\($0.tileShape.rawValue):\($0.tvAppCardStyle?.rawValue ?? ""):\($0.title):\($0.focusGifEnabled):\($0.focusGifUrl ?? ""):\($0.heroBackdropUrl ?? ""):\($0.titleLogoUrl ?? ""):\($0.viewMode.rawValue):\($0.showAllTab):\($0.showFocusedHero):\($0.sources.map(\.routeKey).joined(separator: "\u{1f}"))"
                 }
                 .joined(separator: ",")
             return "\(section.id)|\(section.title)|\(section.isPinnedCollection)|\(folders)"
@@ -13754,8 +14044,15 @@ struct TVHomeView: View {
         sectionsSnapshot: [TVHomeSection]
     ) {
         let appearance = CardAppearance.stored(in: ProfileSettings.store(for: settingsProfileID))
+        // The grid layouts draw every catalog row but Continue Watching, Upcoming and Today as
+        // a poster grid (TVHomeCatalogGridSection) whatever the row's tile shape, so those rows
+        // prefetch posters. Those three rows, and every row of the other layouts, are
+        // TVCatalogRows in the row's own shape.
         let tileShapesBySectionID = sectionsSnapshot.reduce(into: [String: CollectionTileShape]()) { result, section in
-            result[section.id] = effectiveTileShape(for: section)
+            let isCardRow = section.id == TVHomeSection.continueWatchingId
+                || section.id == TVHomeSection.upcomingId
+                || section.id == TVHomeSection.calendarTodayId
+            result[section.id] = isGridLayout && !isCardRow ? .poster : effectiveTileShape(for: section)
         }
         let requests = TVHomePrefetchPlanner.posterLookaheadRequests(
             sections: sectionsSnapshot,
@@ -14074,7 +14371,7 @@ struct TVHomeView: View {
                     identity: contentIdentity,
                     catalogInputSignature: repository.homeCatalogInputSignature,
                     tmdbSettingsKey: tmdbHomeSettingsKey,
-                    isGridLayout: homeLayout == "Grid View"
+                    isGridLayout: isGridLayout
                 )
                 guard store.isLoaded(for: key), !store.isLoading(for: contentIdentity) else { return }
                 var protectedSectionIDs = Set<String>()
@@ -17581,6 +17878,47 @@ struct TVHomeMainCatalogLoadKey: Hashable {
     let isGridLayout: Bool
 }
 
+/// Home's first focus at launch, in Grid View with the hero on.
+///
+/// The hero is the first target, but only once it has titles. Continue Watching is read from
+/// the device and is ready first; the hero's titles come with the catalogs from the network.
+/// The launch cover lifted as soon as a card had focus, so whether Home opened on the hero or
+/// on Continue Watching depended on which came first that time.
+enum TVHomeStartupFocus {
+    /// How long the launch cover waits for the hero's titles before Home opens on a card.
+    static let heroWaitLimit: Duration = .seconds(2)
+
+    /// Home holds its first focus for the hero: the hero is shown, has no titles yet, and its
+    /// titles are being fetched. Not once the wait has run out, so a slow or failed fetch
+    /// leaves Home on a card as before.
+    static func waitsForHero(
+        heroShown: Bool,
+        heroHasTitles: Bool,
+        heroTitlesPending: Bool,
+        waitExpired: Bool
+    ) -> Bool {
+        heroShown && !heroHasTitles && heroTitlesPending && !waitExpired
+    }
+
+    /// How long after Home appears a hero that comes late still takes focus.
+    static let lateHeroLimit: Duration = .seconds(8)
+
+    /// The hero's titles came after the launch cover lifted on a card. The hero takes focus
+    /// then, as it would have behind the cover, but only while nothing has been pressed: the
+    /// card that took the first focus still has it, Home is in front, and it is still soon
+    /// after launch.
+    static func movesToLateHero(
+        coverLifted: Bool,
+        firstFocusCard: String?,
+        focusedCard: String?,
+        homeInFront: Bool,
+        sinceHomeAppeared: Duration
+    ) -> Bool {
+        guard coverLifted, homeInFront, let firstFocusCard else { return false }
+        return focusedCard == firstFocusCard && sinceHomeAppeared <= lateHeroLimit
+    }
+}
+
 enum TVProfileGateReadiness: Equatable {
     case waiting(hasFocusableContent: Bool, targetSignature: String?)
     case ready(targetSignature: String, storeLoaded: Bool)
@@ -19082,8 +19420,10 @@ final class TVHomeStore: ObservableObject {
 
     nonisolated static func loadCollectionSections() -> [TVHomeSection] {
         let disabledCollectionIDs = TVHomeCatalogOrder.disabledCollectionIds()
+        let profileID = CollectionsStore.activeProfileId
         return CollectionsStore.collections().compactMap { collection in
             guard !disabledCollectionIDs.contains(collection.id), !collection.folders.isEmpty else { return nil }
+            let cardStyles = CollectionTVAppCardStyles.styles(collectionID: collection.id, profileID: profileID)
             let folders = collection.folders.map { folder in
                 TVCollectionFolderItem(
                     collectionId: collection.id,
@@ -19091,7 +19431,8 @@ final class TVHomeStore: ObservableObject {
                     sources: folder.resolvedSources,
                     viewMode: collection.viewMode,
                     showAllTab: collection.showAllTab,
-                    showFocusedHero: collection.showFocusedHero
+                    showFocusedHero: collection.showFocusedHero,
+                    tvAppCardStyle: cardStyles[folder.id]
                 )
             }
             return TVHomeSection(
@@ -19864,8 +20205,26 @@ private struct TVGridHeroSlideshowView: View {
     let onInitialFocusRequested: () -> Void
     let onPlay: (NuvioMeta) -> Void
     var backdropBleed: CGFloat = 0
+    /// TV App: the Apple TV app's hero. Smaller logo, text and buttons at the safe area's edge,
+    /// no quality line, and art that ends in a straight edge above the light page.
+    var appleLayout: Bool = false
+    /// TV App: the hero has focus, or had it last (the sidebar opened from it), so its art fills
+    /// the screen behind the first row. Once a row takes focus, the art ends above that row.
+    /// Home changes it with the animation of the page scroll it goes with, so the art's edge
+    /// and the dots move with the page.
+    var holdsPage: Bool = true
     var onFocusChange: ((Bool) -> Void)? = nil
     let onSelect: (NuvioMeta) -> Void
+
+    /// The art runs 250 pt past the hero's 830.
+    private static let artHeight: CGFloat = 1080
+    /// TV App: where the art ends once a row has focus, 24 to 32 pt above the first row's title
+    /// (the rows start 54 pt below the hero's 830).
+    private static let appleArtHeightBelowRows: CGFloat = 860
+
+    private var visibleArtHeight: CGFloat {
+        appleLayout && !holdsPage ? Self.appleArtHeightBelowRows : Self.artHeight
+    }
 
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -20118,17 +20477,21 @@ private struct TVGridHeroSlideshowView: View {
                 endPoint: .trailing
             )
 
-            // Bottom vertical gradient dissolving softly right at the continue watching shelf
-            LinearGradient(
-                stops: [
-                    .init(color: .clear, location: 0.70),
-                    .init(color: background.opacity(0.35), location: 0.82),
-                    .init(color: background.opacity(0.85), location: 0.93),
-                    .init(color: background, location: 1.0)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+            // Bottom vertical gradient dissolving softly right at the continue watching shelf.
+            // TV App's art ends in a straight edge above a light page instead: its shade is
+            // `appleBottomShade`, sized to the art that shows.
+            if !appleLayout {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.70),
+                        .init(color: background.opacity(0.35), location: 0.82),
+                        .init(color: background.opacity(0.85), location: 0.93),
+                        .init(color: background, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
 
             // Subtle top vignette for status / navigation bar
             LinearGradient(
@@ -20141,6 +20504,20 @@ private struct TVGridHeroSlideshowView: View {
             )
         }
         .padding(.horizontal, -backdropBleed)
+    }
+
+    /// TV App: the art darkens toward its straight bottom edge, as the Apple TV app's does, so
+    /// the first row's white title reads over it.
+    private var appleBottomShade: some View {
+        LinearGradient(
+            stops: [
+                .init(color: .clear, location: 0.6),
+                .init(color: .black.opacity(0.32), location: 0.84),
+                .init(color: .black.opacity(0.62), location: 1.0)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
     }
 
     var body: some View {
@@ -20157,7 +20534,9 @@ private struct TVGridHeroSlideshowView: View {
                     isFocused: isAnyFocused,
                     progress: sliderProgress
                 )
-                .offset(y: 20)
+                // TV App: centred 12 pt above the first row's title, as in the Apple TV app.
+                // Once a row has focus the art ends at 860, so the dots move up above that edge.
+                .offset(y: appleLayout ? (holdsPage ? 40 : 0) : 20)
             }
         }
         .frame(maxWidth: .infinity)
@@ -20165,7 +20544,25 @@ private struct TVGridHeroSlideshowView: View {
         .background(alignment: .top) {
             if let activeItem {
                 artLayer(activeItem)
-                    .frame(height: 1080, alignment: .top)
+                    .overlay(alignment: .top) {
+                        if appleLayout {
+                            appleBottomShade
+                                .frame(height: visibleArtHeight)
+                                .padding(.horizontal, -backdropBleed)
+                        }
+                    }
+                    .frame(height: Self.artHeight, alignment: .top)
+                    .mask(alignment: .top) {
+                        if appleLayout {
+                            // TV App: a straight bottom edge, above the first row once a row
+                            // has focus.
+                            Rectangle()
+                                .frame(height: visibleArtHeight)
+                                .padding(.horizontal, -backdropBleed - 200)
+                        } else {
+                            Rectangle().padding(-2000)
+                        }
+                    }
             }
         }
         .onAppear {
@@ -20377,13 +20774,21 @@ private struct TVGridHeroSlideshowView: View {
 
     @ViewBuilder
     private func gridHeroContent(_ item: NuvioMeta) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        // TV App: the Apple TV app's sizes (logo about 420 × 100, 24 pt text, 64 pt buttons).
+        VStack(alignment: .leading, spacing: appleLayout ? 24 : 14) {
             // 1. Logo or Title
             Group {
                 if let logoURL = item.logoUrl, !logoURL.isEmpty {
                     let nameBelow = AniListMetaBuilder.nameUnderLogo(item)
-                    CachedHeroLogo(url: logoURL, title: item.name, nameBelow: nameBelow, logoMaxHeight: nameBelow == nil ? 110 : 84)
-                        .frame(maxWidth: 540, maxHeight: nameBelow == nil ? 110 : nil, alignment: .bottomLeading)
+                    let logoHeight: CGFloat = appleLayout ? (nameBelow == nil ? 100 : 76) : (nameBelow == nil ? 110 : 84)
+                    CachedHeroLogo(
+                        url: logoURL,
+                        title: item.name,
+                        nameBelow: nameBelow,
+                        logoMaxHeight: logoHeight,
+                        logoMaxWidth: appleLayout ? 420 : 520
+                    )
+                        .frame(maxWidth: appleLayout ? 440 : 540, maxHeight: nameBelow == nil ? logoHeight : nil, alignment: .bottomLeading)
                         .layoutPriority(nameBelow == nil ? 0 : 1)
                 } else {
                     Text(item.name)
@@ -20412,11 +20817,11 @@ private struct TVGridHeroSlideshowView: View {
             // 3. Description (2 lines, clean Apple TV typography)
             if let description = item.description, !description.isEmpty {
                 Text(description)
-                    .font(.appFont(size: 21, weight: .regular))
-                    .foregroundColor(.white.opacity(0.82))
+                    .font(.appFont(size: appleLayout ? 24 : 21, weight: .regular))
+                    .foregroundColor(.white.opacity(appleLayout ? 0.75 : 0.82))
                     .lineLimit(2)
-                    .lineSpacing(4)
-                    .frame(maxWidth: 820, alignment: .leading)
+                    .lineSpacing(appleLayout ? 2 : 4)
+                    .frame(maxWidth: appleLayout ? 520 : 820, alignment: .leading)
                     .shadow(color: .black.opacity(0.7), radius: 4, y: 2)
                     .id("hero-desc-\(item.id)")
                     .transition(.opacity)
@@ -20454,14 +20859,14 @@ private struct TVGridHeroSlideshowView: View {
             ) {
                 heroActionButtons(item, playTarget: currentPlayTarget)
             }
-                .padding(.top, 4)
+                .padding(.top, appleLayout ? 10 : 4)
             #else
             heroActionButtons(item, playTarget: currentPlayTarget)
-                .padding(.top, 4)
+                .padding(.top, appleLayout ? 10 : 4)
             #endif
 
-            // 5. Subtitle info under primary button
-            if let subtitle = heroSubtitleText(item) {
+            // 5. Subtitle info under primary button. The Apple TV app shows nothing there.
+            if !appleLayout, let subtitle = heroSubtitleText(item) {
                 Text(subtitle)
                     .font(.appFont(size: 15, weight: .medium))
                     .foregroundColor(.white.opacity(0.58))
@@ -20474,9 +20879,11 @@ private struct TVGridHeroSlideshowView: View {
         .animation(.easeInOut(duration: 0.28), value: item.id)
         .frame(maxWidth: 960, alignment: .leading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        .padding(.leading, TVLayout.rowLeading)
-        .padding(.trailing, TVLayout.rowLeading)
-        .padding(.bottom, 64)
+        // TV App starts at the safe area's edge, and its buttons end at y 772 as in the
+        // Apple TV app.
+        .padding(.leading, appleLayout ? 0 : TVLayout.rowLeading)
+        .padding(.trailing, appleLayout ? 0 : TVLayout.rowLeading)
+        .padding(.bottom, appleLayout ? 58 : 64)
     }
 
     private func gridRatingBadges(for item: NuvioMeta) -> [TvRatingBadge] {
@@ -20515,14 +20922,17 @@ private struct TVGridHeroSlideshowView: View {
     private func heroMetadataRow(_ item: NuvioMeta) -> some View {
         let metadataItems = metadataStrings(for: item)
 
-        HStack(spacing: 8) {
-            Image(systemName: item.isSeries ? "tv" : "film")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(.white.opacity(0.9))
+        // TV App: "TV Show · Comedy · Drama" at 24 pt, then the rating in an outlined box.
+        HStack(spacing: appleLayout ? 10 : 8) {
+            if !appleLayout {
+                Image(systemName: item.isSeries ? "tv" : "film")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(.white.opacity(0.9))
+            }
 
-            Text(metadataItems.joined(separator: "  •  "))
-                .font(.appFont(size: 19, weight: .semibold))
-                .foregroundColor(.white.opacity(0.85))
+            Text(metadataItems.joined(separator: appleLayout ? " · " : "  •  "))
+                .font(.appFont(size: appleLayout ? 24 : 19, weight: appleLayout ? .medium : .semibold))
+                .foregroundColor(.white.opacity(appleLayout ? 0.92 : 0.85))
 
             if let cert = item.certification, !cert.isEmpty {
                 heroBadge(cert)
@@ -20536,14 +20946,17 @@ private struct TVGridHeroSlideshowView: View {
     @ViewBuilder
     private func heroBadge(_ text: String) -> some View {
         Text(text)
-            .font(.appFont(size: 13, weight: .bold))
+            .font(.appFont(size: appleLayout ? 16 : 13, weight: appleLayout ? .semibold : .bold))
             .foregroundColor(.white.opacity(0.95))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .background(
+                Color.white.opacity(appleLayout ? 0 : 0.18),
+                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                    .stroke(Color.white.opacity(appleLayout ? 0.8 : 0.35), lineWidth: appleLayout ? 1.5 : 1)
             )
     }
 
@@ -20587,7 +21000,7 @@ private struct TVGridHeroSlideshowView: View {
                 // Invisible leading focus trap: catches Left press on Play to navigate to previous slide without shifting button layout
                 if items.count > 1 {
                     Color.clear
-                        .frame(width: 2, height: 98)
+                        .frame(width: 2, height: appleLayout ? 64 : 98)
                         .offset(x: -16)
                         .focusable()
                         .focused($focusedTarget, equals: .leadingTrap)
@@ -20668,7 +21081,7 @@ private struct TVGridHeroSlideshowView: View {
                 .overlay(alignment: .trailing) {
                     // Invisible trailing focus trap: catches Right press on Next button to advance slide
                     Color.clear
-                        .frame(width: 2, height: 98)
+                        .frame(width: 2, height: appleLayout ? 64 : 98)
                         .offset(x: 16)
                         .focusable()
                         .focused($focusedTarget, equals: .trailingTrap)
@@ -20729,6 +21142,8 @@ struct CachedHeroLogo: View {
     /// season would otherwise look like its first.
     var nameBelow: String? = nil
     var logoMaxHeight: CGFloat = 136
+    /// TV App passes 420, the Apple TV app's logo width.
+    var logoMaxWidth: CGFloat = 520
 
     @State private var image: UIImage?
     /// The part of `image` that is logo, without its transparent margins.
@@ -20743,8 +21158,6 @@ struct CachedHeroLogo: View {
         image != nil || outgoingImage != nil
     }
 
-    private static let logoMaxWidth: CGFloat = 520
-
     /// `image` offset so that its `visible` part fills a frame of the size HeroLogoLayout
     /// gives that shape.
     @ViewBuilder
@@ -20754,7 +21167,7 @@ struct CachedHeroLogo: View {
         if shown.width > 0, shown.height > 0 {
             let size = HeroLogoLayout.size(
                 aspect: shown.width / shown.height,
-                maxWidth: Self.logoMaxWidth,
+                maxWidth: logoMaxWidth,
                 maxHeight: logoMaxHeight
             )
             let scale = size.width / shown.width
@@ -20791,7 +21204,7 @@ struct CachedHeroLogo: View {
                                 .id(loadedURL)
                         }
                     }
-                    .frame(maxWidth: Self.logoMaxWidth, maxHeight: logoMaxHeight, alignment: .bottomLeading)
+                    .frame(maxWidth: logoMaxWidth, maxHeight: logoMaxHeight, alignment: .bottomLeading)
 
                     if let nameBelow, !nameBelow.isEmpty {
                         // Whole, on up to two lines; a very long name gets a smaller font
