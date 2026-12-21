@@ -24,12 +24,13 @@ tvOS does not expose dedicated HDMI HBR compressed packets to apps, so [HDMI Bit
 
 **Recommended setup by soundbar or AVR:**
 
-| Soundbar / AVR | Recommended Nuvio settings | Notes |
-|---|---|---|
-| **Samsung HW-Q990D / HW-Q990F** (HDMI 2.1, direct) | `Lossless (+ TrueHD / DTS-HD)` + [DTS-HD High Bit Rate (8-Channel)](setting:tvos_settings_hdmi_bitstream_dtshd_hbr) **On** | Locks native TrueHD Atmos, DTS:X HBR, and DD+ Atmos. |
-| **LG S80TR** (LG OLED eARC Pass Through, WOW Orchestra Off) | `Lossless (+ TrueHD / DTS-HD)` | Locks TrueHD Atmos and E-AC-3 over eARC. |
-| **Sonos Arc / Beam** | `TrueHD + Compressed (No DTS-HD)` | Sends AC-3, E-AC-3 Atmos, DTS core (and TrueHD where supported) without DTS-HD. |
-| **Samsung HW-Q990C** (HDMI 2.0), **Denon AVR-X1700H / X1800H**, **Sony STR-DH790** | **Best overall:** Bitstream **Off** + [Atmos & DTS:X Spatial Audio (Beta)](setting:tvos_settings_truehd_spatial_audio) **7.1.4** + [Lossless Audio Bridge (eARC / AVR)](setting:tvos_settings_lossless_audio_bridge) **On** | These HDMI 2.0 / AVR receivers only detect IEC 61937 in 2-channel LPCM and play 8-channel TrueHD / DTS-HD HBR as static. Use `DTS-HD + Compressed (No TrueHD)` only if you specifically want receiver decoding/badges for 2-ch AC-3, E-AC-3 Atmos, DTS and DTS-HD MA 5.1. |
+| Status | Soundbar / AVR | Recommended Nuvio settings | Notes |
+|---|---|---|---|
+| **Working (8-ch)** | **Samsung HW-Q990D / HW-Q990F** (HDMI 2.1, direct) | `Lossless (+ TrueHD / DTS-HD)` + [DTS-HD High Bit Rate (8-Channel)](setting:tvos_settings_hdmi_bitstream_dtshd_hbr) **On** | Locks native TrueHD Atmos, DTS:X HBR, and DD+ Atmos. |
+| **Working (8-ch, Dolby only)** | **Samsung HW-Q935GH** (direct) | `TrueHD + Compressed (No DTS-HD)` | Locks TrueHD Atmos, DD+ Atmos, and DD. Model has no DTS decoder, so DTS plays silent if passed through — use Bitstream **Off** if you play DTS. |
+| **Working (8-ch, eARC)** | **LG S80TR** (LG OLED eARC Pass Through, WOW Orchestra Off) | `Lossless (+ TrueHD / DTS-HD)` | Locks TrueHD Atmos and E-AC-3 over eARC. |
+| **Working (2-ch, eARC)** | **Sonos Arc / Beam** | `TrueHD + Compressed (No DTS-HD)` | Passes AC-3, E-AC-3 Atmos, and DTS core cleanly without DTS-HD. |
+| **The rest (2-ch-only / unsupported 8-ch)** | **Samsung HW-Q990C** (HDMI 2.0), **Denon AVR-X1700H / X1800H**, **Sony STR-DH790**, or any sink where TrueHD plays as static / `Multichannel PCM` | **Best overall:** [HDMI Bitstream Passthrough (Experimental)](setting:tvos_settings_hdmi_bitstream_passthrough) **Off** + [Atmos & DTS:X Spatial Audio (Beta)](setting:tvos_settings_truehd_spatial_audio) **7.1.4** + [Lossless Audio Bridge (eARC / AVR)](setting:tvos_settings_lossless_audio_bridge) **On** | Full TrueHD Atmos & DTS:X height channels, lossless 24-bit 7.1 LPCM, no seek/UI quirks. Use `DTS-HD + Compressed (No TrueHD)` only if you specifically want native receiver decoding/badges for 2-ch AC-3, E-AC-3 Atmos, DTS, and DTS-HD MA 5.1 (TrueHD Atmos still decodes via Spatial Audio 7.1.4). |
 
 **Why Bitstream Off + Spatial Audio 7.1.4 + Lossless Audio Bridge is better overall on 2-channel-only sinks (Q990C, Denon, Sony):**
 

@@ -825,4 +825,10 @@ final class SpatialAudioSettingsTests: XCTestCase {
             "Fold Off · External Audio"
         )
     }
+
+    @MainActor
+    func testAetherPlaybackControllerDeactivatesAudioSessionOnStop() throws {
+        let controller = try XCTUnwrap(AetherPlaybackController(engine: try AetherEngine()))
+        XCTAssertTrue(controller.engine.deactivatesAudioSessionOnStop)
+    }
 }

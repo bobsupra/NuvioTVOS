@@ -4683,6 +4683,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             return nil
         }
         self.engine = resolvedEngine
+        // Release the shared AVAudioSession on final teardown (off-main, after stopping
+        // RemoteIO and handing back sample-rate/channel preferences) so leaving passthrough
+        // playback does not strand an active 8-channel HDMI session for downstream apps (#961).
+        resolvedEngine.deactivatesAudioSessionOnStop = true
         super.init(nibName: nil, bundle: nil)
         subtitleOverlayState.onASSCanvasSizeChanged = { [weak self] renderer, size, scale in
             self?.assCoordinator.canvasDidChange(for: renderer, size: size, scale: scale)
