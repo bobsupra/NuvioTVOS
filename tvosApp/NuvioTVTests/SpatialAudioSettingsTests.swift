@@ -20,20 +20,20 @@ final class SpatialAudioSettingsTests: XCTestCase {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.trueHDSpatialAudioLayout))
     }
 
-    func testDefaultsTo916OnSupportedOSAndCanBeDisabled() {
+    func testDefaultsTo714OnSupportedOSAndCanBeDisabled() {
         let name = "SpatialAudioSettingsTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
 
         XCTAssertTrue(SpatialAudioSettings.defaultEnabled)
         XCTAssertTrue(SpatialAudioSettings.isEnabled(defaults: defaults))
-        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l714))
         // A preference synced from a newer Apple TV must not activate spatial rendering on an older OS.
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: false), .off)
         defaults.set(false, forKey: SettingsKey.trueHDSpatialAudio)
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
         defaults.set(true, forKey: SettingsKey.trueHDSpatialAudio)
-        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l714))
     }
 
     func testSpeakerLayoutSelectionAndInvalidFallback() {
@@ -49,11 +49,11 @@ final class SpatialAudioSettingsTests: XCTestCase {
         }
 
         defaults.set("invalid", forKey: SettingsKey.trueHDSpatialAudioLayout)
-        XCTAssertEqual(SpatialAudioSettings.layout(defaults: defaults), .l916)
-        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.layout(defaults: defaults), .l714)
+        XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .render(.l714))
 
         defaults.set(false, forKey: SettingsKey.trueHDSpatialAudio)
-        defaults.set(SpatialSpeakerLayout.l714.rawValue, forKey: SettingsKey.trueHDSpatialAudioLayout)
+        defaults.set(SpatialSpeakerLayout.l916.rawValue, forKey: SettingsKey.trueHDSpatialAudioLayout)
         XCTAssertEqual(SpatialAudioSettings.rendering(defaults: defaults, supportsAPAC: true), .off)
     }
 
@@ -70,14 +70,14 @@ final class SpatialAudioSettingsTests: XCTestCase {
 
         ProfileSettings.setActiveProfile(firstID, isPrimary: false)
         ProfileSettings.current.set(true, forKey: SettingsKey.trueHDSpatialAudio)
-        XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .render(.l714))
 
         ProfileSettings.setActiveProfile(secondID, isPrimary: false)
         ProfileSettings.current.set(false, forKey: SettingsKey.trueHDSpatialAudio)
         XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .off)
 
         ProfileSettings.setActiveProfile(firstID, isPrimary: false)
-        XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .render(.l916))
+        XCTAssertEqual(SpatialAudioSettings.rendering(supportsAPAC: true), .render(.l714))
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.trueHDSpatialAudio))
     }
 
