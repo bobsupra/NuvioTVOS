@@ -180,8 +180,12 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
     private let maxEntries: Int
     private let maxStoredBytes: Int
     private let maxMessageBytes: Int
+    private let maxBitstreamEntries: Int
+    private let maxBitstreamBytes: Int
     private var entries: [PlaybackDiagnosticLogEntry] = []
+    private var bitstreamEntries: [PlaybackDiagnosticLogEntry] = []
     private var storedBytes = 0
+    private var bitstreamStoredBytes = 0
     private var nextID: UInt64 = 1
 
     private static let aetherHandlerInstallation: Void = {
@@ -205,10 +209,18 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
         pattern: #"(?i)\b[a-z][a-z0-9+.-]*://[^\s\"']+"#
     )
 
-    init(maxEntries: Int = 500, maxStoredBytes: Int = 256 * 1024, maxMessageBytes: Int = 4 * 1024) {
+    init(
+        maxEntries: Int = 500,
+        maxStoredBytes: Int = 256 * 1024,
+        maxMessageBytes: Int = 4 * 1024,
+        maxBitstreamEntries: Int = 80,
+        maxBitstreamBytes: Int = 64 * 1024
+    ) {
         self.maxEntries = max(1, maxEntries)
         self.maxStoredBytes = max(1, maxStoredBytes)
         self.maxMessageBytes = max(1, min(maxMessageBytes, maxStoredBytes))
+        self.maxBitstreamEntries = max(1, maxBitstreamEntries)
+        self.maxBitstreamBytes = max(1, maxBitstreamBytes)
     }
 
     /// Installs the engine's single host handler once, before its first load.
@@ -235,14 +247,25 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
             storedBytes -= removed.source.utf8.count + removed.message.utf8.count
         }
 
-        entries.append(PlaybackDiagnosticLogEntry(
+        let entry = PlaybackDiagnosticLogEntry(
             id: nextID,
             timestamp: timestamp,
             source: safeSource,
             message: safeMessage
-        ))
+        )
+        entries.append(entry)
         nextID &+= 1
         storedBytes += byteCount
+
+        if Self.isBitstreamDiagnosticLine(safeMessage), byteCount <= maxBitstreamBytes {
+            while !bitstreamEntries.isEmpty,
+                  bitstreamEntries.count >= maxBitstreamEntries || bitstreamStoredBytes + byteCount > maxBitstreamBytes {
+                let removed = bitstreamEntries.removeFirst()
+                bitstreamStoredBytes -= removed.source.utf8.count + removed.message.utf8.count
+            }
+            bitstreamEntries.append(entry)
+            bitstreamStoredBytes += byteCount
+        }
         lock.unlock()
 
         if self === Self.shared,
@@ -274,11 +297,35 @@ final class PlaybackDiagnosticLogStore: @unchecked Sendable {
         return entries
     }
 
+    func bitstreamSnapshot() -> [PlaybackDiagnosticLogEntry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return bitstreamEntries
+    }
+
     func clear() {
         lock.lock()
         entries.removeAll(keepingCapacity: true)
+        bitstreamEntries.removeAll(keepingCapacity: true)
         storedBytes = 0
+        bitstreamStoredBytes = 0
         lock.unlock()
+    }
+
+    static func isBitstreamDiagnosticLine(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("[passthrough]")
+            || lower.contains("[remoteioburst]")
+            || lower.contains("audioroute")
+            || lower.contains("ae#1302")
+            || lower.contains("iec 61937")
+            || lower.contains("media clock")
+            || lower.contains("session mode")
+            || lower.contains("enhance dialogue")
+            || lower.contains("bitstream")
+            || lower.contains("output not ready")
+            || lower.contains("output ready")
+            || lower.contains("8-channel check")
     }
 
     static func sanitize(_ message: String) -> String {
@@ -458,6 +505,83 @@ struct PlaybackDiagnosticSessionSnapshot: Codable, Sendable, Equatable {
     let lastErrorSummary: String?
 }
 
+/// Live `AVAudioSession` and audio/bitstream settings state captured at export time (off main actor).
+struct PlaybackDiagnosticAudioSessionSnapshot: Codable, Sendable, Equatable {
+    let category: String
+    let mode: String
+    let routeSharingPolicy: String
+    let sampleRate: Double
+    let preferredSampleRate: Double
+    let outputNumberOfChannels: Int
+    let preferredOutputNumberOfChannels: Int
+    let maximumOutputNumberOfChannels: Int
+    let outputLatencyMs: Double
+    let outputs: [String]
+    let hdmiBitstreamPassthrough: String
+    let hdmiBitstreamDTSHDHighBitRate: Bool
+    let losslessAudioBridge: Bool
+    let trueHDSpatialAudio: Bool
+    let trueHDSpatialAudioLayout: String
+    let binauralAudio: String
+    let loudnessNormalizer: Bool
+    let preserveSubwooferBassInStereo: Bool
+    let envOverrides: [String: String]
+
+    static func captureCurrent(settings: UserDefaults = ProfileSettings.current) -> PlaybackDiagnosticAudioSessionSnapshot {
+        #if os(iOS) || os(tvOS)
+        let session = AVAudioSession.sharedInstance()
+        let outputs = session.currentRoute.outputs.map { output in
+            if output.portType == .HDMI {
+                let name = PlaybackDiagnosticLogStore.sanitize(output.portName)
+                return "\(output.portType.rawValue):\(String(name.prefix(64)))"
+            }
+            return output.portType.rawValue
+        }
+        let category = session.category.rawValue
+        let mode = session.mode.rawValue
+        let policy = String(describing: session.routeSharingPolicy.rawValue)
+        let sampleRate = session.sampleRate.isFinite ? session.sampleRate : 0
+        let preferredSampleRate = session.preferredSampleRate.isFinite ? session.preferredSampleRate : 0
+        let outputChannels = session.outputNumberOfChannels
+        let preferredChannels = session.preferredOutputNumberOfChannels
+        let maxChannels = session.maximumOutputNumberOfChannels
+        let latencyMs = session.outputLatency.isFinite ? session.outputLatency * 1000.0 : 0
+        #else
+        let outputs: [String] = []
+        let category = "unknown"
+        let mode = "unknown"
+        let policy = "unknown"
+        let sampleRate = 0.0
+        let preferredSampleRate = 0.0
+        let outputChannels = 0
+        let preferredChannels = 0
+        let maxChannels = 0
+        let latencyMs = 0.0
+        #endif
+        return PlaybackDiagnosticAudioSessionSnapshot(
+            category: category,
+            mode: mode,
+            routeSharingPolicy: policy,
+            sampleRate: sampleRate,
+            preferredSampleRate: preferredSampleRate,
+            outputNumberOfChannels: outputChannels,
+            preferredOutputNumberOfChannels: preferredChannels,
+            maximumOutputNumberOfChannels: maxChannels,
+            outputLatencyMs: latencyMs,
+            outputs: outputs,
+            hdmiBitstreamPassthrough: settings.string(forKey: SettingsKey.hdmiBitstreamPassthrough) ?? "off",
+            hdmiBitstreamDTSHDHighBitRate: settings.bool(forKey: SettingsKey.hdmiBitstreamDTSHDHighBitRate),
+            losslessAudioBridge: settings.bool(forKey: SettingsKey.losslessAudioBridge),
+            trueHDSpatialAudio: settings.object(forKey: SettingsKey.trueHDSpatialAudio) as? Bool ?? SpatialAudioSettings.defaultEnabled,
+            trueHDSpatialAudioLayout: settings.string(forKey: SettingsKey.trueHDSpatialAudioLayout) ?? SpatialAudioSettings.defaultLayout.rawValue,
+            binauralAudio: settings.string(forKey: SettingsKey.binauralAudio) ?? AetherPlaybackController.defaultBinauralMode,
+            loudnessNormalizer: settings.bool(forKey: SettingsKey.loudnessNormalizer),
+            preserveSubwooferBassInStereo: settings.bool(forKey: SettingsKey.preserveSubwooferBassInStereo),
+            envOverrides: BitstreamDiagnosticOverrides.activeEnvOverrides()
+        )
+    }
+}
+
 /// Exportable redacted playback diagnostics bundle (served locally via PlaybackDiagnosticExportServer).
 struct PlaybackDiagnosticsExportReport: Codable, Sendable, Equatable {
     struct LogLine: Codable, Sendable, Equatable {
@@ -466,13 +590,15 @@ struct PlaybackDiagnosticsExportReport: Codable, Sendable, Equatable {
         let message: String
     }
 
-    var schemaVersion: Int = 2
+    var schemaVersion: Int = 3
     let exportedAt: Date
     let appVersion: String
     let build: String
     let osVersion: String
     let playback: PlaybackDiagnosticSessionSnapshot?
+    let audioSession: PlaybackDiagnosticAudioSessionSnapshot?
     var httpErrors: [PlaybackDiagnosticHTTPError]
+    var bitstreamLogs: [LogLine]?
     var recentLogs: [LogLine]
     let timeline: PlaybackDiagnosticTimeline?
 
@@ -494,6 +620,14 @@ struct PlaybackDiagnosticsExportReport: Codable, Sendable, Equatable {
         }
         while !candidate.httpErrors.isEmpty {
             candidate.httpErrors.removeFirst()
+            if let data = try? encoder.encode(candidate), data.count <= maxBytes {
+                return data
+            }
+        }
+        while var logs = candidate.bitstreamLogs, !logs.isEmpty {
+            let dropCount = max(1, logs.count / 3)
+            logs.removeFirst(min(dropCount, logs.count))
+            candidate.bitstreamLogs = logs
             if let data = try? encoder.encode(candidate), data.count <= maxBytes {
                 return data
             }
@@ -589,11 +723,19 @@ final class PlaybackDiagnosticsSnapshotStore: @unchecked Sendable {
     func makeExportReport(
         timeline: PlaybackDiagnosticTimeline? = nil,
         logStore: PlaybackDiagnosticLogStore = .shared,
+        audioSession: PlaybackDiagnosticAudioSessionSnapshot? = .captureCurrent(),
         exportedAt: Date = Date()
     ) -> PlaybackDiagnosticsExportReport {
         let (session, storedErrors) = lock.withLock { (latestSession, recordedHTTPErrors) }
         let entries = logStore.snapshot()
         let logLines = entries.suffix(Self.maximumExportedLogs).map {
+            PlaybackDiagnosticsExportReport.LogLine(
+                timestamp: $0.timestamp,
+                source: $0.source,
+                message: PlaybackDiagnosticLogStore.sanitize($0.message)
+            )
+        }
+        let bitstreamLines = logStore.bitstreamSnapshot().map {
             PlaybackDiagnosticsExportReport.LogLine(
                 timestamp: $0.timestamp,
                 source: $0.source,
@@ -618,7 +760,9 @@ final class PlaybackDiagnosticsSnapshotStore: @unchecked Sendable {
             build: build,
             osVersion: osVersion,
             playback: session,
+            audioSession: audioSession,
             httpErrors: errors,
+            bitstreamLogs: bitstreamLines.isEmpty ? nil : bitstreamLines,
             recentLogs: logLines,
             timeline: timeline
         )

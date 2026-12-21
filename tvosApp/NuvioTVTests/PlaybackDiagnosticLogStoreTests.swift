@@ -211,6 +211,56 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
         XCTAssertNil(errorLog?.statusCode)
     }
 
+    func testStickyBitstreamLogsSurviveEvictionAndBytePressure() throws {
+        let logStore = PlaybackDiagnosticLogStore(maxEntries: 3, maxStoredBytes: 64 * 1024, maxMessageBytes: 4096)
+        logStore.append(source: "AetherEngine", message: "[Passthrough] 8-channel check: tvOS grants 8")
+        logStore.append(source: "AetherEngine", message: "[RemoteIOBurst] AE#1302 started: 8 ch 192000 Hz Int16 in")
+        for i in 0..<10 {
+            logStore.append(source: "AetherEngine", message: "[AetherState] filler line \(i) " + String(repeating: "x", count: 80))
+        }
+
+        XCTAssertEqual(logStore.snapshot().count, 3)
+        XCTAssertEqual(logStore.bitstreamSnapshot().count, 2)
+
+        let sessionSnapshot = PlaybackDiagnosticAudioSessionSnapshot(
+            category: "AVAudioSessionCategoryPlayback",
+            mode: "AVAudioSessionModeDefault",
+            routeSharingPolicy: "0",
+            sampleRate: 192_000,
+            preferredSampleRate: 192_000,
+            outputNumberOfChannels: 8,
+            preferredOutputNumberOfChannels: 0,
+            maximumOutputNumberOfChannels: 8,
+            outputLatencyMs: 22.5,
+            outputs: ["HDMI:Q990C"],
+            hdmiBitstreamPassthrough: "lossless",
+            hdmiBitstreamDTSHDHighBitRate: true,
+            losslessAudioBridge: true,
+            trueHDSpatialAudio: false,
+            trueHDSpatialAudioLayout: "9.1.6",
+            binauralAudio: "off",
+            loudnessNormalizer: false,
+            preserveSubwooferBassInStereo: false,
+            envOverrides: ["AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK": "1"]
+        )
+        let snapshotStore = PlaybackDiagnosticsSnapshotStore()
+        let report = snapshotStore.makeExportReport(
+            timeline: nil,
+            logStore: logStore,
+            audioSession: sessionSnapshot
+        )
+        XCTAssertEqual(report.schemaVersion, 3)
+        XCTAssertEqual(report.bitstreamLogs?.count, 2)
+        XCTAssertEqual(report.audioSession?.sampleRate, 192_000)
+        XCTAssertEqual(report.audioSession?.outputs, ["HDMI:Q990C"])
+
+        let encoded = try XCTUnwrap(report.encoded(maxBytes: 1_500))
+        let json = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+        XCTAssertTrue(json.contains("8-channel check"))
+        XCTAssertTrue(json.contains("RemoteIOBurst"))
+        XCTAssertTrue(json.contains("AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK"))
+    }
+
     func testBitstreamDiagnosticOverridesSetAndClearEnvVars() {
         let suiteName = "nuvio.tests.bitstream-overrides.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
