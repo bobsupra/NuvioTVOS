@@ -179,6 +179,11 @@ the public-API contract.
 
 ### Fixed
 
+- **An audio switch decides bitstream passthrough again (tvOS, AE#1338, found by JordanDelorme).** A title that
+  started on a decoded track played native, and every later switch stayed there: a DTS-HD track the host allows
+  as bitstream decoded too. The switch now moves to the software host for a track the host lets through, unless
+  the picture needs the native route.
+
 - **`vodStartsPromptly` ends AVPlayer's hold when the first segment arrives in one piece (AE#1312, found by
   secunit404).** AVPlayer asks for the second segment only once it plays, so the buffer never grew after the first one
   and the fill rate was never read. A start on a 50 Hz panel held its first frame for 2.2 to 2.5 s with 60 s of
