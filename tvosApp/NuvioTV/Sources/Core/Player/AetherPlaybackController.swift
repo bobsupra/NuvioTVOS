@@ -4678,6 +4678,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
     /// error instead of crashing during view-model initialization.
     init?(engine: AetherEngine? = nil) {
         PlaybackDiagnosticLogStore.installAetherEngineHandlerIfNeeded()
+        BitstreamDiagnosticOverrides.applyStoredIfNeeded()
         guard let resolvedEngine = engine ?? (try? AetherEngine()) else {
             return nil
         }
@@ -6487,6 +6488,19 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         )
         builtOptions.audioBitstreamPassthroughCodecs = bitstreamCodecs
         builtOptions.audioBitstreamDTSHDHighBitRate = bitstreamDTSHDHighBitRate
+        if !bitstreamCodecs.isEmpty {
+            let codecNames = bitstreamCodecs.map(\.rawValue).sorted().joined(separator: ",")
+            let overrides = BitstreamDiagnosticOverrides.activeEnvOverrides()
+                .sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }
+                .joined(separator: ",")
+            PlaybackDiagnosticLogStore.shared.append(
+                source: "NuvioTV",
+                message: "[Passthrough] nuvio load config: preset=\(bitstreamChoice ?? "off") codecs=[\(codecNames)] "
+                    + "dtshdHBR=\(bitstreamDTSHDHighBitRate) losslessBridge=\(losslessAudioBridge) "
+                    + "shapingActive=\(initialAudioShaping.isActive) overrides=[\(overrides)]"
+            )
+        }
         builtOptions.deinterlaceDecomb = progressiveDeinterlacing
         builtOptions.sourceTailPrefetchBytes = fastVODOptions.sourceTailPrefetchBytes
         builtOptions.boundsResumedHeadFetch = fastVODOptions.boundsResumedHeadFetch
