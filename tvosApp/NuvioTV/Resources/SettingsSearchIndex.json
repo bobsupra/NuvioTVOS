@@ -480,6 +480,32 @@
    "group": "tvos_appearance_styling",
    "groupText": "Styling",
    "keywords": [
+    "desktop",
+    "grouped",
+    "groups",
+    "pages",
+    "flat",
+    "classic",
+    "categories",
+    "settings layout"
+   ],
+   "kind": "toggle",
+   "leaf": "app",
+   "pages": [],
+   "quickToggle": true,
+   "section": "NUVIO ANDROID TV STYLING",
+   "subtitle": "settings_desktop_layout_subtitle",
+   "subtitleText": "Group Settings into You, Look, Media, Services, and System pages with section headings, like the desktop app. Kept on this Apple TV.",
+   "title": "settings_desktop_layout",
+   "titleText": "Desktop Settings Layout",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.appearance.useDesktopSettingsLayout"
+  },
+  {
+   "category": "Appearance",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
+   "keywords": [
     "launch screen",
     "splash",
     "logo"

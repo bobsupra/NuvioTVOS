@@ -133,6 +133,7 @@ KEYWORDS: dict[str | tuple[str, str], list[str]] = {
     "appearance_font": ["typeface", "typography"],
     "settings_top_navigation": ["tabs", "tab bar", "menu"],
     "settings_nuvio_rail": ["rail", "dock", "navigation"],
+    "settings_desktop_layout": ["desktop", "grouped", "groups", "pages", "flat", "classic", "categories", "settings layout"],
     "tvos_settings_custom_poster_url": ["rpdb", "top posters", "pictorium", "artwork"],
     "tvos_settings_nuvio_branding": ["launch screen", "splash", "logo"],
     "tvos_settings_seasonal_effects": ["christmas", "santa", "hat", "snow", "holiday", "winter", "festive"],
