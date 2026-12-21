@@ -14,9 +14,10 @@ func screensaverDebugLog(_ message: @autoclosure () -> String) {
 
 @inline(__always)
 func transportTrace(_ message: @autoclosure () -> String) {
-    if _isDebugAssertConfiguration() {
+    assert({
         print("[TransportTrace] t=\(ProcessInfo.processInfo.systemUptime) \(message())")
-    }
+        return true
+    }())
 }
 
 @inline(__always)
@@ -65,6 +66,9 @@ struct PlaybackDebugInfo: Equatable {
     var audioSourceChannels: Int? = nil
     var audioSpatialFormat: String? = nil
     var audioPipeline: String? = nil
+    var audioOutputFormat: String? = nil
+    var audioShapingDetail: String? = nil
+    var audioStereoFoldedWarning: Bool = false
     var avSyncGapMs: Double? = nil
 
     // SOURCE section
@@ -137,6 +141,9 @@ struct PlaybackDebugInfo: Equatable {
         audioSourceChannels: Int? = nil,
         audioSpatialFormat: String? = nil,
         audioPipeline: String? = nil,
+        audioOutputFormat: String? = nil,
+        audioShapingDetail: String? = nil,
+        audioStereoFoldedWarning: Bool = false,
         avSyncGapMs: Double? = nil,
         addon: String = "",
         provider: String = "",
@@ -194,6 +201,9 @@ struct PlaybackDebugInfo: Equatable {
         self.audioSourceChannels = audioSourceChannels
         self.audioSpatialFormat = audioSpatialFormat
         self.audioPipeline = audioPipeline
+        self.audioOutputFormat = audioOutputFormat
+        self.audioShapingDetail = audioShapingDetail
+        self.audioStereoFoldedWarning = audioStereoFoldedWarning
         self.avSyncGapMs = avSyncGapMs
         self.addon = addon
         self.provider = provider
@@ -273,6 +283,7 @@ protocol PlaybackEngineControlling: AnyObject {
     var isPlayerEnded: Bool { get }
     var isAtEndOfFile: Bool { get }
     var hasCoherentTimeSample: Bool { get }
+    var isConfirmedVODPlaylist: Bool { get }
     var hasFirstFrameReadyForDisplay: Bool { get }
     var durationMs: Int64 { get }
     var positionMs: Int64 { get }
@@ -320,6 +331,7 @@ extension PlaybackEngineControlling {
     var discTitles: [PlaybackDiscTitleInfo] { [] }
     var selectedDiscTitleId: Int? { nil }
     var isAwaitingDisplaySwitch: Bool { false }
+    var isConfirmedVODPlaylist: Bool { false }
     var isSubtitleLoading: Bool { false }
     var rebufferProgress: PlaybackRebufferProgress? { nil }
     var onRebufferProgressChanged: ((PlaybackRebufferProgress?) -> Void)? {

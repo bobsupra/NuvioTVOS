@@ -80,7 +80,7 @@ struct DebridStreamPresentation {
         }()
 
         let shortName = provider.shortName.isEmpty ? "Debrid" : provider.shortName
-        let formattedName: String = {
+        let defaultName: String = {
             if !resLabel.isEmpty {
                 return "\(resLabel) \(shortName) Instant"
             } else {
@@ -91,9 +91,9 @@ struct DebridStreamPresentation {
         let finalSize = stream.videoSize ?? cachedItem.size
         let finalFilename = stream.filename ?? cachedItem.name
 
-        return NuvioStream(
+        let draft = NuvioStream(
             url: stream.url,
-            name: formattedName,
+            name: defaultName,
             description: stream.description,
             addonName: stream.addonName,
             subtitles: stream.subtitles,
@@ -107,6 +107,44 @@ struct DebridStreamPresentation {
             isCached: true,
             httpHeaders: stream.httpHeaders,
             releaseInfo: stream.releaseInfo
+        )
+
+        let nameTemplate = (store.string(forKey: SettingsKey.debridNameTemplate) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let descriptionTemplate = (store.string(forKey: SettingsKey.debridDescriptionTemplate) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nameTemplate.isEmpty || !descriptionTemplate.isEmpty else {
+            return draft
+        }
+
+        let values = DebridStreamTemplateEngine.values(
+            for: draft,
+            providerShortName: shortName,
+            providerName: provider.rawValue,
+            cached: true
+        )
+        let rendered = DebridStreamTemplateEngine.renderNameAndDescription(
+            nameTemplate: nameTemplate,
+            descriptionTemplate: descriptionTemplate,
+            values: values
+        )
+
+        return NuvioStream(
+            url: draft.url,
+            name: rendered.name.isEmpty ? defaultName : rendered.name,
+            description: rendered.description.isEmpty ? draft.description : rendered.description,
+            addonName: draft.addonName,
+            subtitles: draft.subtitles,
+            addonLogoURL: draft.addonLogoURL,
+            infoHash: draft.infoHash,
+            fileIdx: draft.effectiveFileIdx,
+            sources: draft.sources,
+            filename: draft.filename,
+            videoSize: draft.videoSize,
+            bingeGroup: draft.bingeGroup,
+            isCached: true,
+            httpHeaders: draft.httpHeaders,
+            releaseInfo: draft.releaseInfo
         )
     }
 }

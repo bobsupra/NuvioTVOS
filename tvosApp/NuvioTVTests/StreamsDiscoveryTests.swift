@@ -2728,4 +2728,166 @@ private final class MockStreamHTTPURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+final class NextEpisodeEarlyMatchTests: XCTestCase {
+    func testStaleRequestActionHandlesTimedOutInFlightRequests() {
+        XCTAssertEqual(
+            StreamsRepository.staleRequestAction(
+                requestMatchesKey: true,
+                isAnyLoading: true,
+                hasTimedOut: true,
+                hasPlayableStream: true,
+                forceRefresh: false
+            ),
+            .returnExistingPlayable
+        )
+        XCTAssertEqual(
+            StreamsRepository.staleRequestAction(
+                requestMatchesKey: true,
+                isAnyLoading: true,
+                hasTimedOut: true,
+                hasPlayableStream: false,
+                forceRefresh: false
+            ),
+            .forceRefresh
+        )
+        XCTAssertEqual(
+            StreamsRepository.staleRequestAction(
+                requestMatchesKey: true,
+                isAnyLoading: true,
+                hasTimedOut: false,
+                hasPlayableStream: false,
+                forceRefresh: false
+            ),
+            .reuseCurrent
+        )
+        XCTAssertEqual(
+            StreamsRepository.staleRequestAction(
+                requestMatchesKey: true,
+                isAnyLoading: false,
+                hasTimedOut: true,
+                hasPlayableStream: false,
+                forceRefresh: false
+            ),
+            .reuseCurrent
+        )
+        XCTAssertEqual(
+            StreamsRepository.staleRequestAction(
+                requestMatchesKey: false,
+                isAnyLoading: true,
+                hasTimedOut: true,
+                hasPlayableStream: false,
+                forceRefresh: false
+            ),
+            .reuseCurrent
+        )
+        XCTAssertEqual(
+            StreamsRepository.staleRequestAction(
+                requestMatchesKey: true,
+                isAnyLoading: true,
+                hasTimedOut: true,
+                hasPlayableStream: true,
+                forceRefresh: true
+            ),
+            .reuseCurrent
+        )
+    }
+
+    func testStreamMatchesPreferredBingeGroupFiltersIneligibleCandidates() {
+        let target = StreamEpisodeTarget(season: 1, episode: 2, allowsMismatch: true)
+        let matchingDirect = NuvioStream(
+            url: "https://cdn.example.com/Show.S01E02.2160p.mkv",
+            name: "Torrentio 4K",
+            description: nil,
+            addonName: "Torrentio",
+            filename: "Show.S01E02.2160p.mkv",
+            bingeGroup: "torrentio|4k|hdr"
+        )
+        XCTAssertTrue(
+            ContentView.streamMatchesPreferredBingeGroup(
+                matchingDirect,
+                preferredBingeGroup: "TORRENTIO|4K|HDR",
+                episodeTarget: target,
+                includeDebridOrTorrent: false,
+                cachedOnly: false
+            )
+        )
+        XCTAssertFalse(
+            ContentView.streamMatchesPreferredBingeGroup(
+                matchingDirect,
+                preferredBingeGroup: "other|group",
+                episodeTarget: target,
+                includeDebridOrTorrent: false,
+                cachedOnly: false
+            )
+        )
+        XCTAssertFalse(
+            ContentView.streamMatchesPreferredBingeGroup(
+                matchingDirect,
+                preferredBingeGroup: "torrentio|4k|hdr",
+                episodeTarget: target,
+                includeDebridOrTorrent: false,
+                cachedOnly: false,
+                excludingURLs: ["https://cdn.example.com/Show.S01E02.2160p.mkv"]
+            )
+        )
+
+        let mismatchedEpisode = NuvioStream(
+            url: "https://cdn.example.com/Show.S01E03.2160p.mkv",
+            name: "Torrentio 4K",
+            description: nil,
+            addonName: "Torrentio",
+            filename: "Show.S01E03.2160p.mkv",
+            bingeGroup: "torrentio|4k|hdr"
+        )
+        XCTAssertFalse(
+            ContentView.streamMatchesPreferredBingeGroup(
+                mismatchedEpisode,
+                preferredBingeGroup: "torrentio|4k|hdr",
+                episodeTarget: target,
+                includeDebridOrTorrent: false,
+                cachedOnly: false
+            )
+        )
+
+        let uncachedTorrent = NuvioStream(
+            url: nil,
+            name: "Torrentio 4K",
+            description: nil,
+            addonName: "Torrentio",
+            infoHash: "0123456789abcdef0123456789abcdef01234567",
+            filename: "Show.S01E02.2160p.mkv",
+            bingeGroup: "torrentio|4k|hdr",
+            isCached: false
+        )
+        XCTAssertFalse(
+            ContentView.streamMatchesPreferredBingeGroup(
+                uncachedTorrent,
+                preferredBingeGroup: "torrentio|4k|hdr",
+                episodeTarget: target,
+                includeDebridOrTorrent: true,
+                cachedOnly: true
+            )
+        )
+        XCTAssertFalse(
+            ContentView.streamMatchesPreferredBingeGroup(
+                uncachedTorrent,
+                preferredBingeGroup: "torrentio|4k|hdr",
+                episodeTarget: target,
+                includeDebridOrTorrent: false,
+                cachedOnly: false
+            )
+        )
+        XCTAssertTrue(
+            ContentView.streamMatchesPreferredBingeGroup(
+                uncachedTorrent,
+                preferredBingeGroup: "torrentio|4k|hdr",
+                episodeTarget: target,
+                includeDebridOrTorrent: true,
+                cachedOnly: false
+            )
+        )
+    }
+}
+
+
 

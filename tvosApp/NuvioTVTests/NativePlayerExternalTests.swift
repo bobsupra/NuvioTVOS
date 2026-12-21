@@ -200,6 +200,177 @@ final class NativePlayerExternalTests: XCTestCase {
             .report(listedDuration: listed, startPosition: start)
     }
 
+    private func routingDecision(
+        _ query: String,
+        listed: Double? = 4_080,
+        start: Double? = nil,
+        completionFraction: Double = 0.85,
+        selectedSource: TraktWatchProgressSource = .nuvioSync,
+        scrobbleSources: [TraktWatchProgressSource] = [.trakt],
+        shouldSaveNuvioSync: Bool = true
+    ) -> ExternalPlaybackCallbackDecision? {
+        guard let callback = ExternalPlaybackCallback.parse(
+            URL(string: "nuvio-tv://external-playback/id?\(query)")!
+        ) else { return nil }
+        let report = callback.report(listedDuration: listed, startPosition: start)
+        let positionOnlySeconds = listed == nil && callback.progress == nil && callback.duration == nil
+            ? callback.position
+            : nil
+        return ExternalPlaybackCallbackDecision.resolve(
+            report: report,
+            positionOnlySeconds: positionOnlySeconds,
+            startPosition: start,
+            completionFraction: completionFraction,
+            selectedSource: selectedSource,
+            scrobbleSources: scrobbleSources,
+            shouldSaveNuvioSync: shouldSaveNuvioSync
+        )
+    }
+
+    func testExternalCallbackRoutesNuvioPrimaryAndOptInTrakt() throws {
+        let decision = try XCTUnwrap(routingDecision(
+            "position=1200",
+            selectedSource: .nuvioSync,
+            scrobbleSources: [.trakt],
+            shouldSaveNuvioSync: true
+        ))
+
+        XCTAssertEqual(decision.outcome, .progress)
+        XCTAssertTrue(decision.shouldReportRemoteProgress)
+        XCTAssertTrue(decision.shouldSaveNuvioSync)
+        XCTAssertFalse(decision.shouldNotifyRemoteCheckpoint)
+        XCTAssertEqual(decision.position, 1_200)
+        XCTAssertEqual(decision.duration, 4_080)
+    }
+
+    func testExternalCallbackRespectsTraktOnlyAndNuvioMirrorPolicy() throws {
+        let traktOnly = try XCTUnwrap(routingDecision(
+            "position=1200",
+            selectedSource: .trakt,
+            scrobbleSources: [.trakt],
+            shouldSaveNuvioSync: false
+        ))
+        XCTAssertTrue(traktOnly.shouldReportRemoteProgress)
+        XCTAssertFalse(traktOnly.shouldSaveNuvioSync)
+        XCTAssertTrue(traktOnly.shouldNotifyRemoteCheckpoint)
+
+        let mirrored = try XCTUnwrap(routingDecision(
+            "position=1200",
+            selectedSource: .trakt,
+            scrobbleSources: [.trakt],
+            shouldSaveNuvioSync: true
+        ))
+        XCTAssertTrue(mirrored.shouldReportRemoteProgress)
+        XCTAssertTrue(mirrored.shouldSaveNuvioSync)
+    }
+
+    func testExternalCallbackIgnoresZeroProgressAndCloseAtResume() throws {
+        let zero = try XCTUnwrap(routingDecision("position=0&progress=0"))
+        XCTAssertEqual(zero.outcome, .ignored)
+        XCTAssertFalse(zero.shouldReportRemoteProgress)
+
+        let resumed = try XCTUnwrap(routingDecision("position=3600", start: 3_600))
+        XCTAssertEqual(resumed.outcome, .ignored)
+        XCTAssertFalse(resumed.shouldSaveNuvioSync)
+    }
+
+    func testExternalCallbackCompletionUsesOneCompletionRoute() throws {
+        let decision = try XCTUnwrap(routingDecision("position=4150", start: 100))
+        XCTAssertEqual(decision.outcome, .complete)
+        XCTAssertFalse(decision.shouldReportRemoteProgress, "completion is finalized through history, not a stop scrobble")
+        XCTAssertEqual(decision.providerPosition, decision.providerDuration)
+        XCTAssertTrue(decision.shouldSaveNuvioSync)
+    }
+
+    func testDurationlessExternalProgressReportsPercentWithoutSavingAFakeDuration() throws {
+        let decision = try XCTUnwrap(routingDecision(
+            "progress=0.25",
+            listed: nil,
+            selectedSource: .trakt,
+            scrobbleSources: [.trakt],
+            shouldSaveNuvioSync: false
+        ))
+
+        XCTAssertEqual(decision.outcome, .progress)
+        XCTAssertTrue(decision.shouldReportRemoteProgress)
+        XCTAssertEqual(decision.providerPosition, 25)
+        XCTAssertEqual(decision.providerDuration, 100)
+        XCTAssertNil(decision.position)
+        XCTAssertNil(decision.duration)
+    }
+
+    func testInfuseUnknownRuntimeKeepsOnlyMovedSanePosition() throws {
+        let moved = try XCTUnwrap(routingDecision(
+            "position=1200",
+            listed: nil,
+            start: 600,
+            selectedSource: .nuvioSync,
+            scrobbleSources: [.trakt],
+            shouldSaveNuvioSync: true
+        ))
+        XCTAssertEqual(moved.outcome, .progress)
+        XCTAssertEqual(moved.position, 1_200)
+        XCTAssertNil(moved.duration)
+        XCTAssertTrue(moved.shouldSaveNuvioSync)
+        XCTAssertFalse(moved.shouldReportRemoteProgress, "position alone has no honest provider percentage")
+
+        let closedAtResume = try XCTUnwrap(routingDecision("position=1200", listed: nil, start: 1_200))
+        XCTAssertEqual(closedAtResume.outcome, .ignored)
+        let insane = try XCTUnwrap(routingDecision("position=90000", listed: nil))
+        XCTAssertEqual(insane.outcome, .ignored)
+        let noProgress = try XCTUnwrap(routingDecision("", listed: nil))
+        XCTAssertEqual(noProgress.outcome, .ignored)
+    }
+
+    func testInfuseRecoversOnlyAnExactEpisodeRuntimeWhenListingIsMissing() {
+        let meta = NuvioMeta(id: "tt123", name: "Show", type: "series")
+        let exactRecord = WatchProgressRecord(
+            progressKey: "tt123_s1e3", contentId: "tt123", contentType: "series",
+            videoId: "tt123:1:3", season: 1, episode: 3, position: 1_200,
+            duration: 2_400, lastWatchedAt: Date()
+        )
+        XCTAssertEqual(
+            ExternalPlaybackDuration.resolve(
+                player: .infuse, plexDuration: nil, listedDuration: nil,
+                meta: meta, season: 1, episode: 3, ledgerRecord: exactRecord
+            ),
+            2_400
+        )
+        XCTAssertNil(ExternalPlaybackDuration.resolve(
+            player: .infuse, plexDuration: nil, listedDuration: nil,
+            meta: meta, season: 1, episode: nil, ledgerRecord: exactRecord
+        ))
+
+        let anotherEpisode = WatchProgressRecord(
+            progressKey: "tt123_s1e2", contentId: "tt123", contentType: "series",
+            videoId: "tt123:1:2", season: 1, episode: 2, position: 1_000,
+            duration: 1_800, lastWatchedAt: Date()
+        )
+        XCTAssertNil(ExternalPlaybackDuration.resolve(
+            player: .infuse, plexDuration: nil, listedDuration: nil,
+            meta: meta, season: 1, episode: 3, ledgerRecord: anotherEpisode
+        ))
+        XCTAssertEqual(ExternalPlaybackDuration.resolve(
+            player: .infuse, plexDuration: 3_000, listedDuration: 4_080,
+            meta: meta, season: 1, episode: 3, ledgerRecord: exactRecord
+        ), 3_000)
+        XCTAssertEqual(ExternalPlaybackDuration.resolve(
+            player: .infuse, plexDuration: nil, listedDuration: 4_080,
+            meta: meta, season: 1, episode: 3, ledgerRecord: exactRecord
+        ), 4_080)
+    }
+
+    func testContinueWatchingCanResumeUnknownRuntimeRows() {
+        let item = ContinueWatchingItem(
+            meta: NuvioMeta(id: "tt123", name: "Title", type: "movie"),
+            streamUrl: "https://example.com/video",
+            position: 1_200,
+            duration: 0,
+            lastWatchedAt: Date()
+        )
+        XCTAssertEqual(item.resumePosition, 1_200)
+    }
+
     func testNativePlayerKeepsItsPositionAndGivesTheRealLength() {
         // An episode listed at 68 minutes that runs 75, stopped halfway. Native
         // Player sends position and progress but no duration.

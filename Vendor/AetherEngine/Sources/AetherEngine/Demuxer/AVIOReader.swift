@@ -539,6 +539,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         counterLock.lock()
         _cumulativeBytesFetched &+= Int64(n)
         counterLock.unlock()
+        SourceReaderByteLedger.shared.addNetwork(n, label: label)
         // #392: every network delivery this reader makes passes through here (pump, chunk, tail
         // prefetch, detour fetch, streaming), which is why the idle clock is stamped here and not
         // in one of them. A serve out of memory does not reach this call, and must not: memory is
@@ -593,7 +594,6 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var currentOffset: Int64 = 0
     /// Serial queue the forward-only streaming download runs on; `close` drains it.
     let prefetchQueue = DispatchQueue(label: "com.aetherengine.avio.prefetch", qos: .userInitiated)
-    private static let maxRetries = 3
 
     // MARK: - Streaming Mode (sequential GET)
 
@@ -745,8 +745,48 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private static let winLookback = 2 * 1024 * 1024
     // Trim in batches to avoid O(n^2) memmove storm on every 256 KB read.
     private static let winTrimBatch = 4 * 1024 * 1024
+    /// Keep complete blocks closest to the cursor. Only the last block at EOF can be short.
+    static func spillBlockIndices(start: Int64, count: Int, fileSize: Int64, position: Int64) -> Range<Int64> {
+        guard start >= 0, count > 0, fileSize > start else { return 0..<0 }
+        let size = Int64(detourBlockSize)
+        let end = start + min(Int64(count), fileSize - start)
+        let first = start / size + (start % size == 0 ? 0 : 1)
+        let limit = end / size + (end == fileSize && end % size != 0 ? 1 : 0)
+        guard limit > first else { return 0..<0 }
+        let length = min(limit - first, Int64(detourMaxBlocks))
+        let cursor = min(max(position, start), end)
+        // For an even number of blocks, centre on the closest block boundary.
+        let centre = cursor / size + (cursor % size >= size / 2 ? 1 : 0)
+        let lower = max(first, min(centre - length / 2, limit - length))
+        return lower..<(lower + length)
+    }
+
     // Forward seeks within this distance keep the live connection; beyond it, reconnect.
     private static let seekKeepForwardLimit = 8 * 1024 * 1024
+    private static let adaptiveForwardLimitFloor: Int64 = 256 * 1024
+
+    /// Adaptive forward-skip limit based on measured connection throughput and connect TTFB.
+    /// Keeps `seekKeepForwardLimit` as the ceiling and fallback when throughput is unknown or
+    /// the origin restricts concurrent/reconnect requests.
+    static func effectiveForwardLimit(
+        bytesPerSecond: Double,
+        ttfbSeconds: Double,
+        heldConnection: Bool,
+        requiresSerialRequests: Bool,
+        paced: Bool = false
+    ) -> Int64 {
+        let ceiling = Int64(seekKeepForwardLimit)
+        // A paced origin already answered 429 or 503: every extra reconnect there buys more of them.
+        guard bytesPerSecond > 0, bytesPerSecond.isFinite,
+              !heldConnection, !requiresSerialRequests, !paced else {
+            return ceiling
+        }
+        let ttfb = ttfbSeconds.isFinite && ttfbSeconds > 0 ? ttfbSeconds : 0
+        let raw = bytesPerSecond * max(ttfb * 2.0, 0.35)
+        if !raw.isFinite || raw >= Double(ceiling) { return ceiling }
+        if raw <= Double(adaptiveForwardLimitFloor) { return adaptiveForwardLimitFloor }
+        return Int64(raw)
+    }
     // CDN stall threshold: no bytes for this long triggers reconnect. Instance-captured (see
     // `connStallTimeout`) so tests can shorten it; the shipped value is this one.
     private static let connStallTimeoutDefault: TimeInterval = 20
@@ -788,6 +828,18 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// the slow links this is meant to help. 64 KB is negligible on any link that plays video at
     /// all, and when it misses, the retained head still removes the return trip.
     static let tailPrefetchBytes = 64 * 1024
+
+    /// What `LoadOptions.sourceTailPrefetchBytes` may ask for. The ceiling keeps the span beside the
+    /// retained head (`headSpanMaxBytes`) rather than making it the larger part of the footprint.
+    static let tailPrefetchRange: ClosedRange<Int> = tailPrefetchBytes...(4 * 1024 * 1024)
+
+    static func tailPrefetchBytes(requested: Int?) -> Int {
+        guard let requested else { return tailPrefetchBytes }
+        return min(max(requested, tailPrefetchRange.lowerBound), tailPrefetchRange.upperBound)
+    }
+
+    /// This reader's tail prefetch, from its load.
+    private let tailPrefetchBytes: Int
 
     // MARK: - Detour Block Cache (random-access parse reads; AetherEngine#69)
 
@@ -1010,8 +1062,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         return streamFailureCause
     }
 
-    /// Detour blocks currently resident.
-    var detourResidentBlocksForTesting: Int { detourCache.residentCount }
+    /// Bytes of the file head kept for the open phase (#281). Zero once a post-open read released it.
+    var headSpanBytesForTesting: Int {
+        winCond.lock()
+        defer { winCond.unlock() }
+        return headSpan.count
+    }
+
+    /// Detour blocks currently resident (network-fetched).
+    var detourResidentBlocksForTesting: Int { detourCache.fetchedResidentCount }
+    /// All detour blocks currently resident (network-fetched plus window-spilled).
+    var detourTotalResidentBlocksForTesting: Int { detourCache.residentCount }
 
     /// One detour block fetch, true when it came back rate limited.
     func detourFetchIsRateLimitedForTesting(from offset: Int64, size: Int) -> Bool {
@@ -1252,6 +1313,61 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// reconnect at its end can still be checked. winCond-guarded.
     private var headSpanCheckTail: ResidentSpan?
 
+    /// Measured EWMA delivery rate in bytes per second across persistent deliveries.
+    /// Zero until enough body bytes have been observed.
+    var measuredBytesPerSecond: Double {
+        winCond.lock()
+        defer { winCond.unlock() }
+        return throughput.ewmaBytesPerSecond
+    }
+
+    /// Window bytes from the read position to the frontier. 0 when the position is outside the window.
+    var residentBytesAhead: Int64 {
+        winCond.lock()
+        defer { winCond.unlock() }
+        let frontier = winStart + Int64(window.count)
+        guard position >= winStart, position < frontier else { return 0 }
+        return frontier - position
+    }
+    private var throughput = DeliveryRate()
+    private var lastConnectTTFBSeconds: Double = 0
+
+    /// A park ends the sampling interval but keeps the last wire rate for the next seek.
+    struct DeliveryRate {
+        private(set) var ewmaBytesPerSecond: Double = 0
+        private var startNs: UInt64?
+        private var bytes: Int64 = 0
+
+        mutating func resetInterval(at now: UInt64? = nil) {
+            startNs = now
+            bytes = 0
+        }
+
+        mutating func record(bytes count: Int, at now: UInt64, windowBytes: Int,
+                             highWater: Int, flowControlled: Bool) {
+            guard !flowControlled, windowBytes < highWater else {
+                resetInterval()
+                return
+            }
+            guard count > 0 else { return }
+            guard let startNs else {
+                // The first delivery starts the clock. Its bytes arrived before the interval.
+                self.startNs = now
+                return
+            }
+            bytes += Int64(count)
+            let seconds = Double(now &- startNs) / 1e9
+            guard seconds >= 0.1 || (ewmaBytesPerSecond == 0 && bytes >= 128 * 1024 && seconds >= 0.005)
+            else { return }
+            if seconds <= 10 {
+                let rate = Double(bytes) / seconds
+                ewmaBytesPerSecond = ewmaBytesPerSecond == 0 ? rate : 0.3 * rate + 0.7 * ewmaBytesPerSecond
+            }
+            self.startNs = now
+            bytes = 0
+        }
+    }
+
     /// Speculative tail bytes fetched alongside `open()`. winCond-guarded: the fetch completes on a
     /// URLSession queue while the demux thread reads.
     private var tailSpan: ResidentSpan?
@@ -1266,6 +1382,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// winCond-guarded.
     private var tailPrefetchInFlight = false
     private var tailPrefetchStartedAt = DispatchTime.now()
+
+    /// SeekHead-guided targeted tail prefetch for Matroska Cues outside the 64 KB blind suffix
+    /// (but within `SourcePrewarmPlan.maxTrailingSpanBytes` of EOF). winCond-guarded.
+    static let seekHeadScanThresholdBytes = 16 * 1024
+    private static let seekHeadScanBytes = 64 * 1024
+    private var seekHeadTailCheckDone = false
+    private var tailPrefetchFromPrewarm = false
+    private var targetedTailPrefetchTask: URLSessionDataTask?
+    private var targetedTailPrefetchInFlight = false
+    private var targetedTailPrefetchStart: Int64?
+    private var targetedTailPrefetchStartedAt = DispatchTime.now()
 
     /// One log line per span per open, not per serve. winCond-guarded (set from the read loop).
     /// #551: the size this open took from a warm rather than from a response header. A size that
@@ -1493,6 +1620,64 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// #240: which reader this is, for the connection log. Several readers run against the same
     /// origin at once and the line used to name none of them.
     let label: String
+
+    // MARK: - Shared source bytes
+
+    /// The session's source byte store, nil when the session does not share source bytes.
+    let sourceByteStore: SourceByteStore?
+    private(set) var storeReaderID: UInt64 = 0
+    /// How this reader ranks in the store: the pump (`.playback`) outranks every side reader in its
+    /// claims. Set by whoever builds the reader (`DemuxerOpenProfile.sourceStorePriority`), never
+    /// derived from `label`.
+    let storePriority: SourceByteStore.Priority
+    /// The current generation's claim on its range, when it fetches from the origin. Guarded by `winCond`.
+    private var connClaim: SourceByteStore.Claim?
+    /// The current generation reads the store (resident bytes, or a connection another reader has
+    /// open) instead of the origin. Guarded by `winCond`.
+    private var connFromStore = false
+    /// The current generation's response matched the store's validators. Guarded by `winCond`.
+    private var connStoreAdmitted = false
+    /// Bytes this reader's window got from the store. Guarded by `winCond`.
+    private(set) var storeFedBytes: Int64 = 0
+    /// The current generation is a store feed that waits for the playback reader's writes
+    /// (a side reader on a one-request origin). The stall watchdog leaves it alone: nothing is on the
+    /// link to stall, and the feed ends itself once the playback reader will not bring its bytes.
+    /// Guarded by `winCond`.
+    private var connWaitsForPlayback = false
+    /// A side reader on a one-request origin found nothing the store holds or the playback
+    /// reader will bring at its position, so the generation ended without a request and the read
+    /// reports end of file. Guarded by `winCond`.
+    private(set) var storeOnlyGaveUp = false
+    /// The give-up came while the demuxer was still opening: the read reports end of file, as a
+    /// truncated file would, which the parse tolerates. After the open it reports an I/O error, so a
+    /// subtitle reader restarts later instead of taking the track for finished. Guarded by `winCond`.
+    private var storeOnlyGaveUpWhileOpening = false
+    /// From `open()` until the demuxer reports its open done (`markOpenPhaseFinished`), for every
+    /// reader, unlike `openPhaseActive`, which only a prefetching reader sets. A store-only side
+    /// reader waits for the playback reader at most `SourceByteStore.openWaitAheadBytes` ahead then.
+    /// Guarded by `winCond`.
+    private var demuxerOpening = false
+    /// `withBoundedStoreWaits` nesting depth: a side reader's index prewarm right after the open reads
+    /// the tail too (Matroska defers its Cues to the first seek). Guarded by `winCond`.
+    private var boundedStoreWaitDepth = 0
+    /// The open or an index prewarm is running: store-only waits are bounded and a give-up is end of
+    /// file. Guarded by `winCond`.
+    private var storeWaitsBounded: Bool { demuxerOpening || boundedStoreWaitDepth > 0 }
+    /// Where and since when a store-only side reader has found no playback reader at or before its
+    /// position. A feed ends after `playbackAbsenceGraceSeconds`; the plan after it at the same
+    /// position gives up instead of starting the grace again. Guarded by `winCond`.
+    private var storeOnlyAbsence: (offset: Int64, since: DispatchTime)?
+    /// The current connection generation, for tests that check a waiting reader does not reconnect.
+    var connectionGenerationForTesting: Int { winCond.lock(); defer { winCond.unlock() }; return connGeneration }
+    /// `SourceByteStore.sideFetchesAllowed`: this side reader may read only the store.
+    var readsStoreOnly: Bool {
+        guard let store = sourceByteStore, storePriority == .side else { return false }
+        return !store.sideFetchesAllowed
+    }
+    /// The one-GET (sequential) pump's claim on the bytes its GET brings. Guarded by `streamLock`.
+    var streamClaim: SourceByteStore.Claim?
+    /// Whether the one-GET response matched the store's validators. Guarded by `streamLock`.
+    var streamStoreAdmitted = false
     let diagnosticContext: SourceNetworkDiagnostics.Context?
     private let sourceOpenPolicy: SourceOpenPolicy
     private let openDiagnosticID = String(UUID().uuidString.prefix(8))
@@ -1505,7 +1690,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#927: grows a controlled probe's sequential ranges. Demux thread only, like `position`.
     private var probeRangeGrowth: ProbeRangeGrowth?
 
-    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil) {
+    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, tailPrefetchBytes: Int? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil, sourceByteStore: SourceByteStore? = nil, storePriority: SourceByteStore.Priority = .side) {
         self.diagnosticContext = diagnosticContext
         self.routesDiscMediaType = routesDiscMediaType
         self.sourceOpenPolicy = sourceOpenPolicy
@@ -1540,7 +1725,15 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         self.detourBlockIdleSeconds = detourIdleSeconds ?? Self.detourBlockIdleSecondsDefault
         self.detourFetchBudget = detourFetchBudget ?? Self.detourFetchBudgetSeconds
         self.detourBlockCap = Self.hostDetourBlockBudget(requested: detourBlockCap)
+        self.tailPrefetchBytes = Self.tailPrefetchBytes(requested: tailPrefetchBytes)
         self.heldConnectionEnabled = heldConnection
+        // Live has no fixed bytes. A held or sequential origin is one request by contract: its playback
+        // reader writes into the store and side readers read only from it (`readsStoreOnly`).
+        self.sourceByteStore = isLive ? nil : sourceByteStore
+        self.storePriority = storePriority
+        if let store = self.sourceByteStore {
+            storeReaderID = store.registerReader(priority: storePriority)
+        }
     }
 
     /// Slow-CDN simulation: hold delivered bytes to `throttleKbps` by sleeping the demux thread before the
@@ -1583,6 +1776,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     func open() throws {
         try probeControl?.check()
         guard !isClosed else { throw CancellationError() }
+        winCond.lock()
+        demuxerOpening = true
+        winCond.unlock()
         guard let buf = av_malloc(Int(Self.avioBufferSize)) else {
             throw AVIOReaderError.allocationFailed
         }
@@ -1605,6 +1801,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
         context = ctx
 
+        // Shared source bytes: a side reader on a one-request origin opens on what the store
+        // holds (the length, and for a streaming reader the head), or not at all: it sends no request.
+        if readsStoreOnly, let store = sourceByteStore,
+           store.knownLength == nil || (prefetchEnabled && store.residentRun(from: 0) == 0) {
+            EngineLog.emit("[AVIOReader] \(label) open: the store does not hold the source's head and the "
+                           + "origin takes one request; not opening", category: .demux)
+            markClosed()
+            close()
+            throw AVIOReaderError.sideFetchForbidden
+        }
+
         if sequentialOnly {
             // Sequential origin: the only trustworthy request shape is one unranged GET from
             // byte 0. Everything the branches below would issue on top - the suffix tail
@@ -1613,7 +1820,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // so none of it runs. `fileSize` stays -1: `isStreaming` routes read()/seek()
             // onto the forward-only streaming path and the #126 block below marks the pb
             // non-seekable.
-            startStreamingDownload()
+            try startStreamingDownload()
             _ = streamDataReady.wait(timeout: .now() + .seconds(15))
             try failIfStreamingRefused(fallbackStatus: 0)
         } else if prefetchEnabled {
@@ -1656,6 +1863,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             } else {
                 winCond.lock()
                 rangeVerdictPending = !isLive
+                // Shared source bytes: another reader of this session already resolved the length and
+                // holds the head, so this open reads it from the store (a producer reopen, a subtitle
+                // side reader). The store's validators came from a ranged answer of the same source.
+                if let store = sourceByteStore, fileSize <= 0, let known = store.knownLength,
+                   store.residentRun(from: 0) > 0 {
+                    fileSize = known
+                    rangeVerdictPending = false
+                }
                 winCond.unlock()
                 startPersistentConnection(at: 0, boundedTo: boundedInitialFetch)
                 var opened = awaitFirstPersistentData()
@@ -1769,8 +1984,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 // race window). fileSize is read under the lock because the delegate thread now
                 // writes it (issue #70 review #4/#5).
                 let (haveSize, abandoned, pumpStatus, caughtIgnoringRange) = resolveOptimisticOpen()
-                abandoned?.cancelTransfer()
-                abandoned?.releaseOriginTicket()
+                abandoned?()
                 var ignoredRangeLength = caughtIgnoringRange
                 if let length = caughtIgnoringRange {
                     tookFallback = true
@@ -1779,7 +1993,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     try probeControl?.check()
                 }
                 if let ignoredRangeLength {
-                    openForwardOnlyBecauseRangeIsIgnored(contentLength: ignoredRangeLength)
+                    try openForwardOnlyBecauseRangeIsIgnored(contentLength: ignoredRangeLength)
                     try failIfStreamingRefused(fallbackStatus: 0)
                 } else if !haveSize {
                     tookFallback = true
@@ -1812,7 +2026,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                         guard !isClosed else { throw CancellationError() }
                     }
                     if isStreaming {
-                        startStreamingDownload()
+                        try startStreamingDownload()
                         _ = streamDataReady.wait(timeout: .now() + .seconds(15))
                         try failIfStreamingRefused(fallbackStatus: pumpRefusal)
                     } else {
@@ -1826,13 +2040,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                         startPersistentConnection(at: 0)
                         let gotData = awaitFirstPersistentData()
                         if let caught = takeRangeVerdictAfterProbe() {
-                            caught.abandoned?.cancelTransfer()
-                            caught.abandoned?.releaseOriginTicket()
+                            caught.abandoned()
                             try probeControl?.check()
                             let confirmation = confirmRangeIsIgnored(contentLength: caught.contentLength)
                             try probeControl?.check()
                             if confirmation == .ignored {
-                                openForwardOnlyBecauseRangeIsIgnored(contentLength: caught.contentLength)
+                                try openForwardOnlyBecauseRangeIsIgnored(contentLength: caught.contentLength)
                                 try failIfStreamingRefused(fallbackStatus: 0)
                             } else {
                                 startPersistentConnection(at: 0)
@@ -1876,13 +2089,19 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         } else {
             // Non-prefetch (still extraction / one-shot seekable): the size is needed up
             // front for SEEK_END and container index seeks, so keep the dedicated probe.
-            fileSize = resolveInitialFileSize()
+            // Shared source bytes: another reader of this session already resolved the length from
+            // a ranged answer of the same source, so the probe would ask the origin for nothing new.
+            if let known = sourceByteStore?.knownLength, !isLive {
+                fileSize = known
+            } else {
+                fileSize = resolveInitialFileSize()
+            }
             // A controlled probe's deadline/cancellation reason wins over the reader-close
             // signal used to interrupt its in-flight request.
             try probeControl?.check()
             guard !isClosed else { throw CancellationError() }
             if isStreaming {
-                startStreamingDownload()
+                try startStreamingDownload()
                 _ = streamDataReady.wait(timeout: .now() + .seconds(15))
                 try failIfStreamingRefused(fallbackStatus: 0)
             } else {
@@ -2283,7 +2502,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// the lock. Demux thread, open-time only; leaves the AVIO context intact (unlike close()).
     /// `pumpStatus` is the HTTP status the abandoned connection was answered with (0 when no
     /// response arrived), so the caller can tell a refused resource from a length-less one.
-    private func resolveOptimisticOpen() -> (haveSize: Bool, abandoned: (any PersistentTransfer)?,
+    private func resolveOptimisticOpen() -> (haveSize: Bool, abandoned: (() -> Void)?,
                                              pumpStatus: Int, caughtIgnoringRange: Int64?) {
         winCond.lock()
         defer { winCond.unlock() }
@@ -2292,15 +2511,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         rangeIgnoredAtOpenLength = nil
         if fileSize > 0 { return (true, nil, connStatus, nil) }
         let status = connStatus
-        connGeneration &+= 1
-        let transfer = activeTransfer
-        activeTransfer = nil
-        window.removeAll()
-        connEnded = true
-        // The replacement owns its failures; do not carry this retired connection's error.
-        connURLFailureCode = nil
-        winCond.broadcast()
-        return (false, transfer, status, ignoredLength)
+        return (false, abandonOpenLocked(), status, ignoredLength)
     }
 
     /// Audit DMX-101: the verdict of the post-probe connection, which `resolveOptimisticOpen` does
@@ -2309,12 +2520,20 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// a connection that was not caught is left running. The flag is cleared either way, so a
     /// refill or reconnect later in the session is never read as a verdict. Demux thread,
     /// open-time only.
-    private func takeRangeVerdictAfterProbe() -> (contentLength: Int64, abandoned: (any PersistentTransfer)?)? {
+    private func takeRangeVerdictAfterProbe() -> (contentLength: Int64, abandoned: () -> Void)? {
         winCond.lock()
         defer { winCond.unlock() }
         rangeVerdictPending = false
         guard let contentLength = rangeIgnoredAtOpenLength else { return nil }
         rangeIgnoredAtOpenLength = nil
+        return (contentLength, abandonOpenLocked())
+    }
+
+    /// Once the generation changes its completion can no longer release the claim.
+    /// Run cancellation and any feed callbacks after the caller drops winCond.
+    private func abandonOpenLocked() -> () -> Void {
+        let claim = connClaim
+        connClaim = nil
         connGeneration &+= 1
         let transfer = activeTransfer
         activeTransfer = nil
@@ -2322,7 +2541,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         connEnded = true
         connURLFailureCode = nil
         winCond.broadcast()
-        return (contentLength, transfer)
+        return { [sourceByteStore] in
+            transfer?.cancelTransfer()
+            transfer?.releaseOriginTicket()
+            if let claim { sourceByteStore?.release(claim) }
+        }
     }
 
     private enum RangeConfirmation { case honoured, ignored }
@@ -2366,7 +2589,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// Content-Length it stated stays advisory and is what `AVSEEK_SIZE` answers, because FFmpeg
     /// estimates an MPEG-TS duration from the size and a length-less source reports none.
     /// Demux thread, open-time only.
-    private func openForwardOnlyBecauseRangeIsIgnored(contentLength: Int64) {
+    private func openForwardOnlyBecauseRangeIsIgnored(contentLength: Int64) throws {
         EngineLog.emit(
             "[AVIOReader] \(label) origin does not honour Range (Content-Length \(contentLength)); "
             + "playing forward-only from one unranged GET (audit DMX-101)", category: .demux)
@@ -2383,7 +2606,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         tailPrefetchInFlight = false
         winCond.unlock()
         tailTask?.cancel()
-        startStreamingDownload()
+        try startStreamingDownload()
         _ = streamDataReady.wait(timeout: .now() + .seconds(15))
     }
 
@@ -2401,6 +2624,34 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var isFullyClosed: Bool {
         get { isFullyClosedLock.withLock { $0 } }
         set { isFullyClosedLock.withLock { $0 = newValue } }
+    }
+
+    /// Generation-scoped reversible read interrupt. Wakes a parked read (or aborts a blocking
+    /// detour/chunk wait) so a superseded producer exits cleanly without closing the reader.
+    private let readInterruptLock = OSAllocatedUnfairLock<(requested: Bool, generation: UInt64)>(
+        initialState: (false, 0))
+    private var isReadInterrupted: Bool {
+        readInterruptLock.withLock { $0.requested }
+    }
+    private var readInterruptGeneration: UInt64 {
+        readInterruptLock.withLock { $0.generation }
+    }
+
+    func interruptActiveRead() {
+        readInterruptLock.withLock { state in
+            state.requested = true
+            state.generation &+= 1
+        }
+        streamDataReady.signal()
+        winCond.lock()
+        winCond.broadcast()
+        winCond.unlock()
+    }
+
+    func clearReadInterrupt() {
+        readInterruptLock.withLock { state in
+            state.requested = false
+        }
     }
 
     /// #112 round 8: the resolved total byte size (Content-Length / Content-Range), nil until known.
@@ -2462,6 +2713,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         streamDataReady.signal()
         streamLock.lock()
         let sTask = streamingTask
+        let streamingClaim = streamClaim
+        streamClaim = nil
         let wasSuspended = streamingTaskSuspended
         streamingTaskSuspended = false
         streamLock.unlock()
@@ -2479,18 +2732,74 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let transfer = activeTransfer
         activeTransfer = nil
         connEnded = true
+        // Shared source bytes: release the current generation's claim immediately when a reader is
+        // aborted (e.g. a wedged reopen), so other readers do not wait on a dead connection until
+        // close() runs.
+        let claim = connClaim
+        connClaim = nil
         // #281: a speculative fetch outlives nothing. Same reasoning as the persistent GET above:
         // an abandoned reader's in-flight request fair-shares the origin with the fresh reader's
         // cold read, which is the starvation this whole area keeps paying for.
         let tailTask = tailPrefetchTask
         tailPrefetchTask = nil
         tailPrefetchInFlight = false
+        let targetedTailTask = targetedTailPrefetchTask
+        targetedTailPrefetchTask = nil
+        targetedTailPrefetchInFlight = false
+        targetedTailPrefetchStart = nil
         openPhaseActive = false
         winCond.broadcast()
         winCond.unlock()
         transfer?.cancelTransfer()
         transfer?.releaseOriginTicket()   // #377: the fresh reader asks for this slot next
+        if let claim { sourceByteStore?.release(claim) }
+        if let streamingClaim { sourceByteStore?.release(streamingClaim) }
+        sourceByteStore?.unregisterReader(storeReaderID)
         tailTask?.cancel()
+        targetedTailTask?.cancel()
+    }
+
+    /// Shared source bytes (spec, Link sharing rule 1): whether the bytes this reader needs next come
+    /// without the origin. Always false without a store, and false while this reader's own request is
+    /// on the link. True while the connection is a store feed (resident bytes, or following the
+    /// connection that brings them), or, with no connection open, when the store would feed the
+    /// offset the next connection starts at. A side reader asks before each read so it yields the
+    /// link only for reads that would take it.
+    ///
+    /// Bytes already in the window do not count. A side reader yields by not consuming, so its
+    /// connection fills the window and parks on backpressure; reading a parked window down would
+    /// start the next fetch, the one the yield is there to hold back.
+    var nextReadIsShared: Bool {
+        guard let store = sourceByteStore else { return false }
+        winCond.lock()
+        let live = !connEnded && activeTransfer != nil
+        let fromStore = connFromStore
+        let frontier = winStart + Int64(window.count)
+        // A position outside the window (a seek) is served by a new connection at the position, not by
+        // the one on the wire; inside it, the next connection starts at the frontier.
+        let inWindow = position >= winStart && position <= frontier
+        let at = inWindow ? frontier : position
+        let known = fileSize > 0 && at < fileSize
+        let ownClaim = connClaim
+        winCond.unlock()
+        if live && inWindow { return fromStore }
+        return known && store.wouldFeed(at: at, excluding: ownClaim)
+    }
+
+    /// Shared source bytes (spec, Link sharing rule 2): a side reader that starts waiting for the video
+    /// path ends its own request on the link. Without this the wait only stops it reading: the
+    /// connection keeps filling the window up to `streamHighWater` (64 MiB) at half the link, which on
+    /// a 3 Mbit/s bench was 17 MB the pump never read. The next read reconnects at the frontier and
+    /// plans again, so bytes the pump brought meanwhile come from the store. A no-op without a store,
+    /// for the pump, and for a store feed (it takes no link).
+    func parkForLinkYield() {
+        guard sourceByteStore != nil, storePriority == .side else { return }
+        winCond.lock()
+        let generation = connGeneration
+        let onLink = !connEnded && activeTransfer != nil && !connFromStore
+        winCond.unlock()
+        guard onLink else { return }
+        endConnectionForStore(generation: generation, reason: "the side reader yields the link to the video path")
     }
 
     /// Free all resources. Separate from `markClosed` (step 1: unblock reads)
@@ -2501,6 +2810,16 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard !isFullyClosed else { return }
         isFullyClosed = true
         isClosed = true
+        if let store = sourceByteStore {
+            winCond.lock()
+            let claim = connClaim
+            connClaim = nil
+            let transfer = connFromStore ? activeTransfer : nil
+            winCond.unlock()
+            transfer?.cancelTransfer()
+            if let claim { store.release(claim) }
+            store.unregisterReader(storeReaderID)
+        }
         if let ctx = context {
             // avio_context_free does NOT free ctx->buffer (verified, aviobuf.c).
             // Free ctx.pointee.buffer, not original av_malloc ptr: FFmpeg can
@@ -2527,6 +2846,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         streamBuffer.removeAll()
         let sTask = streamingTask
         let sSession = streamingSession
+        let streamingClaim = streamClaim
+        streamClaim = nil
         let wasSuspended = streamingTaskSuspended
         streamingTaskSuspended = false
         streamingTask = nil
@@ -2537,6 +2858,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // Covers a close() without prior markClosed().
         sTask?.cancel()
         sSession?.invalidateAndCancel()
+        if let streamingClaim { sourceByteStore?.release(streamingClaim) }
 
         winCond.lock()
         connGeneration &+= 1
@@ -2555,9 +2877,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let tailTask = tailPrefetchTask
         tailPrefetchTask = nil
         tailPrefetchInFlight = false
+        let targetedTailTask = targetedTailPrefetchTask
+        targetedTailPrefetchTask = nil
+        targetedTailPrefetchInFlight = false
+        targetedTailPrefetchStart = nil
         winCond.broadcast()
         winCond.unlock()
         tailTask?.cancel()
+        targetedTailTask?.cancel()
         // #220: the shared session is never invalidated, so the transfer has to be cancelled
         // explicitly. Invalidating used to be what released this connection.
         transfer?.cancelTransfer()
@@ -2570,6 +2897,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     // side directly; production entry stays the C read callback below.
     func read(into buf: UnsafeMutablePointer<UInt8>, size: Int32) -> Int32 {
         guard !isClosed else { return -1 }
+        if isReadInterrupted { return FFmpegErr.exit }
         if readDeadlinePassedOrAborted { readDeadlineFired = true; return -1 }
         guard let allowed = readByteBudget.allowance(size) else { return -1 }
         // Check usePersistentReader before isStreaming: live feeds without
@@ -2578,7 +2906,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if usePersistentReader { n = readPersistent(into: buf, size: allowed) }
         else if isStreaming { n = readStreaming(into: buf, size: allowed) }
         else { n = readSeekable(into: buf, size: allowed) }
-        if n > 0 { applyThrottle(deliveredBytes: Int(n)) }
+        if n > 0 {
+            // Include reads served from a retained span or detour, outside the window lock.
+            sourceByteStore?.noteReadPosition(storeReaderID, offset: position)
+            applyThrottle(deliveredBytes: Int(n))
+        }
         readByteBudget.consumed(n)
         return n
     }
@@ -2594,6 +2926,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // fetches so it cannot park the decode queue (issue #27). Mirrors the
             // checks readPersistent already does at its loop head.
             if isClosed { return totalRead > 0 ? Int32(totalRead) : -1 }
+            if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
             if readDeadlinePassedOrAborted { readDeadlineFired = true; return totalRead > 0 ? Int32(totalRead) : -1 }
 
             bufferLock.lock()
@@ -2644,7 +2977,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 guard let data = fetched, !data.isEmpty else {
                     // An aborted fetch (supersede/close/deadline) must report a read
                     // error, not EOF (which would truncate the stream cleanly). issue #27.
-                    if isClosed || readDeadlinePassedOrAborted {
+                    if isClosed || isReadInterrupted || readDeadlinePassedOrAborted {
+                        if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
                         if readDeadlinePassedOrAborted { readDeadlineFired = true }
                         return totalRead > 0 ? Int32(totalRead) : -1
                     }
@@ -2679,6 +3013,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let requestSize = Int(size)
         var totalRead = 0
         sweepIdleDetourBlocks()
+        var serialOrigin = originRequiresSerialRequests
+        // Sampled outside `winCond` like `serialOrigin`, since the budget takes a lock of its own.
+        var pacedOrigin = OriginRequestBudget.shared.isPaced(requestURL())
 
         // #93 restart latency: accumulate where THIS read spends its time; one summary line fires
         // on completion when the whole call exceeded the threshold (see SlowReadDiagnostics).
@@ -2699,6 +3036,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let connectStart = DispatchTime.now()
             if seek { seekReconnect(at: offset) } else { startPersistentConnection(at: offset) }
             diag.recordConnect(ms: msSince(connectStart))
+            serialOrigin = originRequiresSerialRequests
+            pacedOrigin = OriginRequestBudget.shared.isPaced(requestURL())
         }
         winCond.lock()
         let diagEntryPosition = position
@@ -2736,6 +3075,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         while totalRead < requestSize {
             diag.recordIteration()
             if isClosed { return totalRead > 0 ? Int32(totalRead) : -1 }
+            if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
             if readDeadlinePassedOrAborted { readDeadlineFired = true; return totalRead > 0 ? Int32(totalRead) : -1 }
 
             // #93/#96 residual: time the loop-head lock acquisition. A delegate thread holding winCond
@@ -2878,11 +3218,20 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // microseconds after the data connection's first byte, so the fetch, which pays the same
             // round trip plus a body, has never landed yet. Waiting is bounded by what a round trip
             // against this origin was measured to cost, so it can never be the more expensive choice.
-            if !windowCanServe, tailPrefetchInFlight, isInTailPrefetchRangeLocked(spanPos) {
+            if !windowCanServe, (tailPrefetchInFlight || targetedTailPrefetchInFlight),
+               isInTailPrefetchRangeLocked(spanPos) {
+                let startedAt: DispatchTime
+                if targetedTailPrefetchInFlight,
+                   let targetedStart = targetedTailPrefetchStart,
+                   spanPos >= targetedStart {
+                    startedAt = targetedTailPrefetchStartedAt
+                } else {
+                    startedAt = tailPrefetchStartedAt
+                }
                 let deadline = tailWaitDeadline ?? Date(
                     timeIntervalSinceNow: max(0, tailPrefetchWaitBudget()
                         - Double(DispatchTime.now().uptimeNanoseconds
-                                 - tailPrefetchStartedAt.uptimeNanoseconds) / 1_000_000_000))
+                                 - startedAt.uptimeNanoseconds) / 1_000_000_000))
                 tailWaitDeadline = deadline
                 if Date() < deadline {
                     let waitStart = DispatchTime.now()
@@ -3045,6 +3394,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                         let backoffStart = DispatchTime.now()
                         backoffBeforeReconnect(streak: repinned ? 0 : rateLimitStreak, retryAfter: retryAfter)
                         diag.recordBackoff(ms: msSince(backoffStart))
+                        if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
                         continue
                     case .miss:
                         // #93/#96: this is where the residual cold read actually lived. A starved fetch
@@ -3052,6 +3402,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                         // before falling through to the rescue reconnect that serves in ~30-190ms.
                         diag.recordDetourFetchAttempt(ms: msSince(detourStart))
                         if isClosed { return totalRead > 0 ? Int32(totalRead) : -1 }
+                        if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
                         if readDeadlinePassedOrAborted { readDeadlineFired = true; return totalRead > 0 ? Int32(totalRead) : -1 }
                         // Hard transport failure: degrade to the OLD single-reconnect behavior.
                         timedReconnect(seek: true, at: curPosition)
@@ -3112,7 +3463,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 var refillRetryAfter: TimeInterval = 0
                 let undrained = window.count - max(0, Int(position - winStart))
                 let frontier = winStart + Int64(window.count)
-                if activeTransfer == nil, undrained <= Self.winLowWater,
+                // A side reader that gave up on a one-request origin has nothing to refill
+                // from; a seek plans again.
+                if activeTransfer == nil, undrained <= Self.winLowWater, !storeOnlyGaveUp,
                    isLive || fileSize <= 0 || frontier < fileSize {
                     // A live source that closed a connection itself after real data ended it on
                     // plan. Charged here, a reader that lagged its source logged every such end as a
@@ -3149,10 +3502,26 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let ended = connEnded
             let endedByBackpressure = connEndedByBackpressure
             let endedByRangeEnd = connEndedAtRangeEnd
+            let gaveUpStoreOnly = storeOnlyGaveUp
+            let gaveUpWhileOpening = storeOnlyGaveUpWhileOpening
+            let waitsForPlayback = connWaitsForPlayback && connFromStore
             let status = connStatus
             let retryAfter = connRetryAfter
+            let forwardLimit = Self.effectiveForwardLimit(
+                bytesPerSecond: throughput.ewmaBytesPerSecond,
+                ttfbSeconds: lastConnectTTFBSeconds,
+                heldConnection: heldConnectionEnabled,
+                requiresSerialRequests: serialOrigin,
+                paced: pacedOrigin)
+            let preserveByteZeroNearEOF = (openPhaseActive || indexPassActive)
+                && boundedInitialFetch == nil
+                && !heldConnectionEnabled
+                && !isLive && fileSize > 0
+                && winStart == 0
+                && fileSize - curPosition <= SourcePrewarmPlan.maxTrailingSpanBytes
 
-            if curPosition > frontier + Int64(Self.seekKeepForwardLimit) {
+            if curPosition > frontier + forwardLimit {
+                let nearEOFTailLen = preserveByteZeroNearEOF ? Int(fileSize - curPosition) : 0
                 winCond.unlock()
                 // Far-forward seek. Serve from the detour cache ONLY if the block is already
                 // resident (e.g. the moov region the parser revisits); a genuine forward scrub
@@ -3171,7 +3540,46 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                         detourTrackSequential(at: curPosition, length: n)
                         continue
                     case .rateLimited, .miss:
-                        break   // allowFetch:false never rate-limits; a miss falls through to reconnect
+                        break   // allowFetch:false never rate-limits; a miss falls through below
+                    }
+                    // During open or cuePrewarm, a near-EOF read (within 1 MiB of EOF) on a
+                    // non-serial origin fetches the tail slice into `tailSpan` without cancelling
+                    // the active byte-0 persistent connection.
+                    if preserveByteZeroNearEOF, nearEOFTailLen > 0 {
+                        let detourStart = DispatchTime.now()
+                        switch detourFetchBlock(from: curPosition, size: nearEOFTailLen) {
+                        case .ok(let fetched) where !fetched.isEmpty:
+                            diag.recordDetourServe(ms: msSince(detourStart), fetched: true)
+                            let n = min(requestSize - totalRead, fetched.count)
+                            fetched.withUnsafeBytes { raw in
+                                if let base = raw.baseAddress {
+                                    buf.advanced(by: totalRead).update(
+                                        from: base.assumingMemoryBound(to: UInt8.self), count: n)
+                                }
+                            }
+                            winCond.lock()
+                            if !isFullyClosed,
+                               tailSpan == nil || curPosition < (tailSpan?.start ?? Int64.max) {
+                                tailSpan = ResidentSpan(start: curPosition, data: fetched)
+                            }
+                            position = curPosition + Int64(n)
+                            winCond.broadcast()
+                            winCond.unlock()
+                            totalRead += n
+                            unproductiveReconnects = 0
+                            rateLimitStreak = 0
+                            rateLimitStreakStartedAt = nil
+                            emitNetworkPhase(.flowing)
+                            continue
+                        case .ok, .failed, .rateLimited:
+                            diag.recordDetourFetchAttempt(ms: msSince(detourStart))
+                            if isClosed { return totalRead > 0 ? Int32(totalRead) : -1 }
+                            if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
+                            if readDeadlinePassedOrAborted {
+                                readDeadlineFired = true
+                                return totalRead > 0 ? Int32(totalRead) : -1
+                            }
+                        }
                     }
                 }
                 timedReconnect(seek: true, at: curPosition)
@@ -3194,9 +3602,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 let signaled = winCond.wait(until: min(Date(timeIntervalSinceNow: connStallTimeout), readDeadline))
                 winCond.unlock()
                 diag.recordStallWait(ms: msSince(waitStart), signaled: signaled)
+                if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
                 // Check deadline before stall handling to avoid misrouting a
                 // deadline wake as a socket stall (which would reconnect).
                 if isPastReadDeadline { continue }
+                // A store feed waiting for the playback reader has nothing on the link to
+                // stall. Its feed ends by itself when the playback reader will not bring the bytes.
+                if !signaled, waitsForPlayback { continue }
                 if !signaled {
                     if recordReconnectAndShouldGiveUp() {
                         EngineLog.emit("[AVIOReader] \(label) stall gave up at offset \(frontier) (\(unproductiveReconnects) unproductive)\(isLive ? " [live source lost]" : "")", category: .demux)
@@ -3212,6 +3624,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     let backoffStart = DispatchTime.now()
                     backoffBeforeReconnect(streak: unproductiveReconnects, retryAfter: 0)
                     diag.recordBackoff(ms: msSince(backoffStart))
+                    if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
                     timedReconnect(seek: false, at: frontier)
                 }
                 continue
@@ -3219,6 +3632,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
             // Connection ended before EOF; reconnect at frontier. Honour Retry-After when rate-limited.
             winCond.unlock()
+            // A side reader on a one-request origin that the store cannot serve here reads
+            // no further. A seek starts a new generation, which plans again.
+            if gaveUpStoreOnly {
+                return totalRead > 0 ? Int32(totalRead) : (gaveUpWhileOpening ? FFmpegErr.eof : FFmpegErr.eio)
+            }
             // #220/#310: we ended it ourselves at high water and the consumer has now emptied
             // the window (the low-water refill normally fires first; this is the backstop for
             // a position that jumped to the frontier). Re-request immediately: no backoff (the
@@ -3270,6 +3688,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             backoffBeforeReconnect(streak: repinned ? 0 : backoffStreak, retryAfter: retryAfter,
                                    isRateLimited: isRateLimited)
             diag.recordBackoff(ms: msSince(backoffStart))
+            if isReadInterrupted { return totalRead > 0 ? Int32(totalRead) : FFmpegErr.exit }
             timedReconnect(seek: false, at: frontier)
         }
 
@@ -3300,7 +3719,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.lock()
         nextFaultedRefillAt = .distantPast
         winCond.unlock()
-        startPersistentConnection(at: offset)
+        startPersistentConnection(at: offset, spillWindowToDetour: true)
     }
 
     /// Increments the unproductive-reconnect streak (resets if progress exceeded
@@ -3494,7 +3913,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if total <= 0 { return }
         var slept = 0.0
         while slept < total {
-            if isClosed { return }
+            if isClosed || isReadInterrupted { return }
             let slice = min(0.1, total - slept)
             Thread.sleep(forTimeInterval: slice)
             slept += slice
@@ -3559,12 +3978,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if let n = detourCache.serveCached(into: dst, maxLen: maxLen, at: offset) {
             return .served(n, fetched: false)
         }
+        // Shared source bytes: the store is the session's detour cache too.
+        if let store = sourceByteStore {
+            let n = store.read(at: offset, into: UnsafeMutableRawPointer(dst), maxLength: maxLen, label: label)
+            if n > 0 { return .served(n, fetched: false) }
+        }
         // A bounded position search may probe several distant offsets. Waiting for a whole
         // speculative 4 MB block at each offset can spend the seek's entire deadline before
         // the existing streaming reconnect gets a chance to deliver the requested bytes.
         // Keep resident hits above, but let a bounded miss re-anchor immediately. Ordinary
         // parse-time ping-pong still fills the detour cache and preserves its connection.
-        guard allowFetch, readDeadline == .distantFuture else { return .miss }
+        guard allowFetch, !readsStoreOnly, readDeadline == .distantFuture else { return .miss }
 
         let blockStart = (offset / Int64(Self.detourBlockSize)) * Int64(Self.detourBlockSize)
         let blockLen = Int(min(Int64(Self.detourBlockSize), fileSize - blockStart))
@@ -3650,6 +4074,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 }
             }
             addBytesFetched(data.count)
+            if let store = sourceByteStore, !isLive, let http = response as? HTTPURLResponse,
+               let total = Self.sizeFromResponse(http, requestedOffset: offset),
+               store.admitResponse(totalLength: total, etag: http.value(forHTTPHeaderField: "ETag"),
+                                   lastModified: http.value(forHTTPHeaderField: "Last-Modified")) {
+                data.withUnsafeBytes { _ = store.write($0, at: offset, claim: nil) }
+            }
             return .ok(data)
         } catch {
             return .failed
@@ -3702,7 +4132,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// the store would hold megabytes for a source that is now playing.
     private func adoptPrewarmedSource() -> PrewarmedSource? {
         guard !isLive else { return nil }
-        guard let warm = SourcePrewarmStore.shared.take(for: url) else { return nil }
+        guard let warm = SourcePrewarmStore.shared.take(for: url, matchingHeaders: extraHeaders) else { return nil }
         // The head is the one span an open cannot do without, and it is only usable where it says
         // it starts: at zero, which is where the parse begins.
         guard warm.head.start == 0, !warm.head.isEmpty, warm.contentLength > 0 else { return nil }
@@ -3718,12 +4148,26 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         winCond.lock()
         headSpan = warm.head.data
-        if let tail = warm.tail { tailSpan = tail }
+        if let tail = warm.tail {
+            tailSpan = tail
+            tailPrefetchFromPrewarm = true
+        }
         fileSize = warm.contentLength
         adoptedWarmSize = warm.contentLength
         if openContentType == nil { openContentType = warm.contentType }
         winCond.unlock()
         SourceContentLengthCache.store(warm.contentLength, for: url)
+        // Shared source bytes: seed the session store with the prewarmed head and tail so side
+        // readers (and one-request sessions where the store is their only source) see them instead
+        // of re-fetching byte 0. If the follow-up connection sees a different length, admitResponse
+        // purges and disables the store (fail closed).
+        if let store = sourceByteStore,
+           store.admitResponse(totalLength: warm.contentLength, etag: nil, lastModified: nil) {
+            warm.head.data.withUnsafeBytes { _ = store.write($0, at: warm.head.start, claim: nil) }
+            if let tail = warm.tail {
+                tail.data.withUnsafeBytes { _ = store.write($0, at: tail.start, claim: nil) }
+            }
+        }
         // The warm followed the redirect chain and knows where it ended. Pinning that target here
         // is what keeps this session from resolving it a second time: a resolver 302 measured
         // 800 ms on the AE#551 round 2 harness and 3.2 s on the reporter's panel, and it was paid
@@ -3756,6 +4200,25 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// loopback origin, which answers before the race can be lost, made it look like it worked.
     private func startTailPrefetch() {
         guard !isLive, !isClosed else { return }
+        // Shared source bytes: another reader of the session already brought the tail, so this open
+        // takes it from the store and sends no request. Also on a one-request origin, where the
+        // store is the only place a side reader may read.
+        if let store = sourceByteStore, let total = store.knownLength, total > 0 {
+            let length = Int(min(Int64(tailPrefetchBytes), total))
+            if let data = tailFromStore(at: total - Int64(length), length: length) {
+                winCond.lock()
+                let installed = !isFullyClosed && tailSpan == nil
+                if installed { tailSpan = ResidentSpan(start: total - Int64(length), data: data) }
+                winCond.broadcast()
+                winCond.unlock()
+                EngineLog.emit(
+                    "[AVIOReader] \(label) tail prefetch \(installed ? "installed" : "dropped") "
+                    + "\(data.count)B at \(total - Int64(length)) from the source byte store",
+                    category: .demux)
+                return
+            }
+        }
+        guard !readsStoreOnly else { return }
         let url = requestURL()
         // #377: a speculative second request is the first thing to drop on an origin that allows
         // one at a time. It races the data connection's first byte even on a healthy origin (see
@@ -3777,7 +4240,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             return
         }
         var request = URLRequest(engineURL: url)
-        request.setValue("bytes=-\(Self.tailPrefetchBytes)", forHTTPHeaderField: "Range")
+        request.setValue("bytes=-\(tailPrefetchBytes)", forHTTPHeaderField: "Range")
         request.timeoutInterval = tailPrefetchBudget
         applyExtraHeaders(&request)
 
@@ -3800,7 +4263,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
 
         let delegate = TailPrefetchDelegate(
-            expectedLength: Self.tailPrefetchBytes,
+            expectedLength: tailPrefetchBytes,
             diagnosticContext: diagnosticContext,
             extraHeaders: headers(for: request.url)
         )
@@ -3816,15 +4279,16 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             self.winCond.lock()
             self.tailPrefetchInFlight = false
             var installed = false
-            if case .span(let start, let data) = outcome, !self.isFullyClosed, self.tailSpan == nil {
+            if case .span(let start, let data, _) = outcome, !self.isFullyClosed, self.tailSpan == nil {
                 self.tailSpan = ResidentSpan(start: start, data: data)
                 installed = true
             }
             self.winCond.broadcast()
             self.winCond.unlock()
-            if case .span(let start, let data) = outcome {
+            if case .span(let start, let data, let validators) = outcome {
                 SuffixRangeSupport.shared.noteServed(url)
                 self.addBytesFetched(data.count)
+                self.writeTailToStore(data, at: start, validators: validators)
                 EngineLog.emit(
                     "[AVIOReader] \(self.label) tail prefetch \(installed ? "installed" : "dropped") "
                     + "\(data.count)B at \(start) after \(Int(elapsedMs))ms",
@@ -3835,6 +4299,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 case .declinedByOrigin:
                     SuffixRangeSupport.shared.noteDeclined(url, reason: reason)
                     learned = true
+                case .transportFailure where self.tailPrefetchBytes > Self.tailPrefetchBytes:
+                    // A tail the load made larger (`sourceTailPrefetchBytes`) can miss its fixed
+                    // budget on a slow link alone. That says nothing about the origin, and a strike
+                    // here would take the 64 KB prefetch away from every other load of the server.
+                    break
                 case .transportFailure:
                     learned = SuffixRangeSupport.shared.noteTransportFailure(url, reason: reason)
                 case .unrelated:
@@ -3860,8 +4329,114 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         task.resume()
         // Issue AND outcome, because "no outcome line" and "never issued" are different findings and
         // one line cannot carry both. A fetch that hangs to teardown prints this one and no other.
-        EngineLog.emit("[AVIOReader] \(label) tail prefetch issued bytes=-\(Self.tailPrefetchBytes)",
+        EngineLog.emit("[AVIOReader] \(label) tail prefetch issued bytes=-\(tailPrefetchBytes)",
                        category: .demux)
+    }
+
+    /// SeekHead-guided speculative tail prefetch for Matroska trailing objects (Cues, Chapters,
+    /// Tags) that sit outside the 64 KB blind suffix but within `SourcePrewarmPlan.maxTrailingSpanBytes`
+    /// of EOF. Runs in parallel with `avformat_find_stream_info` on non-serial, non-paced origins.
+    private func startTargetedTailPrefetch(from start: Int64, total: Int64) {
+        guard !isLive, !isClosed, start >= 0, total > start else { return }
+        let length = Int(clamping: total - start)
+        guard length > tailPrefetchBytes, Int64(length) <= SourcePrewarmPlan.maxTrailingSpanBytes else { return }
+        // Shared source bytes: the trailing objects another reader already brought come from the store.
+        if let data = tailFromStore(at: start, length: length) {
+            winCond.lock()
+            let installed = !isFullyClosed && (tailSpan == nil || start < (tailSpan?.start ?? Int64.max))
+            if installed { tailSpan = ResidentSpan(start: start, data: data) }
+            winCond.broadcast()
+            winCond.unlock()
+            EngineLog.emit(
+                "[AVIOReader] \(label) seekhead tail prefetch \(installed ? "installed" : "dropped") "
+                + "\(data.count)B at \(start) from the source byte store",
+                category: .demux)
+            return
+        }
+        guard !readsStoreOnly else { return }
+        let url = requestURL()
+        guard !OriginRequestBudget.shared.requiresSerialRequests(url),
+              !OriginRequestBudget.shared.isPaced(url) else { return }
+        guard let ticket = OriginRequestBudget.shared.tryAcquire(
+            for: url, label: "\(label) seekhead tail prefetch") else { return }
+
+        var request = URLRequest(engineURL: url)
+        request.setValue("bytes=\(start)-\(total - 1)", forHTTPHeaderField: "Range")
+        request.timeoutInterval = tailPrefetchBudget
+        applyExtraHeaders(&request)
+
+        let delegate = TailPrefetchDelegate(
+            expectedLength: length,
+            diagnosticContext: diagnosticContext,
+            extraHeaders: headers(for: request.url)
+        )
+        delegate.onOutcome = { [weak self] outcome in
+            OriginRequestBudget.shared.release(ticket)
+            guard let self else { return }
+            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds
+                                   - self.targetedTailPrefetchStartedAt.uptimeNanoseconds) / 1_000_000
+            self.winCond.lock()
+            self.targetedTailPrefetchInFlight = false
+            self.targetedTailPrefetchTask = nil
+            var installed = false
+            if case .span(let spanStart, let data, _) = outcome, !self.isFullyClosed,
+               self.tailSpan == nil || spanStart < (self.tailSpan?.start ?? Int64.max) {
+                self.tailSpan = ResidentSpan(start: spanStart, data: data)
+                installed = true
+            }
+            self.winCond.broadcast()
+            self.winCond.unlock()
+            if case .span(let spanStart, let data, let validators) = outcome {
+                self.addBytesFetched(data.count)
+                self.writeTailToStore(data, at: spanStart, validators: validators)
+                EngineLog.emit(
+                    "[AVIOReader] \(self.label) seekhead tail prefetch \(installed ? "installed" : "dropped") "
+                    + "\(data.count)B at \(spanStart) after \(Int(elapsedMs))ms",
+                    category: .demux)
+            } else if case .rejected(let reason, _) = outcome {
+                EngineLog.emit(
+                    "[AVIOReader] \(self.label) seekhead tail prefetch rejected after \(Int(elapsedMs))ms: \(reason)",
+                    category: .demux, level: .verbose)
+            }
+        }
+        let task = sharedSessions.chunk.session.dataTask(with: request)
+        task.delegate = delegate
+        winCond.lock()
+        guard !isClosed, !isFullyClosed else {
+            winCond.unlock()
+            OriginRequestBudget.shared.release(ticket)
+            return
+        }
+        targetedTailPrefetchTask = task
+        targetedTailPrefetchInFlight = true
+        targetedTailPrefetchStart = start
+        targetedTailPrefetchStartedAt = DispatchTime.now()
+        winCond.unlock()
+        task.resume()
+        EngineLog.emit("[AVIOReader] \(label) seekhead tail prefetch issued bytes=\(start)-\(total - 1)",
+                       category: .demux)
+    }
+
+    /// Shared source bytes: `length` bytes at `start` from the session's store, when it holds every
+    /// one of them. Nil sends the caller to the origin.
+    private func tailFromStore(at start: Int64, length: Int) -> Data? {
+        guard let store = sourceByteStore, start >= 0, length > 0,
+              store.residentRun(from: start, limit: start + Int64(length)) >= Int64(length) else { return nil }
+        var data = Data(count: length)
+        let copied = data.withUnsafeMutableBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return 0 }
+            return store.read(at: start, into: base, maxLength: length, label: label)
+        }
+        return copied == length ? data : nil
+    }
+
+    /// Shared source bytes: a fetched tail goes into the session's store once its answer matches the
+    /// store's validators, so the next reader's open takes it from there.
+    private func writeTailToStore(_ data: Data, at start: Int64, validators: TailPrefetchDelegate.Validators) {
+        guard let store = sourceByteStore, !isLive, let total = validators.totalLength,
+              store.admitResponse(totalLength: total, etag: validators.etag,
+                                  lastModified: validators.lastModified) else { return }
+        data.withUnsafeBytes { _ = store.write($0, at: start, claim: nil) }
     }
 
     // MARK: - Fragment headers, see `FragmentHeaders`
@@ -4192,8 +4767,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
     /// Whether `offset` lies in the range the speculative fetch asked for. Caller holds `winCond`.
     private func isInTailPrefetchRangeLocked(_ offset: Int64) -> Bool {
-        guard fileSize > 0 else { return false }
-        return offset >= fileSize - Int64(Self.tailPrefetchBytes) && offset < fileSize
+        guard fileSize > 0, offset < fileSize else { return false }
+        if tailPrefetchInFlight, offset >= fileSize - Int64(tailPrefetchBytes) { return true }
+        if targetedTailPrefetchInFlight, let start = targetedTailPrefetchStart, offset >= start { return true }
+        return false
     }
 
     /// How long a read may wait for the speculative fetch before giving up and reconnecting.
@@ -4232,10 +4809,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// numeric total. Without that, `bytes <2^63-65536>-<Int64.max>/*` installed a span whose `end`
     /// overflows on the first read that reaches it.
     static func suffixRangeStart(_ http: HTTPURLResponse, expectedLength: Int) -> Int64? {
+        suffixRangeSpan(http, requestedLength: expectedLength)?.start
+    }
+
+    /// Where the span a 206 carries starts and how long it is. Either exactly the suffix asked for, or
+    /// the whole source when it is shorter than that (`bytes 0-N/N+1`, RFC 9110 14.1.2). The second
+    /// used to read as an origin that declines suffix ranges, and the denial is kept per origin, so one
+    /// short file switched the prefetch off for every later file of that server
+    /// (`LoadOptions.sourceTailPrefetchBytes` makes short files far more likely to meet it).
+    static func suffixRangeSpan(_ http: HTTPURLResponse, requestedLength: Int) -> (start: Int64, length: Int)? {
         guard let value = http.value(forHTTPHeaderField: "Content-Range"),
               let range = ContentRange(value), let total = range.total,
-              range.end == total - 1, range.length == Int64(expectedLength) else { return nil }
-        return range.start
+              range.end == total - 1 else { return nil }
+        if range.length == Int64(requestedLength) { return (range.start, requestedLength) }
+        guard range.start == 0, range.length == total, total > 0, total < Int64(requestedLength) else { return nil }
+        return (0, Int(total))
     }
 
     /// The demuxer is done parsing; a far seek from here on is playback. Stops COLLECTING into the
@@ -4250,9 +4838,18 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// post-open read it cannot answer, which is either playback moving past it or a resume position
     /// nowhere near it. The tail span stays for the same reason it always did: it is 64 KB, and a
     /// container that re-reads its trailing index during playback should keep hitting it.
+    /// Runs `body` with store-only waits bounded as during the open (`SourceByteStore.openWaitAheadBytes`).
+    @discardableResult
+    func withBoundedStoreWaits<T>(_ body: () throws -> T) rethrows -> T {
+        winCond.lock(); boundedStoreWaitDepth += 1; winCond.unlock()
+        defer { winCond.lock(); boundedStoreWaitDepth -= 1; winCond.unlock() }
+        return try body()
+    }
+
     func markOpenPhaseFinished() {
         winCond.lock()
         openPhaseActive = false
+        demuxerOpening = false
         // Fragment headers: the parse has what it came for.
         let served = fragmentHeaders?.served ?? 0
         fragmentHeaders = nil
@@ -4357,7 +4954,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// Open a fresh Range: bytes=<offset>- connection (live: always `bytes=0-`, see the
     /// request construction below). Bumps generation so late callbacks from the old
     /// connection are ignored.
-    private func startPersistentConnection(at target: Int64, boundedTo: Int64? = nil, openEnded: Bool = false) {
+    private func startPersistentConnection(
+        at target: Int64,
+        boundedTo: Int64? = nil,
+        openEnded: Bool = false,
+        spillWindowToDetour: Bool = false
+    ) {
         winCond.lock()
         connGeneration &+= 1
         let generation = connGeneration
@@ -4427,13 +5029,103 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // new range, which is correct if slightly wasteful, and never leaves a hole.
         // AE#958: on the TARGET, not on the request: the overlap a checked request re-reads is
         // dropped once it matched, so the window is laid out as if the request had started there.
+        let oldStart = winStart
+        let oldSize = fileSize
+        var discarded = ChunkedByteWindow()
+        var spill = Int64(0)..<Int64(0)
         if target >= winStart, target <= winStart + Int64(window.count) {
             let keep = Int(target - winStart)
             if keep < window.count { window.truncate(to: keep) }
         } else {
+            // Detach the chunks here. Copying up to 32 MiB must not hold up a reader or close.
+            // With a store the window's bytes are in it already; a spill would hold them twice.
+            if spillWindowToDetour, !isLive, !openPhaseActive, !indexPassActive,
+               sourceByteStore?.isEnabled != true {
+                spill = Self.spillBlockIndices(start: oldStart, count: window.count,
+                                               fileSize: oldSize, position: position)
+            }
+            swap(&discarded, &window)
             winStart = target
-            window.removeAll()
         }
+        // Shared source bytes: bytes the store holds, or that another connection is bringing, come
+        // through a store feed; otherwise this connection claims its range before it exists, so a
+        // second reader asking for the same bytes follows it instead of asking the origin again.
+        let oldClaim = connClaim
+        connClaim = nil
+        connFromStore = false
+        connStoreAdmitted = false
+        var storeTakeOver: () -> Void = {}
+        var feedFollowsClaims = false
+        // A side reader on a one-request origin never fetches. It reads what the store holds,
+        // waits for what the playback reader will bring, and gives up on anything else, without
+        // registering a claim.
+        let storeOnly = readsStoreOnly
+        var storeOnlyGivesUp = false
+        connWaitsForPlayback = false
+        storeOnlyGaveUp = false
+        let maxAheadOfPlayback = storeOnly && storeWaitsBounded ? SourceByteStore.openWaitAheadBytes : nil
+        if storeOnly {
+            let store = sourceByteStore!
+            let known = fileSize > 0 && target < fileSize && !rangeAnswersFabricated
+            var waits = false
+            if known {
+                switch store.storeOnlyReach(at: target, maxAhead: maxAheadOfPlayback) {
+                case .coming:
+                    storeOnlyAbsence = nil
+                    waits = true
+                case .absent:
+                    let now = DispatchTime.now()
+                    if let absence = storeOnlyAbsence, absence.offset == target {
+                        waits = now < absence.since + store.playbackAbsenceGraceSeconds
+                    } else {
+                        storeOnlyAbsence = (target, now)
+                        waits = true
+                    }
+                case .never:
+                    break
+                }
+            }
+            if waits {
+                connFromStore = true
+                connWaitsForPlayback = true
+                feedFollowsClaims = true
+                offset = target
+                rangeProbe = nil
+            } else {
+                storeOnlyGivesUp = true
+            }
+        } else if let store = sourceByteStore, !isLive, fileSize <= 0, !rangeAnswersFabricated {
+            // The open's first request: the length comes with its answer, so nothing can be read from
+            // the store yet, but its bytes are claimed (a second reader follows them) and written.
+            let gen = generation
+            connClaim = store.claimForFetch(
+                at: offset, end: resolvedBound.map { offset + $0 }, label: label, priority: storePriority,
+                preempt: { [weak self] in
+                    self?.endConnectionForStore(generation: gen, reason: "a higher-priority reader took the range over")
+                })
+        } else if let store = sourceByteStore, !isLive, fileSize > 0, target < fileSize, !rangeAnswersFabricated {
+            let gen = generation
+            let (plan, takeOver) = store.planDeferringTakeOver(
+                at: target, end: resolvedBound.map { offset + $0 }, label: label, priority: storePriority,
+                preempt: { [weak self] in
+                    self?.endConnectionForStore(generation: gen, reason: "a higher-priority reader took the range over")
+                })
+            storeTakeOver = takeOver
+            switch plan {
+            case .feed?:
+                connFromStore = true
+                // The pump never waits on another connection: its feed ends at the first byte the
+                // store does not hold, and it fetches (and takes over) from there.
+                feedFollowsClaims = storePriority == .side
+                offset = target
+                rangeProbe = nil
+            case .fetch(let claim)?:
+                connClaim = claim
+            case nil:
+                break
+            }
+        }
+        let feeding = connFromStore
         connRequestedOffset = offset
         let askAsJoin = isLive && liveOffsetsUnsatisfiable
         connEnded = false
@@ -4444,7 +5136,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let skippedConnStarts = connStartLogGate.admit(
             continuesPrevious: connRangeEnd.map { target == $0 + 1 } ?? false,
             now: TimeInterval(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000)
-        connRangeEnd = resolvedBound.map { offset + $0 - 1 }
+        // Store feeds are bounded by window high water and store residency, not by an HTTP Range end.
+        connRangeEnd = connFromStore ? nil : resolvedBound.map { offset + $0 - 1 }
         connStatus = 0
         connURLFailureCode = nil
         connRetryAfter = 0
@@ -4453,13 +5146,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         connCompletedBySource = false
         connStartedAt = DispatchTime.now()   // #93: time-to-first-data per generation
         connFirstDataSeen = false
+        throughput.resetInterval()
         lastDeliveryAt = connStartedAt       // #309: the gap is measured from here until data lands
         genDeliveredBytes = 0
         trickleSamples = [(connStartedAt, 0)]
         forwardWaitSince = nil
         // `nextFaultedRefillAt` is deliberately NOT reset here. The faulted-refill ladder sets it
         // just before authorising this very reconnect, so a reset on connection start erased the
-        // pacing it had just announced — every "next attempt in Ns" fired as fast as the consumer
+        // pacing it had just announced, so every "next attempt in Ns" fired as fast as the consumer
         // could read (field trace: a 509-refusing origin was retried on read cadence, streak=1).
         // The timestamp is cleared by proof of delivery (`appendPersistentData`, first data) and
         // by an intentional reposition (`seekReconnect`), the two events that genuinely end a
@@ -4469,14 +5163,70 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.broadcast()
         winCond.unlock()
 
+        for index in spill {
+            if isFullyClosed { break }
+            let start = index * Int64(Self.detourBlockSize)
+            let length = Int(min(Int64(Self.detourBlockSize), oldSize - start))
+            var block = Data(count: length)
+            block.withUnsafeMutableBytes { raw in
+                discarded.copyBytes(to: raw.baseAddress!.assumingMemoryBound(to: UInt8.self),
+                                    from: Int(start - oldStart), count: length)
+            }
+            detourCache.insertSpilled(index, block)
+        }
+
         oldTransfer?.cancelTransfer()
         // #377: hand the old range's origin slot back HERE rather than waiting for its
         // `didCompleteWithError`, which arrives asynchronously. On a single-slot origin the pump
         // would otherwise queue behind its own previous range at every 32 MB boundary and spend
         // its whole acquire budget waiting for itself.
         oldTransfer?.releaseOriginTicket()
+        if let oldClaim { sourceByteStore?.release(oldClaim) }
+        storeTakeOver()
 
-        if isClosed { return }
+        if isClosed || isReadInterrupted {
+            releaseConnClaimIfCurrent(generation: generation)
+            return
+        }
+
+        if storeOnlyGivesUp {
+            winCond.lock()
+            if generation == connGeneration, !isClosed {
+                connEnded = true
+                storeOnlyGaveUp = true
+                storeOnlyGaveUpWhileOpening = storeWaitsBounded
+                winCond.broadcast()
+            }
+            winCond.unlock()
+            EngineLog.emit(
+                "[AVIOReader] \(label) gen=\(generation) offset=\(target): not in the store and the playback "
+                + "reader will not bring it; one request by contract, so no fetch (this reader gives up here)",
+                category: .demux)
+            return
+        }
+
+        if feeding, let store = sourceByteStore {
+            let transfer = StoreFeedTransfer(reader: self, store: store, generation: generation, offset: target,
+                                             label: label, followsClaims: feedFollowsClaims,
+                                             waitsForPlayback: storeOnly,
+                                             maxAheadOfPlayback: maxAheadOfPlayback)
+            winCond.lock()
+            guard generation == connGeneration, !isClosed else {
+                winCond.unlock()
+                return
+            }
+            activeTransfer = transfer
+            winCond.unlock()
+            if skippedConnStarts != nil {
+                EngineLog.emit(
+                    "[AVIOReader] \(label) store feed gen=\(generation) offset=\(target)"
+                    + (feedFollowsClaims ? " (resident or following another reader)" : " (resident)")
+                    + " reader=\(openDiagnosticID)",
+                    category: .demux)
+            }
+            transfer.startTransfer()
+            return
+        }
 
         var request = URLRequest(engineURL: connectionURL(generation: generation))
         // #93 residual: a bounded open connection asks for a finite range so an origin that dribbles
@@ -4507,9 +5257,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let requestURLForBudget = request.url ?? url
         let ticket = OriginRequestBudget.shared.acquire(
             for: requestURLForBudget, label: "\(label)#\(openDiagnosticID) pump", timeout: Self.pumpSlotWaitSeconds,
-            shouldAbort: { [weak self] in self?.isClosed ?? true })
+            shouldAbort: { [weak self] in (self?.isClosed ?? true) || (self?.isReadInterrupted ?? false) })
         // Audit DMX-112: a pump torn down while parked for its slot leaves without a transfer.
-        if ticket == nil, isClosed { return }
+        if ticket == nil, isClosed || isReadInterrupted {
+            releaseConnClaimIfCurrent(generation: generation)
+            return
+        }
 
         let transfer: any PersistentTransfer
         if heldConnectionEnabled {
@@ -4539,10 +5292,23 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
         winCond.lock()
         // A close() that raced in bumped the generation; don't install a stale connection.
-        guard generation == connGeneration, !isClosed else {
+        // The pump may have taken over this claim or declared a one-request origin while we waited
+        // for an origin slot.
+        let forbiddenNow = readsStoreOnly
+        guard generation == connGeneration, !connEnded, !isClosed, !forbiddenNow else {
+            let claim = generation == connGeneration ? connClaim : nil
+            if generation == connGeneration {
+                connClaim = nil
+                if forbiddenNow && !connEnded {
+                    connEnded = true
+                    connEndedAtRangeEnd = true
+                    winCond.broadcast()
+                }
+            }
             winCond.unlock()
             transfer.cancelTransfer()
             transfer.releaseOriginTicket()   // never started, so no completion callback will free it
+            if let claim { sourceByteStore?.release(claim) }
             return
         }
         activeTransfer = transfer
@@ -4689,6 +5455,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         connEnded = true
         activeTransfer = nil
+        let stalledClaim = connClaim
+        connClaim = nil
         deliveryGapEnds += 1
         recordWatchdogEndLocked()
         let frontier = winStart + Int64(window.count)
@@ -4698,6 +5466,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.unlock()
         transfer.cancelTransfer()
         transfer.releaseOriginTicket()   // #377: a stalled connection must not hold the slot
+        if let stalledClaim { sourceByteStore?.release(stalledClaim) }
         // The witness the field case had no line for: `bytesFetched` sat frozen for minutes and
         // nothing said so. Release-visible, and rare by construction (one per faulted generation).
         EngineLog.emit(
@@ -4754,12 +5523,15 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private func endTrickleLocked(generation: Int, transfer: any PersistentTransfer, verdict: TrickleVerdict) {
         connEnded = true
         activeTransfer = nil
+        let trickledClaim = connClaim
+        connClaim = nil
         trickleEnds += 1
         recordWatchdogEndLocked()
         winCond.broadcast()
         winCond.unlock()
         transfer.cancelTransfer()
         transfer.releaseOriginTicket()   // #377: a trickling connection must not hold the slot
+        if let trickledClaim { sourceByteStore?.release(trickledClaim) }
         EngineLog.emit(
             "[AVIOReader] \(label) gen=\(generation) trickle: \(verdict.bytes / 1024) KB in "
             + "\(String(format: "%.1f", verdict.span))s while a read waited "
@@ -4773,14 +5545,43 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// delegate callback has no flow-control contract (TLS/H2 transports keep reading at
     /// line rate into unbounded internal buffers, the #174 EXC_RESOURCE). Force-copy
     /// releases source dispatch_data per delivery (same leak control as the chunk path).
-    fileprivate func appendPersistentData(_ delivered: Data, generation: Int) {
+    /// `storeOffset` is set for bytes a store feed hands over (they must continue the window exactly);
+    /// they are not network bytes and are not written back. Returns whether this generation still
+    /// takes bytes, which a store feed reads to stop.
+    @discardableResult
+    fileprivate func appendPersistentData(_ delivered: Data, generation: Int, storeOffset: Int64? = nil) -> Bool {
         winCond.lock()
         guard generation == connGeneration, !isFullyClosed else {
             // #93: a slow read's summary line reports how much data the stale-generation
             // guard discarded while the read waited.
-            staleGenDroppedBytes += Int64(delivered.count)
+            if storeOffset == nil { staleGenDroppedBytes += Int64(delivered.count) }
             winCond.unlock()
-            return
+            return false
+        }
+        if let storeOffset {
+            let frontier = winStart + Int64(window.count)
+            guard connFromStore, !connEnded, storeOffset == frontier else {
+                // A feed of this generation whose bytes no longer continue the window stops here (the
+                // false return ends it). End the generation too, like a range end, so the read loop
+                // plans again at the frontier at once. Left open, a read waited on a feed that would
+                // never deliver until the stall timeout, and forever where the stall wait is skipped
+                // (a feed waiting for the playback reader).
+                let refused = connFromStore && !connEnded
+                if refused {
+                    connEnded = true
+                    connEndedAtRangeEnd = true
+                    activeTransfer = nil
+                    winCond.broadcast()
+                }
+                winCond.unlock()
+                if refused {
+                    EngineLog.emit(
+                        "[AVIOReader] \(label) gen=\(generation) store delivery at \(storeOffset) does not continue "
+                        + "the window at \(frontier); ending the feed, will plan again at the frontier",
+                        category: .demux)
+                }
+                return false
+            }
         }
         // AE#925: a live text suspect is held back until its body is complete, and decided whole.
         if var held = takeTextNoticeLocked(generation: generation) {
@@ -4788,11 +5589,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if Int64(held.count) < connTextNoticeLength {
                 connTextNotice = (generation, held)
                 winCond.unlock()
-                return
+                return true
             }
             winCond.unlock()
             settleTextNotice(held, generation: generation)
-            return
+            return true
         }
         // AE#958: nothing of a checked generation is kept until its first bytes matched the held ones.
         var incoming = delivered
@@ -4802,7 +5603,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 rangeProbe = probe
                 lastDeliveryAt = DispatchTime.now()
                 winCond.unlock()
-                return
+                return true
             case .honoured(let released):
                 rangeProbe = nil
                 incoming = released
@@ -4812,22 +5613,29 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 connEnded = true
                 let transfer = activeTransfer
                 activeTransfer = nil
+                let fabricatedClaim = connClaim
+                connClaim = nil
                 let note = fabricatedBodyNoteLocked(received)
                 // The read can fail as soon as winCond is released. Publish its cause first:
                 // error classification and the no-revive decision query this registry immediately.
                 // record only takes its own short-lived lock; it cannot call back into the reader.
                 FabricatedRangeOrigins.record(url)
+                // Fail closed before unlocking winCond so no reader sees an enabled store after
+                // this fabricated range is detected; callbacks and cleanup run after unlocking.
+                let finishStoreDisable = sourceByteStore?.disableDeferringCallbacks(reason: "origin fabricates ranges")
                 winCond.broadcast()
                 winCond.unlock()
                 transfer?.cancelTransfer()
                 transfer?.releaseOriginTicket()
+                if let fabricatedClaim { sourceByteStore?.release(fabricatedClaim) }
+                finishStoreDisable?()
                 EngineLog.emit(
                     "[AVIOReader] \(label) gen=\(generation) the 206 for bytes=\(probe.start)- carries other "
                     + "bytes than the \(probe.expected.count) B already held there\(note); this origin "
                     + "fabricates ranges, only byte 0 is addressable. Failing reads; the host should "
                     + "load it with LoadOptions.sequentialOrigin (AE#958)",
                     category: .demux)
-                return
+                return false
             }
         }
         // Audit DMX-1: the range is the bound only if bytes past its end are refused. A 200 that
@@ -4844,21 +5652,24 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 overDelivered = true
             }
         }
-        lastDeliveryAt = DispatchTime.now()   // #309: the delivery-gap watchdog's only input
+        let deliveryNow = DispatchTime.now()
+        lastDeliveryAt = deliveryNow   // #309: the delivery-gap watchdog's only input
         genDeliveredBytes += Int64(data.count)
         var firstDataMs: Double? = nil
         if !connFirstDataSeen {
             connFirstDataSeen = true
             lastDeliveringConnCut = false
-            clearRecordedTransportFailure()
-            firstDataMs = Double(DispatchTime.now().uptimeNanoseconds - connStartedAt.uptimeNanoseconds) / 1_000_000
-            // #281 retest: the price of one round trip against this origin, which is what bounds
-            // how long a read may wait for bytes that are already on the wire.
-            lastFirstDataMs = firstDataMs ?? 0
-            // Delivery is the proof that ends a faulted lineage: release the refill pacing (and
-            // a give-up latch — an origin that recovered after the faulted ladder capped out may
-            // fault again later and deserves a fresh ladder, not `.distantFuture` forever).
-            nextFaultedRefillAt = .distantPast
+            firstDataMs = Double(deliveryNow.uptimeNanoseconds - connStartedAt.uptimeNanoseconds) / 1_000_000
+            if storeOffset == nil {
+                clearRecordedTransportFailure()
+                // #281 retest: the price of one round trip against this origin, which is what bounds
+                // how long a read may wait for bytes that are already on the wire.
+                lastFirstDataMs = firstDataMs ?? 0
+                // Delivery is the proof that ends a faulted lineage: release the refill pacing (and
+                // a give-up latch, so an origin that recovered after the faulted ladder capped out may
+                // fault again later and deserves a fresh ladder, not `.distantFuture` forever).
+                nextFaultedRefillAt = .distantPast
+            }
         }
         let count = data.count
         // #310: delivery that lands with the backpressure end ALREADY recorded, i.e. after our
@@ -4876,17 +5687,29 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             }
         }
         let base = window.count
+        let dataOffset = winStart + Int64(base)
         window.append(data)
+        if storeOffset == nil {
+            throughput.record(bytes: data.count, at: deliveryNow.uptimeNanoseconds,
+                              windowBytes: window.count, highWater: winHighWater,
+                              flowControlled: connEndedByBackpressure || connEnded)
+        }
         // #281 retest: retain the head of the file for the open phase, as it arrives. It cannot be
         // copied later out of the window, because `trimWindowLocked` drops it as the parse reads
         // forward, which is why the seek-time park misses on every layout whose parse reads more
         // than `winLookback` before its first excursion. Contiguity is checked rather than assumed:
         // only the connection anchored at zero, and only while it is still the tail of what is held.
+        var seekHeadCandidate: (head: Data, total: Int64)?
         if openPhaseActive, winStart == 0, base == headSpan.count,
            headSpan.count < Self.headSpanMaxBytes {
             headSpan.append(data.prefix(Self.headSpanMaxBytes - headSpan.count))
         }
-        addBytesFetched(count)
+        if openPhaseActive, !isLive, fileSize > 0, !seekHeadTailCheckDone, !tailPrefetchFromPrewarm,
+           headSpan.count >= Self.seekHeadScanThresholdBytes {
+            seekHeadTailCheckDone = true
+            seekHeadCandidate = (Data(headSpan.prefix(Self.seekHeadScanBytes)), fileSize)
+        }
+        if storeOffset == nil { addBytesFetched(count) } else { storeFedBytes += Int64(count) }
         // #220: the requested range has been delivered in full. That ends the connection on
         // purpose; the read loop re-requests at the frontier once the consumer has drawn down.
         var overDeliveredTransfer: (any PersistentTransfer)?
@@ -4931,7 +5754,31 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             activeTransfer = nil
             winCond.broadcast()
         }
+        // Shared source bytes: what the origin delivered goes into the store, under this connection's
+        // claim, once its response matched the store's validators. A connection that ended here gives
+        // its claim back after its last bytes are in.
+        let writeClaim = (storeOffset == nil && connStoreAdmitted) ? connClaim : nil
+        let endedClaim = connEnded ? connClaim : nil
+        if connEnded { connClaim = nil }
+        let takesMore = !connEnded
         winCond.unlock()
+        if let store = sourceByteStore {
+            if let writeClaim, !data.isEmpty,
+               data.withUnsafeBytes({ store.write($0, at: dataOffset, claim: writeClaim) }) == .stop {
+                endConnectionForStore(generation: generation,
+                                      reason: "the store holds what follows, or a higher-priority reader brings it")
+            }
+            if let endedClaim { store.release(endedClaim) }
+        }
+        if let (headBytes, total) = seekHeadCandidate, !isClosed,
+           SourcePrewarmPlan.isMatroska(headBytes),
+           let earliest = SourcePrewarmPlan.firstTrailingObject(head: headBytes, headEnd: Int64(headBytes.count)) {
+            let suffixFloor = total - Int64(tailPrefetchBytes)
+            let spanFloor = max(0, total - SourcePrewarmPlan.maxTrailingSpanBytes)
+            if earliest >= spanFloor, earliest < suffixFloor {
+                startTargetedTailPrefetch(from: earliest, total: total)
+            }
+        }
         if let overDeliveredTransfer {
             EngineLog.emit(
                 "[AVIOReader] \(label) gen=\(generation) origin delivered past the requested range "
@@ -4971,6 +5818,44 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 #endif
             }
         }
+        return takesMore
+    }
+
+    /// Releases `connClaim` if `generation` is still the current generation, used when a connection
+    /// aborts before a transfer is installed (so no completion callback will ever release it).
+    private func releaseConnClaimIfCurrent(generation: Int) {
+        winCond.lock()
+        let claim = generation == connGeneration ? connClaim : nil
+        if generation == connGeneration { connClaim = nil }
+        winCond.unlock()
+        if let claim { sourceByteStore?.release(claim) }
+    }
+
+    /// Ends the current generation as if its range had ended, so the read loop asks again at its
+    /// frontier: a store feed ran out, a higher-priority reader took this connection's range over,
+    /// or the store already holds what this connection would bring next.
+    fileprivate func endConnectionForStore(generation: Int, reason: String) {
+        winCond.lock()
+        guard generation == connGeneration, !connEnded, !isFullyClosed else {
+            winCond.unlock()
+            return
+        }
+        connEnded = true
+        connEndedAtRangeEnd = true
+        let transfer = activeTransfer
+        activeTransfer = nil
+        let claim = connClaim
+        connClaim = nil
+        let fromStore = connFromStore
+        let frontier = winStart + Int64(window.count)
+        winCond.broadcast()
+        winCond.unlock()
+        transfer?.cancelTransfer()
+        transfer?.releaseOriginTicket()
+        if let claim { sourceByteStore?.release(claim) }
+        if !fromStore {
+            EngineLog.emit("[AVIOReader] \(label) gen=\(generation) ended at \(frontier): \(reason)", category: .demux)
+        }
     }
 
     /// `respondedBy` is where this response came from, redirects followed, and it is passed for
@@ -5000,7 +5885,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // with a small subsequent first-data gap points at server-side connection queuing (the
             // origin accepted the socket but withheld the response while it served another connection
             // of the same file at full rate), the prime suspect for the ~15s cold reads.
-            headerMs = Double(DispatchTime.now().uptimeNanoseconds - connStartedAt.uptimeNanoseconds) / 1_000_000
+            let responseNowNs = DispatchTime.now().uptimeNanoseconds
+            headerMs = Double(responseNowNs - connStartedAt.uptimeNanoseconds) / 1_000_000
+            if isOK, let headerMs, headerMs > 0 {
+                lastConnectTTFBSeconds = headerMs / 1_000
+                throughput.resetInterval(at: responseNowNs)
+            }
             if isLive, Self.isLiveTextNoticeCandidate(http) {
                 connTextNotice = (generation, Data())
                 connTextNoticeLength = http.expectedContentLength
@@ -5066,7 +5956,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             EngineLog.emit("[AVIOReader] File size: \(total) bytes (data connection)", category: .demux)
             #endif
         }
+        let checksStore = sourceByteStore != nil && generation == connGeneration && !isLive && !rangeIgnoredAtOpen
+            && (status == 206 || (status == 200 && requestedOffset == 0)) && !rangeAnswersFabricated
         winCond.unlock()
+        // Shared source bytes: this response's bytes go into the store only if it is the same source
+        // the session's first response was (length, strong ETag, Last-Modified). A mismatch disables
+        // the store for the session; this reader keeps its own network bytes.
+        if checksStore, let store = sourceByteStore,
+           let total = Self.sizeFromResponse(http, requestedOffset: requestedOffset) {
+            let admitted = store.admitResponse(totalLength: total,
+                                               etag: http.value(forHTTPHeaderField: "ETag"),
+                                               lastModified: http.value(forHTTPHeaderField: "Last-Modified"))
+            winCond.lock()
+            if generation == connGeneration { connStoreAdmitted = admitted }
+            winCond.unlock()
+        }
         if let headerMs, headerMs > 2000 {
             EngineLog.emit(
                 "[AVIOReader] gen=\(generation) response headers after \(Int(headerMs))ms status=\(status)",
@@ -5186,6 +6090,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // task must not stay installed.
             activeTransfer = nil
         }
+        let endedClaim = isCurrentGen ? connClaim : nil
+        if isCurrentGen { connClaim = nil }
         // #310: our own high-water cancel completes here as NSURLErrorCancelled. That end was
         // already logged where it was decided; reporting it as an error too would make every
         // drain cycle against a fast origin read like a transport fault.
@@ -5197,6 +6103,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let windowAhead = isCurrentGen ? (window.count - max(0, Int(position - winStart))) : 0
         winCond.broadcast()
         winCond.unlock()
+        if let endedClaim { sourceByteStore?.release(endedClaim) }
         if let error, !(deliberateEnd && (error as? URLError)?.code == .cancelled) {
             EngineLog.emit("[AVIOReader] \(label) conn gen=\(generation) ended with error: \(error.localizedDescription)", category: .demux)
             noteTransportSecurityFailure(error)
@@ -5492,6 +6399,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// one budget. A refused slot is never bypassed for speculative metadata work.
     private func startupSizeProbe(method: String, range: String?, budget: TimeInterval,
                                   scope: SourceSizeProbeScope) -> Int64 {
+        // A side reader on a one-request origin takes the length from the store or not at all.
+        if readsStoreOnly { return -1 }
         let started = DispatchTime.now()
         let deadline = started + max(0, budget)
         func remaining() -> TimeInterval {
@@ -5661,6 +6570,26 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     }
 
     private func fetchChunk(from offset: Int64, size: Int) -> Data? {
+        var size = size
+        // Shared source bytes: the random-access readers (I-frame reader, still extraction,
+        // probes inside the session) read what the session already holds, and a fetch that starts in
+        // a hole stops where the store's bytes begin. A shorter chunk is fine: `readSeekable` asks
+        // again at the next position.
+        if let store = sourceByteStore, !isLive, size > 0 {
+            let run = Int(store.residentRun(from: offset, limit: offset + Int64(size)))
+            if run > 0 {
+                var data = Data(count: run)
+                let n = data.withUnsafeMutableBytes { raw in
+                    store.read(at: offset, into: raw.baseAddress!, maxLength: run, label: label)
+                }
+                if n > 0 { return n == run ? data : data.prefix(n) }
+            }
+            if let next = store.nextResidentStart(after: offset), next > offset, next < offset + Int64(size) {
+                size = Int(next - offset)
+            }
+        }
+        // On a one-request origin a side reader never fetches, so skip the retry/sleep loop.
+        if readsStoreOnly { return nil }
         if let data = fetchChunkAttempt(from: offset, size: size, forceSource: false) {
             return data
         }
@@ -5717,11 +6646,19 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     winCond.unlock()
                 }
                 addBytesFetched(data.count)
+                // Shared source bytes: a chunk of the same source (validators match) goes into the store
+                // for every other reader, as a detour block does.
+                if let store = sourceByteStore, !isLive, !data.isEmpty, let http = response as? HTTPURLResponse,
+                   let total = Self.sizeFromResponse(http, requestedOffset: offset),
+                   store.admitResponse(totalLength: total, etag: http.value(forHTTPHeaderField: "ETag"),
+                                       lastModified: http.value(forHTTPHeaderField: "Last-Modified")) {
+                    data.withUnsafeBytes { _ = store.write($0, at: offset, claim: nil) }
+                }
                 return data
             } catch {
                 // Superseded / closed / past the read deadline: this read is disposable,
                 // bail at once instead of retrying into the abort (issue #27).
-                if isClosed || isPastReadDeadline { return nil }
+                if isClosed || isReadInterrupted || isPastReadDeadline { return nil }
                 lastError = error
                 if attempt < chunkMaxRetries - 1 {
                     Thread.sleep(forTimeInterval: Double(1 << attempt) * 0.5)
@@ -5849,8 +6786,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let ticket = OriginRequestBudget.shared.acquire(
                 for: url, label: label, timeout: timeout,
                 allowOvercommit: !requireGranted,
-                shouldAbort: { [weak self] in (self?.isClosed ?? true) || (shouldAbort?() ?? false) })
-            if isClosed || (shouldAbort?() ?? false) || (requireGranted && ticket?.granted != true) {
+                shouldAbort: { [weak self] in
+                    (self?.isClosed ?? true) || (self?.isReadInterrupted ?? false) || (shouldAbort?() ?? false)
+                })
+            if isClosed || isReadInterrupted || (shouldAbort?() ?? false) || (requireGranted && ticket?.granted != true) {
                 OriginRequestBudget.shared.release(ticket)
                 throw CancellationError()
             }
@@ -5898,6 +6837,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                              slotLabel: String = "fetch",
                              slotWait: TimeInterval = AVIOReader.shortFetchSlotWaitSeconds,
                              session: URLSession? = nil) throws -> (Data, URLResponse) {
+        // Shared source bytes: a side reader on a one-request origin asks the origin nothing.
+        if readsStoreOnly { throw AVIOReaderError.sideFetchForbidden }
         // #377: every short fetch the reader makes (detour blocks, size probes, HEAD) funnels
         // through here, so this is the one place that has to take an origin slot for all of them.
         // Refusals are charged before the completion callback returns the slot. Early exit
@@ -5928,11 +6869,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         task.resume()
 
-        // Poll for close / read-deadline so a superseded or torn-down still-extraction
-        // read aborts within ~100ms instead of riding the full budget (issue #27).
+        // Poll for close / read-interrupt / read-deadline so a superseded or torn-down read
+        // aborts within ~100ms instead of riding the full budget (issue #27).
+        let startInterruptGen = readInterruptGeneration
         let outcome = Self.awaitSignal(
             semaphore, budget: budget, pollInterval: 0.1,
-            shouldAbort: { [weak self] in self?.isClosed == true || self?.readDeadlinePassedOrAborted == true }
+            shouldAbort: { [weak self] in
+                guard let self else { return true }
+                return self.isClosed || self.isReadInterrupted
+                    || self.readInterruptGeneration != startInterruptGen
+                    || self.readDeadlinePassedOrAborted
+            }
         )
         guard outcome == .signaled else {
             task.cancel()
@@ -6070,6 +7017,8 @@ final class DetourBlockCache: @unchecked Sendable {
     private let lock = NSLock()
     private var blocks: [Int64: Data] = [:]
     private var lru: [Int64] = []
+    /// Blocks demoted from the sliding window on seek reconnect rather than fetched as detours.
+    private var spilled: Set<Int64> = []
     /// When each resident block was last inserted or served, on `now`'s clock (audit PERF-108).
     private var lastHit: [Int64: TimeInterval] = [:]
     /// Blocks evicted for capacity, oldest first, at most `ceilingBlocks` of them.
@@ -6123,14 +7072,35 @@ final class DetourBlockCache: @unchecked Sendable {
             lru.append(idx)
         }
         blocks[idx] = data
+        spilled.remove(idx)
         lastHit[idx] = now()
         while lru.count > currentCapacity {
             let evicted = lru.removeFirst()
             blocks.removeValue(forKey: evicted)
+            spilled.remove(evicted)
             lastHit[evicted] = nil
             evictedForCapacity.append(evicted)
             if evictedForCapacity.count > ceilingBlocks { evictedForCapacity.removeFirst() }
         }
+    }
+
+    /// Demotes a complete aligned block from the discarded sliding window into the detour cache.
+    /// Takes free room or the place of an older spilled block, never a fetched one: those are the
+    /// regions a parser revisits, and a far seek must not cost them. Does not grow `currentCapacity`.
+    func insertSpilled(_ idx: Int64, _ data: Data) {
+        lock.lock(); defer { lock.unlock() }
+        guard blocks[idx] == nil else { return }
+        if lru.count >= currentCapacity {
+            guard let i = lru.firstIndex(where: { spilled.contains($0) }) else { return }
+            let evicted = lru.remove(at: i)
+            blocks.removeValue(forKey: evicted)
+            spilled.remove(evicted)
+            lastHit[evicted] = nil
+        }
+        lru.append(idx)
+        spilled.insert(idx)
+        blocks[idx] = data
+        lastHit[idx] = now()
     }
 
     /// Drops every block nothing has read or filled for `seconds`, and returns how many went. The
@@ -6147,6 +7117,7 @@ final class DetourBlockCache: @unchecked Sendable {
         lru.removeAll { gone.contains($0) }
         for idx in idle {
             blocks.removeValue(forKey: idx)
+            spilled.remove(idx)
             lastHit[idx] = nil
         }
         currentCapacity = max(maxBlocks, min(currentCapacity, lru.count))
@@ -6157,6 +7128,7 @@ final class DetourBlockCache: @unchecked Sendable {
         lock.lock()
         blocks.removeAll()
         lru.removeAll()
+        spilled.removeAll()
         lastHit.removeAll()
         evictedForCapacity.removeAll()
         currentCapacity = maxBlocks
@@ -6166,6 +7138,11 @@ final class DetourBlockCache: @unchecked Sendable {
     var residentCount: Int {
         lock.lock(); defer { lock.unlock() }
         return blocks.count
+    }
+
+    var fetchedResidentCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return blocks.count - spilled.count
     }
 
     /// Copy up to `maxLen` bytes covering `offset` from the resident block into `dst`, returning the
@@ -6188,33 +7165,6 @@ final class DetourBlockCache: @unchecked Sendable {
         }
         return n
     }
-}
-
-/// Preserves Range + extra headers across cross-host redirects. URLSession strips
-/// custom headers on host change; without this, CDN behind AIOStreams proxy gets a
-/// plain GET and either streams the full body or 400s. Credential headers follow
-/// RedirectHeaderPolicy (#126): same-host destinations only, never cross-origin.
-func redirectPreservingHeaders(
-    task: URLSessionTask,
-    response: HTTPURLResponse,
-    newRequest request: URLRequest,
-    extraHeaders: [String: String]
-) -> URLRequest {
-    // #388: this is the moment the request the reader budgeted for stops being answered by the
-    // origin it was budgeted against. Every fetch the reader makes passes through here, so it is
-    // the one place that sees the whole chain, including the hops no response ever pins (a target
-    // that answers the very first request with a 509 is never recorded as resolved).
-    // Noted after the policy so an https-upgraded hop (#954) books the origin it actually reaches.
-    let next = RedirectHeaderPolicy.redirectRequest(
-        request,
-        originalURL: task.originalRequest?.url,
-        redirectedBy: response.url,
-        originalRange: task.originalRequest?.value(forHTTPHeaderField: "Range"),
-        extraHeaders: extraHeaders)
-    if let from = task.originalRequest?.url, let to = next.url {
-        OriginRequestBudget.shared.noteRedirect(from: from, to: to)
-    }
-    return next
 }
 
 // MARK: - Persistent Read Delegate
@@ -6268,6 +7218,7 @@ extension AVIOReader: HeldSourceConnectionDelegate {
     func heldConnectionPullBudget(_ connection: HeldSourceConnection) -> Int {
         var budget = 0
         var pausedEndAhead: Int? = nil
+        var pausedClaim: SourceByteStore.Claim? = nil
         // Only a paused consumer carries a deadline, and only from the moment it paused.
         var pauseDeadline: Date? = nil
         winCond.lock()
@@ -6284,6 +7235,8 @@ extension AVIOReader: HeldSourceConnectionDelegate {
                 lastDeliveryAt = DispatchTime.now()
                 break
             }
+            // A pull can park with less than one read of slack, even below high water.
+            throughput.resetInterval()
             let playing = playIntentProvider?() ?? false
             if playing {
                 // A full window under a playing consumer is the producer parked with a full
@@ -6302,6 +7255,8 @@ extension AVIOReader: HeldSourceConnectionDelegate {
                 connEndedByBackpressure = true
                 connEnded = true
                 activeTransfer = nil
+                pausedClaim = connClaim
+                connClaim = nil
                 pausedEndAhead = ahead
                 winCond.broadcast()
                 break
@@ -6309,6 +7264,7 @@ extension AVIOReader: HeldSourceConnectionDelegate {
             _ = winCond.wait(until: min(deadline, Date().addingTimeInterval(Self.heldPlayIntentPollSeconds)))
         }
         winCond.unlock()
+        if let pausedClaim { sourceByteStore?.release(pausedClaim) }
         if let pausedEndAhead {
             EngineLog.emit(
                 "[AVIOReader] \(label) held connection paused for "
@@ -6334,6 +7290,72 @@ extension AVIOReader: HeldSourceConnectionDelegate {
 /// window high water and asks again at low water (#310, after #220 measured the suspend advisory).
 /// A `HeldSourceConnection` is PULLED: nothing arrives that was not asked for, so one request can
 /// serve a whole file, which is the entire point of `LoadOptions.heldSourceConnection`.
+/// Shared source bytes: a persistent "connection" served by the session's source byte store. It
+/// hands the reader resident bytes from its frontier, then (for a side reader) the bytes another
+/// reader's connection brings, through the same append path a network connection uses, and ends the
+/// generation like a range end when nothing brings the next byte.
+final class StoreFeedTransfer: PersistentTransfer, @unchecked Sendable {
+    private weak var reader: AVIOReader?
+    private let store: SourceByteStore
+    private let generation: Int
+    private let offset: Int64
+    private let label: String
+    private let followsClaims: Bool
+    private let waitsForPlayback: Bool
+    private let maxAheadOfPlayback: Int64?
+    private let lock = NSLock()
+    private var feed: SourceByteStore.Feed?
+    private var cancelled = false
+
+    init(reader: AVIOReader, store: SourceByteStore, generation: Int, offset: Int64, label: String,
+         followsClaims: Bool, waitsForPlayback: Bool = false, maxAheadOfPlayback: Int64? = nil) {
+        self.reader = reader
+        self.store = store
+        self.generation = generation
+        self.offset = offset
+        self.label = label
+        self.followsClaims = followsClaims
+        self.waitsForPlayback = waitsForPlayback
+        self.maxAheadOfPlayback = maxAheadOfPlayback
+    }
+
+    func startTransfer() {
+        let generation = self.generation
+        let feed = store.subscribe(
+            at: offset, label: label, followsClaims: followsClaims, waitsForPlayback: waitsForPlayback,
+            maxAheadOfPlayback: maxAheadOfPlayback,
+            deliver: { [weak reader] data, at in
+                reader?.appendPersistentData(data, generation: generation, storeOffset: at) ?? false
+            },
+            ended: { [weak reader] in
+                reader?.endConnectionForStore(generation: generation, reason: "store feed ended")
+            })
+        guard let feed else {
+            reader?.endConnectionForStore(generation: generation, reason: "store off")
+            return
+        }
+        let cancelNow: Bool = lock.withLock {
+            if cancelled { return true }
+            self.feed = feed
+            return false
+        }
+        if cancelNow { feed.cancel() }
+    }
+
+    func cancelTransfer() {
+        let feed: SourceByteStore.Feed? = lock.withLock {
+            cancelled = true
+            defer { self.feed = nil }
+            return self.feed
+        }
+        feed?.cancel()
+    }
+
+    func releaseOriginTicket() {}
+
+    var isDemandDriven: Bool { false }
+}
+
 protocol PersistentTransfer: AnyObject {
     /// Put it on the link. Called once, after the reader has installed it.
     func startTransfer()
@@ -6358,11 +7380,9 @@ extension URLSessionDataTask: PersistentTransfer {
     var isDemandDriven: Bool { false }
 }
 
-private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
+private final class PersistentReadDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     weak var reader: AVIOReader?
     let generation: Int
-    let extraHeaders: [String: String]
     /// #377: the origin slot this connection occupies, held here because the delegate's lifetime
     /// IS the task's. Seven paths in the reader clear `activeTransfer` and only one of them is the
     /// task ending, so a ticket released alongside `activeTransfer` would leak on the other six.
@@ -6374,12 +7394,15 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
 
     init(reader: AVIOReader, diagnosticContext: SourceNetworkDiagnostics.Context?, generation: Int, extraHeaders: [String: String],
          ticket: OriginRequestBudget.Ticket?, originURL: URL) {
-        self.sourceTrace = .init(role: .persistentRead, context: diagnosticContext)
         self.reader = reader
         self.generation = generation
-        self.extraHeaders = extraHeaders
         self.ticket = ticket
         self.originURL = originURL
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .persistentRead, context: diagnosticContext)
+        )
     }
 
     /// Backstop. A slot that is never returned would cap this origin one lower for the life of the
@@ -6400,32 +7423,11 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
 
     func urlSession(
         _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
-    }
-
-    func urlSession(
-        _ session: URLSession,
         dataTask: URLSessionDataTask,
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         guard let http = response as? HTTPURLResponse, let reader else {
             completionHandler(.cancel)
             return
@@ -6453,7 +7455,7 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         releaseTicket()
         reader?.persistentConnectionEnded(error: error, generation: generation)
     }
@@ -6461,12 +7463,12 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
     /// #377: the reporter's open question was whether a per-session connection cap can do anything
     /// against their CDN, and it is unanswerable from outside the engine. This is the only place
     /// that names the transport.
-    func urlSession(
+    override func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
-        sourceTrace.metrics(task: task, metrics: metrics)
+        super.urlSession(session, task: task, didFinishCollecting: metrics)
         ReaderTransportLog.note(metrics, for: originURL)
         let hops = metrics.transactionMetrics.compactMap(AVIOReader.hopTiming)
         if let line = AVIOReader.slowFirstByteLine(
@@ -6483,9 +7485,7 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
 /// Single-use per fetch; force-copies each delivery into `body` so source
 /// dispatch_data is released per delivery. @unchecked Sendable: ownership
 /// via semaphore ensures no concurrent access to mutable fields.
-private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
-    let extraHeaders: [String: String]
+private final class ChunkFetchDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     /// Most this fetch will ever buffer, nil when the request is open-ended (#255). Derived from
     /// the request, never from the response: a declared length is the origin's claim about the
     /// whole source, not about this body.
@@ -6502,30 +7502,12 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     var onBodyReserve: ((Int) -> Void)?
 
     init(extraHeaders: [String: String], bodyLimit: Int?, diagnosticContext: SourceNetworkDiagnostics.Context?) {
-        self.sourceTrace = .init(role: .chunkFetch, context: diagnosticContext)
-        self.extraHeaders = extraHeaders
         self.bodyLimit = bodyLimit
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .chunkFetch, context: diagnosticContext)
+        )
     }
 
     func urlSession(
@@ -6534,7 +7516,7 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         self.response = response
         if let http = response as? HTTPURLResponse {
             let reserve = AVIOReader.bodyReservation(
@@ -6591,14 +7573,10 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         self.error = error
         onCompletion?(response as? HTTPURLResponse)
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        sourceTrace.metrics(task: task, metrics: metrics)
-    }
-
 }
 
 
@@ -6607,9 +7585,7 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
 /// File-size Range probe delegate. Preserves Range across cross-host redirects,
 /// captures total from Content-Range, cancels before the body streams.
 /// @unchecked Sendable: single-use per probe, semaphore ownership prevents concurrency.
-private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
-    let extraHeaders: [String: String]
+private final class ProbeDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     var totalSize: Int64?
     var statusCode: Int = 0
     var response: HTTPURLResponse?
@@ -6618,29 +7594,11 @@ private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     var onResolved: ((URL) -> Void)?
 
     init(extraHeaders: [String: String], diagnosticContext: SourceNetworkDiagnostics.Context?) {
-        self.sourceTrace = .init(role: .probe, context: diagnosticContext)
-        self.extraHeaders = extraHeaders
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .probe, context: diagnosticContext)
+        )
     }
 
     func urlSession(
@@ -6649,7 +7607,7 @@ private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         defer { completionHandler(.cancel) }
         guard let http = response as? HTTPURLResponse else { return }
         let status = http.statusCode
@@ -6665,14 +7623,10 @@ private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         self.error = error
         onCompletion?(response)
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        sourceTrace.metrics(task: task, metrics: metrics)
-    }
-
 }
 
 /// Which origins have already shown they cannot answer a suffix range, so the next open does not
@@ -6759,6 +7713,15 @@ final class SuffixRangeSupport: @unchecked Sendable {
         denied.removeAll()
         transportFailures.removeAll()
     }
+
+    /// Forgets one origin. Test servers take ephemeral ports, so a port another test latched as
+    /// declining can come back for a server that serves suffixes, and its open would skip the prefetch.
+    func forgetForTesting(_ url: URL) {
+        guard let key = Self.originKey(for: url) else { return }
+        lock.lock(); defer { lock.unlock() }
+        denied[key] = nil
+        transportFailures[key] = nil
+    }
 }
 
 /// #281: collects the speculative tail fetch, and refuses everything that is not the tail.
@@ -6767,10 +7730,16 @@ final class SuffixRangeSupport: @unchecked Sendable {
 /// ranges are not universally implemented: an origin may answer `bytes=-65536` with a 200 and the
 /// whole file. That body is rejected at the header, before a byte of it is accepted, and the
 /// collected length is capped besides, so a lying `Content-Range` cannot grow this either.
-private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
+private final class TailPrefetchDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    /// What the 206 said about the whole source, for the session's source byte store.
+    struct Validators {
+        var totalLength: Int64?
+        var etag: String?
+        var lastModified: String?
+    }
+
     enum Outcome {
-        case span(Int64, Data)
+        case span(Int64, Data, Validators)
         /// Named so the log says WHICH way an origin declined, since "no suffix ranges", "a 200 with
         /// the whole file" and "a short body" are three different origins to talk to a reporter about.
         ///
@@ -6788,10 +7757,11 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         case unrelated
     }
 
-    private let expectedLength: Int
-    private let extraHeaders: [String: String]
+    /// The suffix asked for, then the span the 206 announced (the whole file when it is shorter).
+    private var expectedLength: Int
     private var buffer = Data()
     private var spanStart: Int64?
+    private var validators = Validators()
     private var rejection: (String, Verdict)?
 
     /// Called exactly once, on completion, whatever happened. A caller waits on this fetch, so a
@@ -6799,23 +7769,12 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
     var onOutcome: ((Outcome) -> Void)?
 
     init(expectedLength: Int, diagnosticContext: SourceNetworkDiagnostics.Context?, extraHeaders: [String: String]) {
-        self.sourceTrace = .init(role: .tailPrefetch, context: diagnosticContext)
         self.expectedLength = expectedLength
-        self.extraHeaders = extraHeaders
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        // Same policy as every other delegate here: credential headers do not follow a redirect
-        // to another host (the #126 cross-origin token replay).
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .tailPrefetch, context: diagnosticContext)
+        )
     }
 
     func urlSession(
@@ -6824,7 +7783,7 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         guard let http = response as? HTTPURLResponse else {
             rejection = ("no HTTP response", .declinedByOrigin)
             completionHandler(.cancel)
@@ -6838,14 +7797,18 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
             completionHandler(.cancel)
             return
         }
-        guard let start = AVIOReader.suffixRangeStart(http, expectedLength: expectedLength) else {
+        guard let span = AVIOReader.suffixRangeSpan(http, requestedLength: expectedLength) else {
             let cr = http.value(forHTTPHeaderField: "Content-Range") ?? "absent"
             rejection = ("Content-Range: \(cr) does not describe the \(expectedLength)B asked for",
                          .declinedByOrigin)
             completionHandler(.cancel)
             return
         }
-        spanStart = start
+        spanStart = span.start
+        expectedLength = span.length
+        validators = Validators(totalLength: AVIOReader.sizeFromResponse(http, requestedOffset: span.start),
+                                etag: http.value(forHTTPHeaderField: "ETag"),
+                                lastModified: http.value(forHTTPHeaderField: "Last-Modified"))
         completionHandler(.allow)
     }
 
@@ -6858,7 +7821,7 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         let outcome = self.outcome(error: error)
         onOutcome?(outcome)
         onOutcome = nil
@@ -6876,12 +7839,8 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         guard buffer.count == expectedLength else {
             return .rejected("short body: \(buffer.count)B of \(expectedLength)B", verdict: .declinedByOrigin)
         }
-        return .span(start, buffer)
+        return .span(start, buffer, validators)
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        sourceTrace.metrics(task: task, metrics: metrics)
-    }
-
 }
 
 // MARK: - C Callbacks
@@ -6945,6 +7904,9 @@ enum AVIOReaderError: Error, Equatable, CustomStringConvertible, LocalizedError 
     /// streaming buffer's hard cap, so the source was ended to keep memory bounded. The read that
     /// follows fails with EIO, and `AVIOReader.lastReadFailure` says why.
     case originIgnoresFlowControl
+    /// Shared source bytes: a side reader of a session whose origin takes one request by
+    /// contract (`heldSourceConnection`, `sequentialOrigin`) needed bytes the store does not hold.
+    case sideFetchForbidden
 
     var description: String {
         switch self {
@@ -6962,6 +7924,8 @@ enum AVIOReaderError: Error, Equatable, CustomStringConvertible, LocalizedError 
             return "The origin ignores HTTP Range requests, which a remote disc image needs"
         case .originIgnoresFlowControl:
             return "The origin kept sending after the reader paused it, past the streaming buffer's bound"
+        case .sideFetchForbidden:
+            return "A side reader needed bytes the session has not fetched, and the origin takes one request"
         }
     }
 

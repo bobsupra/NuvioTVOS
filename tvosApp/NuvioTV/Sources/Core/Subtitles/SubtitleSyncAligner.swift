@@ -58,6 +58,80 @@ struct SubtitleSyncAlignment: Equatable, Sendable {
     /// How each line moves (parts with shifts of their own), with what was noticed on the way.
     var plan: SubtitleSyncPlan? = nil
     var remarks: [SubtitleSyncRemark] = []
+    /// Composite alignment quality (0…1) used to rank alternatives and decide progressive upgrades.
+    var qualityScore: Double = 0
+}
+
+/// Summary metrics from banded cue/group dynamic-programming alignment (`1:1`, `1:2`, `2:1`, `1:3`, `3:1`, `2:2`).
+struct SubtitleSyncGroupSummary: Equatable, Sendable {
+    var matchedTarget: Int
+    var targetCoverage: Double
+    var referenceCoverage: Double
+    var averageGroupCost: Double
+    var simpleGroupRatio: Double
+    var medianResidual: Double
+    var longestTargetSkipRun: Int
+    var matchedPairs: [(targetCenter: Double, refCenter: Double)] = []
+
+    static func == (lhs: SubtitleSyncGroupSummary, rhs: SubtitleSyncGroupSummary) -> Bool {
+        lhs.matchedTarget == rhs.matchedTarget
+            && lhs.targetCoverage == rhs.targetCoverage
+            && lhs.referenceCoverage == rhs.referenceCoverage
+            && lhs.averageGroupCost == rhs.averageGroupCost
+            && lhs.simpleGroupRatio == rhs.simpleGroupRatio
+            && lhs.medianResidual == rhs.medianResidual
+            && lhs.longestTargetSkipRun == rhs.longestTargetSkipRun
+    }
+}
+
+/// Quality scoring and exceptional-match gate for progressive alternative selection.
+enum SubtitleSyncQuality {
+    static let minUpgradeGain: Double = 0.03
+    static let residualUpgradeDrop: Double = 0.15
+    static let residualUpgradeMinGain: Double = 0.015
+    static let exceptionalQuality: Double = 0.95
+    static let exceptionalCoverage: Double = 0.99
+    static let exceptionalResidual: Double = 0.12
+
+    static func score(
+        fit: SubtitleSyncFit,
+        plan: SubtitleSyncPlan,
+        group: SubtitleSyncGroupSummary? = nil
+    ) -> Double {
+        let targetCov = group?.targetCoverage ?? fit.coverage
+        let refCov = group?.referenceCoverage ?? min(1.0, fit.coverage)
+        let avgCost = group?.averageGroupCost ?? min(2.0, fit.medianError * 4.0)
+        let simpleRatio = group?.simpleGroupRatio ?? (fit.checkable > 0 ? min(1.0, Double(fit.startMatches) / Double(fit.checkable)) : 0)
+        let skipRun = min(group?.longestTargetSkipRun ?? fit.longestMiss, 8)
+        let residual = min(max(group?.medianResidual ?? fit.medianError, 0), 0.6)
+        let edits = max(0, plan.parts.count - 1)
+        let raw = 0.34 * targetCov
+            + 0.20 * refCov
+            + 0.28 / (1.0 + avgCost)
+            + 0.18 * simpleRatio
+            - 0.002 * Double(skipRun)
+            - residual / 4.0
+            - 0.020 * Double(edits)
+        return min(max(raw, 0), 1)
+    }
+
+    static func isExceptional(score: Double, fit: SubtitleSyncFit, plan: SubtitleSyncPlan) -> Bool {
+        !plan.isSplit
+            && fit.medianError <= exceptionalResidual
+            && score >= exceptionalQuality
+            && fit.coverage >= exceptionalCoverage
+    }
+
+    static func isMeaningfulUpgrade(
+        candidateScore: Double,
+        candidateResidual: Double,
+        currentScore: Double,
+        currentResidual: Double
+    ) -> Bool {
+        let gain = candidateScore - currentScore
+        if gain >= minUpgradeGain { return true }
+        return (currentResidual - candidateResidual) >= residualUpgradeDrop && gain >= residualUpgradeMinGain
+    }
 }
 
 /// Finds the mapping that lines an add-on subtitle up with a reference timeline (the subtitles
@@ -70,7 +144,11 @@ enum SubtitleSyncAligner {
     /// 1 first: it wins a tie. Then the PAL speed-up both ways, 24 against 23.976, 25 against 24.
     static let scales: [Double] = [1, 25 / 23.976, 23.976 / 25, 24 / 23.976, 23.976 / 24, 25 / 24, 24 / 25]
     static let maxOffset: Double = 300
+    static let wideMaxOffset: Double = 600
     static let binWidth: Double = 0.1
+    static let wideBinWidth: Double = 0.25
+    static let spanScaleRange: ClosedRange<Double> = 0.94...1.06
+    static let spanScaleDedup: Double = 0.00035
     static let smoothingBins = 3
     static let peaksPerScale = 3
     static let peakSeparation: Double = 1.5
@@ -107,16 +185,145 @@ enum SubtitleSyncAligner {
         let prepared = SubtitleSyncParts.Target(target)
         let lines = prepared.lines
         let referenceCues = reference.sorted { $0.start < $1.start }
-        guard lines.count >= minLines, referenceCues.count >= minLines else {
+        if lines.count < minLines {
+            // Sparse-target fallback (e.g. forced external subtitle against full dialogue reference).
+            if lines.count >= 8, referenceCues.count >= max(minLines, lines.count * 3),
+               let sparse = alignSparseTarget(lines: lines, referenceCues: referenceCues) {
+                return sparse
+            }
             return SubtitleSyncAlignment(fit: nil, verdict: .tooFewLines)
         }
+        guard referenceCues.count >= minLines else {
+            return SubtitleSyncAlignment(fit: nil, verdict: .tooFewLines)
+        }
+        let primary = alignPass(
+            prepared: prepared,
+            referenceCues: referenceCues,
+            maxOffset: maxOffset,
+            binWidth: binWidth)
+        if primary.verdict == .noMatch {
+            let wide = alignPass(
+                prepared: prepared,
+                referenceCues: referenceCues,
+                maxOffset: wideMaxOffset,
+                binWidth: wideBinWidth)
+            if wide.verdict == .confident {
+                return wide
+            }
+        }
+        return primary
+    }
+
+    /// Aligns a sparse external target (8–19 cues, e.g. forced lines) spanning a meaningful share
+    /// of a full-dialogue embedded reference (`>= 3x` cues, `>= 35%` of reference span) using strict
+    /// histogram margin and residual thresholds.
+    static func alignSparseTarget(
+        lines: [SubtitleTimingCue],
+        referenceCues: [SubtitleTimingCue]
+    ) -> SubtitleSyncAlignment? {
+        guard let tFirst = lines.first?.start, let tLast = lines.last?.end,
+              let rFirst = referenceCues.first?.start, let rLast = referenceCues.last?.end else {
+            return nil
+        }
+        let targetSpan = tLast - tFirst
+        let refSpan = rLast - rFirst
+        guard refSpan > 0, targetSpan >= 0.35 * refSpan else { return nil }
+        let starts = referenceCues.map(\.start)
+        let offsets = votedOffsets(
+            lines: lines,
+            referenceStarts: starts,
+            scale: 1,
+            maxOffset: maxOffset,
+            binWidth: 0.25)
+        guard !offsets.isEmpty else { return nil }
+        let tolerance = 0.45
+        typealias ScoredOffset = (offset: Double, hits: Int, median: Double)
+        func evalOffset(_ rawOffset: Double) -> ScoredOffset {
+            var errors: [Double] = []
+            for line in lines {
+                let mapped = line.start + rawOffset
+                if let near = nearest(starts, to: mapped) {
+                    let err = near - mapped
+                    if abs(err) <= tolerance { errors.append(err) }
+                }
+            }
+            guard !errors.isEmpty else { return (rawOffset, 0, .infinity) }
+            errors.sort()
+            let med = errors[errors.count / 2]
+            let refined = rawOffset + med
+            var refinedErrors: [Double] = []
+            for line in lines {
+                let mapped = line.start + refined
+                if let near = nearest(starts, to: mapped) {
+                    let err = near - mapped
+                    if abs(err) <= tolerance { refinedErrors.append(abs(err)) }
+                }
+            }
+            refinedErrors.sort()
+            let finalMed = refinedErrors.isEmpty ? .infinity : refinedErrors[refinedErrors.count / 2]
+            return (refined, refinedErrors.count, finalMed)
+        }
+        let scored: [ScoredOffset] = offsets.map(evalOffset).sorted { lhs, rhs in
+            if lhs.hits != rhs.hits { return lhs.hits > rhs.hits }
+            return lhs.median < rhs.median
+        }
+        guard let best = scored.first else { return nil }
+        let bestRatio = Double(best.hits) / Double(lines.count)
+        let runnerRatio = scored.count > 1 ? Double(scored[1].hits) / Double(lines.count) : 0
+        let strict = lines.count < 15
+        let minRatio = strict ? 0.88 : 0.78
+        let minMargin = strict ? 0.20 : 0.15
+        let maxMedian = strict ? 0.16 : 0.22
+        guard bestRatio >= minRatio, (bestRatio - runnerRatio) >= minMargin, best.median <= maxMedian else {
+            return nil
+        }
+        let mapping = SubtitleSyncMapping(scale: 1, offset: best.offset)
+        let plan = SubtitleSyncPlan.single(mapping, lines: lines.count)
+        let timeline = SubtitleSyncParts.Reference(referenceCues)
+        let intervals = mergedIntervals(referenceCues)
+        let fit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals, plan: plan, timeline: timeline)
+        let quality = SubtitleSyncQuality.score(fit: fit, plan: plan)
+        return SubtitleSyncAlignment(
+            fit: fit,
+            verdict: .confident,
+            plan: plan,
+            remarks: [.score(match: fit.match, chance: fit.chance)],
+            qualityScore: quality)
+    }
+
+    static func candidateScales(lines: [SubtitleTimingCue], referenceCues: [SubtitleTimingCue]) -> [Double] {
+        var result = scales
+        guard let targetFirst = lines.first?.start, let targetLast = lines.last?.end,
+              let refFirst = referenceCues.first?.start, let refLast = referenceCues.last?.end else {
+            return result
+        }
+        let targetSpan = targetLast - targetFirst
+        let refSpan = refLast - refFirst
+        guard targetSpan >= 60, refSpan >= 60 else { return result }
+        let observed = refSpan / targetSpan
+        if spanScaleRange.contains(observed),
+           !result.contains(where: { abs($0 - observed) <= spanScaleDedup }) {
+            result.append(observed)
+        }
+        return result
+    }
+
+    private static func alignPass(
+        prepared: SubtitleSyncParts.Target,
+        referenceCues: [SubtitleTimingCue],
+        maxOffset: Double,
+        binWidth: Double
+    ) -> SubtitleSyncAlignment {
+        let lines = prepared.lines
         let starts = referenceCues.map(\.start)
         let intervals = mergedIntervals(referenceCues)
         let span = lines[0].start...max(lines[lines.count - 1].end, lines[0].start + 1)
+        let scalesToTry = candidateScales(lines: lines, referenceCues: referenceCues)
 
         var fits: [SubtitleSyncFit] = []
-        for scale in scales {
-            for offset in votedOffsets(lines: lines, referenceStarts: starts, scale: scale) {
+        for scale in scalesToTry {
+            for offset in votedOffsets(lines: lines, referenceStarts: starts, scale: scale,
+                                       maxOffset: maxOffset, binWidth: binWidth) {
                 var fit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals,
                                    mapping: SubtitleSyncMapping(scale: scale, offset: offset))
                 for _ in 0..<2 where fit.startMatches > 0 && abs(fit.medianError) > 0.001 {
@@ -147,7 +354,7 @@ enum SubtitleSyncAligner {
             remarks.append(.drift(startShift: main(span.lowerBound) - span.lowerBound,
                                   endShift: main(span.upperBound) - span.upperBound))
         }
-        let plan: SubtitleSyncPlan
+        var plan: SubtitleSyncPlan
         if Double(best.startMatches) >= partsMinStartShare * Double(lines.count) {
             let outcome = SubtitleSyncParts.plan(target: prepared, reference: timeline, main: main)
             plan = outcome.plan
@@ -156,6 +363,22 @@ enum SubtitleSyncAligner {
             plan = .single(main, lines: lines.count)
             if prepared.excluded > 0, !prepared.songs.isEmpty {
                 remarks.insert(.songs(lines: prepared.excluded, songs: prepared.songs), at: 0)
+            }
+        }
+
+        // 13-probe gradual drift & piecewise cut/edit refinement for long tracks not already split.
+        if lines.count >= 400, referenceCues.count >= 400, !plan.isSplit {
+            let initialFit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals, plan: plan, timeline: timeline)
+            if let probed = probeLocalShifts(
+                lines: lines,
+                referenceCues: referenceCues,
+                starts: starts,
+                intervals: intervals,
+                timeline: timeline,
+                baseMapping: plan.main,
+                baseFit: initialFit) {
+                plan = probed.plan
+                remarks += probed.remarks
             }
         }
 
@@ -184,6 +407,23 @@ enum SubtitleSyncAligner {
         let allowedMissRun = strongOverlap ? max(maxMissRun, min(30, Int(checkable) / 30)) : maxMissRun
         let lifted = lift >= minLift || (fit.chance >= denseReferenceChance && startLift >= minStartLift)
         guard enoughLines, covered, enoughStarts, fit.longestMiss <= allowedMissRun, lifted else {
+            // Rescue heavily split/merged translations via banded cue/group DP + affine refit.
+            if Double(best.startMatches) >= 0.25 * Double(lines.count),
+               let group = alignGroups(target: lines, reference: referenceCues, mapping: plan.main),
+               group.targetCoverage >= 0.88,
+               group.averageGroupCost <= 1.25,
+               group.simpleGroupRatio >= 0.55 {
+                let refitted = refitAffine(pairs: group.matchedPairs, base: plan.main) ?? plan.main
+                let rescuedPlan = SubtitleSyncPlan.single(refitted, lines: lines.count)
+                var rescuedFit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals, plan: rescuedPlan, timeline: timeline)
+                rescuedFit.mapping = refitted
+                let rescuedLift = rescuedFit.chance > 0 ? rescuedFit.match / rescuedFit.chance : 0
+                if rescuedFit.coverage >= 0.78, rescuedLift >= minLift {
+                    let quality = SubtitleSyncQuality.score(fit: rescuedFit, plan: rescuedPlan, group: group)
+                    return SubtitleSyncAlignment(
+                        fit: rescuedFit, verdict: .confident, plan: rescuedPlan, remarks: remarks, qualityScore: quality)
+                }
+            }
             return SubtitleSyncAlignment(fit: fit, verdict: .noMatch, plan: plan, remarks: remarks)
         }
         // A rival is a different mapping that fits about as well. One that matches a part of the
@@ -198,7 +438,358 @@ enum SubtitleSyncAligner {
                 && !partRanges.contains { other.mapping.distance(to: $0.mapping, over: $0.range) <= distinctMappings }
                 && Double(other.startMatches) >= Double(best.startMatches) * rivalShare
         }
-        return SubtitleSyncAlignment(fit: fit, verdict: rival ? .ambiguous : .confident, plan: plan, remarks: remarks)
+        let verdict: SubtitleSyncVerdict = rival ? .ambiguous : .confident
+        // Fast path: skip heavy group DP on slam-dunk constant-delay matches.
+        let isFastExactMatch = verdict == .confident
+            && !plan.isSplit
+            && abs(plan.main.scale - 1.0) <= 0.0001
+            && fit.coverage >= 0.99
+            && Double(fit.startMatches) / Double(max(fit.checkable, 1)) >= 0.92
+            && fit.longestMiss <= 2
+            && fit.medianError <= 0.05
+        let groupSummary = (verdict == .confident && !plan.isSplit && !isFastExactMatch)
+            ? alignGroups(target: lines, reference: referenceCues, mapping: plan.main)
+            : nil
+        let quality = verdict == .confident ? SubtitleSyncQuality.score(fit: fit, plan: plan, group: groupSummary) : 0
+        return SubtitleSyncAlignment(fit: fit, verdict: verdict, plan: plan, remarks: remarks, qualityScore: quality)
+    }
+
+    // MARK: Banded Cue/Group DP & Affine Refit
+
+    private static let groupPatterns: [(t: Int, r: Int)] = [
+        (1, 1), (1, 2), (2, 1), (1, 3), (3, 1), (2, 2),
+    ]
+
+    /// Banded dynamic programming aligning target cues against reference cues allowing `1:1`, `1:2`,
+    /// `2:1`, `1:3`, `3:1`, and `2:2` merges/splits so differently split translations score accurately.
+    static func alignGroups(
+        target: [SubtitleTimingCue],
+        reference: [SubtitleTimingCue],
+        mapping: SubtitleSyncMapping,
+        bandRadius: Int = 28
+    ) -> SubtitleSyncGroupSummary? {
+        let n = target.count
+        let m = reference.count
+        guard n >= minLines, m >= minLines else { return nil }
+
+        let skipRefCost = 1.35
+        let skipTargetCost = 1.85
+        let groupComplexityCost = 0.10
+        let maxGroupCost = 8.0
+
+        func mappedSpan(_ i: Int, count: Int) -> (start: Double, end: Double) {
+            let s = mapping(target[i].start)
+            let e = max(mapping(target[i + count - 1].end), s + 0.05)
+            return (s, e)
+        }
+
+        func groupCost(tStart: Int, tCount: Int, rStart: Int, rCount: Int) -> Double {
+            let ts = mappedSpan(tStart, count: tCount)
+            let rs = reference[rStart].start
+            let re = max(reference[rStart + rCount - 1].end, rs + 0.05)
+            let startErr = abs(ts.start - rs) / 1.25
+            let endErr = abs(ts.end - re) / 1.25
+            let midErr = abs(((ts.start + ts.end) - (rs + re)) * 0.5) / 1.5
+            let durErr = abs((ts.end - ts.start) - (re - rs)) / 2.0
+            let complexity = (tCount == 1 && rCount == 1) ? 0 : groupComplexityCost * Double(tCount + rCount - 2)
+            return 0.34 * startErr + 0.34 * endErr + 0.18 * midErr + 0.14 * durErr + complexity
+        }
+
+        // Greedy-banded DP centered around the nearest reference index for each target cue.
+        let refStarts = reference.map(\.start)
+        var centers = [Int](repeating: 0, count: n + 1)
+        for i in 0..<n {
+            centers[i] = min(max(0, lowerBound(refStarts, mapping(target[i].start))), m)
+        }
+        centers[n] = m
+
+        var bestPrevCost = Array(repeating: [Int: Double](), count: n + 1)
+        var back = Array(repeating: [Int: (ti: Int, ri: Int, tc: Int, rc: Int)](), count: n + 1)
+        let j0Low = max(0, centers[0] - bandRadius)
+        let j0High = min(m, centers[0] + bandRadius)
+        for j in j0Low...j0High {
+            bestPrevCost[0][j] = Double(max(0, j - j0Low)) * skipRefCost
+        }
+
+        for i in 0...n {
+            let row = bestPrevCost[i]
+            guard !row.isEmpty else { continue }
+            let nextCenter = i < n ? centers[i + 1] : m
+            for (j, curCost) in row {
+                // Skip reference cue.
+                if j + 1 <= m && j + 1 <= centers[i] + bandRadius {
+                    let nc = curCost + skipRefCost
+                    if nc < (bestPrevCost[i][j + 1] ?? .infinity) {
+                        bestPrevCost[i][j + 1] = nc
+                        back[i][j + 1] = (i, j, 0, 1)
+                    }
+                }
+                // Skip target cue.
+                if i + 1 <= n && j >= nextCenter - bandRadius && j <= nextCenter + bandRadius {
+                    let nc = curCost + skipTargetCost
+                    if nc < (bestPrevCost[i + 1][j] ?? .infinity) {
+                        bestPrevCost[i + 1][j] = nc
+                        back[i + 1][j] = (i, j, 1, 0)
+                    }
+                }
+                // Match groups.
+                for pattern in groupPatterns {
+                    let ni = i + pattern.t
+                    let nj = j + pattern.r
+                    guard ni <= n, nj <= m else { continue }
+                    let niCenter = ni < n ? centers[ni] : m
+                    guard nj >= niCenter - bandRadius - 3 && nj <= niCenter + bandRadius + 3 else { continue }
+                    let gc = groupCost(tStart: i, tCount: pattern.t, rStart: j, rCount: pattern.r)
+                    guard gc <= maxGroupCost else { continue }
+                    let nc = curCost + gc
+                    if nc < (bestPrevCost[ni][nj] ?? .infinity) {
+                        bestPrevCost[ni][nj] = nc
+                        back[ni][nj] = (i, j, pattern.t, pattern.r)
+                    }
+                }
+            }
+        }
+
+        guard let endEntry = bestPrevCost[n].min(by: { $0.value < $1.value }) else { return nil }
+        var ci = n
+        var cj = endEntry.key
+        var matchedTarget = 0
+        var matchedRef = 0
+        var groupCount = 0
+        var simpleGroups = 0
+        var costSum = 0.0
+        var residuals: [Double] = []
+        var pairs: [(targetCenter: Double, refCenter: Double)] = []
+        var skipRun = 0
+        var longestSkip = 0
+
+        while ci > 0 || cj > 0 {
+            guard let step = back[ci][cj] else { break }
+            if step.tc > 0 && step.rc > 0 {
+                let cost = groupCost(tStart: step.ti, tCount: step.tc, rStart: step.ri, rCount: step.rc)
+                costSum += cost
+                groupCount += 1
+                if step.tc == 1 && step.rc == 1 { simpleGroups += 1 }
+                matchedTarget += step.tc
+                matchedRef += step.rc
+                let tMid = (target[step.ti].start + target[step.ti + step.tc - 1].end) * 0.5
+                let rMid = (reference[step.ri].start + reference[step.ri + step.rc - 1].end) * 0.5
+                residuals.append(abs(mapping(tMid) - rMid))
+                pairs.append((tMid, rMid))
+                skipRun = 0
+            } else if step.tc > 0 {
+                skipRun += step.tc
+                longestSkip = max(longestSkip, skipRun)
+            }
+            ci = step.ti
+            cj = step.ri
+        }
+        guard groupCount > 0 else { return nil }
+        residuals.sort()
+        return SubtitleSyncGroupSummary(
+            matchedTarget: matchedTarget,
+            targetCoverage: Double(matchedTarget) / Double(n),
+            referenceCoverage: Double(matchedRef) / Double(m),
+            averageGroupCost: costSum / Double(groupCount),
+            simpleGroupRatio: Double(simpleGroups) / Double(groupCount),
+            medianResidual: residuals[residuals.count / 2],
+            longestTargetSkipRun: longestSkip,
+            matchedPairs: pairs)
+    }
+
+    static func refitAffine(
+        pairs: [(targetCenter: Double, refCenter: Double)],
+        base: SubtitleSyncMapping
+    ) -> SubtitleSyncMapping? {
+        guard pairs.count >= 30 else { return nil }
+        let count = Double(pairs.count)
+        let meanX = pairs.reduce(0) { $0 + $1.targetCenter } / count
+        let meanY = pairs.reduce(0) { $0 + $1.refCenter } / count
+        let sxx = pairs.reduce(0) { $0 + ($1.targetCenter - meanX) * ($1.targetCenter - meanX) }
+        guard sxx > 0 else { return nil }
+        let slope = pairs.reduce(0) { $0 + ($1.targetCenter - meanX) * ($1.refCenter - meanY) } / sxx
+        let intercept = meanY - slope * meanX
+        guard spanScaleRange.contains(slope) else { return nil }
+        let dScale = abs(slope - base.scale)
+        let dOffset = abs(intercept - base.offset)
+        guard dScale >= 0.00015 || dOffset >= 0.15 else { return nil }
+        return SubtitleSyncMapping(scale: slope, offset: intercept)
+    }
+
+    // MARK: 13-Probe Gradual Drift & Piecewise Edit Detection
+
+    /// Fast 3-window check followed by a 13-probe scan (`±90 s`) for long tracks (`≥400` cues) to
+    /// catch gradual drift or piecewise scene cuts even without song boundaries.
+    static func probeLocalShifts(
+        lines: [SubtitleTimingCue],
+        referenceCues: [SubtitleTimingCue],
+        starts: [Double],
+        intervals: [ClosedRange<Double>],
+        timeline: SubtitleSyncParts.Reference,
+        baseMapping: SubtitleSyncMapping,
+        baseFit: SubtitleSyncFit
+    ) -> (plan: SubtitleSyncPlan, remarks: [SubtitleSyncRemark])? {
+        let minStep = 1.5
+        let looseResidual = 0.26
+        let radius = 90.0
+        let fastWindow = min(120, lines.count / 5)
+
+        func localPeak(startIndex: Int, count: Int) -> Double? {
+            let safeStart = min(max(0, startIndex), max(0, lines.count - count))
+            let slice = Array(lines[safeStart..<min(lines.count, safeStart + count)])
+            guard slice.count >= 20 else { return nil }
+            let mapped = slice.map { SubtitleTimingCue(start: baseMapping($0.start), end: baseMapping($0.end)) }
+            let binWidth = 0.1
+            let binCount = Int((2 * radius / binWidth).rounded()) + 1
+            var votes = [Int](repeating: 0, count: binCount)
+            for cue in mapped {
+                var idx = lowerBound(starts, cue.start - radius)
+                while idx < starts.count, starts[idx] <= cue.start + radius {
+                    let bin = Int(((starts[idx] - cue.start + radius) / binWidth).rounded())
+                    if bin >= 0, bin < binCount { votes[bin] += 1 }
+                    idx += 1
+                }
+            }
+            guard let peak = votes.enumerated().max(by: { $0.element < $1.element }),
+                  Double(peak.element) >= Double(mapped.count) * 0.35 else {
+                return nil
+            }
+            let shift = Double(peak.offset) * binWidth - radius
+            let hits = mapped.filter { cue in
+                nearest(starts, to: cue.start + shift).map { abs($0 - (cue.start + shift)) <= 0.3 } ?? false
+            }.count
+            return Double(hits) >= Double(mapped.count) * 0.45 ? shift : nil
+        }
+
+        let firstPeak = localPeak(startIndex: 0, count: fastWindow)
+        let middlePeak = localPeak(startIndex: (lines.count - fastWindow) / 2, count: fastWindow)
+        let lastPeak = localPeak(startIndex: lines.count - fastWindow, count: fastWindow)
+        if let f = firstPeak, let m = middlePeak, let l = lastPeak,
+           abs(f) < minStep, abs(m) < minStep, abs(l) < minStep,
+           baseFit.medianError <= looseResidual {
+            return nil
+        }
+
+        let probeCount = 13
+        let probeWindow = min(80, max(35, lines.count / 14))
+        var probes: [(startIndex: Int, endIndex: Int, shift: Double)] = []
+        for p in 0..<probeCount {
+            let startIdx = p == probeCount - 1
+                ? lines.count - probeWindow
+                : (lines.count - probeWindow) * p / (probeCount - 1)
+            if let shift = localPeak(startIndex: startIdx, count: probeWindow) {
+                probes.append((startIdx, startIdx + probeWindow, shift))
+            }
+        }
+        guard probes.count >= 4 else { return nil }
+        let hasStep = probes.contains { abs($0.shift) >= minStep }
+        let minShift = probes.map(\.shift).min() ?? 0
+        let maxShift = probes.map(\.shift).max() ?? 0
+
+        // Gradual drift check.
+        let adjacentSmooth = zip(probes, probes.dropFirst()).allSatisfy { abs($1.shift - $0.shift) <= 1.5 }
+        if adjacentSmooth,
+           probes.allSatisfy({ abs($0.shift) <= 5.0 }),
+           (maxShift - minShift) >= 0.5 {
+            let pairs = probes.map { probe -> (targetCenter: Double, refCenter: Double) in
+                let mid = (lines[probe.startIndex].start + lines[min(lines.count - 1, probe.endIndex - 1)].end) * 0.5
+                return (mid, baseMapping(mid) + probe.shift)
+            }
+            if let refitted = refitAffine(pairs: pairs, base: baseMapping) {
+                let candidatePlan = SubtitleSyncPlan.single(refitted, lines: lines.count)
+                let candidateFit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals, plan: candidatePlan, timeline: timeline)
+                if candidateFit.startMatches >= baseFit.startMatches + 8,
+                   candidateFit.coverage >= baseFit.coverage - 0.01 {
+                    let spanStart = lines[0].start
+                    let spanEnd = lines[lines.count - 1].end
+                    return (candidatePlan, [.drift(startShift: refitted(spanStart) - spanStart, endShift: refitted(spanEnd) - spanEnd)])
+                }
+            }
+        }
+
+        // Piecewise cut/edit plateau clustering (2–4 sections).
+        guard hasStep else { return nil }
+        struct Plateau {
+            var firstIndex: Int
+            var lastEndIndex: Int
+            var shifts: [Double]
+            var representative: Double {
+                let s = shifts.sorted()
+                return s[s.count / 2]
+            }
+        }
+        var plateaus: [Plateau] = []
+        for probe in probes {
+            if let last = plateaus.last, abs(probe.shift - last.representative) <= 0.65 {
+                plateaus[plateaus.count - 1].lastEndIndex = max(last.lastEndIndex, probe.endIndex)
+                plateaus[plateaus.count - 1].shifts.append(probe.shift)
+            } else {
+                plateaus.append(Plateau(firstIndex: probe.startIndex, lastEndIndex: probe.endIndex, shifts: [probe.shift]))
+            }
+        }
+        guard (2...4).contains(plateaus.count),
+              let firstRep = plateaus.first?.representative,
+              let lastRep = plateaus.last?.representative,
+              abs(firstRep - lastRep) >= minStep,
+              zip(plateaus, plateaus.dropFirst()).allSatisfy({ abs($1.representative - $0.representative) >= minStep }) else {
+            return nil
+        }
+
+        // Locate exact cut boundaries by maximizing cumulative start hits across each transition zone.
+        var parts: [SubtitleSyncPart] = []
+        var boundaryIndices = [0]
+        for k in 0..<(plateaus.count - 1) {
+            let lo = max(boundaryIndices.last! + 25, min(plateaus[k].firstIndex, lines.count - 25))
+            let hi = min(lines.count - 25, max(plateaus[k + 1].lastEndIndex, lo + 1))
+            let leftShift = plateaus[k].representative
+            let rightShift = plateaus[k + 1].representative
+            var score = 0
+            var bestScore = Int.min
+            var bestIdx = (lo + hi) / 2
+            func hitAt(_ idx: Int, shift: Double) -> Int {
+                let t = baseMapping(lines[idx].start) + shift
+                return nearest(starts, to: t).map { abs($0 - t) <= 0.35 ? 1 : 0 } ?? 0
+            }
+            for idx in lo..<hi { score += hitAt(idx, shift: rightShift) }
+            bestScore = score
+            bestIdx = lo
+            for idx in lo..<hi {
+                score += hitAt(idx, shift: leftShift) - hitAt(idx, shift: rightShift)
+                if score > bestScore {
+                    bestScore = score
+                    bestIdx = idx + 1
+                }
+            }
+            boundaryIndices.append(bestIdx)
+        }
+        boundaryIndices.append(lines.count)
+        for k in 0..<plateaus.count {
+            let startIdx = boundaryIndices[k]
+            let endIdx = boundaryIndices[k + 1]
+            let count = endIdx - startIdx
+            guard count >= 25 else { return nil }
+            let partMapping = SubtitleSyncMapping(scale: baseMapping.scale, offset: baseMapping.offset + plateaus[k].representative)
+            parts.append(SubtitleSyncPart(from: k == 0 ? 0 : lines[startIdx].start, mapping: partMapping, lines: count))
+        }
+        let candidatePlan = SubtitleSyncPlan(parts: parts)
+        let candidateFit = evaluate(lines: lines, referenceStarts: starts, intervals: intervals, plan: candidatePlan, timeline: timeline)
+        guard candidateFit.startMatches >= baseFit.startMatches + 10,
+              candidateFit.coverage >= baseFit.coverage - 0.02 else {
+            return nil
+        }
+        let mainOffset = candidatePlan.main.offset
+        let remarks: [SubtitleSyncRemark] = parts.enumerated().compactMap { index, part in
+            guard abs(part.mapping.offset - mainOffset) > 0.3 else { return nil }
+            let startTime = lines[boundaryIndices[index]].start
+            let endTime = lines[boundaryIndices[index + 1] - 1].end
+            return .part(
+                range: startTime...max(startTime, endTime),
+                lines: part.lines,
+                shift: part.mapping.offset,
+                mainShift: mainOffset,
+                evidence: .split(share: candidateFit.coverage))
+        }
+        return (candidatePlan, remarks)
     }
 
     /// The slow drift of a subtitle timed for a slightly different speed (czmask smoothDrift):
@@ -331,7 +922,13 @@ enum SubtitleSyncAligner {
     }
 
     /// The offsets most line starts vote for at `scale`, strongest first.
-    static func votedOffsets(lines: [SubtitleTimingCue], referenceStarts starts: [Double], scale: Double) -> [Double] {
+    static func votedOffsets(
+        lines: [SubtitleTimingCue],
+        referenceStarts starts: [Double],
+        scale: Double,
+        maxOffset: Double = maxOffset,
+        binWidth: Double = binWidth
+    ) -> [Double] {
         let binCount = Int((2 * maxOffset / binWidth).rounded()) + 1
         var votes = [Int](repeating: 0, count: binCount)
         for line in lines {
@@ -343,12 +940,13 @@ enum SubtitleSyncAligner {
                 index += 1
             }
         }
+        let smoothing = max(1, Int((0.3 / binWidth).rounded()))
         var smoothed = [Int](repeating: 0, count: binCount)
         var running = 0
-        for index in 0..<(binCount + smoothingBins) {
+        for index in 0..<(binCount + smoothing) {
             if index < binCount { running += votes[index] }
-            if index - 2 * smoothingBins - 1 >= 0 { running -= votes[index - 2 * smoothingBins - 1] }
-            let center = index - smoothingBins
+            if index - 2 * smoothing - 1 >= 0 { running -= votes[index - 2 * smoothing - 1] }
+            let center = index - smoothing
             if center >= 0, center < binCount { smoothed[center] = running }
         }
         var offsets: [Double] = []
@@ -479,6 +1077,12 @@ enum SubtitleSyncReference {
     /// A PGS track needs this many lines after pairing (anime-titulky: 20).
     static let minLines = 20
 
+    static let pgsSilenceBoundary: Double = 10
+    static let assBurstWindow: Double = 1.0
+    static let assBurstMinStarts = 5
+    static let assMinDuration: Double = 0.3
+    static let assMaxDuration: Double = 12.0
+
     /// The lines of an embedded track.
     static func cues(of track: MatroskaSubtitleTrack) -> [SubtitleTimingCue] {
         var events = track.events.sorted { $0.start < $1.start }
@@ -489,22 +1093,64 @@ enum SubtitleSyncReference {
         if track.isPGS {
             return pgsLines(events.map { $0.start })
         }
-        return events.enumerated().map { index, event in
+        let raw = events.enumerated().map { index, event -> (cue: SubtitleTimingCue, explicitDuration: Bool) in
             let next = index + 1 < events.count ? events[index + 1].start - event.start : estimatedTextDuration
-            let length = event.duration.flatMap { $0 > 0 ? $0 : nil } ?? min(next, estimatedTextDuration)
-            return SubtitleTimingCue(start: event.start, end: event.start + min(max(length, 0.2), maxDuration))
+            let explicit = event.duration.flatMap { $0 > 0 ? $0 : nil }
+            let length = explicit ?? min(next, estimatedTextDuration)
+            return (SubtitleTimingCue(start: event.start, end: event.start + min(max(length, 0.2), maxDuration)),
+                    explicit != nil)
         }
+        if track.isASS {
+            return indexedASSDialogueCues(raw)
+        }
+        return raw.map(\.cue)
+    }
+
+    /// Timing-only filter for embedded ASS/SSA tracks read from Matroska Cues (no text/styles):
+    /// drops explicit durations outside 0.3–12 s and karaoke/effect bursts (≥5 starts within 1 s).
+    /// Falls back to all cues when fewer than `minLines` remain.
+    static func indexedASSDialogueCues(_ items: [(cue: SubtitleTimingCue, explicitDuration: Bool)]) -> [SubtitleTimingCue] {
+        guard items.count >= minLines else { return items.map(\.cue) }
+        var kept: [SubtitleTimingCue] = []
+        kept.reserveCapacity(items.count)
+        var left = 0
+        var right = 0
+        for index in items.indices {
+            let center = items[index].cue.start
+            while left < index && center - items[left].cue.start > assBurstWindow { left += 1 }
+            while right + 1 < items.count && items[right + 1].cue.start - center <= assBurstWindow { right += 1 }
+            let duration = items[index].cue.end - center
+            if items[index].explicitDuration, !(assMinDuration...assMaxDuration).contains(duration) {
+                continue
+            }
+            if right - left + 1 < assBurstMinStarts {
+                kept.append(items[index].cue)
+            }
+        }
+        return kept.count >= minLines ? kept : items.map(\.cue)
     }
 
     /// PGS events show a picture or clear it, but not strictly in turns: a new line can replace
-    /// the last one without a clear, and a lone event often sits at 0:00. Pairing them two by two
-    /// flips at the first such event and takes the gaps between lines for lines (anime-titulky,
-    /// Ladies versus Butlers E1: 507 events, only 186 pairs). Each event gets "show" or "clear"
-    /// by a dynamic programme instead (torboxref.js pgsPairs): a shown line lasts 0.7–7 s, the
-    /// gap after a clear is short (< 0.6 s) or long, two clears in a row almost never happen,
-    /// a replacement now and then. Simulation: 92 % of starts right two by two, 97 % this way.
+    /// the last one without a clear, and a lone event often sits at 0:00. Splitting on silent gaps
+    /// > 10 s keeps any anomalous event contained to one scene, and each chunk gets "show" or
+    /// "clear" by a dynamic programme instead of naive pairwise pairing.
     static func pgsLines(_ times: [Double]) -> [SubtitleTimingCue] {
         let events = times.sorted()
+        guard events.count >= 2 else { return [] }
+        var result: [SubtitleTimingCue] = []
+        var startIndex = 0
+        for index in 1...events.count {
+            if index == events.count || events[index] - events[index - 1] > pgsSilenceBoundary {
+                if index - startIndex >= 2 {
+                    result += pgsLinesChunk(Array(events[startIndex..<index]))
+                }
+                startIndex = index
+            }
+        }
+        return result
+    }
+
+    private static func pgsLinesChunk(_ events: [Double]) -> [SubtitleTimingCue] {
         let count = events.count
         guard count >= 2 else { return [] }
         let gaps = (0..<(count - 1)).map { events[$0 + 1] - events[$0] }

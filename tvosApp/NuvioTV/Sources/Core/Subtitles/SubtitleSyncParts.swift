@@ -192,6 +192,10 @@ enum SubtitleSyncParts {
     static let minPartShare = 0.5
     static let step = 0.1
 
+    static let minSDHCuesToFilter = 10
+    static let minDialogueAfterSDH = 20
+    static let minSDHRatioToFilter = 0.05
+
     struct Interval: Equatable {
         var start: Double
         var end: Double
@@ -221,7 +225,16 @@ enum SubtitleSyncParts {
             func inSong(_ time: Double) -> Bool {
                 songs.contains { time >= $0.lowerBound - 1 && time <= $0.upperBound + 1 }
             }
-            let dialogue = cues.filter(\.isDialogue)
+            var dialogue = cues.filter(\.isDialogue)
+            // Analysis-only SDH exclusion: keep all cues when retiming, only drop pure SDH lines
+            // during alignment when they form a meaningful share and plenty of dialogue remains.
+            let sdhCount = dialogue.reduce(0) { $0 + ($1.isSDH ? 1 : 0) }
+            let remainingDialogue = dialogue.count - sdhCount
+            if sdhCount >= SubtitleSyncParts.minSDHCuesToFilter,
+               remainingDialogue >= SubtitleSyncParts.minDialogueAfterSDH,
+               Double(sdhCount) / Double(max(dialogue.count, 1)) >= SubtitleSyncParts.minSDHRatioToFilter {
+                dialogue = dialogue.filter { !$0.isSDH }
+            }
             let kept = dialogue.filter { !inSong($0.start) }.sorted { $0.start < $1.start }
             if kept.count >= 10 {
                 lines = kept

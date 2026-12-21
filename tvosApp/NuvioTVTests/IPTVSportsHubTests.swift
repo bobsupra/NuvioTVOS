@@ -1097,4 +1097,746 @@ final class IPTVSportsHubTests: XCTestCase {
         XCTAssertEqual(events.count, 2)
         XCTAssertEqual(events[0].startDate.timeIntervalSince1970 - events[1].startDate.timeIntervalSince1970, 4500, accuracy: 0.001)
     }
+
+    func testNewLeaguesBoxingSuperLigSaudiProLeagueAndMLS() throws {
+        XCTAssertEqual(IPTVSportsLeague.mls.displayName, "MLS")
+        XCTAssertEqual(IPTVSportsLeague.mls.espnPath, "soccer/usa.1")
+        XCTAssertEqual(IPTVSportsLeague.superLig.displayName, "Süper Lig")
+        XCTAssertEqual(IPTVSportsLeague.superLig.espnPath, "soccer/tur.1")
+        XCTAssertEqual(IPTVSportsLeague.saudiProLeague.displayName, "Saudi Pro League")
+        XCTAssertEqual(IPTVSportsLeague.saudiProLeague.espnPath, "soccer/ksa.1")
+        XCTAssertEqual(IPTVSportsLeague.boxing.displayName, "Boxing")
+        XCTAssertNil(IPTVSportsLeague.boxing.espnPath)
+
+        let tsdbJSON = """
+        {
+          "events": [
+            {
+              "idEvent": "2607373",
+              "strTimestamp": "2026-12-19T17:00:00",
+              "strEvent": "Anthony Cacace vs Nick Ball",
+              "dateEvent": "2026-12-19",
+              "strTime": "17:00:00",
+              "strStatus": ""
+            }
+          ]
+        }
+        """
+
+        let openBoxingJSON = """
+        [
+          {
+            "boutId": 7283,
+            "date": "2026-12-19",
+            "boxers": {
+              "boxerA": { "name": { "first": "Anthony", "last": "Cacace", "short": "Cacace" } },
+              "boxerB": { "name": { "first": "Nick", "last": "Ball", "short": "Ball" } }
+            },
+            "status": "SCHEDULED",
+            "weight": { "class": "Super Featherweight" },
+            "titles": [{ "org": { "name": { "short": "WBA Super" } } }]
+          },
+          {
+            "boutId": 7296,
+            "date": "2027-01-09",
+            "boxers": {
+              "boxerA": { "name": { "first": "Oscar", "last": "Collazo", "short": "Collazo" } },
+              "boxerB": { "name": "Joey Canoy" }
+            },
+            "status": "SCHEDULED",
+            "weight": { "class": "Minimumweight" },
+            "titles": []
+          }
+        ]
+        """
+
+        let tsdbEvents = IPTVSportsChannelMatcher.parseTheSportsDBBoxing(data: Data(tsdbJSON.utf8))
+        XCTAssertEqual(tsdbEvents.count, 1)
+        XCTAssertEqual(tsdbEvents[0].awayTeam, "Anthony Cacace")
+        XCTAssertEqual(tsdbEvents[0].homeTeam, "Nick Ball")
+        XCTAssertEqual(tsdbEvents[0].state, .upcoming)
+
+        let obEvents = IPTVSportsChannelMatcher.parseOpenBoxingScheduled(data: Data(openBoxingJSON.utf8))
+        XCTAssertEqual(obEvents.count, 2)
+        XCTAssertEqual(obEvents[0].statusText, "WBA Super · Super Featherweight")
+        XCTAssertEqual(obEvents[1].homeTeam, "Joey Canoy")
+
+        let merged = IPTVSportsChannelMatcher.mergeBoxingEvents(tsdb: tsdbEvents, openBoxing: obEvents)
+        XCTAssertEqual(merged.count, 2)
+        XCTAssertEqual(merged[0].id, "boxing:tsdb:2607373")
+        XCTAssertEqual(merged[1].id, "boxing:ob:7296")
+
+        // Boxing fighter EPG / channel matching works cleanly without conflicting combat tags.
+        let srcID = UUID()
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let boxingChannel = IPTVBaseChannel(
+            id: "dazn-box",
+            sourceID: srcID,
+            sourceName: "Boxing",
+            rawChannelID: "1",
+            name: "DAZN Boxing: Cacace vs Ball",
+            logoURL: nil,
+            group: "Boxing",
+            category: "Sports",
+            guideID: nil,
+            brandColorIndex: 0,
+            logoText: "DAZN",
+            streamURL: URL(string: "https://example.test/boxing.m3u8")
+        )
+        let matchedBoxing = IPTVSportsChannelMatcher.match(
+            events: [merged[0]],
+            channels: [boxingChannel],
+            guideByChannel: [:],
+            now: now
+        )
+        XCTAssertEqual(matchedBoxing.first?.matchedChannels.map(\.id), ["dazn-box"])
+
+        // New leagues work in IPTVSportsPreferencesStore reordering & toggling.
+        var prefs = IPTVSportsPreferences.defaults
+        while prefs.enabledRankedLeagues.first != .superLig {
+            prefs = IPTVSportsPreferencesStore.moving(.superLig, delta: -1, in: prefs)
+        }
+        XCTAssertEqual(prefs.enabledRankedLeagues.first, .superLig)
+        prefs = IPTVSportsPreferencesStore.toggling(.saudiProLeague, in: prefs)
+        XCTAssertFalse(prefs.isEnabled(.saudiProLeague))
+        XCTAssertTrue(prefs.filterBarLeagues.contains(.boxing))
+    }
+
+    func testParseESPNSummarySoccerFormationsLineupsAndCoordinates() {
+        for soccerLeague in [
+            IPTVSportsLeague.mls, .premierLeague, .championsLeague, .laLiga,
+            .serieA, .bundesliga, .superLig, .saudiProLeague
+        ] {
+            XCTAssertTrue(soccerLeague.isSoccer)
+        }
+        for nonSoccer in [
+            IPTVSportsLeague.all, .nfl, .nba, .nhl, .mlb, .ufc, .boxing, .f1, .pdcDarts
+        ] {
+            XCTAssertFalse(nonSoccer.isSoccer)
+        }
+
+        let json: [String: Any] = [
+            "rosters": [
+                [
+                    "homeAway": "away",
+                    "formation": "4-2-3-1",
+                    "team": [
+                        "displayName": "Al Nassr",
+                        "abbreviation": "NSR"
+                    ],
+                    "roster": [
+                        [
+                            "starter": true, "jersey": "24", "formationPlace": "1",
+                            "athlete": ["id": "a1", "displayName": "Bento", "shortName": "Bento"],
+                            "position": ["abbreviation": "G", "displayName": "Goalkeeper"],
+                            "stats": [["name": "saves", "value": 3]]
+                        ],
+                        [
+                            "starter": true, "jersey": "12", "formationPlace": "2",
+                            "athlete": ["id": "a2", "displayName": "Nawaf Boushal", "shortName": "N. Boushal"],
+                            "position": ["abbreviation": "RB", "displayName": "Right Back"]
+                        ],
+                        [
+                            "starter": true, "jersey": "83", "formationPlace": "3",
+                            "athlete": ["id": "a3", "displayName": "Salem Al Najdi", "shortName": "S. Al Najdi"],
+                            "position": ["abbreviation": "LB", "displayName": "Left Back"]
+                        ],
+                        [
+                            "starter": true, "jersey": "11", "formationPlace": "4",
+                            "athlete": ["id": "a4", "displayName": "Sidney Costa", "shortName": "S. Costa"],
+                            "position": ["abbreviation": "LM", "displayName": "Left Midfielder"],
+                            "stats": [["name": "totalGoals", "value": 1]]
+                        ],
+                        [
+                            "starter": true, "jersey": "3", "formationPlace": "5",
+                            "athlete": ["id": "a5", "displayName": "Mohamed Simakan", "shortName": "M. Simakan"],
+                            "position": ["abbreviation": "CD-R", "displayName": "Center Right Defender"],
+                            "plays": [["clock": ["displayValue": "8'"], "scoringPlay": true, "didScore": true, "ownGoal": false]]
+                        ],
+                        [
+                            "starter": true, "jersey": "4", "formationPlace": "6",
+                            "athlete": ["id": "a6", "displayName": "Nader Al Sharari", "shortName": "N. Al Sharari"],
+                            "position": ["abbreviation": "CD-L", "displayName": "Center Left Defender"]
+                        ],
+                        [
+                            "starter": true, "jersey": "20", "formationPlace": "7",
+                            "athlete": ["id": "a7", "displayName": "Ângelo Gabriel", "shortName": "Ângelo Gabriel"],
+                            "position": ["abbreviation": "AM-R", "displayName": "Attacking Midfielder Right"],
+                            "stats": [["name": "goalAssists", "value": 2]],
+                            "plays": [["clock": ["displayValue": "8'"], "scoringPlay": true, "didAssist": true]]
+                        ],
+                        [
+                            "starter": true, "jersey": "56", "formationPlace": "8",
+                            "athlete": ["id": "a8", "displayName": "Rakan Al Ghamdi", "shortName": "R. Al Ghamdi"],
+                            "position": ["abbreviation": "RM", "displayName": "Right Midfielder"]
+                        ],
+                        [
+                            "starter": true, "jersey": "7", "formationPlace": "9",
+                            "athlete": ["id": "a9", "displayName": "Cristiano Ronaldo", "shortName": "C. Ronaldo"],
+                            "position": ["abbreviation": "F", "displayName": "Forward"],
+                            "stats": [["name": "totalShots", "value": 4], ["name": "shotsOnTarget", "value": 2]]
+                        ],
+                        [
+                            "starter": true, "jersey": "79", "formationPlace": "10",
+                            "athlete": ["id": "a10", "displayName": "João Félix", "shortName": "J. Félix"],
+                            "position": ["abbreviation": "AM", "displayName": "Attacking Midfielder"],
+                            "subbedOut": true,
+                            "plays": [["clock": ["displayValue": "71'"], "substitution": true, "yellowCard": true]]
+                        ],
+                        [
+                            "starter": true, "jersey": "10", "formationPlace": "11",
+                            "athlete": ["id": "a11", "displayName": "Sadio Mané", "shortName": "S. Mané"],
+                            "position": ["abbreviation": "AM-L", "displayName": "Attacking Midfielder Left"]
+                        ],
+                        [
+                            "starter": false, "jersey": "29", "formationPlace": "0",
+                            "athlete": ["id": "a12", "displayName": "Abdulrahman Ghareeb", "shortName": "A. Ghareeb"],
+                            "position": ["abbreviation": "SUB", "displayName": "Substitute"],
+                            "subbedIn": true,
+                            "plays": [["clock": ["displayValue": "71'"], "substitution": true]]
+                        ],
+                        [
+                            "starter": false, "jersey": "2", "formationPlace": "0",
+                            "athlete": ["id": "a13", "displayName": "Sultan Al-Ghannam", "shortName": "S. Al-Ghannam"],
+                            "position": ["abbreviation": "SUB", "displayName": "Substitute"]
+                        ]
+                    ]
+                ],
+                [
+                    "homeAway": "home",
+                    "formation": "4-4-2",
+                    "team": [
+                        "displayName": "Al Fayha",
+                        "abbreviation": "FAY"
+                    ],
+                    "roster": [
+                        ["starter": true, "jersey": "52", "formationPlace": "1", "athlete": ["id": "h1", "displayName": "O. Mosquera", "shortName": "O. Mosquera"], "position": ["abbreviation": "G"]],
+                        ["starter": true, "jersey": "22", "formationPlace": "2", "athlete": ["id": "h2", "displayName": "M. Al Baqawi", "shortName": "M. Al Baqawi"], "position": ["abbreviation": "RB"]],
+                        ["starter": true, "jersey": "77", "formationPlace": "3", "athlete": ["id": "h3", "displayName": "R. Enad", "shortName": "R. Enad"], "position": ["abbreviation": "LB"]],
+                        ["starter": true, "jersey": "21", "formationPlace": "5", "athlete": ["id": "h5", "displayName": "Z. Al Sahafi", "shortName": "Z. Al Sahafi"], "position": ["abbreviation": "CD-R"]],
+                        ["starter": true, "jersey": "25", "formationPlace": "6", "athlete": ["id": "h6", "displayName": "O. Colley", "shortName": "O. Colley"], "position": ["abbreviation": "CD-L"]],
+                        ["starter": true, "jersey": "6", "formationPlace": "11", "athlete": ["id": "h11", "displayName": "A. Al Hussain", "shortName": "A. Al Hussain"], "position": ["abbreviation": "LM"]],
+                        ["starter": true, "jersey": "5", "formationPlace": "8", "athlete": ["id": "h8", "displayName": "Hugo Moura", "shortName": "Hugo Moura"], "position": ["abbreviation": "CM-L"]],
+                        ["starter": true, "jersey": "30", "formationPlace": "4", "athlete": ["id": "h4", "displayName": "A. Semedo", "shortName": "A. Semedo"], "position": ["abbreviation": "CM-R"]],
+                        ["starter": true, "jersey": "40", "formationPlace": "7", "athlete": ["id": "h7", "displayName": "Yago Souza", "shortName": "Yago Souza"], "position": ["abbreviation": "RM"]],
+                        ["starter": true, "jersey": "10", "formationPlace": "9", "athlete": ["id": "h9", "displayName": "F. Sakala", "shortName": "F. Sakala"], "position": ["abbreviation": "CF-L"]],
+                        ["starter": true, "jersey": "17", "formationPlace": "10", "athlete": ["id": "h10", "displayName": "Lázaro", "shortName": "Lázaro"], "position": ["abbreviation": "CF-R"]]
+                    ]
+                ]
+            ]
+        ]
+        let data = try! JSONSerialization.data(withJSONObject: json)
+
+        let summary = IPTVSportsChannelMatcher.parseESPNSummary(
+            data: data,
+            league: .saudiProLeague,
+            awayAbbrev: "NSR",
+            homeAbbrev: "FAY"
+        )
+
+        XCTAssertEqual(summary.awayFormation?.formation, "4-2-3-1")
+        XCTAssertEqual(summary.homeFormation?.formation, "4-4-2")
+        XCTAssertEqual(summary.awayFormation?.starters.count, 11)
+        XCTAssertEqual(summary.awayFormation?.substitutes.count, 2)
+        XCTAssertEqual(summary.homeFormation?.starters.count, 11)
+
+        let awayByID = Dictionary(uniqueKeysWithValues: (summary.awayFormation?.starters ?? []).map { ($0.id, $0) })
+        // Line progression in 4-2-3-1: GK < Def < Pivots (LM/RM) < AM trio < Striker
+        XCTAssertLessThan(awayByID["a1"]!.pitchX, awayByID["a3"]!.pitchX)
+        XCTAssertLessThan(awayByID["a3"]!.pitchX, awayByID["a4"]!.pitchX)
+        XCTAssertLessThan(awayByID["a4"]!.pitchX, awayByID["a10"]!.pitchX)
+        XCTAssertLessThan(awayByID["a10"]!.pitchX, awayByID["a9"]!.pitchX)
+        XCTAssertEqual(awayByID["a4"]!.pitchX, awayByID["a8"]!.pitchX, accuracy: 0.001)
+        XCTAssertEqual(awayByID["a11"]!.pitchX, awayByID["a7"]!.pitchX, accuracy: 0.001)
+
+        // Left-to-right wing ordering (LB < CD-L < CD-R < RB; AM-L < AM < AM-R)
+        XCTAssertLessThan(awayByID["a3"]!.pitchY, awayByID["a6"]!.pitchY)
+        XCTAssertLessThan(awayByID["a6"]!.pitchY, awayByID["a5"]!.pitchY)
+        XCTAssertLessThan(awayByID["a5"]!.pitchY, awayByID["a2"]!.pitchY)
+        XCTAssertLessThan(awayByID["a11"]!.pitchY, awayByID["a10"]!.pitchY)
+        XCTAssertLessThan(awayByID["a10"]!.pitchY, awayByID["a7"]!.pitchY)
+
+        // Assist does NOT inflate goalCount; didScore and totalGoals work accurately
+        XCTAssertEqual(awayByID["a5"]?.goalCount, 1)
+        XCTAssertEqual(awayByID["a7"]?.goalCount, 0)
+        XCTAssertEqual(awayByID["a7"]?.assistCount, 2)
+        XCTAssertEqual(awayByID["a10"]?.yellowCards, 1)
+        XCTAssertEqual(awayByID["a10"]?.subbedOut, true)
+        XCTAssertEqual(awayByID["a10"]?.subClock, "71'")
+
+        // Subbed-in substitute is sorted before unused bench players
+        XCTAssertEqual(summary.awayFormation?.substitutes.first?.id, "a12")
+        XCTAssertEqual(summary.awayFormation?.substitutes.first?.subbedIn, true)
+        XCTAssertEqual(summary.awayFormation?.substitutes.first?.subClock, "71'")
+
+        // Non-soccer league ignores soccer formation parsing
+        let nflSummary = IPTVSportsChannelMatcher.parseESPNSummary(
+            data: data,
+            league: .nfl,
+            awayAbbrev: "NSR",
+            homeAbbrev: "FAY"
+        )
+        XCTAssertNil(nflSummary.awayFormation)
+        XCTAssertNil(nflSummary.homeFormation)
+    }
+
+    func testCombatPromotionalArtworkAndMainEventFighterExtraction() {
+        // 1. Boxing TSDB promotional artwork extraction + OpenBoxing metadata merge
+        let tsdbBoxingJSON: [String: Any] = [
+            "events": [
+                [
+                    "idEvent": "2409001",
+                    "strEvent": "Anthony Cacace vs Nick Ball",
+                    "dateEvent": "2026-12-19",
+                    "strTimestamp": "2026-12-19T21:00:00",
+                    "strStatus": "NS",
+                    "strPoster": "https://r2.thesportsdb.com/images/media/event/poster/cacace_ball.jpg",
+                    "strThumb": "https://r2.thesportsdb.com/images/media/event/thumb/cacace_ball_thumb.jpg"
+                ]
+            ]
+        ]
+        let obBoxingJSON: [[String: Any]] = [
+            [
+                "boutId": 7283,
+                "date": "2026-12-19",
+                "status": "SCHEDULED",
+                "weight": ["class": "Super Featherweight"],
+                "titles": [["org": ["name": ["short": "WBA Super"]]]],
+                "boxers": [
+                    "boxerA": ["name": ["first": "Anthony", "last": "Cacace", "short": "Cacace"]],
+                    "boxerB": ["name": ["first": "Nick", "last": "Ball", "short": "Ball"]]
+                ]
+            ]
+        ]
+        let tsdbBoxing = IPTVSportsChannelMatcher.parseTheSportsDBBoxing(data: try! JSONSerialization.data(withJSONObject: tsdbBoxingJSON))
+        let obBoxing = IPTVSportsChannelMatcher.parseOpenBoxingScheduled(data: try! JSONSerialization.data(withJSONObject: obBoxingJSON))
+        let mergedBoxing = IPTVSportsChannelMatcher.mergeBoxingEvents(tsdb: tsdbBoxing, openBoxing: obBoxing)
+
+        XCTAssertEqual(mergedBoxing.count, 1)
+        XCTAssertEqual(mergedBoxing.first?.artworkURL?.absoluteString, "https://r2.thesportsdb.com/images/media/event/thumb/cacace_ball_thumb.jpg")
+        XCTAssertEqual(mergedBoxing.first?.statusText, "WBA Super · Super Featherweight")
+
+        // 2. UFC main event selection + athlete headshots + promo artwork enrichment
+        let ufcScoreboardJSON: [String: Any] = [
+            "events": [
+                [
+                    "id": "600062421",
+                    "name": "UFC Fight Night: Rodriguez vs. Garcia",
+                    "shortName": "UFC Fight Night",
+                    "date": "2026-12-19T23:00Z",
+                    "competitions": [
+                        [
+                            "id": "prelim-1",
+                            "type": ["abbreviation": "W Strawweight"],
+                            "broadcasts": [["names": ["ESPN+"]]],
+                            "status": ["type": ["state": "pre", "shortDetail": "Scheduled"]],
+                            "competitors": [
+                                ["id": "3102702", "order": 1, "athlete": ["fullName": "Sam Hughes", "shortName": "S. Hughes"]],
+                                ["id": "4348673", "order": 2, "athlete": ["fullName": "Karolina Kowalkiewicz", "shortName": "K. Kowalkiewicz"]]
+                            ]
+                        ],
+                        [
+                            "id": "main-1",
+                            "type": ["abbreviation": "Featherweight"],
+                            "status": ["type": ["state": "pre", "shortDetail": "Scheduled"]],
+                            "competitors": [
+                                ["id": "3023804", "order": 2, "athlete": ["displayName": "Steve Garcia", "shortName": "S. Garcia"]],
+                                ["id": "3155420", "order": 1, "athlete": ["displayName": "Yair Rodriguez", "shortName": "Y. Rodriguez"]]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        let ufcParsed = IPTVSportsChannelMatcher.parseESPNScoreboard(
+            data: try! JSONSerialization.data(withJSONObject: ufcScoreboardJSON),
+            league: .ufc
+        )
+        XCTAssertEqual(ufcParsed.count, 1)
+        XCTAssertEqual(ufcParsed.first?.homeTeam, "Steve Garcia")
+        XCTAssertEqual(ufcParsed.first?.awayTeam, "Yair Rodriguez")
+        XCTAssertEqual(ufcParsed.first?.homeLogoURL?.absoluteString, "https://a.espncdn.com/i/headshots/mma/players/full/3023804.png")
+        XCTAssertEqual(ufcParsed.first?.awayLogoURL?.absoluteString, "https://a.espncdn.com/i/headshots/mma/players/full/3155420.png")
+        XCTAssertEqual(ufcParsed.first?.broadcasts, ["ESPN+"])
+        XCTAssertEqual(ufcParsed.first?.statusText, "Featherweight")
+
+        let ufcNewsJSON: [String: Any] = [
+            "articles": [
+                [
+                    "headline": "Yair Rodriguez vs. Steve Garcia headlines UFC Fight Night",
+                    "description": "Featherweight contenders square off in main event.",
+                    "images": [
+                        ["url": "https://a.espncdn.com/photo/2026/1218/ufc_rodriguez_garcia_16x9.jpg"]
+                    ]
+                ]
+            ]
+        ]
+        let ufcEnrichedFromNews = IPTVSportsChannelMatcher.enrichUFCEvents(
+            ufcParsed,
+            tsdbData: nil,
+            newsData: try! JSONSerialization.data(withJSONObject: ufcNewsJSON)
+        )
+        XCTAssertEqual(
+            ufcEnrichedFromNews.first?.artworkURL?.absoluteString,
+            "https://a.espncdn.com/photo/2026/1218/ufc_rodriguez_garcia_16x9.jpg"
+        )
+
+        let ufcTSDBJSON: [String: Any] = [
+            "events": [
+                [
+                    "strEvent": "UFC Fight Night 296 Rodríguez vs Garcia",
+                    "dateEvent": "2026-12-19",
+                    "strThumb": "https://r2.thesportsdb.com/images/media/event/thumb/ufc_fn_296.jpg"
+                ]
+            ]
+        ]
+        let ufcEnrichedFromTSDB = IPTVSportsChannelMatcher.enrichUFCEvents(
+            ufcParsed,
+            tsdbData: try! JSONSerialization.data(withJSONObject: ufcTSDBJSON),
+            newsData: try! JSONSerialization.data(withJSONObject: ufcNewsJSON)
+        )
+        XCTAssertEqual(
+            ufcEnrichedFromTSDB.first?.artworkURL?.absoluteString,
+            "https://r2.thesportsdb.com/images/media/event/thumb/ufc_fn_296.jpg"
+        )
+    }
+
+    func testPDCDartsParsingDeduplicationAndChannelMatching() throws {
+        XCTAssertEqual(IPTVSportsLeague.pdcDarts.displayName, "PDC Darts")
+        XCTAssertNil(IPTVSportsLeague.pdcDarts.espnPath)
+        XCTAssertFalse(IPTVSportsLeague.pdcDarts.isCombat)
+        XCTAssertFalse(IPTVSportsLeague.pdcDarts.isSoccer)
+
+        // 1. Day event with session matchups in strResult (scheduled + completed)
+        let richDayJSON: [String: Any] = [
+            "events": [
+                [
+                    "idEvent": "2654327",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strLeagueBadge": "https://r2.thesportsdb.com/images/media/league/badge/pdc.png",
+                    "strEvent": "Paddy Power World Darts Championship Round 2 Day 1",
+                    "dateEvent": "2026-12-20",
+                    "strTime": "00:00:00",
+                    "strStatus": "",
+                    "strVenue": "Alexandra Palace",
+                    "strThumb": "https://r2.thesportsdb.com/images/media/event/thumb/wc_day1.jpg",
+                    "strResult": "Afternoon Session (1230 GMT)\r\n1 Man Lok Leung 3-0 Richard Veenstra (3-0, 3-1, 3-2)\r\nCor Dekker v Ian White\r\n\r\nEvening Session (1900 GMT)\r\nLuke Littler v Adam Sevada"
+                ],
+                [
+                    "idEvent": "9999999",
+                    "idLeague": "9999",
+                    "strLeague": "Other League",
+                    "strEvent": "Ignored Event",
+                    "dateEvent": "2026-12-20"
+                ]
+            ]
+        ]
+
+        // Duplicate sparse payload for the same event ID should lose to the richer payload.
+        let sparseDuplicateJSON: [String: Any] = [
+            "events": [
+                [
+                    "idEvent": "2654327",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strLeagueBadge": "https://r2.thesportsdb.com/images/media/league/badge/pdc.png",
+                    "strEvent": "Paddy Power World Darts Championship Round 2 Day 1",
+                    "dateEvent": "2026-12-20",
+                    "strTime": "00:00:00",
+                    "strStatus": "",
+                    "strResult": ""
+                ],
+                [
+                    "idEvent": "2654329",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strLeagueBadge": "https://r2.thesportsdb.com/images/media/league/badge/pdc.png",
+                    "strEvent": "Paddy Power World Darts Championship Round 2 Day 2",
+                    "dateEvent": "2026-12-21",
+                    "strTime": "00:00:00",
+                    "strStatus": "",
+                    "strVenue": "Alexandra Palace",
+                    "strResult": ""
+                ]
+            ]
+        ]
+
+        let parsed = IPTVSportsChannelMatcher.parseTheSportsDBPDCDartsPayloads([
+            try JSONSerialization.data(withJSONObject: sparseDuplicateJSON),
+            try JSONSerialization.data(withJSONObject: richDayJSON)
+        ])
+
+        XCTAssertEqual(parsed.count, 4)
+
+        let completed = try XCTUnwrap(parsed.first { $0.awayTeam == "Man Lok Leung" })
+        XCTAssertEqual(completed.state, .final)
+        XCTAssertEqual(completed.awayScore, "3")
+        XCTAssertEqual(completed.homeScore, "0")
+        XCTAssertEqual(completed.statusText, "3-0, 3-1, 3-2")
+
+        let afternoon = try XCTUnwrap(parsed.first { $0.awayTeam == "Cor Dekker" })
+        XCTAssertEqual(afternoon.state, .upcoming)
+        XCTAssertEqual(afternoon.homeTeam, "Ian White")
+        XCTAssertEqual(afternoon.statusText, "Afternoon Session")
+        XCTAssertEqual(afternoon.artworkURL?.absoluteString, "https://r2.thesportsdb.com/images/media/event/thumb/wc_day1.jpg")
+        XCTAssertEqual(afternoon.startDate, ISO8601DateFormatter().date(from: "2026-12-20T12:30:00Z"))
+
+        let evening = try XCTUnwrap(parsed.first { $0.awayTeam == "Luke Littler" })
+        XCTAssertEqual(evening.state, .upcoming)
+        XCTAssertEqual(evening.homeTeam, "Adam Sevada")
+        XCTAssertEqual(evening.statusText, "Evening Session")
+        XCTAssertEqual(evening.startDate, ISO8601DateFormatter().date(from: "2026-12-20T19:00:00Z"))
+
+        let fallbackDay = try XCTUnwrap(parsed.first { $0.id == "pdcDarts:tsdb:2654329" })
+        XCTAssertEqual(fallbackDay.state, .upcoming)
+        XCTAssertEqual(fallbackDay.awayTeam, "")
+        XCTAssertEqual(fallbackDay.homeAbbrev, "PDC")
+        XCTAssertEqual(fallbackDay.homeLogoURL?.absoluteString, "https://r2.thesportsdb.com/images/media/league/badge/pdc.png")
+        XCTAssertEqual(fallbackDay.statusText, "Alexandra Palace")
+        XCTAssertEqual(fallbackDay.startDate, ISO8601DateFormatter().date(from: "2026-12-21T12:30:00Z"))
+
+        // 2. Channel matching & conflicting sport tag isolation
+        let srcID = UUID()
+        let dartsChannel = IPTVBaseChannel(
+            id: "ch-darts", sourceID: srcID, sourceName: "UK Sports", rawChannelID: "1",
+            name: "UK: Sky Sports Darts HD", logoURL: nil, group: "Sports", category: "Sports",
+            guideID: "sky.darts", brandColorIndex: 0, logoText: "DAR",
+            streamURL: URL(string: "https://example.test/darts.m3u8")
+        )
+        let dartsNewsChannel = IPTVBaseChannel(
+            id: "ch-darts-news", sourceID: srcID, sourceName: "UK Sports", rawChannelID: "2",
+            name: "Sky Sports Darts News", logoURL: nil, group: "News", category: "News",
+            guideID: nil, brandColorIndex: 1, logoText: "NEW",
+            streamURL: URL(string: "https://example.test/news.m3u8")
+        )
+        let mainEventChannel = IPTVBaseChannel(
+            id: "ch-main", sourceID: srcID, sourceName: "UK Sports", rawChannelID: "3",
+            name: "Sky Sports Main Event HD", logoURL: nil, group: "Sports", category: "Sports",
+            guideID: "sky.main", brandColorIndex: 2, logoText: "SKM",
+            streamURL: URL(string: "https://example.test/main.m3u8")
+        )
+
+        let eveningStart = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T19:00:00Z"))
+        let day2Start = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-21T12:30:00Z"))
+        let guide: [String: [IPTVProgramme]] = [
+            "sky.darts": [
+                IPTVProgramme(
+                    channelID: "sky.darts",
+                    title: "World Darts Championship: Luke Littler vs Adam Sevada",
+                    start: eveningStart,
+                    end: eveningStart.addingTimeInterval(3600)
+                ),
+                IPTVProgramme(
+                    channelID: "sky.darts",
+                    title: "World Darts Championship Live",
+                    start: day2Start,
+                    end: day2Start.addingTimeInterval(3600)
+                )
+            ],
+            "sky.main": [
+                IPTVProgramme(
+                    channelID: "sky.main",
+                    title: "PDC Darts: World Darts Championship",
+                    start: day2Start,
+                    end: day2Start.addingTimeInterval(3600)
+                )
+            ]
+        ]
+
+        let matched = IPTVSportsChannelMatcher.match(
+            events: [evening, fallbackDay],
+            channels: [dartsChannel, dartsNewsChannel, mainEventChannel],
+            guideByChannel: guide,
+            now: eveningStart
+        )
+
+        let eveningMatch = try XCTUnwrap(matched.first { $0.event.id == evening.id })
+        XCTAssertEqual(eveningMatch.channelMatches.first?.channel.id, dartsChannel.id)
+        XCTAssertEqual(eveningMatch.channelMatches.first?.confidence, .confident)
+        XCTAssertFalse(eveningMatch.matchedChannels.contains { $0.id == dartsNewsChannel.id })
+
+        let day2Match = try XCTUnwrap(matched.first { $0.event.id == fallbackDay.id })
+        XCTAssertEqual(day2Match.channelMatches.first?.channel.id, dartsChannel.id)
+        XCTAssertEqual(day2Match.channelMatches.first?.confidence, .confident)
+        XCTAssertTrue(day2Match.channelMatches.contains { $0.channel.id == mainEventChannel.id && $0.confidence == .epg })
+
+        // Non-darts events must still reject darts-tagged channels.
+        let nflEvent = IPTVSportsEvent(
+            id: "nfl:test-darts-conflict",
+            league: .nfl,
+            name: "Away at Home",
+            shortName: "AWY @ HOM",
+            homeTeam: "Home Team",
+            awayTeam: "Away Team",
+            homeAbbrev: "HOM",
+            awayAbbrev: "AWY",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Scheduled",
+            state: .upcoming,
+            startDate: eveningStart,
+            broadcasts: ["Sky Sports"]
+        )
+        let nflMatched = IPTVSportsChannelMatcher.match(
+            events: [nflEvent],
+            channels: [dartsChannel],
+            guideByChannel: [:],
+            now: eveningStart
+        )
+        XCTAssertTrue(nflMatched.first?.matchedChannels.isEmpty == true)
+
+        // EPG discovery includes PDC/Darts programmes.
+        XCTAssertTrue(IPTVChannelFilter.isSportsEventTitle("PDC World Darts Championship"))
+        XCTAssertFalse(IPTVChannelFilter.isSportsEventTitle("Darts Highlights"))
+    }
+
+    func testPDCDartsAPIKeyStoreAndV2LivescoreMerge() throws {
+        final class InMemoryKeyStorage: IPTVPDCDartsAPIKeyStorage, @unchecked Sendable {
+            private let lock = NSLock()
+            private var values: [String: String] = [:]
+
+            func read(profileID: String) -> String? {
+                lock.withLock { values[profileID] }
+            }
+
+            func write(_ apiKey: String, profileID: String) {
+                lock.withLock { values[profileID] = apiKey }
+            }
+
+            func remove(profileID: String) {
+                lock.withLock { values.removeValue(forKey: profileID) }
+            }
+        }
+
+        let storage = InMemoryKeyStorage()
+        XCTAssertNil(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-a", storage: storage))
+
+        IPTVPDCDartsAPIKeyStore.save("  tsdb-v2-secret  ", profileID: "profile-a", storage: storage)
+        XCTAssertEqual(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-a", storage: storage), "tsdb-v2-secret")
+        XCTAssertNil(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-b", storage: storage))
+
+        // Saving whitespace removes the stored key cleanly.
+        IPTVPDCDartsAPIKeyStore.save("   ", profileID: "profile-a", storage: storage)
+        XCTAssertNil(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-a", storage: storage))
+
+        IPTVPDCDartsAPIKeyStore.save("key-1", profileID: "profile-a", storage: storage)
+        IPTVPDCDartsAPIKeyStore.remove(profileID: "profile-a", storage: storage)
+        XCTAssertNil(IPTVPDCDartsAPIKeyStore.load(profileID: "profile-a", storage: storage))
+
+        // Parse TSDB v2 livescore payload (filters strictly to PDC Darts).
+        let liveJSON: [String: Any] = [
+            "livescore": [
+                [
+                    "idEvent": "2999001",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strEvent": "Luke Littler vs Adam Sevada",
+                    "strHomeTeam": "Adam Sevada",
+                    "strAwayTeam": "Luke Littler",
+                    "intHomeScore": 1,
+                    "intAwayScore": 2,
+                    "strStatus": "Live",
+                    "strProgress": "Set 4",
+                    "dateEvent": "2026-12-20",
+                    "strEventTime": "19:00:00"
+                ],
+                [
+                    "idEvent": "2999002",
+                    "idLeague": "4554",
+                    "strLeague": "PDC Darts",
+                    "strEvent": "Michael van Gerwen vs Gerwyn Price",
+                    "strHomeTeam": "Michael van Gerwen",
+                    "strAwayTeam": "Gerwyn Price",
+                    "intHomeScore": "3",
+                    "intAwayScore": "2",
+                    "strStatus": "Live",
+                    "strProgress": "Leg 9",
+                    "dateEvent": "2026-12-20",
+                    "strEventTime": "20:15:00"
+                ],
+                [
+                    "idEvent": "8888001",
+                    "idLeague": "4328",
+                    "strLeague": "English Premier League",
+                    "strEvent": "Arsenal vs Chelsea",
+                    "intHomeScore": 1,
+                    "intAwayScore": 0,
+                    "strStatus": "Live"
+                ]
+            ]
+        ]
+
+        let liveEvents = IPTVSportsChannelMatcher.parseTheSportsDBV2PDCDartsLivescores(
+            data: try JSONSerialization.data(withJSONObject: liveJSON)
+        )
+        XCTAssertEqual(liveEvents.count, 2)
+        XCTAssertEqual(liveEvents[0].state, .live)
+        XCTAssertEqual(liveEvents[0].awayScore, "2")
+        XCTAssertEqual(liveEvents[0].homeScore, "1")
+        XCTAssertEqual(liveEvents[0].statusText, "Set 4")
+
+        // Null livescore degrades cleanly.
+        XCTAssertTrue(
+            IPTVSportsChannelMatcher.parseTheSportsDBV2PDCDartsLivescores(
+                data: Data(#"{"livescore":null}"#.utf8)
+            ).isEmpty
+        )
+
+        // Merging replaces matching scheduled card (preserving v1 artwork) and keeps unmatched live + upcoming cards.
+        let scheduledMatch = IPTVSportsEvent(
+            id: "pdcDarts:tsdb:2654327:m1",
+            league: .pdcDarts,
+            name: "Luke Littler vs Adam Sevada",
+            shortName: "Luke Littler vs Adam Sevada",
+            homeTeam: "Adam Sevada",
+            awayTeam: "Luke Littler",
+            homeAbbrev: "SEVA",
+            awayAbbrev: "LITT",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            artworkURL: URL(string: "https://r2.thesportsdb.com/images/media/event/thumb/wc_day1.jpg"),
+            statusText: "Evening Session",
+            state: .upcoming,
+            startDate: try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-20T19:00:00Z")),
+            broadcasts: []
+        )
+        let otherUpcoming = IPTVSportsEvent(
+            id: "pdcDarts:tsdb:2654329",
+            league: .pdcDarts,
+            name: "World Darts Championship Day 2",
+            shortName: "World Darts Championship Day 2",
+            homeTeam: "World Darts Championship Day 2",
+            awayTeam: "",
+            homeAbbrev: "PDC",
+            awayAbbrev: "",
+            homeScore: nil,
+            awayScore: nil,
+            homeLogoURL: nil,
+            awayLogoURL: nil,
+            statusText: "Alexandra Palace",
+            state: .upcoming,
+            startDate: try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-21T12:30:00Z")),
+            broadcasts: []
+        )
+
+        let merged = IPTVSportsChannelMatcher.mergePDCDartsEvents(
+            schedule: [scheduledMatch, otherUpcoming],
+            live: liveEvents
+        )
+        XCTAssertEqual(merged.count, 3)
+        let mergedLittler = try XCTUnwrap(merged.first { $0.awayTeam == "Luke Littler" })
+        XCTAssertEqual(mergedLittler.state, .live)
+        XCTAssertEqual(mergedLittler.awayScore, "2")
+        XCTAssertEqual(mergedLittler.homeScore, "1")
+        XCTAssertEqual(mergedLittler.statusText, "Set 4")
+        XCTAssertEqual(mergedLittler.artworkURL?.absoluteString, "https://r2.thesportsdb.com/images/media/event/thumb/wc_day1.jpg")
+        XCTAssertTrue(merged.contains { $0.homeTeam == "Michael van Gerwen" && $0.state == .live })
+        XCTAssertTrue(merged.contains { $0.id == otherUpcoming.id && $0.state == .upcoming })
+    }
 }

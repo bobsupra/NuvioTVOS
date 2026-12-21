@@ -405,10 +405,16 @@ struct PluginSettingField: Identifiable, Equatable {
     /// The value used until the user picks one (`String` or `Bool`).
     let defaultText: String?
     let defaultBool: Bool?
+    /// A select or toggle with `refreshOnChange: true`: changing it asks the plugin for its form
+    /// again, with the form's values (saved or not), for a form that depends on it (how many
+    /// custom indexers to show, say). Other apps ignore the key.
+    var refreshOnChange = false
 
     static func parseLayout(_ value: Any) -> [PluginSettingField] {
         guard let items = value as? [Any] else { return [] }
-        return items.enumerated().compactMap { index, raw in
+        // An info row's id comes from its text, so it stays when a form shows more fields above it.
+        var infoIDs: [String: Int] = [:]
+        return items.compactMap { raw in
             guard let item = raw as? [String: Any] else { return nil }
             let type = (item["type"] as? String)?.lowercased() ?? "info"
             let key = (item["key"] as? String) ?? ""
@@ -439,14 +445,27 @@ struct PluginSettingField: Identifiable, Equatable {
             }
             if kind != .info, key.isEmpty { return nil }
             let defaultIsBool = defaultValue.map(PluginJSON.isBoolean) ?? false
+            var id = key
+            if key.isEmpty {
+                let base = "info-" + (label.isEmpty ? String((description ?? "").prefix(40)) : label)
+                let count = infoIDs[base, default: 0] + 1
+                infoIDs[base] = count
+                id = count == 1 ? base : "\(base)-\(count)"
+            }
+            let refreshes: Bool
+            switch kind {
+            case .select, .toggle: refreshes = (item["refreshOnChange"] as? Bool) == true
+            default: refreshes = false
+            }
             return PluginSettingField(
-                id: key.isEmpty ? "info-\(index)" : key,
+                id: id,
                 key: key,
                 label: label,
                 description: description,
                 kind: kind,
                 defaultText: defaultIsBool ? nil : defaultValue.flatMap(PluginJSON.text),
-                defaultBool: defaultIsBool ? (defaultValue as? Bool) : nil
+                defaultBool: defaultIsBool ? (defaultValue as? Bool) : nil,
+                refreshOnChange: refreshes
             )
         }
     }

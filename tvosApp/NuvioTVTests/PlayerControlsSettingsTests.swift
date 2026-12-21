@@ -33,6 +33,7 @@ private final class PlayerControlsTestEngine: PlaybackEngineControlling {
     var isPlayerEnded = false
     var isAtEndOfFile = false
     var hasCoherentTimeSample = false
+    var isConfirmedVODPlaylist = false
     var hasFirstFrameReadyForDisplay = false
     var durationMs: Int64 = 0
     var positionMs: Int64 = 0
@@ -170,6 +171,13 @@ final class PlayerAudioProcessingTests: XCTestCase {
         model.pollForTesting(using: controller)
         XCTAssertFalse(model.supportsAudioProcessing)
         XCTAssertEqual(controller.audioProcessingCalls.count, 1)
+    }
+
+    @MainActor
+    func testTransientAudioShapingCapabilityIsNarrowAndExcludesRemoteBypass() {
+        XCTAssertTrue(AetherPlaybackController.supportsAudioProcessing(route: .none, backendAvailable: false, shapingRebuildInFlight: true))
+        XCTAssertFalse(AetherPlaybackController.supportsAudioProcessing(route: .none, backendAvailable: false, shapingRebuildInFlight: false))
+        XCTAssertFalse(AetherPlaybackController.supportsAudioProcessing(route: .remoteBypass, backendAvailable: false, shapingRebuildInFlight: true))
     }
 }
 
@@ -362,6 +370,28 @@ final class ActionPlaybackSessionTests: XCTestCase {
         engine.hasCoherentTimeSample = true
         model.pollForTesting(using: engine)
         XCTAssertFalse(model.isLiveStream, "A coherent finite timeline may resolve the removed hint")
+    }
+
+    @MainActor
+    func testConfirmedVODPlaylistClearsHeuristicLiveSportModeButNotExplicitChannel() throws {
+        let recapURL = try XCTUnwrap(URL(string: "https://cdn.example.test/recap/playlist.m3u8"))
+        let sportRecap = NuvioMeta(id: "sf:finished-match", name: "Full Match Replay", type: "sport")
+        let sportModel = makeModel(playbackMeta: sportRecap, playbackURL: recapURL, resumeFrom: nil)
+        defer { sportModel.shutdown() }
+        XCTAssertTrue(sportModel.isLiveStream)
+
+        let vodEngine = sample(duration: 5_400_000, position: 0)
+        vodEngine.hasCoherentTimeSample = true
+        vodEngine.isConfirmedVODPlaylist = true
+        sportModel.pollForTesting(using: vodEngine)
+        XCTAssertFalse(sportModel.isLiveStream, "A finished VOD HLS playlist must leave live mode for sports replays")
+
+        let channel = NuvioMeta(id: "channel:sports", name: "Sports TV", type: "channel")
+        let channelModel = makeModel(playbackMeta: channel, playbackURL: recapURL, resumeFrom: nil)
+        defer { channelModel.shutdown() }
+        XCTAssertTrue(channelModel.isLiveStream)
+        channelModel.pollForTesting(using: vodEngine)
+        XCTAssertTrue(channelModel.isLiveStream, "An explicit live channel must stay in live mode")
     }
 
     @MainActor
@@ -1195,6 +1225,14 @@ final class PlayerControlsSettingsTests: XCTestCase {
         }
         XCTAssertEqual(forward, 37.5)
         XCTAssertEqual(backward, -37.5)
+    }
+
+    func testSiriPauseIntentResolvesOnlyWhenHeldAtmosPauseMeansResume() {
+        XCTAssertEqual(PlayerRemoteIntent.pause.resolvingPauseAsPlay(true), .play)
+        XCTAssertEqual(PlayerRemoteIntent.pause.resolvingPauseAsPlay(false), .pause)
+        for intent: PlayerRemoteIntent in [.play, .toggle, .position(12), .skip(-10)] {
+            XCTAssertEqual(intent.resolvingPauseAsPlay(true), intent)
+        }
     }
 
     func testSiriSkipIntervalRejectsNegativeAndNonFiniteValues() {
@@ -3975,12 +4013,24 @@ final class ExternalPlayerTests: XCTestCase {
         XCTAssertFalse(ExternalPlayerReturn.consumeRecentReturn(now: opened, defaults: defaults))
     }
 
-    /// With Nuvio Branding on, the built-in player shows the chosen Nuvio icon.
+    /// The built-in player shows the icon chosen under App Icon, whatever Nuvio Branding is.
     func testEveryNuvioAppIconHasABuiltInPlayerTile() {
         for icon in NuvioAppIcon.allCases {
             let name = ExternalPlayer.builtInIconAssetName(for: icon)
             XCTAssertNotNil(UIImage(named: name), name)
         }
+        XCTAssertEqual(ExternalPlayer.builtInIconAssetName(for: .classic), "player_nuvio")
+        XCTAssertEqual(ExternalPlayer.builtInIconAssetName(for: .liquidGlass), "player_nuvio_liquidglass")
+
+        let defaults = UserDefaults.standard
+        let saved = (defaults.object(forKey: NuvioBranding.key), defaults.object(forKey: NuvioBranding.appIconKey))
+        defer {
+            defaults.set(saved.0, forKey: NuvioBranding.key)
+            defaults.set(saved.1, forKey: NuvioBranding.appIconKey)
+        }
+        defaults.set(false, forKey: NuvioBranding.key)
+        defaults.set(NuvioAppIcon.emerald.rawValue, forKey: NuvioBranding.appIconKey)
+        XCTAssertEqual(ExternalPlayer.builtIn.iconAssetName, "player_nuvio_emerald")
     }
 
     func testSubtitleMenuFormatterExternalLabels() {
@@ -4837,6 +4887,38 @@ final class PlayerQuickMenuPanelTests: XCTestCase {
         XCTAssertFalse(audio.content.items.isEmpty)
         XCTAssertEqual(speed.content.items.count, PlaybackSpeed.allCases.count)
         XCTAssertEqual(engine.content.items.count, 2)
+    }
+
+    func testDialogueRowsStayOpenAndUpdateSelectionAcrossModes() throws {
+        var selected: EnhanceDialogueMode = .off
+        var dismissed = false
+        var backed = false
+        func snapshot() -> PlayerQuickMenuSnapshot {
+            let dialogue = PlayerControls.dialogueMenuItems(selectedMode: selected) { selected = $0 }
+            return PlayerQuickMenuSnapshot(
+                content: PlayerQuickMenuContent(pageID: "audio.dialogue", header: "Enhance Dialogue",
+                                                items: dialogue.items, canPopBack: true,
+                                                initialFocusID: "audio.dialogue.\(selected.rawValue)"),
+                actions: dialogue.actions
+            )
+        }
+        let list = PlayerQuickMenuListView(snapshot: snapshot())
+        list.onRequestDismiss = { dismissed = true }
+        list.onMenuBack = { backed = true }
+        for mode in [EnhanceDialogueMode.boost, .enhance, .off] {
+            let button = try XCTUnwrap(list.rowButtons.first { $0.row.id == "audio.dialogue.\(mode.rawValue)" })
+            let row = button.row
+            XCTAssertFalse(row.closesMenu)
+            button.onTap?()
+            XCTAssertEqual(selected, mode)
+            XCTAssertFalse(dismissed)
+            list.update(with: snapshot())
+            let refreshed = try XCTUnwrap(list.rowButtons.first { $0.row.id == "audio.dialogue.\(mode.rawValue)" })
+            XCTAssertTrue(refreshed.row.isSelected)
+            XCTAssertTrue(list.preferredFocusEnvironments.first === refreshed)
+        }
+        XCTAssertTrue(list.handleMenuPress())
+        XCTAssertTrue(backed)
     }
 
     @MainActor

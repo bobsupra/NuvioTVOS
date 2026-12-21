@@ -290,7 +290,6 @@ public struct LibraryView: View {
     /// Card to actively re-focus after a full-screen overlay returns.
     @State private var overlayRestoreItemID: String?
     @State private var overlayRestoreGeneration = 0
-    @State private var showingRecap = false
     @Environment(\.isEnabled) private var isEnabled
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
@@ -345,18 +344,9 @@ public struct LibraryView: View {
             Color.nuvioBackground(amoled: amoled, body: bodyColor).ignoresSafeArea()
 
             VStack(alignment: .leading, spacing: 24) {
-                HStack(alignment: .center, spacing: 20) {
-                    Text(L10n.string("library_title", fallback: "Library"))
-                        .font(.system(size: 46, weight: .bold))
-                        .foregroundColor(.white)
-
-                    Spacer()
-
-                    LibraryRecapBannerButton(year: YearRecapBuilder.defaultTargetYear()) {
-                        showingRecap = true
-                    }
-                    .disabled(overlayRestoreItemID != nil || overlayRestoreCloudItemID != nil)
-                }
+                Text(L10n.string("library_title", fallback: "Library"))
+                    .font(.system(size: 46, weight: .bold))
+                    .foregroundColor(.white)
 
                 // Source switch: Saved | Cloud | Servers
                 if availableSourceModes.count > 1 {
@@ -419,6 +409,25 @@ public struct LibraryView: View {
                                     menuItem(
                                         viewModel.typeLabel(type),
                                         selected: viewModel.contentTypeFilter == type
+                                    )
+                                }
+                            }
+                        }
+
+                        FilterMenu(
+                            label: "\(L10n.string("library_filter_status", fallback: "Status")): \(viewModel.statusFilter?.localizedTitle ?? L10n.string("library_type_all", fallback: "All"))"
+                        ) {
+                            Button { viewModel.statusFilter = nil } label: {
+                                menuItem(
+                                    L10n.string("library_type_all", fallback: "All"),
+                                    selected: viewModel.statusFilter == nil
+                                )
+                            }
+                            ForEach(LibraryListStatus.allCases) { status in
+                                Button { viewModel.statusFilter = status } label: {
+                                    menuItem(
+                                        status.localizedTitle,
+                                        selected: viewModel.statusFilter == status
                                     )
                                 }
                             }
@@ -601,11 +610,6 @@ public struct LibraryView: View {
                 sourceMode = .saved
             }
         }
-        #if os(tvOS)
-        .fullScreenCover(isPresented: $showingRecap) {
-            YearRecapView(accentColor: AppFocusOutline.color, profileId: LibraryStore.activeProfileId)
-        }
-        #endif
     }
 
     // MARK: - Servers tab
@@ -695,7 +699,7 @@ public struct LibraryView: View {
                             .foregroundColor(.white.opacity(0.85))
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: LibraryGridMetrics.posterGap) {
+                        LazyVGrid(columns: gridColumns, alignment: .center, spacing: LibraryGridMetrics.posterGap) {
                             ForEach(group.items, id: \.id) { meta in
                                 LibraryItemButton(
                                     item: LibraryStoreItem(meta: meta, addedAt: .distantPast).stremioMeta,
@@ -814,7 +818,7 @@ public struct LibraryView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
-                        LazyVGrid(columns: gridColumns, alignment: .leading, spacing: LibraryGridMetrics.posterGap) {
+                        LazyVGrid(columns: gridColumns, alignment: .center, spacing: LibraryGridMetrics.posterGap) {
                             ForEach(viewModel.sortedAndGroupedItems[group] ?? [], id: \.id) { item in
                                 LibraryItemButton(
                                     item: item,
@@ -846,6 +850,18 @@ public struct LibraryView: View {
                                     (overlayRestoreItemID != nil && overlayRestoreItemID != item.id)
                                         || !watchedContextIsCurrent
                                 )
+                                .contextMenu {
+                                    ForEach(LibraryListStatus.available(for: item.contentType)) { status in
+                                        Button {
+                                            viewModel.setStatus(status, for: item)
+                                        } label: {
+                                            Label(
+                                                status.localizedTitle,
+                                                systemImage: viewModel.status(for: item) == status ? "checkmark" : status.symbolName
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1375,56 +1391,5 @@ struct SourceModeChip: View {
         .focusEffectDisabledIfAvailable()
         .scaleEffect(focused ? 1.05 : 1.0)
         .animation(.easeOut(duration: 0.14), value: focused)
-    }
-}
-
-private struct LibraryRecapBannerButton: View {
-    let year: Int
-    let action: () -> Void
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: "sparkles.tv.fill")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundColor(focused ? .black : Color(red: 0.56, green: 0.72, blue: 1.0))
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(String(format: L10n.string("recap_banner_title", fallback: "%d Recap"), year))
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(focused ? .black : .white)
-                    Text(L10n.string("recap_banner_subtitle", fallback: "Movies, Series & Live TV"))
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(focused ? .black.opacity(0.72) : .white.opacity(0.68))
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 12)
-            .background(
-                Capsule()
-                    .fill(
-                        focused
-                            ? AnyShapeStyle(Color.white)
-                            : AnyShapeStyle(LinearGradient(
-                                colors: [
-                                    Color(red: 0.35, green: 0.45, blue: 1.0).opacity(0.28),
-                                    Color(red: 0.72, green: 0.32, blue: 0.96).opacity(0.24)
-                                ],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            ))
-                    )
-            )
-            .overlay(
-                Capsule()
-                    .strokeBorder(focused ? AppFocusOutline.color : Color.white.opacity(0.20), lineWidth: focused ? AppFocusOutline.width : 1)
-            )
-            .scaleEffect(focused ? 1.05 : 1.0)
-            .animation(.easeOut(duration: 0.14), value: focused)
-        }
-        .buttonStyle(PosterCardButtonStyle())
-        .focused($focused)
-        .focusEffectDisabledIfAvailable()
     }
 }

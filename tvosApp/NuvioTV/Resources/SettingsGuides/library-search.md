@@ -10,12 +10,12 @@ Where: Library in the sidebar. Three tabs:
 - **Servers**: the titles synced from your own servers (Plex, Jellyfin, Emby, SMB), by library. The tab shows only when a server has synced titles.
 
 Filters along the top:
-- Saved: **Sort** (Date Added, Title, Year), **Group** (None, Type), **Content** (All, Movies, Series), **Genre**, **Source**.
+- Saved: **Sort** (Date Added, Title, Year), **Group** (None, Type), **Content** (All, Movies, Series), **Status** (All, Watching, Plan to Watch, On Hold, Completed, Dropped), **Genre**, **Source**. Hold Select on a saved item to change its watch status.
 - Servers: **Sort** (Title, Newest), the server or library (**Select provider**), **Movies** or **Series** (**Select type**).
 "No matching titles": "Try changing or clearing your filters."
 
 ## Year Recap
-At the top of the Library: the year's **Recap** ("Movies, Series & Live TV"), your year in review in slides:
+Open **Watch Recap** in Settings › Account & Profiles for your year in review in slides:
 - **Total watch time** across movies, episodes and Live TV.
 - **#1 Series of the Year** and **#1 Movie of the Year**, with how many shows, episodes and movies you watched.
 - **Your Top Genres**, **Live TV & Broadcasts** (top channels, categories and programmes).

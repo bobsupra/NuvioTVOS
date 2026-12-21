@@ -48,6 +48,7 @@ There's no media server to ask, so Nuvio reads the file names and looks each tit
 2. Connection: [Name](setting:smb_display_name;group=smb_connection;page=;editor=jellyfin_edit_server;focus=jellyfin_group_title), [Server URL](setting:jellyfin_server_url;group=smb_connection;page=;editor=jellyfin_edit_server;focus=jellyfin_group_title) (e.g. http://192.168.1.10:8096).
 3. Authentication: [Sign-in Method](setting:smb_auth_mode;group=smb_authentication;page=;editor=jellyfin_edit_server;focus=jellyfin_group_title): an [API Key](setting:jellyfin_api_key;group=smb_authentication;page=;editor=jellyfin_edit_server;focus=jellyfin_group_title) (Jellyfin Dashboard › API Keys) avoids typing a password with the remote, or [Username](setting:smb_username;group=smb_authentication;page=;editor=jellyfin_edit_server;focus=jellyfin_group_title) and [Password](setting:smb_password;group=smb_authentication;page=;editor=jellyfin_edit_server;focus=jellyfin_group_title).
 4. Library Sync: choose the **Libraries** to sync and **Start Sync**. [Sync Automatically](setting:jellyfin_sync_automatically;group=jellyfin_sync_group_title;page=;editor=jellyfin_edit_server;focus=jellyfin_group_title) refreshes them when Nuvio starts and when you come back to it after a few hours.
+5. [Show on Home](setting:jellyfin_show_on_home;group=jellyfin_group_title) (on): your Jellyfin and Emby libraries as rows on Home. One switch covers both, and their streams keep working when it's off.
 
 Titles are matched by the IMDb and TMDB ids Jellyfin's own metadata gives them, so they join the same titles from your add-ons. Files play directly from the server (no conversion), so the Apple TV's player must handle the file itself, which it does for nearly everything.
 
@@ -55,7 +56,7 @@ Titles are matched by the IMDb and TMDB ids Jellyfin's own metadata gives them, 
 
 ![Settings › Integrations › Emby › Add Server](images/integrations-emby-add-server.jpg)
 
-The same as Jellyfin, in its own **Emby** group: [Add Server](setting:jellyfin_add_server;group=emby_group_title), the server's URL, and your Emby username and password or an API key. Emby titles show on Home and in the stream list as Emby.
+The same as Jellyfin, in its own **Emby** group: [Add Server](setting:jellyfin_add_server;group=emby_group_title), the server's URL, and your Emby username and password or an API key. [Show on Home](setting:jellyfin_show_on_home;group=emby_group_title) (on) is shared with Jellyfin and toggles both servers' Home rows. Emby titles show on Home and in the stream list as Emby.
 
 Jellyfin and Emby are read-only: Nuvio plays their files, but doesn't send your progress or watched state back to the server. Your progress is kept by Nuvio (and your trackers) as for any other stream.
 
@@ -95,6 +96,14 @@ A library too large to sync shows **Too large to sync** / **Found per Title**: i
 
 ### Syncing
 Plex syncs when Nuvio comes back to the foreground (at most every 15 minutes) and, when it's more than 5 minutes old, as a stream list opens. Libraries that couldn't sync keep the titles from their last sync (**Not Synced**).
+
+## Only your libraries on Home
+Home starts with your add-ons' catalog rows (Popular, Featured and so on) next to your server's rows. To see only what's on your servers:
+
+1. Turn off [Show Add-on Catalogs](setting:home_addon_catalogs_visible) in Settings › Layout & Discovery › Home Catalogs.
+2. Home keeps Continue Watching, Upcoming, Today, your SMB, Jellyfin, Emby and Plex rows, Live TV and your collections. With the hero on, it picks its titles from those rows.
+
+Your add-ons stay installed: Search, Details and the stream list use them as before. Turn the switch back on and the catalog rows return in the order you had.
 
 ## Away from home
 The Apple TV reaches the server over the network you give it. For SMB and Jellyfin/Emby that's normally your home network (an IP address or a .local name). For a server elsewhere, use an address that works from the Apple TV (a public URL, or a VPN on your router). Plex tries every address the server publishes; "No address for this server answered" means none of them was reachable.

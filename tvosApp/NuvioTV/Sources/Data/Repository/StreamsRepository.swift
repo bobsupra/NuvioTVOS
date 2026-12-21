@@ -35,6 +35,7 @@ final class StreamsRepository: ObservableObject {
     private var activeRequestKey: String?
     private var activeAddonManifestURLs: [URL]?
     private var activeProfileID: String?
+    private var activeRequestTimedOut = false
     nonisolated(unsafe) private var profileChangeObserver: NSObjectProtocol?
     /// Counts discovery runs, so work left over from an earlier run of the
     /// same request key can't change a newer one.
@@ -70,6 +71,7 @@ final class StreamsRepository: ObservableObject {
         activeRequestKey = nil
         activeAddonManifestURLs = nil
         activeProfileID = nil
+        activeRequestTimedOut = false
         runExternalSubtitles = nil
         discoveryRun &+= 1
         state = StreamsDiscoveryState()
@@ -355,6 +357,7 @@ final class StreamsRepository: ObservableObject {
     /// request that hasn't really finished. Its groups still arriving aren't shown.
     func forgetUnfinishedRequest() {
         activeRequestKey = nil
+        activeRequestTimedOut = false
     }
 
     func load(
@@ -391,6 +394,7 @@ final class StreamsRepository: ObservableObject {
         activeRequestKey = key
         activeAddonManifestURLs = addonManifestURLs
         activeProfileID = currentProfileID
+        activeRequestTimedOut = false
         state = StreamsDiscoveryState(
             requestKey: key,
             revision: state.revision &+ 1,
@@ -421,21 +425,64 @@ final class StreamsRepository: ObservableObject {
         load(type: type, videoId: videoId, season: season, episode: episode, forceRefresh: true)
     }
 
+    /// Action for `collectStreams` when inspecting a previously timed-out in-flight request.
+    nonisolated enum StaleRequestAction: Equatable {
+        case reuseCurrent
+        case returnExistingPlayable
+        case forceRefresh
+    }
+
+    nonisolated static func staleRequestAction(
+        requestMatchesKey: Bool,
+        isAnyLoading: Bool,
+        hasTimedOut: Bool,
+        hasPlayableStream: Bool,
+        forceRefresh: Bool
+    ) -> StaleRequestAction {
+        guard !forceRefresh, requestMatchesKey, isAnyLoading, hasTimedOut else {
+            return .reuseCurrent
+        }
+        return hasPlayableStream ? .returnExistingPlayable : .forceRefresh
+    }
+
+    nonisolated static func hasPlayableStream(in streams: [NuvioStream]) -> Bool {
+        streams.contains { !$0.isNotPlayable && ($0.url != nil || $0.infoHash != nil) }
+    }
+
     /// One-shot collect for player source switching / next-episode resolve.
     /// Reuses an in-flight or completed request for the same key.
+    /// When `earlyMatch` returns true for the accumulated streams, returns immediately
+    /// instead of waiting for the playable grace period or slower add-ons.
     func collectStreams(
         type: String,
         videoId: String,
         season: Int? = nil,
         episode: Int? = nil,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        earlyMatch: (([NuvioStream]) -> Bool)? = nil
     ) async -> [NuvioStream] {
         let se = (season == nil && episode == nil)
             ? Self.seasonEpisode(fromVideoId: videoId)
             : (season, episode)
         let key = Self.requestKey(type: type, videoId: videoId, season: se.0, episode: se.1)
+        let existingSnapshot = state
+        let staleAction = Self.staleRequestAction(
+            requestMatchesKey: existingSnapshot.requestKey == key && activeRequestKey == key,
+            isAnyLoading: existingSnapshot.isAnyLoading,
+            hasTimedOut: activeRequestTimedOut,
+            hasPlayableStream: Self.hasPlayableStream(in: existingSnapshot.allStreams),
+            forceRefresh: forceRefresh
+        )
+        if staleAction == .returnExistingPlayable {
+            print("[StreamsRepo] Returning \(existingSnapshot.allStreams.count) streams immediately for previously timed-out key=\(key).")
+            return existingSnapshot.allStreams
+        }
 
-        load(type: type, videoId: videoId, season: se.0, episode: se.1, forceRefresh: forceRefresh)
+        let effectiveForceRefresh = forceRefresh || staleAction == .forceRefresh
+        if staleAction == .forceRefresh {
+            print("[StreamsRepo] Forcing refresh for previously timed-out empty key=\(key).")
+        }
+        load(type: type, videoId: videoId, season: se.0, episode: se.1, forceRefresh: effectiveForceRefresh)
 
         var firstPlayableTime: Date?
         let playableGracePeriod: TimeInterval = 2.5
@@ -450,7 +497,12 @@ final class StreamsRepository: ObservableObject {
                     return snapshot.allStreams
                 }
 
-                let hasPlayable = snapshot.allStreams.contains { !$0.isNotPlayable && ($0.url != nil || $0.infoHash != nil) }
+                if let earlyMatch, earlyMatch(snapshot.allStreams) {
+                    print("[StreamsRepo] Early return for key=\(key) with \(snapshot.allStreams.count) streams (preferred match arrived).")
+                    return snapshot.allStreams
+                }
+
+                let hasPlayable = Self.hasPlayableStream(in: snapshot.allStreams)
                 if hasPlayable {
                     if firstPlayableTime == nil {
                         firstPlayableTime = Date()
@@ -461,6 +513,9 @@ final class StreamsRepository: ObservableObject {
                 }
             }
             if Date().timeIntervalSince(startTime) >= maxWaitTimeout {
+                if snapshot.requestKey == key && snapshot.isAnyLoading {
+                    activeRequestTimedOut = true
+                }
                 print("[StreamsRepo] Max wait timeout reached for key=\(key) (\(snapshot.allStreams.count) streams).")
                 return snapshot.requestKey == key ? snapshot.allStreams : []
             }
@@ -611,8 +666,9 @@ final class StreamsRepository: ObservableObject {
         // AIOStreams is still starting: its group waits for it.
         let startingAIO = AIOStreamsHost.startingAddonURL(besides: enabledURLs) != nil
         // Plugin scrapers run beside the add-ons, one group each (Android parity); an AniList
-        // title is asked by its IMDb id, as add-ons that don't take anilist: ids are.
-        let pluginVideoId = await Self.pluginVideoId(for: videoId)
+        // title is asked by its IMDb id, as add-ons that don't take anilist: ids are, and so is
+        // an anime id no integration converts, when a plugin is on to ask.
+        let pluginVideoId = await Self.pluginVideoId(for: videoId, hasPlugins: !PluginStreamDiscovery.targets(type: type).isEmpty)
         guard !Task.isCancelled else { return }
         let pluginTargets = PluginStreamDiscovery.targets(type: type, videoID: pluginVideoId)
 
@@ -835,6 +891,9 @@ final class StreamsRepository: ObservableObject {
     private func publish(groups: [AddonStreamGroup], requestKey: String, forceLoading: Bool) {
         let groupLoading = groups.contains(where: \.isLoading)
         let anyLoading = forceLoading || groupLoading
+        if !anyLoading && activeRequestKey == requestKey {
+            activeRequestTimedOut = false
+        }
         let emptyReason: StreamsEmptyStateReason? = {
             if anyLoading { return nil }
             if groups.contains(where: { !$0.streams.isEmpty }) { return nil }
@@ -906,12 +965,18 @@ final class StreamsRepository: ObservableObject {
     }
 
     /// The id plugins are asked by: the title's own; an AniList title's IMDb id (plugins take
-    /// IMDb and TMDB ids), as add-ons that don't take anilist: ids are asked by it; or the IMDb
-    /// id of a title whose id has an add-on's prefix.
-    nonisolated static func pluginVideoId(for videoId: String) async -> String {
+    /// IMDb and TMDB ids), as add-ons that don't take anilist: ids are asked by it; the IMDb id
+    /// of an anime id no anime integration converts (the Kitsu add-on's titles: Usenet Direct
+    /// searches by IMDb), when there are plugins to ask; or the IMDb id of a title whose id has
+    /// an add-on's prefix.
+    nonisolated static func pluginVideoId(for videoId: String, hasPlugins: Bool = true) async -> String {
         if let imdbID = imdbRequestID(forAddonPrefixed: videoId) { return imdbID }
-        guard AniListMetaBuilder.isAniListID(videoId) || AnimeSource.isOtherSourceTitle(videoId) else { return videoId }
-        return await AniListStreamIds.alternatives(for: videoId).first { $0.hasPrefix("tt") } ?? videoId
+        if AniListMetaBuilder.isAniListID(videoId) || AnimeSource.isOtherSourceTitle(videoId),
+           let converted = await AniListStreamIds.alternatives(for: videoId).first(where: { $0.hasPrefix("tt") }) {
+            return converted
+        }
+        guard hasPlugins else { return videoId }
+        return await AniListStreamIds.pluginIMDbID(for: videoId) ?? videoId
     }
 
     /// The converted ids of an AniList title for the AIOStreams addon

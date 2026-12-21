@@ -64,10 +64,10 @@ Watch up to 4 channels at once. Hold Select on a channel and **Add to Multiview*
 - Back asks whether to exit Multiview.
 
 ## Sports Hub
-Live and upcoming games with scores, matched to your channels, so you can find where a game is on. Leagues: NFL, NBA, NHL, MLB, MLS, Premier League, Champions League (UCL), LaLiga, Serie A, Bundesliga, UFC and F1 (scores from ESPN).
+Live and upcoming games with scores, matched to your channels, so you can find where a game is on. Leagues: NFL, NBA, NHL, MLB, MLS, Premier League, Champions League (UCL), LaLiga, Serie A, Bundesliga, Süper Lig, Saudi Pro League, UFC, Boxing, F1, and PDC Darts.
 - **Live Games**, **Upcoming Games**, **On Your Sports Channels Now**; **Live Only** narrows it down.
 - A game shows the channel it's on in your sources; **Play** opens it, **Find channel** searches your channels. Team stats and play-by-play appear once the game is underway.
-- Live TV › Settings › **Sports Hub**: turn off the sports you don't watch and rank your favourites (**Reset sports order** puts them back).
+- **Customize** (inside Sports Hub): turn off the sports you don't watch and rank your favourites (**Reset sports order** puts them back). You can also add your own **TheSportsDB v2 API key** here to enable live scores for PDC Darts.
 - "No matched channel in your Live TV sources": the broadcaster is known, but none of your channels has that name.
 
 ## Problems

@@ -10,6 +10,9 @@ struct SubtitleTimingCue: Equatable, Sendable {
     var end: Double
     var isDialogue: Bool = true
     var isSongLike: Bool = false
+    /// Pure SDH sound/music cue (e.g. `[door slams]`, `(sighs)`, `♪ music ♪`). Filtered for
+    /// alignment only when a meaningful share of dialogue cues are SDH; kept in retimed output.
+    var isSDH: Bool = false
 }
 
 enum SubtitleTextFormat: String, Sendable {
@@ -157,14 +160,82 @@ enum SubtitleTiming {
             }
     }
 
+    /// Cue timing paired with its raw text, used by `WordAnchorMatcher` for ASR word-level sync.
+    static func textCues(in text: String, format: SubtitleTextFormat) -> [(start: Double, end: Double, text: String)] {
+        var out: [(start: Double, end: Double, text: String)] = []
+        switch format {
+        case .srt, .vtt:
+            let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            var index = 0
+            while index < lines.count {
+                let string = String(lines[index])
+                index += 1
+                guard string.contains("-->") else { continue }
+                let range = NSRange(string.startIndex..., in: string)
+                guard let match = arrowLine.firstMatch(in: string, range: range),
+                      let startRange = Range(match.range(at: 1), in: string),
+                      let endRange = Range(match.range(at: 2), in: string),
+                      let start = arrowTime(String(string[startRange])),
+                      let end = arrowTime(String(string[endRange])),
+                      end > start, start >= 0 else { continue }
+                var bodyLines: [String] = []
+                while index < lines.count {
+                    let bodyLine = String(lines[index]).trimmingCharacters(in: .whitespaces)
+                    if bodyLine.isEmpty || bodyLine.contains("-->") { break }
+                    bodyLines.append(bodyLine)
+                    index += 1
+                }
+                let cueText = bodyLines.joined(separator: " ")
+                if !cueText.isEmpty, !isPureSDHCueText(cueText) {
+                    out.append((start: start, end: end, text: cueText))
+                }
+            }
+        case .ass:
+            var layout = ASSEventLayout()
+            var inEvents = false
+            for rawLine in text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                if line.hasPrefix("[") {
+                    inEvents = line.lowercased() == "[events]"
+                    continue
+                }
+                guard inEvents else { continue }
+                if line.lowercased().hasPrefix("format:") {
+                    layout = ASSEventLayout(formatLine: line) ?? ASSEventLayout()
+                    continue
+                }
+                guard line.hasPrefix("Dialogue:") else { continue }
+                let fields = assFields(of: line, layout: layout)
+                guard fields.count == layout.fieldCount,
+                      let start = assTime(fields[layout.start]),
+                      let end = assTime(fields[layout.end]),
+                      end > start, start >= 0 else { continue }
+                let style = layout.style >= 0 ? fields[layout.style] : ""
+                let body = fields[layout.text]
+                guard !isSongLike(style: style, text: body), isDialogue(style: style, text: body) else { continue }
+                let visible = body
+                    .replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+                    .replacingOccurrences(of: #"\\[Nnh]"#, with: " ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespaces)
+                if !visible.isEmpty, !isPureSDHCueText(visible) {
+                    out.append((start: start, end: end, text: visible))
+                }
+            }
+        }
+        return out.sorted { $0.start < $1.start }
+    }
+
     /// `00:01:02,345 --> 00:01:04,000` (SRT) and `01:02.345 --> 01:04.000` (WebVTT).
     static let arrowLine = try! NSRegularExpression(
         pattern: #"((?:\d+:)?\d{1,2}:\d{2}[,.]\d{1,3})\s*-->\s*((?:\d+:)?\d{1,2}:\d{2}[,.]\d{1,3})"#)
 
     private static func arrowCues(in text: String) -> [SubtitleTimingCue] {
         var cues: [SubtitleTimingCue] = []
-        for line in text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
-            let string = String(line)
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        var index = 0
+        while index < lines.count {
+            let string = String(lines[index])
+            index += 1
             guard string.contains("-->") else { continue }
             let range = NSRange(string.startIndex..., in: string)
             guard let match = arrowLine.firstMatch(in: string, range: range),
@@ -172,7 +243,16 @@ enum SubtitleTiming {
                   let endRange = Range(match.range(at: 2), in: string),
                   let start = arrowTime(String(string[startRange])),
                   let end = arrowTime(String(string[endRange])) else { continue }
-            cues.append(SubtitleTimingCue(start: start, end: end))
+            var cueLines: [String] = []
+            while index < lines.count {
+                let bodyLine = String(lines[index]).trimmingCharacters(in: .whitespaces)
+                if bodyLine.isEmpty { break }
+                if bodyLine.contains("-->") { break }
+                cueLines.append(bodyLine)
+                index += 1
+            }
+            let cueText = cueLines.joined(separator: "\n")
+            cues.append(SubtitleTimingCue(start: start, end: end, isSDH: isPureSDHCueText(cueText)))
         }
         return cues
     }
@@ -193,6 +273,8 @@ enum SubtitleTiming {
         var start = 1
         var end = 2
         var style = 3
+        var name = 4
+        var effect = 8
         var text = 9
 
         init() {}
@@ -210,7 +292,94 @@ enum SubtitleTiming {
             self.end = end
             self.text = text
             style = names.firstIndex(of: "style") ?? -1
+            name = names.firstIndex(of: "name") ?? names.firstIndex(of: "actor") ?? -1
+            effect = names.firstIndex(of: "effect") ?? -1
         }
+    }
+
+    private struct ASSStyleLayout {
+        var name = -1
+        var alignment = -1
+
+        init?(formatLine: String) {
+            guard let colon = formatLine.firstIndex(of: ":") else { return nil }
+            let names = formatLine[formatLine.index(after: colon)...]
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+            guard let name = names.firstIndex(of: "name") else { return nil }
+            self.name = name
+            alignment = names.firstIndex(of: "alignment") ?? -1
+        }
+    }
+
+    static let dialogueStyleName = try! NSRegularExpression(
+        pattern: #"(?:^|[^a-z])(?:default|main|dialog|dialogue|dial|italics?|flashback|thoughts?|internal|narrat\w*|overlap|top|alt|sub|subs|subtitles?)(?:$|[^a-z])"#,
+        options: [.caseInsensitive])
+
+    /// True when every non-blank line of `text` (after stripping ASS override tags and basic HTML
+    /// tags) is purely a sound/music description (`[...]`, `(...)`, `♪...♪`, or music symbols only).
+    static func isPureSDHCueText(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let stripped = text
+            .replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"<[^>]*>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\\[Nn]"#, with: "\n", options: .regularExpression)
+            .replacingOccurrences(of: #"\\h"#, with: " ", options: .regularExpression)
+        var nonBlankLines = 0
+        for rawLine in stripped.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            nonBlankLines += 1
+            if !isPureSDHLine(line) { return false }
+        }
+        return nonBlankLines > 0
+    }
+
+    private static func isPureSDHLine(_ raw: String) -> Bool {
+        let chars = Array(raw)
+        var s = 0
+        let e = chars.count
+        if s < e && (chars[s] == "-" || chars[s] == "\u{2013}" || chars[s] == "\u{2014}") {
+            s += 1
+            while s < e && chars[s].isWhitespace { s += 1 }
+        }
+        guard s < e else { return false }
+        func isMusic(_ ch: Character) -> Bool {
+            guard let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1 else { return false }
+            return scalar.value >= 0x2669 && scalar.value <= 0x266C
+        }
+        var hasMusic = false
+        var hasLetterOrDigit = false
+        for i in s..<e {
+            if isMusic(chars[i]) { hasMusic = true }
+            else if chars[i].isLetter || chars[i].isNumber { hasLetterOrDigit = true }
+        }
+        if (hasMusic && !hasLetterOrDigit) || (e - s >= 2 && isMusic(chars[s]) && isMusic(chars[e - 1])) {
+            return true
+        }
+        var cursor = s
+        var foundGroup = false
+        while cursor < e {
+            let ch = chars[cursor]
+            if ch == "[" || ch == "(" {
+                let close: Character = ch == "[" ? "]" : ")"
+                var depth = 1
+                var j = cursor + 1
+                while j < e && depth > 0 {
+                    if chars[j] == ch { depth += 1 }
+                    else if chars[j] == close { depth -= 1 }
+                    j += 1
+                }
+                if depth != 0 { return false }
+                foundGroup = true
+                cursor = j
+            } else if ch.isWhitespace || ",.:;-".contains(ch) || isMusic(ch) {
+                cursor += 1
+            } else {
+                return false
+            }
+        }
+        return foundGroup
     }
 
     /// Styles of signs, songs, karaoke and typesetting, by the names fansubs give them.
@@ -234,12 +403,33 @@ enum SubtitleTiming {
 
     private static func assCues(in text: String) -> [SubtitleTimingCue] {
         var layout = ASSEventLayout()
+        var styleLayout: ASSStyleLayout?
+        var middleAlignedStyles = Set<String>()
         var inEvents = false
+        var inStyles = false
         var cues: [SubtitleTimingCue] = []
         for rawLine in text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("[") {
-                inEvents = line.lowercased() == "[events]"
+                let section = line.lowercased()
+                inEvents = section == "[events]"
+                inStyles = section == "[v4+ styles]" || section == "[v4 styles]"
+                continue
+            }
+            if inStyles {
+                let lower = line.lowercased()
+                if lower.hasPrefix("format:") {
+                    styleLayout = ASSStyleLayout(formatLine: line)
+                } else if lower.hasPrefix("style:"), let styleLayout, styleLayout.name >= 0, styleLayout.alignment >= 0,
+                          let colon = line.firstIndex(of: ":") {
+                    let fields = line[line.index(after: colon)...]
+                        .split(separator: ",", omittingEmptySubsequences: false)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                    if styleLayout.name < fields.count, styleLayout.alignment < fields.count,
+                       let alignment = Int(fields[styleLayout.alignment]), (4...6).contains(alignment) {
+                        middleAlignedStyles.insert(fields[styleLayout.name].lowercased())
+                    }
+                }
                 continue
             }
             guard inEvents else { continue }
@@ -253,12 +443,25 @@ enum SubtitleTiming {
                   let start = assTime(fields[layout.start]),
                   let end = assTime(fields[layout.end]) else { continue }
             let style = layout.style >= 0 ? fields[layout.style] : ""
+            let actor = layout.name >= 0 ? fields[layout.name].trimmingCharacters(in: .whitespaces) : ""
+            let effect = layout.effect >= 0 ? fields[layout.effect].trimmingCharacters(in: .whitespaces) : ""
             let body = fields[layout.text]
             let songLike = isSongLike(style: style, text: body)
+            let isMidAlignedNonDialogue = middleAlignedStyles.contains(style.lowercased())
+                && dialogueStyleName.firstMatch(in: style, range: NSRange(style.startIndex..., in: style)) == nil
+            let isNonDialogueActor = !actor.isEmpty
+                && dialogueStyleName.firstMatch(in: actor, range: NSRange(actor.startIndex..., in: actor)) == nil
+                && nonDialogueStyle.firstMatch(in: actor, range: NSRange(actor.startIndex..., in: actor)) != nil
+            let dialogue = !songLike
+                && effect.isEmpty
+                && !isMidAlignedNonDialogue
+                && !isNonDialogueActor
+                && isDialogue(style: style, text: body)
             cues.append(SubtitleTimingCue(
                 start: start, end: end,
-                isDialogue: !songLike && isDialogue(style: style, text: body),
-                isSongLike: songLike))
+                isDialogue: dialogue,
+                isSongLike: songLike,
+                isSDH: isPureSDHCueText(body)))
         }
         return cues
     }

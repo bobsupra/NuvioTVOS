@@ -428,12 +428,10 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
     static var settingsOptions: [String] { allCases.map(\.rawValue) }
 
     /// The player's app icon in Images.xcassets. The built-in player shows
-    /// Nuvio's Home Screen icon: the chosen Nuvio icon with Nuvio Branding on,
-    /// the app's own icon with it off.
+    /// Nuvio's Home Screen icon, the one chosen under App Icon.
     var iconAssetName: String {
         switch self {
         case .builtIn:
-            guard NuvioBranding.isOn else { return "player_nuvio" }
             return Self.builtInIconAssetName(for: NuvioBranding.appIcon)
         case .infuse: return "player_infuse"
         case .nativePlayer: return "player_nativeplayer"
@@ -445,10 +443,11 @@ enum ExternalPlayer: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The built-in player's icon tile for a Nuvio app icon, such as
-    /// `player_nuvio_arcticblue` for Arctic Blue.
+    /// The built-in player's icon tile for an app icon, such as
+    /// `player_nuvio_arcticblue` for Arctic Blue. The app's own icon is `player_nuvio`.
     static func builtInIconAssetName(for icon: NuvioAppIcon) -> String {
-        "player_nuvio_" + icon.rawValue.replacingOccurrences(of: "_", with: "")
+        if icon == .classic { return "player_nuvio" }
+        return "player_nuvio_" + icon.rawValue.replacingOccurrences(of: "_", with: "")
     }
 
     /// A URL scheme the player's app registers, used to check whether the app
@@ -835,7 +834,7 @@ extension ExternalPlaybackCallback {
     private static let overrunAllowance: Double = 120
     /// A position this close to where the player was asked to start means it
     /// closed before anything played.
-    private static let startTolerance: Double = 2
+    static let startTolerance: Double = 2
 
     /// Reads the link. `listedDuration` is the title's listed runtime, or the
     /// length Plex has for a Plex stream, and `startPosition` where the player
@@ -889,6 +888,146 @@ extension ExternalPlaybackCallback {
     }
 }
 
+enum ExternalPlaybackCallbackOutcome: Equatable {
+    case ignored
+    case progress
+    case complete
+}
+
+/// Separates a callback's measured media timeline from the normalized values
+/// used only when a player supplies a percentage without a duration.
+struct ExternalPlaybackCallbackDecision: Equatable {
+    let outcome: ExternalPlaybackCallbackOutcome
+    /// Position and duration suitable for local persistence. Duration stays nil
+    /// when the player did not provide or imply one.
+    let position: Double?
+    let duration: Double?
+    /// Position and duration for provider scrobbles. A duration of 100 is used
+    /// only here when the player supplied a percentage without a timeline.
+    let providerPosition: Double?
+    let providerDuration: Double?
+    let shouldSaveNuvioSync: Bool
+    let shouldReportRemoteProgress: Bool
+    let shouldNotifyRemoteCheckpoint: Bool
+
+    private static let maxPositionOnlySeconds: Double = 24 * 60 * 60
+
+    static func resolve(
+        report: ExternalPlaybackReport?,
+        positionOnlySeconds: Double?,
+        startPosition: Double?,
+        completionFraction: Double,
+        selectedSource: TraktWatchProgressSource,
+        scrobbleSources: [TraktWatchProgressSource],
+        shouldSaveNuvioSync: Bool
+    ) -> ExternalPlaybackCallbackDecision {
+        func ignored() -> ExternalPlaybackCallbackDecision {
+            ExternalPlaybackCallbackDecision(
+                outcome: .ignored,
+                position: nil,
+                duration: nil,
+                providerPosition: nil,
+                providerDuration: nil,
+                shouldSaveNuvioSync: false,
+                shouldReportRemoteProgress: false,
+                shouldNotifyRemoteCheckpoint: false
+            )
+        }
+
+        guard completionFraction.isFinite, (0...1).contains(completionFraction) else {
+            return ignored()
+        }
+
+        if let report {
+            guard report.progress.isFinite,
+                  report.progress > 0,
+                  report.progress <= 1,
+                  !report.isAtStart else {
+                return ignored()
+            }
+
+            let duration = report.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+            let position = report.position.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                ?? duration.map { $0 * report.progress }
+            let cutoff = duration.map {
+                max(0.80, completionFraction - 120 / $0)
+            } ?? completionFraction
+            let outcome: ExternalPlaybackCallbackOutcome = report.progress >= cutoff ? .complete : .progress
+            let providerDuration = duration ?? 100
+            let providerPosition = outcome == .complete
+                ? providerDuration
+                : (duration.map { position ?? $0 * report.progress } ?? (100 * report.progress))
+            let hasScrobbleTargets = !scrobbleSources.isEmpty
+
+            return ExternalPlaybackCallbackDecision(
+                outcome: outcome,
+                position: position,
+                duration: duration,
+                providerPosition: providerPosition,
+                providerDuration: providerDuration,
+                shouldSaveNuvioSync: shouldSaveNuvioSync,
+                shouldReportRemoteProgress: outcome == .progress && hasScrobbleTargets,
+                shouldNotifyRemoteCheckpoint: outcome == .progress
+                    && hasScrobbleTargets
+                    && selectedSource != .nuvioSync
+            )
+        }
+
+        guard let position = positionOnlySeconds,
+              position.isFinite,
+              position > ExternalPlaybackCallback.startTolerance,
+              position <= Self.maxPositionOnlySeconds,
+              abs(position - (startPosition ?? 0)) > ExternalPlaybackCallback.startTolerance else {
+            return ignored()
+        }
+
+        return ExternalPlaybackCallbackDecision(
+            outcome: .progress,
+            position: position,
+            duration: nil,
+            providerPosition: nil,
+            providerDuration: nil,
+            shouldSaveNuvioSync: shouldSaveNuvioSync,
+            shouldReportRemoteProgress: false,
+            shouldNotifyRemoteCheckpoint: false
+        )
+    }
+}
+
+enum ExternalPlaybackDuration {
+    static func resolve(
+        player: ExternalPlayer,
+        plexDuration: Double?,
+        listedDuration: Double?,
+        meta: NuvioMeta,
+        season: Int?,
+        episode: Int?,
+        ledgerRecord: WatchProgressRecord?
+    ) -> Double? {
+        if let plexDuration, plexDuration.isFinite, plexDuration > 0 {
+            return plexDuration
+        }
+        if let listedDuration, listedDuration.isFinite, listedDuration > 0 {
+            return listedDuration
+        }
+        guard player == .infuse,
+              !meta.isSeries || (season != nil && episode != nil),
+              let ledgerRecord,
+              ledgerRecord.duration.isFinite,
+              ledgerRecord.duration > 0 else {
+            return nil
+        }
+
+        if meta.isSeries {
+            guard ledgerRecord.season == season,
+                  ledgerRecord.episode == episode else { return nil }
+        } else {
+            guard !ledgerRecord.isEpisode else { return nil }
+        }
+        return ledgerRecord.duration
+    }
+}
+
 /// Minimal durable state for one in-flight Infuse handoff. A single slot is
 /// intentional: a second handoff supersedes the first and callback IDs prevent
 /// stale callbacks from consuming the new session.
@@ -905,31 +1044,53 @@ struct ExternalPlaybackSession: Codable, Equatable {
     var startPosition: Double? = nil
 }
 
-/// Choose Profile on Return doesn't ask on the first return within `window`
-/// of Nuvio opening an external player: that return continues the same
-/// viewing. The time is kept in the standard defaults, so it also counts when
-/// tvOS closed Nuvio while the player was up.
+/// Choose Profile on Return and the profile PIN check don't ask on the first
+/// return within `window` of Nuvio opening an external player: that return
+/// continues the same viewing. The time and profile ID are kept in the standard
+/// defaults, so it also counts when tvOS closed Nuvio while the player was up.
 enum ExternalPlayerReturn {
     static let key = "nuvio.tv.device.externalPlayerOpenedAt"
+    static let profileIDKey = "nuvio.tv.device.externalPlayerProfileID"
     /// Long enough for a long film. A return later than this asks again.
     static let window: TimeInterval = 6 * 60 * 60
 
-    static func markOpened(at date: Date = Date(), defaults: UserDefaults = .standard) {
+    static func markOpened(
+        at date: Date = Date(),
+        profileID: String? = nil,
+        defaults: UserDefaults = .standard
+    ) {
         defaults.set(date, forKey: key)
+        if let profileID {
+            defaults.set(profileID, forKey: profileIDKey)
+        } else {
+            defaults.removeObject(forKey: profileIDKey)
+        }
     }
 
-    /// Forgets the time, for a player that didn't open after all.
+    /// Forgets the return marker, for a player that didn't open after all.
     static func clear(defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key)
+        defaults.removeObject(forKey: profileIDKey)
     }
 
-    /// Whether this return follows an external player Nuvio opened within
-    /// `window`. Only the first return after opening one counts.
-    static func consumeRecentReturn(now: Date = Date(), defaults: UserDefaults = .standard) -> Bool {
+    /// Whether this return follows an external player Nuvio opened for the same
+    /// profile within `window`. Only the first return after opening one counts.
+    /// Markers written without a profile ID (e.g. older builds or legacy callers)
+    /// match any profile until consumed.
+    static func consumeRecentReturn(
+        now: Date = Date(),
+        profileID: String? = nil,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
         guard let opened = defaults.object(forKey: key) as? Date else { return false }
+        let storedProfileID = defaults.string(forKey: profileIDKey)
         clear(defaults: defaults)
         let elapsed = now.timeIntervalSince(opened)
-        return elapsed >= 0 && elapsed < window
+        guard elapsed >= 0 && elapsed < window else { return false }
+        if let storedProfileID {
+            return storedProfileID == profileID
+        }
+        return true
     }
 }
 

@@ -456,6 +456,10 @@ struct NativeSearchView: View {
                                       !discoverOverlayTransitionActive else { return }
                                 showKeyboard()
                             },
+                            isKeyboardCollapsed: !searchPresented,
+                            onOpenKeyboard: {
+                                showKeyboard()
+                            },
                             parentTransitionActive: $discoverOverlayTransitionActive
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -674,6 +678,13 @@ struct NativeSearchView: View {
     private func handleExitCommand() {
         if suppressOverlayDismissalExit {
             suppressOverlayDismissalExit = false
+            return
+        }
+        if effectiveLayoutMode == .linear,
+           !searchPresented,
+           visibleResults.isEmpty || focusedResultID == visibleResults.first?.id {
+            transferFirstRowFocusToKeyboard()
+            clearRecentFocused = false
             return
         }
         returnToResultsTop()
@@ -988,7 +999,7 @@ struct NativeSearchView: View {
                     .frame(height: 1)
                     .id("native-search-results-top")
 
-                LazyVGrid(columns: cols, alignment: .leading, spacing: NativeSearchGridMetrics.linearPosterGap) {
+                LazyVGrid(columns: cols, alignment: .center, spacing: NativeSearchGridMetrics.linearPosterGap) {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         PosterGridCard(
                             meta: item,
@@ -1056,6 +1067,9 @@ struct NativeSearchView: View {
                             .onAppear { updateNativeGridColumnCount(for: geometry.size.width) }
                             .onChange(of: geometry.size.width) { _, width in
                                 updateNativeGridColumnCount(for: width)
+                            }
+                            .onChange(of: cardSizeScale) { _, _ in
+                                updateNativeGridColumnCount(for: geometry.size.width)
                             }
                     }
                 }
@@ -1306,7 +1320,11 @@ struct NativeSearchKeyboardHost: View {
             height: bodyHeight,
             alignment: .top
         )
+        // Clip vertically to collapse the keyboard without slicing focused edge keys
+        // (globe / backspace) that scale slightly past the horizontal safe area.
+        .padding(.horizontal, 80)
         .clipped()
+        .padding(.horizontal, -80)
         .disabled(isDisabled)
         .animation(.easeInOut(duration: 0.22), value: isPresented)
     }

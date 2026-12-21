@@ -79,7 +79,7 @@
    "kind": "toggle",
    "pages": [],
    "subtitle": "profile_select_on_return_subtitle",
-   "subtitleText": "Ask who's watching whenever Nuvio returns from the background",
+   "subtitleText": "Ask who's watching each time Nuvio opens or returns, instead of opening the last profile",
    "title": "profile_select_on_return",
    "titleText": "Choose Profile on Return"
   },
@@ -126,7 +126,7 @@
    "kind": "toggle",
    "pages": [],
    "subtitle": "tvos_account_icloud_sync_subtitle",
-   "subtitleText": "Sync themes, layout, player preferences, and integration keys across Apple TVs on this iCloud account",
+   "subtitleText": "Sync themes, layout, and player preferences across Apple TVs on this iCloud account",
    "title": "tvos_account_icloud_sync",
    "titleText": "iCloud Settings Sync"
   },
@@ -182,6 +182,52 @@
    "subtitleText": "Connect a Nuvio account to sync profiles, add-ons, and progress",
    "title": "tvos_account_sign_in",
    "titleText": "Sign In"
+  },
+  {
+   "category": "Appearance",
+   "group": "settings_experience_mode_title",
+   "groupText": "Experience & Setup",
+   "keywords": [
+    "simple",
+    "basic",
+    "advanced",
+    "beginner",
+    "minimal",
+    "mode"
+   ],
+   "kind": "toggle",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "settings_essential_mode_subtitle",
+   "subtitleText": "Hide layout customization, plugins, detailed playback tuning, and advanced diagnostics.",
+   "title": "settings_essential_mode_title",
+   "titleText": "Essential Mode",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.appearance.essentialModeEnabled"
+  },
+  {
+   "category": "Appearance",
+   "group": "settings_experience_mode_title",
+   "groupText": "Experience & Setup",
+   "keywords": [
+    "qr",
+    "backup",
+    "export",
+    "import",
+    "json",
+    "phone",
+    "addons",
+    "template",
+    "templates",
+    "debrid template",
+    "stream template"
+   ],
+   "kind": "action",
+   "pages": [],
+   "subtitle": "settings_phone_setup_subtitle",
+   "subtitleText": "Back up or restore settings JSON and add Stremio add-ons from your phone.",
+   "title": "settings_phone_setup_title",
+   "titleText": "Set Up From Phone (QR)"
   },
   {
    "category": "Appearance",
@@ -354,8 +400,8 @@
   },
   {
    "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
    "keywords": [
     "rail",
     "dock",
@@ -373,39 +419,33 @@
   },
   {
    "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
-   "kind": "toggle",
-   "pages": [],
-   "quickToggle": true,
-   "subtitle": "appearance_cw_perish_animation_subtitle",
-   "subtitleText": "Dissolve a card into drifting particles when removing it from Continue Watching",
-   "title": "appearance_cw_perish_animation",
-   "titleText": "Continue Watching Perish Animation",
-   "valueDefault": false,
-   "valueKey": "nuvio.tv.settings.appearance.continueWatchingPerishAnimation"
-  },
-  {
-   "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
    "keywords": [
-    "app icon",
     "launch screen",
     "splash",
     "logo"
    ],
    "kind": "toggle",
    "pages": [],
-   "subtitle": "tvos_settings_nuvio_branding_subtitle",
-   "subtitleText": "The Nuvio app icon, launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV.",
+   "subtitle": "tvos_settings_nuvio_branding_look_subtitle",
+   "subtitleText": "The Nuvio launch banner, sign-in screen and profile loading screen, as on Android TV. Kept on this Apple TV.",
    "title": "tvos_settings_nuvio_branding",
    "titleText": "Nuvio Branding"
   },
   {
    "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
+   "keywords": [
+    "christmas",
+    "santa",
+    "hat",
+    "snow",
+    "holiday",
+    "winter",
+    "festive"
+   ],
    "kind": "toggle",
    "pages": [],
    "subtitle": "tvos_settings_seasonal_effects_subtitle",
@@ -415,8 +455,18 @@
   },
   {
    "category": "Appearance",
-   "group": "appearance_nuvio_android_tv_styling",
-   "groupText": "Nuvio Android TV Styling",
+   "group": "tvos_appearance_styling",
+   "groupText": "Styling",
+   "keywords": [
+    "liquid glass",
+    "arctic blue",
+    "emerald",
+    "rose gold",
+    "copper",
+    "graphite",
+    "nuviotvos",
+    "home screen icon"
+   ],
    "kind": "option",
    "pages": [],
    "title": "tvos_settings_app_icon",
@@ -725,6 +775,20 @@
     "streamList"
    ],
    "quickToggle": true,
+   "subtitle": "tvos_settings_stream_list_filter_counts_subtitle",
+   "subtitleText": "Show how many streams each add-on returned in the filters, e.g. Torrentio (393)",
+   "title": "tvos_settings_stream_list_filter_counts",
+   "titleText": "Show Result Counts",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.playback.streamListFilterCounts"
+  },
+  {
+   "category": "Layout & Discovery",
+   "kind": "toggle",
+   "pages": [
+    "streamList"
+   ],
+   "quickToggle": true,
    "subtitle": "tvos_settings_stream_list_expand_focused_subtitle",
    "subtitleText": "The selected stream shows its whole name and description",
    "title": "tvos_settings_stream_list_expand_focused",
@@ -887,18 +951,31 @@
    "groupText": "Home Layout",
    "keywords": [
     "home screen",
+    "poster grid",
+    "default",
     "grid view",
     "modern",
-    "compact"
+    "compact",
+    "tv app",
+    "apple tv"
    ],
    "kind": "option",
    "pages": [],
-   "subtitle": "tvos_layout_layout_subtitle",
-   "subtitleText": "Modern and Compact use rows; Grid View shows each catalog in a poster grid",
+   "subtitle": "tvos_layout_layout_subtitle_desktop",
+   "subtitleText": "Default and Compact follow the focused title with a hero above rows of posters. Poster Grid opens on a slideshow hero above a grid of posters. TV App opens on a full-screen hero above one row per catalog, like the Apple TV app. Desktop scrolls a slideshow hero away above one row per catalog, like the desktop app.",
    "title": "tvos_layout_layout",
-   "titleText": "Layout",
-   "valueDefault": "Modern",
-   "valueKey": "nuvio.tv.settings.layout.homeLayout"
+   "titleText": "Layout"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_layout_home",
+   "groupText": "Home Layout",
+   "kind": "option",
+   "pages": [],
+   "subtitle": "tvos_layout_tv_app_page_subtitle",
+   "subtitleText": "The page under TV App's rows: light as in the Apple TV app, dark, or as tvOS's own appearance.",
+   "title": "tvos_layout_tv_app_page",
+   "titleText": "Page Appearance"
   },
   {
    "category": "Layout & Discovery",
@@ -1134,6 +1211,15 @@
    "category": "Layout & Discovery",
    "group": "layout_section_continue_watching",
    "groupText": "Continue Watching",
+   "kind": "option",
+   "pages": [],
+   "title": "layout_cw_click_action",
+   "titleText": "On Select"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "layout_section_continue_watching",
+   "groupText": "Continue Watching",
    "kind": "toggle",
    "pages": [],
    "quickToggle": true,
@@ -1182,6 +1268,26 @@
    "titleText": "Blur Next Up Artwork",
    "valueDefault": false,
    "valueKey": "nuvio.tv.settings.layout.continueWatchingBlurNextUp"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "layout_section_continue_watching",
+   "groupText": "Continue Watching",
+   "keywords": [
+    "particles",
+    "animation",
+    "remove animation",
+    "perish"
+   ],
+   "kind": "toggle",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "appearance_cw_perish_animation_subtitle",
+   "subtitleText": "Dissolve a card into drifting particles when removing it from Continue Watching",
+   "title": "layout_dissolve_removed_cards",
+   "titleText": "Dissolve Removed Cards",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.appearance.continueWatchingPerishAnimation"
   },
   {
    "category": "Layout & Discovery",
@@ -1705,7 +1811,7 @@
    "kind": "text",
    "pages": [],
    "subtitle": "tvos_settings_simkl_client_id_subtitle",
-   "subtitleText": "Create an API app at simkl.com/settings/developer — stored only on this Apple TV",
+   "subtitleText": "Create an API app at simkl.com/settings/developer — syncs with your Nuvio account",
    "title": "tvos_settings_simkl_client_id_title",
    "titleText": "Simkl Client ID"
   },
@@ -1734,7 +1840,7 @@
    "kind": "text",
    "pages": [],
    "subtitle": "tvos_settings_trakt_client_id_subtitle",
-   "subtitleText": "Create an API app at trakt.tv/oauth/applications",
+   "subtitleText": "Create an API app at trakt.tv/oauth/applications — syncs with your Nuvio account",
    "title": "tvos_settings_trakt_client_id",
    "titleText": "Trakt Client ID"
   },
@@ -3361,6 +3467,15 @@
    "category": "Integrations",
    "group": "surprise_me_group_ai",
    "groupText": "AI (optional)",
+   "keywords": [
+    "gemini",
+    "deepseek",
+    "openrouter",
+    "aimlapi",
+    "ai/ml",
+    "ai/ml api",
+    "llm"
+   ],
    "kind": "option",
    "pages": [
     "surpriseMe"
@@ -3458,6 +3573,15 @@
    "category": "Integrations",
    "group": "settings_assistant_group_ai",
    "groupText": "AI",
+   "keywords": [
+    "gemini",
+    "deepseek",
+    "openrouter",
+    "aimlapi",
+    "ai/ml",
+    "ai/ml api",
+    "llm"
+   ],
    "kind": "option",
    "pages": [
     "settingsAssistant"
@@ -4328,7 +4452,10 @@
     "binaural",
     "atmos",
     "dts",
-    "earc"
+    "earc",
+    "bitstream",
+    "passthrough",
+    "deinterlace"
    ],
    "kind": "action",
    "pages": [],
@@ -4394,6 +4521,15 @@
    "category": "Playback",
    "group": "tvos_settings_subtitle_autosync_title",
    "groupText": "AutoSubSync",
+   "keywords": [
+    "autosync",
+    "subtitle sync",
+    "auto sub sync",
+    "timing",
+    "delay",
+    "mkv",
+    "mp4"
+   ],
    "kind": "toggle",
    "pages": [],
    "quickToggle": true,
@@ -4408,12 +4544,42 @@
    "category": "Playback",
    "group": "tvos_settings_subtitle_autosync_title",
    "groupText": "AutoSubSync",
+   "keywords": [
+    "autosync",
+    "subtitle sync",
+    "threshold",
+    "timing",
+    "ms"
+   ],
    "kind": "option",
    "pages": [],
    "subtitle": "tvos_settings_subtitle_autosync_tolerance_subtitle",
    "subtitleText": "Keep the subtitle's own timing when the correction is this small or smaller.",
    "title": "tvos_settings_subtitle_autosync_tolerance",
    "titleText": "AutoSubSync Tolerance"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_subtitle_autosync_title",
+   "groupText": "AutoSubSync",
+   "keywords": [
+    "audio sync",
+    "autosync",
+    "subtitle sync",
+    "fallback",
+    "aether",
+    "alternatives",
+    "waveform"
+   ],
+   "kind": "toggle",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "tvos_settings_subtitle_autosync_audio_fallback_subtitle",
+   "subtitleText": "Automatically listen to speech and test same-language alternatives when AutoSubSync can't match (AetherEngine only).",
+   "title": "tvos_settings_subtitle_autosync_audio_fallback",
+   "titleText": "Sync by Audio Fallback",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.playback.subtitleAutoSyncAudioFallback"
   },
   {
    "category": "Playback",
@@ -4464,6 +4630,27 @@
    "titleText": "Auto-Play Next Episode",
    "valueDefault": true,
    "valueKey": "nuvio.tv.settings.playback.autoPlayNext"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_playback_behavior",
+   "groupText": "Playback Behavior",
+   "keywords": [
+    "binge",
+    "idle",
+    "sleep",
+    "auto pause",
+    "countdown"
+   ],
+   "kind": "toggle",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "tvos_settings_still_watching_prompt_subtitle",
+   "subtitleText": "Pause after 3 consecutive auto-played episodes and ask if you're still watching.",
+   "title": "tvos_settings_still_watching_prompt",
+   "titleText": "Still Watching Prompt",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.playback.stillWatchingPromptEnabled"
   },
   {
    "category": "Playback",
@@ -5141,6 +5328,66 @@
    "category": "Playback",
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
+   "keywords": [
+    "spdif",
+    "iec 61937",
+    "iec61937",
+    "bitstream",
+    "passthrough",
+    "ac3",
+    "eac3",
+    "dts",
+    "dts-hd",
+    "truehd",
+    "sonos",
+    "avr",
+    "receiver",
+    "soundbar"
+   ],
+   "kind": "option",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "subtitle": "tvos_settings_hdmi_bitstream_passthrough_subtitle",
+   "subtitleText": "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed sends AC-3, E-AC-3 Atmos, and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (for Sonos); Lossless adds DTS-HD MA and DTS:X. Applies next playback.",
+   "title": "tvos_settings_hdmi_bitstream_passthrough",
+   "titleText": "HDMI Bitstream Passthrough (Experimental)"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_audio_processing",
+   "groupText": "Audio Processing",
+   "keywords": [
+    "dts",
+    "dts-hd",
+    "dtsx",
+    "dts:x",
+    "hbr",
+    "high bit rate",
+    "8-channel",
+    "192 khz",
+    "bitstream",
+    "passthrough",
+    "samsung",
+    "q990",
+    "denon"
+   ],
+   "kind": "toggle",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "quickToggle": true,
+   "subtitle": "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
+   "subtitleText": "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; may play as noise on Denon AVRs. Applies next playback.",
+   "title": "tvos_settings_hdmi_bitstream_dtshd_hbr",
+   "titleText": "DTS-HD High Bit Rate (8-Channel)",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.playback.hdmiBitstreamDTSHDHighBitRate"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_audio_processing",
+   "groupText": "Audio Processing",
    "kind": "toggle",
    "pages": [
     "audioVideoProcessing"
@@ -5344,6 +5591,30 @@
    "group": "tvos_settings_video_processing",
    "groupText": "Video Processing",
    "keywords": [
+    "decomb",
+    "bwdecomb",
+    "bwdif",
+    "1080i",
+    "480i",
+    "iptv",
+    "interlaced",
+    "weave",
+    "deinterlace"
+   ],
+   "kind": "toggle",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "subtitle": "tvos_settings_progressive_deinterlacing_subtitle",
+   "subtitleText": "Weaves progressive frames carried inside 1080i or 480i interlaced streams to keep full vertical detail on A14+ Apple TVs, while still deinterlacing true motion. Applies next playback.",
+   "title": "tvos_settings_progressive_deinterlacing",
+   "titleText": "Progressive-Aware Deinterlacing"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_video_processing",
+   "groupText": "Video Processing",
+   "keywords": [
     "videotoolbox",
     "hwdec",
     "hevc",
@@ -5361,6 +5632,30 @@
    "titleText": "Hardware Decode on Software Path (Experimental)",
    "valueDefault": false,
    "valueKey": "nuvio.tv.settings.playback.softwarePathHardwareDecode"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_stream_disk_cache",
+   "groupText": "Disk Cache",
+   "keywords": [
+    "vod",
+    "quick start",
+    "fast start",
+    "seek",
+    "cues",
+    "mkv",
+    "prefetch",
+    "segment",
+    "aetherengine"
+   ],
+   "kind": "toggle",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "subtitle": "tvos_settings_fast_vod_start_subtitle",
+   "subtitleText": "Starts and seeks remote movies and shows sooner using shorter segment cuts, prompt start once buffered faster than real time, larger MKV index prefetch, and bounded resume reads (AetherEngine only).",
+   "title": "tvos_settings_fast_vod_start",
+   "titleText": "Fast VOD Start & Seeking"
   },
   {
    "category": "Playback",
@@ -5707,6 +6002,25 @@
   },
   {
    "category": "Advanced",
+   "group": "experience_mode_section_title",
+   "groupText": "Experience Mode",
+   "keywords": [
+    "essential",
+    "advanced",
+    "full",
+    "restore",
+    "mode",
+    "show all"
+   ],
+   "kind": "action",
+   "pages": [],
+   "subtitle": "experience_mode_switch_to_advanced_subtitle",
+   "subtitleText": "Show all Nuvio settings, layout editors, plugins, playback controls, and diagnostic tools.",
+   "title": "experience_mode_switch_to_advanced",
+   "titleText": "Switch to Advanced Mode"
+  },
+  {
+   "category": "Advanced",
    "group": "advanced_section_performance",
    "groupText": "Navigation",
    "kind": "toggle",
@@ -5931,6 +6245,11 @@
    "category": "About",
    "group": "tvos_settings_nuviotv",
    "groupText": "NuvioTV",
+   "keywords": [
+    "changelog",
+    "release notes",
+    "what's new"
+   ],
    "kind": "action",
    "pages": [],
    "title": "release_update_details",
@@ -6033,6 +6352,19 @@
    "subtitleText": "The address of your atvloadly",
    "title": "atvloadly_server",
    "titleText": "Server"
+  },
+  {
+   "category": "About",
+   "group": null,
+   "groupText": "atvloadly",
+   "kind": "action",
+   "pages": [
+    "sideloadUpdates"
+   ],
+   "subtitle": "atvloadly_open_web_subtitle",
+   "subtitleText": "Its web page at the address above, in the built-in browser. It is also a bookmark there.",
+   "title": "atvloadly_open_web",
+   "titleText": "Open atvloadly"
   },
   {
    "category": "About",
@@ -6303,6 +6635,44 @@
    "subtitleText": "Connect a server by URL",
    "title": "jellyfin_add_server",
    "titleText": "Add Server"
+  },
+  {
+   "category": "Integrations",
+   "group": "jellyfin_group_title",
+   "groupText": "Jellyfin",
+   "keywords": [
+    "jellyfin",
+    "home row",
+    "hide row"
+   ],
+   "kind": "toggle",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "jellyfin_show_on_home_subtitle",
+   "subtitleText": "Show your Jellyfin and Emby libraries as rows on Home. Their streams keep working when this is off.",
+   "title": "jellyfin_show_on_home",
+   "titleText": "Show on Home",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.integrations.jellyfinLocalRowEnabled"
+  },
+  {
+   "category": "Integrations",
+   "group": "emby_group_title",
+   "groupText": "Emby",
+   "keywords": [
+    "emby",
+    "home row",
+    "hide row"
+   ],
+   "kind": "toggle",
+   "pages": [],
+   "quickToggle": true,
+   "subtitle": "jellyfin_show_on_home_subtitle",
+   "subtitleText": "Show your Jellyfin and Emby libraries as rows on Home. Their streams keep working when this is off.",
+   "title": "jellyfin_show_on_home",
+   "titleText": "Show on Home",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.integrations.jellyfinLocalRowEnabled"
   },
   {
    "category": "Integrations",
@@ -6737,6 +7107,19 @@
    "category": "Integrations",
    "group": "tvos_settings_add_ons",
    "groupText": "Add-ons",
+   "kind": "action",
+   "pages": [
+    "addons"
+   ],
+   "subtitle": "tvos_settings_addon_install_browser_subtitle",
+   "subtitleText": "Type an add-on's address or pick a bookmark. Its Install button adds it to Nuvio.",
+   "title": "tvos_settings_addon_install_browser_title",
+   "titleText": "Install Add-on via Browser"
+  },
+  {
+   "category": "Integrations",
+   "group": "tvos_settings_add_ons",
+   "groupText": "Add-ons",
    "kind": "text",
    "pages": [
     "addons"
@@ -6946,6 +7329,30 @@
    "subtitleText": "Addon Order follows each add-on's manifest order; Custom Order restores your saved arrangement",
    "title": "tvos_settings_catalog_order_mode",
    "titleText": "Catalog Order"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_settings_home_catalogs",
+   "groupText": "Home Catalogs",
+   "keywords": [
+    "hide addons",
+    "hide add-ons",
+    "local only",
+    "libraries only",
+    "only my libraries",
+    "addon catalogs"
+   ],
+   "kind": "toggle",
+   "pages": [
+    "homeCatalogOrder"
+   ],
+   "quickToggle": true,
+   "subtitle": "home_addon_catalogs_visible_subtitle",
+   "subtitleText": "Show your add-ons' catalog rows on Home. When this is off, Home keeps Continue Watching, your media server libraries and your collections. Add-ons keep working for Search, Details and streams.",
+   "title": "home_addon_catalogs_visible",
+   "titleText": "Show Add-on Catalogs",
+   "valueDefault": true,
+   "valueKey": "nuvio.tv.settings.layout.homeAddonCatalogsVisible"
   },
   {
    "category": "Layout & Discovery",
@@ -7252,7 +7659,9 @@
     "buffer"
    ],
    "kind": "toggle",
-   "pages": [],
+   "pages": [
+    "usenetSettings"
+   ],
    "subtitle": "usenet_disk_read_ahead_subtitle",
    "subtitleText": "Download ahead of playback into the Apple TV's cache, so skipping forward into it doesn't wait and a slower connection can build up a buffer. What was downloaded stays until playback ends. When off, only memory is used.",
    "title": "usenet_disk_read_ahead_title",
@@ -7266,7 +7675,9 @@
     "cache"
    ],
    "kind": "choice",
-   "pages": [],
+   "pages": [
+    "usenetSettings"
+   ],
    "subtitle": "usenet_disk_read_ahead_size_subtitle",
    "subtitleText": "Most of it reads ahead, the rest keeps what was played for skipping back. 2 GB is about 6 minutes of a 1080p Blu-ray remux. It only grows while more than 1 GB of the Apple TV is free.",
    "title": "usenet_disk_read_ahead_size_title",
@@ -7280,7 +7691,9 @@
     "cache"
    ],
    "kind": "text",
-   "pages": [],
+   "pages": [
+    "usenetSettings"
+   ],
    "subtitle": "usenet_disk_read_ahead_custom_subtitle",
    "subtitleText": "From 0.25 to 64 GB, for example 3 or 2.5.",
    "title": "usenet_disk_read_ahead_custom_title",
@@ -7289,7 +7702,9 @@
   {
    "category": "Integrations",
    "kind": "info",
-   "pages": [],
+   "pages": [
+    "usenetSettings"
+   ],
    "title": "usenet_disk_free_title",
    "titleText": "Free on This Apple TV (as tvOS reports it)"
   },
@@ -7315,67 +7730,21 @@
    "category": "Integrations",
    "group": "usenet_group_title",
    "groupText": "Usenet",
-   "kind": "choice",
+   "keywords": [
+    "usenet",
+    "nzb",
+    "newsgroups",
+    "buffering",
+    "speed limit",
+    "fallback",
+    "cache"
+   ],
+   "kind": "action",
    "pages": [],
-   "subtitle": "usenet_profile_subtitle",
-   "subtitleText": "Memory for buffered articles and how far ahead to read (32 / 64 / 128 MB)",
-   "title": "usenet_profile_title",
-   "titleText": "Performance Profile"
-  },
-  {
-   "category": "Integrations",
-   "group": "usenet_group_title",
-   "groupText": "Usenet",
-   "kind": "choice",
-   "pages": [],
-   "subtitle": "usenet_speed_limit_subtitle",
-   "subtitleText": "Cap downloads while playing so buffering doesn't saturate your connection. 1080p needs about 5–10 Mbit/s, 4K remux up to 80.",
-   "title": "usenet_speed_limit_title",
-   "titleText": "Speed Limit"
-  },
-  {
-   "category": "Integrations",
-   "group": "usenet_group_title",
-   "groupText": "Usenet",
-   "kind": "choice",
-   "pages": [],
-   "subtitle": "usenet_pipeline_subtitle",
-   "subtitleText": "Read-ahead asks each connection for several articles at once instead of waiting for the server between them. Helps with few connections or a distant server; what the player waits for always comes first.",
-   "title": "usenet_pipeline_title",
-   "titleText": "Requests per Connection"
-  },
-  {
-   "category": "Integrations",
-   "group": "usenet_group_title",
-   "groupText": "Usenet",
-   "kind": "choice",
-   "pages": [],
-   "subtitle": "usenet_auto_check_subtitle",
-   "subtitleText": "When the stream list opens, the first Usenet streams are checked on your servers and each card shows the result. Every check downloads the stream's NZB, which counts against your indexer's API and download limits, so a premium indexer account is recommended.",
-   "title": "usenet_auto_check_title",
-   "titleText": "Check Availability on Usenet"
-  },
-  {
-   "category": "Integrations",
-   "group": "usenet_group_title",
-   "groupText": "Usenet",
-   "kind": "toggle",
-   "pages": [],
-   "subtitle": "usenet_played_first_subtitle",
-   "subtitleText": "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last.",
-   "title": "usenet_played_first_title",
-   "titleText": "Played Releases First"
-  },
-  {
-   "category": "Integrations",
-   "group": "usenet_group_title",
-   "groupText": "Usenet",
-   "kind": "toggle",
-   "pages": [],
-   "subtitle": "usenet_prefer_own_subtitle",
-   "subtitleText": "Ignore servers an add-on sends with its streams. When off, yours are the fallback.",
-   "title": "usenet_prefer_own_title",
-   "titleText": "Always Use My Servers"
+   "subtitle": "usenet_more_settings_subtitle",
+   "subtitleText": "Performance profile, speed limit, disk read-ahead, availability checks, and fallback",
+   "title": "usenet_more_settings",
+   "titleText": "More Settings"
   },
   {
    "category": "Integrations",
@@ -7387,6 +7756,104 @@
    "subtitleText": "Keep these servers and their passwords in this profile of your Nuvio account, so a reinstall or another Apple TV gets them back. Passwords are stored like debrid keys. Turning it off removes them from the account.",
    "title": "usenet_sync_title",
    "titleText": "Save to Nuvio Account"
+  },
+  {
+   "category": "Integrations",
+   "group": "usenet_performance_group_title",
+   "groupText": "Performance & Buffering",
+   "kind": "choice",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_profile_subtitle",
+   "subtitleText": "Memory for buffered articles and how far ahead to read (32 / 64 / 128 MB)",
+   "title": "usenet_profile_title",
+   "titleText": "Performance Profile"
+  },
+  {
+   "category": "Integrations",
+   "group": "usenet_performance_group_title",
+   "groupText": "Performance & Buffering",
+   "kind": "choice",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_speed_limit_subtitle",
+   "subtitleText": "Cap downloads while playing so buffering doesn't saturate your connection. 1080p needs about 5–10 Mbit/s, 4K remux up to 80.",
+   "title": "usenet_speed_limit_title",
+   "titleText": "Speed Limit"
+  },
+  {
+   "category": "Integrations",
+   "group": "usenet_performance_group_title",
+   "groupText": "Performance & Buffering",
+   "kind": "choice",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_pipeline_subtitle",
+   "subtitleText": "Read-ahead asks each connection for several articles at once instead of waiting for the server between them. Helps with few connections or a distant server; what the player waits for always comes first.",
+   "title": "usenet_pipeline_title",
+   "titleText": "Requests per Connection"
+  },
+  {
+   "category": "Integrations",
+   "group": "usenet_streams_group_title",
+   "groupText": "Streams & Fallback",
+   "kind": "choice",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_auto_check_subtitle",
+   "subtitleText": "When the stream list opens, the first Usenet streams are checked on your servers and each card shows the result. Every check downloads the stream's NZB, which counts against your indexer's API and download limits, so a premium indexer account is recommended.",
+   "title": "usenet_auto_check_title",
+   "titleText": "Check Availability on Usenet"
+  },
+  {
+   "category": "Integrations",
+   "group": "usenet_streams_group_title",
+   "groupText": "Streams & Fallback",
+   "kind": "toggle",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_played_first_subtitle",
+   "subtitleText": "Usenet streams that played on your servers lately come first among their add-on's streams. Incomplete ones always go last.",
+   "title": "usenet_played_first_title",
+   "titleText": "Played Releases First"
+  },
+  {
+   "category": "Integrations",
+   "group": "usenet_streams_group_title",
+   "groupText": "Streams & Fallback",
+   "keywords": [
+    "fallback",
+    "retry",
+    "next nzb",
+    "missing",
+    "backup"
+   ],
+   "kind": "toggle",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_auto_fallback_subtitle",
+   "subtitleText": "Try up to 5 following Usenet sources when an NZB fails during preparation or playback.",
+   "title": "usenet_auto_fallback_title",
+   "titleText": "Automatic Usenet Fallback"
+  },
+  {
+   "category": "Integrations",
+   "group": "usenet_streams_group_title",
+   "groupText": "Streams & Fallback",
+   "kind": "toggle",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_prefer_own_subtitle",
+   "subtitleText": "Ignore servers an add-on sends with its streams. When off, yours are the fallback.",
+   "title": "usenet_prefer_own_title",
+   "titleText": "Always Use My Servers"
   },
   {
    "category": "Integrations",
@@ -7762,6 +8229,15 @@
    "category": "Appearance",
    "kind": "group",
    "pages": [],
+   "subtitle": "settings_experience_mode_subtitle",
+   "subtitleText": "Switch between streamlined and full settings, or configure from your phone",
+   "title": "settings_experience_mode_title",
+   "titleText": "Experience & Setup"
+  },
+  {
+   "category": "Appearance",
+   "kind": "group",
+   "pages": [],
    "subtitle": "settings_poster_description",
    "subtitleText": "Customize card corner radius and Apple TV liquid glass appearance",
    "title": "settings_poster_card_style",
@@ -7780,10 +8256,10 @@
    "category": "Appearance",
    "kind": "group",
    "pages": [],
-   "subtitle": "appearance_nuvio_android_tv_styling_subtitle",
-   "subtitleText": "Android TV and desktop appearance options for navigation, animations, and layouts",
-   "title": "appearance_nuvio_android_tv_styling",
-   "titleText": "Nuvio Android TV Styling"
+   "subtitle": "tvos_appearance_styling_subtitle",
+   "subtitleText": "The Nuvio look, the icon sidebar and the app's icon",
+   "title": "tvos_appearance_styling",
+   "titleText": "Styling"
   },
   {
    "category": "Appearance",
@@ -8891,6 +9367,15 @@
    "category": "Advanced",
    "kind": "group",
    "pages": [],
+   "subtitle": "experience_mode_switch_to_advanced_header_subtitle",
+   "subtitleText": "Essential Mode hides layout customization, plugins, detailed playback tuning, and diagnostics.",
+   "title": "experience_mode_section_title",
+   "titleText": "Experience Mode"
+  },
+  {
+   "category": "Advanced",
+   "kind": "group",
+   "pages": [],
    "subtitle": "tvos_advanced_focus",
    "subtitleText": "Remote focus behavior for dense rows",
    "title": "advanced_section_performance",
@@ -9314,6 +9799,28 @@
   },
   {
    "category": "Integrations",
+   "kind": "group",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_performance_group_subtitle",
+   "subtitleText": "Memory, download speed, request pipelining, and disk read-ahead",
+   "title": "usenet_performance_group_title",
+   "titleText": "Performance & Buffering"
+  },
+  {
+   "category": "Integrations",
+   "kind": "group",
+   "pages": [
+    "usenetSettings"
+   ],
+   "subtitle": "usenet_streams_group_subtitle",
+   "subtitleText": "Availability checks, stream ordering, fallback behavior, and server selection",
+   "title": "usenet_streams_group_title",
+   "titleText": "Streams & Fallback"
+  },
+  {
+   "category": "Integrations",
    "editor": {
     "title": "usenet_edit_server",
     "titleText": "Edit Server"
@@ -9540,6 +10047,11 @@
    "kind": "card",
    "title": null,
    "titleText": "Trakt"
+  },
+  "usenetSettings": {
+   "kind": "action",
+   "title": "usenet_more_settings",
+   "titleText": "More Settings"
   },
   "weTrakr": {
    "kind": "card",

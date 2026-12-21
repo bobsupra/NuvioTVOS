@@ -333,12 +333,17 @@ nonisolated enum SpeechWordRecognizer {
             return
         }
         let decoderLayers = models.version.decoderLayers
+        let vadGate = SileroVadSpeechGate.bundled()
         await runPipeline(
             audio: audio,
             windowConfig: windowConfig,
             control: control,
             transcribeCut: { cut, sampleRate in
                 guard !Task.isCancelled else { return nil }
+                // Skip Parakeet on non-speech windows (silence, music, SFX) using Silero VAD v5.
+                if let vadGate, !vadGate.containsSpeech(samples: cut.samples, sampleRate: sampleRate) {
+                    return RecognizedSpeechWindow(words: [], leftContext: nil)
+                }
                 guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
                       let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(cut.samples.count)),
                       let channel = pcm.floatChannelData?[0] else { return nil }

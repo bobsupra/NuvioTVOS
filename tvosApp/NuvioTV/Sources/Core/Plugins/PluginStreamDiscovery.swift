@@ -380,16 +380,27 @@ actor PluginConcurrency {
 
 /// Reads a plugin's settings form and checks its settings, for Settings.
 enum PluginSettingsService {
-    /// The fields of the scraper's `onSettings()` form; empty when it has none.
-    static func layout(for scraper: PluginScraperRecord) async throws -> [PluginSettingField] {
+    /// The fields of the scraper's `onSettings()` form; empty when it has none. `settings` is what
+    /// the plugin gets as `SCRAPER_SETTINGS`: the saved values, or a form's values while it is
+    /// open (a field with `refreshOnChange` changed).
+    static func layout(for scraper: PluginScraperRecord, settings: [String: Any]? = nil) async throws -> [PluginSettingField] {
         guard let code = await PluginStore.shared.code(for: scraper) else {
             throw PluginStoreError.download("The provider's code is not available. Refresh the repository.")
         }
+        return try await layout(
+            code: code,
+            scraperID: scraper.id,
+            settings: settings ?? PluginSettingsVault.settings(scraperID: scraper.id)
+        )
+    }
+
+    /// `onSettings()` of `code`, run with `settings` as `SCRAPER_SETTINGS`.
+    static func layout(code: String, scraperID: String, settings: [String: Any]) async throws -> [PluginSettingField] {
         do {
             let value = try await PluginRuntime.call(
                 code: code,
-                scraperId: scraper.id,
-                settings: PluginSettingsVault.settings(scraperID: scraper.id),
+                scraperId: scraperID,
+                settings: settings,
                 function: "onSettings",
                 timeout: 20
             )

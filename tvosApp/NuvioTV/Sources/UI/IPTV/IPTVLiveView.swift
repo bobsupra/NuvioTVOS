@@ -117,6 +117,7 @@ struct IPTVLiveView: View {
     @AppStorage(SettingsKey.amoled) private var amoled = false
     @AppStorage(SettingsKey.amoledSurfaces) private var amoledSurfaces = false
     @AppStorage(SettingsKey.bodyColor) private var bodyColor = SettingsBackground.charcoal.rawValue
+    @AppStorage(SettingsKey.useTopNavigation) private var useTopNavigation = false
     @State private var inlinePreviewPlayer: AVPlayer?
     @State private var inlinePreviewIsReady = false
     @State private var inlinePreviewChannelID: String?
@@ -531,6 +532,7 @@ struct IPTVLiveView: View {
                         )
                     } else if activeSidebarItem == .sportsNow {
                         IPTVSportsHubView(
+                            profileID: profileID,
                             channels: preparedLineup.baseChannels,
                             epgSportsChannels: liveEPGSportsChannels,
                             guideByChannel: guideByChannel,
@@ -539,6 +541,14 @@ struct IPTVLiveView: View {
                             isActive: isActive,
                             focusRequestID: sportsFocusRequestID,
                             sportsPreferences: sportsPreferences,
+                            onUpdateSportsPreferences: { updated in
+                                sportsPreferences = updated
+                                IPTVSportsPreferencesStore.save(
+                                    updated,
+                                    defaults: ProfileSettings.store(for: profileID),
+                                    profileID: profileID
+                                )
+                            },
                             onOpenSettings: {
                                 resetSourceEditor()
                                 showingCredentialsModal = true
@@ -736,6 +746,13 @@ struct IPTVLiveView: View {
             .padding(.top, 22)
             .padding(.bottom, activeSidebarItem == .sportsNow ? 0 : 22)
             .ignoresSafeArea(.container, edges: activeSidebarItem == .sportsNow ? .bottom : [])
+        }
+        .background {
+            TopBarEntryFocusObserver(
+                isEnabled: isTopBarEntryObserverEnabled,
+                onEnterFromTopBar: returnToSidebarCurrentTab
+            )
+            .frame(width: 0, height: 0)
         }
         .sheet(isPresented: $showingCredentialsModal) {
             credentialsModalView
@@ -1153,6 +1170,17 @@ struct IPTVLiveView: View {
         guidePageStartOverride = min(max(guidePageStart.addingTimeInterval(interval), lower), upper)
     }
 
+    private var isTopBarEntryObserverEnabled: Bool {
+        useTopNavigation
+            && isActive
+            && fullscreenPreview == nil
+            && !isFullscreenPreviewTransitionActive
+            && !showingCredentialsModal
+            && !showingVODCategoryManager
+            && !showingPhoneSetupSheet
+            && renamingVODCategoryID == nil
+    }
+
     private func returnToSidebarCurrentTab() {
         sidebarFocusRequestID = UUID()
     }
@@ -1502,14 +1530,17 @@ struct IPTVLiveView: View {
                                 fallback: "Enable multiple sources or add-ons at the same time, or edit and remove saved sources."
                             )
                         ) {
-                            ForEach(sources) { src in
+                            ForEach(Array(sources.enumerated()), id: \.element.id) { index, src in
                                 IPTVConfiguredSourceRow(
                                     source: src,
                                     kindLabel: configuredSourceKindLabel(for: src),
                                     isEnabled: src.isEnabled,
+                                    canMoveUp: index > 0,
+                                    canMoveDown: index < sources.count - 1,
                                     onToggle: { toggleSourceEnabled(src) },
                                     onEdit: { edit(src) },
-                                    onDelete: { remove(src) }
+                                    onDelete: { remove(src) },
+                                    onMove: { delta in moveSource(src, delta: delta) }
                                 )
                             }
 
@@ -1528,8 +1559,6 @@ struct IPTVLiveView: View {
                             }
                         }
                     }
-
-                    sportsPreferencesSettingsGroup
                 }
                 .padding(40)
             }
@@ -2442,60 +2471,6 @@ struct IPTVLiveView: View {
             }
             guard !Task.isCancelled else { return }
             refreshVODAvailability(probeIfMissing: false)
-        }
-    }
-
-    private func toggleSportsLeague(_ league: IPTVSportsLeague) {
-        let updated = IPTVSportsPreferencesStore.toggling(league, in: sportsPreferences)
-        sportsPreferences = updated
-        IPTVSportsPreferencesStore.save(updated, defaults: ProfileSettings.store(for: profileID), profileID: profileID)
-    }
-
-    private func moveSportsLeague(_ league: IPTVSportsLeague, delta: Int) {
-        let updated = IPTVSportsPreferencesStore.moving(league, delta: delta, in: sportsPreferences)
-        sportsPreferences = updated
-        IPTVSportsPreferencesStore.save(updated, defaults: ProfileSettings.store(for: profileID), profileID: profileID)
-    }
-
-    private func resetSportsPreferences() {
-        sportsPreferences = .defaults
-        IPTVSportsPreferencesStore.save(.defaults, defaults: ProfileSettings.store(for: profileID), profileID: profileID)
-    }
-
-    private var sportsPreferencesSettingsGroup: some View {
-        let enabledLeagues = sportsPreferences.enabledRankedLeagues
-        return IPTVSettingsGroup(
-            title: L10n.string("iptv_sports_settings_title", fallback: "Sports Hub"),
-            subtitle: L10n.string(
-                "iptv_sports_settings_subtitle",
-                fallback: "Disable sports you don't watch and rank your favorites from most to least watched."
-            )
-        ) {
-            ForEach(sportsPreferences.settingsDisplayOrder, id: \.self) { league in
-                let rankIndex = enabledLeagues.firstIndex(of: league)
-                IPTVSportsLeaguePreferenceRow(
-                    league: league,
-                    rankNumber: rankIndex.map { $0 + 1 },
-                    canMoveUp: rankIndex.map { $0 > 0 } ?? false,
-                    canMoveDown: rankIndex.map { $0 < enabledLeagues.count - 1 } ?? false,
-                    onToggle: { toggleSportsLeague(league) },
-                    onMoveUp: { moveSportsLeague(league, delta: -1) },
-                    onMoveDown: { moveSportsLeague(league, delta: 1) }
-                )
-            }
-
-            if sportsPreferences != .defaults {
-                HStack {
-                    IPTVDialogButton(
-                        title: L10n.string("iptv_sports_reset", fallback: "Reset sports order"),
-                        isPrimary: false
-                    ) {
-                        resetSportsPreferences()
-                    }
-                    Spacer()
-                }
-                .padding(.top, 6)
-            }
         }
     }
 
@@ -4488,6 +4463,30 @@ struct IPTVLiveView: View {
         }
     }
 
+    private func moveSource(_ source: IPTVSource, delta: Int) {
+        guard delta != 0,
+              let currentIndex = sources.firstIndex(where: { $0.id == source.id }) else { return }
+        let targetIndex = currentIndex + delta
+        guard sources.indices.contains(targetIndex) else { return }
+        var updated = sources
+        let moved = updated.remove(at: currentIndex)
+        updated.insert(moved, at: targetIndex)
+        do {
+            try store.save(updated, profileID: profileID)
+            withAnimation(.easeInOut(duration: 0.2)) {
+                sources = updated
+            }
+        } catch {
+            errorMessage = L10n.string("iptv_error_storage", fallback: "Could not save this source securely on this device.")
+            return
+        }
+        if moved.isEnabled {
+            Task { @MainActor in
+                await rebuildLineupFromLoadedSources(preserveSelection: true)
+            }
+        }
+    }
+
     private func toggleSourceEnabled(_ source: IPTVSource) {
         guard let index = sources.firstIndex(where: { $0.id == source.id }) else { return }
         var updated = sources
@@ -4958,6 +4957,22 @@ enum IPTVLiveFocusPolicy {
         focusedTab: IPTVLiveView.IPTVNavTab?
     ) -> Bool {
         tab == activeTab || focusedTab != nil
+    }
+
+    static func shouldRedirectTopBarEntry(
+        previousIsTabBar: Bool,
+        nextIsTabBar: Bool,
+        hasNextFocusItem: Bool,
+        focusHeading: UIFocusHeading,
+        isEnabled: Bool
+    ) -> Bool {
+        TopBarEntryFocusObserver.shouldRedirect(
+            previousIsTabBar: previousIsTabBar,
+            nextIsTabBar: nextIsTabBar,
+            hasNextFocusItem: hasNextFocusItem,
+            focusHeading: focusHeading,
+            isEnabled: isEnabled
+        )
     }
 
     static func showsInlinePreview(for tab: IPTVLiveView.IPTVNavTab) -> Bool {
@@ -7052,7 +7067,7 @@ private final class IPTVInlineAetherPreviewController {
             }
 
         PlaybackDiagnosticLogStore.installAetherEngineHandlerIfNeeded()
-        let options = LoadOptions(
+        var options = LoadOptions(
             displayCriteriaOwner: .host,
             httpHeaders: headers,
             matchContentEnabled: false,
@@ -7075,6 +7090,7 @@ private final class IPTVInlineAetherPreviewController {
             autoplay: true,
             nativeVideoFrameRecovery: true
         )
+        options.deinterlaceDecomb = AetherPlaybackController.isProgressiveDeinterlacingEnabled()
 
         loadTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.generation == gen else { return }
@@ -7515,154 +7531,88 @@ private struct IPTVConfiguredSourceRow: View {
     let source: IPTVSource
     let kindLabel: String
     let isEnabled: Bool
-    let onToggle: () -> Void
-    let onEdit: () -> Void
-    let onDelete: () -> Void
-
-    @FocusState private var isRowFocused: Bool
-    @FocusState private var isEditFocused: Bool
-    @FocusState private var isDeleteFocused: Bool
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Button(action: onToggle) {
-                IPTVRowShell(isFocused: isRowFocused) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(source.name)
-                            .font(.appFont(size: 22, weight: .semibold))
-                            .foregroundColor(isEnabled ? .white : .white.opacity(0.62))
-                            .lineLimit(1)
-
-                        Text(kindLabel)
-                            .font(.appFont(size: 17, weight: .medium))
-                            .foregroundColor(.white.opacity(0.56))
-                            .lineLimit(1)
-                    }
-
-                    Spacer(minLength: 24)
-
-                    HStack(spacing: 10) {
-                        if isEnabled {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 10, height: 10)
-                            Text(L10n.string("iptv_source_enabled", fallback: "Enabled"))
-                                .font(.appFont(size: 19, weight: .bold))
-                                .foregroundColor(.white)
-                        } else {
-                            Circle()
-                                .fill(Color.white.opacity(0.32))
-                                .frame(width: 10, height: 10)
-                            Text(L10n.string("iptv_source_disabled", fallback: "Disabled"))
-                                .font(.appFont(size: 19, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.65))
-                        }
-                    }
-                }
-            }
-            .buttonStyle(PosterCardButtonStyle())
-            .focused($isRowFocused)
-            .focusEffectDisabledIfAvailable()
-
-            Button(action: onEdit) {
-                Image(systemName: isEditFocused ? "pencil.circle.fill" : "pencil.circle")
-                    .font(.system(size: 32))
-                    .foregroundColor(isEditFocused ? .white : .white.opacity(0.6))
-                    .frame(width: 60, height: 60)
-            }
-            .buttonStyle(PosterCardButtonStyle())
-            .focused($isEditFocused)
-            .focusEffectDisabledIfAvailable()
-            .accessibilityLabel(L10n.string("iptv_edit", fallback: "Edit"))
-
-            Button(role: .destructive, action: onDelete) {
-                Image(systemName: isDeleteFocused ? "trash.circle.fill" : "trash.circle")
-                    .font(.system(size: 32))
-                    .foregroundColor(isDeleteFocused ? .red : .white.opacity(0.6))
-                    .frame(width: 60, height: 60)
-            }
-            .buttonStyle(PosterCardButtonStyle())
-            .focused($isDeleteFocused)
-            .focusEffectDisabledIfAvailable()
-            .accessibilityLabel(L10n.string("action_delete", fallback: "Delete"))
-        }
-    }
-}
-
-private struct IPTVSportsLeaguePreferenceRow: View {
-    let league: IPTVSportsLeague
-    let rankNumber: Int?
     let canMoveUp: Bool
     let canMoveDown: Bool
     let onToggle: () -> Void
-    let onMoveUp: () -> Void
-    let onMoveDown: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+    let onMove: (Int) -> Void
 
     @FocusState private var isRowFocused: Bool
-    @FocusState private var isUpFocused: Bool
-    @FocusState private var isDownFocused: Bool
 
     var body: some View {
-        let isEnabled = rankNumber != nil
+        let accentColor = AppFocusOutline.color
+
         HStack(spacing: 14) {
             Button(action: onToggle) {
                 IPTVRowShell(isFocused: isRowFocused) {
-                    HStack(spacing: 14) {
-                        Text(rankNumber.map { "#\($0)" } ?? L10n.string("option_off", fallback: "Off"))
-                            .font(.system(size: 16, weight: .bold, design: .monospaced))
-                            .foregroundColor(isEnabled ? .white : .white.opacity(0.45))
-                            .frame(minWidth: 46)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Capsule().fill(isEnabled ? Color.white.opacity(0.16) : Color.white.opacity(0.06)))
+                    Image(systemName: "tv.fill")
+                        .font(.system(size: 24))
+                        .foregroundColor(isEnabled ? accentColor : .white.opacity(0.4))
+                        .frame(width: 44, height: 44)
 
-                        Text(league.displayName)
-                            .font(.appFont(size: 22, weight: .semibold))
-                            .foregroundColor(isEnabled ? .white : .white.opacity(0.55))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(source.name)
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundColor(isEnabled ? .white : .white.opacity(0.88))
+                                .lineLimit(1)
+                            if isEnabled {
+                                Text(L10n.string("settings_fusion_badge_url_active", fallback: "Active"))
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(accentColor)
+                            }
+                        }
+
+                        Text(kindLabel)
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.white.opacity(isEnabled ? 0.6 : 0.38))
                             .lineLimit(1)
                     }
 
-                    Spacer(minLength: 24)
+                    Spacer(minLength: 20)
 
-                    HStack(spacing: 10) {
-                        Circle()
-                            .fill(isEnabled ? Color.green : Color.white.opacity(0.32))
-                            .frame(width: 10, height: 10)
-                        Text(isEnabled
-                            ? L10n.string("iptv_source_enabled", fallback: "Enabled")
-                            : L10n.string("iptv_source_disabled", fallback: "Disabled"))
-                            .font(.appFont(size: 19, weight: isEnabled ? .bold : .semibold))
-                            .foregroundColor(isEnabled ? .white : .white.opacity(0.65))
-                    }
+                    Text(isEnabled
+                        ? L10n.string("settings_fusion_badge_url_active", fallback: "Active")
+                        : L10n.string("iptv_source_disabled", fallback: "Disabled"))
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundColor(isEnabled ? accentColor : .white.opacity(0.42))
+                        .lineLimit(1)
                 }
             }
             .buttonStyle(PosterCardButtonStyle())
             .focused($isRowFocused)
             .focusEffectDisabledIfAvailable()
 
-            Button(action: onMoveUp) {
-                Image(systemName: isUpFocused ? "arrow.up.circle.fill" : "arrow.up.circle")
-                    .font(.system(size: 32))
-                    .foregroundColor(canMoveUp ? (isUpFocused ? .white : .white.opacity(0.68)) : .white.opacity(0.22))
-                    .frame(width: 56, height: 56)
-            }
-            .buttonStyle(PosterCardButtonStyle())
-            .focused($isUpFocused)
-            .focusEffectDisabledIfAvailable()
-            .disabled(!canMoveUp)
-            .accessibilityLabel(L10n.string("iptv_move_up", fallback: "Move up"))
+            IPTVCircleActionButton(
+                systemImage: "pencil",
+                disabled: false,
+                accessibilityLabelText: L10n.string("iptv_edit", fallback: "Edit"),
+                action: onEdit
+            )
 
-            Button(action: onMoveDown) {
-                Image(systemName: isDownFocused ? "arrow.down.circle.fill" : "arrow.down.circle")
-                    .font(.system(size: 32))
-                    .foregroundColor(canMoveDown ? (isDownFocused ? .white : .white.opacity(0.68)) : .white.opacity(0.22))
-                    .frame(width: 56, height: 56)
+            IPTVCircleActionButton(
+                systemImage: "trash",
+                disabled: false,
+                accessibilityLabelText: L10n.string("action_delete", fallback: "Delete"),
+                action: onDelete
+            )
+
+            IPTVCircleActionButton(
+                systemImage: "chevron.up",
+                disabled: !canMoveUp,
+                accessibilityLabelText: L10n.string("iptv_move_up", fallback: "Move up")
+            ) {
+                onMove(-1)
             }
-            .buttonStyle(PosterCardButtonStyle())
-            .focused($isDownFocused)
-            .focusEffectDisabledIfAvailable()
-            .disabled(!canMoveDown)
-            .accessibilityLabel(L10n.string("iptv_move_down", fallback: "Move down"))
+
+            IPTVCircleActionButton(
+                systemImage: "chevron.down",
+                disabled: !canMoveDown,
+                accessibilityLabelText: L10n.string("iptv_move_down", fallback: "Move down")
+            ) {
+                onMove(1)
+            }
         }
     }
 }
@@ -8919,43 +8869,29 @@ private struct IPTVVODCategoryManagerSheet: View {
 
                                 Spacer()
 
-                                Button {
+                                IPTVCircleActionButton(
+                                    systemImage: "chevron.up",
+                                    disabled: index == 0,
+                                    accessibilityLabelText: L10n.string("iptv_move_up", fallback: "Move up")
+                                ) {
                                     onMove(category, -1)
-                                } label: {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: 17, weight: .semibold))
-                                        .foregroundColor(.white.opacity(index == 0 ? 0.35 : 0.9))
-                                        .padding(12)
-                                        .background(Color.white.opacity(0.10), in: Circle())
-                                        .overlay(IPTVFocusOutline(shape: Circle()))
                                 }
-                                .buttonStyle(PosterCardButtonStyle())
-                                .disabled(index == 0)
 
-                                Button {
+                                IPTVCircleActionButton(
+                                    systemImage: "chevron.down",
+                                    disabled: index >= categories.count - 1,
+                                    accessibilityLabelText: L10n.string("iptv_move_down", fallback: "Move down")
+                                ) {
                                     onMove(category, 1)
-                                } label: {
-                                    Image(systemName: "arrow.down")
-                                        .font(.system(size: 17, weight: .semibold))
-                                        .foregroundColor(.white.opacity(index >= categories.count - 1 ? 0.35 : 0.9))
-                                        .padding(12)
-                                        .background(Color.white.opacity(0.10), in: Circle())
-                                        .overlay(IPTVFocusOutline(shape: Circle()))
                                 }
-                                .buttonStyle(PosterCardButtonStyle())
-                                .disabled(index >= categories.count - 1)
 
-                                Button {
+                                IPTVCircleActionButton(
+                                    systemImage: "pencil",
+                                    disabled: false,
+                                    accessibilityLabelText: L10n.string("iptv_edit", fallback: "Edit")
+                                ) {
                                     onRename(category)
-                                } label: {
-                                    Image(systemName: "pencil")
-                                        .font(.system(size: 17, weight: .semibold))
-                                        .foregroundColor(.white.opacity(0.9))
-                                        .padding(12)
-                                        .background(Color.white.opacity(0.10), in: Circle())
-                                        .overlay(IPTVFocusOutline(shape: Circle()))
                                 }
-                                .buttonStyle(PosterCardButtonStyle())
 
                                 Button {
                                     onToggleHidden(category)

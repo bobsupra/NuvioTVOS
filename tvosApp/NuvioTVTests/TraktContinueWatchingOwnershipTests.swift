@@ -310,6 +310,196 @@ final class TraktContinueWatchingOwnershipTests: XCTestCase {
         XCTAssertEqual(selected.first?.meta.id, upcoming.meta.id)
     }
 
+    func testWatchedShowsFetchesAllPagesUsingPaginationHeader() async {
+        let context = makePaginatedService()
+        defer { context.cleanup() }
+        TraktWatchedShowsStubURLProtocol.responder = { request in
+            switch Self.pageNumber(from: request) {
+            case 1:
+                return (
+                    200,
+                    ["X-Pagination-Page": "1", "X-Pagination-Page-Count": "3, 3"],
+                    Self.watchedShowsJSON([("tt0000001", "Show 1")])
+                )
+            case 2:
+                return (
+                    200,
+                    ["X-Pagination-Page": "2", "X-Pagination-Page-Count": "3, 3"],
+                    Self.watchedShowsJSON([("tt0000002", "Show 2")])
+                )
+            case 3:
+                return (
+                    200,
+                    ["X-Pagination-Page": "3", "X-Pagination-Page-Count": "3, 3"],
+                    Self.watchedShowsJSON([("tt0000003", "Show 3")])
+                )
+            default:
+                return (500, [:], Data())
+            }
+        }
+
+        let result = await TraktProgressService.fetchWatchedShows(service: context.service)
+
+        guard case .complete(let shows) = result else {
+            return XCTFail("Expected complete multi-page result")
+        }
+        XCTAssertEqual(shows.compactMap { $0.show?.ids?.imdb }, ["tt0000001", "tt0000002", "tt0000003"])
+        XCTAssertEqual(
+            TraktWatchedShowsStubURLProtocol.capturedPaths(),
+            [
+                "/sync/watched/shows?page=1&limit=250&extended=progress",
+                "/sync/watched/shows?page=2&limit=250&extended=progress",
+                "/sync/watched/shows?page=3&limit=250&extended=progress"
+            ]
+        )
+    }
+
+    func testWatchedShowsWithoutPageCountHeaderContinuesUntilEmptyPage() async {
+        let context = makePaginatedService()
+        defer { context.cleanup() }
+        TraktWatchedShowsStubURLProtocol.responder = { request in
+            switch Self.pageNumber(from: request) {
+            case 1:
+                return (200, [:], Self.watchedShowsJSON([("tt0000011", "Show 11")]))
+            case 2:
+                return (200, [:], Self.watchedShowsJSON([("tt0000012", "Show 12")]))
+            default:
+                return (200, [:], Data("[]".utf8))
+            }
+        }
+
+        let result = await TraktProgressService.fetchWatchedShows(service: context.service)
+
+        guard case .complete(let shows) = result else {
+            return XCTFail("Expected complete result terminating on empty page")
+        }
+        XCTAssertEqual(shows.compactMap { $0.show?.ids?.imdb }, ["tt0000011", "tt0000012"])
+        XCTAssertEqual(
+            TraktWatchedShowsStubURLProtocol.capturedPaths(),
+            [
+                "/sync/watched/shows?page=1&limit=250&extended=progress",
+                "/sync/watched/shows?page=2&limit=250&extended=progress",
+                "/sync/watched/shows?page=3&limit=250&extended=progress"
+            ]
+        )
+    }
+
+    func testWatchedShowsDistinguishesFirstPageAndSubsequentPageFailures() async {
+        let context = makePaginatedService()
+        defer { context.cleanup() }
+
+        TraktWatchedShowsStubURLProtocol.responder = { _ in
+            (500, [:], Data(#"{"error":"boom"}"#.utf8))
+        }
+        let firstPageResult = await TraktProgressService.fetchWatchedShows(service: context.service)
+        guard case .failedFirstPage = firstPageResult else {
+            return XCTFail("Expected .failedFirstPage when page 1 fails")
+        }
+
+        TraktWatchedShowsStubURLProtocol.reset()
+        TraktWatchedShowsStubURLProtocol.responder = { request in
+            if Self.pageNumber(from: request) == 1 {
+                return (
+                    200,
+                    ["X-Pagination-Page-Count": "2"],
+                    Self.watchedShowsJSON([("tt0000021", "Show 21")])
+                )
+            }
+            return (500, [:], Data(#"{"error":"boom"}"#.utf8))
+        }
+        let secondPageResult = await TraktProgressService.fetchWatchedShows(service: context.service)
+        guard case .failedSubsequentPage = secondPageResult else {
+            return XCTFail("Expected .failedSubsequentPage when page 2 fails")
+        }
+    }
+
+    func testWatchedShowsCancellationStopsBeforeIssuingRequests() async {
+        let context = makePaginatedService()
+        defer { context.cleanup() }
+        TraktWatchedShowsStubURLProtocol.responder = { _ in
+            (200, ["X-Pagination-Page-Count": "2"], Self.watchedShowsJSON([("tt0000031", "Show 31")]))
+        }
+
+        let cancelledTask = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await TraktProgressService.fetchWatchedShows(service: context.service)
+        }
+        let result = await cancelledTask.value
+
+        guard case .failedFirstPage = result else {
+            return XCTFail("Expected .failedFirstPage when cancelled before page 1")
+        }
+        XCTAssertTrue(TraktWatchedShowsStubURLProtocol.capturedPaths().isEmpty)
+    }
+
+    private func makePaginatedService() -> (service: TraktAuthService, cleanup: () -> Void) {
+        let testProfileID = "trakt-watched-pages-\(UUID().uuidString)"
+        let suiteName = "nuvio.tv.profile.settings.\(testProfileID)"
+        let previousProfileID = ProfileSettings.activeProfileID
+        let previousIsPrimary = ProfileSettings.isPrimaryProfileStore(ProfileSettings.current)
+        UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        ProfileSettings.setActiveProfile(testProfileID, isPrimary: false)
+        let store = ProfileSettings.current
+        store.set("test-client-id", forKey: SettingsKey.traktClientID)
+        TraktAuthStore.saveToken(
+            TraktTokenResponse(
+                accessToken: "test-access",
+                tokenType: "Bearer",
+                expiresIn: 7_776_000,
+                refreshToken: "test-refresh",
+                createdAt: Int(Date().timeIntervalSince1970)
+            ),
+            clientID: "test-client-id",
+            store: store
+        )
+        store.set(true, forKey: SettingsKey.traktConnected)
+        TraktWatchedShowsStubURLProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktWatchedShowsStubURLProtocol.self]
+        let service = TraktAuthService(session: URLSession(configuration: config), store: store)
+        let cleanup = {
+            TraktWatchedShowsStubURLProtocol.reset()
+            TraktKeychainStorage.shared.removeSession(for: testProfileID)
+            TraktKeychainStorage.shared.setClientID(nil, for: testProfileID)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+            if let previousProfileID {
+                ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousIsPrimary)
+            } else {
+                ProfileSettings.clearActiveProfile()
+            }
+        }
+        return (service, cleanup)
+    }
+
+    private static func pageNumber(from request: URLRequest) -> Int {
+        guard let url = request.url,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let raw = components.queryItems?.first(where: { $0.name == "page" })?.value,
+              let page = Int(raw) else { return -1 }
+        return page
+    }
+
+    private static func watchedShowsJSON(_ shows: [(imdb: String, title: String)]) -> Data {
+        let payload = shows.map { show in
+            [
+                "last_watched_at": "2026-12-01T12:00:00.000Z",
+                "show": [
+                    "title": show.title,
+                    "ids": ["imdb": show.imdb]
+                ],
+                "seasons": [
+                    [
+                        "number": 1,
+                        "episodes": [
+                            ["number": 1, "plays": 1, "last_watched_at": "2026-12-01T12:00:00.000Z"]
+                        ]
+                    ]
+                ]
+            ] as [String: Any]
+        }
+        return try! JSONSerialization.data(withJSONObject: payload)
+    }
+
     @MainActor
     private func capture(
         updateDisplayedSnapshot: Bool = true,
@@ -351,4 +541,59 @@ final class TraktContinueWatchingOwnershipTests: XCTestCase {
     private func current(_ meta: NuvioMeta) -> ContinueWatchingItem? {
         TraktProgressService.currentContinueWatchingItem(for: meta, source: .trakt)
     }
+}
+
+private final class TraktWatchedShowsStubURLProtocol: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    private static var paths: [String] = []
+    private static var responderStorage: ((URLRequest) -> (Int, [String: String], Data))?
+
+    static var responder: ((URLRequest) -> (Int, [String: String], Data))? {
+        get { lock.withLock { responderStorage } }
+        set { lock.withLock { responderStorage = newValue } }
+    }
+
+    static func reset() {
+        lock.withLock {
+            paths = []
+            responderStorage = nil
+        }
+    }
+
+    static func capturedPaths() -> [String] {
+        lock.withLock { paths }
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let pathWithQuery: String = {
+            guard let url = request.url else { return "" }
+            if let query = url.query, !query.isEmpty {
+                return "\(url.path)?\(query)"
+            }
+            return url.path
+        }()
+        let handler: ((URLRequest) -> (Int, [String: String], Data))? = Self.lock.withLock {
+            Self.paths.append(pathWithQuery)
+            return Self.responderStorage
+        }
+        let (status, extraHeaders, data) = handler?(request) ?? (200, [:], Data("[]".utf8))
+        var headers = ["Content-Type": "application/json"]
+        for (key, value) in extraHeaders {
+            headers[key] = value
+        }
+        let response = HTTPURLResponse(
+            url: request.url!,
+            statusCode: status,
+            httpVersion: nil,
+            headerFields: headers
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }

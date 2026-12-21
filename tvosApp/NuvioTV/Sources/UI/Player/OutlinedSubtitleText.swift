@@ -47,6 +47,7 @@ enum SubtitleAttributedText {
             appearance: appearance
         ))
         if preFlipped { PreFlippedSubtitles.unflip(result) }
+        PreFlippedSubtitles.repairRtlArtifacts(result)
         return result
     }
 
@@ -72,6 +73,7 @@ enum SubtitleAttributedText {
             result.append(NSAttributedString(string: run.text, attributes: attrs))
         }
         if preFlipped { PreFlippedSubtitles.unflip(result) }
+        PreFlippedSubtitles.repairRtlArtifacts(result)
         return result
     }
 
@@ -142,37 +144,170 @@ enum SubtitleAttributedText {
 /// (`.הנה היא-`). Drawn right-to-left, as it is here, that punctuation lands on the wrong
 /// side of the line, so it is put back.
 enum PreFlippedSubtitles {
-    private static let edgePunctuation = Set(" .,?!:;…-–—\"'()".utf16)
-    private static let mirrored = ["(": ")", ")": "("]
+    private static let edgePunctuation = Set(" .,?!:;…-–—\"'()[]{}«»،؛؟\u{0640}".utf16)
+    private static let sentencePunctuation = Set(".,?!:…،؛؟")
+    private static let mirrored: [String: String] = [
+        "(": ")", ")": "(",
+        "[": "]", "]": "[",
+        "{": "}", "}": "{",
+        "«": "»", "»": "«",
+    ]
+    private static let bracketPairs: [(open: unichar, close: unichar)] = [
+        (0x0028, 0x0029), // ()
+        (0x005B, 0x005D), // []
+        (0x007B, 0x007D), // {}
+        (0x00AB, 0x00BB), // «»
+    ]
 
     /// Decided for the file, not the line: a correct file also opens a line with "...".
     static func detect(in cues: [SubtitleCue]) -> Bool {
         var starts = 0, ends = 0
         for cue in cues.prefix(300) {
-            for line in (cue.text ?? "").split(whereSeparator: \.isNewline) where isRightToLeft(line) {
-                if let first = line.first(where: { $0 != " " }), ".,?!:…".contains(first) { starts += 1 }
-                if let last = line.last(where: { $0 != " " }), ".,?!:…".contains(last) { ends += 1 }
+            for rawLine in (cue.text ?? "").split(whereSeparator: \.isNewline) {
+                let line = strippingLeadingOverrideTags(rawLine)
+                guard isRightToLeft(line) else { continue }
+                let trimmedStart = line.drop(while: { $0 == " " || $0 == "\u{0640}" })
+                if let first = trimmedStart.first,
+                   sentencePunctuation.contains(first),
+                   !(first == "." && trimmedStart.dropFirst().first == ".") {
+                    starts += 1
+                }
+                if let last = line.last(where: { $0 != " " && $0 != "\u{0640}" }),
+                   sentencePunctuation.contains(last) {
+                    ends += 1
+                }
             }
         }
         return starts >= 3 && starts > ends * 3
     }
 
     /// Swaps the punctuation at the two ends of every Hebrew or Arabic line. Each group
-    /// goes back to front with its brackets mirrored, and each character keeps its style.
+    /// goes back to front with its brackets and guillemets mirrored, keeping leading `{\...}`
+    /// override tags anchored and preserving character styling.
     static func unflip(_ text: NSMutableAttributedString) {
         let string = text.string as NSString
         string.enumerateSubstrings(in: NSRange(location: 0, length: string.length), options: .byParagraphs) { line, range, _, _ in
-            guard let line, isRightToLeft(line) else { return }
-            let units = Array(line.utf16)
+            guard let line else { return }
+            let tagLen = leadingOverrideTagLength(in: line as NSString)
+            let bodyStart = range.location + tagLen
+            let bodyLength = range.length - tagLen
+            guard bodyLength > 0 else { return }
+            let body = (line as NSString).substring(from: tagLen)
+            guard isRightToLeft(body) else { return }
+            let units = Array(body.utf16)
             let lead = units.prefix { edgePunctuation.contains($0) }.count
             let trail = units.dropFirst(lead).reversed().prefix { edgePunctuation.contains($0) }.count
-            let leading = NSRange(location: range.location, length: lead)
-            let trailing = NSRange(location: NSMaxRange(range) - trail, length: trail)
+            let leading = NSRange(location: bodyStart, length: lead)
+            let trailing = NSRange(location: bodyStart + bodyLength - trail, length: trail)
             let start = reversed(text.attributedSubstring(from: trailing))
             let end = reversed(text.attributedSubstring(from: leading))
             // The end first, so the range at the start is still where it was.
             text.replaceCharacters(in: trailing, with: end)
             text.replaceCharacters(in: leading, with: start)
+        }
+    }
+
+    /// Repairs reversed bracket/guillemet pairs (e.g. `»مرحبا«` → `«مرحبا»`) and
+    /// Arabic presentation forms on strong RTL lines while keeping styling intact.
+    static func repairRtlArtifacts(_ text: NSMutableAttributedString) {
+        let string = text.string as NSString
+        string.enumerateSubstrings(in: NSRange(location: 0, length: string.length), options: .byParagraphs) { line, range, _, _ in
+            guard let line else { return }
+            let tagLen = leadingOverrideTagLength(in: line as NSString)
+            let bodyStart = range.location + tagLen
+            let bodyLength = range.length - tagLen
+            guard bodyLength > 0 else { return }
+            let body = (line as NSString).substring(from: tagLen)
+            guard isRightToLeft(body) else { return }
+
+            let units = Array(body.utf16)
+            for pair in bracketPairs where isReversedBracketPair(units, open: pair.open, close: pair.close) {
+                for offset in 0..<units.count {
+                    let u = units[offset]
+                    if u == pair.open || u == pair.close {
+                        let replacement = u == pair.open
+                            ? String(UnicodeScalar(pair.close)!)
+                            : String(UnicodeScalar(pair.open)!)
+                        text.replaceCharacters(in: NSRange(location: bodyStart + offset, length: 1), with: replacement)
+                    }
+                }
+            }
+
+            if containsArabicPresentationForm(body) {
+                normalizePresentationForms(in: text, range: NSRange(location: bodyStart, length: bodyLength))
+            }
+        }
+    }
+
+    static func isReversedBracketPair(_ units: [unichar], open: unichar, close: unichar) -> Bool {
+        var openCount = 0
+        var closeCount = 0
+        var normalDepth = 0
+        var normalWentNegative = false
+        var swappedDepth = 0
+        for u in units {
+            if u == open {
+                openCount += 1
+                normalDepth += 1
+                swappedDepth -= 1
+                if swappedDepth < 0 { return false }
+            } else if u == close {
+                closeCount += 1
+                normalDepth -= 1
+                if normalDepth < 0 { normalWentNegative = true }
+                swappedDepth += 1
+            }
+        }
+        return openCount > 0 && openCount == closeCount && normalWentNegative && swappedDepth == 0
+    }
+
+    private static func leadingOverrideTagLength(in line: NSString) -> Int {
+        var i = 0
+        let length = line.length
+        while i + 2 < length, line.character(at: i) == 0x007B, line.character(at: i + 1) == 0x005C { // {\
+            var close = i + 2
+            while close < length {
+                let c = line.character(at: close)
+                if c == 0x007D { break } // }
+                if c == 0x007B || c == 0x000A || c == 0x000D { return i }
+                close += 1
+            }
+            if close >= length || line.character(at: close) != 0x007D { return i }
+            i = close + 1
+        }
+        return i
+    }
+
+    private static func strippingLeadingOverrideTags<S: StringProtocol>(_ line: S) -> Substring {
+        let s = String(line)
+        let len = leadingOverrideTagLength(in: s as NSString)
+        guard len > 0 else { return Substring(s) }
+        let idx = String.Index(utf16Offset: len, in: s)
+        return s[idx...]
+    }
+
+    private static func containsArabicPresentationForm(_ string: String) -> Bool {
+        string.unicodeScalars.contains { scalar in
+            (0xFB50...0xFDFF).contains(scalar.value) || (0xFE70...0xFEFF).contains(scalar.value)
+        }
+    }
+
+    private static func normalizePresentationForms(in text: NSMutableAttributedString, range: NSRange) {
+        let substring = (text.string as NSString).substring(with: range)
+        let scalars = Array(substring.unicodeScalars)
+        var utf16Offset = 0
+        for scalar in scalars {
+            let scalarLen = scalar.utf16.count
+            if (0xFB50...0xFDFF).contains(scalar.value) || (0xFE70...0xFEFF).contains(scalar.value) {
+                let normalized = String(scalar).precomposedStringWithCompatibilityMapping
+                if normalized != String(scalar), normalized.utf16.count == scalarLen {
+                    text.replaceCharacters(
+                        in: NSRange(location: range.location + utf16Offset, length: scalarLen),
+                        with: normalized
+                    )
+                }
+            }
+            utf16Offset += scalarLen
         }
     }
 
@@ -189,7 +324,13 @@ enum PreFlippedSubtitles {
     }
 
     private static func isRightToLeft(_ line: some StringProtocol) -> Bool {
-        line.unicodeScalars.contains { (0x0590...0x06FF).contains($0.value) }
+        line.unicodeScalars.contains {
+            (0x0590...0x06FF).contains($0.value) ||
+            (0x0750...0x077F).contains($0.value) ||
+            (0x08A0...0x08FF).contains($0.value) ||
+            (0xFB50...0xFDFF).contains($0.value) ||
+            (0xFE70...0xFEFF).contains($0.value)
+        }
     }
 }
 

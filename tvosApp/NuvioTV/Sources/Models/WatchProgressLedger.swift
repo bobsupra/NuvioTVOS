@@ -224,6 +224,14 @@ enum WatchProgressLedger {
     private static var cachedRecords: [WatchProgressRecord]?
     private static var cachedKey: String?
     private static let cacheLock = NSRecursiveLock()
+    /// Every access to the ledger file, so a write made off the main thread never lands after a
+    /// later write or a removal, and a read never comes before it.
+    private static let diskWrites = DispatchQueue(label: "nuvio.watchProgressLedger.writes", qos: .utility)
+
+    /// Waits for the writes made off the main thread.
+    static func waitForPendingWrites() {
+        diskWrites.sync {}
+    }
 
     static func setActiveProfile(_ profileId: String?) {
         cacheLock.lock()
@@ -234,6 +242,7 @@ enum WatchProgressLedger {
     }
 
     private static func postChangedNotification() {
+        if ProgressAnnouncements.holds(changedNotification) { return }
         if Thread.isMainThread {
             NotificationCenter.default.post(name: changedNotification, object: nil)
         } else {
@@ -287,7 +296,7 @@ enum WatchProgressLedger {
             return []
         }
         guard let decoded = try? JSONDecoder().decode([WatchProgressRecord].self, from: data) else {
-            LargePayloadStore.remove(key: key, directory: storageDirectoryName)
+            diskWrites.sync { LargePayloadStore.remove(key: key, directory: storageDirectoryName) }
             if profileId == nil || profileId == activeProfileId {
                 cachedRecords = []
                 cachedKey = key
@@ -305,14 +314,16 @@ enum WatchProgressLedger {
     /// is moved across on first read so it stops counting against the tvOS
     /// preferences budget — see ``LargePayloadStore``.
     private static func storedData(forKey key: String) -> Data? {
-        if let data = LargePayloadStore.read(key: key, directory: storageDirectoryName) {
-            return data
+        diskWrites.sync {
+            if let data = LargePayloadStore.read(key: key, directory: storageDirectoryName) {
+                return data
+            }
+            guard let legacy = UserDefaults.standard.data(forKey: key) else { return nil }
+            if LargePayloadStore.write(legacy, key: key, directory: storageDirectoryName) {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            return legacy
         }
-        guard let legacy = UserDefaults.standard.data(forKey: key) else { return nil }
-        if LargePayloadStore.write(legacy, key: key, directory: storageDirectoryName) {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-        return legacy
     }
 
     static func record(forKey key: String, profileId: String? = nil) -> WatchProgressRecord? {
@@ -641,7 +652,7 @@ enum WatchProgressLedger {
     static func eraseProfile(_ profileId: String) {
         let key = profileId.isEmpty ? baseKey : "\(baseKey).\(profileId)"
         UserDefaults.standard.removeObject(forKey: key)
-        LargePayloadStore.remove(key: key, directory: storageDirectoryName)
+        diskWrites.sync { LargePayloadStore.remove(key: key, directory: storageDirectoryName) }
         // The one-shot repush flag is part of this profile's state, and
         // ``eraseAllProfiles()`` clears it by prefix. Leaving it behind means a
         // profile erased and rebuilt has already spent its recovery — which for
@@ -663,7 +674,7 @@ enum WatchProgressLedger {
                     || $0.hasPrefix(movieRepushFlagKey)
             }
             .forEach { defaults.removeObject(forKey: $0) }
-        LargePayloadStore.removeDirectory(storageDirectoryName)
+        diskWrites.sync { LargePayloadStore.removeDirectory(storageDirectoryName) }
         LargePayloadStore.removeDirectory(fixtureCleanupArchiveDirectoryName)
         invalidateCache()
         postChangedNotification()
@@ -685,9 +696,25 @@ enum WatchProgressLedger {
                 .sorted { $0.lastWatchedAt > $1.lastWatchedAt }
                 .prefix(maxRecords)
         )
-        guard let data = try? JSONEncoder().encode(trimmed) else { return false }
         let key = storageKey(for: profileId)
-        guard LargePayloadStore.write(data, key: key, directory: storageDirectoryName) else {
+        if ProgressAnnouncements.areHeld {
+            // The player's periodic save: up to `maxRecords` rows, encoded and written off the
+            // main thread. The queue is serial, so the writes land in the order they were made.
+            if profileId == nil || profileId == activeProfileId {
+                cachedRecords = trimmed
+                cachedKey = key
+            }
+            let directory = storageDirectoryName
+            diskWrites.async {
+                guard let data = try? JSONEncoder().encode(trimmed) else { return }
+                _ = LargePayloadStore.write(data, key: key, directory: directory)
+            }
+            postChangedNotification()
+            return true
+        }
+        guard let data = try? JSONEncoder().encode(trimmed) else { return false }
+        let directory = storageDirectoryName
+        guard diskWrites.sync(execute: { LargePayloadStore.write(data, key: key, directory: directory) }) else {
             // No preferences fallback: the ledger shares its budget with every
             // other key in the plist, and an oversized write aborts the process.
             // Callers treat `false` as "not persisted" and keep the row pending.
@@ -830,5 +857,64 @@ enum WatchProgressLedger {
         let result = selectedBySeries.values.sorted { $0.lastWatchedAt > $1.lastWatchedAt }
         ledgerLog("[WatchProgressLedger] upNextSeeds: found \(result.count) seeds: \(result.map(\.progressKey))")
         return result
+    }
+}
+
+/// Holds back the progress change notifications while the player saves its position.
+///
+/// While a title plays, the player saves its position every 10 seconds, so a crash or a power cut
+/// loses little. Nothing anyone looks at changes then: Home, Details and the Calendar are under
+/// the player. Announced, each of these saves woke them all on the main thread, where they
+/// rescanned the ledger and the watched history; the ledger itself was encoded and written there
+/// too. On an Apple TV that held the main thread for 0.1 to 0.2 s every 10 seconds, and the libass
+/// subtitles, which reach the screen through it, stood still for that long.
+///
+/// Inside `holding` (or between `beginHolding` and `endHolding`), the ledger is written off the main thread and its change notification, and
+/// Continue Watching's, are owed instead of posted. `releaseOwed` posts each once. The player calls
+/// it after any save of its own (pausing, stopping, leaving, backgrounding, the end of a title),
+/// and those save anyway.
+enum ProgressAnnouncements {
+    /// Main thread only, both.
+    private static var heldDepth = 0
+    private static var owed: [Notification.Name] = []
+
+    static func holding<T>(_ body: () -> T) -> T {
+        beginHolding()
+        defer { endHolding() }
+        return body()
+    }
+
+    /// `holding`, for a stretch of code with no early exit; each call is paired with `endHolding`.
+    static func beginHolding() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        heldDepth += 1
+    }
+
+    static func endHolding() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        heldDepth = max(0, heldDepth - 1)
+    }
+
+    /// Whether a change made now, on this thread, goes unannounced.
+    static var areHeld: Bool {
+        Thread.isMainThread && heldDepth > 0
+    }
+
+    /// True when `name` is not to be posted now, and it is then owed.
+    static func holds(_ name: Notification.Name) -> Bool {
+        guard areHeld else { return false }
+        if !owed.contains(name) { owed.append(name) }
+        return true
+    }
+
+    /// Posts what `holding` kept back, each once.
+    static func releaseOwed() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard heldDepth == 0, !owed.isEmpty else { return }
+        let names = owed
+        owed.removeAll()
+        for name in names {
+            NotificationCenter.default.post(name: name, object: nil)
+        }
     }
 }

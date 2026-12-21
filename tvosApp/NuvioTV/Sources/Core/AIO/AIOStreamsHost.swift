@@ -202,6 +202,7 @@ final class AIOStreamsHost: ObservableObject {
         source = UserDefaults.standard.string(forKey: Self.sourceKey) ?? Self.defaultSource
         packageVersion = UserDefaults.standard.string(forKey: Self.versionKey) ?? ""
         usePreviousAtNextStart = UserDefaults.standard.bool(forKey: Self.usePreviousKey)
+        previousVersion = Self.installedPreviousVersion(in: Self.versionsHome)
         animeRequest = Self.animeRequestSetting
         let limit = UserDefaults.standard.integer(forKey: Self.nodeMemoryLimitKey)
         nodeMemoryLimit = Self.nodeMemoryLimitChoices.contains(limit) ? limit : 0
@@ -670,6 +671,22 @@ final class AIOStreamsHost: ObservableObject {
             .appendingPathComponent("AIOStreams-versions", isDirectory: true)
     }
 
+    /// The previous version (its tag) as versions.json has it, when that version is fully
+    /// installed. `refreshVersions()` asks AIOStreams, so only while it runs; this is for
+    /// when it can't start, which is when "Use the previous version" matters most.
+    nonisolated static func installedPreviousVersion(in home: URL?) -> String? {
+        guard let home,
+              let data = try? Data(contentsOf: home.appendingPathComponent("versions.json")),
+              let versions = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let previous = versions["previous"] as? String, !previous.isEmpty,
+              FileManager.default.fileExists(
+                  atPath: home.appendingPathComponent(previous).appendingPathComponent(".nuvio-complete").path
+              ) else { return nil }
+        let labels = versions["labels"] as? [String: Any]
+        let tag = (labels?[previous] as? [String: Any])?["tag"] as? String
+        return tag.flatMap { $0.isEmpty ? nil : $0 } ?? previous
+    }
+
     // MARK: - Start
 
     func startIfWanted() {
@@ -890,7 +907,12 @@ final class AIOStreamsHost: ObservableObject {
             case ("running", .starting): phase = .running
             case ("not answering", .starting): phase = .notAnswering
             case ("failed", _), ("stopped", _):
-                phase = .unavailable("AIOStreams stopped: \(state["error"] as? String ?? "see the log") — restart Nuvio to try again")
+                let stopped = Phase.unavailable("AIOStreams stopped: \(state["error"] as? String ?? "see the log") — restart Nuvio to try again")
+                if phase != stopped {
+                    phase = stopped
+                    // The bootstrap may have changed versions since launch; AIOStreams can't be asked now.
+                    previousVersion = Self.installedPreviousVersion(in: Self.versionsHome)
+                }
             default: break
             }
         }

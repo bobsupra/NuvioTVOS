@@ -107,6 +107,51 @@ enum CollectionSidebarPreferences {
     }
 }
 
+/// TV App card styles set in a collection's folder editor, per profile, on this Apple TV only.
+/// As with the sidebar placement above, nothing is added to the synced collection JSON, so other
+/// devices and Nuvio's other apps keep each folder's tile shape.
+enum CollectionTVAppCardStyles {
+    static let storageKey = "collectionTVAppCardStyles"
+
+    /// A collection's styles by folder id.
+    static func styles(collectionID: String, profileID: String?) -> [String: TVAppHome.FolderCardStyle] {
+        styles(collectionID: collectionID, in: ProfileSettings.store(for: profileID))
+    }
+
+    static func styles(collectionID: String, in defaults: UserDefaults) -> [String: TVAppHome.FolderCardStyle] {
+        let all = defaults.dictionary(forKey: storageKey) as? [String: [String: String]] ?? [:]
+        return (all[collectionID] ?? [:]).compactMapValues(TVAppHome.FolderCardStyle.init(rawValue:))
+    }
+
+    /// Replaces a collection's styles. A folder left out has its tile shape's size.
+    static func setStyles(
+        _ styles: [String: TVAppHome.FolderCardStyle],
+        collectionID: String,
+        profileID: String?
+    ) {
+        setStyles(styles, collectionID: collectionID, in: ProfileSettings.store(for: profileID))
+    }
+
+    static func setStyles(
+        _ styles: [String: TVAppHome.FolderCardStyle],
+        collectionID: String,
+        in defaults: UserDefaults
+    ) {
+        guard !collectionID.isEmpty else { return }
+        var all = defaults.dictionary(forKey: storageKey) as? [String: [String: String]] ?? [:]
+        let raw = styles.isEmpty ? nil : styles.mapValues(\.rawValue)
+        // An unchanged write still posts UserDefaults.didChangeNotification, which both settings
+        // syncs answer with a snapshot compare.
+        guard all[collectionID] != raw else { return }
+        all[collectionID] = raw
+        if all.isEmpty {
+            defaults.removeObject(forKey: storageKey)
+        } else {
+            defaults.set(all, forKey: storageKey)
+        }
+    }
+}
+
 struct CollectionHomeRevision: Hashable {
     let id: CollectionHomeID
     let folder: TVCollectionFolderItem

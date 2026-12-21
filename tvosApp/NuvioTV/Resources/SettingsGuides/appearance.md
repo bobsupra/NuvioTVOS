@@ -2,6 +2,11 @@
 
 Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, language, app icon and custom poster artwork.
 
+## Experience & Setup
+
+- [Essential Mode](setting:settings_essential_mode_title) (off): matches Android TV's streamlined mode—hides layout extras (leaving Home Layout), Plugins in Integrations, detailed Playback tuning, and Advanced diagnostics/cache/reset tools. Advanced stays visible with [Switch to Advanced Mode](setting:experience_mode_switch_to_advanced), or turn it off here anytime.
+- [Set Up From Phone (QR)](setting:settings_phone_setup_title): opens a temporary local-network QR page to download or restore a secret-free JSON settings backup, add Stremio add-on URLs, and edit Debrid Stream Templates with live preview from your phone keyboard.
+
 ## Card & Poster Style
 
 ![Settings › Appearance › Card & Poster Style › Card Size](images/appearance-card-poster-style-card-size.jpg)
@@ -21,14 +26,14 @@ Where: Settings › Appearance. How Nuvio looks: cards, sidebar, colors, font, l
   To set up Live TV (IPTV): turn on Live TV here, open Live TV in the navigation and add a source: an **M3U playlist** (its URL), **Xtream Codes** or a **Stalker Portal** (address and login), or import channels from an installed add-on that has Live TV. With Xtream Codes or a Stalker portal, the portal's Movies and Series can be browsed too. Everything about it is in the Live TV guide.
 - [Press Back Twice to Exit](setting:tvos_settings_double_back_to_exit) (off): when Back would leave Nuvio, the first press shows a reminder and a second press within 3 seconds leaves.
 
-## Nuvio Android TV Styling
+## Styling
 
 ![Settings › Appearance › Nuvio Android TV Styling › Nuvio Icon Sidebar](images/appearance-nuvio-android-tv-styling-nuvio-icon-sidebar.jpg)
 
 - [Nuvio Icon Sidebar](setting:settings_nuvio_rail) (off): a slim icon rail like Nuvio on Android TV, desktop and mobile, instead of the Apple TV sidebar. Collection pages aren't listed in it.
-- [Continue Watching Perish Animation](setting:appearance_cw_perish_animation) (off): a card dissolves into particles when removed from Continue Watching.
-- [Nuvio Branding](setting:tvos_settings_nuvio_branding) (off): the Nuvio app icon, launch banner, sign-in and profile loading screens as on Android TV. Kept on this Apple TV only.
-- [App Icon](setting:tvos_settings_app_icon): the icon of Nuvio on the Apple TV Home Screen; select one of the icons in the row.
+- [Nuvio Branding](setting:tvos_settings_nuvio_branding) (off): the Nuvio launch banner, sign-in and profile loading screens as on Android TV. Kept on this Apple TV only.
+- [Seasonal Effects](setting:tvos_settings_seasonal_effects) (on by default): adds a Christmas hat to the Nuvio logo and Home Screen app icon and light snow on Home from 1 December to 6 January. Respects Reduce Motion and reverts when turned off. Kept on this Apple TV only.
+- [App Icon](setting:tvos_settings_app_icon): the icon of Nuvio on the Apple TV Home Screen, with Nuvio Branding on or off; select one of the eight icons in the row (Original, Arctic Blue, Emerald, Rose Gold, Copper, Graphite, Liquid Glass, or NuvioTVOS, the app's own icon).
 
 ## Focus Outline
 The accent color of focused cards and controls (White, Sky, Emerald, Rose, Amber, Violet): select one of the swatches.

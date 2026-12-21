@@ -11,7 +11,7 @@ Where: Settings › Account & Profiles. A Nuvio account syncs profiles, add-ons,
 - [Sign Out](setting:tvos_account_sign_out): removes the Nuvio account from this Apple TV. Shown only while signed in.
 - [Reconnect Account](setting:reauth_action_title): shown when the session expired. Scan the QR code or sign in again to resume syncing; nothing is lost.
 - [Sync Watched State](setting:tvos_account_sync_watched) (on by default): keeps watched history, resume points and library state in the account. Turn it off only if this Apple TV shouldn't share what is watched on it.
-- [iCloud Settings Sync](setting:tvos_account_icloud_sync) (off by default): syncs themes, layout, player preferences and integration keys between Apple TVs signed in to the same iCloud account. This is separate from the Nuvio account.
+- [iCloud Settings Sync](setting:tvos_account_icloud_sync) (off by default): syncs themes, layout and player preferences between Apple TVs signed in to the same iCloud account. This is separate from the Nuvio account; integration keys sync through the Nuvio account instead.
 - [Sync Now](setting:tvos_settings_icloud_sync_now) (with iCloud Settings Sync on): pushes and pulls the latest settings to and from iCloud right away. **Last iCloud Sync** shows when it last happened.
 
 ## Profiles
@@ -24,8 +24,8 @@ The "Who's watching?" screen lists the account's profiles (the primary one marke
 - [Choose Avatar](setting:profile_choose_avatar): the profile picture shown across Nuvio.
 - [Profile Background](setting:profile_background_title): the background of the profile picker: supporter animated backgrounds or an image from a URL.
 - [Profile PIN lock](setting:profile_pin_title): asks a 4-digit PIN before switching to this profile.
-- [Remember Last Profile](setting:advanced_remember_last_profile) (on by default): Nuvio starts in the last used profile instead of asking.
-- [Choose Profile on Return](setting:profile_select_on_return) (off by default): asks "who's watching" every time Nuvio comes back from the background.
+- [Remember Last Profile](setting:advanced_remember_last_profile) (on by default): Nuvio starts in the last used profile instead of asking. It shows off while Choose Profile on Return is on, and turning it on turns that switch off.
+- [Choose Profile on Return](setting:profile_select_on_return) (off by default): asks "who's watching" every time Nuvio opens or comes back from the background, instead of opening the last profile.
 
 ## Profiles set on nuvio.tv
 On nuvio.tv › Account › Profiles (in a browser) each profile can be set to **Use primary profile's addons** and **Use primary profile's plugins**. Such a profile shows the primary profile's add-on or plugin list, and on the Apple TV Settings › Integrations › Add-ons then reads **Using Primary Profile Add-ons: Read-only** (no Add-on URL field). To give a profile its own add-ons or plugins, turn that option off on nuvio.tv and install them in that profile.
@@ -33,7 +33,7 @@ On nuvio.tv › Account › Profiles (in a browser) each profile can be set to *
 Everything else is per profile: each profile has its own settings (playback, filters such as Cached Only, layout), its own connected services and history. A setting changed in one profile doesn't change the others.
 
 ## Reinstalling Nuvio (expired certificate) or a new Apple TV
-After signing in to the same Nuvio account and choosing the same profile, these come back by themselves: profiles, add-ons, the plugin repository list, library, watch history and progress, TMDB and MDBList keys, and each profile's settings (most of them; a few stay on each Apple TV). These come back only if their switch was on before the reinstall:
+After signing in to the same Nuvio account and choosing the same profile, these come back by themselves: profiles, add-ons, the plugin repository list, library, watch history and progress, TMDB and MDBList keys, Trakt and Simkl client IDs (plus Trakt secret and redirect URI), and each profile's settings (most of them; a few stay on each Apple TV). These come back only if their switch was on before the reinstall:
 
 ![Settings › Integrations › Usenet › Save to Nuvio Account](images/integrations-usenet-save-to-nuvio-account.jpg)
 
@@ -49,7 +49,7 @@ After signing in to the same Nuvio account and choosing the same profile, these 
 
 ![Settings › Account › iCloud Settings Sync](images/account-profiles-account-icloud-settings-sync.jpg)
 
-- themes, layout, player preferences and integration keys between Apple TVs on the same iCloud account: [iCloud Settings Sync](setting:tvos_account_icloud_sync).
+- themes, layout and player preferences between Apple TVs on the same iCloud account (integration keys sync through the Nuvio account): [iCloud Settings Sync](setting:tvos_account_icloud_sync).
 Turn them on before the signing certificate expires. Then the reinstall only needs signing in.
 
 ## Common tasks

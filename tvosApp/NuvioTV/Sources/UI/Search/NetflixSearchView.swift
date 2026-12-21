@@ -289,7 +289,7 @@ struct NetflixSearchView: View {
             VStack(alignment: .leading, spacing: 20) {
                 if viewModel.hasQuery {
                     typeFilterRow
-                        .disabled(overlayRestoreItemID != nil || (searchPresented && focusedTypeFilterID == nil))
+                        .disabled(overlayRestoreItemID != nil)
                     resultsBody
                 } else {
                     if searchPresented, !viewModel.recentSearches.isEmpty {
@@ -313,6 +313,10 @@ struct NetflixSearchView: View {
                                 guard isEnabled,
                                       !discoverOverlayTransitionActive,
                                       focusedRecentSearchID == nil else { return }
+                                showKeyboard()
+                            },
+                            isKeyboardCollapsed: !searchPresented,
+                            onOpenKeyboard: {
                                 showKeyboard()
                             },
                             parentTransitionActive: $discoverOverlayTransitionActive
@@ -671,11 +675,51 @@ struct NetflixSearchView: View {
             suppressOverlayDismissalExit = false
             return
         }
+        let firstID = visibleResults.first?.id
+        let isOnFirstResult = firstID.map {
+            focusedItemID == "grid:\($0)" || focusedItemID == "list:\($0)"
+        } ?? true
+        if detectedKeyboardMode == .linear,
+           !searchPresented,
+           isOnFirstResult {
+            transferFocusToLinearKeyboard()
+            return
+        }
         returnToResultsTop()
         focusedTypeFilterID = nil
         focusedRecentSearchID = nil
         clearRecentFocused = false
         shouldRestoreFocus = false
+    }
+
+    private func transferFocusToLinearKeyboard() {
+        guard let sourceFocusID = focusedItemID else {
+            showKeyboard()
+            return
+        }
+
+        resultFocusGeneration &+= 1
+        let generation = resultFocusGeneration
+        focusedTypeFilterID = nil
+        focusedRecentSearchID = nil
+        clearRecentFocused = false
+        shouldRestoreFocus = false
+        showKeyboard()
+
+        focusedItemID = sourceFocusID
+        DispatchQueue.main.async {
+            guard resultFocusGeneration == generation,
+                  searchPresented,
+                  isEnabled else { return }
+            focusedItemID = sourceFocusID
+            DispatchQueue.main.async {
+                guard resultFocusGeneration == generation,
+                      searchPresented,
+                      isEnabled,
+                      focusedItemID == sourceFocusID else { return }
+                focusedItemID = nil
+            }
+        }
     }
 
     /// Back on search behaves like Discover: leave the keyboard collapsed and
@@ -840,6 +884,8 @@ struct NetflixSearchView: View {
                     .foregroundColor(.white.opacity(0.5))
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
         .onMoveCommand { direction in
             if detectedKeyboardMode == .grid {
                 if direction == .down, focusedTypeFilterID != nil {
@@ -1014,7 +1060,7 @@ struct NetflixSearchView: View {
                     .frame(height: 1)
                     .id("netflix-search-grid-top")
 
-                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: NetflixSearchMetrics.posterGap) {
+                LazyVGrid(columns: gridColumns, alignment: .center, spacing: NetflixSearchMetrics.posterGap) {
                     ForEach(Array(visibleResults.enumerated()), id: \.element.id) { index, item in
                         let focusID = "grid:\(item.id)"
                         let colCount = detectedKeyboardMode == .grid ? effectiveGridColumnCount : gridColumns.count

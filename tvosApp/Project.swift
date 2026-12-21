@@ -49,8 +49,8 @@ let signingXCConfig: Path = .relativeToManifest("Configurations/Signing.xcconfig
 // MARK: - Shared values
 
 let bundleID = "com.pyksel.nuviotvos"
-let marketingVersion = "3.5.8"
-let projectVersion = "89"
+let marketingVersion = "3.6.0"
+let projectVersion = "91"
 // LibTrueHD 3.0.0 requires tvOS 18; APAC rendering itself is gated to tvOS 26+.
 let tvOSDeployment = "18.0"
 
@@ -98,12 +98,13 @@ let debugSettings: SettingsDictionary = [
     // Keep Swift's global `DEBUG` undefined, as in the hand-maintained
     // project: enabling it turns on 21 existing blocks across 7 files and
     // currently fails to build at TVCatalogRow.swift:259. The dedicated
-    // watchdog conditions enable only their diagnostic code in Debug.
-    "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) NUVIO_MPV_MEMORY_WATCHDOG NUVIO_SIDEBAR_WATCHDOG",
+    // watchdog and ASS rendering conditions enable only their Debug code paths.
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) NUVIO_MPV_MEMORY_WATCHDOG NUVIO_SIDEBAR_WATCHDOG NUVIO_ASS_CORE_GRAPHICS",
 ]
 
 let releaseSettings: SettingsDictionary = [
-    "COPY_PHASE_STRIP": "YES",
+    // Avoid running strip on already-signed embedded frameworks and TopShelf.appex during copy phases.
+    "COPY_PHASE_STRIP": "NO",
     "ENABLE_NS_ASSERTIONS": "NO",
     "MTL_ENABLE_DEBUG_INFO": "NO",
     "VALIDATE_PRODUCT": "YES",
@@ -163,6 +164,8 @@ let appTarget: Target = .target(
         "NuvioTV/Resources/SceneModels/YuNet.mlpackage",
         "NuvioTV/Resources/SceneModels/SFace-LICENSE.txt",
         "NuvioTV/Resources/SceneModels/YuNet-LICENSE.txt",
+        // Silero VAD v5 (16 kHz, float16, MIT License) for AudioSubtitleSync speech detection.
+        "NuvioTV/Resources/silero_vad_v5_16k.bin",
         // AIOStreams in Nuvio (AIOStreamsHost): the installer and starter, as a
         // folder. AIOStreams itself is downloaded from its official image.
         .folderReference(path: "NuvioTV/AIOInstaller"),
@@ -191,7 +194,8 @@ let appTarget: Target = .target(
         .package(product: "AetherEngine"),
         .package(product: "AetherEngineSMB"),
         .package(product: "LibTorrent"),
-        .package(product: "SwiftAssRenderer"),
+        // libass for authored ASS/SSA subtitles (Core/Player/LibassSubtitleRenderer.swift).
+        .package(product: "SwiftLibass"),
         .package(product: "MPVKitDynamic"),
         .package(product: "Realtime"),
         .package(product: "SwiftSoup"),
@@ -206,9 +210,9 @@ let appTarget: Target = .target(
     settings: .settings(
         base: [
             "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
-            // Settings > Look > Appearance > App Icon: the six Nuvio icons, used
-            // while Nuvio Branding is on (`NuvioAppIcon`).
-            "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES": "NuvioIconOriginal NuvioIconArcticBlue NuvioIconEmerald NuvioIconRoseGold NuvioIconCopper NuvioIconGraphite",
+            // Settings > Look > Appearance > App Icon: every `NuvioAppIcon` except
+            // `.classic` (primary), plus all eight Seasonal Effects variants.
+            "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES": "BrandIconSeasonal NuvioIconOriginal NuvioIconOriginalSeasonal NuvioIconArcticBlue NuvioIconArcticBlueSeasonal NuvioIconEmerald NuvioIconEmeraldSeasonal NuvioIconRoseGold NuvioIconRoseGoldSeasonal NuvioIconCopper NuvioIconCopperSeasonal NuvioIconGraphite NuvioIconGraphiteSeasonal NuvioIconLiquidGlass NuvioIconLiquidGlassSeasonal",
             "FRAMEWORK_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/../Vendor/LibTorrent"],
             "HEADER_SEARCH_PATHS": ["$(inherited)", "$(SRCROOT)/../Vendor/LibTorrent"],
             "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],
@@ -335,7 +339,7 @@ let project = Project(
         .local(path: "../MPVKit"),
         .local(path: "../Vendor/NodeMobile"),
         .local(path: "../Vendor/OpenJDKRuntime"),
-        .package(url: "https://github.com/mihai8804858/swift-ass-renderer.git", from: "1.3.1"),
+        .package(url: "https://github.com/mihai8804858/swift-libass.git", from: "1.5.0"),
         .package(url: "https://github.com/supabase/supabase-swift.git", .exact("2.55.4")),
         // HTML parsing for plugins' cheerio (jsoup on Android; SwiftSoup is its port).
         .package(url: "https://github.com/scinfu/SwiftSoup.git", .exact("2.14.3")),
