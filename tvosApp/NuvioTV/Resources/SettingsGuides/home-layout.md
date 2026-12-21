@@ -25,13 +25,14 @@ Where: Settings › Layout & Discovery. How Home, the details page, search and C
 - [Backdrop Expand Delay](setting:tvos_settings_backdrop_expand_delay) (default 3 s, 0–10): how long before it grows.
 
 ## Continue Watching
-Selecting a Continue Watching card resumes it. Hold Select on the card for more: **Go to details** (the details page instead of the streams), **Play manually** (choose the stream), **Start from beginning**, **Remove**. There is no setting that makes a plain press open the details page.
+Selecting a Continue Watching card resumes it; an episode that has not aired yet opens its details page instead. [On Select](setting:layout_cw_click_action) changes what a press opens. Hold Select on the card for more: **Go to details** (the details page instead of the streams), **Play manually** (choose the stream), **Start from beginning**, **Remove**.
 
 ![Settings › Layout › Continue Watching › Continue Watching Row](images/layout-discovery-continue-watching-continue-watching-row.jpg)
 
 - [Continue Watching Row](setting:tvos_settings_continue_watching_row) (on): shows the row on Home.
 - [Landscape Cards](setting:layout_cw_landscape) (off): wide cards in the row.
 - [Sort Order](setting:layout_cw_sort_mode) (default Default; choices Default, Streaming Style, Separate Upcoming Row): Separate Upcoming Row moves episodes not out yet into a row of their own.
+- [On Select](setting:layout_cw_click_action) (default Details for Upcoming Only; choices Open Stream, Open Details, Details for Upcoming Only): what pressing a card opens. Open Stream resumes every card, an episode not out yet too; Open Details always opens the details page; Details for Upcoming Only opens it just for episodes not out yet and resumes the rest.
 - [Up Next From Furthest Episode](setting:tvos_layout_up_next_furthest) (on): the next episode after the furthest one watched. Turn it off for rewatches, to follow the most recently watched episode.
 - [Show Unaired Next Up](setting:tvos_layout_show_unaired) (on): keeps upcoming episodes in the row with their air date.
 - **Episode Ratings**: an episode's own rating instead of the series' on in-progress and upcoming titles.

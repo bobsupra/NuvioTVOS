@@ -192,6 +192,9 @@ extension AetherEngine {
             guard let self, self.isCustomSource else { return nil }
             return self.customReader?.makeIndependentReader()
         }
+        // Shared source bytes: the head, the Cues and the clusters the pump already read
+        // come from the session's store.
+        let byteStore: SourceByteStore? = await MainActor.run { [weak self] in self?.sourceByteStore }
         let demuxer = Demuxer()
         let registered = await MainActor.run { [weak self] () -> Bool in
             guard !Task.isCancelled, let self else { return false }
@@ -217,7 +220,8 @@ extension AetherEngine {
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration,
             selectTitleID: selectTitleID,
             discImageHint: discImageHint,
-            decryption: decryption
+            decryption: decryption,
+            sourceByteStore: reader == nil ? byteStore : nil
         ) else { return false }
         guard !Task.isCancelled else { return false }
         return AetherEngine.detectAtmos(
@@ -234,13 +238,15 @@ extension AetherEngine {
         headers: [String: String], callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
         selectTitleID: Int? = nil,
         discImageHint: Bool = false,
-        decryption: ClearKeyDecryption? = nil
+        decryption: ClearKeyDecryption? = nil,
+        sourceByteStore: SourceByteStore? = nil
     ) -> Bool {
         // AE#1180: the pass reads audio samples, so an encrypted track needs the session's keys.
         let profile = DemuxerOpenProfile.atmosConfirmationDemuxer(
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration)
             .withDiscImageHint(discImageHint)
             .withDecryption(decryption)
+            .withSourceByteStore(sourceByteStore)
         do {
             if let reader {
                 try demuxer.open(reader: reader, formatHint: formatHint, profile: profile,

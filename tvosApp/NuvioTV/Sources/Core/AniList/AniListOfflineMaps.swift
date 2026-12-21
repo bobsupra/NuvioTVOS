@@ -86,6 +86,9 @@ actor AniListOfflineMaps {
     private var triedDisk = false
     private var refreshing: Task<Void, Never>?
     private var lastFailure: Date?
+    /// A plugin was asked by an anime id no anime integration converts (`kitsu:` from the Kitsu
+    /// add-on with Nuvio's Kitsu off): the tables are kept for plugins then too.
+    private var neededForPlugins = false
     private(set) var status: Status = .notLoaded
     private var byIMDb: [String: [Int]] = [:]
     private var byTMDBShow: [Int: [Int]] = [:]
@@ -94,11 +97,19 @@ actor AniListOfflineMaps {
     private var byMAL: [Int: Int] = [:]
     private var byKitsu: [Int: Int] = [:]
 
-    init(directory: URL? = nil, session: URLSession = .shared) {
+    /// Whether the anime integrations need the tables: the settings (tests give their own).
+    private let integrationsNeedTables: @Sendable () -> Bool
+
+    init(
+        directory: URL? = nil,
+        session: URLSession = .shared,
+        integrationsNeedTables: @escaping @Sendable () -> Bool = { AniListSettings.needsOfflineTables }
+    ) {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         self.directory = directory ?? caches.appendingPathComponent("AniListOffline", isDirectory: true)
         self.session = session
+        self.integrationsNeedTables = integrationsNeedTables
     }
 
     private var indexFile: URL { directory.appendingPathComponent("index.json") }
@@ -237,9 +248,10 @@ actor AniListOfflineMaps {
         return index
     }
 
-    /// Starts a download when the tables are missing or a week old (and AniList is on).
+    /// Starts a download when the tables are missing or a week old (and AniList is on, or a plugin
+    /// needed them).
     func refreshIfStale(force: Bool = false) {
-        guard AniListSettings.needsOfflineTables, refreshing == nil else { return }
+        guard integrationsNeedTables() || neededForPlugins, refreshing == nil else { return }
         if !force {
             if let index, Date().timeIntervalSince(index.builtAt) < Self.maxAge { return }
             if let lastFailure, Date().timeIntervalSince(lastFailure) < Self.retryAfter { return }
@@ -255,6 +267,20 @@ actor AniListOfflineMaps {
     func waitForFirstTables() async {
         guard await ready() == nil else { return }
         await refreshing?.value
+    }
+
+    /// The tables for a plugin's anime id, also with every anime integration off: as they are, else
+    /// downloaded now. A first download is waited for at most `seconds`; a stale index is used
+    /// while a fresh one is fetched.
+    func prepareForPlugins(waitingUpTo seconds: TimeInterval = 10) async {
+        neededForPlugins = true
+        guard await ready() == nil, let download = refreshing else { return }
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await download.value }
+            group.addTask { try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000)) }
+            await group.next()
+            group.cancelAll()
+        }
     }
 
     /// Waits for a download running now, for Settings' "Update".

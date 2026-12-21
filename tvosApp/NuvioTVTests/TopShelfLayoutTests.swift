@@ -212,6 +212,21 @@ final class TopShelfLayoutTests: XCTestCase {
         XCTAssertTrue(decoded.shufflesUpNext)
     }
 
+    func testFeaturedCardTitleFollowsTheAppLanguage() throws {
+        let feeds = makeFeeds()
+        let rows = TopShelfComposer.rows(configuration: TopShelfConfiguration()) { feeds[$0] }
+        XCTAssertEqual(TopShelfComposer.featuredSections(from: rows, title: "À la une").first?.title, "À la une")
+        // A configuration from an older app carries no label yet.
+        XCTAssertEqual(TopShelfComposer.featuredSections(from: rows).first?.title, "Featured")
+        XCTAssertEqual(TopShelfComposer.featuredSections(from: rows, title: "").first?.title, "Featured")
+
+        var config = TopShelfConfiguration()
+        config.featuredLabel = "Doporučené"
+        let decoded = try JSONDecoder().decode(
+            TopShelfConfiguration.self, from: try JSONEncoder().encode(config))
+        XCTAssertEqual(decoded.featuredLabel, "Doporučené")
+    }
+
     func testShuffleUpNextPreservesAllEntries() {
         let feeds = makeFeeds()
         var config = TopShelfConfiguration()

@@ -1161,7 +1161,7 @@ final class MPVPlayerViewController: UIViewController, PlaybackEngineControlling
         let anchorPositionMs: Int64
         var receivedSeekEvent = false
     }
-    static let startupVideoResyncErrorMessage = "Video could not synchronize after the display change. Retry playback."
+    nonisolated static let startupVideoResyncErrorMessage = "Video could not synchronize after the display change. Retry playback."
     private static let startupVideoResyncTimeout: TimeInterval = 12
     private static let startupResyncPreparationRetryLimit = 40
     private static let startupResyncPreparationWindowSeconds: UInt64 = 8

@@ -274,23 +274,26 @@ extension PlayerViewModel {
         run.subscription = subID
         let control = run.control
 
-        run.task = Task.detached(priority: .utility) { [weak self, weak run] in
+        let handleWords: @Sendable ([SpokenWord], ClosedRange<Double>, [SpokenWord]?, UInt64) async -> Void = { [weak self, weak run] words, range, leftContext, invalidationEpoch in
+            guard let owner = self, let activeRun = run else { return }
+            await owner.generatedSubtitleWordsHeard(
+                words,
+                covering: range,
+                leftContext: leftContext,
+                run: activeRun,
+                generation: generation,
+                invalidationEpoch: invalidationEpoch
+            )
+        }
+        run.task = Task.detached(priority: .utility) {
             guard let models = await SpeechModelStore.load(quality: targetQuality) else { return }
             await SpeechWordRecognizer.run(
                 models: models,
                 audio: tapStream,
                 windowConfig: windowConfig,
-                control: control
-            ) { words, range, leftContext, invalidationEpoch in
-                await self?.generatedSubtitleWordsHeard(
-                    words,
-                    covering: range,
-                    leftContext: leftContext,
-                    run: run,
-                    generation: generation,
-                    invalidationEpoch: invalidationEpoch
-                )
-            }
+                control: control,
+                onWords: handleWords
+            )
         }
     }
 

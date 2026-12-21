@@ -18,6 +18,17 @@ import AetherLibavcodec
 /// Adding a number to the docs? Pin it here in the same commit.
 @MainActor
 final class DocumentedConstantsTests: XCTestCase {
+    /// docs/formats.md › Preparing the session: the bitstream settle times and the renderer's detour (AE#1302).
+    func testBitstreamPrepareTimesMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(BitstreamOutput.remoteIOSettleSeconds, 0.5)
+        XCTAssertEqual(BitstreamOutput.rendererSettleSeconds, 2)
+        XCTAssertEqual(BitstreamOutput.eightChannelSettleSeconds, 2)
+        XCTAssertEqual(BitstreamOutput.rendererDetourSeconds, 4)
+        assertDocumented("0.5 s for stereo through Remote IO, 2 s after a detour and for eight channels", docs)
+        assertDocumented("(`4000,2000` is the renderer's pair)", docs)
+    }
+
     /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
     func testEWALanczosLimitsMatchDocumentation() throws {
         let docs = try documentation()
@@ -47,6 +58,17 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual((DemuxerError.streamInfoFailed(code: -1) as NSError).code, 1)
         XCTAssertEqual((DemuxerError.readFailed(code: -1) as NSError).code, 2)
         assertDocumented("0 (open), 1 (stream information), and 2 (read)", try documentation())
+    }
+
+    func testSourceConnectionBoundsMatchDocumentation() throws {
+        let docs = try sourceFile("docs/architecture-native.md")
+        XCTAssertEqual(AVIOReader.seekHeadScanThresholdBytes, 16 * 1024)
+        XCTAssertEqual(SourcePrewarmFetcher.earlySeekHeadThresholdBytes, 64 * 1024)
+        XCTAssertEqual(SourcePrewarmStore.inFlightAdoptionMinimumBytes, 256 * 1024)
+        assertDocumented("16 KB on a cold open or 64 KB during prewarm", docs)
+        assertDocumented("once 256 KB have arrived", docs)
+        XCTAssertEqual(MarchRateTracker.bootstrapRestartCostEstimateSeconds, 1.5)
+        assertDocumented("with a 1.5 s minimum", docs)
     }
 
     func testFragmentHeaderFetchBoundsMatchDocumentation() throws {
@@ -92,6 +114,13 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("arms again once the playhead is back more than a second before it", docs)
         XCTAssertEqual(HLSSegmentProducer.videoSettleSeconds, 1)
         assertDocumented("overlaps at least half of it", docs)
+    }
+
+    /// docs/formats.md quotes the smallest decoder skip the channel bridge fills (AE#1268).
+    func testDecoderSkipMinimumMatchesDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AudioBridge.decoderSkipMinimumSeconds, 0.005)
+        assertDocumented("It now fills a jump of 5 ms or more (`AudioBridge.decoderSkipMinimumSeconds`)", docs)
     }
 
     func testResidentRunParkDepthMatchesDocumentation() throws {
@@ -290,6 +319,24 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("`SoftwareLiveJoinPolicy.leadSeconds` (4 s) behind the newest media", try documentation())
     }
 
+    /// docs/api.md and docs/architecture-native.md quote the connect-backlog hold of a `.fastZap` live join.
+    func testConnectBacklogHoldMatchesDocumentation() throws {
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogRateRatio, 1.5)
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogMaximumHoldSeconds, 1.5)
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogCalmWindowSeconds, 0.25)
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogCalmWindowSeconds, SoftwareLiveJoinPolicy.calmWindowSeconds,
+                       "the docs say the software host judges its burst calm over the same span")
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogPaceWindowSeconds, 1.0)
+        XCTAssertEqual(VideoSegmentProvider.graceReadHeadPollSeconds, 0.05)
+        let docs = try documentation()
+        assertDocumented("read faster than 1.5 x real time, for at most 1.5 s", docs)
+        assertDocumented("the newest reading at least 0.25 s old", docs)
+        assertDocumented("averaged over the read head's last 1 s", docs)
+        assertDocumented("plus the 0.25 s it takes to see the read rate calm", docs)
+        assertDocumented("looks again every 50 ms", docs)
+        assertDocumented("or 1.5 s after the first moment it could have served", docs)
+    }
+
     /// docs/formats.md quotes the segmented holdback of a live HLS ingest on the software path (AE#813).
     func testSoftwareLiveHoldbackMatchesDocumentation() throws {
         XCTAssertEqual(SoftwareLiveHoldback(deliveryUnitSeconds: 2).joinLeadSeconds, 4)
@@ -446,6 +493,30 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(HLSVideoEngine.clampedForwardWindow(Int.max), 2700, "documented ceiling")
         assertDocumented("Clamped to 4...2700", docs)
         assertDocumented("nil (10, about 40 s)", docs)
+    }
+
+    // MARK: - VOD start and seek levers
+
+    /// docs/api.md (Buffering and caching, notes 5 and 6; Source and network) and
+    /// docs/architecture-native.md quote these.
+    func testVODStartAndSeekLeversAreWhatTheDocsSay() throws {
+        let docs = try documentation()
+        XCTAssertEqual(VODSegmentCut.standard.targetSeconds, 4, "documented default cut")
+        XCTAssertEqual(VODSegmentCut.allowedSeconds, 1...4, "documented range")
+        assertDocumented("Clamped to 1...4 s", docs)
+
+        XCTAssertEqual(NativeAVPlayerHost.minimumLiveJoinBufferAhead, 1.5, "documented buffer depth")
+        XCTAssertEqual(VODPromptStart.minimumFillRate, 1.5, "documented fill rate")
+        XCTAssertEqual(VODPromptStart.minimumMeasuredSeconds, 1, "documented stretch the rate is read over")
+        XCTAssertEqual(VODPromptStart.landingToleranceSeconds, 0.75, "documented end of a landing")
+        assertDocumented("once 1.5 s is buffered ahead and the buffer has filled at 1.5 times the playing rate", docs)
+        assertDocumented("more than 0.75 s away from it", docs)
+
+        XCTAssertEqual(AVIOReader.tailPrefetchRange, (64 * 1024)...(4 * 1024 * 1024), "documented range")
+        assertDocumented("Clamped to 64 KB...4 MB", docs)
+
+        XCTAssertEqual(DemuxerOpenProfile.resumedHeadFetchBytes, 4 * 1024 * 1024, "documented head")
+        assertDocumented("asks for the first 4 MB only", docs)
     }
 
     // MARK: - Retention budget
@@ -862,10 +933,37 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("once sixteen units agreed", try felDocument())
     }
 
+    /// docs/api.md › `sharesSourceBytes` quotes the store's block size, budgets and claim rules.
+    func testSourceByteStoreNumbersMatchDocumentation() throws {
+        XCTAssertEqual(SourceByteStore.blockSize, 4 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.mobileMemoryBudgetBytes, 64 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.macOSMemoryBudgetBytes, 256 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.skipRunBytes, 8 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.pumpAnchorBytes, 24 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.pumpAheadBytes, 32 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.sideFollowSeconds, 10)
+        let docs = try documentation()
+        assertDocumented("one in-memory store of source bytes in 4 MiB blocks", docs)
+        assertDocumented("(64 MiB on iOS, tvOS and visionOS, 256 MiB on macOS)", docs)
+        assertDocumented("as long as the claim gets there within 10 s", docs)
+        assertDocumented("once the next 8 MiB are already held", docs)
+        assertDocumented("the 24 MiB behind and 32 MiB ahead of the playback reader", docs)
+    }
+
     // MARK: - Projection (docs/api.md, Projection)
 
     func testFrontHalfBoundToleranceMatchesDocumentation() throws {
         XCTAssertEqual(VideoProjection.frontHalfBoundTolerance, 0.01)
         assertDocumented("Up to 1% of the width either way still reads `.halfEquirectangular`", try documentation())
+    }
+
+    // MARK: - Live stall catch-up (docs/api.md, Catching up after a stall)
+
+    func testLiveStallCatchUpLeadMatchesDocumentation() throws {
+        XCTAssertEqual(LiveReloadPolicy.stallCatchUpLeadSeconds, 0.5)
+        XCTAssertEqual(LiveReloadPolicy.stallCatchUpHardLimitTargetDurations, 4)
+        assertDocumented("lets playback advance for half a second while the producer processes a burst",
+                         try documentation())
+        assertDocumented("or after up to four when the backlog is already in the segment cache", try documentation())
     }
 }

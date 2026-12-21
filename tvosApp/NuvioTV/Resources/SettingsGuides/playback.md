@@ -19,6 +19,7 @@ Where: Settings › Playback. The player, what happens around playback (next epi
 ![Settings › Playback › Playback Behavior › Auto-Play Next Episode](images/playback-playback-behavior-auto-play-next-episode.jpg)
 
 - [Auto-Play Next Episode](setting:tvos_settings_auto_play_next_episode) (on): plays the next episode when one ends; the Next Episode prompt can cancel it.
+- [Still Watching Prompt](setting:tvos_settings_still_watching_prompt) (off): pauses after 3 consecutive auto-played episodes with a 60-second countdown asking whether to continue watching or exit.
 - [Post-Play Recommendations](setting:tvos_settings_post_play_recommendations) (on): at the end of a movie or series, recommendations with trailer previews and quick play.
 - [Show current time](setting:player_show_current_time) (on): the Apple TV's clock in the player while paused.
 - [Show estimated finish time](setting:player_show_finish_time) (on): when the video will end, in the controls.

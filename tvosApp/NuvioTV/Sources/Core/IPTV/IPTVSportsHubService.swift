@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 enum IPTVSportsLeague: String, CaseIterable, Identifiable, Codable, Sendable {
     case all
@@ -17,6 +18,7 @@ enum IPTVSportsLeague: String, CaseIterable, Identifiable, Codable, Sendable {
     case ufc
     case boxing
     case f1
+    case pdcDarts
 
     var id: String { rawValue }
 
@@ -38,6 +40,7 @@ enum IPTVSportsLeague: String, CaseIterable, Identifiable, Codable, Sendable {
         case .ufc: return "UFC"
         case .boxing: return "Boxing"
         case .f1: return "F1"
+        case .pdcDarts: return "PDC Darts"
         }
     }
 
@@ -59,6 +62,7 @@ enum IPTVSportsLeague: String, CaseIterable, Identifiable, Codable, Sendable {
         case .ufc: return "mma/ufc"
         case .boxing: return nil
         case .f1: return "racing/f1"
+        case .pdcDarts: return nil
         }
     }
 
@@ -238,6 +242,91 @@ enum IPTVSportsPreferencesStore {
     }
 }
 
+protocol IPTVPDCDartsAPIKeyStorage: Sendable {
+    func read(profileID: String) -> String?
+    func write(_ apiKey: String, profileID: String)
+    func remove(profileID: String)
+}
+
+struct IPTVPDCDartsKeychainStorage: IPTVPDCDartsAPIKeyStorage {
+    private static let service = "com.nuvio.tv.iptv.pdcDartsAPIKey"
+
+    func read(profileID: String) -> String? {
+        guard !profileID.isEmpty else { return nil }
+        var query = baseQuery(profileID: profileID)
+        query[kSecReturnData as String] = kCFBooleanTrue
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess,
+              let data = result as? Data,
+              let value = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func write(_ apiKey: String, profileID: String) {
+        guard !profileID.isEmpty else { return }
+        guard let data = apiKey.data(using: .utf8) else { return }
+        let query = baseQuery(profileID: profileID)
+        var item = query
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecValueData as String] = data
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status == errSecDuplicateItem {
+            SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+    }
+
+    func remove(profileID: String) {
+        guard !profileID.isEmpty else { return }
+        SecItemDelete(baseQuery(profileID: profileID) as CFDictionary)
+    }
+
+    private func baseQuery(profileID: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: Self.service,
+         kSecAttrAccount as String: profileID]
+    }
+}
+
+/// Optional per-profile TheSportsDB v2 API key stored in Keychain for PDC Darts live scores.
+enum IPTVPDCDartsAPIKeyStore {
+    static var defaultStorage: any IPTVPDCDartsAPIKeyStorage = IPTVPDCDartsKeychainStorage()
+
+    static func load(profileID: String, storage: (any IPTVPDCDartsAPIKeyStorage)? = nil) -> String? {
+        guard !profileID.isEmpty else { return nil }
+        let resolved = storage ?? defaultStorage
+        guard let raw = resolved.read(profileID: profileID) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func save(_ apiKey: String, profileID: String, storage: (any IPTVPDCDartsAPIKeyStorage)? = nil) {
+        guard !profileID.isEmpty else { return }
+        let resolved = storage ?? defaultStorage
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            resolved.remove(profileID: profileID)
+        } else {
+            resolved.write(trimmed, profileID: profileID)
+        }
+    }
+
+    static func remove(profileID: String, storage: (any IPTVPDCDartsAPIKeyStorage)? = nil) {
+        guard !profileID.isEmpty else { return }
+        (storage ?? defaultStorage).remove(profileID: profileID)
+    }
+}
+
+enum IPTVPDCDartsAPIKeyValidationResult: Equatable, Sendable {
+    case valid
+    case invalidKey
+    case networkError
+}
+
 struct IPTVSportsEvent: Identifiable, Equatable, Sendable {
     enum State: String, Equatable, Sendable {
         case live
@@ -313,7 +402,15 @@ struct IPTVSportsEvent: Identifiable, Equatable, Sendable {
         self.broadcasts = broadcasts
     }
 
-    func updating(artworkURL: URL? = nil, statusText: String? = nil) -> IPTVSportsEvent {
+    func updating(
+        artworkURL: URL? = nil,
+        statusText: String? = nil,
+        homeScore: String? = nil,
+        awayScore: String? = nil,
+        state: State? = nil,
+        homeLogoURL: URL? = nil,
+        awayLogoURL: URL? = nil
+    ) -> IPTVSportsEvent {
         IPTVSportsEvent(
             id: id,
             league: league,
@@ -323,17 +420,17 @@ struct IPTVSportsEvent: Identifiable, Equatable, Sendable {
             awayTeam: awayTeam,
             homeAbbrev: homeAbbrev,
             awayAbbrev: awayAbbrev,
-            homeScore: homeScore,
-            awayScore: awayScore,
-            homeLogoURL: homeLogoURL,
-            awayLogoURL: awayLogoURL,
+            homeScore: homeScore ?? self.homeScore,
+            awayScore: awayScore ?? self.awayScore,
+            homeLogoURL: homeLogoURL ?? self.homeLogoURL,
+            awayLogoURL: awayLogoURL ?? self.awayLogoURL,
             homeColorHex: homeColorHex,
             homeAlternateColorHex: homeAlternateColorHex,
             awayColorHex: awayColorHex,
             awayAlternateColorHex: awayAlternateColorHex,
             artworkURL: artworkURL ?? self.artworkURL,
             statusText: statusText ?? self.statusText,
-            state: state,
+            state: state ?? self.state,
             startDate: startDate,
             broadcasts: broadcasts
         )
@@ -632,6 +729,8 @@ enum IPTVSportsTeamColorResolver {
             return (RGBColor(red: 0.52, green: 0.12, blue: 0.20), RGBColor(red: 0.16, green: 0.16, blue: 0.32))
         case .f1:
             return (RGBColor(red: 0.50, green: 0.14, blue: 0.16), RGBColor(red: 0.18, green: 0.16, blue: 0.24))
+        case .pdcDarts:
+            return (RGBColor(red: 0.10, green: 0.40, blue: 0.22), RGBColor(red: 0.48, green: 0.12, blue: 0.16))
         case .all:
             return (RGBColor(red: 0.18, green: 0.24, blue: 0.42), RGBColor(red: 0.14, green: 0.16, blue: 0.28))
         }
@@ -989,7 +1088,9 @@ enum IPTVSportsChannelMatcher {
         }
 
         return events.map { event in
-            let homeTokenSequences = teamSearchTokenSequences(event.homeTeam)
+            let homeTokenSequences = event.league == .pdcDarts
+                ? dartsSearchTokenSequences(for: event.homeTeam, isSingleSide: event.awayTeam.isEmpty)
+                : teamSearchTokenSequences(event.homeTeam)
             let awayTokenSequences = teamSearchTokenSequences(event.awayTeam)
             let broadcastTokens = expandedBroadcastTokenSequences(for: event.broadcasts)
             // For upcoming events, probe the channel's EPG five minutes after scheduled tipoff/kickoff.
@@ -1011,7 +1112,7 @@ enum IPTVSportsChannelMatcher {
                         epgMatched = true
                         matchedProgrammeTitle = programme.title
                     } else if matchesHomeEPG || matchesAwayEPG {
-                        score += (event.league == .ufc || event.league == .boxing || event.league == .f1 || awayTokenSequences.isEmpty) ? 70 : 35
+                        score += (event.league == .ufc || event.league == .boxing || event.league == .f1 || event.league == .pdcDarts || awayTokenSequences.isEmpty) ? 70 : 35
                         epgMatched = true
                         matchedProgrammeTitle = programme.title
                     }
@@ -1026,12 +1127,26 @@ enum IPTVSportsChannelMatcher {
                     score += 85
                     guideMatched = true
                 } else if (matchesHomeChannel || matchesAwayChannel),
-                          event.league == .ufc || event.league == .boxing || event.league == .f1 {
+                          event.league == .ufc || event.league == .boxing || event.league == .f1 || event.league == .pdcDarts {
                     score += 55
                     guideMatched = true
                 }
 
                 let hasNonSportsQualifier = !Set(entry.canonicalTokens).isDisjoint(with: nonSportsChannelQualifiers)
+                if event.league == .pdcDarts,
+                   !guideMatched,
+                   !entry.isEventStream,
+                   !hasNonSportsQualifier,
+                   !hasConflictingSportTag(
+                       league: event.league,
+                       channelTokens: entry.canonicalTokens,
+                       metadataTokens: entry.metadataTokens
+                   ),
+                   !Set(entry.rawWordTokens).isDisjoint(with: dartsTags) {
+                    score += 60
+                    guideMatched = true
+                }
+
                 if !entry.canonicalTokens.isEmpty,
                    !entry.isEventStream,
                    !hasNonSportsQualifier,
@@ -1163,8 +1278,9 @@ enum IPTVSportsChannelMatcher {
     ]
     private static let combatTags: Set<String> = ["ufc", "mma", "boxing", "bellator", "pfl"]
     private static let motorsportTags: Set<String> = ["f1", "formula1", "motorsport", "nascar", "motogp", "indycar", "racing"]
+    private static let dartsTags: Set<String> = ["darts", "pdc"]
     private static let otherDisjointSportTags: Set<String> = [
-        "cricket", "rugby", "tennis", "golf", "snooker", "darts",
+        "cricket", "rugby", "tennis", "golf", "snooker",
         "cycling", "volleyball", "handball", "badminton", "esports"
     ]
 
@@ -1199,6 +1315,9 @@ enum IPTVSportsChannelMatcher {
             return true
         }
         if league != .f1 && !combined.isDisjoint(with: motorsportTags) {
+            return true
+        }
+        if league != .pdcDarts && !combined.isDisjoint(with: dartsTags) {
             return true
         }
         return false
@@ -1300,6 +1419,54 @@ enum IPTVSportsChannelMatcher {
         if words.count > 1, let nickname = words.last, nickname.count >= 4 {
             sequences.append([nickname])
         }
+        return sequences
+    }
+
+    private static func dartsSearchTokenSequences(for name: String, isSingleSide: Bool) -> [[String]] {
+        guard isSingleSide else {
+            return teamSearchTokenSequences(name)
+        }
+        var sequences: [[String]] = []
+        var seen = Set<[String]>()
+        func appendSequence(_ seq: [String]) {
+            guard !seq.isEmpty, seen.insert(seq).inserted else { return }
+            sequences.append(seq)
+        }
+
+        let words = wordTokens(name)
+        appendSequence(words)
+
+        // Strip trailing "round N" / "day N" / "night N" / "session" segments for cleaner EPG matching.
+        var core = words
+        while core.count > 2 {
+            if let last = core.last, last.allSatisfy(\.isNumber) {
+                core.removeLast()
+                if let prev = core.last, ["round", "day", "night", "session"].contains(prev) {
+                    core.removeLast()
+                    continue
+                }
+            }
+            break
+        }
+        appendSequence(core)
+
+        let coreSet = Set(core)
+        if coreSet.contains("world") && coreSet.contains("darts") && coreSet.contains("championship") {
+            appendSequence(["world", "darts", "championship"])
+        }
+        if coreSet.contains("premier") && coreSet.contains("league") {
+            appendSequence(["premier", "league", "darts"])
+        }
+        if coreSet.contains("world") && coreSet.contains("matchplay") {
+            appendSequence(["world", "matchplay"])
+        }
+        if coreSet.contains("world") && coreSet.contains("grand") && coreSet.contains("prix") {
+            appendSequence(["world", "grand", "prix"])
+        }
+        if coreSet.contains("grand") && coreSet.contains("slam") {
+            appendSequence(["grand", "slam", "of", "darts"])
+        }
+        appendSequence(["pdc", "darts"])
         return sequences
     }
 
@@ -1483,7 +1650,7 @@ enum IPTVSportsChannelMatcher {
                     CuratedStatSpec(key: "faceoffPercent", title: "Faceoff %", transform: .none),
                     CuratedStatSpec(key: "penaltyMinutes", title: "Penalty minutes", transform: .none)
                 ]
-            case .mlb, .ufc, .boxing, .f1, .all:
+            case .mlb, .ufc, .boxing, .f1, .pdcDarts, .all:
                 curatedSpecs = []
             }
 
@@ -2308,6 +2475,465 @@ enum IPTVSportsChannelMatcher {
         return events
     }
 
+    private static let dartsSessionHeaderRegex = try? NSRegularExpression(
+        pattern: #"^(.*?)\((\d{1,2}):?(\d{2})\s*(GMT|UTC|BST)\)"#,
+        options: [.caseInsensitive]
+    )
+
+    private static let dartsLeadingNumberRegex = try? NSRegularExpression(
+        pattern: #"^\d+\s+"#
+    )
+
+    private static let dartsCompletedMatchRegex = try? NSRegularExpression(
+        pattern: #"^(.+?)\s+(\d+)\s*[-–:]\s*(\d+)\s+(.+?)(?:\s*\(([^)]+)\))?$"#
+    )
+
+    static func parseTheSportsDBPDCDarts(data: Data) -> [IPTVSportsEvent] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawEvents = root["events"] as? [[String: Any]] else {
+            return []
+        }
+        return parseTheSportsDBPDCDartsRawEvents(rawEvents)
+    }
+
+    static func parseTheSportsDBPDCDartsPayloads(_ payloads: [Data]) -> [IPTVSportsEvent] {
+        var bestByID: [String: [String: Any]] = [:]
+        var orderedIDs: [String] = []
+
+        func richnessScore(for raw: [String: Any]) -> Int {
+            var score = 0
+            let result = (raw["strResult"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !result.isEmpty { score += 4 }
+            if extractTheSportsDBArtworkURL(from: raw) != nil { score += 2 }
+            let status = (raw["strStatus"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !status.isEmpty { score += 1 }
+            let desc = (raw["strDescriptionEN"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !desc.isEmpty { score += 1 }
+            return score
+        }
+
+        for data in payloads {
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let rawEvents = root["events"] as? [[String: Any]] else { continue }
+            for raw in rawEvents {
+                guard isPDCDartsRawEvent(raw),
+                      let id = (raw["idEvent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !id.isEmpty else { continue }
+                if let existing = bestByID[id] {
+                    if richnessScore(for: raw) > richnessScore(for: existing) {
+                        bestByID[id] = raw
+                    }
+                } else {
+                    bestByID[id] = raw
+                    orderedIDs.append(id)
+                }
+            }
+        }
+
+        let mergedRaw = orderedIDs.compactMap { bestByID[$0] }
+        return parseTheSportsDBPDCDartsRawEvents(mergedRaw)
+    }
+
+    private static func isPDCDartsRawEvent(_ raw: [String: Any]) -> Bool {
+        let leagueID = (raw["idLeague"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if leagueID == "4554" { return true }
+        let leagueName = (raw["strLeague"] as? String)?.lowercased() ?? ""
+        return leagueID.isEmpty && leagueName.contains("pdc")
+    }
+
+    private static func parseTheSportsDBPDCDartsRawEvents(_ rawEvents: [[String: Any]]) -> [IPTVSportsEvent] {
+        var events: [IPTVSportsEvent] = []
+        events.reserveCapacity(rawEvents.count)
+
+        for raw in rawEvents {
+            guard isPDCDartsRawEvent(raw),
+                  let id = (raw["idEvent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !id.isEmpty,
+                  let name = raw["strEvent"] as? String else { continue }
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { continue }
+
+            let timestampStr = (raw["strTimestamp"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let datePart = (raw["dateEvent"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let timePart = (raw["strTime"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let dateOnly = datePart.isEmpty ? nil : boxingDateOnlyFormatter.date(from: datePart)
+            let hasExplicitTime = !timePart.isEmpty && timePart != "00:00:00"
+
+            let startDate: Date = {
+                if hasExplicitTime {
+                    if let timestampStr, !timestampStr.isEmpty,
+                       let parsed = parseESPNDate(timestampStr) ?? boxingTimestampFormatter.date(from: timestampStr) {
+                        return parsed
+                    }
+                    if !datePart.isEmpty,
+                       let parsed = boxingTimestampFormatter.date(from: "\(datePart)T\(timePart)") {
+                        return parsed
+                    }
+                }
+                if let dateOnly {
+                    return dateOnly.addingTimeInterval(12.5 * 3600)
+                }
+                if let timestampStr, !timestampStr.isEmpty,
+                   let parsed = parseESPNDate(timestampStr) ?? boxingTimestampFormatter.date(from: timestampStr) {
+                    return parsed
+                }
+                return Date()
+            }()
+
+            let statusRaw = ((raw["strStatus"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let statusLower = statusRaw.lowercased()
+            let parentState: IPTVSportsEvent.State
+            if ["ft", "aot", "finished", "final", "post"].contains(statusLower) {
+                parentState = .final
+            } else if ["live", "in play", "in progress"].contains(statusLower) {
+                parentState = .live
+            } else {
+                parentState = .upcoming
+            }
+
+            let venue = ((raw["strVenue"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let artworkURL = extractTheSportsDBArtworkURL(from: raw)
+            let leagueBadgeURL: URL? = {
+                guard let rawBadge = (raw["strLeagueBadge"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !rawBadge.isEmpty,
+                      let url = URL(string: rawBadge),
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "http" || scheme == "https" else {
+                    return nil
+                }
+                return url
+            }()
+
+            let rawResult = (raw["strResult"] as? String) ?? ""
+            let sessionMatches = parsePDCDartsSessionMatches(
+                from: rawResult,
+                parentID: id,
+                parentName: trimmedName,
+                parentDateOnly: dateOnly,
+                fallbackStartDate: startDate,
+                parentState: parentState,
+                artworkURL: artworkURL
+            )
+
+            if !sessionMatches.isEmpty {
+                events.append(contentsOf: sessionMatches)
+            } else {
+                let fallbackStatus = !statusRaw.isEmpty ? statusRaw : venue
+                events.append(IPTVSportsEvent(
+                    id: "pdcDarts:tsdb:\(id)",
+                    league: .pdcDarts,
+                    name: trimmedName,
+                    shortName: trimmedName,
+                    homeTeam: trimmedName,
+                    awayTeam: "",
+                    homeAbbrev: "PDC",
+                    awayAbbrev: "",
+                    homeScore: nil,
+                    awayScore: nil,
+                    homeLogoURL: leagueBadgeURL,
+                    awayLogoURL: nil,
+                    artworkURL: artworkURL,
+                    statusText: fallbackStatus,
+                    state: parentState,
+                    startDate: startDate,
+                    broadcasts: []
+                ))
+            }
+        }
+        return events
+    }
+
+    private static func parsePDCDartsSessionMatches(
+        from rawResult: String,
+        parentID: String,
+        parentName: String,
+        parentDateOnly: Date?,
+        fallbackStartDate: Date,
+        parentState: IPTVSportsEvent.State,
+        artworkURL: URL?
+    ) -> [IPTVSportsEvent] {
+        let lines = rawResult
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return [] }
+
+        var matches: [IPTVSportsEvent] = []
+        var currentSessionLabel = ""
+        var currentSessionStart = fallbackStartDate
+        var matchIndex = 0
+
+        for line in lines {
+            if let regex = dartsSessionHeaderRegex,
+               let headerMatch = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let labelRange = Range(headerMatch.range(at: 1), in: line),
+               let hourRange = Range(headerMatch.range(at: 2), in: line),
+               let minuteRange = Range(headerMatch.range(at: 3), in: line),
+               let tzRange = Range(headerMatch.range(at: 4), in: line),
+               let hour = Int(line[hourRange]),
+               let minute = Int(line[minuteRange]),
+               (0..<24).contains(hour),
+               (0..<60).contains(minute) {
+                currentSessionLabel = String(line[labelRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if let parentDateOnly {
+                    let tz = line[tzRange].uppercased()
+                    let offsetHours = tz == "BST" ? -1 : 0
+                    currentSessionStart = parentDateOnly.addingTimeInterval(Double((hour + offsetHours) * 3600 + minute * 60))
+                }
+                continue
+            }
+
+            let cleanedLine: String
+            if let regex = dartsLeadingNumberRegex {
+                cleanedLine = regex.stringByReplacingMatches(
+                    in: line,
+                    range: NSRange(line.startIndex..., in: line),
+                    withTemplate: ""
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                cleanedLine = line
+            }
+
+            if let regex = dartsCompletedMatchRegex,
+               let resultMatch = regex.firstMatch(in: cleanedLine, range: NSRange(cleanedLine.startIndex..., in: cleanedLine)),
+               let leftRange = Range(resultMatch.range(at: 1), in: cleanedLine),
+               let leftScoreRange = Range(resultMatch.range(at: 2), in: cleanedLine),
+               let rightScoreRange = Range(resultMatch.range(at: 3), in: cleanedLine),
+               let rightRange = Range(resultMatch.range(at: 4), in: cleanedLine) {
+                let playerA = String(cleanedLine[leftRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let scoreA = String(cleanedLine[leftScoreRange])
+                let scoreB = String(cleanedLine[rightScoreRange])
+                let playerB = String(cleanedLine[rightRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let breakdown: String? = {
+                    guard resultMatch.range(at: 5).location != NSNotFound,
+                          let range = Range(resultMatch.range(at: 5), in: cleanedLine) else { return nil }
+                    let trimmed = String(cleanedLine[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    return trimmed.isEmpty ? nil : trimmed
+                }()
+                guard !playerA.isEmpty, !playerB.isEmpty else { continue }
+                matchIndex += 1
+                let matchName = "\(playerA) vs \(playerB)"
+                matches.append(IPTVSportsEvent(
+                    id: "pdcDarts:tsdb:\(parentID):m\(matchIndex)",
+                    league: .pdcDarts,
+                    name: matchName,
+                    shortName: matchName,
+                    homeTeam: playerB,
+                    awayTeam: playerA,
+                    homeAbbrev: fighterAbbrev(playerB),
+                    awayAbbrev: fighterAbbrev(playerA),
+                    homeScore: scoreB,
+                    awayScore: scoreA,
+                    homeLogoURL: nil,
+                    awayLogoURL: nil,
+                    artworkURL: artworkURL,
+                    statusText: breakdown ?? "Final",
+                    state: .final,
+                    startDate: currentSessionStart,
+                    broadcasts: []
+                ))
+                continue
+            }
+
+            if let matchup = splitMatchupTitle(cleanedLine) {
+                matchIndex += 1
+                let matchName = "\(matchup.away) vs \(matchup.home)"
+                let status = currentSessionLabel.isEmpty ? parentName : currentSessionLabel
+                matches.append(IPTVSportsEvent(
+                    id: "pdcDarts:tsdb:\(parentID):m\(matchIndex)",
+                    league: .pdcDarts,
+                    name: matchName,
+                    shortName: matchName,
+                    homeTeam: matchup.home,
+                    awayTeam: matchup.away,
+                    homeAbbrev: fighterAbbrev(matchup.home),
+                    awayAbbrev: fighterAbbrev(matchup.away),
+                    homeScore: nil,
+                    awayScore: nil,
+                    homeLogoURL: nil,
+                    awayLogoURL: nil,
+                    artworkURL: artworkURL,
+                    statusText: status,
+                    state: parentState,
+                    startDate: currentSessionStart,
+                    broadcasts: []
+                ))
+            }
+        }
+        return matches
+    }
+
+    static func parseTheSportsDBV2PDCDartsLivescores(data: Data) -> [IPTVSportsEvent] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let rawItems = (root["livescore"] as? [[String: Any]]) ?? (root["events"] as? [[String: Any]]) else {
+            return []
+        }
+
+        func stringifiedScore(_ raw: Any?) -> String? {
+            if let str = raw as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+            if let num = raw as? NSNumber {
+                if CFBooleanGetTypeID() == CFGetTypeID(num) { return nil }
+                return num.stringValue
+            }
+            return nil
+        }
+
+        func validHTTPURL(_ raw: Any?) -> URL? {
+            guard let str = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !str.isEmpty,
+                  let url = URL(string: str),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                return nil
+            }
+            return url
+        }
+
+        var events: [IPTVSportsEvent] = []
+        events.reserveCapacity(rawItems.count)
+
+        for raw in rawItems {
+            guard isPDCDartsRawEvent(raw) else { continue }
+            let rawID = (raw["idEvent"] as? String)
+                ?? (raw["idEvent"] as? NSNumber)?.stringValue
+                ?? (raw["idLiveScore"] as? String)
+                ?? (raw["idLiveScore"] as? NSNumber)?.stringValue
+                ?? ""
+            let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { continue }
+
+            let rawEventName = ((raw["strEvent"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawHomeTeam = ((raw["strHomeTeam"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawAwayTeam = ((raw["strAwayTeam"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let homeTeam: String
+            let awayTeam: String
+            if !rawHomeTeam.isEmpty || !rawAwayTeam.isEmpty {
+                homeTeam = rawHomeTeam.isEmpty ? rawEventName : rawHomeTeam
+                awayTeam = rawAwayTeam
+            } else if let matchup = splitMatchupTitle(rawEventName) {
+                awayTeam = matchup.away
+                homeTeam = matchup.home
+            } else {
+                homeTeam = rawEventName
+                awayTeam = ""
+            }
+            guard !homeTeam.isEmpty || !awayTeam.isEmpty else { continue }
+
+            let displayName = !rawEventName.isEmpty
+                ? rawEventName
+                : (awayTeam.isEmpty ? homeTeam : "\(awayTeam) vs \(homeTeam)")
+
+            let datePart = ((raw["dateEvent"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let timePart = (((raw["strEventTime"] as? String) ?? (raw["strTime"] as? String)) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let timestampStr = ((raw["strTimestamp"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let startDate: Date = {
+                if !timestampStr.isEmpty,
+                   let parsed = parseESPNDate(timestampStr) ?? boxingTimestampFormatter.date(from: timestampStr) {
+                    return parsed
+                }
+                if !datePart.isEmpty && !timePart.isEmpty && timePart != "00:00:00",
+                   let parsed = boxingTimestampFormatter.date(from: "\(datePart)T\(timePart)") {
+                    return parsed
+                }
+                if !datePart.isEmpty, let dateOnly = boxingDateOnlyFormatter.date(from: datePart) {
+                    return dateOnly.addingTimeInterval(12.5 * 3600)
+                }
+                return Date()
+            }()
+
+            let statusRaw = ((raw["strStatus"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let progressRaw = ((raw["strProgress"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let statusLower = statusRaw.lowercased()
+            let state: IPTVSportsEvent.State
+            if ["ft", "aot", "finished", "final", "post", "completed", "ended"].contains(statusLower) {
+                state = .final
+            } else if ["ns", "not started", "scheduled", "pre"].contains(statusLower) {
+                state = .upcoming
+            } else {
+                state = .live
+            }
+
+            let statusText: String = {
+                if !progressRaw.isEmpty { return progressRaw }
+                if !statusRaw.isEmpty { return statusRaw }
+                return state == .live ? "LIVE" : ""
+            }()
+
+            events.append(IPTVSportsEvent(
+                id: "pdcDarts:tsdbv2:\(id)",
+                league: .pdcDarts,
+                name: displayName,
+                shortName: displayName,
+                homeTeam: homeTeam,
+                awayTeam: awayTeam,
+                homeAbbrev: awayTeam.isEmpty ? "PDC" : fighterAbbrev(homeTeam),
+                awayAbbrev: awayTeam.isEmpty ? "" : fighterAbbrev(awayTeam),
+                homeScore: stringifiedScore(raw["intHomeScore"]),
+                awayScore: stringifiedScore(raw["intAwayScore"]),
+                homeLogoURL: validHTTPURL(raw["strHomeTeamBadge"]) ?? validHTTPURL(raw["strLeagueBadge"]),
+                awayLogoURL: validHTTPURL(raw["strAwayTeamBadge"]),
+                artworkURL: extractTheSportsDBArtworkURL(from: raw),
+                statusText: statusText,
+                state: state,
+                startDate: startDate,
+                broadcasts: []
+            ))
+        }
+        return events
+    }
+
+    static func mergePDCDartsEvents(
+        schedule: [IPTVSportsEvent],
+        live: [IPTVSportsEvent]
+    ) -> [IPTVSportsEvent] {
+        guard !live.isEmpty else { return schedule }
+
+        func matchupKey(for event: IPTVSportsEvent) -> String? {
+            guard !event.awayTeam.isEmpty, !event.homeTeam.isEmpty else { return nil }
+            let a = wordTokens(event.awayTeam).joined(separator: " ")
+            let b = wordTokens(event.homeTeam).joined(separator: " ")
+            guard !a.isEmpty, !b.isEmpty else { return nil }
+            return [a, b].sorted().joined(separator: "|")
+        }
+
+        var merged = schedule
+        var indexByID: [String: Int] = [:]
+        var indexByMatchup: [String: Int] = [:]
+        for (idx, event) in merged.enumerated() {
+            indexByID[event.id] = idx
+            if let key = matchupKey(for: event) {
+                indexByMatchup[key] = idx
+            }
+        }
+
+        var unmatchedLive: [IPTVSportsEvent] = []
+        for liveEvent in live {
+            let matchIndex = indexByID[liveEvent.id]
+                ?? matchupKey(for: liveEvent).flatMap { indexByMatchup[$0] }
+            if let matchIndex {
+                let existing = merged[matchIndex]
+                merged[matchIndex] = liveEvent.updating(
+                    artworkURL: liveEvent.artworkURL ?? existing.artworkURL,
+                    statusText: liveEvent.statusText.isEmpty ? existing.statusText : liveEvent.statusText,
+                    homeScore: liveEvent.homeScore ?? existing.homeScore,
+                    awayScore: liveEvent.awayScore ?? existing.awayScore,
+                    state: liveEvent.state,
+                    homeLogoURL: liveEvent.homeLogoURL ?? existing.homeLogoURL,
+                    awayLogoURL: liveEvent.awayLogoURL ?? existing.awayLogoURL
+                )
+            } else {
+                unmatchedLive.append(liveEvent)
+            }
+        }
+
+        return unmatchedLive + merged
+    }
+
     static func parseOpenBoxingScheduled(data: Data) -> [IPTVSportsEvent] {
         guard let rawBouts = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
             return []
@@ -2537,6 +3163,7 @@ actor IPTVSportsHubService {
 
     func fetchEvents(
         for requestedLeagues: [IPTVSportsLeague] = IPTVSportsLeague.fetchableLeagues,
+        pdcDartsAPIKey: String? = nil,
         forceRefresh: Bool = false
     ) async -> [IPTVSportsEvent] {
         var requestedOrder: [IPTVSportsLeague] = []
@@ -2568,6 +3195,9 @@ actor IPTVSportsHubService {
                         }
                         if league == .ufc {
                             return (.ufc, await Self.fetchUFCEvents(using: session))
+                        }
+                        if league == .pdcDarts {
+                            return (.pdcDarts, await Self.fetchPDCDartsEvents(using: session, apiKey: pdcDartsAPIKey))
                         }
                         guard let path = league.espnPath,
                               let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/\(path)/scoreboard") else {
@@ -2745,5 +3375,112 @@ actor IPTVSportsHubService {
             tsdbData: resolvedTSDB,
             newsData: resolvedNews
         )
+    }
+
+    private static let dartsDayQueryFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    func invalidateCache(for league: IPTVSportsLeague) {
+        cachedEventsByLeague.removeValue(forKey: league)
+    }
+
+    func validateTheSportsDBV2APIKey(_ apiKey: String) async -> IPTVPDCDartsAPIKeyValidationResult {
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: "https://www.thesportsdb.com/api/v2/json/livescore/darts") else {
+            return .invalidKey
+        }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+        request.setValue(trimmed, forHTTPHeaderField: "X-API-KEY")
+        guard let (_, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse else {
+            return .networkError
+        }
+        if (200..<300).contains(http.statusCode) {
+            return .valid
+        }
+        if http.statusCode == 400 || http.statusCode == 401 || http.statusCode == 403 {
+            return .invalidKey
+        }
+        return .networkError
+    }
+
+    private static func fetchPDCDartsEvents(using session: URLSession, apiKey: String? = nil) async -> [IPTVSportsEvent]? {
+        var urls: [URL] = []
+        if let nextURL = URL(string: "https://www.thesportsdb.com/api/v1/json/123/eventsnextleague.php?id=4554") {
+            urls.append(nextURL)
+        }
+        let today = Date()
+        for dayOffset in 0..<7 {
+            let date = today.addingTimeInterval(Double(dayOffset) * 86_400)
+            let dayString = dartsDayQueryFormatter.string(from: date)
+            if let dayURL = URL(string: "https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=\(dayString)&s=Darts") {
+                urls.append(dayURL)
+            }
+        }
+        guard !urls.isEmpty else { return nil }
+
+        let trimmedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        async let liveData: Data? = {
+            guard let trimmedKey, !trimmedKey.isEmpty,
+                  let liveURL = URL(string: "https://www.thesportsdb.com/api/v2/json/livescore/darts") else {
+                return nil
+            }
+            var request = URLRequest(url: liveURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+            request.setValue(trimmedKey, forHTTPHeaderField: "X-API-KEY")
+            guard let (data, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode) else {
+                return nil
+            }
+            return data
+        }()
+
+        var payloads: [Data] = []
+        await withTaskGroup(of: Data?.self) { group in
+            let maxConcurrent = 3
+            var nextIdx = 0
+
+            func enqueue(_ url: URL) {
+                group.addTask {
+                    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                    request.setValue("NuvioTV", forHTTPHeaderField: "User-Agent")
+                    guard let (data, response) = try? await session.data(for: request),
+                          let http = response as? HTTPURLResponse,
+                          (200..<300).contains(http.statusCode) else {
+                        return nil
+                    }
+                    return data
+                }
+            }
+
+            while nextIdx < min(urls.count, maxConcurrent) {
+                enqueue(urls[nextIdx])
+                nextIdx += 1
+            }
+
+            while let maybeData = await group.next() {
+                if let maybeData {
+                    payloads.append(maybeData)
+                }
+                if nextIdx < urls.count {
+                    enqueue(urls[nextIdx])
+                    nextIdx += 1
+                }
+            }
+        }
+
+        let resolvedLive = await liveData
+        guard !payloads.isEmpty || resolvedLive != nil else { return nil }
+        let scheduleEvents = IPTVSportsChannelMatcher.parseTheSportsDBPDCDartsPayloads(payloads)
+        let liveEvents = resolvedLive.map(IPTVSportsChannelMatcher.parseTheSportsDBV2PDCDartsLivescores(data:)) ?? []
+        return IPTVSportsChannelMatcher.mergePDCDartsEvents(schedule: scheduleEvents, live: liveEvents)
     }
 }

@@ -275,4 +275,22 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertTrue(navigator.returnsToResults)
         navigator.cancel()
     }
+
+    @MainActor
+    func testWhatsNewOpenTargetsResolveAndHighlightWithoutReturningToSearchResults() throws {
+        let index = try bundledIndex()
+        let autoSync = try XCTUnwrap(WhatsNewSettings.searchEntry(title: "tvos_settings_subtitle_autosync", in: index))
+        XCTAssertEqual(autoSync.settingsCategory, .playback)
+
+        // Surprise Me is a page of its own on this branch, so the entry is found by its page.
+        let aiProvider = try XCTUnwrap(WhatsNewSettings.searchEntry(title: "surprise_me_ai_provider", leaf: .surprise, in: index))
+        XCTAssertEqual(aiProvider.settingsCategory, .integrations)
+        XCTAssertEqual(aiProvider.settingsLeaf, .surprise)
+
+        let navigator = SettingsSearchNavigator.shared
+        navigator.go(to: aiProvider, returnsToResults: false)
+        XCTAssertFalse(navigator.returnsToResults)
+        XCTAssertTrue(navigator.isGoing(into: .integrations))
+        navigator.cancel()
+    }
 }

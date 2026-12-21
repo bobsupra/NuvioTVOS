@@ -232,4 +232,71 @@ final class CardAppearanceTests: XCTestCase {
 
         return (0..<itemCount).compactMap { frames[$0] }
     }
+
+    @MainActor
+    func testNativeSearchKeyboardHostDoesNotClipHorizontalEdges() {
+        let hostView = VStack(alignment: .leading, spacing: 0) {
+            NativeSearchKeyboardHost(
+                text: .constant("Fast"),
+                prompt: "Search movies & series",
+                isPresented: .constant(true),
+                isDisabled: false,
+                topPadding: 56,
+                expandedHeight: 220
+            )
+            Color.clear
+        }
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        let host = UIHostingController(rootView: hostView)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))
+
+        var keyboardView: UIView?
+        func findKeyboard(_ view: UIView) {
+            if String(describing: type(of: view)) == "UIKeyboard" {
+                keyboardView = view
+                return
+            }
+            for sub in view.subviews {
+                findKeyboard(sub)
+                if keyboardView != nil { return }
+            }
+        }
+        findKeyboard(window)
+
+        var current = keyboardView?.superview
+        var clippingAncestors: [(String, CGRect)] = []
+        while let view = current {
+            let name = String(describing: type(of: view))
+            let frameInWindow = view.convert(view.bounds, to: window)
+            if view.clipsToBounds || view.layer.masksToBounds {
+                clippingAncestors.append((name, frameInWindow))
+                print("CLIP_ANCESTOR: \(name) frame=\(frameInWindow)")
+            }
+            current = view.superview
+        }
+
+        if let keyboard = keyboardView {
+            let kbFrame = keyboard.convert(keyboard.bounds, to: window)
+            print("KEYBOARD_FRAME: \(kbFrame)")
+            for (name, clipFrame) in clippingAncestors {
+                XCTAssertLessThan(
+                    clipFrame.minX,
+                    kbFrame.minX,
+                    "Expected \(name) not to clip the left edge of UIKeyboard"
+                )
+                XCTAssertGreaterThan(
+                    clipFrame.maxX,
+                    kbFrame.maxX,
+                    "Expected \(name) not to clip the right edge of UIKeyboard"
+                )
+            }
+        }
+        window.isHidden = true
+        XCTAssertNotNil(keyboardView, "Expected UIKeyboard inside NativeSearchKeyboardHost")
+    }
 }

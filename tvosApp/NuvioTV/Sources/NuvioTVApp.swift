@@ -843,6 +843,7 @@ struct ContentView: View {
     /// `nil` until tvOS has actually backgrounded the app, so the initial
     /// `.active` callback is never treated as a resume.
     @State private var backgroundedAt: Date?
+    @State private var backgroundedDuringPlayback = false
     private static let profileSelectionBackgroundGracePeriod: TimeInterval = 10 * 60
     // Holds the who's-watching screen back until the post-sign-in profile pull
     // lands, so freshly imported profile names show instead of local stubs.
@@ -1271,54 +1272,7 @@ struct ContentView: View {
             syncManager.attach(authManager: authManager, profileViewModel: profileViewModel)
             ICloudSettingsSyncManager.shared.startForAppLaunch()
             setupPictureInPicture()
-            guard !resolvedInitialScreen else { return }
-            resolvedInitialScreen = true
-            // Skip the login gate if a session was restored or the user has
-            // previously chosen to continue without an account.
-            if !authManager.shouldShowLoginGate {
-                // Auto-select-last-profile (Settings → Profile) skips the
-                // who's-watching stop on launch; navigation is otherwise
-                // driven only by an explicit pick via `profileChosen`.
-                // Choose Profile on Return keeps the stop: tvOS often closes
-                // Nuvio while it is in the background, so coming back is
-                // often a fresh launch.
-                // Every launch uses up the return an external player left.
-                let fromExternalPlayer = ExternalPlayerReturn.consumeRecentReturn()
-                let autoSelectLast = ProfileStartupSettings.opensLastProfileAtLaunch(
-                    remembers: Self.remembersLastProfile,
-                    choosesOnReturn: Self.requiresProfileSelectionOnEveryReturn,
-                    returnsFromExternalPlayer: fromExternalPlayer
-                )
-                // Signed in with the startup pull still running, so real
-                // profiles are expected to land shortly and the local
-                // placeholder must not be mistaken for the account.
-                let awaitingRealProfiles = authManager.isAuthenticated
-                    && AuthConfig.isConfigured
-                    && syncManager.isPullingAccountProfiles
-                if awaitingRealProfiles, hasOnlyLocalGuestPlaceholder {
-                    // Nothing real to show or enter yet — a restored Keychain
-                    // session can outlive missing/corrupt local profile data.
-                    // Gate that startup pull exactly like a fresh login instead
-                    // of auto-entering the local Guest.
-                    awaitingPostLoginSync = true
-                    enterMainAfterPostLoginSync = autoSelectLast
-                    activeScreen = .profileSelection
-                } else if autoSelectLast,
-                          let activeProfile = profileViewModel.activeProfile,
-                          !activeProfile.isPinProtected,
-                          !(awaitingRealProfiles && isGuestPlaceholder(activeProfile)) {
-                    beginProfileGate()
-                    activeScreen = .main
-                    resumePendingDeepLinkIfPossible()
-                } else {
-                    // Profiles are already on disk, so the picker can be shown
-                    // right away and refreshes itself when the pull lands. This
-                    // is the ordinary cold launch: waiting behind the sync
-                    // screen every time taught nothing the picker didn't
-                    // already know.
-                    activeScreen = .profileSelection
-                }
-            }
+            resolveInitialScreenIfNeeded()
         }
         .onReceive(authManager.$authState.receive(on: RunLoop.main)) { state in
             let wasAuthenticated = previousAuthState?.isAuthenticated == true
@@ -1365,6 +1319,7 @@ struct ContentView: View {
             case .background:
                 watchPartyOwner.suspendForInactivity()
                 backgroundedAt = Date()
+                backgroundedDuringPlayback = isBuiltInPlaybackOpen
                 syncManager.flushPendingPushes()
                 TopShelfLibraryFeed.write()
                 TopShelfBackgroundRefresh.schedule()
@@ -1404,24 +1359,97 @@ struct ContentView: View {
             ?? ProfileStartupSettings.choosesOnReturnFallback(in: ProfileSettings.current)
     }
 
+    /// Kept out of ContentView's body, which is already at the compiler's
+    /// type-checking limit.
+    private func resolveInitialScreenIfNeeded() {
+        guard !resolvedInitialScreen else { return }
+        resolvedInitialScreen = true
+        // Skip the login gate if a session was restored or the user has
+        // previously chosen to continue without an account.
+        guard !authManager.shouldShowLoginGate else { return }
+        // Auto-select-last-profile (Settings → Profile) skips the
+        // who's-watching stop on launch; navigation is otherwise
+        // driven only by an explicit pick via `profileChosen`.
+        // Choose Profile on Return keeps the stop: tvOS often closes
+        // Nuvio while it is in the background, so coming back is
+        // often a fresh launch.
+        // Every launch uses up the return an external player left.
+        let fromExternalPlayer = ExternalPlayerReturn.consumeRecentReturn(
+            profileID: profileViewModel.activeProfile?.id
+        )
+        let autoSelectLast = ProfileStartupSettings.opensLastProfileAtLaunch(
+            remembers: Self.remembersLastProfile,
+            choosesOnReturn: Self.requiresProfileSelectionOnEveryReturn,
+            returnsFromExternalPlayer: fromExternalPlayer
+        )
+        // Signed in with the startup pull still running, so real
+        // profiles are expected to land shortly and the local
+        // placeholder must not be mistaken for the account.
+        let awaitingRealProfiles = authManager.isAuthenticated
+            && AuthConfig.isConfigured
+            && syncManager.isPullingAccountProfiles
+        if awaitingRealProfiles, hasOnlyLocalGuestPlaceholder {
+            // Nothing real to show or enter yet — a restored Keychain
+            // session can outlive missing/corrupt local profile data.
+            // Gate that startup pull exactly like a fresh login instead
+            // of auto-entering the local Guest.
+            awaitingPostLoginSync = true
+            enterMainAfterPostLoginSync = autoSelectLast
+            activeScreen = .profileSelection
+        } else if let activeProfile = profileViewModel.activeProfile,
+                  ProfileStartupSettings.allowsLastProfileAtLaunch(
+                      remembers: Self.remembersLastProfile,
+                      choosesOnReturn: Self.requiresProfileSelectionOnEveryReturn,
+                      returnsFromExternalPlayer: fromExternalPlayer,
+                      pinProtected: activeProfile.isPinProtected
+                  ),
+                  !(awaitingRealProfiles && isGuestPlaceholder(activeProfile)) {
+            beginProfileGate()
+            activeScreen = .main
+            resumePendingDeepLinkIfPossible()
+        } else {
+            // Profiles are already on disk, so the picker can be shown
+            // right away and refreshes itself when the pull lands. This
+            // is the ordinary cold launch: waiting behind the sync
+            // screen every time taught nothing the picker didn't
+            // already know.
+            activeScreen = .profileSelection
+        }
+    }
+
+    private var isBuiltInPlaybackOpen: Bool {
+        switch activeScreen {
+        case .player, .liveMultiview:
+            return true
+        default:
+            return PictureInPictureManager.shared.isPictureInPictureActive
+        }
+    }
+
     /// Mirrors the cold-start profile decision when returning to the foreground
     /// (`ProfileStartupSettings.asksAfterBackground`). Choose Profile on Return
     /// asks every time, except on the first return after an external player.
     /// Remember Last Profile opens a profile without a PIN straight away, and
-    /// one with a PIN within the ten-minute grace period. With neither, every
-    /// return asks.
+    /// one with a PIN on the first return after an external player, when
+    /// built-in playback was open as Nuvio went to the background, or within
+    /// the ten-minute grace period. With neither, every return asks.
     private func presentProfileSelectionAfterBackgroundIfNeeded() {
         guard let backgroundedAt else { return }
+        let wasPlayingInBackground = backgroundedDuringPlayback
         self.backgroundedAt = nil
+        backgroundedDuringPlayback = false
         guard resolvedInitialScreen, !isOnProfileSelection else { return }
         if case .login = activeScreen { return }
 
         // Every return that gets this far uses up the return an external player left.
-        let fromExternalPlayer = ExternalPlayerReturn.consumeRecentReturn()
+        let fromExternalPlayer = ExternalPlayerReturn.consumeRecentReturn(
+            profileID: profileViewModel.activeProfile?.id
+        )
         let shouldRequireSelection = ProfileStartupSettings.asksAfterBackground(
             remembers: Self.remembersLastProfile,
             choosesOnReturn: Self.requiresProfileSelectionOnEveryReturn,
             returnsFromExternalPlayer: fromExternalPlayer,
+            returnsToBuiltInPlayer: wasPlayingInBackground,
             pinProtected: profileViewModel.activeProfile?.isPinProtected,
             awayFor: Date().timeIntervalSince(backgroundedAt),
             pinGracePeriod: Self.profileSelectionBackgroundGracePeriod
@@ -2990,7 +3018,7 @@ struct ContentView: View {
             if let externalSession {
                 ExternalPlaybackSessionStore.save(externalSession)
             }
-            ExternalPlayerReturn.markOpened()
+            ExternalPlayerReturn.markOpened(profileID: profileViewModel.activeProfile?.id)
             UIApplication.shared.open(launchURL, options: [:]) { opened in
                 // Nuvio stays in front when the player doesn't open, so its
                 // next return isn't from the player.
@@ -4338,6 +4366,51 @@ struct ContentView: View {
     /// returning a ready-to-play stream. Used both to advance to the next episode
     /// and to reload a fresh link for the current title when one expires or fails.
     /// `excludingURLs` skips sources already tried this session (failover).
+    /// Returns true when a stream matches the preferred binge group and is eligible
+    /// for automatic selection, letting `collectStreams` return before slower add-ons finish.
+    nonisolated static func streamMatchesPreferredBingeGroup(
+        _ stream: NuvioStream,
+        preferredBingeGroup: String,
+        episodeTarget: StreamEpisodeTarget?,
+        includeDebridOrTorrent: Bool,
+        cachedOnly: Bool,
+        excludingURLs: Set<String> = []
+    ) -> Bool {
+        guard !stream.isNotPlayable else { return false }
+        let target = preferredBingeGroup.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return false }
+        guard let candidateGroup = (stream.bingeGroup ?? StreamQualityTags.syntheticBingeGroup(for: stream))?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              candidateGroup.caseInsensitiveCompare(target) == .orderedSame else {
+            return false
+        }
+        if let episodeTarget,
+           episodeTarget.match(filename: stream.filename ?? "") == .mismatch {
+            return false
+        }
+        if let urlString = stream.directURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !urlString.isEmpty {
+            if excludingURLs.contains(urlString)
+                || UsenetEngineManager.isExcluded(sourceURL: urlString, excludedPlaybackURLs: excludingURLs) {
+                return false
+            }
+            if let episodeTarget, let url = URL(string: urlString),
+               episodeTarget.match(url: url) == .mismatch {
+                return false
+            }
+            return true
+        }
+        guard includeDebridOrTorrent,
+              let infoHash = stream.effectiveInfoHash,
+              !infoHash.isEmpty else {
+            return false
+        }
+        if cachedOnly && stream.isCached != true {
+            return false
+        }
+        return true
+    }
+
     private static func resolveStream(
         contentId: String,
         type: String,
@@ -4419,33 +4492,6 @@ struct ContentView: View {
                 return verdict
             }
         }
-        let collected = await StreamsRepository.shared.collectStreams(
-            type: type,
-            videoId: contentId,
-            season: resolvedEpisodeTarget?.season,
-            episode: resolvedEpisodeTarget?.episode,
-            forceRefresh: forceRefresh || !excludingURLs.isEmpty,
-            waitRule: StreamSelectionTimeout.rule(in: store),
-            sourceFilter: sourceFilter,
-            isPickable: isPickable
-        )
-        var streams: [NuvioStream]
-        if sourceFilter.isActive {
-            let groups = await StreamsRepository.shared.state.groups
-            streams = sourceFilter.candidates(from: collected, groups: groups)
-            // A reload after a failed link is recovery, not auto-play. When
-            // the allowed sources have nothing left, any source may be used,
-            // as before the filter existed.
-            if streams.isEmpty, !excludingURLs.isEmpty {
-                streams = collected
-            }
-        } else {
-            streams = collected
-        }
-        if let regexMatcher, !isReload {
-            streams = regexMatcher.candidates(from: streams)
-        }
-        guard !streams.isEmpty else { return nil }
 
         let matchSubtitles = store.object(forKey: SettingsKey.smartSubtitleMatching) as? Bool ?? true
         let languages = SubtitleLanguagePreferences.orderedFromDefaults(defaults: store)
@@ -4469,6 +4515,55 @@ struct ContentView: View {
         case .reload: wantsBingeGroup = preferBingeGroup || reuseBingeGroup
         }
         let includeDebridOrTorrent = debrid.isEnabled || TorrentSettings.isEnabled()
+        // Main's early return: stop waiting once a source of the remembered
+        // binge group has arrived, where this start prefers that group.
+        let preferredBingeGroup = (wantsBingeGroup ? preferredTags : nil)?
+            .bingeGroup?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let earlyMatch: (([NuvioStream]) -> Bool)? = preferredBingeGroup
+            .flatMap { $0.isEmpty ? nil : $0 }
+            .map { targetGroup in
+                { streams in
+                    streams.contains { stream in
+                        Self.streamMatchesPreferredBingeGroup(
+                            stream,
+                            preferredBingeGroup: targetGroup,
+                            episodeTarget: resolvedEpisodeTarget,
+                            includeDebridOrTorrent: includeDebridOrTorrent,
+                            cachedOnly: cachedOnly,
+                            excludingURLs: excludingURLs
+                        )
+                    }
+                }
+            }
+
+        let collected = await StreamsRepository.shared.collectStreams(
+            type: type,
+            videoId: contentId,
+            season: resolvedEpisodeTarget?.season,
+            episode: resolvedEpisodeTarget?.episode,
+            forceRefresh: forceRefresh || !excludingURLs.isEmpty,
+            waitRule: StreamSelectionTimeout.rule(in: store),
+            sourceFilter: sourceFilter,
+            isPickable: isPickable,
+            earlyMatch: earlyMatch
+        )
+        var streams: [NuvioStream]
+        if sourceFilter.isActive {
+            let groups = await StreamsRepository.shared.state.groups
+            streams = sourceFilter.candidates(from: collected, groups: groups)
+            // A reload after a failed link is recovery, not auto-play. When
+            // the allowed sources have nothing left, any source may be used,
+            // as before the filter existed.
+            if streams.isEmpty, !excludingURLs.isEmpty {
+                streams = collected
+            }
+        } else {
+            streams = collected
+        }
+        if let regexMatcher, !isReload {
+            streams = regexMatcher.candidates(from: streams)
+        }
+        guard !streams.isEmpty else { return nil }
         let subtitleLanguages = matchSubtitles && !useTopResult && !preserveAddonOrder ? languages : []
         var ranked = StreamPickerListBuilder.automaticStreams(
             streams: streams,
@@ -6443,7 +6538,7 @@ private struct TVMainTabView: View {
     @FocusState private var railProfileFocus: String?
     /// Counts the times focus has left the Nuvio sidebar for the page.
     @State private var nuvioRailExitCount = 0
-    @State private var selectedSettingsCategory: SettingsCategory = .account
+    @State private var selectedSettingsCategory: SettingsCategory = WhatsNewSettings.isDismissed() ? .account : .whatsNew
     /// Settings' search, kept here as the category is: see `SettingsSearchState`.
     @State private var settingsSearch = SettingsSearchState()
     @State private var collectionDestinations: [CollectionHomeDestination] = []
@@ -10526,11 +10621,12 @@ struct TVHomeView: View {
                                     if isCalendarToday {
                                         openCalendarTodayCard(meta, restoreCardID: cardKey)
                                     } else if let item = continueWatchingByMetaId[meta.id] {
-                                        if ContinueWatchingClickAction.opensDetails(for: item, in: ProfileSettings.current) {
+                                        if ContinueWatchingSelectAction.current().opensDetails(for: item) {
                                             navigateToDetailsFromHome(
                                                 id: meta.id,
                                                 type: meta.type,
-                                                restoreCardID: cardKey
+                                                restoreCardID: cardKey,
+                                                preserveCollectionOrigin: !ContinueWatchingSortPolicy.isUpcomingItem(item)
                                             )
                                         } else {
                                             prepareForOverlayPresentation(restoreCardID: cardKey)
@@ -12412,11 +12508,12 @@ struct TVHomeView: View {
                     } else if (section.id == TVHomeSection.continueWatchingId || section.id == TVHomeSection.upcomingId),
                         let item = continueWatchingByMetaId[meta.id]
                     {
-                        if ContinueWatchingClickAction.opensDetails(for: item, in: ProfileSettings.current) {
+                        if ContinueWatchingSelectAction.current().opensDetails(for: item) {
                             navigateToDetailsFromHome(
                                 id: meta.id,
                                 type: meta.type,
-                                restoreCardID: cardKey
+                                restoreCardID: cardKey,
+                                preserveCollectionOrigin: !ContinueWatchingSortPolicy.isUpcomingItem(item)
                             )
                         } else {
                             prepareForOverlayPresentation(restoreCardID: cardKey)
@@ -17900,7 +17997,8 @@ final class TVHomeStore: ObservableObject {
         guard TopShelfFeedStore.isAvailable else { return }
         TopShelfConfigurationStore.setLabels(
             starring: L10n.string("details_cast", fallback: "Cast"),
-            director: L10n.string("details_director", fallback: "Director"))
+            director: L10n.string("details_director", fallback: "Director"),
+            featured: L10n.string("tvos_topshelf_featured", fallback: "Featured"))
         TopShelfFeedStore.writeCatalogRows(Self.topShelfCatalogRows(from: sections))
     }
 

@@ -12,18 +12,33 @@ enum AudioSubtitleSync {
     /// Speech levels per second (20 ms frames).
     static let framesPerSecond = 50
     /// The furthest a subtitle is looked for either way (seconds).
-    static let maxShift = 45.0
+    static let maxShift = 60.0
     /// The most the subtitle delay takes (`PlayerViewModel.setSubtitleDelayMs`).
+    /// Shifts beyond this (or with an FPS rate change) apply via a retimed copy instead.
     static let maxDelay = 30.0
+    /// Candidate frame-rate ratios (unit first so it wins ties).
+    static let candidateScales: [Double] = [
+        1.0, 24.0 / 23.976, 23.976 / 24.0,
+        25.0 / 23.976, 23.976 / 25.0, 25.0 / 24.0, 24.0 / 25.0,
+    ]
+    /// Non-unit rate must beat unit peak by this factor to be adopted.
+    static let nonUnitScaleMargin = 1.15
     /// The audio one estimate looks at: this much before the playhead and after it (the tap runs
     /// up to about 12 s ahead).
     static let windowBefore = 135.0
     static let windowAfter = 15.0
-    /// Audio in the window needed for an estimate (seconds).
+    /// Audio needed for a provisional early estimate vs. a confirmed lock (seconds).
+    static let provisionalMinHeard = 20.0
     static let minHeard = 40.0
-    /// Seconds between estimates, once following and while still unsure.
-    static let followEvery = 15.0
-    static let searchEvery = 5.0
+    /// Seconds between estimates while searching, once following, and after unmatched timeout.
+    static let searchEvery = 3.0
+    static let followEvery = 8.0
+    static let unmatchedTimeout = 300.0
+    static let unmatchedSearchEvery = 15.0
+    /// After this long locked, analyze 1 minute in 3 to reduce CPU/heat.
+    static let dutyCycleAfter = 600.0
+    static let dutyWindow = 60.0
+    static let dutyCycle = 3
     /// A change waits at most this long for a moment without a line on screen.
     static let maxGapWait = 6.0
 
@@ -57,31 +72,111 @@ enum AudioSubtitleSync {
         levels: [Float],
         firstFrame: Int,
         lines: [ClosedRange<Double>],
-        maxShift: Double = maxShift
+        maxShift: Double = maxShift,
+        allowScaleSearch: Bool = false,
+        isProbability: Bool = false
+    ) -> AudioSyncEstimate? {
+        guard let prepared = PreparedAudioWindow(levels: levels, firstFrame: firstFrame, isProbability: isProbability) else {
+            return nil
+        }
+        guard let unit = estimateForScale(
+            prepared: prepared,
+            lines: lines,
+            maxShift: maxShift,
+            scale: 1.0) else {
+            return nil
+        }
+        guard allowScaleSearch,
+              unit.heard >= minHeard,
+              (!unit.isSure || unit.standout < 5.0) else {
+            return unit
+        }
+        var best = unit
+        for scale in candidateScales.dropFirst() {
+            guard let candidate = estimateForScale(
+                prepared: prepared,
+                lines: lines,
+                maxShift: maxShift,
+                scale: scale),
+                  candidate.isSure,
+                  candidate.peakScore >= unit.peakScore * nonUnitScaleMargin,
+                  candidate.peakScore > best.peakScore else {
+                continue
+            }
+            best = candidate
+        }
+        return best
+    }
+
+    /// Precomputed speech scores, normalized level, and onset vectors for one audio window,
+    /// reused across all candidate FPS scales instead of recomputing 7×.
+    private struct PreparedAudioWindow {
+        let firstFrame: Int
+        let count: Int
+        let heardCount: Int
+        let speakingCount: Int
+        let level: [Float]
+        let onset: [Float]
+        let levelSumSq: Float
+        let onsetSumSq: Float
+
+        init?(levels: [Float], firstFrame: Int, isProbability: Bool) {
+            let count = levels.count
+            guard count >= framesPerSecond * 20 else { return nil }
+            let scores: [Float]
+            let heard: [Bool]
+            if isProbability {
+                var s = [Float](repeating: 0, count: count)
+                var h = [Bool](repeating: false, count: count)
+                for i in 0..<count where !levels[i].isNaN {
+                    s[i] = min(max(levels[i], 0), 1)
+                    h[i] = true
+                }
+                scores = s
+                heard = h
+            } else {
+                guard let speech = AudioSubtitleSync.speechScores(levels) else { return nil }
+                scores = speech.scores
+                heard = speech.heard
+            }
+            let heardCount = heard.reduce(0) { $0 + ($1 ? 1 : 0) }
+            guard heardCount >= framesPerSecond * 20 else { return nil }
+
+            let wide = AudioSubtitleSync.movingAverage(scores, half: 100)
+            var level = [Float](repeating: 0, count: count)
+            for i in 0..<count where heard[i] { level[i] = scores[i] - wide[i] }
+            let soft = AudioSubtitleSync.movingAverage(scores, half: 2)
+            var onset = [Float](repeating: 0, count: count)
+            var onsetSum: Float = 0
+            for i in 1..<count where heard[i] {
+                onset[i] = max(soft[i] - soft[i - 1], 0)
+                onsetSum += onset[i]
+            }
+            let onsetMean = onsetSum / Float(heardCount)
+            for i in 0..<count where heard[i] { onset[i] -= onsetMean }
+
+            self.firstFrame = firstFrame
+            self.count = count
+            self.heardCount = heardCount
+            self.speakingCount = zip(scores, heard).reduce(0) { $0 + ($1.1 && $1.0 >= 0.5 ? 1 : 0) }
+            self.level = level
+            self.onset = onset
+            self.levelSumSq = AudioSubtitleSync.sumOfSquares(level)
+            self.onsetSumSq = AudioSubtitleSync.sumOfSquares(onset)
+        }
+    }
+
+    private static func estimateForScale(
+        prepared: PreparedAudioWindow,
+        lines: [ClosedRange<Double>],
+        maxShift: Double,
+        scale: Double
     ) -> AudioSyncEstimate? {
         let fps = Double(framesPerSecond)
-        let count = levels.count
+        let count = prepared.count
+        let firstFrame = prepared.firstFrame
         let shiftFrames = Int(maxShift * fps)
-        guard count >= framesPerSecond * 20, !lines.isEmpty,
-              let speech = speechScores(levels) else { return nil }
-        let scores = speech.scores, heard = speech.heard
-        let heardCount = heard.reduce(0) { $0 + ($1 ? 1 : 0) }
-        guard heardCount >= framesPerSecond * 20 else { return nil }
-
-        // The speech level against the last few seconds' (so a line's start and end count, not
-        // whether a stretch is talky), and where speech sets in.
-        let wide = movingAverage(scores, half: 100)
-        var level = [Float](repeating: 0, count: count)
-        for i in 0..<count where heard[i] { level[i] = scores[i] - wide[i] }
-        let soft = movingAverage(scores, half: 2)
-        var onset = [Float](repeating: 0, count: count)
-        var onsetSum: Float = 0
-        for i in 1..<count where heard[i] {
-            onset[i] = max(soft[i] - soft[i - 1], 0)
-            onsetSum += onset[i]
-        }
-        let onsetMean = onsetSum / Float(heardCount)
-        for i in 0..<count where heard[i] { onset[i] -= onsetMean }
+        guard !lines.isEmpty else { return nil }
 
         // The lines over the window and as far as they may be shifted either way.
         let extent = count + 2 * shiftFrames
@@ -89,8 +184,8 @@ enum AudioSubtitleSync {
         var mask = [Float](repeating: 0, count: extent)
         var starts = [Float](repeating: 0, count: extent)
         for line in lines {
-            let a = Int((line.lowerBound * fps).rounded()) - origin
-            let b = Int((line.upperBound * fps).rounded()) - origin
+            let a = Int((line.lowerBound * scale * fps).rounded()) - origin
+            let b = Int((line.upperBound * scale * fps).rounded()) - origin
             guard b >= 0, a < extent else { continue }
             let lo = max(a, 0), hi = min(b, extent)
             if lo < hi { for j in lo..<hi { mask[j] = 1 } }
@@ -105,16 +200,16 @@ enum AudioSubtitleSync {
         for j in 0..<extent { lineStart[j] -= startMean }
 
         let span = Float(count) / Float(extent)
-        let levelNorm = (sumOfSquares(level) * sumOfSquares(lineLevel) * span).squareRoot()
-        let onsetNorm = (sumOfSquares(onset) * sumOfSquares(lineStart) * span).squareRoot()
+        let levelNorm = (prepared.levelSumSq * sumOfSquares(lineLevel) * span).squareRoot()
+        let onsetNorm = (prepared.onsetSumSq * sumOfSquares(lineStart) * span).squareRoot()
         guard levelNorm > 0, onsetNorm > 0 else { return nil }
 
         // Each half of the window on its own, then both: a real match shows in both halves.
         let shifts = 2 * shiftFrames + 1
         let half = count / 2
         func fit(from lo: Int, to hi: Int) -> [Float] {
-            let a = correlate(lineLevel, level, from: lo, to: hi, shifts: shifts)
-            let b = correlate(lineStart, onset, from: lo, to: hi, shifts: shifts)
+            let a = correlate(lineLevel, prepared.level, from: lo, to: hi, shifts: shifts)
+            let b = correlate(lineStart, prepared.onset, from: lo, to: hi, shifts: shifts)
             return zip(a, b).map { $0 / levelNorm + $1 / onsetNorm }
         }
         let first = fit(from: 0, to: half)
@@ -140,8 +235,8 @@ enum AudioSubtitleSync {
 
         let windowStart = Double(firstFrame) / fps
         let windowEnd = Double(firstFrame + count) / fps
-        let linesInWindow = lines.filter { $0.lowerBound + bestShift < windowEnd && $0.upperBound + bestShift > windowStart }.count
-        let speaking = zip(scores, heard).filter { $1 && $0 >= 0.5 }.count
+        let linesInWindow = lines.filter { $0.lowerBound * scale + bestShift < windowEnd && $0.upperBound * scale + bestShift > windowStart }.count
+        let heardSeconds = Double(prepared.heardCount) / fps
 
         return AudioSyncEstimate(
             shift: bestShift,
@@ -149,8 +244,11 @@ enum AudioSubtitleSync {
             rival: rivalTop.isFinite ? Double(rivalTop / top) : 0,
             halvesApart: halvesApart,
             lines: linesInWindow,
-            heard: Double(heardCount) / fps,
-            speech: Double(speaking) / Double(heardCount))
+            heard: heardSeconds,
+            speech: Double(prepared.speakingCount) / Double(prepared.heardCount),
+            scale: scale,
+            peakScore: Double(top),
+            isProvisional: heardSeconds < minHeard)
     }
 
     /// 0…1 per frame: how far above the quiet of its surroundings the speech band is.
@@ -202,7 +300,100 @@ enum AudioSubtitleSync {
     }
 
     /// `out[k]` = Σ over t in lo..<hi of `lines[k + t] · audio[t]`.
+    /// Uses real FFT cross-correlation (`vDSP_fft_zrip`) for wide shift searches and falls back to
+    /// direct `vDSP_conv` when `shifts <= 256`.
     static func correlate(_ lines: [Float], _ audio: [Float], from lo: Int, to hi: Int, shifts: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: shifts)
+        let length = hi - lo
+        guard length > 0, shifts > 0, lines.count >= hi + shifts - 1 else { return out }
+        if shifts <= 256 {
+            return correlateDirect(lines, audio, from: lo, to: hi, shifts: shifts)
+        }
+        let linesLen = length + shifts - 1
+        var fftSize = 16
+        var log2n: vDSP_Length = 4
+        while fftSize < linesLen {
+            fftSize <<= 1
+            log2n += 1
+        }
+        guard let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+            return correlateDirect(lines, audio, from: lo, to: hi, shifts: shifts)
+        }
+        defer { vDSP_destroy_fftsetup(setup) }
+        let half = fftSize / 2
+
+        var xBuf = [Float](repeating: 0, count: fftSize)
+        var yBuf = [Float](repeating: 0, count: fftSize)
+        lines.withUnsafeBufferPointer { lPtr in
+            xBuf.withUnsafeMutableBufferPointer { dst in
+                dst.baseAddress!.update(from: lPtr.baseAddress! + lo, count: linesLen)
+            }
+        }
+        audio.withUnsafeBufferPointer { aPtr in
+            yBuf.withUnsafeMutableBufferPointer { dst in
+                dst.baseAddress!.update(from: aPtr.baseAddress! + lo, count: length)
+            }
+        }
+
+        var xReal = [Float](repeating: 0, count: half)
+        var xImag = [Float](repeating: 0, count: half)
+        var yReal = [Float](repeating: 0, count: half)
+        var yImag = [Float](repeating: 0, count: half)
+        var zReal = [Float](repeating: 0, count: half)
+        var zImag = [Float](repeating: 0, count: half)
+
+        xReal.withUnsafeMutableBufferPointer { xr in
+            xImag.withUnsafeMutableBufferPointer { xi in
+                yReal.withUnsafeMutableBufferPointer { yr in
+                    yImag.withUnsafeMutableBufferPointer { yi in
+                        zReal.withUnsafeMutableBufferPointer { zr in
+                            zImag.withUnsafeMutableBufferPointer { zi in
+                                var xSplit = DSPSplitComplex(realp: xr.baseAddress!, imagp: xi.baseAddress!)
+                                var ySplit = DSPSplitComplex(realp: yr.baseAddress!, imagp: yi.baseAddress!)
+                                var zSplit = DSPSplitComplex(realp: zr.baseAddress!, imagp: zi.baseAddress!)
+
+                                xBuf.withUnsafeBufferPointer { ptr in
+                                    ptr.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
+                                        vDSP_ctoz($0, 2, &xSplit, 1, vDSP_Length(half))
+                                    }
+                                }
+                                yBuf.withUnsafeBufferPointer { ptr in
+                                    ptr.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
+                                        vDSP_ctoz($0, 2, &ySplit, 1, vDSP_Length(half))
+                                    }
+                                }
+                                vDSP_fft_zrip(setup, &xSplit, 1, log2n, FFTDirection(FFT_FORWARD))
+                                vDSP_fft_zrip(setup, &ySplit, 1, log2n, FFTDirection(FFT_FORWARD))
+
+                                // X * conj(Y) -> Z (vDSP_zvcmul computes conj(A) * B, so swap args).
+                                vDSP_zvcmul(&ySplit, 1, &xSplit, 1, &zSplit, 1, vDSP_Length(half))
+                                // DC and Nyquist are packed pure-real in slot 0.
+                                zr[0] = xr[0] * yr[0]
+                                zi[0] = xi[0] * yi[0]
+
+                                vDSP_fft_zrip(setup, &zSplit, 1, log2n, FFTDirection(FFT_INVERSE))
+                                xBuf.withUnsafeMutableBufferPointer { dst in
+                                    dst.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) {
+                                        vDSP_ztoc(&zSplit, 1, $0, 2, vDSP_Length(half))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Each forward zrip scales by 2 (product 4×); inverse sums fftSize terms -> divide by 4 * fftSize.
+        var scale = Float(1.0 / Double(4 * fftSize))
+        xBuf.withUnsafeBufferPointer { src in
+            out.withUnsafeMutableBufferPointer { dst in
+                vDSP_vsmul(src.baseAddress!, 1, &scale, dst.baseAddress!, 1, vDSP_Length(shifts))
+            }
+        }
+        return out
+    }
+
+    static func correlateDirect(_ lines: [Float], _ audio: [Float], from lo: Int, to hi: Int, shifts: Int) -> [Float] {
         var out = [Float](repeating: 0, count: shifts)
         guard hi > lo, lines.count >= hi + shifts - 1 else { return out }
         lines.withUnsafeBufferPointer { l in
@@ -249,20 +440,29 @@ struct AudioSyncEstimate: Equatable, Sendable {
     /// Seconds of audio in the window, and the share of it that sounded like speech.
     var heard: Double
     var speech: Double
+    /// Frame-rate ratio (1.0 when no rate change is needed).
+    var scale: Double = 1.0
+    /// Raw normalized peak correlation score (for comparing FPS scales).
+    var peakScore: Double = 0
+    /// True when produced from 20–40 s of heard audio (before confirmed lock threshold).
+    var isProvisional: Bool = false
 
     static let minStandout = 4.0
     static let maxRival = 0.9
     static let maxHalvesApart = 0.3
     static let minLines = 8
+    static let provisionalMinLines = 5
 
     var isSure: Bool { doubt == nil }
 
     /// Why it isn't sure.
     var doubt: String? {
-        if lines < Self.minLines { return "only \(lines) lines here" }
-        if halvesApart > Self.maxHalvesApart { return String(format: "halves %.1f s apart", halvesApart) }
+        let requiredLines = (isProvisional && abs(shift) <= 8.0) ? Self.provisionalMinLines : Self.minLines
+        if lines < requiredLines { return "only \(lines) lines here" }
+        if !isProvisional, halvesApart > Self.maxHalvesApart { return String(format: "halves %.1f s apart", halvesApart) }
+        if isProvisional, halvesApart > 0.6 { return String(format: "halves %.1f s apart", halvesApart) }
         if standout < Self.minStandout { return String(format: "standout %.1f < %.0f", standout, Self.minStandout) }
-        if rival > Self.maxRival { return String(format: "a rival fit at %.2f", rival) }
+        if rival > (isProvisional ? 0.85 : Self.maxRival) { return String(format: "a rival fit at %.2f", rival) }
         return nil
     }
 }
@@ -400,11 +600,29 @@ struct AudioShiftTracker: Equatable {
     }
 
     private(set) var applied: Double?
+    private(set) var appliedIsProvisional = false
     private(set) var candidate: Double?
 
     mutating func take(_ estimate: AudioSyncEstimate) -> Step {
         guard estimate.isSure else { return .hold }
+        if estimate.isProvisional {
+            guard applied == nil else { return .hold }
+            if let candidate, abs(estimate.shift - candidate) <= 0.3 {
+                self.candidate = nil
+                return .apply(estimate.shift)
+            }
+            candidate = estimate.shift
+            return .hold
+        }
         guard let applied else { return .apply(estimate.shift) }
+        if appliedIsProvisional {
+            candidate = nil
+            if abs(estimate.shift - applied) <= Self.changeAbove {
+                appliedIsProvisional = false
+                return .keep
+            }
+            return .apply(estimate.shift)
+        }
         if abs(estimate.shift - applied) <= Self.changeAbove {
             candidate = nil
             return .keep
@@ -417,8 +635,9 @@ struct AudioShiftTracker: Equatable {
         return .hold
     }
 
-    mutating func didApply(_ shift: Double) {
+    mutating func didApply(_ shift: Double, provisional: Bool = false) {
         applied = shift
+        appliedIsProvisional = provisional
         candidate = nil
     }
 }
@@ -433,5 +652,852 @@ enum AudioSyncGap {
             }
         }
         return true
+    }
+}
+
+// MARK: - ASR Word-Anchor Sync
+
+/// One recognised word at media time `time`, grouped into speech segments.
+struct HeardWordAnchor: Equatable, Sendable {
+    let time: Double
+    let text: String
+    let segment: Int
+    let key: String
+
+    init(time: Double, text: String, segment: Int) {
+        self.time = time
+        self.text = text
+        self.segment = segment
+        self.key = WordAnchorMatcher.normalize(text)
+    }
+
+    /// Converts `SpokenWord` output from `SpeechWordRecognizer` into segmented anchors,
+    /// starting a new segment after silence gaps longer than `segmentGap`.
+    static func from(spokenWords: [SpokenWord], segmentGap: Double = 0.8) -> [HeardWordAnchor] {
+        let sorted = spokenWords.sorted { $0.start < $1.start }
+        var out: [HeardWordAnchor] = []
+        out.reserveCapacity(sorted.count)
+        var segment = 0
+        var lastEnd: Double?
+        for word in sorted {
+            if let lastEnd, word.start - lastEnd > segmentGap {
+                segment += 1
+            }
+            out.append(HeardWordAnchor(time: word.start, text: word.text, segment: segment))
+            lastEnd = max(lastEnd ?? word.end, word.end)
+        }
+        return out
+    }
+}
+
+/// Media time = subtitle time * `scale` + `shift`, plus support metrics from heard words.
+struct WordAnchorFit: Equatable, Sendable {
+    let scale: Double
+    let shift: Double
+    let score: Double
+    let segments: Int
+    let runnerUp: Double
+    let span: Double
+    let anchorTime: Double
+
+    static let minSegments = 3
+    static let minScore = 3.0
+    static let minRatio = 2.5
+
+    var isConfident: Bool {
+        segments >= Self.minSegments && score >= Self.minScore && score >= Self.minRatio * max(runnerUp, 0.5)
+    }
+}
+
+/// Matches recognised English words (from `FluidAudio` Parakeet) against a subtitle's words.
+/// Every non-stop word occurring at most 6 times votes for `mediaTime - subtitleTime` with weight
+/// `1 / occurrences` plus `+1` for each adjacent word matching in order inside the same segment.
+struct WordAnchorMatcher: Sendable {
+    private struct SubWord: Sendable {
+        let time: Double
+        let word: String
+        let firstInCue: Bool
+    }
+
+    private struct Vote: Sendable {
+        let media: Double
+        let sub: Double
+        let units: Int
+        let segment: Int
+        let place: Int
+        let firstInCue: Bool
+    }
+
+    private let words: [SubWord]
+    private let index: [String: [Int]]
+
+    static let maxShift: Double = 60.0
+    static let windowSec: Double = 0.7
+    static let maxOccurrences = 6
+    static let minRateSpan: Double = 180.0
+    static let minRateSegments = 5
+    static let localWindow: Double = 120.0
+    static let rateMargin: Double = 1.3
+    /// 60ths so `1/1..1/6` and whole neighbour bonuses sum exactly.
+    static let weightUnits = 60
+    static let placeCapUnits = 90
+    static let rateCandidates: [Double] = [
+        24_000.0 / 23_976.0, 23_976.0 / 24_000.0,
+        25.0 / 23.976, 23.976 / 25.0,
+        25.0 / 24.0, 24.0 / 25.0,
+    ]
+    private static let stopWords: Set<String> = Set(
+        ("the a an and or but to of in on at for is it i you he she we they me my your our his her its " +
+         "be are was were am do did not no yes so that this with as what who how why oh uh um")
+            .split(separator: " ").map(String.init)
+    )
+    private static let tagRegex = try! NSRegularExpression(pattern: #"<[^>]+>|\{[^}]*\}"#)
+    private static let nonWordRegex = try! NSRegularExpression(pattern: #"[^\p{L}\p{N}']"#)
+
+    init(cues: [(start: Double, end: Double, text: String)]) {
+        var builtWords: [SubWord] = []
+        var builtIndex: [String: [Int]] = [:]
+        for cue in cues.sorted(by: { $0.start < $1.start }) {
+            let tokens = Self.tokenize(cue.text)
+            guard !tokens.isEmpty else { continue }
+            let duration = max(cue.end - cue.start, 0.001)
+            for (k, word) in tokens.enumerated() {
+                let time = cue.start + duration * Double(k) / Double(tokens.count)
+                builtIndex[word, default: []].append(builtWords.count)
+                builtWords.append(SubWord(time: time, word: word, firstInCue: k == 0))
+            }
+        }
+        words = builtWords
+        index = builtIndex
+    }
+
+    var isEmpty: Bool { words.isEmpty }
+
+    func fit(heard: [HeardWordAnchor], maxShift: Double = maxShift) -> WordAnchorFit? {
+        let votes = makeVotes(from: heard)
+        guard !votes.isEmpty else { return nil }
+        let unit = cluster(votes: votes, scale: 1.0, maxShift: maxShift, placeCap: nil)
+        let minMedia = votes.map(\.media).min() ?? 0
+        let maxMedia = votes.map(\.media).max() ?? 0
+        if maxMedia - minMedia < Self.minRateSpan { return unit }
+
+        let unitScore = unit?.score ?? 0
+        var best = unit
+        for scale in Self.rateCandidates {
+            guard let candidate = cluster(votes: votes, scale: scale, maxShift: maxShift, placeCap: nil),
+                  candidate.segments >= Self.minRateSegments else { continue }
+            if candidate.score > (best?.score ?? 0) * Self.rateMargin,
+               candidate.score > unitScore * Self.rateMargin {
+                best = candidate
+            }
+        }
+        if let best, best != unit { return best }
+
+        // Place-capped fallback so an opening-heavy transcript can't drown out drift across a film.
+        let unitByPlace = cluster(votes: votes, scale: 1.0, maxShift: maxShift, placeCap: Self.placeCapUnits)
+        var bestByPlace: WordAnchorFit?
+        for scale in Self.rateCandidates {
+            guard let candidate = cluster(votes: votes, scale: scale, maxShift: maxShift, placeCap: Self.placeCapUnits),
+                  candidate.segments >= Self.minRateSegments,
+                  candidate.span >= Self.minRateSpan,
+                  candidate.isConfident else { continue }
+            if candidate.score > (bestByPlace?.score ?? 0) * Self.rateMargin,
+               candidate.score > (unitByPlace?.score ?? 0) * Self.rateMargin {
+                bestByPlace = candidate
+            }
+        }
+        return bestByPlace ?? unit
+    }
+
+    private func makeVotes(from heard: [HeardWordAnchor]) -> [Vote] {
+        var votes: [Vote] = []
+        var segmentIDs: [Int: Int] = [:]
+        var placeIDs: [Int: Int] = [:]
+        for i in heard.indices {
+            let h = heard[i]
+            guard h.key.count >= 3, !Self.stopWords.contains(h.key),
+                  let occurrences = index[h.key],
+                  occurrences.count <= Self.maxOccurrences else { continue }
+            let next = i + 1 < heard.count ? heard[i + 1] : nil
+            let prev = i > 0 ? heard[i - 1] : nil
+            let segIdx: Int
+            if let existing = segmentIDs[h.segment] { segIdx = existing }
+            else { segIdx = segmentIDs.count; segmentIDs[h.segment] = segIdx }
+            let placeKey = Int(h.time / Self.localWindow)
+            let placeIdx: Int
+            if let existing = placeIDs[placeKey] { placeIdx = existing }
+            else { placeIdx = placeIDs.count; placeIDs[placeKey] = placeIdx }
+
+            for j in occurrences {
+                var weight = Self.weightUnits / occurrences.count
+                if let next, next.segment == h.segment, j + 1 < words.count, words[j + 1].word == next.key {
+                    weight += Self.weightUnits
+                }
+                if let prev, prev.segment == h.segment, j > 0, words[j - 1].word == prev.key {
+                    weight += Self.weightUnits
+                }
+                votes.append(Vote(
+                    media: h.time,
+                    sub: words[j].time,
+                    units: weight,
+                    segment: segIdx,
+                    place: placeIdx,
+                    firstInCue: words[j].firstInCue))
+            }
+        }
+        return votes
+    }
+
+    private func cluster(
+        votes: [Vote],
+        scale: Double,
+        maxShift: Double,
+        placeCap: Int?
+    ) -> WordAnchorFit? {
+        let kept = votes.compactMap { v -> (vote: Vote, shift: Double)? in
+            let s = v.media - scale * v.sub
+            return abs(s) <= maxShift ? (v, s) : nil
+        }.sorted { $0.shift < $1.shift }
+        guard !kept.isEmpty else { return nil }
+
+        var perSegment: [Int: Int] = [:]
+        var perPlace: [Int: Int] = [:]
+        var activeSegments = 0
+        var activeUnits = 0
+
+        func add(_ v: Vote) {
+            let sc = perSegment[v.segment, default: 0]
+            if sc == 0 { activeSegments += 1 }
+            perSegment[v.segment] = sc + 1
+            if let placeCap {
+                let old = perPlace[v.place, default: 0]
+                let new = old + v.units
+                perPlace[v.place] = new
+                activeUnits += min(new, placeCap) - min(old, placeCap)
+            } else {
+                activeUnits += v.units
+            }
+        }
+        func remove(_ v: Vote) {
+            let sc = (perSegment[v.segment] ?? 1) - 1
+            if sc <= 0 { activeSegments -= 1; perSegment[v.segment] = 0 }
+            else { perSegment[v.segment] = sc }
+            if let placeCap {
+                let old = perPlace[v.place, default: 0]
+                let new = old - v.units
+                perPlace[v.place] = new
+                activeUnits += min(new, placeCap) - min(old, placeCap)
+            } else {
+                activeUnits -= v.units
+            }
+        }
+
+        var bestScore = -1
+        var bestFrom = 0
+        var bestTo = 0
+        var bestSegments = 0
+        var from = 0
+        for to in kept.indices {
+            add(kept[to].vote)
+            while kept[to].shift - kept[from].shift > Self.windowSec {
+                remove(kept[from].vote)
+                from += 1
+            }
+            let score = activeUnits * min(activeSegments, 6)
+            if score > bestScore {
+                bestScore = score
+                bestFrom = from
+                bestTo = to
+                bestSegments = activeSegments
+            }
+        }
+
+        let inCluster = kept[bestFrom...bestTo]
+        let firsts = inCluster.filter(\.vote.firstInCue).map(\.shift)
+        let center = firsts.count >= 2 ? Self.median(firsts) : Self.median(inCluster.map(\.shift))
+        let times = inCluster.map(\.vote.media)
+        let minTime = times.min() ?? 0
+        let maxTime = times.max() ?? 0
+
+        // Strongest competing cluster more than 2 s away.
+        let far = kept.filter { abs($0.shift - center) > 2.0 }
+        var runnerUp = 0
+        perSegment.removeAll(keepingCapacity: true)
+        perPlace.removeAll(keepingCapacity: true)
+        activeSegments = 0
+        activeUnits = 0
+        var f = 0
+        for t in far.indices {
+            add(far[t].vote)
+            while far[t].shift - far[f].shift > Self.windowSec {
+                remove(far[f].vote)
+                f += 1
+            }
+            runnerUp = max(runnerUp, activeUnits)
+        }
+
+        return WordAnchorFit(
+            scale: scale,
+            shift: center,
+            score: Double(bestScore) / Double(Self.weightUnits * 6),
+            segments: bestSegments,
+            runnerUp: Double(runnerUp) / Double(Self.weightUnits),
+            span: maxTime - minTime,
+            anchorTime: Self.median(times))
+    }
+
+    static func normalize(_ word: String) -> String {
+        let lower = word.lowercased()
+        let range = NSRange(lower.startIndex..., in: lower)
+        let stripped = nonWordRegex.stringByReplacingMatches(in: lower, range: range, withTemplate: "")
+        return stripped.trimmingCharacters(in: CharacterSet(charactersIn: "'"))
+    }
+
+    static func tokenize(_ text: String) -> [String] {
+        let range = NSRange(text.startIndex..., in: text)
+        let clean = tagRegex.stringByReplacingMatches(in: text, range: range, withTemplate: " ")
+        return clean.split(whereSeparator: \.isWhitespace)
+            .map { normalize(String($0)) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func median(_ values: [Double]) -> Double {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        let mid = sorted.count / 2
+        return sorted.count % 2 == 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) * 0.5
+    }
+}
+
+/// Bridges a non-English target subtitle to an English ASR word-anchor mapping using timing-only
+/// alignment (`SubtitleSyncAligner`), or directly against live Generated English subtitle cues.
+enum SubtitleASRBridge {
+    static let liveMinCues = 20
+    static let liveMinSpan: Double = 60.0
+    static let liveMaxShift: Double = 60.0
+    static let liveMinCoverage: Double = 0.80
+
+    static func combine(
+        targetCues: [SubtitleTimingCue],
+        englishReferenceCues: [SubtitleTimingCue],
+        englishFit: WordAnchorFit
+    ) -> SubtitleSyncMapping? {
+        guard englishFit.isConfident else { return nil }
+        let alignment = SubtitleSyncAligner.align(target: targetCues, reference: englishReferenceCues)
+        guard alignment.verdict == .confident,
+              let bridge = alignment.plan?.main ?? alignment.fit?.mapping else {
+            return nil
+        }
+        // Media = englishScale * (bridgeScale * target + bridgeOffset) + englishShift
+        return SubtitleSyncMapping(
+            scale: englishFit.scale * bridge.scale,
+            offset: englishFit.scale * bridge.offset + englishFit.shift)
+    }
+
+    /// Aligns a target subtitle directly against live Generated English subtitle cues (which are
+    /// already timed on the audio clock). Aligns the shorter live cues *into* the wider target
+    /// window and inverts the mapping so `checkable` stays ~100% even for short partial transcripts.
+    static func alignAgainstLiveReference(
+        targetCues: [SubtitleTimingCue],
+        generatedCues: [SubtitleTimingCue],
+        maxShift: Double = liveMaxShift
+    ) -> (mapping: SubtitleSyncMapping, fit: SubtitleSyncFit)? {
+        let generated = generatedCues.filter { $0.isDialogue && $0.end > $0.start }.sorted { $0.start < $1.start }
+        guard generated.count >= liveMinCues,
+              let firstGen = generated.first,
+              let lastGen = generated.last,
+              (lastGen.end - firstGen.start) >= liveMinSpan else {
+            return nil
+        }
+        let windowTarget = targetCues.filter {
+            $0.isDialogue && $0.end >= firstGen.start - maxShift && $0.start <= lastGen.end + maxShift
+        }
+        guard windowTarget.count >= liveMinCues else { return nil }
+        let alignment = SubtitleSyncAligner.align(target: generated, reference: windowTarget)
+        guard alignment.verdict == .confident,
+              let fit = alignment.fit,
+              fit.coverage >= liveMinCoverage else {
+            return nil
+        }
+        let forward = alignment.plan?.main ?? fit.mapping
+        guard forward.scale > 0 else { return nil }
+        let inverse = SubtitleSyncMapping(
+            scale: 1.0 / forward.scale,
+            offset: -forward.offset / forward.scale)
+        guard abs(inverse.offset) <= maxShift else { return nil }
+        return (inverse, fit)
+    }
+}
+
+// MARK: - Silero VAD v5 (16 kHz, float16, Accelerate-backed)
+
+/// Parsed weights for the 16 kHz branch of Silero VAD v5 (MIT License, Silero Team).
+final class SileroVadWeights: @unchecked Sendable {
+    let enc0Weight: [Float]
+    let enc0Bias: [Float]
+    let enc1Weight: [Float]
+    let enc1Bias: [Float]
+    let enc2Weight: [Float]
+    let enc2Bias: [Float]
+    let enc3Weight: [Float]
+    let enc3Bias: [Float]
+    /// Row-major `[4 * 128, 128 + 128]`: input weights followed by recurrent weights (i, f, g, o).
+    let lstmWeight: [Float]
+    let lstmBias: [Float]
+    let decoderWeight: [Float]
+    let decoderBias: Float
+
+    private static let magic = Array("NSVAD16\0".utf8)
+
+    private static let sharedLock = NSLock()
+    nonisolated(unsafe) private static var cachedShared: SileroVadWeights?
+    nonisolated(unsafe) private static var didAttemptLoad = false
+
+    static func bundled() -> SileroVadWeights? {
+        sharedLock.lock()
+        defer { sharedLock.unlock() }
+        if didAttemptLoad { return cachedShared }
+        didAttemptLoad = true
+        guard let url = Bundle.main.url(forResource: "silero_vad_v5_16k", withExtension: "bin"),
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        cachedShared = try? read(from: data)
+        return cachedShared
+    }
+
+    init(
+        enc0Weight: [Float], enc0Bias: [Float],
+        enc1Weight: [Float], enc1Bias: [Float],
+        enc2Weight: [Float], enc2Bias: [Float],
+        enc3Weight: [Float], enc3Bias: [Float],
+        lstmWeight: [Float], lstmBias: [Float],
+        decoderWeight: [Float], decoderBias: Float
+    ) {
+        self.enc0Weight = enc0Weight
+        self.enc0Bias = enc0Bias
+        self.enc1Weight = enc1Weight
+        self.enc1Bias = enc1Bias
+        self.enc2Weight = enc2Weight
+        self.enc2Bias = enc2Bias
+        self.enc3Weight = enc3Weight
+        self.enc3Bias = enc3Bias
+        self.lstmWeight = lstmWeight
+        self.lstmBias = lstmBias
+        self.decoderWeight = decoderWeight
+        self.decoderBias = decoderBias
+    }
+
+    enum LoadError: Error {
+        case invalidMagic
+        case invalidTensorCount(Int)
+        case truncated
+        case invalidShape
+    }
+
+    static func read(from data: Data) throws -> SileroVadWeights {
+        let bytes = [UInt8](data)
+        var cursor = 0
+        guard bytes.count >= magic.count + 4 else { throw LoadError.truncated }
+        guard Array(bytes[0..<magic.count]) == magic else { throw LoadError.invalidMagic }
+        cursor += magic.count
+
+        func readUInt32() throws -> Int {
+            guard cursor + 4 <= bytes.count else { throw LoadError.truncated }
+            let value = Int(bytes[cursor])
+                | (Int(bytes[cursor + 1]) << 8)
+                | (Int(bytes[cursor + 2]) << 16)
+                | (Int(bytes[cursor + 3]) << 24)
+            cursor += 4
+            return value
+        }
+        func readUInt16() throws -> UInt16 {
+            guard cursor + 2 <= bytes.count else { throw LoadError.truncated }
+            let value = UInt16(bytes[cursor]) | (UInt16(bytes[cursor + 1]) << 8)
+            cursor += 2
+            return value
+        }
+
+        let count = try readUInt32()
+        guard count == 14 else { throw LoadError.invalidTensorCount(count) }
+        var tensors: [[Float]] = []
+        tensors.reserveCapacity(count)
+        for _ in 0..<count {
+            let size = try readUInt32()
+            guard size >= 0, cursor + size * 2 <= bytes.count else { throw LoadError.truncated }
+            var values = [Float](repeating: 0, count: size)
+            for i in 0..<size {
+                values[i] = halfToFloat(try readUInt16())
+            }
+            tensors.append(values)
+        }
+        guard tensors[0].count == 128 * 129 * 3,
+              tensors[1].count == 128,
+              tensors[2].count == 64 * 128 * 3,
+              tensors[3].count == 64,
+              tensors[4].count == 64 * 64 * 3,
+              tensors[5].count == 64,
+              tensors[6].count == 128 * 64 * 3,
+              tensors[7].count == 128,
+              tensors[8].count == 512 * 128,
+              tensors[9].count == 512 * 128,
+              tensors[10].count == 512,
+              tensors[11].count == 512,
+              tensors[12].count == 128,
+              tensors[13].count == 1 else {
+            throw LoadError.invalidShape
+        }
+        var lstmWeight = [Float](repeating: 0, count: 512 * 256)
+        let weightIh = tensors[8]
+        let weightHh = tensors[9]
+        for g in 0..<512 {
+            for k in 0..<128 {
+                lstmWeight[g * 256 + k] = weightIh[g * 128 + k]
+                lstmWeight[g * 256 + 128 + k] = weightHh[g * 128 + k]
+            }
+        }
+        let lstmBias = (0..<512).map { tensors[10][$0] + tensors[11][$0] }
+        return SileroVadWeights(
+            enc0Weight: tensors[0], enc0Bias: tensors[1],
+            enc1Weight: tensors[2], enc1Bias: tensors[3],
+            enc2Weight: tensors[4], enc2Bias: tensors[5],
+            enc3Weight: tensors[6], enc3Bias: tensors[7],
+            lstmWeight: lstmWeight, lstmBias: lstmBias,
+            decoderWeight: tensors[12], decoderBias: tensors[13][0])
+    }
+
+    private static func halfToFloat(_ half: UInt16) -> Float {
+        let sign = UInt32(half & 0x8000) << 16
+        let exponent = Int((half >> 10) & 0x1F)
+        let mantissa = UInt32(half & 0x3FF)
+        if exponent == 0 {
+            let magnitude = Float(mantissa) * 5.9604645e-8
+            return sign != 0 ? -magnitude : magnitude
+        }
+        let bits: UInt32
+        if exponent == 0x1F {
+            bits = sign | 0x7F80_0000 | (mantissa << 13)
+        } else {
+            bits = sign | UInt32(exponent - 15 + 127) << 23 | (mantissa << 13)
+        }
+        return Float(bitPattern: bits)
+    }
+}
+
+/// Pure Swift + Accelerate inference for Silero VAD v5 (16 kHz mono, 512 samples / 32 ms chunks).
+final class SileroVad {
+    static let sampleRate = 16_000
+    static let chunkSamples = 512
+    static let chunkDuration = Double(chunkSamples) / Double(sampleRate)
+    private static let contextSamples = 64
+    private static let reflectPad = 64
+    private static let paddedSamples = contextSamples + chunkSamples + reflectPad // 640
+    private static let stftSize = 256
+    private static let stftHop = 128
+    private static let stftBins = stftSize / 2 + 1 // 129
+    private static let stftFrames = (paddedSamples - stftSize) / stftHop + 1 // 4
+    private static let lstmInputSize = 128
+    private static let lstmHiddenSize = 128
+
+    private static let hannWindow: [Float] = (0..<stftSize).map { i in
+        Float(0.5 - 0.5 * cos(2.0 * Double.pi * Double(i) / Double(stftSize)))
+    }
+
+    private let weights: SileroVadWeights
+    private let fftSetup: FFTSetup
+    private var context = [Float](repeating: 0, count: contextSamples)
+    private var padded = [Float](repeating: 0, count: paddedSamples)
+    private var windowed = [Float](repeating: 0, count: stftSize)
+    private var fftReal = [Float](repeating: 0, count: stftSize / 2)
+    private var fftImag = [Float](repeating: 0, count: stftSize / 2)
+    private var magnitude = [Float](repeating: 0, count: stftBins * stftFrames)
+    private var enc0 = [Float](repeating: 0, count: 128 * 4)
+    private var enc1 = [Float](repeating: 0, count: 64 * 2)
+    private var enc2 = [Float](repeating: 0, count: 64 * 1)
+    private var enc3 = [Float](repeating: 0, count: 128 * 1)
+    private var lstmInput = [Float](repeating: 0, count: lstmInputSize + lstmHiddenSize)
+    private var gates = [Float](repeating: 0, count: 4 * lstmHiddenSize)
+    private var cell = [Float](repeating: 0, count: lstmHiddenSize)
+    private var column = [Float](repeating: 0, count: stftBins * 3)
+
+    init(weights: SileroVadWeights) {
+        self.weights = weights
+        self.fftSetup = vDSP_create_fftsetup(vDSP_Length(8), FFTRadix(kFFTRadix2))!
+    }
+
+    deinit {
+        vDSP_destroy_fftsetup(fftSetup)
+    }
+
+    func reset() {
+        for i in context.indices { context[i] = 0 }
+        for i in lstmInput.indices { lstmInput[i] = 0 }
+        for i in cell.indices { cell[i] = 0 }
+    }
+
+    /// Returns speech probability (`0...1`) for exactly `chunkSamples` (512) mono 16 kHz samples.
+    func process(_ chunk: UnsafeBufferPointer<Float>) -> Float {
+        precondition(chunk.count == Self.chunkSamples)
+        let inputLength = Self.contextSamples + Self.chunkSamples
+        for i in 0..<Self.contextSamples { padded[i] = context[i] }
+        for i in 0..<Self.chunkSamples { padded[Self.contextSamples + i] = chunk[i] }
+        // Right reflect pad of 64 samples matching Silero ONNX export.
+        for j in 0..<Self.reflectPad {
+            padded[inputLength + j] = padded[inputLength - 2 - j]
+        }
+        for i in 0..<Self.contextSamples {
+            context[i] = chunk[Self.chunkSamples - Self.contextSamples + i]
+        }
+
+        computeStftMagnitude()
+        conv1d(input: magnitude, inChannels: Self.stftBins, inLength: Self.stftFrames,
+               weight: weights.enc0Weight, bias: weights.enc0Bias, outChannels: 128, stride: 1, output: &enc0)
+        conv1d(input: enc0, inChannels: 128, inLength: 4,
+               weight: weights.enc1Weight, bias: weights.enc1Bias, outChannels: 64, stride: 2, output: &enc1)
+        conv1d(input: enc1, inChannels: 64, inLength: 2,
+               weight: weights.enc2Weight, bias: weights.enc2Bias, outChannels: 64, stride: 2, output: &enc2)
+        conv1d(input: enc2, inChannels: 64, inLength: 1,
+               weight: weights.enc3Weight, bias: weights.enc3Bias, outChannels: 128, stride: 1, output: &enc3)
+        return lstmStep()
+    }
+
+    private func computeStftMagnitude() {
+        let half = Self.stftSize / 2
+        for frame in 0..<Self.stftFrames {
+            let start = frame * Self.stftHop
+            padded.withUnsafeBufferPointer { padPtr in
+                Self.hannWindow.withUnsafeBufferPointer { winPtr in
+                    vDSP_vmul(padPtr.baseAddress! + start, 1, winPtr.baseAddress!, 1, &windowed, 1, vDSP_Length(Self.stftSize))
+                }
+            }
+            fftReal.withUnsafeMutableBufferPointer { rPtr in
+                fftImag.withUnsafeMutableBufferPointer { iPtr in
+                    var split = DSPSplitComplex(realp: rPtr.baseAddress!, imagp: iPtr.baseAddress!)
+                    windowed.withUnsafeBufferPointer { wPtr in
+                        wPtr.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: half) { complexPtr in
+                            vDSP_ctoz(complexPtr, 2, &split, 1, vDSP_Length(half))
+                        }
+                    }
+                    vDSP_fft_zrip(fftSetup, &split, 1, vDSP_Length(8), FFTDirection(FFT_FORWARD))
+                    // vDSP_fft_zrip scales output by 2×; realp[0] = DC, imagp[0] = Nyquist.
+                    magnitude[0 * Self.stftFrames + frame] = abs(rPtr[0]) * 0.5
+                    magnitude[half * Self.stftFrames + frame] = abs(iPtr[0]) * 0.5
+                    for bin in 1..<half {
+                        let re = rPtr[bin] * 0.5
+                        let im = iPtr[bin] * 0.5
+                        magnitude[bin * Self.stftFrames + frame] = (re * re + im * im).squareRoot()
+                    }
+                }
+            }
+        }
+    }
+
+    private func conv1d(
+        input: [Float],
+        inChannels: Int,
+        inLength: Int,
+        weight: [Float],
+        bias: [Float],
+        outChannels: Int,
+        stride: Int,
+        output: inout [Float]
+    ) {
+        let outLength = (inLength - 1) / stride + 1
+        let width = inChannels * 3
+        weight.withUnsafeBufferPointer { wPtr in
+            column.withUnsafeMutableBufferPointer { colPtr in
+                for t in 0..<outLength {
+                    let center = t * stride
+                    var j = 0
+                    var row = 0
+                    for _ in 0..<inChannels {
+                        colPtr[j] = center > 0 ? input[row + center - 1] : 0
+                        colPtr[j + 1] = input[row + center]
+                        colPtr[j + 2] = center + 1 < inLength ? input[row + center + 1] : 0
+                        j += 3
+                        row += inLength
+                    }
+                    for o in 0..<outChannels {
+                        var dot: Float = 0
+                        vDSP_dotpr(wPtr.baseAddress! + o * width, 1, colPtr.baseAddress!, 1, &dot, vDSP_Length(width))
+                        let acc = bias[o] + dot
+                        output[o * outLength + t] = acc > 0 ? acc : 0
+                    }
+                }
+            }
+        }
+    }
+
+    private func lstmStep() -> Float {
+        let hidden = Self.lstmHiddenSize
+        let width = Self.lstmInputSize + hidden
+        for k in 0..<Self.lstmInputSize { lstmInput[k] = enc3[k] }
+        weights.lstmWeight.withUnsafeBufferPointer { wPtr in
+            lstmInput.withUnsafeBufferPointer { xPtr in
+                for g in 0..<(4 * hidden) {
+                    var dot: Float = 0
+                    vDSP_dotpr(wPtr.baseAddress! + g * width, 1, xPtr.baseAddress!, 1, &dot, vDSP_Length(width))
+                    gates[g] = weights.lstmBias[g] + dot
+                }
+            }
+        }
+        var logit = weights.decoderBias
+        for j in 0..<hidden {
+            let i = Self.sigmoid(gates[j])
+            let f = Self.sigmoid(gates[hidden + j])
+            let c = Foundation.tanh(gates[2 * hidden + j])
+            let o = Self.sigmoid(gates[3 * hidden + j])
+            let nextCell = f * cell[j] + i * c
+            cell[j] = nextCell
+            let h = o * Foundation.tanh(nextCell)
+            lstmInput[Self.lstmInputSize + j] = h
+            if h > 0 { logit += weights.decoderWeight[j] * h }
+        }
+        return Self.sigmoid(logit)
+    }
+
+    private static func sigmoid(_ x: Float) -> Float {
+        Float(1.0 / (1.0 + exp(-Double(x))))
+    }
+}
+
+/// Thread-safe speech gate wrapping `SileroVad` for short recognition windows (e.g. Parakeet).
+/// Short-circuits on the first chunk at or above `threshold` so speech windows pass almost instantly;
+/// returns `true` for windows shorter than a single 32 ms chunk so short edges are never dropped.
+final class SileroVadSpeechGate: @unchecked Sendable {
+    static let defaultThreshold: Float = 0.25
+
+    private let lock = NSLock()
+    private let vad: SileroVad
+    private let threshold: Float
+
+    init(weights: SileroVadWeights, threshold: Float = SileroVadSpeechGate.defaultThreshold) {
+        self.vad = SileroVad(weights: weights)
+        self.threshold = threshold
+    }
+
+    static func bundled(threshold: Float = defaultThreshold) -> SileroVadSpeechGate? {
+        SileroVadWeights.bundled().map { SileroVadSpeechGate(weights: $0, threshold: threshold) }
+    }
+
+    func containsSpeech(samples: [Float], sampleRate: Double) -> Bool {
+        guard sampleRate > 0, !samples.isEmpty else { return false }
+        let ratio = sampleRate / Double(SileroVad.sampleRate)
+        let estimated16k = Int(Double(samples.count) / max(ratio, 0.001))
+        guard estimated16k >= SileroVad.chunkSamples else { return true }
+
+        lock.lock()
+        defer { lock.unlock() }
+        vad.reset()
+        let halfKernel = max(1, Int(ratio * 0.5))
+        var chunk = [Float]()
+        chunk.reserveCapacity(SileroVad.chunkSamples)
+        var position: Double = 0
+        let count = samples.count
+        var evaluatedAny = false
+        while position < Double(count) {
+            let center = Int(position)
+            let lo = max(0, center - halfKernel)
+            let hi = min(count - 1, center + halfKernel)
+            var sum: Float = 0
+            var n = 0
+            for idx in lo...hi {
+                sum += samples[idx]
+                n += 1
+            }
+            chunk.append(n > 0 ? sum / Float(n) : 0)
+            if chunk.count == SileroVad.chunkSamples {
+                evaluatedAny = true
+                let prob = chunk.withUnsafeBufferPointer { vad.process($0) }
+                chunk.removeAll(keepingCapacity: true)
+                if prob >= threshold { return true }
+            }
+            position += ratio
+        }
+        return !evaluatedAny
+    }
+}
+
+/// Resamples incoming PCM audio to 16 kHz mono (anti-aliased linear/boxcar downsampler) and feeds
+/// Silero VAD v5 chunks, mapping the resulting 32 ms speech probabilities onto the 50 Hz frame grid.
+final class SileroVadMeter {
+    private let vad: SileroVad
+    private(set) var sampleRate: Double
+    private var ratio: Double
+    private var position: Double = 0
+    private var chunk = [Float]()
+    private var chunkStartTime: Double = 0
+    private var nextExpectedTime: Double?
+    private var warmupRemaining = 2
+
+    init(weights: SileroVadWeights, sampleRate: Double = 48_000) {
+        self.vad = SileroVad(weights: weights)
+        self.sampleRate = sampleRate
+        self.ratio = sampleRate / Double(SileroVad.sampleRate)
+        self.chunk.reserveCapacity(SileroVad.chunkSamples)
+    }
+
+    func updateSampleRate(_ newRate: Double) {
+        guard newRate > 0, newRate != sampleRate else { return }
+        sampleRate = newRate
+        ratio = newRate / Double(SileroVad.sampleRate)
+        reset()
+    }
+
+    func reset() {
+        vad.reset()
+        position = 0
+        chunk.removeAll(keepingCapacity: true)
+        nextExpectedTime = nil
+        warmupRemaining = 2
+    }
+
+    /// Consumes PCM samples starting at `time` (source seconds) and returns `(frame, probability)`
+    /// entries on the 50 Hz (`20 ms`) frame grid.
+    func add(_ samples: UnsafeBufferPointer<Float>, at time: Double, discontinuity: Bool) -> [(frame: Int, probability: Float)] {
+        guard time.isFinite, time >= 0, !samples.isEmpty else { return [] }
+        if discontinuity || nextExpectedTime.map({ abs($0 - time) > 0.05 }) ?? true {
+            reset()
+            chunkStartTime = time
+        }
+        let duration = Double(samples.count) / sampleRate
+        nextExpectedTime = time + duration
+
+        let inputCount = samples.count
+        var out: [(frame: Int, probability: Float)] = []
+        let fps = Double(AudioSubtitleSync.framesPerSecond)
+        let halfKernel = max(1, Int(ratio * 0.5))
+
+        while position < Double(inputCount) {
+            let center = Int(position)
+            let lo = max(0, center - halfKernel)
+            let hi = min(inputCount - 1, center + halfKernel)
+            var sum: Float = 0
+            var count = 0
+            for idx in lo...hi {
+                sum += samples[idx]
+                count += 1
+            }
+            if chunk.isEmpty {
+                chunkStartTime = time + position / sampleRate
+            }
+            chunk.append(count > 0 ? sum / Float(count) : 0)
+            if chunk.count == SileroVad.chunkSamples {
+                let prob = chunk.withUnsafeBufferPointer { vad.process($0) }
+                chunk.removeAll(keepingCapacity: true)
+                if warmupRemaining > 0 {
+                    warmupRemaining -= 1
+                } else {
+                    let firstFrame = Int((chunkStartTime * fps).rounded(.down))
+                    let lastFrame = max(firstFrame, Int(((chunkStartTime + SileroVad.chunkDuration) * fps).rounded(.down)) - 1)
+                    for f in firstFrame...lastFrame {
+                        out.append((frame: f, probability: prob))
+                    }
+                }
+            }
+            position += ratio
+        }
+        position -= Double(inputCount)
+        return out
     }
 }

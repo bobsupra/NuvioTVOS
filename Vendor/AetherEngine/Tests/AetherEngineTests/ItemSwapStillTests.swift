@@ -147,6 +147,11 @@ struct ItemSwapStillTests {
         // A quarter speed stretches the 4 s clip to 16 s of wall clock: a starved CI run (132 s for
         // this test) reached `.ended` before the read, which then had no item to vend from.
         engine.setRate(0.25)
+        // "Playing" means the item's clock moves. A starved media server can hold it at 0 with the
+        // rate set and `timeControlStatus` playing (a full all-traits run beside four other AVPlayer
+        // processes: 15 s at t=0.000, no frame decoded, so no output could vend one). That is the
+        // player not starting, not the capture failing, so the test waits for it first.
+        try await waitFor { host.avPlayer.currentTime().seconds > 0 }
         // A playing item needs ~300 ms before a fresh output sees a frame (measured here); the
         // rebuild pauses first for that reason, but the playing read still has to work. The timeout
         // only has to catch an output that never vends: 2 s ran out once in a starved CI run (this
@@ -175,10 +180,12 @@ struct ItemSwapStillTests {
         let host = try #require(engine.nativeHost)
         try await waitFor { host.isVideoReadyForDisplay }
         engine.pause()
-        let started = ContinuousClock.now
-        let frame = await host.captureDisplayedFrame()
-        #expect(ContinuousClock.now - started < .milliseconds(500))
-        #expect(frame != nil)
+        // The paused read is what this test is about, not its speed. The default UI budget missed
+        // it once in a full run (1.87 s, no frame) while the suite alone passed, like the two
+        // sibling tests that got the same budget.
+        let before = Self.playerReading(host)
+        let frame = await host.captureDisplayedFrame(timeout: .seconds(15))
+        #expect(frame != nil, "no paused frame; before \(before), after \(Self.playerReading(host))")
     }
 
     @Test("on-demand capture reads a native frame without retaining a video output")
@@ -220,6 +227,9 @@ struct ItemSwapStillTests {
         defer { try? FileManager.default.removeItem(at: file) }
         let engine = try AetherEngine()
         defer { engine.stop() }
+        // The 0.5 s default is a UI budget. Full suite runs missed it ("no frame from the outgoing
+        // picture"); whether the swap holds is the question here, so the read gets the most allowed.
+        engine.heldPictureFrameWaitSeconds = AetherEngine.heldPictureDolbyVisionBudgetSeconds
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         engine.bind(view: view)
         _ = try await engine.load(url: file)
@@ -240,8 +250,9 @@ struct ItemSwapStillTests {
         try await waitFor { !view.isHoldingStill }
         watcher.cancel()
 
-        #expect(held)
-        #expect(engine.heldPictureLastRelease == "first frame of the next item")
+        #expect(held, "skipped: \(engine.heldPictureLastSkip ?? "nil")")
+        #expect(engine.heldPictureLastRelease == "first frame of the next item",
+                "skipped: \(engine.heldPictureLastSkip ?? "nil")")
         #expect(engine.nativeHost === host)
         #expect(engine.heldPictureView == nil)
     }
@@ -369,8 +380,15 @@ struct ItemSwapStillTests {
         try await waitFor { host.isVideoReadyForDisplay }
         engine.heldPictureNativeReadMissed = true
         engine.pause()
-        await engine.holdPictureAcrossItemSwap()
-        #expect(engine.heldPictureLastSkip == nil)
+        // After a miss the read only probes for 150 ms, and a loaded full run missed that too
+        // (2026-12-18, "no frame from the outgoing picture"). That is the probe working as designed;
+        // what this test asks is that the first read that does find a frame clears the flag.
+        var attempts = 0
+        repeat {
+            attempts += 1
+            await engine.holdPictureAcrossItemSwap()
+        } while engine.heldPictureLastSkip != nil && attempts < 20
+        #expect(engine.heldPictureLastSkip == nil, "\(attempts) probes, none found a frame")
         #expect(engine.heldPictureNativeReadMissed == false)
     }
 

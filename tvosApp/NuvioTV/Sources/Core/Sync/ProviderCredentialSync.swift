@@ -81,6 +81,18 @@ enum ProviderCredentialStore {
     private static var cachedValues: [String: String] = [:]
     private static var missingAccounts: Set<String> = []
     private static var inProgressAccounts: Set<String> = []
+    // UserDefaults is written, and changes announced, only after the outermost unlock (as the
+    // stores in #837 do). A write runs its observers, SwiftUI's @AppStorage among them, at once
+    // on the writing thread, and they wait for SwiftUI's update lock: an account sync importing
+    // a key in the background while a view body on the main thread reads one (Home's hero
+    // ratings) waited on each other, and Nuvio froze on its launch screen.
+    private static var lockDepth = 0
+    private static var afterUnlock: [() -> Void] = []
+    private static var writeSequence = 0
+    /// Writes queued and not made yet, by store and key (`true`, or `nil` for a removal):
+    /// reads under the lock see them first, so a marker or a removed legacy mirror is never
+    /// read stale in the meantime.
+    private static var pendingWrites: [PendingKey: (value: Bool?, sequence: Int)] = [:]
     static let keys: Set<String> = [
         SettingsKey.tmdbApiKey,
         SettingsKey.mdbListApiKey,
@@ -106,8 +118,8 @@ enum ProviderCredentialStore {
         keychain: ProviderCredentialKeychain
     ) -> String? {
         guard keys.contains(key) else { return store.string(forKey: key) }
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let account = account(forKey: key, in: store, profileScope: profileScope)
         let missingKey = missingCacheKey(account: account, keychain: keychain)
         if inProgressAccounts.contains(account) { return cachedValues[account] }
@@ -117,9 +129,9 @@ enum ProviderCredentialStore {
         let isPrimaryProfile = ProfileSettings.isPrimaryCredentialScope(resolvedScope)
         let deletionMarker = pendingDeletionMarker(for: account)
         let clearMarker = explicitClearMarker(for: account)
-        if standardDefaults.bool(forKey: clearMarker) {
+        if flag(clearMarker) {
             cachedValues.removeValue(forKey: account)
-            if standardDefaults.bool(forKey: deletionMarker) {
+            if flag(deletionMarker) {
                 if keychain.delete(service: service, account: account) {
                     removeDefaultsValue(forKey: deletionMarker, from: standardDefaults)
                     removeLegacyMirrors(forKey: key, in: store, isPrimaryProfile: isPrimaryProfile)
@@ -129,7 +141,7 @@ enum ProviderCredentialStore {
             }
             return nil
         }
-        if standardDefaults.bool(forKey: deletionMarker) {
+        if flag(deletionMarker) {
             cachedValues.removeValue(forKey: account)
             if keychain.delete(service: service, account: account) {
                 removeDefaultsValue(forKey: deletionMarker, from: standardDefaults)
@@ -141,9 +153,9 @@ enum ProviderCredentialStore {
             removeLegacyMirrors(forKey: key, in: store, isPrimaryProfile: isPrimaryProfile)
             return cachedValue
         }
-        let legacyValue = store.string(forKey: key)
+        let legacyValue = defaultsString(forKey: key, in: store)
             ?? ((isPrimaryProfile && store !== standardDefaults)
-                ? standardDefaults.string(forKey: key)
+                ? defaultsString(forKey: key, in: standardDefaults)
                 : nil)
         if legacyValue == nil && missingAccounts.contains(missingKey) {
             return nil
@@ -183,11 +195,11 @@ enum ProviderCredentialStore {
         keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
     ) -> Bool {
         guard keys.contains(key) else { return true }
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let account = account(forKey: key, in: store, profileScope: profileScope)
-        if standardDefaults.bool(forKey: explicitClearMarker(for: account))
-            || standardDefaults.bool(forKey: pendingDeletionMarker(for: account)) {
+        if flag(explicitClearMarker(for: account))
+            || flag(pendingDeletionMarker(for: account)) {
             return true
         }
         if case .failed = keychain.read(service: service, account: account) { return false }
@@ -221,8 +233,8 @@ enum ProviderCredentialStore {
         notifyChange: Bool = true
     ) -> Bool {
         guard keys.contains(key) else { return false }
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let account = account(forKey: key, in: store, profileScope: profileScope)
         let missingKey = missingCacheKey(account: account, keychain: keychain)
         guard !inProgressAccounts.contains(account) else { return false }
@@ -236,8 +248,8 @@ enum ProviderCredentialStore {
             if case .value(let value) = keychain.read(service: service, account: account) { return value }
             return nil
         }()
-        let hadLegacyValue = store.object(forKey: key) != nil
-            || (isPrimaryProfile && store !== standardDefaults && standardDefaults.object(forKey: key) != nil)
+        let hadLegacyValue = defaultsHasValue(forKey: key, in: store)
+            || (isPrimaryProfile && store !== standardDefaults && defaultsHasValue(forKey: key, in: standardDefaults))
         if let value, !value.isEmpty {
             guard keychain.write(value, service: service, account: account),
                   case .value(let persistedValue) = keychain.read(service: service, account: account),
@@ -261,7 +273,7 @@ enum ProviderCredentialStore {
         }
         removeLegacyMirrors(forKey: key, in: store, isPrimaryProfile: isPrimaryProfile)
         if notifyChange && (previousValue != (value?.isEmpty == true ? nil : value) || hadLegacyValue) {
-            notifyChanged()
+            afterUnlock.append(notifyChanged)
         }
         return true
     }
@@ -286,18 +298,18 @@ enum ProviderCredentialStore {
     ) -> Bool {
         guard keys.contains(key),
               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         let account = account(forKey: key, in: store, profileScope: profileScope)
-        guard !standardDefaults.bool(forKey: explicitClearMarker(for: account)) else { return false }
+        guard !flag(explicitClearMarker(for: account)) else { return false }
         switch keychain.read(service: service, account: account) {
         case .value, .failed:
             return false
         case .missing:
-            let hasLegacyValue = store.string(forKey: key) != nil
+            let hasLegacyValue = defaultsString(forKey: key, in: store) != nil
                 || (ProfileSettings.isPrimaryCredentialScope(profileScope)
                     && store !== standardDefaults
-                    && standardDefaults.string(forKey: key) != nil)
+                    && defaultsString(forKey: key, in: standardDefaults) != nil)
             guard !hasLegacyValue else { return false }
             return set(
                 value,
@@ -313,8 +325,8 @@ enum ProviderCredentialStore {
     /// Keychain is temporarily unavailable so a reused profile ID stays signed out.
     @discardableResult
     static func removeAll(in store: UserDefaults, profileScope: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
+        enter()
+        defer { leave() }
         var succeeded = true
         var changed = false
         for key in keys {
@@ -325,10 +337,10 @@ enum ProviderCredentialStore {
                 }
                 return false
             }()
-            let hadLegacyValue = store.object(forKey: key) != nil
+            let hadLegacyValue = defaultsHasValue(forKey: key, in: store)
                 || (ProfileSettings.isPrimaryCredentialScope(profileScope)
                     && store !== standardDefaults
-                    && standardDefaults.object(forKey: key) != nil)
+                    && defaultsHasValue(forKey: key, in: standardDefaults))
             if set(
                 nil,
                 forKey: key,
@@ -342,7 +354,7 @@ enum ProviderCredentialStore {
                 changed = true
             }
         }
-        if changed { notifyChanged() }
+        if changed { afterUnlock.append(notifyChanged) }
         return succeeded
     }
 
@@ -359,8 +371,8 @@ enum ProviderCredentialStore {
     }
 
     private static func setFlagIfNeeded(_ key: String) {
-        guard !standardDefaults.bool(forKey: key) else { return }
-        standardDefaults.set(true, forKey: key)
+        guard !flag(key) else { return }
+        queueWrite(true, forKey: key, in: standardDefaults)
     }
 
     private static func removeLegacyMirrors(
@@ -375,8 +387,76 @@ enum ProviderCredentialStore {
     }
 
     private static func removeDefaultsValue(forKey key: String, from store: UserDefaults) {
-        guard store.object(forKey: key) != nil else { return }
-        store.removeObject(forKey: key)
+        guard defaultsHasValue(forKey: key, in: store) else { return }
+        queueWrite(nil, forKey: key, in: store)
+    }
+
+    // MARK: - The lock and the UserDefaults writes it holds back
+
+    private struct PendingKey: Hashable {
+        let store: ObjectIdentifier
+        let key: String
+    }
+
+    private static func enter() {
+        lock.lock()
+        lockDepth += 1
+    }
+
+    private static func leave() {
+        lockDepth -= 1
+        var actions: [() -> Void] = []
+        if lockDepth == 0 {
+            actions = afterUnlock
+            afterUnlock.removeAll()
+        }
+        lock.unlock()
+        actions.forEach { $0() }
+    }
+
+    /// Writes `true` (or removes `key` when `value` is nil) once the lock is released.
+    /// Call with the lock held.
+    private static func queueWrite(_ value: Bool?, forKey key: String, in store: UserDefaults) {
+        writeSequence += 1
+        let sequence = writeSequence
+        let pendingKey = PendingKey(store: ObjectIdentifier(store), key: key)
+        pendingWrites[pendingKey] = (value, sequence)
+        afterUnlock.append {
+            if let value {
+                store.set(value, forKey: key)
+            } else {
+                store.removeObject(forKey: key)
+            }
+            lock.lock()
+            if pendingWrites[pendingKey]?.sequence == sequence {
+                pendingWrites.removeValue(forKey: pendingKey)
+            }
+            lock.unlock()
+        }
+    }
+
+    /// A marker in the standard defaults, a queued write included. Call with the lock held.
+    private static func flag(_ key: String) -> Bool {
+        if let pending = pendingWrites[PendingKey(store: ObjectIdentifier(standardDefaults), key: key)] {
+            return pending.value ?? false
+        }
+        return standardDefaults.bool(forKey: key)
+    }
+
+    /// A legacy mirror, unless its removal is queued. Call with the lock held.
+    private static func defaultsString(forKey key: String, in store: UserDefaults) -> String? {
+        if let pending = pendingWrites[PendingKey(store: ObjectIdentifier(store), key: key)], pending.value == nil {
+            return nil
+        }
+        return store.string(forKey: key)
+    }
+
+    /// Whether `store` has `key`, a queued write included. Call with the lock held.
+    private static func defaultsHasValue(forKey key: String, in store: UserDefaults) -> Bool {
+        if let pending = pendingWrites[PendingKey(store: ObjectIdentifier(store), key: key)] {
+            return pending.value != nil
+        }
+        return store.object(forKey: key) != nil
     }
 
     private static func missingCacheKey(account: String, keychain: ProviderCredentialKeychain) -> String {
@@ -408,23 +488,28 @@ enum ProviderCredentialStore {
     }
 }
 
-/// API keys the desktop and mobile apps keep out of the settings blobs and
-/// sync through `sync_pull_provider_credentials` /
+/// API keys and tracker app credentials the apps keep out of the settings blobs
+/// and sync through `sync_pull_provider_credentials` /
 /// `sync_push_provider_credentials` instead: one row per provider, with
-/// `credential_json` such as `{"api_key": "…"}`.
+/// `credential_json` such as `{"api_key": "…"}` or `{"client_id": "…"}`.
 ///
-/// The Apple TV handles the MDBList, TMDB and debrid keys, more carefully
-/// than the desktop app in both directions so a key is never lost:
-/// - a pull applies only non-empty keys, so a device without one cannot
+/// The Apple TV handles the MDBList, TMDB, debrid, Trakt app, and Simkl app
+/// credentials, carefully in both directions so a value is never lost:
+/// - a pull applies only non-empty values, so a device without one cannot
 ///   clear this Apple TV's;
-/// - a push happens only when a non-empty key that differs from the
+/// - a push happens only when a non-empty value that differs from the
 ///   account's is saved here, and sends every row the account already has
-///   with just that provider changed, so keys this Apple TV doesn't know
-///   (AnimeSkip, IntroDB) stay as they are.
+///   with just the changed field(s) merged into that provider's
+///   `credential_json`, so other rows (AnimeSkip, IntroDB) and other fields on
+///   the same row stay as they are.
 ///
 /// Debrid keys only come in, and only into an empty slot: the Apple TV's own
 /// debrid sign-in stores a device token that can expire, which must neither
 /// be replaced by nor sent to the account as an API key.
+///
+/// Trakt (`client_id`, `client_secret`, `redirect_uri`) and Simkl (`client_id`)
+/// stay in `SettingsKey.deviceLocal` and keep their existing `TraktConfig` /
+/// `SimklConfig` local storage rather than moving into `ProviderCredentialStore`.
 enum ProviderCredentialSync {
     enum Provider: String, CaseIterable, Sendable {
         case mdblist
@@ -432,8 +517,36 @@ enum ProviderCredentialSync {
         case realDebrid = "debrid:realdebrid"
         case premiumize = "debrid:premiumize"
         case torbox = "debrid:torbox"
+        case traktClientID = "trakt:client_id"
+        case traktClientSecret = "trakt:client_secret"
+        case traktRedirectURI = "trakt:redirect_uri"
+        case simklClientID = "simkl:client_id"
 
-        var field: String { "api_key" }
+        /// The row's `provider` value in `sync_pull_provider_credentials` /
+        /// `sync_push_provider_credentials`.
+        var remoteProvider: String {
+            switch self {
+            case .traktClientID, .traktClientSecret, .traktRedirectURI:
+                return "trakt"
+            case .simklClientID:
+                return "simkl"
+            case .mdblist, .tmdb, .realDebrid, .premiumize, .torbox:
+                return rawValue
+            }
+        }
+
+        var field: String {
+            switch self {
+            case .traktClientID, .simklClientID:
+                return "client_id"
+            case .traktClientSecret:
+                return "client_secret"
+            case .traktRedirectURI:
+                return "redirect_uri"
+            case .mdblist, .tmdb, .realDebrid, .premiumize, .torbox:
+                return "api_key"
+            }
+        }
 
         var localKey: String {
             switch self {
@@ -442,6 +555,19 @@ enum ProviderCredentialSync {
             case .realDebrid: return SettingsKey.realDebridAccessToken
             case .premiumize: return SettingsKey.premiumizeAccessToken
             case .torbox: return SettingsKey.torboxAccessToken
+            case .traktClientID: return SettingsKey.traktClientID
+            case .traktClientSecret: return SettingsKey.traktClientSecret
+            case .traktRedirectURI: return SettingsKey.traktRedirectURI
+            case .simklClientID: return SettingsKey.simklClientID
+            }
+        }
+
+        var usesProviderCredentialStore: Bool {
+            switch self {
+            case .mdblist, .tmdb, .realDebrid, .premiumize, .torbox:
+                return true
+            case .traktClientID, .traktClientSecret, .traktRedirectURI, .simklClientID:
+                return false
             }
         }
 
@@ -455,27 +581,83 @@ enum ProviderCredentialSync {
             case .realDebrid: return .realDebrid
             case .premiumize: return .premiumize
             case .torbox: return .torbox
-            case .mdblist, .tmdb: return nil
+            case .mdblist, .tmdb, .traktClientID, .traktClientSecret, .traktRedirectURI, .simklClientID:
+                return nil
             }
         }
     }
 
-    /// The non-empty key for each provider in the pulled rows.
+    private static let providersByRemoteName: [String: [Provider]] = Dictionary(
+        grouping: Provider.allCases,
+        by: \.remoteProvider
+    )
+
+    /// The non-empty value for each provider field in the pulled rows.
     static func remoteKeys(in rows: [[String: Any]]) -> [Provider: String] {
         var keys: [Provider: String] = [:]
         for row in rows {
             guard let name = (row["provider"] as? String)?.lowercased(),
-                  let provider = Provider(rawValue: name),
-                  let credential = row["credential_json"] as? [String: Any],
-                  let value = (credential[provider.field] as? String)?
+                  let providers = providersByRemoteName[name],
+                  let credential = row["credential_json"] as? [String: Any] else { continue }
+            for provider in providers {
+                guard let value = (credential[provider.field] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines),
-                  !value.isEmpty else { continue }
-            keys[provider] = value
+                      !value.isEmpty else { continue }
+                keys[provider] = value
+            }
         }
         return keys
     }
 
-    /// Writes the pulled keys that differ from the stored ones and returns
+    /// Reads the stored local value for `provider` without inventing defaults
+    /// (so an unset Trakt redirect URI returns `""` instead of an inferred URI)
+    /// and without falling back to `UserDefaults.standard` on secondary profiles.
+    static func localValue(
+        for provider: Provider,
+        in store: UserDefaults,
+        profileScope: String? = nil,
+        keychain: ProviderCredentialKeychain = SystemProviderCredentialKeychain.shared
+    ) -> String {
+        if provider.usesProviderCredentialStore {
+            return ProviderCredentialStore.string(
+                forKey: provider.localKey,
+                in: store,
+                profileScope: profileScope,
+                keychain: keychain
+            )?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        let stored = store.string(forKey: provider.localKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !stored.isEmpty { return stored }
+        guard keychain === SystemProviderCredentialKeychain.shared else { return "" }
+        switch provider {
+        case .traktClientID, .traktClientSecret, .traktRedirectURI:
+            let primaryScope = profileScope?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedScope = (primaryScope?.isEmpty == false) ? primaryScope! : TraktConfig.profileScope(in: store)
+            for scope in TraktConfig.candidateScopes(for: resolvedScope) {
+                let value: String?
+                switch provider {
+                case .traktClientID:
+                    value = TraktKeychainStorage.shared.clientID(for: scope)
+                case .traktClientSecret:
+                    value = TraktKeychainStorage.shared.clientSecret(for: scope)
+                case .traktRedirectURI:
+                    value = TraktKeychainStorage.shared.redirectURI(for: scope)
+                default:
+                    value = nil
+                }
+                if let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+            return ""
+        default:
+            return ""
+        }
+    }
+
+    /// Writes the pulled values that differ from the stored ones and returns
     /// the providers that changed.
     @discardableResult
     static func apply(
@@ -486,30 +668,54 @@ enum ProviderCredentialSync {
     ) -> [Provider] {
         var changed: [Provider] = []
         for (provider, value) in remoteKeys(in: rows).sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
-            guard ProviderCredentialStore.keychainReadIsAvailable(
-                forKey: provider.localKey,
-                in: store,
-                profileScope: profileScope,
-                keychain: keychain
-            ) else { continue }
-            let current = ProviderCredentialStore.string(
-                forKey: provider.localKey,
-                in: store,
-                profileScope: profileScope,
-                keychain: keychain
-            )?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard current != value else { continue }
-            if provider.isDebrid, !current.isEmpty { continue }
-            guard ProviderCredentialStore.set(
-                value,
-                forKey: provider.localKey,
-                in: store,
-                profileScope: profileScope,
-                keychain: keychain,
-                notifyChange: false
-            ) else { continue }
-            changed.append(provider)
+            if provider.usesProviderCredentialStore {
+                guard ProviderCredentialStore.keychainReadIsAvailable(
+                    forKey: provider.localKey,
+                    in: store,
+                    profileScope: profileScope,
+                    keychain: keychain
+                ) else { continue }
+                let current = localValue(
+                    for: provider,
+                    in: store,
+                    profileScope: profileScope,
+                    keychain: keychain
+                )
+                guard current != value else { continue }
+                if provider.isDebrid, !current.isEmpty { continue }
+                guard ProviderCredentialStore.set(
+                    value,
+                    forKey: provider.localKey,
+                    in: store,
+                    profileScope: profileScope,
+                    keychain: keychain,
+                    notifyChange: false
+                ) else { continue }
+                changed.append(provider)
+            } else {
+                let current = localValue(
+                    for: provider,
+                    in: store,
+                    profileScope: profileScope,
+                    keychain: keychain
+                )
+                guard current != value else { continue }
+                if keychain === SystemProviderCredentialKeychain.shared {
+                    switch provider {
+                    case .traktClientID:
+                        TraktConfig.setClientID(value, in: store)
+                    case .traktClientSecret:
+                        TraktConfig.setClientSecret(value, in: store)
+                    case .traktRedirectURI:
+                        TraktConfig.setRedirectURI(value, in: store)
+                    default:
+                        store.set(value, forKey: provider.localKey)
+                    }
+                } else {
+                    store.set(value, forKey: provider.localKey)
+                }
+                changed.append(provider)
+            }
         }
         if changed.contains(where: \.isDebrid) {
             selectDebridProviderIfNeeded(in: store, profileScope: profileScope, keychain: keychain)
@@ -559,28 +765,49 @@ enum ProviderCredentialSync {
         )
     }
 
-    /// The push payload: every pulled row as it is, with `provider`'s row
-    /// replaced by `value` (or added when the account has none).
+    /// The push payload: every pulled row as it is, with `provider`'s field
+    /// merged into its row's `credential_json` (or added when the account has none).
     static func pushRows(
         merging provider: Provider,
         value: String,
         into rows: [[String: Any]]
     ) -> [[String: Any]] {
+        pushRows(merging: [provider: value], into: rows)
+    }
+
+    /// The push payload: every pulled row as it is, with each provider field
+    /// in `values` merged into its `remoteProvider` row's `credential_json`
+    /// (preserving sibling fields), or appended when the account has no row yet.
+    static func pushRows(
+        merging values: [Provider: String],
+        into rows: [[String: Any]]
+    ) -> [[String: Any]] {
+        var updatesByRemoteName: [String: [String: String]] = [:]
+        for (provider, value) in values {
+            updatesByRemoteName[provider.remoteProvider, default: [:]][provider.field] = value
+        }
         var result: [[String: Any]] = []
-        var replaced = false
+        var replaced: Set<String> = []
         for row in rows {
             guard let name = row["provider"] as? String else { continue }
             let credential = row["credential_json"] as? [String: Any] ?? [:]
-            if name.lowercased() == provider.rawValue {
-                guard !replaced else { continue }
-                replaced = true
-                result.append(["provider": provider.rawValue, "credential_json": [provider.field: value]])
+            let normalized = name.lowercased()
+            if let fields = updatesByRemoteName[normalized] {
+                guard !replaced.contains(normalized) else { continue }
+                replaced.insert(normalized)
+                var merged = credential
+                for (field, value) in fields {
+                    merged[field] = value
+                }
+                result.append(["provider": normalized, "credential_json": merged])
             } else {
                 result.append(["provider": name, "credential_json": credential])
             }
         }
-        if !replaced {
-            result.append(["provider": provider.rawValue, "credential_json": [provider.field: value]])
+        for remoteName in updatesByRemoteName.keys.sorted() where !replaced.contains(remoteName) {
+            if let fields = updatesByRemoteName[remoteName] {
+                result.append(["provider": remoteName, "credential_json": fields])
+            }
         }
         return result
     }

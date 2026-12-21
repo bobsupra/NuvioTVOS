@@ -6,6 +6,7 @@ Some Nuvio features use an AI with your own API key: AI Subtitles (live translat
 - **Gemini** (Google): create a free key in Google AI Studio (aistudio.google.com › Get API key). The free tier is enough for occasional use; each model has its own daily limit, shown in AI Studio (Flash-Lite models allow the most requests).
 - **DeepSeek**: a key from platform.deepseek.com (paid, prepaid credit).
 - **OpenRouter**: a key from openrouter.ai (many models; most are paid per use).
+- **AI/ML API**: a key from aimlapi.com/app/keys (OpenAI-compatible API; offers Qwen 3.8 Flash, GPT Mini, and Claude Haiku 5.5).
 Typing a long key with the remote is slow: an iPhone near the Apple TV offers to type for it, so you can paste the key.
 
 ## AI Subtitles
@@ -28,7 +29,7 @@ Where: Settings › Integrations › Surprise Me. A tab that suggests movies and
 - Where suggestions come from: [Suggest](setting:surprise_me_content) (All, Movies, Series): with All, more of what you watch most.
 - [Learn from connected trackers](setting:surprise_me_use_trackers) (on): refreshes Trakt, Simkl, MDBList and WeTrakr history when the tab opens, at most every 30 minutes.
 - [Find titles on TMDB](setting:surprise_me_use_tmdb) (on; needs TMDB with a key): adds TMDB's recommendations and well-rated titles in your favourite genres, not only your Home catalogs.
-- AI (optional): [AI Provider](setting:surprise_me_ai_provider;group=surprise_me_group_ai) (Off, Gemini, DeepSeek, OpenRouter), the API key (Surprise Me falls back to the Gemini or OpenRouter key saved for AI Subtitles) and [Model](setting:surprise_me_ai_model;group=surprise_me_group_ai). The AI learns your taste from your whole history, chooses among the titles found and suggests others, each with a reason. Its own suggestions are checked on TMDB, so nothing that doesn't exist or that you've watched is shown.
+- AI (optional): [AI Provider](setting:surprise_me_ai_provider;group=surprise_me_group_ai) (Off, Gemini, DeepSeek, OpenRouter, AI/ML API), the API key (Surprise Me falls back to the Gemini or OpenRouter key saved for AI Subtitles) and [Model](setting:surprise_me_ai_model;group=surprise_me_group_ai). The AI learns your taste from your whole history, chooses among the titles found and suggests others, each with a reason. Its own suggestions are checked on TMDB, so nothing that doesn't exist or that you've watched is shown.
 - For You rows (need an AI provider with a key and TMDB): [Movies for you](setting:ai_catalog_movies_toggle), [Series for you](setting:ai_catalog_series_toggle), [Anime movies for you](setting:ai_catalog_anime_movies_toggle), [Anime series for you](setting:ai_catalog_anime_series_toggle) add rows at the top of Home, up to 30 titles each, refreshed once a day or after 10 new titles. [Refresh now](setting:ai_catalog_refresh) rebuilds them.
 - What's sent to the provider: titles and years of what you watched, saved and are watching (up to 200), your genre shares and how you reacted to suggestions.
 

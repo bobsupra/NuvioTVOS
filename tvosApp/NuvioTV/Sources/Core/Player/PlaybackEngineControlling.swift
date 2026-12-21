@@ -14,9 +14,10 @@ func screensaverDebugLog(_ message: @autoclosure () -> String) {
 
 @inline(__always)
 func transportTrace(_ message: @autoclosure () -> String) {
-    if _isDebugAssertConfiguration() {
+    assert({
         print("[TransportTrace] t=\(ProcessInfo.processInfo.systemUptime) \(message())")
-    }
+        return true
+    }())
 }
 
 @inline(__always)
@@ -65,6 +66,9 @@ struct PlaybackDebugInfo: Equatable {
     var audioSourceChannels: Int? = nil
     var audioSpatialFormat: String? = nil
     var audioPipeline: String? = nil
+    var audioOutputFormat: String? = nil
+    var audioShapingDetail: String? = nil
+    var audioStereoFoldedWarning: Bool = false
     var avSyncGapMs: Double? = nil
 
     // SOURCE section
@@ -137,6 +141,9 @@ struct PlaybackDebugInfo: Equatable {
         audioSourceChannels: Int? = nil,
         audioSpatialFormat: String? = nil,
         audioPipeline: String? = nil,
+        audioOutputFormat: String? = nil,
+        audioShapingDetail: String? = nil,
+        audioStereoFoldedWarning: Bool = false,
         avSyncGapMs: Double? = nil,
         addon: String = "",
         provider: String = "",
@@ -194,6 +201,9 @@ struct PlaybackDebugInfo: Equatable {
         self.audioSourceChannels = audioSourceChannels
         self.audioSpatialFormat = audioSpatialFormat
         self.audioPipeline = audioPipeline
+        self.audioOutputFormat = audioOutputFormat
+        self.audioShapingDetail = audioShapingDetail
+        self.audioStereoFoldedWarning = audioStereoFoldedWarning
         self.avSyncGapMs = avSyncGapMs
         self.addon = addon
         self.provider = provider
@@ -273,6 +283,7 @@ protocol PlaybackEngineControlling: AnyObject {
     var isPlayerEnded: Bool { get }
     var isAtEndOfFile: Bool { get }
     var hasCoherentTimeSample: Bool { get }
+    var isConfirmedVODPlaylist: Bool { get }
     var hasFirstFrameReadyForDisplay: Bool { get }
     var durationMs: Int64 { get }
     var positionMs: Int64 { get }
@@ -320,6 +331,7 @@ extension PlaybackEngineControlling {
     var discTitles: [PlaybackDiscTitleInfo] { [] }
     var selectedDiscTitleId: Int? { nil }
     var isAwaitingDisplaySwitch: Bool { false }
+    var isConfirmedVODPlaylist: Bool { false }
     var isSubtitleLoading: Bool { false }
     var rebufferProgress: PlaybackRebufferProgress? { nil }
     var onRebufferProgressChanged: ((PlaybackRebufferProgress?) -> Void)? {
@@ -646,61 +658,6 @@ enum PlaybackSystemMonitor {
             }
         }
         return "TV Speakers / HDMI"
-    }
-}
-
-// MARK: - AudioDelayMemory
-
-/// The audio delay the player starts with and where a change is saved.
-/// Settings → Audio → Remember Audio Delay per Device keeps one delay for
-/// each audio output. With it off there is one delay for every output, kept
-/// when the player's "Persist between sessions" is on.
-enum AudioDelayMemory {
-    static func isPerDevice(in settings: UserDefaults) -> Bool {
-        settings.object(forKey: SettingsKey.audioDelayPerDevice) as? Bool ?? false
-    }
-
-    /// The audio outputs in use, by port type and name (the TV or receiver
-    /// on HDMI, the AirPlay speaker, the headphones). Nil when the audio
-    /// session reports none, and then the single delay is used.
-    static func currentOutputKey() -> String? {
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
-        guard !outputs.isEmpty else { return nil }
-        return outputs
-            .map { "\($0.portType.rawValue)|\($0.portName.trimmingCharacters(in: .whitespacesAndNewlines))" }
-            .sorted()
-            .joined(separator: "+")
-    }
-
-    /// The delay in milliseconds for an output: its own when one was saved,
-    /// otherwise the single remembered delay, otherwise none.
-    static func remembered(in settings: UserDefaults, outputKey: String?) -> Int {
-        if isPerDevice(in: settings), let outputKey, let delay = delays(in: settings)[outputKey] {
-            return min(max(delay, -3_000), 3_000)
-        }
-        return settings.bool(forKey: SettingsKey.audioDelayPersistEnabled)
-            ? settings.integer(forKey: SettingsKey.persistentAudioDelayMs)
-            : 0
-    }
-
-    static func store(_ milliseconds: Int, in settings: UserDefaults, outputKey: String?) {
-        if isPerDevice(in: settings), let outputKey {
-            var all = delays(in: settings)
-            all[outputKey] = milliseconds
-            if let data = try? JSONEncoder().encode(all) {
-                settings.set(String(decoding: data, as: UTF8.self), forKey: SettingsKey.audioDelayByDevice)
-            }
-            return
-        }
-        if settings.bool(forKey: SettingsKey.audioDelayPersistEnabled) {
-            settings.set(milliseconds, forKey: SettingsKey.persistentAudioDelayMs)
-        }
-    }
-
-    private static func delays(in settings: UserDefaults) -> [String: Int] {
-        guard let stored = settings.string(forKey: SettingsKey.audioDelayByDevice),
-              let decoded = try? JSONDecoder().decode([String: Int].self, from: Data(stored.utf8)) else { return [:] }
-        return decoded
     }
 }
 

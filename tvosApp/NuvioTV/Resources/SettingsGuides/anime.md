@@ -68,6 +68,8 @@ An AniList (or MAL, or Kitsu) episode is asked as, best first:
 3. `tmdb:ID:season:episode`: TMDB with TheTVDB's numbering.
 Each add-on gets the first of these it accepts. A MyAnimeList title is asked through the AniList entry its MAL entry maps to, then that entry's converted ids.
 
+**Plugins** (Settings › Integrations › Plugins) take only IMDb and TMDB ids, so they are asked by the `tt…:season:episode` id. That holds also for a `kitsu:`, `mal:` or `anilist:` title from another add-on (the Kitsu add-on's catalogs) whose integration is off: Nuvio then downloads the offline tables for the plugins alone. This is mainly for Usenet Direct, which searches Usenet indexers by IMDb id. With Convert IDs for Other Add-ons off, plugins get the title's own id.
+
 The other way, a **Cinemeta anime episode** (`tt…:season:episode`) is also asked from add-ons that only take anime ids, as `anilist:`, `kitsu:`, `mal:` or `anidb:` with that entry's own episode number. So anime-only add-ons give streams for Cinemeta anime too.
 
 AIOStreams running in Nuvio decides this with its own setting.

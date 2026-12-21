@@ -4,6 +4,7 @@ import SwiftUI
 /// major leagues matched to configured Live TV channels/add-ons, plus live
 /// sports detected directly from EPG listings.
 struct IPTVSportsHubView: View {
+    let profileID: String
     let channels: [IPTVBaseChannel]
     let epgSportsChannels: [IPTVBaseChannel]
     let guideByChannel: [String: [IPTVProgramme]]
@@ -23,6 +24,7 @@ struct IPTVSportsHubView: View {
     @State private var isLoading = false
     @State private var selectedDetailEvent: IPTVSportsMatchedEvent?
     @State private var showingCustomizeSheet = false
+    @State private var pdcDartsAPIKeyVersion = 0
     @State private var lastOpenedEventID: String?
     @State private var pendingTuneChannel: IPTVBaseChannel?
     @State private var pendingOpenSettingsAfterDetailDismiss = false
@@ -178,7 +180,7 @@ struct IPTVSportsHubView: View {
             guard !loading, pendingInitialFocus else { return }
             focusEntryItem(requestID: focusRequestID)
         }
-        .task(id: "\(isActive)|\(channels.count)|\(guideByChannel.count)|\(sportsPreferences.enabledRankedLeagues.map(\.rawValue).joined(separator: ","))") {
+        .task(id: "\(isActive)|\(profileID)|\(pdcDartsAPIKeyVersion)|\(channels.count)|\(guideByChannel.count)|\(sportsPreferences.enabledRankedLeagues.map(\.rawValue).joined(separator: ","))") {
             guard isActive else { return }
             await loadAndMatch(forceRefresh: false)
         }
@@ -211,9 +213,18 @@ struct IPTVSportsHubView: View {
             }
         }) {
             IPTVSportsCustomizeSheet(
+                profileID: profileID,
                 sportsPreferences: sportsPreferences,
                 cardSurfaceFill: cardSurfaceFill,
                 onUpdatePreferences: onUpdateSportsPreferences,
+                onPDCDartsAPIKeyChanged: {
+                    Task {
+                        await IPTVSportsHubService.shared.invalidateCache(for: .pdcDarts)
+                        await MainActor.run {
+                            pdcDartsAPIKeyVersion &+= 1
+                        }
+                    }
+                },
                 onDismiss: {
                     showingCustomizeSheet = false
                 }
@@ -691,6 +702,8 @@ struct IPTVSportsHubView: View {
             colors = [Color(red: 0.54, green: 0.12, blue: 0.20).opacity(0.90), Color(red: 0.16, green: 0.16, blue: 0.32).opacity(0.95)]
         case .f1:
             colors = [Color(red: 0.60, green: 0.14, blue: 0.16).opacity(0.88), Color(red: 0.18, green: 0.14, blue: 0.22).opacity(0.95)]
+        case .pdcDarts:
+            colors = [Color(red: 0.10, green: 0.42, blue: 0.24).opacity(0.90), Color(red: 0.24, green: 0.12, blue: 0.14).opacity(0.95)]
         case .all:
             colors = [Color(red: 0.22, green: 0.20, blue: 0.42).opacity(0.88), Color(red: 0.12, green: 0.14, blue: 0.24).opacity(0.94)]
         }
@@ -792,7 +805,12 @@ struct IPTVSportsHubView: View {
         }
         isLoading = true
         defer { isLoading = false }
-        let events = await IPTVSportsHubService.shared.fetchEvents(for: enabledLeagues, forceRefresh: forceRefresh)
+        let pdcDartsAPIKey = IPTVPDCDartsAPIKeyStore.load(profileID: profileID)
+        let events = await IPTVSportsHubService.shared.fetchEvents(
+            for: enabledLeagues,
+            pdcDartsAPIKey: pdcDartsAPIKey,
+            forceRefresh: forceRefresh
+        )
         let currentChannels = channels
         let currentGuide = guideByChannel
         let currentNow = guideNow
@@ -2208,12 +2226,19 @@ private struct IPTVSportsCustomizeSheet: View {
         case toggle(IPTVSportsLeague)
     }
 
+    let profileID: String
     let sportsPreferences: IPTVSportsPreferences
     let cardSurfaceFill: Color
     let onUpdatePreferences: (IPTVSportsPreferences) -> Void
+    let onPDCDartsAPIKeyChanged: () -> Void
     let onDismiss: () -> Void
 
     @FocusState private var focusedTarget: CustomizeFocus?
+    @State private var hasSavedDartsAPIKey = false
+    @State private var dartsAPIKeyDraft = ""
+    @State private var isValidatingDartsAPIKey = false
+    @State private var dartsAPIKeyMessage: String?
+    @State private var dartsAPIKeyMessageIsError = false
 
     var body: some View {
         let enabledLeagues = sportsPreferences.enabledRankedLeagues
@@ -2280,6 +2305,9 @@ private struct IPTVSportsCustomizeSheet: View {
                                 canMoveDown: rankIndex.map { $0 < enabledLeagues.count - 1 } ?? false
                             )
                         }
+
+                        pdcDartsAPIKeySection
+                            .padding(.top, 10)
                     }
                     .padding(.vertical, 4)
                 }
@@ -2297,6 +2325,7 @@ private struct IPTVSportsCustomizeSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
         .onAppear {
+            hasSavedDartsAPIKey = IPTVPDCDartsAPIKeyStore.load(profileID: profileID) != nil
             Task { @MainActor in
                 await Task.yield()
                 await Task.yield()
@@ -2308,6 +2337,158 @@ private struct IPTVSportsCustomizeSheet: View {
             }
         }
         .onExitCommand(perform: onDismiss)
+    }
+
+    private var pdcDartsAPIKeySection: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let accentColor = AppFocusOutline.color
+        let trimmedDraft = dartsAPIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L10n.string("iptv_sports_darts_api_title", fallback: "PDC Darts Live Scores API Key (Optional)"))
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text(L10n.string(
+                        "iptv_sports_darts_api_subtitle",
+                        fallback: "Add your own TheSportsDB v2 API key to enable live scores for PDC Darts. Stored securely in Keychain for this profile."
+                    ))
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 16)
+
+                Text(hasSavedDartsAPIKey
+                    ? L10n.string("settings_fusion_badge_url_active", fallback: "Active")
+                    : L10n.string("iptv_sports_darts_api_not_set", fallback: "Optional"))
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(hasSavedDartsAPIKey ? accentColor : .white.opacity(0.5))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.white.opacity(0.10)))
+            }
+
+            HStack(spacing: 14) {
+                SecureField(
+                    L10n.string("iptv_sports_darts_api_placeholder", fallback: "TheSportsDB v2 API key"),
+                    text: $dartsAPIKeyDraft
+                )
+                .font(.system(size: 19, weight: .medium))
+                .textContentType(.password)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(0.09))
+                )
+
+                Button {
+                    saveDartsAPIKey()
+                } label: {
+                    HStack(spacing: 8) {
+                        if isValidatingDartsAPIKey {
+                            ProgressView()
+                                .scaleEffect(0.75)
+                        }
+                        Text(L10n.string("action_save", fallback: "Save"))
+                            .font(.system(size: 18, weight: .bold))
+                    }
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 12)
+                    .background(Capsule().fill(Color.white))
+                    .overlay(IPTVFocusOutline(shape: Capsule()))
+                }
+                .buttonStyle(PosterCardButtonStyle())
+                .disabled(trimmedDraft.isEmpty || isValidatingDartsAPIKey)
+                .opacity((trimmedDraft.isEmpty || isValidatingDartsAPIKey) ? 0.5 : 1)
+
+                if hasSavedDartsAPIKey {
+                    Button {
+                        removeDartsAPIKey()
+                    } label: {
+                        Text(L10n.string("action_remove", fallback: "Remove"))
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
+                            .overlay(IPTVFocusOutline(shape: Capsule()))
+                    }
+                    .buttonStyle(PosterCardButtonStyle())
+                    .disabled(isValidatingDartsAPIKey)
+                }
+            }
+
+            if let dartsAPIKeyMessage {
+                Text(dartsAPIKeyMessage)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(dartsAPIKeyMessageIsError ? Color(red: 1.0, green: 0.45, blue: 0.45) : accentColor)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 18)
+        .background(Color.white.opacity(0.07), in: shape)
+        .overlay(shape.strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+    }
+
+    private func saveDartsAPIKey() {
+        let trimmed = dartsAPIKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isValidatingDartsAPIKey else { return }
+        isValidatingDartsAPIKey = true
+        dartsAPIKeyMessage = nil
+
+        Task {
+            let result = await IPTVSportsHubService.shared.validateTheSportsDBV2APIKey(trimmed)
+            await MainActor.run {
+                isValidatingDartsAPIKey = false
+                switch result {
+                case .valid:
+                    IPTVPDCDartsAPIKeyStore.save(trimmed, profileID: profileID)
+                    hasSavedDartsAPIKey = true
+                    dartsAPIKeyDraft = ""
+                    dartsAPIKeyMessageIsError = false
+                    dartsAPIKeyMessage = L10n.string(
+                        "iptv_sports_darts_api_saved",
+                        fallback: "API key verified and saved. Live scores are enabled."
+                    )
+                    onPDCDartsAPIKeyChanged()
+                case .invalidKey:
+                    dartsAPIKeyMessageIsError = true
+                    dartsAPIKeyMessage = L10n.string(
+                        "iptv_sports_darts_api_invalid",
+                        fallback: "Invalid API key. Check your TheSportsDB v2 key and try again."
+                    )
+                case .networkError:
+                    IPTVPDCDartsAPIKeyStore.save(trimmed, profileID: profileID)
+                    hasSavedDartsAPIKey = true
+                    dartsAPIKeyDraft = ""
+                    dartsAPIKeyMessageIsError = false
+                    dartsAPIKeyMessage = L10n.string(
+                        "iptv_sports_darts_api_saved_offline",
+                        fallback: "Saved. Could not verify right now — check your connection."
+                    )
+                    onPDCDartsAPIKeyChanged()
+                }
+            }
+        }
+    }
+
+    private func removeDartsAPIKey() {
+        IPTVPDCDartsAPIKeyStore.remove(profileID: profileID)
+        hasSavedDartsAPIKey = false
+        dartsAPIKeyDraft = ""
+        dartsAPIKeyMessageIsError = false
+        dartsAPIKeyMessage = L10n.string(
+            "iptv_sports_darts_api_removed",
+            fallback: "API key removed. Using the free PDC Darts schedule."
+        )
+        onPDCDartsAPIKeyChanged()
     }
 
     private func customizeRow(

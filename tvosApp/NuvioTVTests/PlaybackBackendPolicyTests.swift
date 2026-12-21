@@ -2,6 +2,9 @@ import Foundation
 import Combine
 import CoreGraphics
 import CoreMedia
+import Metal
+import QuartzCore
+import UIKit
 import XCTest
 import AetherEngine
 @testable import NuvioTV
@@ -3816,9 +3819,405 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         let appendedFrame = try XCTUnwrap(libassFrame(appendedRenderer, at: 3))
         XCTAssertEqual(appendedFrame.imageRect, wholeFrame.imageRect)
         XCTAssertEqual(
-            appendedFrame.image.dataProvider?.data as Data?,
-            wholeFrame.image.dataProvider?.data as Data?
+            appendedFrame.pieces.map { $0.image.dataProvider?.data as Data? },
+            wholeFrame.pieces.map { $0.image.dataProvider?.data as Data? }
         )
+    }
+
+    /// Lines added in start order, as playback brings them, are numbered by continuing the count;
+    /// they stack the same as in a whole script.
+    @MainActor
+    func testLibassLinesAddedInStartOrderStackLikeAWholeScript() throws {
+        let lines = (0..<6).map { "0,0,Default,,0,0,0,,Line \($0)" }
+        let whole = ASSScriptBuilder(header: libassTestHeader)
+        for (index, line) in lines.enumerated() {
+            XCTAssertTrue(whole.add(rawEventText: line, start: 1 + Double(index) * 0.1, end: 5))
+        }
+        let wholeRenderer = loadedLibassRenderer(script: whole.script())
+
+        let partial = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(partial.add(rawEventText: lines[0], start: 1, end: 5))
+        let appendedRenderer = loadedLibassRenderer(script: partial.script())
+        for (index, line) in lines.enumerated().dropFirst() {
+            let start = 1 + Double(index) * 0.1
+            XCTAssertTrue(partial.add(rawEventText: line, start: start, end: 5))
+            let event = try XCTUnwrap(ASSRenderCoordinator.scriptEvent(line, start: start, end: 5))
+            appendedRenderer.appendEvents([event.identity])
+        }
+
+        let wholeFrame = try XCTUnwrap(libassFrame(wholeRenderer, at: 3))
+        let appendedFrame = try XCTUnwrap(libassFrame(appendedRenderer, at: 3))
+        XCTAssertEqual(appendedFrame.imageRect, wholeFrame.imageRect)
+        XCTAssertEqual(
+            appendedFrame.pieces.map { $0.image.dataProvider?.data as Data? },
+            wholeFrame.pieces.map { $0.image.dataProvider?.data as Data? }
+        )
+    }
+
+    /// Lines far apart get a picture each, so a title at the top and dialogue at the bottom
+    /// no longer make one picture of the whole screen between them.
+    @MainActor
+    func testLibassFarApartLinesGetAPictureEach() throws {
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(rawEventText: "0,0,Default,,0,0,0,,{\\an8}Title at the top", start: 1, end: 5))
+        XCTAssertTrue(builder.add(rawEventText: "0,0,Default,,0,0,0,,Dialogue at the bottom", start: 1, end: 5))
+        let renderer = loadedLibassRenderer(script: builder.script())
+        let frame = try XCTUnwrap(libassFrame(renderer, at: 2))
+
+        XCTAssertEqual(frame.pieces.count, 2)
+        let piecePixels = frame.pieces.reduce(0) { $0 + $1.image.width * $1.image.height }
+        let unionPixels = Int(frame.imageRect.width * frame.imageRect.height)
+        XCTAssertLessThan(piecePixels * 4, unionPixels)
+        for piece in frame.pieces {
+            XCTAssertEqual(CGFloat(piece.image.width), piece.rect.width, "shown at its own size")
+            XCTAssertEqual(CGFloat(piece.image.height), piece.rect.height)
+            XCTAssertTrue(frame.imageRect.contains(piece.rect))
+        }
+    }
+
+    /// While a sign moves, the dialogue's picture is the one already made, so only the sign is
+    /// blended again and handed to the screen.
+    @MainActor
+    func testLibassKeepsTheUnchangedPictureWhileASignMoves() throws {
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(rawEventText: "0,0,Default,,0,0,0,,Dialogue at the bottom", start: 1, end: 5))
+        XCTAssertTrue(builder.add(
+            rawEventText: "0,0,Default,,0,0,0,,{\\an7\\move(100,100,900,100)}Moving sign",
+            start: 1,
+            end: 5
+        ))
+        let renderer = loadedLibassRenderer(script: builder.script())
+        let first = try XCTUnwrap(libassFrame(renderer, at: 2))
+        let second = try XCTUnwrap(libassFrame(renderer, at: 3))
+        XCTAssertEqual(first.pieces.count, 2)
+        XCTAssertEqual(second.pieces.count, 2)
+
+        func lowest(_ frame: ASSFrameImage) throws -> ASSFrameImage.Piece {
+            try XCTUnwrap(frame.pieces.max { $0.rect.maxY < $1.rect.maxY })
+        }
+        func highest(_ frame: ASSFrameImage) throws -> ASSFrameImage.Piece {
+            try XCTUnwrap(frame.pieces.min { $0.rect.minY < $1.rect.minY })
+        }
+        XCTAssertTrue(try lowest(first).image === lowest(second).image)
+        XCTAssertGreaterThan(try highest(second).rect.minX, try highest(first).rect.minX + 100)
+        XCTAssertFalse(try highest(first).image === highest(second).image)
+    }
+
+    func testASSPieceGroupsJoinNearLayersAndKeepFarOnesApart() {
+        let rects = [
+            ASSPixelRect(minX: 0, minY: 0, maxX: 100, maxY: 50),
+            ASSPixelRect(minX: 0, minY: 1000, maxX: 100, maxY: 1050),
+            ASSPixelRect(minX: 110, minY: 0, maxX: 200, maxY: 50),
+            ASSPixelRect(minX: 5, minY: 5, maxX: 5, maxY: 40),
+            ASSPixelRect(minX: 50, minY: 1010, maxX: 300, maxY: 1040),
+        ]
+        let groups = LibassSubtitleRenderer.pieceGroups(rects, gap: 16)
+        XCTAssertEqual(groups.map(\.members).sorted { $0[0] < $1[0] }, [[0, 2], [1, 4]],
+                       "near layers join, an empty one is left out, each keeps libass's order")
+        XCTAssertEqual(Set(groups.map(\.bounds)), [
+            ASSPixelRect(minX: 0, minY: 0, maxX: 200, maxY: 50),
+            ASSPixelRect(minX: 0, minY: 1000, maxX: 300, maxY: 1050),
+        ])
+
+        // A layer bridging two areas joins them, whatever order the layers come in.
+        let bridged = LibassSubtitleRenderer.pieceGroups([
+            ASSPixelRect(minX: 0, minY: 0, maxX: 10, maxY: 10),
+            ASSPixelRect(minX: 500, minY: 0, maxX: 510, maxY: 10),
+            ASSPixelRect(minX: 0, minY: 0, maxX: 510, maxY: 10),
+        ], gap: 16)
+        XCTAssertEqual(bridged.map(\.members), [[0, 1, 2]])
+    }
+
+    func testASSPieceGroupsPastTheLimitMergeWhereLeastAreaIsAdded() {
+        let rects = [
+            ASSPixelRect(minX: 0, minY: 0, maxX: 10, maxY: 10),
+            ASSPixelRect(minX: 1000, minY: 0, maxX: 1010, maxY: 10),
+            ASSPixelRect(minX: 40, minY: 0, maxX: 50, maxY: 10),
+        ]
+        let groups = LibassSubtitleRenderer.pieceGroups(rects, gap: 16, maximumPieces: 2)
+        XCTAssertEqual(groups.map(\.members).sorted { $0[0] < $1[0] }, [[0, 2], [1]])
+        for (index, group) in groups.enumerated() {
+            for other in groups[(index + 1)...] {
+                XCTAssertFalse(group.bounds.isNear(other.bounds, gap: 0), "pictures never overlap")
+            }
+        }
+    }
+
+    /// The Release blend (8 bits, in place) gives what premultiplied blending in floats gives.
+    func testASSMaskPackingKeepsEveryMaskApartOnItsPage() {
+        let sizes: [(width: Int, height: Int)] = [
+            (300, 40), (500, 80), (900, 30), (5000, 20), (200, 3000), (700, 1500), (100, 10), (1024, 600),
+        ]
+        let packing = LibassSubtitleRenderer.packMasks(sizes, pageWidth: 1024, maximumPageHeight: 2048)
+        XCTAssertEqual(packing.spots.count, sizes.count)
+        var placed: [Int: [(x: Int, y: Int, width: Int, height: Int)]] = [:]
+        for (index, size) in sizes.enumerated() {
+            let spot = packing.spots[index]
+            let page = packing.pages[spot.page]
+            XCTAssertLessThanOrEqual(spot.x + size.width, page.width, "mask \(index) inside its page")
+            XCTAssertLessThanOrEqual(spot.y + size.height, page.height, "mask \(index) inside its page")
+            for other in placed[spot.page, default: []] {
+                let apart = spot.x >= other.x + other.width || other.x >= spot.x + size.width
+                    || spot.y >= other.y + other.height || other.y >= spot.y + size.height
+                XCTAssertTrue(apart, "mask \(index) overlaps another on page \(spot.page)")
+            }
+            placed[spot.page, default: []].append((spot.x, spot.y, size.width, size.height))
+        }
+        // Too wide, or too high, for a shared page: a page of its own, as big as the mask.
+        for index in [3, 4] {
+            let page = packing.spots[index].page
+            XCTAssertEqual(placed[page]?.count, 1)
+            XCTAssertEqual(packing.pages[page].width, sizes[index].width)
+            XCTAssertEqual(packing.pages[page].height, sizes[index].height)
+        }
+        for (index, page) in packing.pages.enumerated() where placed[index]?.count ?? 0 > 1 {
+            XCTAssertLessThanOrEqual(page.width, 1024)
+            XCTAssertLessThanOrEqual(page.height, 2048)
+        }
+    }
+
+    /// The GPU draws the frame from libass's masks; it must look as the composed picture does:
+    /// overlapping layers, a blurred outline, a half-transparent colour.
+    @MainActor
+    func testLibassGPUFrameDrawsWhatThePictureShows() throws {
+        ASSGPUContext.prepare()
+        let deadline = Date().addingTimeInterval(10)
+        while ASSGPUContext.ready == nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        let context = try XCTUnwrap(ASSGPUContext.ready, "Metal in the simulator")
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(rawEventText: "0,0,Default,,0,0,0,,Dialogue at the bottom", start: 1, end: 5))
+        XCTAssertTrue(builder.add(
+            rawEventText: "0,0,Default,,0,0,0,,{\\an7\\pos(200,200)\\bord6\\blur4\\c&H00FFFF&}Glowing sign",
+            start: 1, end: 5
+        ))
+        XCTAssertTrue(builder.add(
+            rawEventText: "1,0,Default,,0,0,0,,{\\an7\\pos(260,215)\\1a&H80&\\c&HFF4020&\\fs80}Over it",
+            start: 1, end: 5
+        ))
+        let pictureRenderer = loadedLibassRenderer(script: builder.script())
+        let gpuRenderer = LibassSubtitleRenderer(
+            fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()), gpuFrames: true
+        )
+        gpuRenderer.setCanvasSize(CGSize(width: 1920, height: 1080), scale: 1)
+        gpuRenderer.loadTrack(content: builder.script())
+        let picture = try XCTUnwrap(libassFrame(pictureRenderer, at: 2))
+        let gpuImage = try XCTUnwrap(libassFrame(gpuRenderer, at: 2))
+        XCTAssertTrue(gpuImage.pieces.isEmpty)
+        let frame = try XCTUnwrap(gpuImage.gpu)
+        XCTAssertEqual(frame.canvasWidth, 1920)
+        XCTAssertEqual(frame.canvasHeight, 1080)
+        XCTAssertGreaterThan(frame.quads.count, 3)
+
+        let width = 1920, height = 1080
+        let targetDescriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: width, height: height, mipmapped: false
+        )
+        targetDescriptor.usage = [.renderTarget, .shaderRead]
+        targetDescriptor.storageMode = .shared
+        let target = try XCTUnwrap(context.device.makeTexture(descriptor: targetDescriptor))
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+        let commands = try XCTUnwrap(context.queue.makeCommandBuffer())
+        let encoder = try XCTUnwrap(commands.makeRenderCommandEncoder(descriptor: pass))
+        ASSMetalPresenter.encode(frame, pipeline: context.pipeline, into: encoder)
+        encoder.endEncoding()
+        commands.commit()
+        commands.waitUntilCompleted()
+        var drawn = [UInt8](repeating: 0, count: width * height * 4)
+        drawn.withUnsafeMutableBytes { bytes in
+            target.getBytes(bytes.baseAddress!, bytesPerRow: width * 4,
+                            from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+        }
+
+        var composed = [UInt8](repeating: 0, count: width * height * 4)
+        composed.withUnsafeMutableBytes { bytes in
+            guard let cg = CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            ) else { return }
+            cg.interpolationQuality = .none
+            for piece in picture.pieces {
+                cg.draw(piece.image, in: CGRect(
+                    x: piece.rect.minX, y: CGFloat(height) - piece.rect.maxY,
+                    width: piece.rect.width, height: piece.rect.height
+                ))
+            }
+        }
+
+        var covered = 0, different = 0, largest = 0
+        for index in stride(from: 0, to: drawn.count, by: 4) where drawn[index + 3] > 0 || composed[index + 3] > 0 {
+            covered += 1
+            let difference = (0..<4).map { abs(Int(drawn[index + $0]) - Int(composed[index + $0])) }.max() ?? 0
+            largest = max(largest, difference)
+            if difference > 3 { different += 1 }
+        }
+        XCTAssertGreaterThan(covered, 10_000)
+        XCTAssertLessThan(Double(different), Double(covered) * 0.001, "largest difference \(largest)")
+    }
+
+    @MainActor
+    func testASSHostViewShowsGPUFramesInAMetalLayer() throws {
+        ASSGPUContext.prepare()
+        let deadline = Date().addingTimeInterval(10)
+        while ASSGPUContext.ready == nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+        _ = try XCTUnwrap(ASSGPUContext.ready)
+        let drive = ASSPresentationDrive()
+        let signal = PassthroughSubject<ASSRenderCoordinator.ReloadEvent, Never>()
+        let gpuRenderer = LibassSubtitleRenderer(
+            fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()), gpuFrames: true
+        )
+        let metalView = ASSFrameHostView(
+            renderer: gpuRenderer, reloadSignal: signal, onCanvasSizeChanged: nil, presentationDrive: drive
+        )
+        XCTAssertTrue(metalView.subviews.isEmpty)
+        XCTAssertTrue(metalView.layer.sublayers?.contains { $0 is CAMetalLayer } == true)
+        metalView.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+        metalView.layoutIfNeeded()
+        let metalLayer = try XCTUnwrap(metalView.layer.sublayers?.compactMap { $0 as? CAMetalLayer }.first)
+        XCTAssertEqual(metalLayer.frame, metalView.bounds)
+        XCTAssertGreaterThan(metalLayer.drawableSize.width, 0)
+
+        // Only while it is on screen does the drive know a presenter shows the renderer.
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
+        window.addSubview(metalView)
+        XCTAssertTrue(drive.hasPresenter(for: ObjectIdentifier(gpuRenderer)))
+        metalView.removeFromSuperview()
+        XCTAssertFalse(drive.hasPresenter(for: ObjectIdentifier(gpuRenderer)))
+
+        let pictureView = ASSFrameHostView(
+            renderer: LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory())),
+            reloadSignal: signal, onCanvasSizeChanged: nil, presentationDrive: drive
+        )
+        XCTAssertEqual(pictureView.subviews.count, 1, "a renderer of pictures keeps the image views")
+    }
+
+    func testASSPresentationDriveListsTheVideoFramesToDrawFor() {
+        let drive = ASSPresentationDrive()
+        let frame = { (index: Int) in CMTime(value: CMTimeValue(index * 40), timescale: 1000) }
+        for index in 0..<50 { drive.noteVideoFrame(presentation: frame(index), generation: 7) }
+
+        // Nothing drawn yet: the frame on screen, then the ones up to the limit.
+        var listed = drive.videoFrames(after: nil, onScreen: 1.01, through: 1.2)
+        XCTAssertEqual(listed.frames, (25...30).map(frame))
+        XCTAssertEqual(listed.generation, 7)
+        // Then only those after the last drawn.
+        listed = drive.videoFrames(after: frame(30), onScreen: 1.1, through: 1.32)
+        XCTAssertEqual(listed.frames, [frame(31), frame(32), frame(33)])
+        XCTAssertTrue(drive.videoFrames(after: frame(49), onScreen: 2, through: 3).frames.isEmpty)
+
+        // A seek: a new generation starts the list again.
+        drive.noteVideoFrame(presentation: frame(10), generation: 9)
+        drive.noteVideoFrame(presentation: frame(11), generation: 9)
+        listed = drive.videoFrames(after: nil, onScreen: 0.0, through: 1)
+        XCTAssertEqual(listed.frames, [frame(10), frame(11)])
+        XCTAssertEqual(listed.generation, 9)
+        // A frame at or before the last one restarts the run from there.
+        drive.noteVideoFrame(presentation: frame(11), generation: 9)
+        XCTAssertEqual(drive.videoFrames(after: nil, onScreen: 0, through: 1).frames, [frame(10), frame(11)])
+
+        // The subtitle time of a frame: its time less the delay, without the display lead.
+        var timebase: CMTimebase?
+        _ = CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(),
+                                            timebaseOut: &timebase)
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        drive.setPlan(rendererID: ObjectIdentifier(renderer), timebase: timebase!, shift: 0.08 - 0.5, lead: 0.08)
+        let plan = drive.plan(for: ObjectIdentifier(renderer))
+        XCTAssertEqual(plan?.subtitleTime(ofVideoFrameAt: 10) ?? 0, 9.5, accuracy: 1e-9)
+
+        XCTAssertNil(drive.currentVideoClock)
+        drive.setVideoClock(timebase, lead: 0.08)
+        XCTAssertTrue(drive.currentVideoClock?.timebase === timebase)
+        drive.setVideoClock(nil, lead: 0.08)
+        XCTAssertNil(drive.currentVideoClock)
+    }
+
+    func testASSPresentationDriveHandsOutOnlyItsRenderersCurrentPlan() throws {
+        let drive = ASSPresentationDrive()
+        var timebase: CMTimebase?
+        _ = CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(),
+                                        timebaseOut: &timebase)
+        let clock = try XCTUnwrap(timebase)
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        let other = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        XCTAssertNil(drive.plan(for: ObjectIdentifier(renderer)))
+        drive.setPlan(rendererID: ObjectIdentifier(renderer), timebase: clock, shift: 0.08)
+        let plan = try XCTUnwrap(drive.plan(for: ObjectIdentifier(renderer)))
+        XCTAssertNil(drive.plan(for: ObjectIdentifier(other)))
+        XCTAssertTrue(drive.isCurrent(plan.epoch))
+
+        // Renewed each refresh with the same values: frames being drawn stay current.
+        drive.setPlan(rendererID: ObjectIdentifier(renderer), timebase: clock, shift: 0.08)
+        XCTAssertTrue(drive.isCurrent(plan.epoch))
+        // A new delay, or the coordinator taking over, makes them stale.
+        drive.setPlan(rendererID: ObjectIdentifier(renderer), timebase: clock, shift: 0.18)
+        XCTAssertFalse(drive.isCurrent(plan.epoch))
+        let delayed = try XCTUnwrap(drive.plan(for: ObjectIdentifier(renderer)))
+        drive.clear()
+        XCTAssertFalse(drive.isCurrent(delayed.epoch))
+        XCTAssertNil(drive.plan(for: ObjectIdentifier(renderer)))
+
+        // The subtitle time of a host time: the timebase's time plus the shift.
+        _ = CMTimebaseSetTime(clock, time: CMTime(seconds: 100, preferredTimescale: 1000))
+        _ = CMTimebaseSetRate(clock, rate: 0)
+        drive.setPlan(rendererID: ObjectIdentifier(renderer), timebase: clock, shift: 0.08)
+        let paused = try XCTUnwrap(drive.plan(for: ObjectIdentifier(renderer)))
+        XCTAssertEqual(try XCTUnwrap(paused.subtitleTime(atHostTime: CACurrentMediaTime() + 1)), 100.08, accuracy: 1e-6)
+    }
+
+    func testASSEightBitBlendMatchesFloatBlending() {
+        let width = 4
+        var pixels = [UInt8](repeating: 0, count: width * 4)
+        let under: [UInt8] = [255, 128, 40, 0]
+        let over: [UInt8] = [255, 255, 200, 90]
+        let underColor: UInt32 = 0x0000_0000   // black, opaque
+        let overColor: UInt32 = 0xFFE0_4040   // yellow-ish, alpha 0xBF
+        pixels.withUnsafeMutableBufferPointer { buffer in
+            under.withUnsafeBufferPointer { mask in
+                LibassSubtitleRenderer.blend(mask: mask.baseAddress!, stride: width, width: width, height: 1,
+                                             color: underColor, into: buffer.baseAddress!, pixelsPerRow: width)
+            }
+            over.withUnsafeBufferPointer { mask in
+                LibassSubtitleRenderer.blend(mask: mask.baseAddress!, stride: width, width: width, height: 1,
+                                             color: overColor, into: buffer.baseAddress!, pixelsPerRow: width)
+            }
+        }
+        for column in 0..<width {
+            var expected = [Double](repeating: 0, count: 4)   // premultiplied B, G, R, A
+            for (mask, color) in [(under[column], underColor), (over[column], overColor)] {
+                let alpha = Double(mask) / 255 * Double(255 - Int(color & 0xFF)) / 255
+                let channels = [Double((color >> 8) & 0xFF), Double((color >> 16) & 0xFF), Double(color >> 24)]
+                for channel in 0..<3 {
+                    expected[channel] = channels[channel] / 255 * alpha + expected[channel] * (1 - alpha)
+                }
+                expected[3] = alpha + expected[3] * (1 - alpha)
+            }
+            for channel in 0..<4 {
+                XCTAssertEqual(Double(pixels[column * 4 + channel]), expected[channel] * 255, accuracy: 1.5,
+                               "pixel \(column) channel \(channel)")
+                XCTAssertLessThanOrEqual(pixels[column * 4 + min(channel, 2)], pixels[column * 4 + 3])
+            }
+        }
+    }
+
+    /// The coordinator keeps the lines it adds itself; they must be the builder's own lines.
+    func testASSScriptEventIsTheBuilderLine() throws {
+        let raw = "12,3,Sign,Name,0,0,0,,{\\pos(10,20)}Text, with, commas"
+        let builder = ASSScriptBuilder(header: libassTestHeader)
+        XCTAssertTrue(builder.add(rawEventText: raw, start: 61.234, end: 62.006))
+        let built = try XCTUnwrap(builder.eventIdentitySnapshot().first)
+        let event = try XCTUnwrap(ASSRenderCoordinator.scriptEvent(raw, start: 61.234, end: 62.006))
+        XCTAssertEqual(event.identity, built.identity)
+        XCTAssertEqual(event.start, built.start)
+        XCTAssertEqual(event.end, built.end)
+        XCTAssertNil(ASSRenderCoordinator.scriptEvent("not an event line", start: 1, end: 2))
     }
 
     @MainActor
@@ -3895,7 +4294,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: adjacentAt60ms, isSeeking: false
+                from: firstFrame, to: adjacentAt60ms
             ),
             .stale,
             "The prior 60 ms case remains outside the adjacent-event grace window."
@@ -3905,7 +4304,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: adjacentAt120ms, isSeeking: false
+                from: firstFrame, to: adjacentAt120ms
             ),
             .stale,
             "A completion 120 ms beyond its validity remains rejected."
@@ -3916,7 +4315,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: adjacentAt30ms, isSeeking: false
+                from: firstFrame, to: adjacentAt30ms
             ),
             .adjacentSuccessor
         )
@@ -3925,7 +4324,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: adjacentAt30ms, to: expiredTarget, isSeeking: false
+                from: adjacentAt30ms, to: expiredTarget
             ),
             .stale
         )
@@ -3938,7 +4337,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: nextRevision, isSeeking: false
+                from: firstFrame, to: nextRevision
             ),
             .stale,
             "A completion from an obsolete timeline revision cannot be accepted."
@@ -3952,7 +4351,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         )
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
-                from: firstFrame, to: afterSeek, isSeeking: true
+                from: firstFrame, to: afterSeek
             ),
             .stale,
             "A cut/seek cannot use the adjacent-event allowance."
@@ -4012,8 +4411,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
                 let shouldClear = ASSRenderCoordinator.shouldClearVisibleFrame(
                     from: publishedTarget,
                     to: latestTarget,
-                    replacement: completedTarget,
-                    isSeeking: false
+                    replacement: completedTarget
                 )
                 XCTAssertFalse(shouldClear, "A queued one-frame-late replacement keeps the current sign visible.")
                 if shouldClear {
@@ -4030,8 +4428,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
 
             let completion = ASSRenderCoordinator.renderTransitionDecision(
                 from: completedTarget,
-                to: latestTarget,
-                isSeeking: false
+                to: latestTarget
             )
             XCTAssertNotEqual(completion, .stale, "Each queued render completes only one adjacent cue late.")
             XCTAssertNotNil(completedSnapshot.image)
@@ -4070,8 +4467,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
             from: try XCTUnwrap(publishedTarget),
             to: expiredTarget,
-            replacement: completedTarget,
-            isSeeking: false
+            replacement: completedTarget
         ))
         reloadSignal.send(.frameRendered(ASSRenderSnapshot(
             offset: endOffset,
@@ -4085,8 +4481,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertEqual(
             ASSRenderCoordinator.renderTransitionDecision(
                 from: completedTarget,
-                to: expiredTarget,
-                isSeeking: false
+                to: expiredTarget
             ),
             .stale,
             "A late callback after expiry cannot revive the last sign."
@@ -4109,7 +4504,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             renderer: renderer
         )
         XCTAssertFalse(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: nextSign, replacement: nextSign, isSeeking: false
+            from: oldSign, to: nextSign, replacement: nextSign
         ))
 
         let replacementAfterGap = assRenderTarget(
@@ -4119,7 +4514,7 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             renderer: renderer
         )
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: replacementAfterGap, replacement: replacementAfterGap, isSeeking: false
+            from: oldSign, to: replacementAfterGap, replacement: replacementAfterGap
         ), "A delayed replacement cannot bridge an actual gap between signs.")
 
         let dialogueOnly = assRenderTarget(
@@ -4129,19 +4524,19 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             renderer: renderer
         )
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: dialogueOnly, replacement: dialogueOnly, isSeeking: false
+            from: oldSign, to: dialogueOnly, replacement: dialogueOnly
         ), "Pure sign removal clears immediately even while dialogue remains active.")
 
         let gap = assRenderTarget(identity: [], validity: 1.1..<1.3, at: 1.15, renderer: renderer)
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: gap, replacement: nextSign, isSeeking: false
+            from: oldSign, to: gap, replacement: nextSign
         ))
 
         let afterGap = assRenderTarget(
             identity: ["sign-after-gap"], validity: 1.3..<1.4, at: 1.31, renderer: renderer
         )
         XCTAssertEqual(
-            ASSRenderCoordinator.renderTransitionDecision(from: oldSign, to: afterGap, isSeeking: false),
+            ASSRenderCoordinator.renderTransitionDecision(from: oldSign, to: afterGap),
             .stale
         )
 
@@ -4153,8 +4548,264 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             playbackRevision: 8
         )
         XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
-            from: oldSign, to: afterSeek, replacement: afterSeek, isSeeking: true
+            from: oldSign, to: afterSeek, replacement: nil
+        ), "Nothing drawn for after the skip: the frame from before it goes.")
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: oldSign, to: afterSeek, replacement: nextSign
+        ), "A frame still drawing for before the skip replaces nothing after it.")
+    }
+
+    @MainActor
+    func testASSFrameFromBeforeASkipStaysUntilTheFirstOneAfterIt() throws {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        let beforeSkip = assRenderTarget(
+            identity: ["title", "dialogue"],
+            validity: 10.0..<12.0,
+            at: 10.5,
+            renderer: renderer,
+            playbackRevision: 7
+        )
+        let afterSkip = assRenderTarget(
+            identity: ["title", "sign"],
+            validity: 20.4..<20.44,
+            at: 20.41,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertFalse(
+            ASSRenderCoordinator.shouldClearVisibleFrame(
+                from: beforeSkip, to: afterSkip, replacement: afterSkip
+            ),
+            "The picture has moved already: a blank before the new subtitles would only blink."
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(from: beforeSkip, to: afterSkip),
+            .stale,
+            "The frame from before the skip is never shown as one for after it."
+        )
+    }
+
+    @MainActor
+    func testASSSignsFollowingEachOtherAfterASkipKeepTheHold() throws {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        // Both after the same skip (one playback revision): the settle that follows a skip is
+        // ordinary play, so a sign stays until the next one it runs into is drawn.
+        let sign = assRenderTarget(
+            identity: ["title", "sign-20.40"],
+            validity: 20.40..<20.44,
+            at: 20.42,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        let nextSign = assRenderTarget(
+            identity: ["title", "sign-20.44"],
+            validity: 20.44..<20.48,
+            at: 20.45,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertFalse(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: sign, to: nextSign, replacement: nextSign
         ))
+        XCTAssertEqual(
+            ASSRenderCoordinator.renderTransitionDecision(from: sign, to: nextSign),
+            .adjacentSuccessor
+        )
+    }
+
+    @MainActor
+    func testASSFrameStaysWhenTheClockStepsBackAsPlaybackResumes() throws {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        // Drawn while the picture waited at the skip's frame; the engine then starts its clock
+        // about a quarter of a second earlier.
+        let waiting = assRenderTarget(
+            identity: ["title", "sign-20.40"],
+            validity: 20.40..<20.44,
+            at: 20.41,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        let resumed = assRenderTarget(
+            identity: ["title", "sign-20.16"],
+            validity: 20.16..<20.20,
+            at: 20.17,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertFalse(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: waiting, to: resumed, replacement: resumed
+        ), "The earlier frame is on its way: no blank before it.")
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: waiting, to: resumed, replacement: nil
+        ), "Nothing drawing for the earlier time: the later frame goes.")
+
+        let longBefore = assRenderTarget(
+            identity: ["title", "sign-19.60"],
+            validity: 19.60..<19.64,
+            at: 19.61,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: waiting, to: longBefore, replacement: longBefore
+        ), "More than a clock's step back is not held.")
+
+        let nothingThen = assRenderTarget(
+            identity: [],
+            validity: 20.10..<20.30,
+            at: 20.17,
+            renderer: renderer,
+            playbackRevision: 8
+        )
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearVisibleFrame(
+            from: waiting, to: nothingThen, replacement: nothingThen
+        ), "Nothing shows at the earlier time: the picture goes at once.")
+    }
+
+    func testASSFramesAreDrawnAheadByTheRefreshesARenderTakes() {
+        let refresh = 1.0 / 50
+        XCTAssertEqual(
+            ASSRenderCoordinator.presentationLead(renderCost: 0.001, refresh: refresh),
+            2 * refresh,
+            accuracy: 0.000_001,
+            "A quick render still keeps a refresh in hand, so one that comes back late is not shown late."
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.presentationLead(renderCost: 0.025, refresh: refresh),
+            2 * refresh,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.presentationLead(renderCost: 0.07, refresh: refresh),
+            5 * refresh,
+            accuracy: 0.000_001,
+            "A 4K render of heavy signs is asked for that much earlier."
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.presentationLead(renderCost: 5, refresh: refresh),
+            19 * refresh,
+            accuracy: 0.000_001,
+            "A stalled render does not push frames seconds ahead."
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.presentationLead(renderCost: .nan, refresh: .nan),
+            2.0 / 60,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.upcomingRefresh(target: 100.02, refresh: refresh, now: 100.01),
+            100.02,
+            accuracy: 0.000_001
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.upcomingRefresh(target: 100.02, refresh: refresh, now: 100.035),
+            100.04,
+            accuracy: 0.000_001,
+            "A request between two display link calls draws for the refresh grid, not for now."
+        )
+    }
+
+    func testASSFramesAreDrawnForTheMiddleOfTheirRefresh() {
+        let refresh = 1.0 / 50
+        XCTAssertEqual(
+            ASSRenderCoordinator.sampleTime(ofRefreshAt: 100.02, refresh: refresh),
+            100.03,
+            accuracy: 0.000_001,
+            "A 25 fps frame due 5 ms after a refresh starts is on screen there, and so is its sign."
+        )
+        // The sign of the frame at 100.025 s (a refresh from 100.02 s) shows with that refresh.
+        let frameTime = 100.025
+        XCTAssertGreaterThanOrEqual(ASSRenderCoordinator.sampleTime(ofRefreshAt: 100.02, refresh: refresh), frameTime)
+        XCTAssertLessThan(ASSRenderCoordinator.sampleTime(ofRefreshAt: 100.0, refresh: refresh), frameTime)
+        XCTAssertEqual(ASSRenderCoordinator.sampleTime(ofRefreshAt: 7, refresh: .nan), 7)
+        XCTAssertTrue(ASSRenderCoordinator.sampleTime(ofRefreshAt: .nan, refresh: refresh).isNaN)
+    }
+
+    func testASSOneStalledRenderMovesTheNextFrameOnlyOneRefreshAhead() {
+        let refresh = 1.0 / 50
+        // A 0.2 s stall on the main thread adds one refresh, not the whole stall.
+        XCTAssertEqual(
+            ASSRenderCoordinator.nextRenderCost(current: 0.01, measured: 0.2, refresh: refresh),
+            0.03,
+            accuracy: 1e-9
+        )
+        // So the next frame is drawn three refreshes ahead, where taking the stall whole drew thirteen.
+        XCTAssertEqual(ASSRenderCoordinator.presentationLead(renderCost: 0.03, refresh: refresh), 3 * refresh, accuracy: 1e-9)
+        XCTAssertEqual(ASSRenderCoordinator.presentationLead(renderCost: 0.2, refresh: refresh), 13 * refresh, accuracy: 1e-9)
+        // Renders that stay slow reach their cost a refresh at a time.
+        var cost = 0.01
+        for _ in 0..<5 {
+            cost = ASSRenderCoordinator.nextRenderCost(current: cost, measured: 0.07, refresh: refresh)
+        }
+        XCTAssertEqual(cost, 0.07, accuracy: 1e-9)
+        // A cheaper render brings it down slowly; a reading that is not a number changes nothing.
+        XCTAssertEqual(
+            ASSRenderCoordinator.nextRenderCost(current: 0.05, measured: 0.01, refresh: refresh),
+            0.046,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(ASSRenderCoordinator.nextRenderCost(current: 0.02, measured: .nan, refresh: refresh), 0.02)
+    }
+
+    func testASSIsDrawnForTheFrameTheSystemShowsAheadOfACalibratedDisplay() {
+        XCTAssertEqual(ASSRenderCoordinator.videoDisplayLead(calibratedLatency: 0.08), 0.08, accuracy: 0.000_001)
+        XCTAssertEqual(ASSRenderCoordinator.videoDisplayLead(calibratedLatency: 0), 0)
+        XCTAssertEqual(ASSRenderCoordinator.videoDisplayLead(calibratedLatency: -0.02), 0)
+        XCTAssertEqual(ASSRenderCoordinator.videoDisplayLead(calibratedLatency: .nan), 0)
+        XCTAssertEqual(ASSRenderCoordinator.videoDisplayLead(calibratedLatency: 3), 0.5)
+    }
+
+    func testASSReadyFrameShowsOnItsRefreshAndALateOneAtOnce() {
+        let offsets = [10.00, 10.02, 10.04]
+        XCTAssertNil(
+            ASSRenderCoordinator.dueFrameIndex(offsets: offsets, displayTime: 9.98, tolerance: 0.01),
+            "A frame drawn ahead waits for its refresh."
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.dueFrameIndex(offsets: offsets, displayTime: 9.995, tolerance: 0.01),
+            0
+        )
+        XCTAssertEqual(
+            ASSRenderCoordinator.dueFrameIndex(offsets: offsets, displayTime: 10.07, tolerance: 0.01),
+            2,
+            "Of late frames the newest shows and the older ones are skipped."
+        )
+        XCTAssertNil(ASSRenderCoordinator.dueFrameIndex(offsets: [], displayTime: 10, tolerance: 0.01))
+    }
+
+    @MainActor
+    func testASSLineEndingUnderOthersKeepsThePictureUntilTheNextFrame() {
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        let signOverDialogue = assRenderTarget(
+            identity: ["dialogue", "sign"],
+            validity: 1.0..<1.1,
+            at: 1.05,
+            renderer: renderer
+        )
+        XCTAssertFalse(ASSRenderCoordinator.shouldClearWithoutReplacement(
+            published: signOverDialogue,
+            playbackRevision: 7,
+            displayTime: 1.08,
+            identityAtDisplayTime: { XCTFail("Not needed while the picture is valid."); return [] }
+        ))
+        XCTAssertFalse(ASSRenderCoordinator.shouldClearWithoutReplacement(
+            published: signOverDialogue,
+            playbackRevision: 7,
+            displayTime: 1.12,
+            identityAtDisplayTime: { ["dialogue"] }
+        ), "The sign ended but the dialogue goes on: no blank frame before the next one is drawn.")
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearWithoutReplacement(
+            published: signOverDialogue,
+            playbackRevision: 7,
+            displayTime: 1.12,
+            identityAtDisplayTime: { [] }
+        ), "Nothing shows any more: the picture goes at once.")
+        XCTAssertTrue(ASSRenderCoordinator.shouldClearWithoutReplacement(
+            published: signOverDialogue,
+            playbackRevision: 8,
+            displayTime: 1.06,
+            identityAtDisplayTime: { ["dialogue", "sign"] }
+        ), "After a skip the old picture goes.")
     }
 
     @MainActor
@@ -4178,8 +4829,8 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertEqual(first.imageRect.origin.y, 100, accuracy: 3)
         XCTAssertEqual(second.imageRect.origin.x, 420, accuracy: 3)
         XCTAssertEqual(second.imageRect.origin.y, 280, accuracy: 3)
-        let firstPixel = try XCTUnwrap(centerPixel(in: first.image))
-        let secondPixel = try XCTUnwrap(centerPixel(in: second.image))
+        let firstPixel = try XCTUnwrap(centerPixel(in: XCTUnwrap(first.image)))
+        let secondPixel = try XCTUnwrap(centerPixel(in: XCTUnwrap(second.image)))
         XCTAssertGreaterThan(firstPixel.red, firstPixel.blue)
         XCTAssertGreaterThan(secondPixel.blue, secondPixel.red)
         XCTAssertGreaterThan(firstPixel.alpha, 240)
@@ -4235,19 +4886,31 @@ final class PlaybackBackendPolicyTests: XCTestCase {
             type: "sports",
             genres: ["Sport"]
         )
+        let recapSports = NuvioMeta(
+            id: "recap:highfly-match-1",
+            name: "Match Recap",
+            type: "sport",
+            genres: ["Sport"]
+        )
         XCTAssertFalse(tedLasso.isSports)
         XCTAssertFalse(tedLasso.isLiveOrChannelContent)
         XCTAssertFalse(rocky.isSports)
         XCTAssertFalse(rocky.isLiveOrChannelContent)
         XCTAssertFalse(catchupSports.isSports)
+        XCTAssertFalse(recapSports.isSports)
         let queryOnlySportPath = URL(string: "https://cdn.example.test/episode.mp4?token=nuvio_sport")!
         let sportPath = URL(string: "https://cdn.example.test/nuvio_sport/episode.mp4")!
         XCTAssertFalse(PlayerViewModel.isLiveStream(meta: tedLasso, url: nil))
         XCTAssertFalse(PlayerViewModel.isLiveStream(meta: catchupSports, url: nil))
+        XCTAssertFalse(PlayerViewModel.isLiveStream(meta: recapSports, url: nil))
         XCTAssertFalse(PlayerViewModel.isLiveStream(meta: tedLasso, url: queryOnlySportPath))
         XCTAssertTrue(PlayerViewModel.isLiveStream(meta: tedLasso, url: sportPath))
         XCTAssertFalse(PlayerViewModel.isLiveStream(
             meta: catchupSports,
+            url: sportPath
+        ))
+        XCTAssertFalse(PlayerViewModel.isLiveStream(
+            meta: recapSports,
             url: sportPath
         ))
         XCTAssertTrue(DetailsPlaybackPrewarmPolicy.shouldPrewarm(
@@ -5918,6 +6581,279 @@ final class TraktCompletionHistoryTests: XCTestCase {
         XCTAssertTrue(flushed)
         XCTAssertTrue(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).isEmpty)
         XCTAssertEqual(mock.postedIMDbIDs, ["tt7654321"])
+    }
+
+    @MainActor
+    func testPlaybackCompletionAcknowledgesOnAddedResponseEvenWhenHistoryGetIsEmpty() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt31938062",
+            name: "Dexter: Resurrection",
+            imdbId: "tt31938062",
+            type: "series",
+            year: 2025
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 2,
+            episode: 7,
+            completionID: "dexter-added-body",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        var postCount = 0
+        var getCount = 0
+        TraktHistoryURLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET", path == "/users/me/history/episodes" {
+                getCount += 1
+                return TraktStubReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json", "x-pagination-page-count": "0"],
+                    data: Data("[]".utf8)
+                )
+            }
+            if request.httpMethod == "POST", path == "/sync/history" {
+                postCount += 1
+                let body = #"{"added":{"movies":0,"episodes":1},"not_found":{"movies":[],"shows":[],"seasons":[],"episodes":[]}}"#
+                return TraktStubReply(
+                    statusCode: 201,
+                    headers: ["Content-Type": "application/json"],
+                    data: Data(body.utf8)
+                )
+            }
+            throw URLError(.unsupportedURL)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        var reloaded = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: TraktSettingsStore.continueWatchingChangedNotification,
+            object: nil,
+            queue: nil
+        ) { _ in reloaded = true }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertTrue(flushed)
+        XCTAssertTrue(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).isEmpty)
+        XCTAssertEqual(postCount, 1)
+        XCTAssertEqual(getCount, 1, "Explicit added=1 body should skip follow-up GET so indexing lag cannot retain or duplicate")
+        XCTAssertTrue(reloaded)
+    }
+
+    @MainActor
+    func testPlaybackCompletionDropsOnNotFoundResponseWithoutRetryingOrReloading() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt31938062",
+            name: "Dexter: Resurrection",
+            imdbId: "tt31938062",
+            type: "series",
+            year: 2025
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 2,
+            episode: 7,
+            completionID: "dexter-not-found",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        var postCount = 0
+        TraktHistoryURLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET", path == "/users/me/history/episodes" {
+                return TraktStubReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json", "x-pagination-page-count": "0"],
+                    data: Data("[]".utf8)
+                )
+            }
+            if request.httpMethod == "POST", path == "/sync/history" {
+                postCount += 1
+                let body = #"{"added":{"movies":0,"episodes":0},"not_found":{"movies":[],"shows":[],"seasons":[],"episodes":[{"ids":{"imdb":"tt31938062"}}]}}"#
+                return TraktStubReply(
+                    statusCode: 201,
+                    headers: ["Content-Type": "application/json"],
+                    data: Data(body.utf8)
+                )
+            }
+            throw URLError(.unsupportedURL)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        var reloaded = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: TraktSettingsStore.continueWatchingChangedNotification,
+            object: nil,
+            queue: nil
+        ) { _ in reloaded = true }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertTrue(flushed)
+        XCTAssertTrue(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).isEmpty)
+        XCTAssertEqual(postCount, 1)
+        XCTAssertFalse(reloaded, "not_found did not add anything to Trakt")
+    }
+
+    @MainActor
+    func testPlaybackCompletionWithEmptyPostAndAbsentLookupBacksOffAfterFirstRetry() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt31938062",
+            name: "Dexter: Resurrection",
+            imdbId: "tt31938062",
+            type: "series",
+            year: 2025
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 2,
+            episode: 7,
+            completionID: "dexter-absent-backoff",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        var postCount = 0
+        TraktHistoryURLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET", path == "/users/me/history/episodes" {
+                return TraktStubReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json", "x-pagination-page-count": "0"],
+                    data: Data("[]".utf8)
+                )
+            }
+            if request.httpMethod == "POST", path == "/sync/history" {
+                postCount += 1
+                return TraktStubReply(statusCode: 201, headers: [:], data: Data())
+            }
+            throw URLError(.unsupportedURL)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let first = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+        XCTAssertFalse(first)
+        XCTAssertEqual(postCount, 1)
+
+        // First retry stays immediate to preserve lost-response confirmation behavior.
+        let second = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+        XCTAssertFalse(second)
+        XCTAssertEqual(postCount, 2)
+
+        // Subsequent immediate flush is held by exponential backoff without re-POSTing.
+        let third = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+        XCTAssertFalse(third)
+        XCTAssertEqual(postCount, 2)
+    }
+
+    @MainActor
+    func testPlaybackCompletionWithItemErrorsIsNotDroppedOrAcknowledged() async throws {
+        let profile = activateTraktProfile(slug: "account-a")
+        defer { restore(profile) }
+        let series = NuvioMeta(
+            id: "tt31938062",
+            name: "Dexter: Resurrection",
+            imdbId: "tt31938062",
+            type: "series",
+            year: 2025
+        )
+        let accounts = [TraktWatchProgressSource.trakt.rawValue: "account-a"]
+        XCTAssertTrue(WatchedStore.recordPlaybackCompletion(
+            series,
+            season: 2,
+            episode: 7,
+            completionID: "dexter-item-error",
+            source: .trakt,
+            completionAccounts: accounts
+        ))
+
+        TraktHistoryURLProtocolStub.handler = { request in
+            let path = request.url?.path ?? ""
+            if request.httpMethod == "GET", path == "/users/me/history/episodes" {
+                return TraktStubReply(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json", "x-pagination-page-count": "0"],
+                    data: Data("[]".utf8)
+                )
+            }
+            if request.httpMethod == "POST", path == "/sync/history" {
+                let body = #"{"added":{"movies":0,"episodes":1},"not_found":{"movies":[],"shows":[],"seasons":[],"episodes":[]},"item_errors":[{"code":"conflict","message":"temporary"}]}"#
+                return TraktStubReply(
+                    statusCode: 201,
+                    headers: ["Content-Type": "application/json"],
+                    data: Data(body.utf8)
+                )
+            }
+            throw URLError(.unsupportedURL)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TraktHistoryURLProtocolStub.self]
+        let session = URLSession(configuration: config)
+        defer {
+            TraktHistoryURLProtocolStub.handler = nil
+            session.invalidateAndCancel()
+        }
+
+        let flushed = await TraktHistoryService.flushPendingPlaybackCompletions(
+            store: profile.store,
+            profileId: profile.id,
+            session: session
+        )
+
+        XCTAssertFalse(flushed)
+        XCTAssertEqual(WatchedStore.pendingPlaybackCompletions(provider: .trakt, profileId: profile.id).count, 1)
     }
 
     /// The same for marks made by hand, such as Mark as watched.
@@ -8563,6 +9499,43 @@ final class ContinueWatchingDismissStoreTests: XCTestCase {
             released: released,
             isUpNext: isUpNext
         )
+    }
+
+    func testContinueWatchingSelectActionPicksDetailsOrStream() {
+        let upcoming = makeSortItem(
+            id: "upcoming",
+            lastWatchedAt: Date(),
+            released: isoDay(daysFromToday: 3),
+            isUpNext: true
+        )
+        let airedNextUp = makeSortItem(
+            id: "aired",
+            lastWatchedAt: Date(),
+            released: isoDay(daysAgo: 3),
+            isUpNext: true
+        )
+        let inProgress = makeSortItem(id: "resume", lastWatchedAt: Date())
+
+        func opensDetails(_ action: ContinueWatchingSelectAction) -> [Bool] {
+            [upcoming, airedNextUp, inProgress].map { action.opensDetails(for: $0) }
+        }
+        XCTAssertEqual(opensDetails(.stream), [false, false, false])
+        XCTAssertEqual(opensDetails(.details), [true, true, true])
+        XCTAssertEqual(opensDetails(.detailsForUpcoming), [true, false, false])
+    }
+
+    func testContinueWatchingSelectActionDefaultsToDetailsForUpcoming() {
+        XCTAssertEqual(ContinueWatchingSelectAction.stored(nil), .detailsForUpcoming)
+        XCTAssertEqual(ContinueWatchingSelectAction.stored("bogus"), .detailsForUpcoming)
+        XCTAssertEqual(ContinueWatchingSelectAction.stored("Open Details"), .details)
+        XCTAssertEqual(ContinueWatchingSelectAction.stored("Open Stream"), .stream)
+
+        let suite = "ContinueWatchingSelectActionTests"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(ContinueWatchingSelectAction.current(in: defaults), .detailsForUpcoming)
+        defaults.set("Open Details", forKey: SettingsKey.continueWatchingSelectAction)
+        XCTAssertEqual(ContinueWatchingSelectAction.current(in: defaults), .details)
     }
 
     func testContinueWatchingReleaseSortUsesExactReleaseDate() {

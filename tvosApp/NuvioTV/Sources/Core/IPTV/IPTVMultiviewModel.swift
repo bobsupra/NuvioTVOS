@@ -455,7 +455,7 @@ final class IPTVMultiviewPanePlayer {
         setMuted(muted)
         attachStateObservers(onStateChange: onStateChange)
 
-        let options = LoadOptions(
+        var options = LoadOptions(
             displayCriteriaOwner: .host,
             httpHeaders: headers,
             matchContentEnabled: false,
@@ -478,6 +478,7 @@ final class IPTVMultiviewPanePlayer {
             autoplay: true,
             nativeVideoFrameRecovery: true
         )
+        options.deinterlaceDecomb = AetherPlaybackController.isProgressiveDeinterlacingEnabled()
 
         loadTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.generation == gen else { return }

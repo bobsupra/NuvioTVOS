@@ -10,7 +10,7 @@ Where: Library in the sidebar. Three tabs:
 - **Servers**: the titles synced from your own servers (Plex, Jellyfin, Emby, SMB), by library. The tab shows only when a server has synced titles.
 
 Filters along the top:
-- Saved: **Sort** (Date Added, Title, Year), **Group** (None, Type), **Content** (All, Movies, Series), **Genre**, **Source**.
+- Saved: **Sort** (Date Added, Title, Year), **Group** (None, Type), **Content** (All, Movies, Series), **Status** (All, Watching, Plan to Watch, On Hold, Completed, Dropped), **Genre**, **Source**. Hold Select on a saved item to change its watch status.
 - Servers: **Sort** (Title, Newest), the server or library (**Select provider**), **Movies** or **Series** (**Select type**).
 "No matching titles": "Try changing or clearing your filters."
 

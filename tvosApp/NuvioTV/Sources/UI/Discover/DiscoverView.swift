@@ -20,6 +20,8 @@ struct DiscoverSection: View {
     var onCardFocus: (() -> Void)? = nil
     var onFilterFocus: (() -> Void)? = nil
     var onFocusExit: (() -> Void)? = nil
+    var isKeyboardCollapsed: Bool = false
+    var onOpenKeyboard: (() -> Void)? = nil
     @StateObject private var viewModel = DiscoverViewModel()
     @FocusState private var focusedCardID: String?
     @FocusState private var focusedFilterID: String?
@@ -57,6 +59,8 @@ struct DiscoverSection: View {
         onCardFocus: (() -> Void)? = nil,
         onFilterFocus: (() -> Void)? = nil,
         onFocusExit: (() -> Void)? = nil,
+        isKeyboardCollapsed: Bool = false,
+        onOpenKeyboard: (() -> Void)? = nil,
         parentTransitionActive: Binding<Bool>
     ) {
         self.onContentClick = onContentClick
@@ -66,6 +70,8 @@ struct DiscoverSection: View {
         self.onCardFocus = onCardFocus
         self.onFilterFocus = onFilterFocus
         self.onFocusExit = onFocusExit
+        self.isKeyboardCollapsed = isKeyboardCollapsed
+        self.onOpenKeyboard = onOpenKeyboard
         _parentTransitionActive = parentTransitionActive
     }
 
@@ -115,7 +121,7 @@ struct DiscoverSection: View {
                 restoreOverlayFocus(to: target, generation: overlayRestoreGeneration)
             }
         }
-        .onExitCommand(perform: canHandleExitCommand ? scrollDiscoverToTop : nil)
+        .onExitCommand(perform: canHandleExitCommand ? handleExitCommand : nil)
     }
 
     /// Arms the restore flag only after focus has stayed off the cards long
@@ -147,15 +153,52 @@ struct DiscoverSection: View {
         }
     }
 
-    /// Consume Menu only while Discover has something to back out of. Once the
-    /// first card is focused, leaving the handler nil lets the enclosing tab
-    /// view reveal its sidebar on the next Menu press.
+    /// Consume Menu while Discover has something to back out of: return to
+    /// the first card when scrolled/filtered, or reopen a collapsed search
+    /// keyboard on the next Menu press from the first card. Once the keyboard
+    /// is open (or there is none), leaving the handler nil lets the enclosing
+    /// tab view reveal its sidebar.
     private var canHandleExitCommand: Bool {
         guard isEnabled,
               overlayRestoreCardID == nil,
               !parentTransitionActive,
               let first = visibleItems.first else { return false }
-        return focusedCardID != first.id || focusedElementID?.hasPrefix("filter:") == true
+        if focusedCardID != first.id || focusedElementID?.hasPrefix("filter:") == true {
+            return true
+        }
+        return isKeyboardCollapsed && onOpenKeyboard != nil && focusedCardID == first.id
+    }
+
+    private func handleExitCommand() {
+        if let first = visibleItems.first,
+           isKeyboardCollapsed,
+           let onOpenKeyboard,
+           focusedCardID == first.id,
+           focusedElementID?.hasPrefix("filter:") != true {
+            openKeyboardFromFirstCard(sourceID: first.id, action: onOpenKeyboard)
+            return
+        }
+        scrollDiscoverToTop()
+    }
+
+    private func openKeyboardFromFirstCard(sourceID: String, action: () -> Void) {
+        focusChangeGeneration &+= 1
+        let generation = focusChangeGeneration
+        restoreArmTask?.cancel()
+        shouldRestoreFocus = false
+        action()
+        focusedCardID = sourceID
+        DispatchQueue.main.async {
+            guard focusChangeGeneration == generation, isEnabled else { return }
+            focusedCardID = sourceID
+            DispatchQueue.main.async {
+                guard focusChangeGeneration == generation,
+                      isEnabled,
+                      focusedCardID == sourceID else { return }
+                focusedCardID = nil
+                focusedElementID = nil
+            }
+        }
     }
 
     /// Back on Discover keeps the keyboard state unchanged and returns the

@@ -438,6 +438,115 @@ final class SampleBufferRenderer: @unchecked Sendable {
         if let settled { observer?(settled) }
     }
 
+    // MARK: - Upscale window (Sodalite#118 follow-up)
+
+    /// A change of the window the frames show (`UpscaleWindowTag`), at the first frame it applies to.
+    struct WindowTransition: Equatable, Sendable {
+        var ptsSeconds: Double
+        /// Normalized to the picture; nil for a whole frame.
+        var window: CGRect?
+    }
+
+    /// The window of the last frame handed to the layer; `.none` after a flush, so the next frame records
+    /// its window whatever it is. Guarded by `reorderLock`.
+    private var _lastHandedWindow: CGRect?? = .none
+    /// Transitions handed to the layer whose time the view has not taken yet, oldest first. Guarded by
+    /// `reorderLock`.
+    private var _windowTransitions: [WindowTransition] = []
+    private var _windowTransitionObserver: (@Sendable () -> Void)?
+    /// The window of each recently enqueued frame by its IOSurface, newest last. The layer's readback of
+    /// the shown frame drops buffer attachments, so the tag cannot be read off it; the surface is the same
+    /// one. Pools reuse surfaces, and a reused one is recorded again at its next enqueue. Guarded by
+    /// `reorderLock`.
+    private var _windowBySurface: [(surface: IOSurfaceID, tag: UpscaleWindowTag?, ptsSeconds: Double)] = []
+    private static let windowBySurfaceCapacity = 32
+
+    /// The window of `shown`, a frame the layer read back, nil inside for a whole frame. `.none` when the
+    /// frame is not one this renderer enqueued recently. A windowed frame gets its tag back, so a still made
+    /// from it is laid out as its window.
+    func window(ofShown shown: CVPixelBuffer) -> CGRect?? {
+        if let tag = UpscaleWindowTag.read(from: shown) { return .some(tag.window) }
+        guard let surface = CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue() else { return .none }
+        let id = IOSurfaceGetID(surface)
+        reorderLock.lock()
+        let entry = _windowBySurface.last { $0.surface == id }
+        reorderLock.unlock()
+        guard let entry else { return .none }
+        entry.tag?.attach(to: shown)
+        return .some(entry.tag?.window)
+    }
+
+    /// Told, off-main and with no lock held, when a frame with another window than the one before it went
+    /// to the layer.
+    func setWindowTransitionObserver(_ observer: (@Sendable () -> Void)?) {
+        reorderLock.lock()
+        _windowTransitionObserver = observer
+        reorderLock.unlock()
+    }
+
+    /// The window the layer shows by `seconds` (source time): the newest transition at or before it, which
+    /// is taken out with the older ones. `.none` when no transition is due.
+    func takeWindowTransition(through seconds: Double) -> CGRect?? {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        let due = _windowTransitions.prefix { $0.ptsSeconds <= seconds }
+        guard let newest = due.last else { return .none }
+        _windowTransitions.removeFirst(due.count)
+        return .some(newest.window)
+    }
+
+    /// The window the layer shows with `shown`, a frame it read back: the transitions due by that frame's
+    /// own time are taken, and the newest of them is returned when it is that frame's window. `.none`,
+    /// with nothing taken, for a frame from before the next transition (a later one may go back to the
+    /// window on screen) or one this renderer does not know.
+    func takeWindowTransition(reachingShown shown: CVPixelBuffer) -> CGRect?? {
+        guard let surface = CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue() else { return .none }
+        let id = IOSurfaceGetID(surface)
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        guard let entry = _windowBySurface.last(where: { $0.surface == id }) else { return .none }
+        let due = _windowTransitions.prefix { $0.ptsSeconds <= entry.ptsSeconds + 1e-6 }
+        guard let newest = due.last, newest.window == entry.tag?.window else { return .none }
+        _windowTransitions.removeFirst(due.count)
+        return .some(newest.window)
+    }
+
+    /// The window of the next transition the view has not taken, `.none` when none waits.
+    var nextWindowTransitionWindow: CGRect?? {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return _windowTransitions.first.map { .some($0.window) } ?? .none
+    }
+
+    /// The time of the next transition the view has not taken, nil when none waits.
+    var nextWindowTransitionSeconds: Double? {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return _windowTransitions.first?.ptsSeconds
+    }
+
+    /// The layer's clock in source seconds and its rate, nil before it has a timebase.
+    var sourceClock: (seconds: Double, rate: Double)? {
+        guard let timebase = videoRenderer.timebase as CMTimebase? else { return nil }
+        let rendererSeconds = CMTimeGetSeconds(CMTimebaseGetTime(timebase))
+        guard rendererSeconds.isFinite else { return nil }
+        reorderLock.lock()
+        let timeline = _timeline
+        reorderLock.unlock()
+        return (timeline?.sourceSeconds(forRenderer: rendererSeconds) ?? rendererSeconds, CMTimebaseGetRate(timebase))
+    }
+
+    /// Records the frame's window if it changed. With `reorderLock` held; true when the observer is due.
+    private func noteWindow(_ window: CGRect?, ptsSeconds: Double) -> Bool {
+        if case let .some(last) = _lastHandedWindow, last == window { return false }
+        _lastHandedWindow = .some(window)
+        let transition = WindowTransition(ptsSeconds: ptsSeconds, window: window)
+        // Frames go out in display order; a late one is kept in order all the same.
+        let index = _windowTransitions.lastIndex { $0.ptsSeconds <= ptsSeconds }.map { $0 + 1 } ?? 0
+        _windowTransitions.insert(transition, at: index)
+        return true
+    }
+
     /// #489: the gravity is a construction parameter, not something a caller assigns afterwards.
     /// The engine holds the host app's picture mode across loads, and a layer that starts on the
     /// default and is corrected a moment later shows one frame of the wrong fill.
@@ -686,11 +795,104 @@ final class SampleBufferRenderer: @unchecked Sendable {
     /// isReadyForMoreMediaData stays optimistically true even when the renderer queue is full, causing
     /// FigVideoQueueRemote -12080 on over-enqueue.
     var isReadyForMoreMediaData: Bool {
+        reorderLock.lock()
+        let holdFull = handoverHeld && heldHandovers.count >= heldHandoverCap
+        reorderLock.unlock()
+        if holdFull { return false }
         #if DEBUG
         if let answer = readyForMoreMediaDataForTesting { return answer() }
         #endif
         return queueTarget.isReadyForMoreMediaData
     }
+
+    // MARK: - Play gate hold (AE#800)
+
+    /// AE#800: a fresh software load decodes while the panel switches modes, but the layer gets nothing
+    /// until the switch is over and the audio session is up. Frames that would go to the layer wait here
+    /// instead. Once `heldHandoverCap` of them wait, `isReadyForMoreMediaData` reads false, so the loops
+    /// park on their usual back-pressure and the rest stays compressed. The cap is checked before a packet
+    /// is decoded, so a frame already in the decoder still lands: a soft cap, like the layer's own queue.
+    private var handoverHeld = false  // guarded by reorderLock
+    private var heldHandovers: [HeldHandover] = []  // guarded by reorderLock
+    private var heldHandoverCap = SampleBufferRenderer.playGateHeldFrameCap  // guarded by reorderLock
+    /// The newest floor the arrival-order path raised for a held frame. Promised to the layer only once
+    /// the frames under it are there, or the layer would read every released frame as late.
+    private var heldFloorPromise: (seconds: Double, generation: UInt64)?  // guarded by reorderLock
+
+    private struct HeldHandover {
+        let pixelBuffer: CVPixelBuffer
+        let pts: CMTime
+        let hdr10PlusData: Data?
+        let nextPTS: CMTime?
+        let displayOrderSpacing: [Double]?
+    }
+
+    /// The cap without a frame rate. Each held frame is a full decoded picture, 25 MB at 4K 10-bit.
+    static let playGateHeldFrameCap = 3
+
+    /// Enough frames for the clock's preroll past the start (`videoPrerollSeconds`), so `play()` finds
+    /// its gate open: the preroll counts from the first frame, so one more than the span. 4 at 24 fps,
+    /// 9 at 60 fps; `playGateHeldFrameCap` without a rate.
+    static func playGateHeldFrameCap(frameRate: Double?) -> Int {
+        guard let frameRate, frameRate.isFinite, frameRate > 0 else { return playGateHeldFrameCap }
+        return max(playGateHeldFrameCap, Int((videoPrerollSeconds * frameRate).rounded(.up)) + 1)
+    }
+
+    /// Starts holding frames back from the layer.
+    func holdHandover(frameRate: Double?) {
+        reorderLock.lock()
+        handoverHeld = true
+        heldHandoverCap = Self.playGateHeldFrameCap(frameRate: frameRate)
+        reorderLock.unlock()
+    }
+
+    /// Hands the held frames to the layer in order and stops holding. A frame that arrives while this
+    /// runs joins the end of the line, so nothing overtakes a held one. Returns how many went out.
+    @discardableResult
+    func releaseHandover() -> Int {
+        var released = 0
+        while true {
+            reorderLock.lock()
+            guard !heldHandovers.isEmpty else {
+                handoverHeld = false
+                let promise = heldFloorPromise
+                heldFloorPromise = nil
+                let timeline = _timeline
+                if let promise, promise.generation == _flushGeneration, #available(visionOS 1.1, *) {
+                    let source = CMTime(seconds: promise.seconds, preferredTimescale: 90_000)
+                    videoRenderer.presentationTimeExpectation =
+                        .minimumUpcoming(timeline?.rendererTime(forSource: source) ?? source)
+                }
+                reorderLock.unlock()
+                return released
+            }
+            let next = heldHandovers.removeFirst()
+            reorderLock.unlock()
+            flushFrame(pixelBuffer: next.pixelBuffer, pts: next.pts, hdr10PlusData: next.hdr10PlusData,
+                       nextPTS: next.nextPTS, displayOrderSpacing: next.displayOrderSpacing, bypassesHold: true)
+            released += 1
+        }
+    }
+
+    var heldHandoverCount: Int {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return heldHandovers.count
+    }
+
+    var heldHandoverCapacity: Int {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return heldHandoverCap
+    }
+
+    #if DEBUG
+    var heldFloorPromiseForTesting: Double? {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return heldFloorPromise?.seconds
+    }
+    #endif
 
     #if DEBUG
     /// Holds the demux loop in its back-pressure wait on demand.
@@ -913,8 +1115,13 @@ final class SampleBufferRenderer: @unchecked Sendable {
             // now would hold the first frame of a backward seek below a pre-seek floor.
             reorderLock.lock()
             if generation == _flushGeneration {
-                videoRenderer.presentationTimeExpectation =
-                    .minimumUpcoming(timeline?.rendererTime(forSource: source) ?? source)
+                if handoverHeld {
+                    // AE#800: the frame waits for the play gate, so the promise waits with it.
+                    heldFloorPromise = (raised, generation)
+                } else {
+                    videoRenderer.presentationTimeExpectation =
+                        .minimumUpcoming(timeline?.rendererTime(forSource: source) ?? source)
+                }
             }
             reorderLock.unlock()
         }
@@ -947,8 +1154,14 @@ final class SampleBufferRenderer: @unchecked Sendable {
     func flush(removingDisplayedImage: Bool = true, skipThreshold: CMTime? = nil) {
         reorderLock.lock()
         reorderBuffer.removeAll()
+        heldHandovers.removeAll()
+        heldFloorPromise = nil
         _pendingPresentation.removeAll()
         if removingDisplayedImage { _lastEnqueuedFrame = nil }
+        // The frames these described are gone; the next frame says what the layer shows.
+        _windowTransitions.removeAll()
+        _windowBySurface.removeAll()
+        _lastHandedWindow = .none
         // #407: the next frame handed over will not follow the last one, so the gap between them is
         // not a cadence measurement. Left standing, every seek would report one enormous interval.
         _lastHandedPtsSeconds = nil
@@ -1008,17 +1221,29 @@ final class SampleBufferRenderer: @unchecked Sendable {
     /// path, where consecutive handovers are in decode order and their gaps say nothing about cadence:
     /// it lists the timestamps that this frame made contiguous, in the order they will be shown.
     private func flushFrame(pixelBuffer: CVPixelBuffer, pts: CMTime, hdr10PlusData: Data?,
-                            nextPTS: CMTime? = nil, displayOrderSpacing: [Double]? = nil) {
+                            nextPTS: CMTime? = nil, displayOrderSpacing: [Double]? = nil,
+                            bypassesHold: Bool = false) {
         capturedFrameLock.lock()
         _currentPixelBuffer = pixelBuffer
         capturedFrameLock.unlock()
+        if !bypassesHold {
+            reorderLock.lock()
+            if handoverHeld {
+                heldHandovers.append(HeldHandover(pixelBuffer: pixelBuffer, pts: pts, hdr10PlusData: hdr10PlusData,
+                                                  nextPTS: nextPTS, displayOrderSpacing: displayOrderSpacing))
+                reorderLock.unlock()
+                return
+            }
+            reorderLock.unlock()
+        }
         let outputBuffer = subtitleCompositor.composite(pixelBuffer, ptsSeconds: pts.seconds)
+        let windowTag = UpscaleWindowTag.read(from: pixelBuffer)
         reorderLock.lock()
         let timeline = _timeline
         reorderLock.unlock()
         guard let sampleBuffer = createSampleBuffer(
             from: outputBuffer, pts: timeline?.rendererTime(forSource: pts) ?? pts,
-            duration: Self.frameDuration(from: pts, to: nextPTS)) else {
+            duration: Self.frameDuration(from: pts, to: nextPTS), presentedSize: windowTag?.logicalSize) else {
             // #407: a frame the decoder produced and the layer never saw. Counted, because the
             // per-second frame count is taken on the decoder's side of this line.
             reorderLock.lock()
@@ -1068,6 +1293,14 @@ final class SampleBufferRenderer: @unchecked Sendable {
         target.enqueue(sampleBuffer)
         let accepted = queueFlushReasonNow() == nil
         reorderLock.lock()
+        let windowObserver = pts.isNumeric && noteWindow(windowTag?.window, ptsSeconds: CMTimeGetSeconds(pts))
+            ? _windowTransitionObserver : nil
+        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
+            let id = IOSurfaceGetID(surface)
+            _windowBySurface.removeAll { $0.surface == id }
+            _windowBySurface.append((id, windowTag, pts.isNumeric ? CMTimeGetSeconds(pts) : -.infinity))
+            if _windowBySurface.count > Self.windowBySurfaceCapacity { _windowBySurface.removeFirst() }
+        }
         _lastEnqueuedFrame = pixelBuffer
         if accepted {
             _acceptedFrameCount += 1
@@ -1081,6 +1314,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             }
         }
         reorderLock.unlock()
+        windowObserver?()
 
         // #311: reported here rather than at admission, so it describes frames the compositor has
         // been given. A frame refused for an unschedulable timestamp, skipped after a seek, or lost
@@ -1148,8 +1382,10 @@ final class SampleBufferRenderer: @unchecked Sendable {
     }
 
     /// Internal (not private) for #177 regression tests: the PAR-keyed cache behavior is the fix.
+    /// `presentedSize` stands in for the buffer's own size in the settled display size: a windowed
+    /// upscale frame reports the whole picture's (`UpscaleWindowTag.logicalSize`).
     func createSampleBuffer(from pixelBuffer: CVPixelBuffer, pts: CMTime,
-                            duration: CMTime = .invalid) -> CMSampleBuffer? {
+                            duration: CMTime = .invalid, presentedSize: CGSize? = nil) -> CMSampleBuffer? {
         // Cache hit avoids CMVideoFormatDescriptionCreateForImageBuffer allocation + CF refcount churn on every frame.
         let par = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferPixelAspectRatioKey, nil) as? NSDictionary
         let key = FormatDescriptionKey(
@@ -1184,7 +1420,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             guard status == noErr, let new = formatDesc else { return nil }
             // #353: a new description is the only moment the picture can change shape, so the
             // settled size is taken here and reported outside the lock.
-            let settled = Self.presentationSize(of: new)
+            let settled = presentedSize ?? Self.presentationSize(of: new)
             reorderLock.lock()
             cachedFormatDesc = new
             cachedFormatKey = key

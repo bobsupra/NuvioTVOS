@@ -256,7 +256,7 @@ struct NuvioMeta: Identifiable, Codable, Equatable, Hashable, Sendable {
     /// Do not treat VOD genre tags (e.g. "Sport" on movies or series) as live sports streams.
     var isSports: Bool {
         let idLower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if idLower.hasPrefix("catchup:") {
+        if idLower.hasPrefix("catchup:") || idLower.hasPrefix("recap:") {
             return false
         }
         let typeLower = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2924,6 +2924,11 @@ struct TrailerPlaybackSource {
     let providerKind: TrailerProviderKind?
     let providerName: String?
     let youtubeVideoId: String?
+    /// YouTube's caption tracks for the video, offered in the player's subtitle panel.
+    /// Empty for every other trailer source.
+    let captions: [NuvioSubtitle]
+    /// Height of the best video the source offers, when it is known (YouTube sources).
+    let videoHeight: Int?
 
     init(
         videoUrl: String,
@@ -2933,7 +2938,9 @@ struct TrailerPlaybackSource {
         diagnostics: String? = nil,
         providerKind: TrailerProviderKind? = nil,
         providerName: String? = nil,
-        youtubeVideoId: String? = nil
+        youtubeVideoId: String? = nil,
+        captions: [NuvioSubtitle] = [],
+        videoHeight: Int? = nil
     ) {
         self.videoUrl = videoUrl
         self.audioUrl = audioUrl
@@ -2943,6 +2950,15 @@ struct TrailerPlaybackSource {
         self.providerKind = providerKind
         self.providerName = providerName
         self.youtubeVideoId = youtubeVideoId
+        self.captions = captions
+        self.videoHeight = videoHeight
+    }
+
+    /// True when the source is known to top out below 720p, as some localized YouTube
+    /// trailers do (Czech for The Dark Knight: 272p).
+    var isBelowHD: Bool {
+        guard let videoHeight, videoHeight > 0 else { return false }
+        return videoHeight < 720
     }
 
     func withYouTubeMetadata(videoId: String) -> TrailerPlaybackSource {
@@ -2954,7 +2970,9 @@ struct TrailerPlaybackSource {
             diagnostics: diagnostics,
             providerKind: providerKind ?? .youtube,
             providerName: providerName ?? qualityLabel ?? "YouTube",
-            youtubeVideoId: youtubeVideoId ?? videoId
+            youtubeVideoId: youtubeVideoId ?? videoId,
+            captions: captions,
+            videoHeight: videoHeight
         )
     }
 
@@ -3880,6 +3898,57 @@ struct ContinueWatchingItem: Identifiable, Codable, Equatable, Sendable {
 
     static func == (lhs: ContinueWatchingItem, rhs: ContinueWatchingItem) -> Bool {
         lhs.isContentEqual(to: rhs)
+    }
+}
+
+/// What selecting a Continue Watching card opens, as Android's "On Select" setting.
+/// The default keeps the earlier behavior: an episode that has not aired yet opens
+/// Details, and everything else plays.
+enum ContinueWatchingSelectAction: String, CaseIterable {
+    case stream = "Open Stream"
+    case details = "Open Details"
+    case detailsForUpcoming = "Details for Upcoming Only"
+
+    static let defaultAction = ContinueWatchingSelectAction.detailsForUpcoming
+
+    static func stored(_ raw: String?) -> ContinueWatchingSelectAction {
+        raw.flatMap(ContinueWatchingSelectAction.init(rawValue:)) ?? defaultAction
+    }
+
+    static func current(in store: UserDefaults = ProfileSettings.current) -> ContinueWatchingSelectAction {
+        stored(store.string(forKey: SettingsKey.continueWatchingSelectAction))
+    }
+
+    /// True when selecting `item` should open its Details page instead of playing it.
+    func opensDetails(for item: ContinueWatchingItem) -> Bool {
+        switch self {
+        case .stream: return false
+        case .details: return true
+        case .detailsForUpcoming: return ContinueWatchingSortPolicy.isUpcomingItem(item)
+        }
+    }
+
+    var localizedTitle: String {
+        switch self {
+        case .stream: return L10n.string("layout_cw_click_stream", fallback: "Open Stream")
+        case .details: return L10n.string("layout_cw_click_details", fallback: "Open Details")
+        case .detailsForUpcoming:
+            return L10n.string("layout_cw_click_details_upcoming", fallback: "Details for Upcoming Only")
+        }
+    }
+
+    var localizedDescription: String {
+        switch self {
+        case .stream:
+            return L10n.string("layout_cw_click_stream_desc", fallback: "Pick a source or resume playback")
+        case .details:
+            return L10n.string("layout_cw_click_details_desc", fallback: "Open the details page of the title")
+        case .detailsForUpcoming:
+            return L10n.string(
+                "layout_cw_click_details_upcoming_desc",
+                fallback: "Open details for episodes that have not aired yet, the stream for the rest"
+            )
+        }
     }
 }
 
@@ -5067,7 +5136,7 @@ enum ContinueWatchingStore {
                 isUnchanged = false
             }
 
-            if !isUnchanged {
+            if !isUnchanged, !ProgressAnnouncements.holds(changedNotification) {
                 TVHomeDebugTrace.log("cw.persist posting changedNotification dataBytes=\(cachedData?.count ?? 0) elapsed=\(TVHomeDebugTrace.elapsedMilliseconds(since: persistStarted))ms")
                 NotificationCenter.default.post(name: changedNotification, object: nil)
             }
@@ -5813,6 +5882,43 @@ struct LibraryStoreItem: Identifiable, Codable, Equatable, Sendable {
     var id: String { meta.id }
     let meta: NuvioMeta
     let addedAt: Date
+    var status: LibraryListStatus?
+    var statusUpdatedAt: Date?
+
+    var effectiveStatus: LibraryListStatus {
+        status ?? .planToWatch
+    }
+
+    init(
+        meta: NuvioMeta,
+        addedAt: Date,
+        status: LibraryListStatus? = nil,
+        statusUpdatedAt: Date? = nil
+    ) {
+        self.meta = meta
+        self.addedAt = addedAt
+        self.status = status
+        self.statusUpdatedAt = statusUpdatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case meta
+        case addedAt
+        case status
+        case statusUpdatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        meta = try container.decode(NuvioMeta.self, forKey: .meta)
+        addedAt = try container.decode(Date.self, forKey: .addedAt)
+        if let rawStatus = try? container.decodeIfPresent(String.self, forKey: .status) {
+            status = LibraryListStatus.fromWireValue(rawStatus)
+        } else {
+            status = nil
+        }
+        statusUpdatedAt = try? container.decodeIfPresent(Date.self, forKey: .statusUpdatedAt)
+    }
 
     var stremioMeta: StremioMeta {
         StremioMeta(
@@ -5988,6 +6094,57 @@ enum LibraryStore {
         let previousEnvelope = envelope
         envelope.items = upserting(item, into: envelope.items)
         envelope.mutations[key] = Mutation(token: UUID(), item: item, acknowledgedGeneration: nil)
+        let didPersist = persistEnvelopeLocked(envelope, forProfileId: profileId)
+        let shouldNotify = didPersist && previousEnvelope != envelope && profileId == activeProfileId
+        cacheLock.unlock()
+        if shouldNotify { postChangedNotification() }
+    }
+
+    static func status(metaId: String, type: String) -> LibraryListStatus? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        let key = itemKey(type: type, id: metaId)
+        return readEnvelopeLocked(forProfileId: activeProfileId).items.first {
+            itemKey($0) == key
+        }?.effectiveStatus
+    }
+
+    static func statusMap(forProfileId profileId: String? = activeProfileId) -> [String: LibraryListStatus] {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        let items = readEnvelopeLocked(forProfileId: profileId).items
+        var map: [String: LibraryListStatus] = [:]
+        map.reserveCapacity(items.count)
+        for item in items {
+            map[item.meta.id] = item.effectiveStatus
+        }
+        return map
+    }
+
+    static func setStatus(_ status: LibraryListStatus, for meta: NuvioMeta, updatedAt: Date = Date()) {
+        let key = itemKey(meta)
+        cacheLock.lock()
+        let profileId = activeProfileId
+        var envelope = readEnvelopeLocked(forProfileId: profileId)
+        let previousEnvelope = envelope
+        let updatedItem: LibraryStoreItem
+        if let existing = envelope.items.first(where: { itemKey($0) == key }) {
+            updatedItem = LibraryStoreItem(
+                meta: existing.meta,
+                addedAt: existing.addedAt,
+                status: status,
+                statusUpdatedAt: updatedAt
+            )
+        } else {
+            updatedItem = LibraryStoreItem(
+                meta: meta,
+                addedAt: updatedAt,
+                status: status,
+                statusUpdatedAt: updatedAt
+            )
+        }
+        envelope.items = upserting(updatedItem, into: envelope.items)
+        envelope.mutations[key] = Mutation(token: UUID(), item: updatedItem, acknowledgedGeneration: nil)
         let didPersist = persistEnvelopeLocked(envelope, forProfileId: profileId)
         let shouldNotify = didPersist && previousEnvelope != envelope && profileId == activeProfileId
         cacheLock.unlock()

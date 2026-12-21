@@ -89,7 +89,10 @@
         "varování",
         "varovani",
         "always use my servers",
-        "429"
+        "429",
+        "fallback",
+        "automatic fallback",
+        "more settings"
       ]
     },
     {
@@ -120,7 +123,23 @@
         "api hits",
         "daily limit",
         "denní limit",
-        "denni limit"
+        "denni limit",
+        "season pack",
+        "balík řady",
+        "balik rady",
+        "nzbhydra",
+        "hydra",
+        "prowlarr",
+        "anime",
+        "title search",
+        "hledání podle názvu",
+        "hledani podle nazvu",
+        "order preset",
+        "řazení",
+        "razeni",
+        "preferred language",
+        "preferovaný jazyk",
+        "preferovany jazyk"
       ]
     },
     {
@@ -197,6 +216,11 @@
         "gemini",
         "deepseek",
         "openrouter",
+        "aimlapi",
+        "ai/ml",
+        "ai/ml api",
+        "qwen",
+        "claude haiku",
         "api key",
         "klíč",
         "klic",
@@ -313,7 +337,13 @@
         "hat",
         "snow",
         "holiday",
-        "winter"
+        "winter",
+        "essential mode",
+        "phone setup",
+        "qr",
+        "backup",
+        "debrid template",
+        "stream template"
       ]
     },
     {
@@ -371,7 +401,18 @@
         "hold select",
         "refresh catalog",
         "rename row",
-        "watched times"
+        "watched times",
+        "show add-on catalogs",
+        "hide add-on",
+        "local only",
+        "only your libraries",
+        "on select",
+        "po výběru",
+        "po vyberu",
+        "open details",
+        "otevřít detail",
+        "otevrit detail",
+        "open stream"
       ]
     },
     {
@@ -424,7 +465,13 @@
         "mel",
         "badges per card",
         "pattern",
-        "vzor"
+        "vzor",
+        "result count",
+        "počet výsledků",
+        "pocet vysledku",
+        "add-on filter",
+        "filtr doplňků",
+        "filtr doplnku"
       ]
     },
     {
@@ -478,7 +525,10 @@
         "převíjení",
         "previjeni",
         "tlačítka",
-        "tlacitka"
+        "tlacitka",
+        "still watching",
+        "auto pause",
+        "binge"
       ]
     },
     {
@@ -488,6 +538,9 @@
       "keywords": [
         "atmos",
         "dts",
+        "dts-hd",
+        "dts:x",
+        "dtsx",
         "truehd",
         "spatial",
         "prostorov",
@@ -495,6 +548,13 @@
         "avr",
         "receiver",
         "receiv",
+        "bitstream",
+        "passthrough",
+        "iec 61937",
+        "hbr",
+        "high bit rate",
+        "sonos",
+        "q990",
         "soundbar",
         "subwoofer",
         "bass",
@@ -517,7 +577,12 @@
         "radial",
         "diagonal",
         "sharpen",
+        "deinterlac",
+        "1080i",
+        "decomb",
         "anime4k",
+        "fast vod",
+        "vod start",
         "metalfx",
         "disk cache",
         "mezipaměť",
@@ -599,6 +664,9 @@
         "ssa",
         "srt",
         "autosubsync",
+        "audio sync",
+        "sync by audio",
+        "audio fallback",
         "časování",
         "casovani",
         "posun",
@@ -741,7 +809,9 @@
         "resolve playable links",
         "tb",
         "rd",
-        "pm"
+        "pm",
+        "stream template",
+        "debrid template"
       ]
     },
     {
@@ -784,7 +854,10 @@
         "away from home",
         "vzdálen",
         "vzdalen",
-        "large library"
+        "large library",
+        "show on home",
+        "only your libraries",
+        "hide add-on"
       ]
     },
     {
@@ -881,6 +954,24 @@
         "multiview",
         "sports hub",
         "sport",
+        "nfl",
+        "nba",
+        "nhl",
+        "mlb",
+        "mls",
+        "premier league",
+        "champions league",
+        "laliga",
+        "serie a",
+        "bundesliga",
+        "super lig",
+        "süper lig",
+        "saudi pro league",
+        "ufc",
+        "boxing",
+        "f1",
+        "pdc darts",
+        "darts",
         "pengu",
         "user-agent",
         "transport",
@@ -1041,7 +1132,12 @@
         "pip",
         "post-play",
         "recommended for you",
-        "up next"
+        "up next",
+        "audio delay",
+        "per device",
+        "hdmi",
+        "airplay",
+        "airpods"
       ]
     },
     {
@@ -1095,7 +1191,13 @@
         "rekapitul",
         "year in review",
         "surprise me",
-        "recent searches"
+        "recent searches",
+        "status",
+        "watching",
+        "plan to watch",
+        "on hold",
+        "completed",
+        "dropped"
       ]
     }
   ]

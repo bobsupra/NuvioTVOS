@@ -11,6 +11,10 @@ enum SubtitleAutoSyncSettings {
         settings.object(forKey: SettingsKey.subtitleAutoSync) as? Bool ?? false
     }
 
+    static func isAudioFallbackEnabled(in settings: UserDefaults) -> Bool {
+        settings.object(forKey: SettingsKey.subtitleAutoSyncAudioFallback) as? Bool ?? false
+    }
+
     static func toleranceMs(in settings: UserDefaults) -> Int {
         let value = settings.integer(forKey: SettingsKey.subtitleAutoSyncToleranceMs)
         return toleranceChoicesMs.contains(value) ? value : 0
@@ -47,7 +51,7 @@ enum SubtitleAutoSyncIssue: String, Codable, Sendable {
         case .downloadFailed:
             return L10n.string("subtitle_autosync_download_failed", fallback: "The subtitles couldn't be downloaded")
         case .notMatroska:
-            return L10n.string("subtitle_autosync_not_mkv", fallback: "Only MKV videos can be checked")
+            return L10n.string("subtitle_autosync_not_mkv", fallback: "Only MKV and MP4 videos can be checked")
         case .noIndex:
             return L10n.string("subtitle_autosync_no_index", fallback: "The video has no subtitle index to compare with")
         case .noEmbeddedSubtitles:
@@ -88,6 +92,9 @@ struct SubtitleAutoSyncResult: Codable, Equatable, Sendable {
     var partNotes: [String]? = nil
     var notes: [String]? = nil
     var warnings: [String]? = nil
+    /// Composite alignment quality (0…1) and median start error (ms) for progressive ranking.
+    var qualityScore: Double? = nil
+    var medianErrorMs: Int? = nil
 
     var plan: SubtitleSyncPlan {
         guard let parts, parts.count > 1 else { return .single(mapping) }
@@ -165,6 +172,12 @@ actor SubtitleAutoSync {
 
     static let cacheLifetime: TimeInterval = 30 * 24 * 3600
     static let maxCachedFiles = 300
+    static let indexTimeoutSeconds: TimeInterval = 7
+    static let maxSubtitleBytes = 4 * 1024 * 1024
+    static let maxAlternativeCandidates = 12
+    static let maxParallelAlternativeDownloads = 6
+    static let maxParallelAlternativeMatches = 2
+    static let download429RetryDelayNs: UInt64 = 900_000_000
 
     /// The source Auto Sync reads for `playbackURL`, nil for the ones it can't (torrent and other
     /// local sources, live, HLS, disc images). Usenet goes through the server's preview path,
@@ -206,8 +219,9 @@ actor SubtitleAutoSync {
         let task = Task<Result<LoadedIndex, Error>, Never>.detached(priority: .utility) {
             let started = Date()
             do {
-                let index = try await MatroskaSubtitleIndex.load(
-                    from: HTTPRangeByteSource(url: source.url, headers: source.headers))
+                let deadline = started.addingTimeInterval(Self.indexTimeoutSeconds)
+                let index = try await SubtitleContainerIndex.load(
+                    from: HTTPRangeByteSource(url: source.url, headers: source.headers, deadline: deadline))
                 return .success(LoadedIndex(index: index, milliseconds: Int(Date().timeIntervalSince(started) * 1000)))
             } catch {
                 return .failure(error)
@@ -279,7 +293,7 @@ actor SubtitleAutoSync {
         let cues = SubtitleTiming.cues(in: text, format: format)
         let dialogue = cues.filter(\.isDialogue)
         report.subtitle = "\(format.rawValue.uppercased()) · \(cues.count) lines, \(dialogue.count) dialogue"
-        guard dialogue.count >= SubtitleSyncAligner.minLines, let first = dialogue.first else {
+        guard dialogue.count >= 8, let first = dialogue.first else {
             return await finish(.tooFewLines)
         }
 
@@ -341,6 +355,8 @@ actor SubtitleAutoSync {
         result.partNotes = report.parts.isEmpty ? nil : report.parts
         result.notes = report.notes.isEmpty ? nil : report.notes
         result.warnings = report.warnings.isEmpty ? nil : report.warnings
+        result.qualityScore = chosen.alignment.qualityScore
+        result.medianErrorMs = Int((chosen.fit.medianError * 1000).rounded())
         if plan.largestShift(over: span) <= tolerance {
             Self.store(key: key, entry: CacheEntry(issue: .inSync, result: result, file: nil, span: [span.lowerBound, span.upperBound]))
             let outcome = SubtitleAutoSyncOutcome.kept(.inSync)
@@ -361,31 +377,274 @@ actor SubtitleAutoSync {
     }
 
     /// When the primary subtitle fails to match, searches candidate alternative subtitles for the same
-    /// language against the video's index. Returns the first confident or in-sync match, if any.
+    /// language against the video's index. Downloads up to 6 in parallel, deduplicates exact
+    /// constant-shift timing families so each unique timing is aligned once, matches up to 2 families
+    /// in parallel, scores matches by `SubtitleSyncQuality`, optionally emits progressive upgrades
+    /// via `onProgress`, and stops early only on an exceptional match.
     func findBestAlternative(
         candidates: [NuvioSubtitle],
         source: SubtitleAutoSyncSource,
-        toleranceMs: Int
+        toleranceMs: Int,
+        onProgress: (@Sendable (NuvioSubtitle, SubtitleAutoSyncRun) async -> Void)? = nil
     ) async -> (subtitle: NuvioSubtitle, run: SubtitleAutoSyncRun)? {
         guard !candidates.isEmpty else { return nil }
-        let pool = Array(candidates.prefix(4))
-        for candidate in pool {
+        pruneCacheOnce()
+        let tolerance = max(Double(toleranceMs) / 1000, SubtitleAutoSyncSettings.minimumCorrection)
+        let pool = Array(candidates.prefix(Self.maxAlternativeCandidates))
+
+        // 1. Check cache first (return earliest synced/inSync; skip lasting failures without downloading).
+        var uncached: [(index: Int, subtitle: NuvioSubtitle, key: String)] = []
+        for (index, candidate) in pool.enumerated() {
             if Task.isCancelled { return nil }
-            let run = await sync(
-                subtitle: candidate,
-                source: source,
-                toleranceMs: toleranceMs,
-                useCache: true,
-                force: false
-            )
-            switch run.outcome {
-            case .synced, .kept(.inSync):
-                return (candidate, run)
-            case .kept:
-                continue
+            let key = Self.cacheKey(fileKey: source.fileKey, subtitleURL: candidate.url)
+            if let cached = Self.cachedOutcome(key: key, tolerance: tolerance) {
+                switch cached {
+                case .synced, .kept(.inSync):
+                    var report = SubtitleAutoSyncReport(source: source.description, fromCache: true)
+                    report.result = Self.describe(cached, elapsed: Date())
+                    if case .synced(_, let result) = cached {
+                        report.parts = result.partNotes ?? []
+                        report.notes = result.notes ?? []
+                        report.warnings = result.warnings ?? []
+                    }
+                    return (candidate, SubtitleAutoSyncRun(outcome: cached, report: report))
+                case .kept:
+                    continue
+                }
+            }
+            uncached.append((index, candidate, key))
+        }
+        guard !uncached.isEmpty else { return nil }
+
+        // 2. Load the index once before fanning out downloads & alignments.
+        let loaded: LoadedIndex
+        switch await indexTask(for: source, force: false).value {
+        case .success(let value):
+            loaded = value
+        case .failure:
+            return nil
+        }
+
+        // 3. Download and parse uncached candidates in parallel (bounded concurrency).
+        struct PreparedCandidate: Sendable {
+            let index: Int
+            let subtitle: NuvioSubtitle
+            let key: String
+            let text: String
+            let format: SubtitleTextFormat
+            let cues: [SubtitleTimingCue]
+            let dialogue: [SubtitleTimingCue]
+            let familyKey: String?
+        }
+
+        var prepared: [PreparedCandidate] = []
+        var downloadCursor = 0
+        await withTaskGroup(of: PreparedCandidate?.self) { group in
+            func enqueueNext() {
+                guard downloadCursor < uncached.count, !Task.isCancelled else { return }
+                let item = uncached[downloadCursor]
+                downloadCursor += 1
+                group.addTask {
+                    guard let data = try? await Self.download(item.subtitle.url),
+                          let text = SubtitleTiming.decodeText(data, language: item.subtitle.language),
+                          let format = SubtitleTiming.format(of: text) else {
+                        return nil
+                    }
+                    let cues = SubtitleTiming.cues(in: text, format: format)
+                    let dialogue = cues.filter(\.isDialogue)
+                    guard dialogue.count >= 8 else {
+                        Self.store(key: item.key, entry: CacheEntry(issue: .tooFewLines, result: nil, file: nil, span: nil))
+                        return nil
+                    }
+                    return PreparedCandidate(
+                        index: item.index,
+                        subtitle: item.subtitle,
+                        key: item.key,
+                        text: text,
+                        format: format,
+                        cues: cues,
+                        dialogue: dialogue,
+                        familyKey: Self.timingFamilyKey(for: dialogue))
+                }
+            }
+            for _ in 0..<min(Self.maxParallelAlternativeDownloads, uncached.count) {
+                enqueueNext()
+            }
+            while let result = await group.next() {
+                if let result { prepared.append(result) }
+                enqueueNext()
             }
         }
-        return nil
+        guard !Task.isCancelled, !prepared.isEmpty else { return nil }
+
+        // 4. Deduplicate exact constant-shift timing families, keeping the earliest candidate per family.
+        prepared.sort { $0.index < $1.index }
+        var seenFamilies = Set<String>()
+        var uniqueCandidates: [PreparedCandidate] = []
+        for item in prepared {
+            if let familyKey = item.familyKey {
+                guard seenFamilies.insert(familyKey).inserted else { continue }
+            }
+            uniqueCandidates.append(item)
+        }
+
+        // 5. Align unique timing families in parallel (bounded concurrency), ranking by quality score
+        //    and emitting progressive upgrades when a meaningfully better match completes.
+        struct MatchResult: Sendable {
+            let index: Int
+            let subtitle: NuvioSubtitle
+            let run: SubtitleAutoSyncRun
+            let quality: Double
+            let medianError: Double
+            let exceptional: Bool
+        }
+        let index = loaded.index
+        let sourceDescription = source.description
+        let indexMilliseconds = loaded.milliseconds
+        let upgradeCooldown: TimeInterval = 2.5
+        var bestMatch: MatchResult?
+        var lastEmittedAt: Date?
+        var matchCursor = 0
+        await withTaskGroup(of: MatchResult?.self) { group in
+            func enqueueNext() {
+                guard matchCursor < uniqueCandidates.count, !Task.isCancelled else { return }
+                let item = uniqueCandidates[matchCursor]
+                matchCursor += 1
+                group.addTask {
+                    let started = Date()
+                    var report = SubtitleAutoSyncReport(source: sourceDescription)
+                    report.subtitle = "\(item.format.rawValue.uppercased()) · \(item.cues.count) lines, \(item.dialogue.count) dialogue"
+                    report.index = "\(index.tracks.count) subtitle tracks · \(max(1, Int(index.bytes / 1024))) kB · "
+                        + "\(index.requests) requests · " + String(format: "%.1f s", Double(indexMilliseconds) / 1000)
+                    let review = SubtitleSyncReference.review(in: index, targetLineCount: item.dialogue.count)
+                    report.tracks = index.tracks.map { track in
+                        let line = "\(track.summary) \(track.events.count)"
+                        if let reason = review.skipped[track.number] { return line + " · skipped: " + reason }
+                        return line + (track.isForced ? " · tried (marked forced, no other track)" : " · tried")
+                    }
+                    guard !review.candidates.isEmpty, let first = item.dialogue.first else {
+                        return nil
+                    }
+                    var match: (reference: MatroskaSubtitleTrack, alignment: SubtitleSyncAlignment, fit: SubtitleSyncFit)?
+                    var verdict = SubtitleSyncVerdict.tooFewLines
+                    for candidate in review.candidates {
+                        if Task.isCancelled { return nil }
+                        let alignment = SubtitleSyncAligner.align(target: item.cues, reference: candidate.cues)
+                        report.attempts.append(Self.describe(alignment, reference: candidate))
+                        if alignment.verdict == .confident, let fit = alignment.fit {
+                            match = (candidate.track, alignment, fit)
+                            break
+                        }
+                        verdict = Self.stronger(verdict, alignment.verdict)
+                    }
+                    guard let chosen = match else {
+                        let issue: SubtitleAutoSyncIssue = verdict == .ambiguous ? .ambiguous : (verdict == .noMatch ? .noMatch : .tooFewLines)
+                        if issue.isLasting {
+                            Self.store(key: item.key, entry: CacheEntry(issue: issue, result: nil, file: nil, span: nil))
+                        }
+                        return nil
+                    }
+                    let plan = chosen.alignment.plan ?? .single(chosen.fit.mapping)
+                    let remarks = chosen.alignment.remarks
+                    report.parts = remarks.filter(\.isPart).map(\.text)
+                    report.notes = remarks.filter { !$0.isPart && !$0.isWarning }.map(\.text)
+                    report.warnings = remarks.filter(\.isWarning).map(\.text)
+                    let span = first.start...max(item.dialogue.last?.end ?? first.end, first.start + 1)
+                    var result = SubtitleAutoSyncResult(
+                        mapping: plan.main, coverage: chosen.fit.coverage,
+                        reference: chosen.reference.summary, elapsedMs: Int(Date().timeIntervalSince(started) * 1000))
+                    result.parts = plan.isSplit ? plan.parts : nil
+                    result.partNotes = report.parts.isEmpty ? nil : report.parts
+                    result.notes = report.notes.isEmpty ? nil : report.notes
+                    result.warnings = report.warnings.isEmpty ? nil : report.warnings
+                    result.qualityScore = chosen.alignment.qualityScore
+                    result.medianErrorMs = Int((chosen.fit.medianError * 1000).rounded())
+                    let exceptional = SubtitleSyncQuality.isExceptional(
+                        score: chosen.alignment.qualityScore, fit: chosen.fit, plan: plan)
+                    if plan.largestShift(over: span) <= tolerance {
+                        Self.store(key: item.key, entry: CacheEntry(
+                            issue: .inSync, result: result, file: nil, span: [span.lowerBound, span.upperBound]))
+                        let outcome = SubtitleAutoSyncOutcome.kept(.inSync)
+                        report.result = Self.describe(outcome, elapsed: started) + " (\(result.shortLabel))"
+                        return MatchResult(
+                            index: item.index,
+                            subtitle: item.subtitle,
+                            run: SubtitleAutoSyncRun(outcome: outcome, report: report),
+                            quality: chosen.alignment.qualityScore,
+                            medianError: chosen.fit.medianError,
+                            exceptional: exceptional)
+                    }
+                    guard let retimed = SubtitleRetimer.retime(item.text, format: item.format, plan: plan),
+                          let fileURL = Self.writeCopy(retimed, key: item.key, plan: plan, format: item.format) else {
+                        return nil
+                    }
+                    Self.store(key: item.key, entry: CacheEntry(
+                        issue: nil, result: result, file: fileURL.lastPathComponent, span: [span.lowerBound, span.upperBound]))
+                    let outcome = SubtitleAutoSyncOutcome.synced(fileURL: fileURL, result: result)
+                    report.result = Self.describe(outcome, elapsed: started)
+                    return MatchResult(
+                        index: item.index,
+                        subtitle: item.subtitle,
+                        run: SubtitleAutoSyncRun(outcome: outcome, report: report),
+                        quality: chosen.alignment.qualityScore,
+                        medianError: chosen.fit.medianError,
+                        exceptional: exceptional)
+                }
+            }
+            for _ in 0..<min(Self.maxParallelAlternativeMatches, uniqueCandidates.count) {
+                enqueueNext()
+            }
+            while let result = await group.next() {
+                if let candidate = result {
+                    if let current = bestMatch {
+                        let isBetter = SubtitleSyncQuality.isMeaningfulUpgrade(
+                            candidateScore: candidate.quality,
+                            candidateResidual: candidate.medianError,
+                            currentScore: current.quality,
+                            currentResidual: current.medianError)
+                            || (abs(candidate.quality - current.quality) < 0.001 && candidate.index < current.index)
+                        if isBetter {
+                            bestMatch = candidate
+                            let cooldownElapsed = lastEmittedAt.map { Date().timeIntervalSince($0) >= upgradeCooldown } ?? true
+                            if cooldownElapsed || candidate.exceptional, let onProgress {
+                                lastEmittedAt = Date()
+                                await onProgress(candidate.subtitle, candidate.run)
+                            }
+                        }
+                    } else {
+                        bestMatch = candidate
+                        if let onProgress {
+                            lastEmittedAt = Date()
+                            await onProgress(candidate.subtitle, candidate.run)
+                        }
+                    }
+                    if candidate.exceptional {
+                        group.cancelAll()
+                        break
+                    }
+                }
+                enqueueNext()
+            }
+        }
+        guard let best = bestMatch else { return nil }
+        return (best.subtitle, best.run)
+    }
+
+    /// Shift-invariant signature for exact constant-shift equivalent subtitle timelines (`>= 4`
+    /// cues, identical count and rounded relative start/end offsets within 10 ms).
+    static func timingFamilyKey(for cues: [SubtitleTimingCue]) -> String? {
+        guard cues.count >= 4, let first = cues.first else { return nil }
+        let base = first.start
+        var hasher = SHA256()
+        let header = "\(cues.count)|"
+        hasher.update(data: Data(header.utf8))
+        for cue in cues {
+            let ds = Int(((cue.start - base) * 100).rounded())
+            let de = Int(((cue.end - base) * 100).rounded())
+            let pair = "\(ds):\(de);"
+            hasher.update(data: Data(pair.utf8))
+        }
+        return hex(hasher.finalize(), bytes: 12)
     }
 
     static func stronger(_ current: SubtitleSyncVerdict, _ next: SubtitleSyncVerdict) -> SubtitleSyncVerdict {
@@ -414,11 +673,23 @@ actor SubtitleAutoSync {
         guard let url = URL(string: string) else { throw URLError(.badURL) }
         if url.isFileURL { return try Data(contentsOf: url) }
         let request = URLRequest(url: url, timeoutInterval: 15)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw URLError(.badServerResponse)
+        for attempt in 0...1 {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse {
+                if http.statusCode == 429, attempt == 0 {
+                    try await Task.sleep(nanoseconds: download429RetryDelayNs)
+                    continue
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    throw URLError(.badServerResponse)
+                }
+            }
+            guard data.count <= maxSubtitleBytes else {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+            return data
         }
-        return data
+        throw URLError(.badServerResponse)
     }
 
     // MARK: Descriptions
@@ -547,16 +818,26 @@ actor SubtitleAutoSync {
 struct HTTPRangeByteSource: SubtitleIndexByteSource {
     let url: URL
     let headers: [String: String]
+    var deadline: Date? = nil
 
     static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForRequest = 4
+        configuration.timeoutIntervalForResource = 7
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: configuration)
     }()
 
     func read(offset: Int64, length: Int) async throws -> (data: Data, totalSize: Int64?) {
-        var request = URLRequest(url: url, timeoutInterval: 20)
+        let timeout: TimeInterval
+        if let deadline {
+            let remaining = deadline.timeIntervalSinceNow
+            guard remaining > 0 else { throw URLError(.timedOut) }
+            timeout = min(5, remaining)
+        } else {
+            timeout = 5
+        }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         for (field, value) in headers where field.caseInsensitiveCompare("Range") != .orderedSame {
             request.setValue(value, forHTTPHeaderField: field)
         }
@@ -571,6 +852,10 @@ struct HTTPRangeByteSource: SubtitleIndexByteSource {
         for try await byte in bytes {
             data.append(byte)
             if data.count >= length { break }
+            if let deadline, Date() >= deadline {
+                bytes.task.cancel()
+                throw URLError(.timedOut)
+            }
         }
         bytes.task.cancel()
         return (data, SeekPreviewRangeTransport.totalSize(fromContentRange: http.value(forHTTPHeaderField: "Content-Range")))

@@ -3842,6 +3842,625 @@ final class SimklAuthServiceTests: XCTestCase {
         )
         XCTAssertNil(failedItems, "Activities network failure must return nil to preserve displayed items")
     }
+
+    // MARK: - Anime TVDB Season Mapping & Path A / Path B Tracking
+
+    func testAllItemsSyncUsesFullAnimeSeasonsAndEpisodeTvdbId() async throws {
+        authorize()
+        selectSimklAsProgressSource()
+
+        var observedQueries: [String: [String: String]] = [:]
+        SimklURLProtocolStub.handler = { request in
+            let components = try XCTUnwrap(
+                URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)
+            )
+            let queryMap = Dictionary(
+                (components.queryItems ?? []).compactMap { item -> (String, String)? in
+                    guard let value = item.value else { return nil }
+                    return (item.name, value)
+                },
+                uniquingKeysWith: { _, latest in latest }
+            )
+            observedQueries[components.path] = queryMap
+
+            switch components.path {
+            case "/sync/activities":
+                return Self.response(for: request, json: #"{"all":"2026-10-20T00:00:00Z"}"#)
+            case "/sync/all-items/shows", "/sync/all-items/movies", "/sync/all-items/anime":
+                return Self.response(for: request, json: "{}")
+            default:
+                XCTFail("Unexpected Simkl request: \(request.url?.absoluteString ?? "nil")")
+                return Self.response(for: request, status: 404, json: "{}")
+            }
+        }
+
+        let synced = await SimklHistoryService.syncWatchedHistory(
+            store: defaults,
+            force: true,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: "profile-1"
+        )
+        XCTAssertTrue(synced)
+
+        for path in ["/sync/all-items/shows", "/sync/all-items/movies", "/sync/all-items/anime"] {
+            let query = try XCTUnwrap(observedQueries[path], "Expected request to \(path)")
+            XCTAssertEqual(query["extended"], "full_anime_seasons")
+            XCTAssertEqual(query["episode_tvdb_id"], "yes")
+            XCTAssertEqual(query["episode_watched_at"], "yes")
+            XCTAssertEqual(query["include_all_episodes"], "yes")
+        }
+    }
+
+    func testAttackOnTitanMultiSeasonAnimeMapsWatchedHistoryAndContinueWatchingToSeason4Episode1() async throws {
+        let profile = beginSimklWatchedProfile()
+        defer { endSimklWatchedProfile(profile) }
+
+        func makeEpisodesJSON(count: Int, tvdbSeason: Int, tvdbStartEpisode: Int, watchedAt: String) -> String {
+            (0..<count).map { offset in
+                let simklEp = offset + 1
+                let tvdbEp = tvdbStartEpisode + offset
+                return """
+                {"number":\(simklEp),"watched_at":"\(watchedAt)","tvdb":{"season":\(tvdbSeason),"episode":\(tvdbEp)},"ids":{"tvdb_id":\(tvdbSeason * 1000 + tvdbEp)}}
+                """
+            }.joined(separator: ",")
+        }
+
+        let animeJSON = """
+        {
+          "anime": [
+            {
+              "status": "completed",
+              "last_watched_at": "2026-01-01T10:00:00Z",
+              "watched_episodes_count": 25,
+              "total_episodes_count": 25,
+              "anime_type": "tv",
+              "mapped_tvdb_seasons": [1],
+              "show": {
+                "title": "Attack on Titan",
+                "year": 2013,
+                "ids": {"simkl": 39687, "imdb": "tt2560140", "tmdb": 1429, "tvdb": 267440, "mal": 16498}
+              },
+              "seasons": [{"number": 1, "episodes": [\(makeEpisodesJSON(count: 25, tvdbSeason: 1, tvdbStartEpisode: 1, watchedAt: "2026-01-01T10:00:00Z"))]}]
+            },
+            {
+              "status": "completed",
+              "last_watched_at": "2026-01-02T10:00:00Z",
+              "watched_episodes_count": 12,
+              "total_episodes_count": 12,
+              "anime_type": "tv",
+              "mapped_tvdb_seasons": [2],
+              "show": {
+                "title": "Attack on Titan Season 2",
+                "year": 2017,
+                "ids": {"simkl": 439744, "imdb": "tt2560140", "tmdb": 1429, "tvdb": 267440, "mal": 25777}
+              },
+              "seasons": [{"number": 1, "episodes": [\(makeEpisodesJSON(count: 12, tvdbSeason: 2, tvdbStartEpisode: 1, watchedAt: "2026-01-02T10:00:00Z"))]}]
+            },
+            {
+              "status": "completed",
+              "last_watched_at": "2026-01-03T10:00:00Z",
+              "watched_episodes_count": 12,
+              "total_episodes_count": 12,
+              "anime_type": "tv",
+              "mapped_tvdb_seasons": [3],
+              "show": {
+                "title": "Attack on Titan Season 3",
+                "year": 2018,
+                "ids": {"simkl": 694485, "imdb": "tt2560140", "tmdb": 1429, "tvdb": 267440, "mal": 35760}
+              },
+              "seasons": [{"number": 1, "episodes": [\(makeEpisodesJSON(count: 12, tvdbSeason: 3, tvdbStartEpisode: 1, watchedAt: "2026-01-03T10:00:00Z"))]}]
+            },
+            {
+              "status": "completed",
+              "last_watched_at": "2026-01-04T10:00:00Z",
+              "watched_episodes_count": 10,
+              "total_episodes_count": 10,
+              "anime_type": "tv",
+              "mapped_tvdb_seasons": [3],
+              "show": {
+                "title": "Attack on Titan Season 3 Part 2",
+                "year": 2019,
+                "ids": {"simkl": 931899, "imdb": "tt2560140", "tmdb": 1429, "tvdb": 267440, "mal": 38524}
+              },
+              "seasons": [{"number": 1, "episodes": [\(makeEpisodesJSON(count: 10, tvdbSeason: 3, tvdbStartEpisode: 13, watchedAt: "2026-01-04T10:00:00Z"))]}]
+            },
+            {
+              "status": "watching",
+              "added_to_watchlist_at": "2026-01-05T10:00:00Z",
+              "watched_episodes_count": 0,
+              "total_episodes_count": 16,
+              "next_to_watch": "E01",
+              "anime_type": "tv",
+              "mapped_tvdb_seasons": [4],
+              "show": {
+                "title": "Attack on Titan: The Final Season",
+                "year": 2020,
+                "ids": {"simkl": 1120029, "imdb": "tt2560140", "tmdb": 1429, "tvdb": 267440, "mal": 40028}
+              },
+              "seasons": []
+            }
+          ]
+        }
+        """
+
+        SimklURLProtocolStub.handler = { request in
+            switch request.url?.path {
+            case "/sync/activities":
+                return Self.response(for: request, json: #"{"all":"2026-01-05T10:00:00Z","anime":{"all":"2026-01-05T10:00:00Z"}}"#)
+            case "/sync/playback":
+                return Self.response(for: request, status: 204, json: "")
+            case "/sync/all-items/anime":
+                return Self.response(for: request, json: animeJSON)
+            case "/sync/all-items/shows", "/sync/all-items/movies":
+                return Self.response(for: request, json: "{}")
+            default:
+                XCTFail("Unexpected Simkl request: \(request.url?.absoluteString ?? "nil")")
+                return Self.response(for: request, status: 404, json: "{}")
+            }
+        }
+
+        let videos: [NuvioVideo] =
+            (1...25).map { NuvioVideo(id: "tt2560140:1:\($0)", title: "S1E\($0)", season: 1, episode: $0, released: "2013-04-07") }
+            + (1...12).map { NuvioVideo(id: "tt2560140:2:\($0)", title: "S2E\($0)", season: 2, episode: $0, released: "2017-04-01") }
+            + (1...22).map { NuvioVideo(id: "tt2560140:3:\($0)", title: "S3E\($0)", season: 3, episode: $0, released: "2018-07-23") }
+            + (1...28).map { NuvioVideo(id: "tt2560140:4:\($0)", title: "S4E\($0)", season: 4, episode: $0, released: "2020-12-07") }
+        let aotMeta = NuvioMeta(
+            id: "tt2560140",
+            name: "Attack on Titan",
+            imdbId: "tt2560140",
+            tmdbId: 1429,
+            type: "series",
+            year: 2013,
+            videos: videos
+        )
+
+        let repo = SimklContinueWatchingTestRepo(meta: aotMeta)
+        let cwItems = await SimklProgressService.fetchContinueWatching(
+            repository: repo,
+            store: profile.store,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: profile.id
+        )
+
+        // All 59 episodes across S1 (25), S2 (12), and S3 (12 + 10) must be marked watched.
+        let watchedKeys = WatchedStore.watchedEpisodeKeys(meta: aotMeta)
+        XCTAssertEqual(watchedKeys.count, 59)
+        XCTAssertTrue(watchedKeys.contains("1:1"))
+        XCTAssertTrue(watchedKeys.contains("1:25"))
+        XCTAssertTrue(watchedKeys.contains("2:1"))
+        XCTAssertTrue(watchedKeys.contains("2:12"))
+        XCTAssertTrue(watchedKeys.contains("3:1"))
+        XCTAssertTrue(watchedKeys.contains("3:12"))
+        XCTAssertTrue(watchedKeys.contains("3:13"))
+        XCTAssertTrue(watchedKeys.contains("3:22"))
+        XCTAssertFalse(watchedKeys.contains("4:1"))
+
+        // Continue Watching must point to S4E1, never S1E1.
+        let resolved = try XCTUnwrap(cwItems)
+        XCTAssertEqual(resolved.count, 1)
+        let card = try XCTUnwrap(resolved.first)
+        XCTAssertEqual(card.meta.id, "tt2560140")
+        XCTAssertEqual(card.episodeNumbers?.season, 4)
+        XCTAssertEqual(card.episodeNumbers?.episode, 1)
+    }
+
+    func testSplitCourAnimeContinueWatchingAdvancesPastPreviousCourAndUsesTvdbOffset() async throws {
+        let profile = beginSimklWatchedProfile()
+        defer { endSimklWatchedProfile(profile) }
+
+        let s4p1Episodes = (1...16).map { ep in
+            #"{"number":\#(ep),"watched_at":"2026-02-01T10:00:00Z","tvdb":{"season":4,"episode":\#(ep)}}"#
+        }.joined(separator: ",")
+        let s4p2WatchedEpisodes = (1...3).map { ep in
+            #"{"number":\#(ep),"watched_at":"2026-02-02T10:00:00Z","tvdb":{"season":4,"episode":\#(16 + ep)}}"#
+        }.joined(separator: ",")
+
+        var includeS4P2Progress = false
+        SimklURLProtocolStub.handler = { request in
+            switch request.url?.path {
+            case "/sync/activities":
+                let stamp = includeS4P2Progress ? "2026-02-02T10:00:00Z" : "2026-02-01T12:00:00Z"
+                return Self.response(for: request, json: #"{"all":"\#(stamp)","anime":{"all":"\#(stamp)"}}"#)
+            case "/sync/playback":
+                return Self.response(for: request, status: 204, json: "")
+            case "/sync/all-items/anime", "/sync/all-items":
+                let s4p2Seasons = includeS4P2Progress
+                    ? #"[{"number": 1, "episodes": [\#(s4p2WatchedEpisodes)]}]"#
+                    : "[]"
+                let s4p2Count = includeS4P2Progress ? 3 : 0
+                let s4p2Next = includeS4P2Progress ? "E04" : "E01"
+                return Self.response(
+                    for: request,
+                    json: """
+                    {
+                      "anime": [
+                        {
+                          "status": "completed",
+                          "last_watched_at": "2026-02-01T10:00:00Z",
+                          "watched_episodes_count": 16,
+                          "total_episodes_count": 16,
+                          "mapped_tvdb_seasons": [4],
+                          "show": {"title": "AOT Final Season", "year": 2020, "ids": {"simkl": 1120029, "imdb": "tt2560140", "tmdb": 1429}},
+                          "seasons": [{"number": 1, "episodes": [\(s4p1Episodes)]}]
+                        },
+                        {
+                          "status": "watching",
+                          "last_watched_at": "2026-02-02T10:00:00Z",
+                          "watched_episodes_count": \(s4p2Count),
+                          "total_episodes_count": 12,
+                          "next_to_watch": "\(s4p2Next)",
+                          "mapped_tvdb_seasons": [4],
+                          "show": {"title": "AOT Final Season Part 2", "year": 2022, "ids": {"simkl": 1579947, "imdb": "tt2560140", "tmdb": 1429}},
+                          "seasons": \(s4p2Seasons)
+                        }
+                      ]
+                    }
+                    """
+                )
+            case "/sync/all-items/shows", "/sync/all-items/movies":
+                return Self.response(for: request, json: "{}")
+            default:
+                XCTFail("Unexpected Simkl request: \(request.url?.absoluteString ?? "nil")")
+                return Self.response(for: request, status: 404, json: "{}")
+            }
+        }
+
+        let aotMeta = NuvioMeta(
+            id: "tt2560140",
+            name: "Attack on Titan",
+            imdbId: "tt2560140",
+            tmdbId: 1429,
+            type: "series",
+            year: 2013,
+            videos: (1...28).map {
+                NuvioVideo(id: "tt2560140:4:\($0)", title: "S4E\($0)", season: 4, episode: $0, released: "2022-01-10")
+            }
+        )
+        let repo = SimklContinueWatchingTestRepo(meta: aotMeta)
+
+        // 1. S4P1 completed (S4E1-16), S4P2 watching with 0 watched -> must point to S4E17, not S4E1.
+        let firstCWItems = await SimklProgressService.fetchContinueWatching(
+            repository: repo,
+            store: profile.store,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: profile.id
+        )
+        let firstCW = try XCTUnwrap(firstCWItems)
+        XCTAssertEqual(firstCW.count, 1)
+        XCTAssertEqual(firstCW.first?.episodeNumbers?.season, 4)
+        XCTAssertEqual(firstCW.first?.episodeNumbers?.episode, 17)
+
+        // 2. S4P2 has Simkl ep 1-3 watched (TVDB S4E17-19) and next_to_watch="E04" -> must point to S4E20, not S4E4.
+        includeS4P2Progress = true
+        let secondCWItems = await SimklProgressService.fetchContinueWatching(
+            repository: repo,
+            store: profile.store,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: profile.id
+        )
+        let secondCW = try XCTUnwrap(secondCWItems)
+        XCTAssertEqual(secondCW.count, 1)
+        XCTAssertEqual(secondCW.first?.episodeNumbers?.season, 4)
+        XCTAssertEqual(secondCW.first?.episodeNumbers?.episode, 20)
+    }
+
+    func testAbsoluteNumberedAnimeContinueWatchingRollsOverSeasonUsingTvdbCoordinates() async throws {
+        let profile = beginSimklWatchedProfile()
+        defer { endSimklWatchedProfile(profile) }
+
+        SimklURLProtocolStub.handler = { request in
+            switch request.url?.path {
+            case "/sync/activities":
+                return Self.response(for: request, json: #"{"all":"2026-03-01T10:00:00Z","anime":{"all":"2026-03-01T10:00:00Z"}}"#)
+            case "/sync/playback":
+                return Self.response(for: request, status: 204, json: "")
+            case "/sync/all-items/anime":
+                return Self.response(
+                    for: request,
+                    json: """
+                    {
+                      "anime": [
+                        {
+                          "status": "watching",
+                          "last_watched_at": "2026-03-01T10:00:00Z",
+                          "watched_episodes_count": 199,
+                          "total_episodes_count": 1100,
+                          "next_to_watch": "E200",
+                          "mapped_tvdb_seasons": [1, 2, 10, 11],
+                          "show": {
+                            "title": "One Piece",
+                            "year": 1999,
+                            "ids": {"simkl": 38636, "imdb": "tt0388629", "tmdb": 37854, "tvdb": 81797}
+                          },
+                          "seasons": [
+                            {
+                              "number": 1,
+                              "episodes": [
+                                {"number": 199, "watched_at": "2026-03-01T10:00:00Z", "tvdb": {"season": 10, "episode": 4}}
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """
+                )
+            case "/sync/all-items/shows", "/sync/all-items/movies":
+                return Self.response(for: request, json: "{}")
+            default:
+                XCTFail("Unexpected Simkl request: \(request.url?.absoluteString ?? "nil")")
+                return Self.response(for: request, status: 404, json: "{}")
+            }
+        }
+
+        let onePieceMeta = NuvioMeta(
+            id: "tt0388629",
+            name: "One Piece",
+            imdbId: "tt0388629",
+            tmdbId: 37854,
+            type: "series",
+            year: 1999,
+            videos: [
+                NuvioVideo(id: "tt0388629:10:4", title: "S10E4", season: 10, episode: 4, released: "2004-06-06"),
+                NuvioVideo(id: "tt0388629:11:1", title: "S11E1", season: 11, episode: 1, released: "2004-06-13")
+            ]
+        )
+
+        let cwItems = await SimklProgressService.fetchContinueWatching(
+            repository: SimklContinueWatchingTestRepo(meta: onePieceMeta),
+            store: profile.store,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: profile.id
+        )
+        let cw = try XCTUnwrap(cwItems)
+        XCTAssertEqual(cw.count, 1)
+        XCTAssertEqual(cw.first?.episodeNumbers?.season, 11)
+        XCTAssertEqual(cw.first?.episodeNumbers?.episode, 1)
+    }
+
+    func testSimklPlaybackDTOResolvesTvdbSeasonAndNumberAndCachePreservesAnimeMappings() throws {
+        let playbackJSON = """
+        {
+          "id": 9001,
+          "progress": 42.5,
+          "paused_at": "2026-04-01T12:00:00Z",
+          "type": "episode",
+          "episode": {"season": 1, "number": 3, "tvdb_season": 4, "tvdb_number": 19, "title": "Two Brothers"},
+          "anime": {"title": "Attack on Titan", "year": 2022, "ids": {"simkl": 1579947, "imdb": "tt2560140", "tmdb": 1429}}
+        }
+        """
+        let playback = try JSONDecoder().decode(SimklPlaybackDTO.self, from: Data(playbackJSON.utf8))
+        XCTAssertEqual(playback.episode?.resolvedSeason, 4)
+        XCTAssertEqual(playback.episode?.resolvedNumber, 19)
+
+        let itemJSON = """
+        {
+          "status": "completed",
+          "last_watched_at": "2026-04-01T12:00:00Z",
+          "anime_type": "tv",
+          "mapped_tvdb_seasons": [3],
+          "show": {"title": "AOT S3P2", "year": 2019, "ids": {"simkl": 931899, "imdb": "tt2560140"}},
+          "seasons": [
+            {
+              "number": 1,
+              "episodes": [
+                {"number": 1, "watched_at": "2026-04-01T12:00:00Z", "tvdb": {"season": 3, "episode": 13}, "ids": {"tvdb_id": 7001}}
+              ]
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(SimklSyncItem.self, from: Data(itemJSON.utf8))
+        let roundTripped = try JSONDecoder().decode(SimklSyncItem.self, from: try JSONEncoder().encode(decoded))
+        XCTAssertEqual(roundTripped.animeType, "tv")
+        XCTAssertEqual(roundTripped.mappedTvdbSeasons, [3])
+        XCTAssertEqual(roundTripped.seasons?.first?.episodes?.first?.tvdb, SimklTVDBEpisodeMapping(season: 3, episode: 13))
+        XCTAssertEqual(roundTripped.seasons?.first?.episodes?.first?.ids, SimklSyncEpisodeIDs(tvdbID: 7001))
+        XCTAssertEqual(roundTripped.latestWatchedEpisode?.season, 3)
+        XCTAssertEqual(roundTripped.latestWatchedEpisode?.episode, 13)
+    }
+
+    func testAnimeMovieEntryInAnimeBucketImportsAsWatchedMovie() throws {
+        let json = """
+        {
+          "status": "completed",
+          "last_watched_at": "2026-04-10T18:00:00Z",
+          "anime_type": "movie",
+          "show": {
+            "title": "Attack on Titan: The Last Attack",
+            "year": 2024,
+            "ids": {"simkl": 2544548, "tmdb": 1333100}
+          }
+        }
+        """
+        let item = try JSONDecoder().decode(SimklSyncItem.self, from: Data(json.utf8))
+        XCTAssertTrue(item.isAnimeMovie)
+        let watched = SimklHistoryService.watchedItems(from: item, type: "series")
+        XCTAssertEqual(watched.count, 1)
+        XCTAssertEqual(watched.first?.meta.type, "movie")
+        XCTAssertNil(watched.first?.season)
+        XCTAssertNil(watched.first?.episode)
+    }
+
+    func testHistoryWriteSetsUseTvdbAnimeSeasonsAndStripsPerSeasonAnimeIdsWhenSeasoned() async throws {
+        authorize()
+        var capturedBody: [String: Any]?
+        SimklURLProtocolStub.handler = { request in
+            capturedBody = try Self.jsonBody(request)
+            return Self.response(for: request, status: 201, json: "{}")
+        }
+
+        // Franchise meta carrying both a per-season MAL id and parent IMDB/TMDB ids.
+        let meta = NuvioMeta(
+            id: "mal:16498",
+            name: "Attack on Titan",
+            imdbId: "tt2560140",
+            tmdbId: 1429,
+            type: "series",
+            year: 2013
+        )
+
+        let ok = await SimklHistoryService.setWatched(
+            meta,
+            season: 2,
+            episode: 4,
+            isWatched: true,
+            store: defaults,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: "profile-1"
+        )
+        XCTAssertTrue(ok)
+
+        let shows = try XCTUnwrap(capturedBody?["shows"] as? [[String: Any]])
+        let show = try XCTUnwrap(shows.first)
+        XCTAssertEqual(show["use_tvdb_anime_seasons"] as? Bool, true)
+        let ids = try XCTUnwrap(show["ids"] as? [String: Any])
+        XCTAssertEqual(ids["imdb"] as? String, "tt2560140")
+        XCTAssertEqual(ids["tmdb"] as? Int, 1429)
+        XCTAssertNil(ids["mal"], "Per-season MAL ID must be stripped when sending TVDB season coordinates")
+        XCTAssertNil(ids["simkl"], "Per-season Simkl ID must be stripped when sending TVDB season coordinates")
+        let seasons = try XCTUnwrap(show["seasons"] as? [[String: Any]])
+        XCTAssertEqual(seasons.first?["number"] as? Int, 2)
+    }
+
+    func testScrobbleStripsPerSeasonAnimeIdsWhenSeasonedAndResolvesAnimeVideoIdToPathB() async throws {
+        authorize()
+        selectSimklAsProgressSource()
+
+        var bodies: [[String: Any]] = []
+        SimklURLProtocolStub.handler = { request in
+            bodies.append(try Self.jsonBody(request))
+            return Self.response(for: request, status: 201, json: "{}")
+        }
+
+        // 1. Seasoned TVDB scrobble with franchise IMDB + stale per-season MAL ID -> strips MAL, uses `show`.
+        let seasonedMeta = NuvioMeta(
+            id: "mal:16498",
+            name: "Attack on Titan",
+            imdbId: "tt2560140",
+            tmdbId: 1429,
+            type: "series",
+            year: 2013
+        )
+        let okSeasoned = await SimklProgressService.reportPlayback(
+            meta: seasonedMeta,
+            position: 600,
+            duration: 1_440,
+            season: 2,
+            episode: 4,
+            action: .start,
+            store: defaults,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: "profile-1"
+        )
+        XCTAssertTrue(okSeasoned)
+        let firstBody = try XCTUnwrap(bodies.first)
+        let showObj = try XCTUnwrap(firstBody["show"] as? [String: Any])
+        XCTAssertNil(firstBody["anime"])
+        let showIDs = try XCTUnwrap(showObj["ids"] as? [String: Any])
+        XCTAssertEqual(showIDs["imdb"] as? String, "tt2560140")
+        XCTAssertNil(showIDs["mal"])
+        let firstEp = try XCTUnwrap(firstBody["episode"] as? [String: Any])
+        XCTAssertEqual(firstEp["season"] as? Int, 2)
+        XCTAssertEqual(firstEp["number"] as? Int, 4)
+
+        // 2. Per-season anime videoId ("mal:42203:7" displayed as S2E20) -> Path B under `anime` with ONLY mal=42203 and flat ep 7.
+        let animeAddonMeta = NuvioMeta(
+            id: "tt2560140",
+            name: "Re:ZERO",
+            imdbId: "tt2560140",
+            tmdbId: 1429,
+            type: "series",
+            year: 2016,
+            videos: [
+                NuvioVideo(id: "mal:42203:7", title: "Ep 20", season: 2, episode: 20)
+            ]
+        )
+        let okPathB = await SimklProgressService.reportPlayback(
+            meta: animeAddonMeta,
+            position: 600,
+            duration: 1_440,
+            season: 2,
+            episode: 20,
+            action: .start,
+            store: defaults,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: "profile-1"
+        )
+        XCTAssertTrue(okPathB)
+        let secondBody = try XCTUnwrap(bodies.last)
+        XCTAssertNil(secondBody["show"])
+        let animeObj = try XCTUnwrap(secondBody["anime"] as? [String: Any])
+        let animeIDs = try XCTUnwrap(animeObj["ids"] as? [String: Any])
+        XCTAssertEqual(animeIDs["mal"] as? Int, 42203)
+        XCTAssertNil(animeIDs["imdb"], "Franchise IMDB ID must be cleared for Path B per-season anime videoId")
+        XCTAssertNil(animeIDs["tmdb"])
+        let secondEp = try XCTUnwrap(secondBody["episode"] as? [String: Any])
+        XCTAssertNil(secondEp["season"])
+        XCTAssertEqual(secondEp["number"] as? Int, 7)
+    }
+
+    func testHistoryWriteWithSplitCourAnimeVideoIdsGroupsByPerSeasonMalEntry() async throws {
+        authorize()
+        var capturedBody: [String: Any]?
+        SimklURLProtocolStub.handler = { request in
+            capturedBody = try Self.jsonBody(request)
+            return Self.response(for: request, status: 201, json: "{}")
+        }
+
+        let meta = NuvioMeta(
+            id: "tt2560140",
+            name: "Attack on Titan",
+            imdbId: "tt2560140",
+            tmdbId: 1429,
+            type: "series",
+            year: 2013,
+            videos: [
+                NuvioVideo(id: "mal:35760:11", title: "S3E11", season: 3, episode: 11),
+                NuvioVideo(id: "mal:35760:12", title: "S3E12", season: 3, episode: 12),
+                NuvioVideo(id: "mal:38524:1", title: "S3E13", season: 3, episode: 13),
+                NuvioVideo(id: "mal:38524:2", title: "S3E14", season: 3, episode: 14)
+            ]
+        )
+
+        let ok = await SimklHistoryService.setWatched(
+            meta,
+            season: 3,
+            episodes: [11, 12, 13, 14],
+            isWatched: true,
+            store: defaults,
+            client: makeClient(),
+            tokenStorage: tokenStorage,
+            profileScope: "profile-1"
+        )
+        XCTAssertTrue(ok)
+
+        let shows = try XCTUnwrap(capturedBody?["shows"] as? [[String: Any]])
+        XCTAssertEqual(shows.count, 2)
+
+        let part1 = try XCTUnwrap(shows.first)
+        XCTAssertEqual((part1["ids"] as? [String: Any])?["mal"] as? Int, 35760)
+        XCTAssertNil((part1["ids"] as? [String: Any])?["imdb"])
+        XCTAssertNil(part1["seasons"])
+        XCTAssertNil(part1["use_tvdb_anime_seasons"])
+        let part1Eps = try XCTUnwrap(part1["episodes"] as? [[String: Any]])
+        XCTAssertEqual(part1Eps.compactMap { $0["number"] as? Int }, [11, 12])
+
+        let part2 = try XCTUnwrap(shows.last)
+        XCTAssertEqual((part2["ids"] as? [String: Any])?["mal"] as? Int, 38524)
+        XCTAssertNil((part2["ids"] as? [String: Any])?["imdb"])
+        XCTAssertNil(part2["seasons"])
+        let part2Eps = try XCTUnwrap(part2["episodes"] as? [[String: Any]])
+        XCTAssertEqual(part2Eps.compactMap { $0["number"] as? Int }, [1, 2])
+    }
 }
 
 private final class SimklLibrarySnapshotProbe: @unchecked Sendable {

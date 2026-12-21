@@ -25,7 +25,7 @@ The control bar has the timeline (with "Ends at" the time it ends), and buttons 
 With [Enable InSight](setting:tvos_settings_enable_insight) on (Settings › Playback › InSight Sections), a swipe down during playback opens the InSight panel instead of the controls. Its tabs (turn them off or reorder them in InSight Sections):
 - **Scene**: who and what is on screen now: the actors (choose one for their movies and series) and the song playing (**Open in Music**).
 - **Chapters**: the file's chapters, with the opening and ending marked; choose one to jump there.
-- **AutoSubSync**: **Sync Now** compares an add-on subtitle's timing with the subtitles inside the video (MKV) and switches to a synced copy; **Sync by Audio** listens to the speech and follows it (AetherEngine only). Shows what was heard, the delay found and the result.
+- **AutoSubSync**: **Sync Now** compares an add-on subtitle's timing with the subtitles inside the video (MKV or MP4) and switches to a synced copy; **Sync by Audio** listens to the speech and follows it (AetherEngine only, with optional automatic fallback and alternative testing). Shows what was heard, the delay found and the result.
 - **Info**: details about what's playing.
 - **Up Next**: the next episode, **Play Next Episode** or **Not Yet**.
 - **Watch Party**: the room, when you're in one.
@@ -62,7 +62,7 @@ For a disc image (ISO, Blu-ray folder): the disc's titles, to pick the main film
 
 ### Audio
 - The file's audio tracks.
-- **Audio Adjustments**: **Enhance Dialogue**, **Loudness Target** (Night Listening −20 LUFS, Quiet Source Boost −16 LUFS, Cinema / Standard −24 LUFS), **Reduce Loud Sounds**, **Audio Delay** (−3 to +3 s), **Amplification** (PCM, 0 to 10 dB; not with Aether), **Persist between sessions**, **Audio Output**. Volume itself: Siri Remote ± or hold the TV button.
+- **Audio Adjustments**: **Enhance Dialogue**, **Loudness Target** (Night Listening −20 LUFS, Quiet Source Boost −16 LUFS, Cinema / Standard −24 LUFS), **Reduce Loud Sounds**, **Audio Delay** (−3 to +3 s), **Persist between sessions**, **Remember per audio device** (saves separate delays for HDMI TV, AVR, AirPlay, and AirPods/Bluetooth and switches automatically when the output route changes), **Amplification** (PCM, 0 to 10 dB; not with Aether), **Audio Output**. Volume itself: Siri Remote ± or hold the TV button.
 - **Secondary Audio** (Audio from Another Source…): plays the audio track of another stream of the same title, automatically synced with the video you're watching. Use it for a dub or a commentary that only another release has. **Re-sync Secondary Audio Here**, **Change Secondary Audio Source…**, **Remove Secondary Audio**.
 
 ### Speed

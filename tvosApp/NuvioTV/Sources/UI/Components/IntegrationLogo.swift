@@ -2,12 +2,13 @@ import SwiftUI
 
 /// Brand marks for built-in integrations, shown next to their name in
 /// Settings > Integrations and on stream cards from the built-in sources.
-/// SMB is a protocol with no logo, so it uses a system symbol.
+/// SMB and Usenet are protocols with no logo, so they use system symbols.
 enum IntegrationLogo: String, CaseIterable {
     case plex
     case jellyfin
     case emby
     case smb
+    case usenet
     case simkl
     case mdblist
     case wetrakr
@@ -23,11 +24,16 @@ enum IntegrationLogo: String, CaseIterable {
         case .mdblist: return "integration_mdblist"
         case .wetrakr: return "integration_wetrakr"
         case .trakt: return "integration_trakt"
-        case .smb: return nil
+        case .smb, .usenet: return nil
         }
     }
 
-    var symbolName: String { "externaldrive.connected.to.line.below.fill" }
+    var symbolName: String {
+        switch self {
+        case .usenet: return "newspaper.fill"
+        default: return "externaldrive.connected.to.line.below.fill"
+        }
+    }
 
     /// Value for `NuvioStream.addonLogoURL`. Stream cards resolve it to the
     /// bundled mark instead of loading a remote add-on logo.
