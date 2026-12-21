@@ -3675,6 +3675,198 @@ final class DetailsParentalGuideTests: XCTestCase {
     }
 }
 
+/// Settings → Layout → Home Layout → TV App.
+final class TVAppHomeLayoutTests: XCTestCase {
+    func testTVAppIsAGridLayoutWithOneRowPerCatalog() {
+        XCTAssertTrue(TVHomeLayout.isGrid(TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.showsOneRowPerCatalog(TVAppHome.layout))
+        XCTAssertEqual(TVHomeLayout.effectiveGridRows(3, layout: TVAppHome.layout), 1)
+        XCTAssertEqual(
+            TVHomeLayout.effectiveGridItemsPerRow(7, layout: TVAppHome.layout),
+            TVHomeGridLayout.seeAllItemsPerRow
+        )
+
+        // The other layouts are as they were.
+        XCTAssertFalse(TVHomeLayout.showsOneRowPerCatalog("Grid View"))
+        XCTAssertEqual(TVHomeLayout.effectiveGridRows(3, layout: "Grid View"), 3)
+        XCTAssertFalse(TVHomeLayout.isGrid("Modern"))
+        XCTAssertFalse(TVHomeLayout.isGrid("Compact"))
+    }
+
+    func testTVAppCardsHaveTheAppleTVAppSizesAndSpacing() {
+        let layout = TVAppHome.layout
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardWidth(shape: .poster, layoutMode: layout), 260)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: layout, shape: .poster), 390)
+        // The Apple TV app's large landscape card, as in its MLS and Recently Watched rows.
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardWidth(shape: .landscape, layoutMode: layout), 410)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: layout, shape: .landscape), 278)
+        // Continue Watching, Upcoming and Today use its smaller Continue Watching card.
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardWidth(shape: .landscape, layoutMode: layout, continueRow: true),
+            320
+        )
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardHeight(layoutMode: layout, shape: .landscape, continueRow: true),
+            226
+        )
+        XCTAssertTrue(TVAppHome.usesContinueCardSize(TVHomeSection.continueWatchingId))
+        XCTAssertTrue(TVAppHome.usesContinueCardSize(TVHomeSection.upcomingId))
+        XCTAssertTrue(TVAppHome.usesContinueCardSize(TVHomeSection.calendarTodayId))
+        XCTAssertFalse(TVAppHome.usesContinueCardSize("addon:catalog"))
+        // A poster stays a poster in a Continue Watching row.
+        XCTAssertEqual(
+            TVCollectionFolderCardLayout.cardHeight(layoutMode: layout, shape: .poster, continueRow: true),
+            390
+        )
+        XCTAssertEqual(TVCollectionFolderCardLayout.rowSpacing(layoutMode: layout), 40)
+        // The card size setting scales them as in the other layouts.
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardWidth(shape: .poster, layoutMode: layout, scale: 1.18), 307)
+        // A landscape row is shorter than a poster row.
+        XCTAssertLessThan(
+            TVCollectionFolderCardLayout.stripHeight(layoutMode: layout, showsLabels: false, shape: .landscape),
+            TVCollectionFolderCardLayout.stripHeight(layoutMode: layout, showsLabels: false, shape: .poster)
+        )
+    }
+
+    func testOtherLayoutsGiveEveryShapeThePosterHeight() {
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: "Modern", shape: .landscape), 315)
+        XCTAssertEqual(TVCollectionFolderCardLayout.cardHeight(layoutMode: "Compact", shape: .landscape), 255)
+        XCTAssertEqual(TVCollectionFolderCardLayout.rowSpacing(layoutMode: "Grid View"), 28)
+    }
+
+    func testRowTitlesAreDarkOnTheLightPageAndWhiteOverTheArt() {
+        XCTAssertEqual(TVAppHome.rowTitleColor(lightPage: true, onArt: false), TVAppHome.text)
+        XCTAssertEqual(TVAppHome.rowTitleColor(lightPage: true, onArt: true), .white)
+        XCTAssertEqual(TVAppHome.rowTitleColor(lightPage: false, onArt: false), .white)
+    }
+
+    func testTVAppPrefetchesGridTitlesAtTheSizeTheGridCardDecodes() throws {
+        func meta(_ id: String, posterShape: String?) -> NuvioMeta {
+            NuvioMeta(
+                id: id,
+                name: id,
+                description: nil,
+                posterUrl: "https://example.com/\(id).jpg",
+                backgroundUrl: nil,
+                logoUrl: nil,
+                imdbId: nil,
+                tmdbId: nil,
+                type: "movie",
+                year: 2026,
+                genres: [],
+                posterShape: posterShape
+            )
+        }
+        let square = meta("square", posterShape: "square")
+        let poster = meta("poster", posterShape: nil)
+
+        for option in CardSizeOption.allCases {
+            // TVHomeCatalogGridSection draws TV App's posters at the grid size times 260/210,
+            // and PosterGridCard decodes at the longer side of that frame.
+            let gridScale = option.scale
+                * (TVAppHome.cardSize(.poster).width / TVHomeGridLayout.posterWidth)
+            let gridDecodeSize = Int(ceil(max(
+                TVHomeGridLayout.scaledWidth(gridScale),
+                TVHomeGridLayout.scaledHeight(gridScale)
+            ) * 2))
+
+            for (title, tileShape) in [
+                (square, CollectionTileShape.poster),
+                (poster, .poster),
+                (poster, .square),
+            ] {
+                let request = try XCTUnwrap(PosterCard.preferredArtworkRequest(
+                    meta: title,
+                    tileShape: tileShape,
+                    homeLayout: TVAppHome.layout,
+                    cardSizeScale: option.scale,
+                    displayScale: 2
+                ))
+                XCTAssertEqual(
+                    request.maxPixelSize,
+                    gridDecodeSize,
+                    "\(title.id) in a \(tileShape) row at \(option.rawValue)"
+                )
+            }
+        }
+
+        // Default rows still draw a square title as a square.
+        let defaultSquare = try XCTUnwrap(PosterCard.preferredArtworkRequest(
+            meta: square,
+            tileShape: .poster,
+            homeLayout: "Modern",
+            displayScale: 2
+        ))
+        XCTAssertEqual(defaultSquare.maxPixelSize, 630)
+
+        // TV App's Continue Watching cards are 320 wide.
+        let backdropTitle = NuvioMeta(
+            id: "backdrop",
+            name: "backdrop",
+            description: nil,
+            posterUrl: "https://example.com/backdrop-poster.jpg",
+            backgroundUrl: "https://example.com/backdrop.jpg",
+            logoUrl: nil,
+            imdbId: nil,
+            tmdbId: nil,
+            type: "movie",
+            year: 2026,
+            genres: [],
+            posterShape: nil
+        )
+        let continueCard = try XCTUnwrap(PosterCard.preferredArtworkRequest(
+            meta: backdropTitle,
+            tileShape: .landscape,
+            homeLayout: TVAppHome.layout,
+            isContinueOrUpcomingCard: true,
+            displayScale: 2
+        ))
+        XCTAssertEqual(continueCard.maxPixelSize, 640)
+    }
+
+    /// The lookahead sizes TV App's Upcoming and Today cards like Continue Watching's, 320 wide,
+    /// and a large landscape card at 410.
+    func testTVAppLookaheadSizesUpcomingAndTodayLikeContinueWatching() {
+        func backdropMeta(_ id: String) -> NuvioMeta {
+            NuvioMeta(
+                id: id,
+                name: id,
+                posterUrl: "https://example.com/\(id)/poster.jpg",
+                backgroundUrl: "https://example.com/\(id)/backdrop.jpg",
+                type: "movie"
+            )
+        }
+        func landscapeRow(_ id: String, _ itemID: String) -> TVHomeSection {
+            TVHomeSection(id: id, title: id, items: [backdropMeta(itemID)], posterShape: "landscape")
+        }
+        func pixelSize(of itemID: String, below rows: [TVHomeSection]) -> Int? {
+            let focusedRow = TVHomeSection(id: "row0", title: "Row 0", items: [backdropMeta("a0")])
+            let sections = [focusedRow] + rows
+            var shapes: [String: CollectionTileShape] = ["row0": .poster]
+            for row in rows { shapes[row.id] = .landscape }
+            return TVHomePrefetchPlanner.posterLookaheadRequests(
+                sections: sections,
+                focusedSectionID: "row0",
+                focusedMetaID: "a0",
+                tileShapesBySectionID: shapes,
+                homeLayout: TVAppHome.layout,
+                displayScale: 2
+            )
+            .first { $0.url.absoluteString == "https://example.com/\(itemID)/backdrop.jpg" }?
+            .maxPixelSize
+        }
+
+        let continueRows = [
+            landscapeRow(TVHomeSection.upcomingId, "u0"),
+            landscapeRow(TVHomeSection.calendarTodayId, "t0"),
+        ]
+        XCTAssertEqual(pixelSize(of: "u0", below: continueRows), 640)
+        XCTAssertEqual(pixelSize(of: "t0", below: continueRows), 640)
+        XCTAssertEqual(pixelSize(of: "l0", below: [landscapeRow("addon:landscape", "l0")]), 820)
+    }
+}
+
+
 /// Where focus goes on Home when Details or the player closes.
 final class TVHomeOverlayReturnTests: XCTestCase {
     private let lastCard = "collection_moods\u{1}folder:cozy"

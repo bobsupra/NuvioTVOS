@@ -5978,6 +5978,11 @@ private struct HomeLayoutLivePreview: View {
                             )
                         )
                     }
+
+                    // TV App without the hero: the whole screen is the light page.
+                    if TVAppHome.isActive(layout) && !heroEnabled {
+                        TVAppHome.pageBackground
+                    }
                 }
 
                 // Screen Layout Contents
@@ -5989,7 +5994,12 @@ private struct HomeLayoutLivePreview: View {
                             .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
                     }
 
-                    if layout == "Grid View" {
+                    // Under TV App's hero only the top of the first row shows, as on Home.
+                    if TVAppHome.isActive(layout) {
+                        tvAppRowsSection
+                            .frame(height: heroEnabled ? 58 : nil, alignment: .top)
+                            .transition(.opacity)
+                    } else if TVHomeLayout.isGrid(layout) {
                         gridViewSection
                             .transition(.opacity)
                     } else if layout == "Compact" {
@@ -6241,17 +6251,72 @@ private struct HomeLayoutLivePreview: View {
         }
     }
 
+    // MARK: - TV App Layout: one row for each catalog on a light page
+
+    /// The Apple TV app's Home: dark titles over a light page, larger posters, and a focused
+    /// poster that grows instead of drawing a ring. Under the hero the page starts where the
+    /// art ends.
+    private var tvAppRowsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(["Popular - Movies", "Popular - Series"].enumerated()), id: \.offset) { row, title in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(TVAppHome.text)
+                        if catalogAddonNames {
+                            Text(row == 0 ? "Cinemeta" : "TMDB")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundColor(TVAppHome.text.opacity(0.75))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(TVAppHome.text.opacity(0.08), in: Capsule())
+                        }
+                    }
+
+                    HStack(spacing: 12) {
+                        ForEach(0..<9, id: \.self) { idx in
+                            let item = movies[(idx + row) % movies.count]
+                            miniPortraitCard(
+                                width: 72,
+                                height: 108,
+                                item: item,
+                                isFocused: row == 0 && idx == 0,
+                                onLightPage: true
+                            )
+                        }
+                    }
+                    // The focused poster grows past the leading edge, so the row is not clipped
+                    // there; it still runs off the trailing edge.
+                    .padding(.leading, 4)
+                    .frame(width: 600, alignment: .leading)
+                }
+            }
+        }
+        .padding(.top, 8)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(alignment: .top) {
+            TVAppHome.pageBackground
+                .padding(.horizontal, -20)
+                .padding(.bottom, -8)
+        }
+    }
+
     // MARK: - Mini Portrait Card
 
+    /// - Parameter onLightPage: TV App's card: no ring, it grows with a shadow, and its label is dark.
     private func miniPortraitCard(
         width: CGFloat,
         height: CGFloat,
         item: MovieItem,
         isFocused: Bool = false,
-        isPeeking: Bool = false
+        isPeeking: Bool = false,
+        onLightPage: Bool = false
     ) -> some View {
         let radius = cardCornerRadius(forWidth: width, isLandscape: false)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let showsRing = isFocused && !onLightPage
+        let labelColor: Color = onLightPage ? TVAppHome.text : .white
 
         return VStack(alignment: .leading, spacing: 2) {
             ZStack(alignment: .topTrailing) {
@@ -6286,15 +6351,17 @@ private struct HomeLayoutLivePreview: View {
             .overlay(
                 shape
                     .stroke(
-                        isFocused ? AppFocusOutline.color : Color.clear,
-                        lineWidth: isFocused ? 2 : 0
+                        showsRing ? AppFocusOutline.color : Color.clear,
+                        lineWidth: showsRing ? 2 : 0
                     )
             )
+            .shadow(color: .black.opacity(isFocused && onLightPage ? 0.3 : 0), radius: 4, y: 2)
+            .scaleEffect(isFocused && onLightPage ? TVAppHome.focusScale : 1)
 
             if posterLabels && !isPeeking {
                 Text(item.title)
                     .font(.system(size: 7, weight: isFocused ? .bold : .medium))
-                    .foregroundColor(isFocused ? .white : .white.opacity(0.65))
+                    .foregroundColor(isFocused ? labelColor : labelColor.opacity(0.65))
                     .lineLimit(1)
                     .frame(width: width, alignment: .leading)
             }
@@ -7795,7 +7862,7 @@ private struct LayoutDiscoverySettingsView: View {
     @State private var detailsSectionsActiveCount = TVDetailsSectionOrder.activeSectionCount()
 
     /// Classic was never a distinct layout (behaved like Modern).
-    private let layouts = ["Modern", "Grid View", "Compact"]
+    private let layouts = ["Modern", "Grid View", "Compact", TVAppHome.layout]
     // Search is the only screen that currently hosts the full Discover surface.
     // Do not offer Home/Library as dead selections that merely hide Discover.
     private let discoverLocations = ["Search", "Off"]
@@ -7819,16 +7886,16 @@ private struct LayoutDiscoverySettingsView: View {
                     posterLabels: posterLabels,
                     catalogAddonNames: catalogAddonNames,
                     landscapePosters: landscapePosters,
-                    gridRows: gridRows,
-                    gridItemsPerRow: gridItemsPerRow,
+                    gridRows: TVHomeLayout.effectiveGridRows(gridRows, layout: homeLayout),
+                    gridItemsPerRow: TVHomeLayout.effectiveGridItemsPerRow(gridItemsPerRow, layout: homeLayout),
                     accentColor: accentColor
                 )
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_layout_layout", fallback: "Layout"),
                     subtitle: L10n.string(
-                        "tvos_layout_layout_subtitle",
-                        fallback: "Modern and Compact use rows; Grid View shows each catalog in a poster grid"
+                        "tvos_layout_layout_subtitle_tv_app",
+                        fallback: "Modern and Compact use rows; Grid View shows each catalog in a poster grid; TV App opens on a full-screen hero above one row per catalog, like the Apple TV app"
                     ),
                     selection: $homeLayout,
                     options: layouts,
@@ -7849,12 +7916,15 @@ private struct LayoutDiscoverySettingsView: View {
                     accentColor: accentColor
                 )
 
-                if homeLayout == "Grid View" {
+                if TVHomeLayout.isGrid(homeLayout) {
                     HeroCatalogSelectionRow(
                         selectionData: $heroCatalogsData,
                         accentColor: accentColor
                     )
                     .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+
+                if homeLayout == "Grid View" {
 
                     SettingsStepperRow(
                         title: L10n.string(

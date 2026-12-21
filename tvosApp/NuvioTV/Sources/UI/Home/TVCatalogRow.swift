@@ -10,6 +10,20 @@ import Foundation
 
 /// Shared Home vertical rhythm for catalog *and* collection folder rows.
 enum TVHomeLayout {
+    /// Grid View and TV App share the hero slideshow and grid catalog code.
+    static func isGrid(_ layout: String) -> Bool {
+        layout == "Grid View" || TVAppHome.isActive(layout)
+    }
+    /// TV App: one row per catalog with every title, as the Apple TV app's Home.
+    static func showsOneRowPerCatalog(_ layout: String) -> Bool {
+        TVAppHome.isActive(layout)
+    }
+    static func effectiveGridRows(_ stored: Int, layout: String) -> Int {
+        showsOneRowPerCatalog(layout) ? 1 : stored
+    }
+    static func effectiveGridItemsPerRow(_ stored: Int, layout: String) -> Int {
+        showsOneRowPerCatalog(layout) ? TVHomeGridLayout.seeAllItemsPerRow : stored
+    }
     static let sectionSpacing: CGFloat = 28
     /// Keep the first catalog heading close to the hero description.
     static let heroBottomPadding: CGFloat = 20
@@ -56,6 +70,146 @@ enum TVHomeLayout {
 enum TVLayout {
     static let contentLeading: CGFloat = 150
     static let rowLeading: CGFloat = 48
+}
+
+/// Settings → Layout → Home Layout → TV App: the Apple TV app's Home. A full-screen slideshow
+/// hero above a light page with one row per catalog. Cards are larger, start at the safe area's
+/// edge and grow on focus instead of drawing a ring. Sizes are the Apple TV app's, in points.
+enum TVAppHome {
+    /// The layout's stored value.
+    static let layout = "TV App"
+
+    static func isActive(_ layout: String) -> Bool { layout == Self.layout }
+
+    static let cardSpacing: CGFloat = 40
+    /// A focused card grows by this much and casts a shadow.
+    static let focusScale: CGFloat = 1.08
+    static let focusShadowOpacity = 0.32
+    static let focusShadowRadius: CGFloat = 12
+    static let focusShadowY: CGFloat = 6
+    static let focusAnimation = Animation.spring(response: 0.28, dampingFraction: 0.82)
+
+    /// A card's size at the Standard card size. Unlike the other layouts, each shape has a
+    /// height of its own: landscape cards are shorter than posters. A landscape card is the
+    /// Apple TV app's large one (its MLS and Recently Watched rows), or in Continue Watching,
+    /// Upcoming and Today (`continueRow`) its smaller Continue Watching card.
+    static func cardSize(_ shape: CollectionTileShape, continueRow: Bool = false) -> CGSize {
+        switch shape {
+        case .poster: return CGSize(width: 260, height: 390)
+        case .landscape:
+            return continueRow ? CGSize(width: 320, height: 226) : CGSize(width: 410, height: 278)
+        case .square: return CGSize(width: 300, height: 300)
+        }
+    }
+
+    /// Continue Watching, Upcoming and Today, which TV App draws with the Continue Watching card.
+    /// Not the card menu's `isContinueRow`, which leaves Today out.
+    static func usesContinueCardSize(_ sectionID: String) -> Bool {
+        sectionID == TVHomeSection.continueWatchingId
+            || sectionID == TVHomeSection.upcomingId
+            || sectionID == TVHomeSection.calendarTodayId
+    }
+
+    /// The page below the hero: a cool lavender grey, a little lighter at the top left.
+    static let pageTop = Color(red: 188 / 255, green: 193 / 255, blue: 217 / 255)
+    static let pageBottom = Color(red: 179 / 255, green: 185 / 255, blue: 198 / 255)
+    /// Row titles and other text drawn on the page.
+    static let text = Color(red: 42 / 255, green: 44 / 255, blue: 53 / 255)
+
+    static var pageBackground: LinearGradient {
+        LinearGradient(colors: [pageTop, pageBottom], startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
+
+    /// A row title's colour: dark on the page, white over the hero's artwork or in other layouts.
+    static func rowTitleColor(lightPage: Bool, onArt: Bool) -> Color {
+        lightPage && !onArt ? text : .white
+    }
+
+    static func rowTitleWeight(lightPage: Bool) -> Font.Weight {
+        lightPage ? .semibold : .bold
+    }
+}
+
+private struct TVAppLightPageKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct TVAppRowTitleOnArtKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct TVAppContinueRowKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// TV App: the card is in Continue Watching, Upcoming or Today, so a landscape card is the
+    /// Apple TV app's Continue Watching size (`TVAppHome.cardSize(_:continueRow:)`).
+    var tvAppContinueRow: Bool {
+        get { self[TVAppContinueRowKey.self] }
+        set { self[TVAppContinueRowKey.self] = newValue }
+    }
+
+    /// TV App: Home's rows and cards sit on the light page. Their text is dark, and a focused
+    /// card grows and casts a shadow instead of drawing a ring.
+    var tvAppLightPage: Bool {
+        get { self[TVAppLightPageKey.self] }
+        set { self[TVAppLightPageKey.self] = newValue }
+    }
+
+    /// TV App: the first row's title is over the hero's artwork, so it stays white. Home
+    /// changes it with the animation of the page scroll it goes with.
+    var tvAppRowTitleOnArt: Bool {
+        get { self[TVAppRowTitleOnArtKey.self] }
+        set { self[TVAppRowTitleOnArtKey.self] = newValue }
+    }
+}
+
+/// TV App's focus on the light page: the card grows 8% and casts a soft shadow. Only these two
+/// modifiers take the spring, so the rest of the card keeps its own animations. In other layouts
+/// the card is left exactly as it was.
+struct TVAppFocusLift: ViewModifier {
+    let isFocused: Bool
+    let isActive: Bool
+    var animates = true
+
+    func body(content: Content) -> some View {
+        if isActive {
+            content.animation(animates ? TVAppHome.focusAnimation : nil) { view in
+                view
+                    .shadow(
+                        color: .black.opacity(isFocused ? TVAppHome.focusShadowOpacity : 0),
+                        radius: isFocused ? TVAppHome.focusShadowRadius : 0,
+                        y: isFocused ? TVAppHome.focusShadowY : 0
+                    )
+                    .scaleEffect(isFocused ? TVAppHome.focusScale : 1)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// The add-on's name beside a Home row's title (Settings → Show Add-on Name). On TV App's light
+/// page it is dark, since the accent colour can be white.
+struct TVHomeRowAddonChip: View {
+    let name: String
+    let theme: String
+    var lightPage = false
+
+    var body: some View {
+        let color = lightPage ? TVAppHome.text : SettingsAccent.color(for: theme)
+        Text(name)
+            .font(.appFont(size: 16, weight: .semibold))
+            .foregroundColor(color)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(color.opacity(lightPage ? 0.08 : 0.18), in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(color.opacity(lightPage ? 0.22 : 0.35), lineWidth: 1)
+            )
+    }
 }
 
 /// The UIKit scroll view under a SwiftUI ScrollView, found from a view in its content.
@@ -844,9 +998,16 @@ struct TVCatalogRow: View {
     @AppStorage(SettingsKey.landscapePosters) private var landscapePosters = false
     @AppStorage(SettingsKey.continueWatchingLandscape) private var continueWatchingLandscape = false
     @Environment(\.cardAppearance) private var cardAppearance
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
+    @Environment(\.tvAppRowTitleOnArt) private var titleOnArt
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
     /// The row's UIKit scroll view, which the row moves itself.
     @State private var scrollBox = TVScrollViewBox()
+
+    /// TV App's cards start at the safe area's edge, as the Apple TV app's do.
+    private var effectiveCardLeading: CGFloat {
+        TVAppHome.isActive(homeLayout) ? 0 : cardLeading
+    }
 
     var rowTileShape: CollectionTileShape {
         if let explicitTileShape {
@@ -862,12 +1023,20 @@ struct TVCatalogRow: View {
         return items.first(where: { $0.tileShape != .poster })?.tileShape ?? .poster
     }
 
+    /// TV App draws Continue Watching, Upcoming and Today with the Continue Watching card.
+    private var usesContinueCardSize: Bool { TVAppHome.usesContinueCardSize(id) }
+
     private var rowPosterWidth: CGFloat {
-        TVCollectionFolderCardLayout.cardWidth(shape: rowTileShape, layoutMode: homeLayout, scale: cardSizeScale)
+        TVCollectionFolderCardLayout.cardWidth(
+            shape: rowTileShape,
+            layoutMode: homeLayout,
+            scale: cardSizeScale,
+            continueRow: usesContinueCardSize
+        )
     }
 
     private var rowSpacing: CGFloat {
-        homeLayout == "Compact" ? 22 : 28
+        TVCollectionFolderCardLayout.rowSpacing(layoutMode: homeLayout)
     }
 
     private var step: CGFloat { rowPosterWidth + rowSpacing }
@@ -893,7 +1062,13 @@ struct TVCatalogRow: View {
     /// How far along a row Back still slides back to its first card (further, it jumps).
     private static let backSlideLimit = 24
     private var stripHeight: CGFloat {
-        TVCollectionFolderCardLayout.stripHeight(layoutMode: homeLayout, scale: cardSizeScale, showsLabels: posterLabels)
+        TVCollectionFolderCardLayout.stripHeight(
+            layoutMode: homeLayout,
+            scale: cardSizeScale,
+            showsLabels: posterLabels,
+            shape: rowTileShape,
+            continueRow: usesContinueCardSize
+        )
     }
 
     private var defaultFocusCardKey: String? {
@@ -914,23 +1089,18 @@ struct TVCatalogRow: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center, spacing: 14) {
                         Text(title)
-                            .font(.appFont(size: 30, weight: .bold))
-                            .foregroundColor(.white)
+                            .font(.appFont(size: 30, weight: TVAppHome.rowTitleWeight(lightPage: tvAppLightPage)))
+                            .foregroundColor(TVAppHome.rowTitleColor(lightPage: tvAppLightPage, onArt: titleOnArt))
 
                         if showAddonName, let addonName = addonName, !addonName.isEmpty {
-                            Text(addonName)
-                                .font(.appFont(size: 16, weight: .semibold))
-                                .foregroundColor(SettingsAccent.color(for: theme))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 4)
-                                .background(SettingsAccent.color(for: theme).opacity(0.18), in: Capsule())
-                                .overlay(
-                                    Capsule()
-                                        .strokeBorder(SettingsAccent.color(for: theme).opacity(0.35), lineWidth: 1)
-                                )
+                            TVHomeRowAddonChip(
+                                name: addonName,
+                                theme: theme,
+                                lightPage: tvAppLightPage && !titleOnArt
+                            )
                         }
                     }
-                    .padding(.leading, cardLeading)
+                    .padding(.leading, effectiveCardLeading)
                     .offset(y: 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .zIndex(1)
@@ -1159,13 +1329,24 @@ struct TVCatalogRow: View {
         let stripWidth = max(1920, UIScreen.main.bounds.width + horizontalEdgeInset * 2)
         let rowHomeLayout = homeLayout
         let rowCardFocusAnimations = smoothFocus && !suppressFocusAnimations && !fastNavigation
-        let rowPosterWidth: CGFloat = TVCollectionFolderCardLayout.cardWidth(shape: rowTileShape, layoutMode: rowHomeLayout, scale: cardSizeScale)
-        let rowCardSpacing: CGFloat = rowHomeLayout == "Compact" ? 22 : 28
+        let usesContinueCardSize = self.usesContinueCardSize
+        let rowPosterWidth: CGFloat = TVCollectionFolderCardLayout.cardWidth(
+            shape: rowTileShape,
+            layoutMode: rowHomeLayout,
+            scale: cardSizeScale,
+            continueRow: usesContinueCardSize
+        )
+        let rowCardSpacing: CGFloat = TVCollectionFolderCardLayout.rowSpacing(layoutMode: rowHomeLayout)
         let cards = TVHomeCardIdentity.materializedTitles(rowID: id, items: items, indices: Array(items.indices))
         // Cards are built this far past the strip's right edge too.
-        let buildRoom = Self.cardBuildRoom(layoutMode: rowHomeLayout, tileShape: rowTileShape, scale: cardSizeScale)
+        let buildRoom = Self.cardBuildRoom(
+            layoutMode: rowHomeLayout,
+            tileShape: rowTileShape,
+            scale: cardSizeScale,
+            continueRow: usesContinueCardSize
+        )
         // Where the cards start, under the row's title, in the strip's own coordinates.
-        let titleLeading = horizontalEdgeInset + cardLeading
+        let titleLeading = horizontalEdgeInset + effectiveCardLeading
         // Room after the last card, so it too comes under the title, as in Nuvio's rows. The
         // scroll view is `buildRoom` wider than the strip, so the room is too: the row still
         // stops with its last card under the title.
@@ -1185,9 +1366,11 @@ struct TVCatalogRow: View {
                         .id(card.id)
                 }
             }
+            .environment(\.tvAppContinueRow, usesContinueCardSize)
             .padding(.leading, titleLeading)
             .padding(.trailing, trailingRoom)
-            .padding(.vertical, TVHomeLayout.stripVerticalPadding)
+            .padding(.top, TVHomeLayout.stripVerticalPadding)
+            .padding(.bottom, TVCollectionFolderCardLayout.stripBottomPadding(layoutMode: rowHomeLayout))
             .animation(
                 restrictFocusToCardKey == nil
                     ? TVHomeLayout.backdropRowAnimation(
@@ -1251,8 +1434,18 @@ struct TVCatalogRow: View {
     /// the cards that had stayed slid back across them. Built this far out, every card on
     /// screen after the shrink, and after the move that comes with it, was already there, and
     /// slides back with the others.
-    static func cardBuildRoom(layoutMode: String, tileShape: CollectionTileShape, scale: CGFloat) -> CGFloat {
-        let cardWidth = TVCollectionFolderCardLayout.cardWidth(shape: tileShape, layoutMode: layoutMode, scale: scale)
+    static func cardBuildRoom(
+        layoutMode: String,
+        tileShape: CollectionTileShape,
+        scale: CGFloat,
+        continueRow: Bool = false
+    ) -> CGFloat {
+        let cardWidth = TVCollectionFolderCardLayout.cardWidth(
+            shape: tileShape,
+            layoutMode: layoutMode,
+            scale: scale,
+            continueRow: continueRow
+        )
         let spacing = TVCollectionFolderCardLayout.rowSpacing(layoutMode: layoutMode)
         let backdropGrowth: CGFloat = layoutMode == "Modern" && tileShape != .landscape
             ? max(0, TVCollectionFolderCardLayout.cardWidth(shape: .landscape, layoutMode: layoutMode, scale: scale) - cardWidth)
@@ -1278,7 +1471,12 @@ struct TVCatalogRow: View {
         } else {
             shape = card.item.tileShape != .poster ? card.item.tileShape : rowTileShape
         }
-        return TVCollectionFolderCardLayout.cardWidth(shape: shape, layoutMode: homeLayout, scale: cardSizeScale)
+        return TVCollectionFolderCardLayout.cardWidth(
+            shape: shape,
+            layoutMode: homeLayout,
+            scale: cardSizeScale,
+            continueRow: usesContinueCardSize
+        )
     }
 
     @discardableResult
@@ -1534,11 +1732,22 @@ struct TVHomeCatalogGridSection: View {
     let onSeeAll: () -> Void
 
     @AppStorage(SettingsKey.theme) private var theme = SettingsAccent.white.rawValue
-    @AppStorage(SettingsKey.gridRows) private var gridRows = TVHomeGridLayout.defaultRows
-    @AppStorage(SettingsKey.gridItemsPerRow) private var gridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
+    @AppStorage(SettingsKey.gridRows) private var storedGridRows = TVHomeGridLayout.defaultRows
+    @AppStorage(SettingsKey.gridItemsPerRow) private var storedGridItemsPerRow = TVHomeGridLayout.defaultItemsPerRow
+    @AppStorage(SettingsKey.homeLayout) private var gridHomeLayout = "Modern"
+    private var gridRows: Int { TVHomeLayout.effectiveGridRows(storedGridRows, layout: gridHomeLayout) }
+    private var gridItemsPerRow: Int { TVHomeLayout.effectiveGridItemsPerRow(storedGridItemsPerRow, layout: gridHomeLayout) }
     @AppStorage(SettingsKey.posterLabels) private var posterLabels = false
     @Environment(\.cardAppearance) private var cardAppearance
-    private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
+    @Environment(\.tvAppRowTitleOnArt) private var titleOnArt
+    private var isTVApp: Bool { TVAppHome.isActive(gridHomeLayout) }
+    /// TV App's posters are the Apple TV app's 260 × 390 at the Standard card size.
+    private var cardSizeScale: CGFloat {
+        cardAppearance.sizeScale
+            * (isTVApp ? TVAppHome.cardSize(.poster).width / TVHomeGridLayout.posterWidth : 1)
+    }
+    private var itemSpacing: CGFloat { isTVApp ? TVAppHome.cardSpacing : TVHomeGridLayout.itemSpacing }
 
     private var previewItems: [NuvioMeta] {
         Array(section.items.prefix(
@@ -1599,8 +1808,11 @@ struct TVHomeCatalogGridSection: View {
               previewItems.contains(where: {
                   TVHomeCardIdentity.key(rowID: section.id, item: $0) == focusTargetCardKey
               }) else { return }
+        // TV App scrolls only as far as it takes to show the card. Centring one of the first
+        // cards scrolled the row 80 pt past its start, so its posters began right of the title.
+        let anchor: UnitPoint? = isTVApp ? nil : .center
         DispatchQueue.main.async {
-            proxy.scrollTo(focusTargetCardKey, anchor: .center)
+            proxy.scrollTo(focusTargetCardKey, anchor: anchor)
         }
     }
 
@@ -1608,20 +1820,11 @@ struct TVHomeCatalogGridSection: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center, spacing: 14) {
                 Text(section.title)
-                    .font(.appFont(size: 30, weight: .bold))
-                    .foregroundColor(.white)
+                    .font(.appFont(size: 30, weight: TVAppHome.rowTitleWeight(lightPage: tvAppLightPage)))
+                    .foregroundColor(TVAppHome.rowTitleColor(lightPage: tvAppLightPage, onArt: titleOnArt))
 
                 if showAddonName, let addonName = section.addonName, !addonName.isEmpty {
-                    Text(addonName)
-                        .font(.appFont(size: 16, weight: .semibold))
-                        .foregroundColor(SettingsAccent.color(for: theme))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(SettingsAccent.color(for: theme).opacity(0.18), in: Capsule())
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(SettingsAccent.color(for: theme).opacity(0.35), lineWidth: 1)
-                        )
+                    TVHomeRowAddonChip(name: addonName, theme: theme, lightPage: tvAppLightPage && !titleOnArt)
                 }
             }
 
@@ -1631,7 +1834,7 @@ struct TVHomeCatalogGridSection: View {
                         LazyHGrid(
                             rows: TVHomeGridLayout.horizontalGridRows(rowCount: gridRows, showsLabels: posterLabels, scale: cardSizeScale),
                             alignment: .top,
-                            spacing: TVHomeGridLayout.itemSpacing
+                            spacing: itemSpacing
                         ) {
                             ForEach(previewItems, id: \.homeTitleIdentity) { posterCard(for: $0) }
                         }
@@ -1666,7 +1869,8 @@ struct TVHomeCatalogGridSection: View {
                 .onChange(of: initialFocusCardKey) { _, _ in restoreHorizontalFocus(using: proxy) }
             }
         }
-        .padding(.horizontal, TVHomeGridLayout.horizontalPadding)
+        // TV App's row starts at the safe area's edge, as the Apple TV app's does.
+        .padding(.horizontal, isTVApp ? 0 : TVHomeGridLayout.horizontalPadding)
         .defaultFocusIfAvailable(externalFocus, defaultFocusCardKey)
     }
 }
@@ -2001,20 +2205,51 @@ struct TVHomeCatalogBrowseView: View {
 }
 
 enum TVCollectionFolderCardLayout {
-    static func cardHeight(layoutMode: String, scale: CGFloat = 1.0) -> CGFloat {
-        round((layoutMode == "Compact" ? 255 : 315) * scale)
+    /// `shape` matters only in TV App, where each shape has a height of its own. In the other
+    /// layouts every card in a row is as tall as a poster.
+    static func cardHeight(
+        layoutMode: String,
+        scale: CGFloat = 1.0,
+        shape: CollectionTileShape = .poster,
+        continueRow: Bool = false
+    ) -> CGFloat {
+        if TVAppHome.isActive(layoutMode) {
+            return round(TVAppHome.cardSize(shape, continueRow: continueRow).height * scale)
+        }
+        return round((layoutMode == "Compact" ? 255 : 315) * scale)
     }
 
     /// The full height a poster strip occupies: the (scaled) card, its optional label block, and
     /// the strip's vertical padding. One definition shared by every home strip and the
     /// off-screen row-height estimates, so a card's box and its placeholder can't drift apart.
-    static func stripHeight(layoutMode: String, scale: CGFloat = 1.0, showsLabels: Bool) -> CGFloat {
-        cardHeight(layoutMode: layoutMode, scale: scale)
+    static func stripHeight(
+        layoutMode: String,
+        scale: CGFloat = 1.0,
+        showsLabels: Bool,
+        shape: CollectionTileShape = .poster,
+        continueRow: Bool = false
+    ) -> CGFloat {
+        cardHeight(layoutMode: layoutMode, scale: scale, shape: shape, continueRow: continueRow)
             + (showsLabels ? 48 : 0)
-            + TVHomeLayout.stripVerticalPadding * 2
+            + TVHomeLayout.stripVerticalPadding
+            + stripBottomPadding(layoutMode: layoutMode)
     }
 
-    static func cardWidth(shape: CollectionTileShape, layoutMode: String, scale: CGFloat = 1.0) -> CGFloat {
+    /// The room under a strip's cards. TV App's focused card grows about 8 pt at the bottom and
+    /// casts a shadow about 19 pt further, which a folder row's clip would cut in a straight line.
+    static func stripBottomPadding(layoutMode: String) -> CGFloat {
+        TVAppHome.isActive(layoutMode) ? 36 : TVHomeLayout.stripVerticalPadding
+    }
+
+    static func cardWidth(
+        shape: CollectionTileShape,
+        layoutMode: String,
+        scale: CGFloat = 1.0,
+        continueRow: Bool = false
+    ) -> CGFloat {
+        if TVAppHome.isActive(layoutMode) {
+            return round(TVAppHome.cardSize(shape, continueRow: continueRow).width * scale)
+        }
         let height = cardHeight(layoutMode: layoutMode, scale: scale)
         switch shape {
         case .poster:
@@ -2027,7 +2262,8 @@ enum TVCollectionFolderCardLayout {
     }
 
     static func rowSpacing(layoutMode: String) -> CGFloat {
-        layoutMode == "Compact" ? 22 : 28
+        if TVAppHome.isActive(layoutMode) { return TVAppHome.cardSpacing }
+        return layoutMode == "Compact" ? 22 : 28
     }
 
     static func scrollOffset(
@@ -2079,6 +2315,13 @@ struct TVCollectionFolderRow: View {
     @AppStorage(SettingsKey.smoothFocus) private var smoothFocus = true
     @AppStorage(SettingsKey.focusHighlighter) private var focusHighlighter = false
     @AppStorage(SettingsKey.fastNavigation) private var fastNavigation = false
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
+    @Environment(\.tvAppRowTitleOnArt) private var titleOnArt
+
+    /// TV App's cards start at the safe area's edge, as the Apple TV app's do.
+    private var rowLeading: CGFloat {
+        TVAppHome.isActive(homeLayout) ? 0 : TVLayout.rowLeading
+    }
 
     private var cardFocusBinding: FocusState<String?>.Binding? {
         ownsCardFocus ? $ownCardFocus : externalFocus
@@ -2134,7 +2377,21 @@ struct TVCollectionFolderRow: View {
     private var cardSizeScale: CGFloat { AppCardStyle.cardSizeScale(for: cardSizeRaw) }
 
     private var stripHeight: CGFloat {
-        TVCollectionFolderCardLayout.stripHeight(layoutMode: homeLayout, scale: cardSizeScale, showsLabels: showsAnyLabels)
+        TVCollectionFolderCardLayout.stripHeight(
+            layoutMode: homeLayout,
+            scale: cardSizeScale,
+            showsLabels: showsAnyLabels,
+            shape: tallestShape
+        )
+    }
+
+    /// The shape of the row's tallest card, which sets the strip's height. It matters only in
+    /// TV App, where shapes differ in height.
+    private var tallestShape: CollectionTileShape {
+        guard TVAppHome.isActive(homeLayout) else { return .poster }
+        return folders.map(\.tileShape).max {
+            TVAppHome.cardSize($0).height < TVAppHome.cardSize($1).height
+        } ?? .poster
     }
 
     private var showsAnyLabels: Bool {
@@ -2202,9 +2459,9 @@ struct TVCollectionFolderRow: View {
             if showsSectionTitle {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(title)
-                        .font(.appFont(size: 30, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.leading, TVLayout.rowLeading)
+                        .font(.appFont(size: 30, weight: TVAppHome.rowTitleWeight(lightPage: tvAppLightPage)))
+                        .foregroundColor(TVAppHome.rowTitleColor(lightPage: tvAppLightPage, onArt: titleOnArt))
+                        .padding(.leading, rowLeading)
                         .offset(y: 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .zIndex(2)
@@ -2304,8 +2561,9 @@ struct TVCollectionFolderRow: View {
                 scale: cardSizeScale
             )
         )
-        .padding(.vertical, TVHomeLayout.stripVerticalPadding)
-        .offset(x: horizontalEdgeInset + TVLayout.rowLeading - scrollX)
+        .padding(.top, TVHomeLayout.stripVerticalPadding)
+        .padding(.bottom, TVCollectionFolderCardLayout.stripBottomPadding(layoutMode: rowHomeLayout))
+        .offset(x: horizontalEdgeInset + rowLeading - scrollX)
         .frame(
             width: stripWidth,
             height: stripHeight,
@@ -2387,6 +2645,7 @@ struct TVCollectionFolderCard: View {
     @FocusState private var isFocused: Bool
     @State private var didRequestInitialFocus = false
     @Environment(\.cardAppearance) private var cardAppearance
+    @Environment(\.tvAppLightPage) private var tvAppLightPage
     private var cardCornerRadiusSetting: String { cardAppearance.cardCornerRadius }
     private var cardSizeScale: CGFloat { cardAppearance.sizeScale }
 
@@ -2397,14 +2656,15 @@ struct TVCollectionFolderCard: View {
     }
 
     private var cardHeight: CGFloat {
-        TVCollectionFolderCardLayout.cardHeight(layoutMode: layoutMode, scale: cardSizeScale)
+        TVCollectionFolderCardLayout.cardHeight(layoutMode: layoutMode, scale: cardSizeScale, shape: folder.tileShape)
     }
 
     /// Keep the focusable surface aligned with the standard portrait column
     /// when a landscape folder is displayed. The artwork remains landscape,
     /// but tvOS should use the leading edge for vertical row matching.
     private var layoutWidth: CGFloat {
-        folder.tileShape == .landscape ? round((layoutMode == "Compact" ? 170 : 210) * cardSizeScale) : cardWidth
+        guard folder.tileShape == .landscape else { return cardWidth }
+        return TVCollectionFolderCardLayout.cardWidth(shape: .poster, layoutMode: layoutMode, scale: cardSizeScale)
     }
 
     private var totalCardHeight: CGFloat {
@@ -2470,17 +2730,20 @@ struct TVCollectionFolderCard: View {
     }
 
     private var focusedBorderColor: Color {
-        guard showFocus else { return .clear }
+        guard showFocus, !tvAppLightPage else { return .clear }
         return AppFocusOutline.color
     }
 
+    /// TV App draws no ring: the focused card grows instead.
     private var focusedBorderWidth: CGFloat {
-        showFocus ? (focusHighlighterEnabled ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width) : 0
+        guard showFocus, !tvAppLightPage else { return 0 }
+        return focusHighlighterEnabled ? AppFocusOutline.emphasizedWidth : AppFocusOutline.width
     }
 
-    // Only the focused card casts a shadow (see PosterCard).
-    private var shadowOpacity: Double { showFocus ? 0.5 : 0 }
-    private var shadowRadius: CGFloat { showFocus ? 16 : 0 }
+    // Only the focused card casts a shadow (see PosterCard). On TV App's light page
+    // `TVAppFocusLift` draws it instead.
+    private var shadowOpacity: Double { showFocus && !tvAppLightPage ? 0.5 : 0 }
+    private var shadowRadius: CGFloat { showFocus && !tvAppLightPage ? 16 : 0 }
 
     private var focusGifURLString: String? {
         folder.activeFocusGifURLString
@@ -2519,16 +2782,22 @@ struct TVCollectionFolderCard: View {
     private var cardContent: some View {
         VStack(alignment: .leading, spacing: 9) {
             artTile
+                .modifier(TVAppFocusLift(
+                    isFocused: showFocus,
+                    isActive: tvAppLightPage,
+                    animates: smoothFocusAnimations
+                ))
 
             if showPosterLabels && !folder.hideTitle {
+                let labelColor: Color = tvAppLightPage ? TVAppHome.text : .white
                 VStack(alignment: .leading, spacing: 3) {
                     Text(displayTitle)
                         .font(.system(size: 20, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.86))
+                        .foregroundColor(labelColor.opacity(0.86))
                         .lineLimit(1)
                     Text(subtitle)
                         .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(.white.opacity(0.45))
+                        .foregroundColor(labelColor.opacity(tvAppLightPage ? 0.6 : 0.45))
                         .lineLimit(1)
                 }
                 .frame(width: cardWidth, alignment: .leading)
@@ -2633,9 +2902,10 @@ struct TVCollectionFolderCard: View {
         .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius)
     }
 
+    /// Dark on TV App's light page, where a faint white cover would not show.
     private var emptyCoverFill: some View {
         Rectangle()
-            .fill(Color.white.opacity(0.07))
+            .fill(tvAppLightPage ? TVAppHome.text.opacity(0.1) : Color.white.opacity(0.07))
     }
 
     @ViewBuilder
@@ -2646,7 +2916,7 @@ struct TVCollectionFolderCard: View {
         } else {
             Image(systemName: "folder")
                 .font(.system(size: 40))
-                .foregroundColor(.white.opacity(0.25))
+                .foregroundColor(tvAppLightPage ? TVAppHome.text.opacity(0.35) : .white.opacity(0.25))
         }
     }
 }
@@ -2685,6 +2955,28 @@ private struct DissolveFrameReporter: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// A repeatable random order: the same seed gives the same shuffle.
+struct TVHomeSeededGenerator: RandomNumberGenerator {
+    private var state: UInt64
+    init(seed: UInt64) { state = seed == 0 ? 0x9E3779B97F4A7C15 : seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+        z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+        return z ^ (z >> 31)
+    }
+}
+
+extension String {
+    /// FNV-1a: stable across launches, unlike `hashValue`.
+    var hashValueStable: UInt64 {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return hash
     }
 }
 

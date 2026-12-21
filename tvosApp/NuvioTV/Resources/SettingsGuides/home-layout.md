@@ -6,7 +6,7 @@ Where: Settings › Layout & Discovery. How Home, the details page, search and C
 
 ![Settings › Layout › Home Layout › Layout](images/layout-discovery-home-layout-layout.jpg)
 
-- [Layout](setting:tvos_layout_layout) (default Modern; choices Modern, Grid View, Compact): Modern and Compact show catalogs as rows; Grid View shows each catalog as a poster grid.
+- [Layout](setting:tvos_layout_layout) (default Modern; choices Modern, Grid View, Compact, TV App): Modern and Compact show catalogs as rows; Grid View shows each catalog as a poster grid; TV App opens on a full-screen hero above one row per catalog on a light page, like the Apple TV app's Home.
 - [Grid Rows](setting:tvos_layout_grid_rows) (default 3, 1–10, Grid View only): rows of posters per catalog.
 - [Grid Items Per Row](setting:tvos_layout_grid_items_per_row) (default 7; 4–20, or See All to page through the whole catalog; Grid View only).
 - [Hero Section](setting:tvos_layout_hero) (on): featured artwork above the rows. [Fullscreen Hero Backdrop](setting:layout_fullscreen_hero_backdrop) (on): the hero backdrop fills the screen.

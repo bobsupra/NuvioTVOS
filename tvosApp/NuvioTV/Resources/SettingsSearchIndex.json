@@ -953,12 +953,14 @@
     "home screen",
     "grid view",
     "modern",
-    "compact"
+    "compact",
+    "tv app",
+    "apple tv"
    ],
    "kind": "option",
    "pages": [],
-   "subtitle": "tvos_layout_layout_subtitle",
-   "subtitleText": "Modern and Compact use rows; Grid View shows each catalog in a poster grid",
+   "subtitle": "tvos_layout_layout_subtitle_tv_app",
+   "subtitleText": "Modern and Compact use rows; Grid View shows each catalog in a poster grid; TV App opens on a full-screen hero above one row per catalog, like the Apple TV app",
    "title": "tvos_layout_layout",
    "titleText": "Layout",
    "valueDefault": "Modern",
