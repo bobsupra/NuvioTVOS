@@ -10426,6 +10426,19 @@ struct TVHomeView: View {
                             backdropBleed: heroBleed,
                             appleLayout: isTVApp,
                             holdsPage: gridHeroHoldsPage,
+                            shouldAllowUpwardEntry: {
+                                guard isTVApp else { return true }
+                                return TVGridHeroUpwardEntry.allowsUpwardEntry(
+                                    focusedSectionID: focusedSectionId,
+                                    in: sections
+                                )
+                            },
+                            onBlockedUpwardEntry: isTVApp ? {
+                                handleBlockedGridHeroUpwardEntry(
+                                    sections: sections,
+                                    using: verticalScrollProxy
+                                )
+                            } : nil,
                             onFocusChange: { isFocused in
                                 isGridHeroFocused = isFocused
                                 if isFocused {
@@ -10483,6 +10496,7 @@ struct TVHomeView: View {
                                 suppressFocusAnimations: suppressReturnFocusAnimations,
                                 onInitialFocusRequested: { didRequestInitialCardFocus = true },
                                 onFocus: { folder in
+                                    focusWork.upwardFocusTask?.cancel()
                                     recordFocusTransition()
                                     let cardKey = TVHomeCardIdentity.folderKey(rowID: section.id, folder: folder)
                                     acknowledgeNativeProfileCardFocus(cardKey)
@@ -10537,6 +10551,7 @@ struct TVHomeView: View {
                                 suppressFocusAnimations: suppressReturnFocusAnimations,
                                 onInitialFocusRequested: { didRequestInitialCardFocus = true },
                                 onFocus: { meta in
+                                    focusWork.upwardFocusTask?.cancel()
                                     recordFocusTransition()
                                     let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
                                     acknowledgeNativeProfileCardFocus(cardKey)
@@ -10617,6 +10632,7 @@ struct TVHomeView: View {
                                 showAddonName: catalogAddonNames,
                                 onInitialFocusRequested: { didRequestInitialCardFocus = true },
                                 onFocus: { meta in
+                                    focusWork.upwardFocusTask?.cancel()
                                     let cardKey = TVHomeCardIdentity.key(rowID: section.id, item: meta)
                                     acknowledgeNativeProfileCardFocus(cardKey)
                                     acknowledgeNativeOverlayFocusRestore(for: cardKey)
@@ -10646,6 +10662,7 @@ struct TVHomeView: View {
                                 onLongPress: onLongPressCard,
                                 onRefreshCatalog: { refreshHomeSection(sectionId: section.id) },
                                 onSeeAllFocus: {
+                                    focusWork.upwardFocusTask?.cancel()
                                     let cardKey = "\(section.id)\u{1}\(TVHomeGridLayout.seeAllID)"
                                     acknowledgeNativeProfileCardFocus(cardKey)
                                     focusedRowIndex = index
@@ -12331,6 +12348,122 @@ struct TVHomeView: View {
             store.lastFocusedCardID = targetCardKey
             setFocusedCardID(targetCardKey)
         }
+    }
+
+    /// Blocks a rapid Up press in TV App from leaping over unbuilt `LazyVStack` rows straight to
+    /// the always-mounted hero slideshow, stepping to the previous content row instead.
+    private func handleBlockedGridHeroUpwardEntry(
+        sections: [TVHomeSection],
+        using proxy: ScrollViewProxy
+    ) {
+        guard TVAppHome.isActive(homeLayout),
+              isActive,
+              !isFullScreenOverlayPresented,
+              !isGridHeroFocused,
+              focusWork.restoringOverlayCardID == nil,
+              let currentSectionID = focusedSectionId,
+              let previousIndex = TVGridHeroUpwardEntry.previousRowIndex(
+                from: currentSectionID,
+                in: sections
+              )
+        else { return }
+
+        let expectedCardID = focusedCardID
+        focusWork.upwardFocusTask?.cancel()
+        focusWork.upwardFocusTask = Task { @MainActor in
+            defer { self.focusWork.upwardFocusTask = nil }
+            await Task.yield()
+            guard !Task.isCancelled,
+                  self.isActive,
+                  !self.isFullScreenOverlayPresented,
+                  !self.isGridHeroFocused,
+                  self.focusWork.restoringOverlayCardID == nil,
+                  self.focusedSectionId == currentSectionID,
+                  self.focusedCardID == expectedCardID
+            else { return }
+
+            await self.moveFocusToPreviousGridRow(
+                to: previousIndex,
+                expectedCardID: expectedCardID,
+                in: sections,
+                using: proxy
+            )
+        }
+    }
+
+    private func moveFocusToPreviousGridRow(
+        to previousIndex: Int,
+        expectedCardID: String?,
+        in sections: [TVHomeSection],
+        using proxy: ScrollViewProxy
+    ) async {
+        guard sections.indices.contains(previousIndex) else { return }
+        let previousSection = sections[previousIndex]
+        let savedIndex = rowScrollStore.index(for: previousSection.id)
+
+        let targetCardKey: String?
+        if !previousSection.collectionFolders.isEmpty {
+            let folderIndex = min(max(savedIndex, 0), previousSection.collectionFolders.count - 1)
+            let folder = previousSection.collectionFolders[folderIndex]
+            targetCardKey = TVHomeCardIdentity.folderKey(
+                rowID: previousSection.id,
+                folder: folder
+            )
+            settleFolderFocus(folder, in: previousSection.id)
+        } else if !previousSection.items.isEmpty {
+            let isGridCatalog = isGridLayout
+                && previousSection.collectionFolders.isEmpty
+                && previousSection.id != TVHomeSection.continueWatchingId
+                && previousSection.id != TVHomeSection.upcomingId
+                && previousSection.id != TVHomeSection.calendarTodayId
+            let itemLimit = isGridCatalog
+                ? min(
+                    previousSection.items.count,
+                    TVHomeGridLayout.previewItemCount(rows: gridRows, itemsPerRow: gridItemsPerRow)
+                )
+                : previousSection.items.count
+            guard itemLimit > 0 else { return }
+            let itemIndex = min(max(savedIndex, 0), itemLimit - 1)
+            let item = previousSection.items[itemIndex]
+            targetCardKey = TVHomeCardIdentity.key(
+                rowID: previousSection.id,
+                item: item
+            )
+            settleCatalogFocus(on: item, in: previousSection.id)
+        } else {
+            targetCardKey = nil
+        }
+
+        focusedSectionId = previousSection.id
+        focusedRowIndex = previousIndex
+        recordFocusTransition()
+
+        let animation = (isFastScrolling || fastNavigation)
+            ? TVHomeLayout.fastVerticalScrollAnimation
+            : TVHomeLayout.verticalScrollAnimation
+        scrollGridPage(
+            proxy,
+            to: previousSection.id,
+            anchor: gridFocusedRowAnchor,
+            animation: animation
+        )
+
+        guard let targetCardKey else { return }
+        store.lastFocusedCardID = targetCardKey
+        setFocusedCardID(targetCardKey)
+
+        // If `previousSection` had been dropped by `LazyVStack`, its card may not exist yet
+        // on the frame `scrollTo` is issued; retry once after layout catches up.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        guard !Task.isCancelled,
+              self.isActive,
+              !self.isFullScreenOverlayPresented,
+              !self.isGridHeroFocused,
+              self.focusWork.restoringOverlayCardID == nil,
+              self.focusedSectionId == previousSection.id,
+              self.focusedCardID == expectedCardID || self.focusedCardID == nil
+        else { return }
+        self.setFocusedCardID(targetCardKey)
     }
 
     private func isHomeRowMaterialized(at index: Int, id: String) -> Bool {
@@ -19847,22 +19980,30 @@ private struct GridHeroActionFocusBoundary<Content: View>: UIViewControllerRepre
     private let content: Content
     private let shouldConsumeArrow: (GridHeroArrow) -> Bool
     private let onArrowPress: (GridHeroArrow) -> Void
+    private let shouldAllowUpwardEntry: () -> Bool
+    private let onBlockedUpwardEntry: (() -> Void)?
 
     init(
         shouldConsumeArrow: @escaping (GridHeroArrow) -> Bool,
         onArrowPress: @escaping (GridHeroArrow) -> Void,
+        shouldAllowUpwardEntry: @escaping () -> Bool = { true },
+        onBlockedUpwardEntry: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.content = content()
         self.shouldConsumeArrow = shouldConsumeArrow
         self.onArrowPress = onArrowPress
+        self.shouldAllowUpwardEntry = shouldAllowUpwardEntry
+        self.onBlockedUpwardEntry = onBlockedUpwardEntry
     }
 
     func makeUIViewController(context: Context) -> GridHeroActionHostingController<Content> {
         GridHeroActionHostingController(
             rootView: content,
             shouldConsumeArrow: shouldConsumeArrow,
-            onArrowPress: onArrowPress
+            onArrowPress: onArrowPress,
+            shouldAllowUpwardEntry: shouldAllowUpwardEntry,
+            onBlockedUpwardEntry: onBlockedUpwardEntry
         )
     }
 
@@ -19873,7 +20014,9 @@ private struct GridHeroActionFocusBoundary<Content: View>: UIViewControllerRepre
         controller.update(
             rootView: content,
             shouldConsumeArrow: shouldConsumeArrow,
-            onArrowPress: onArrowPress
+            onArrowPress: onArrowPress,
+            shouldAllowUpwardEntry: shouldAllowUpwardEntry,
+            onBlockedUpwardEntry: onBlockedUpwardEntry
         )
     }
 
@@ -19892,6 +20035,8 @@ private struct GridHeroActionFocusBoundary<Content: View>: UIViewControllerRepre
 private final class GridHeroActionHostingController<Content: View>: UIHostingController<Content>, UIGestureRecognizerDelegate {
     private var shouldConsumeArrow: (GridHeroArrow) -> Bool
     private var onArrowPress: (GridHeroArrow) -> Void
+    private var shouldAllowUpwardEntry: () -> Bool
+    private var onBlockedUpwardEntry: (() -> Void)?
     private var consumingArrowPress: GridHeroArrow?
     private let directionalPressTarget = GridHeroDirectionalPressTarget()
     private var leftEdgePressRecognizer: UITapGestureRecognizer?
@@ -19900,10 +20045,14 @@ private final class GridHeroActionHostingController<Content: View>: UIHostingCon
     init(
         rootView: Content,
         shouldConsumeArrow: @escaping (GridHeroArrow) -> Bool,
-        onArrowPress: @escaping (GridHeroArrow) -> Void
+        onArrowPress: @escaping (GridHeroArrow) -> Void,
+        shouldAllowUpwardEntry: @escaping () -> Bool = { true },
+        onBlockedUpwardEntry: (() -> Void)? = nil
     ) {
         self.shouldConsumeArrow = shouldConsumeArrow
         self.onArrowPress = onArrowPress
+        self.shouldAllowUpwardEntry = shouldAllowUpwardEntry
+        self.onBlockedUpwardEntry = onBlockedUpwardEntry
         super.init(rootView: rootView)
     }
 
@@ -19930,10 +20079,14 @@ private final class GridHeroActionHostingController<Content: View>: UIHostingCon
     func update(
         rootView: Content,
         shouldConsumeArrow: @escaping (GridHeroArrow) -> Bool,
-        onArrowPress: @escaping (GridHeroArrow) -> Void
+        onArrowPress: @escaping (GridHeroArrow) -> Void,
+        shouldAllowUpwardEntry: @escaping () -> Bool = { true },
+        onBlockedUpwardEntry: (() -> Void)? = nil
     ) {
         self.shouldConsumeArrow = shouldConsumeArrow
         self.onArrowPress = onArrowPress
+        self.shouldAllowUpwardEntry = shouldAllowUpwardEntry
+        self.onBlockedUpwardEntry = onBlockedUpwardEntry
         self.rootView = rootView
     }
 
@@ -19949,6 +20102,11 @@ private final class GridHeroActionHostingController<Content: View>: UIHostingCon
         let isLeftExit = context.focusHeading.contains(.left)
         let isRightExit = context.focusHeading.contains(.right) && shouldConsumeArrow(.right)
         if (isLeftExit || isRightExit), previousIsHosted, !nextIsHosted {
+            return false
+        }
+        let isUpwardEntry = context.focusHeading.contains(.up) && !previousIsHosted && nextIsHosted
+        if isUpwardEntry, !shouldAllowUpwardEntry() {
+            onBlockedUpwardEntry?()
             return false
         }
         return super.shouldUpdateFocus(in: context)
@@ -20221,6 +20379,8 @@ private struct TVGridHeroSlideshowView: View {
     /// Home changes it with the animation of the page scroll it goes with, so the art's edge
     /// and the dots move with the page.
     var holdsPage: Bool = true
+    var shouldAllowUpwardEntry: () -> Bool = { true }
+    var onBlockedUpwardEntry: (() -> Void)? = nil
     var onFocusChange: ((Bool) -> Void)? = nil
     let onSelect: (NuvioMeta) -> Void
 
@@ -20863,7 +21023,9 @@ private struct TVGridHeroSlideshowView: View {
                         setIndex((index + 1) % items.count)
                         focusedTarget = .next
                     }
-                }
+                },
+                shouldAllowUpwardEntry: shouldAllowUpwardEntry,
+                onBlockedUpwardEntry: onBlockedUpwardEntry
             ) {
                 heroActionButtons(item, playTarget: currentPlayTarget)
             }
