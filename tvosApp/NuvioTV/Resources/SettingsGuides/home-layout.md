@@ -6,17 +6,17 @@ Where: Settings › Layout & Discovery. How Home, the details page, search and C
 
 ![Settings › Layout › Home Layout › Layout](images/layout-discovery-home-layout-layout.jpg)
 
-- [Layout](setting:tvos_layout_layout) (default Modern; choices Modern, Grid View, Compact, TV App): Modern and Compact show catalogs as rows; Grid View shows each catalog as a poster grid; TV App opens on a full-screen hero above one row per catalog on a light page, like the Apple TV app's Home.
+- [Layout](setting:tvos_layout_layout) (default Default; choices Compact, Default, Poster Grid, TV App): Default and Compact show catalogs as rows under a hero that follows the focused title; Poster Grid opens on a slideshow hero and shows each catalog as a poster grid; TV App opens on a full-screen hero above one row per catalog, like the Apple TV app's Home.
 - [Page Appearance](setting:tvos_layout_tv_app_page) (default Light; choices Light, Dark, System; TV App only): the page under TV App's rows. Light is the Apple TV app's light page, Dark is Nuvio's own background, and System follows tvOS's appearance.
-- [Grid Rows](setting:tvos_layout_grid_rows) (default 3, 1–10, Grid View only): rows of posters per catalog.
-- [Grid Items Per Row](setting:tvos_layout_grid_items_per_row) (default 7; 4–20, or See All to page through the whole catalog; Grid View only).
+- [Grid Rows](setting:tvos_layout_grid_rows) (default 3, 1–10, Poster Grid only): rows of posters per catalog.
+- [Grid Items Per Row](setting:tvos_layout_grid_items_per_row) (default 7; 4–20, or See All to page through the whole catalog; Poster Grid only).
 - [Hero Section](setting:tvos_layout_hero) (on): featured artwork above the rows. [Fullscreen Hero Backdrop](setting:layout_fullscreen_hero_backdrop) (on): the hero backdrop fills the screen.
 - [Hero Ratings](setting:tvos_layout_hero_ratings) (on): ratings in the hero, from the providers turned on in Rating Providers & Order (see the metadata guide).
 - [Ambient Mode](setting:layout_ambient_mode) (off): after a minute without the remote on Home, a slideshow of backdrops from your catalogs. The Apple TV screensaver still starts at its usual time.
 - [Continue Watching Labels](setting:tvos_layout_continue_labels) (default always): when episode, time-left and next-up labels appear on cards.
 - [Poster Labels](setting:tvos_layout_poster_labels) (off): titles under poster cards.
 - [Catalog Add-on Names](setting:tvos_layout_catalog_addon_names) (on): the add-on's name beside each catalog's title.
-- [Landscape Posters](setting:layout_landscape_posters) (off): landscape cards instead of portrait in the Modern layout.
+- [Landscape Posters](setting:layout_landscape_posters) (off): landscape cards instead of portrait in the Default layout.
 
 ## Focused Poster
 

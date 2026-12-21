@@ -7798,6 +7798,11 @@ private final class TVHomeFocusWork {
     /// built while the profile gate was up went on reporting card focus to the gate after it
     /// had lifted, each move writing Home's state and so redrawing Home.
     var isProfileFocusPendingNow = false
+    /// When Home first appeared, for the launch cover's wait for the hero's titles.
+    var startupHeroWaitStart: ContinuousClock.Instant?
+    /// The card that took Home's first focus behind the launch cover, until another card or
+    /// the hero has focus (`TVHomeStartupFocus.movesToLateHero`).
+    var startupFirstFocusCard: String?
     struct VisibleSectionsSignature: Equatable {
         let cwVisible: Bool
         let cwPlaceholder: Bool
@@ -8980,6 +8985,8 @@ struct TVHomeView: View {
     @State private var browsingSection: TVHomeSection?
     @State private var browsePresentationGeneration = 0
     @State private var gridHeroIndex = 0
+    /// The launch cover has waited `TVHomeStartupFocus.heroWaitLimit` for the hero's titles.
+    @State private var heroStartupWaitExpired = false
     @State private var didRequestInitialGridHeroFocus = false
     /// The Grid hero owns its own focus state, so `focusedCardID` goes nil while
     /// it is focused. Home still holds focus then, and arming the focus restore
@@ -9992,6 +9999,31 @@ struct TVHomeView: View {
         }
         .onChange(of: profileGateReadiness) { _, _ in
             reportProfileGateReadiness()
+        }
+        // The hero's titles came after the launch cover lifted on a card: the hero takes
+        // focus while nothing has been pressed (`TVHomeStartupFocus.movesToLateHero`).
+        .onChange(of: profileGateStartupFocusTarget == .gridHero) { _, heroIsTarget in
+            guard heroIsTarget, let start = focusWork.startupHeroWaitStart else { return }
+            guard TVHomeStartupFocus.movesToLateHero(
+                coverLifted: !isProfileFocusPending,
+                firstFocusCard: focusWork.startupFirstFocusCard,
+                focusedCard: currentFocusedCardID,
+                homeInFront: isActive && !isFullScreenOverlayPresented,
+                sinceHomeAppeared: ContinuousClock.now - start
+            ) else { return }
+            TVHomeDebugTrace.log("home.startupFocus late hero takes focus")
+            focusWork.startupFirstFocusCard = nil
+            gridHeroFocusRequestGeneration &+= 1
+        }
+        // The launch cover waits this long for the hero's titles, then Home opens on a card.
+        // Counted from the first time Home appears, so a restart of this task doesn't start
+        // the wait again.
+        .task {
+            let start = focusWork.startupHeroWaitStart ?? .now
+            focusWork.startupHeroWaitStart = start
+            let remaining = TVHomeStartupFocus.heroWaitLimit - (ContinuousClock.now - start)
+            if remaining > .zero { try? await Task.sleep(for: remaining) }
+            if !Task.isCancelled, !heroStartupWaitExpired { heroStartupWaitExpired = true }
         }
         .onChange(of: isProfileFocusPending, initial: true) { _, pending in
             focusWork.isProfileFocusPendingNow = pending
@@ -11504,6 +11536,20 @@ struct TVHomeView: View {
         return nil
     }
 
+    /// The hero's titles are on their way with the catalogs, so the launch cover waits for
+    /// them (`TVHomeStartupFocus`).
+    private var startupFocusWaitsForHero: Bool {
+        guard homeLayout == "Grid View", heroEnabled else { return false }
+        let loadSettled = store.isLoaded(for: contentIdentity)
+            || profileGateFailedLoadIdentity == contentIdentity
+        return TVHomeStartupFocus.waitsForHero(
+            heroShown: true,
+            heroHasTitles: !gridHeroItems.isEmpty,
+            heroTitlesPending: !loadSettled,
+            waitExpired: heroStartupWaitExpired
+        )
+    }
+
     private var profileGateStartupFocusTarget: TVHomeProfileFocusTarget? {
         if isGridLayout, heroEnabled, !gridHeroItems.isEmpty {
             return .gridHero
@@ -11558,6 +11604,11 @@ struct TVHomeView: View {
                     targetSignature: target.signature
                 )
             }
+            // A card has focus, but the hero's titles are on their way: the launch cover stays
+            // until they come and the hero takes focus, or the wait runs out.
+            if startupFocusWaitsForHero {
+                return .waiting(hasFocusableContent: true, targetSignature: target.signature)
+            }
             return .ready(
                 targetSignature: target.signature,
                 storeLoaded: store.isLoaded(for: contentIdentity)
@@ -11578,7 +11629,7 @@ struct TVHomeView: View {
         "\(isStartupSidebarFocusHandoffPending)|\(isProfileFocusPending)|\(isActive)|\(profileGateGeneration)|\(contentIdentity.profileId)|"
             + "\(contentIdentity.catalogRevision)|\(store.isLoaded(for: contentIdentity))|"
             + "\(profileGateFailedLoadIdentity == contentIdentity)|\(isLoading)|"
-            + "\(profileGateStartupFocusTarget?.signature ?? "none")|\(isFullScreenOverlayPresented)"
+            + "\(profileGateStartupFocusTarget?.signature ?? "none")|\(isFullScreenOverlayPresented)|\(startupFocusWaitsForHero)"
     }
 
     private func reportProfileGateReadiness() {
@@ -11597,7 +11648,12 @@ struct TVHomeView: View {
         if gridHeroHoldsPage, TVAppHome.isActive(homeLayout) {
             setGridHeroHoldsPage(false)
         }
+        // Another card has focus now: a press moved it, so a late hero leaves it alone.
+        if let first = focusWork.startupFirstFocusCard, first != cardKey {
+            focusWork.startupFirstFocusCard = nil
+        }
         guard isProfileFocusPending, focusWork.isProfileFocusPendingNow else { return }
+        focusWork.startupFirstFocusCard = cardKey
         didNativeFocusGridHero = false
         nativeProfileFocusedCardKey = cardKey
         TVHomeDebugTrace.log("home.profileGate.nativeCardFocus key=\(cardKey) target=\(profileGateStartupFocusTarget?.signature ?? "none")")
@@ -17820,6 +17876,47 @@ struct TVHomeMainCatalogLoadKey: Hashable {
     let catalogInputSignature: String
     let tmdbSettingsKey: String
     let isGridLayout: Bool
+}
+
+/// Home's first focus at launch, in Grid View with the hero on.
+///
+/// The hero is the first target, but only once it has titles. Continue Watching is read from
+/// the device and is ready first; the hero's titles come with the catalogs from the network.
+/// The launch cover lifted as soon as a card had focus, so whether Home opened on the hero or
+/// on Continue Watching depended on which came first that time.
+enum TVHomeStartupFocus {
+    /// How long the launch cover waits for the hero's titles before Home opens on a card.
+    static let heroWaitLimit: Duration = .seconds(2)
+
+    /// Home holds its first focus for the hero: the hero is shown, has no titles yet, and its
+    /// titles are being fetched. Not once the wait has run out, so a slow or failed fetch
+    /// leaves Home on a card as before.
+    static func waitsForHero(
+        heroShown: Bool,
+        heroHasTitles: Bool,
+        heroTitlesPending: Bool,
+        waitExpired: Bool
+    ) -> Bool {
+        heroShown && !heroHasTitles && heroTitlesPending && !waitExpired
+    }
+
+    /// How long after Home appears a hero that comes late still takes focus.
+    static let lateHeroLimit: Duration = .seconds(8)
+
+    /// The hero's titles came after the launch cover lifted on a card. The hero takes focus
+    /// then, as it would have behind the cover, but only while nothing has been pressed: the
+    /// card that took the first focus still has it, Home is in front, and it is still soon
+    /// after launch.
+    static func movesToLateHero(
+        coverLifted: Bool,
+        firstFocusCard: String?,
+        focusedCard: String?,
+        homeInFront: Bool,
+        sinceHomeAppeared: Duration
+    ) -> Bool {
+        guard coverLifted, homeInFront, let firstFocusCard else { return false }
+        return focusedCard == firstFocusCard && sinceHomeAppeared <= lateHeroLimit
+    }
 }
 
 enum TVProfileGateReadiness: Equatable {
