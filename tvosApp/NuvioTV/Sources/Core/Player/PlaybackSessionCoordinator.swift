@@ -872,6 +872,8 @@ final class PlaybackSessionCoordinator: ObservableObject {
     private func selectBackend(_ kind: PlayerBackendKind, toast: String?, pauseOutgoing: Bool) {
         if pauseOutgoing, activeBackend != kind {
             activeEngine.pausePlayback()
+            // A paused Aether session keeps publishing its Now Playing card over MPV's.
+            if activeBackend == .aether { aetherController?.destroyPlayer() }
         }
         activeBackend = kind
         statusToast = toast
