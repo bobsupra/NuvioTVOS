@@ -642,6 +642,47 @@ struct AudioShiftTracker: Equatable {
     }
 }
 
+/// Keeps the voice estimate from jumping. It can line up with music, or with another episode's
+/// lines, and still come out sure (+46.5 s ×0.959 on one opening), but such a fit doesn't last. So a
+/// move past `aloneLimit` from where the subtitle is, or a rate change, is taken only once it has
+/// kept coming for `holdFor` of newly heard audio. Smaller corrections are taken at once.
+///
+/// Replayed over 540 listens to 11 episodes, sure but wrong moves went from 51 to 0; a right move
+/// of 20 to 45 s comes about a minute later.
+struct AudioJumpGuard: Equatable {
+    static let aloneLimit = 3.0
+    static let holdFor = 60.0
+    static let agreeWithin = 0.5
+
+    /// The big move seen first, and how much audio had been heard by then.
+    private(set) var waiting: AudioSyncEstimate?
+    private var heardAtFirst = 0.0
+
+    static func isJump(_ estimate: AudioSyncEstimate, from current: Double) -> Bool {
+        abs(estimate.scale - 1.0) > 0.0005 || abs(estimate.shift - current) > aloneLimit
+    }
+
+    /// Whether a sure estimate may be taken now. `heard` is all the audio heard so far, in seconds.
+    mutating func allows(_ estimate: AudioSyncEstimate, from current: Double, heard: Double) -> Bool {
+        guard Self.isJump(estimate, from: current) else {
+            waiting = nil
+            return true
+        }
+        guard !estimate.isProvisional else { return false }
+        guard let waiting,
+              abs(waiting.shift - estimate.shift) <= Self.agreeWithin,
+              abs(waiting.scale - estimate.scale) <= 0.0005 else {
+            waiting = estimate
+            heardAtFirst = heard
+            return false
+        }
+        return heard - heardAtFirst >= Self.holdFor
+    }
+
+    /// How long the waiting move has held.
+    func held(at heard: Double) -> Double { waiting == nil ? 0 : max(0, heard - heardAtFirst) }
+}
+
 enum AudioSyncGap {
     /// Whether the delay can change at `time` without a line jumping: none is on screen with the
     /// old delay or the new one, and none is due within `lead`.

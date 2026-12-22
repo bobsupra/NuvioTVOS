@@ -154,6 +154,39 @@ final class AudioSubtitleSyncTests: XCTestCase {
         XCTAssertEqual(tracker.take(estimate(5.125)), .apply(5.0625))
     }
 
+    /// On one episode's opening the voice estimate was sure of +46.5 s ×0.959, all wrong: a move
+    /// that big has to hold for a minute of heard audio, a small one doesn't.
+    func testABigMoveHasToHoldForAMinute() {
+        func voice(_ shift: Double, scale: Double = 1, provisional: Bool = false) -> AudioSyncEstimate {
+            AudioSyncEstimate(shift: shift, standout: 18.7, rival: 0.66, halvesApart: 0.16,
+                              lines: 13, heard: 60, speech: 0.19, scale: scale, isProvisional: provisional)
+        }
+        // Small corrections pass at once, measured from where the subtitle is now.
+        var quick = AudioJumpGuard()
+        XCTAssertTrue(quick.allows(voice(0.31), from: 0, heard: 40))
+        XCTAssertTrue(quick.allows(voice(-2.5, provisional: true), from: 0, heard: 25))
+        XCTAssertTrue(quick.allows(voice(6.2), from: 4, heard: 50))
+        XCTAssertNil(quick.waiting)
+
+        // The opening's fit is gone before the minute is over.
+        var opening = AudioJumpGuard()
+        XCTAssertFalse(opening.allows(voice(46.52, scale: 0.959), from: 0, heard: 60))
+        XCTAssertFalse(opening.allows(voice(46.50, scale: 0.959), from: 0, heard: 90))
+        XCTAssertEqual(opening.held(at: 90), 30)
+        XCTAssertTrue(opening.allows(voice(0.29), from: 0, heard: 110))
+        XCTAssertFalse(opening.allows(voice(46.52, scale: 0.959), from: 0, heard: 125), "it starts over")
+
+        // A right one stays and is taken; another shift or rate starts the minute again.
+        var moved = AudioJumpGuard()
+        XCTAssertFalse(moved.allows(voice(20, provisional: true), from: 0, heard: 30))
+        XCTAssertFalse(moved.allows(voice(20), from: 0, heard: 41))
+        XCTAssertFalse(moved.allows(voice(20.4), from: 0, heard: 100))
+        XCTAssertTrue(moved.allows(voice(20.1), from: 0, heard: 101))
+        XCTAssertFalse(moved.allows(voice(21), from: 0, heard: 104))
+        XCTAssertFalse(moved.allows(voice(0.2, scale: 25 / 23.976), from: 0, heard: 170))
+        XCTAssertTrue(moved.allows(voice(0.2, scale: 25 / 23.976), from: 0, heard: 230))
+    }
+
     func testTheDelayChangesWithoutALineOnScreen() {
         let shown: [ClosedRange<Double>] = [10...12, 14...15]
         XCTAssertTrue(AudioSyncGap.isClear(at: 13, shown: shown, from: 0, to: 0))

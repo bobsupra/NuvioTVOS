@@ -119,6 +119,7 @@ final class AudioSyncRun {
     var lines: [ClosedRange<Double>] = []
     var shown: [ClosedRange<Double>] = []
     var tracker = AudioShiftTracker()
+    var jumpGuard = AudioJumpGuard()
     /// The delay as Sync by Audio left it: anything else means it was changed by hand.
     var expectedDelayMs: Int
     var pending: Double?
@@ -461,7 +462,10 @@ extension PlayerViewModel {
             }
             return
         }
-        takeAudioEstimate(estimate, run: run)
+        takeAudioEstimate(
+            estimate,
+            run: run,
+            heard: Double(totalHeardFrames) / Double(AudioSubtitleSync.framesPerSecond))
     }
 
     private func audioSyncStopReason(_ run: AudioSyncRun) -> String? {
@@ -475,9 +479,16 @@ extension PlayerViewModel {
         return nil
     }
 
-    private func takeAudioEstimate(_ estimate: AudioSyncEstimate, run: AudioSyncRun) {
+    private func takeAudioEstimate(_ estimate: AudioSyncEstimate, run: AudioSyncRun, heard: Double) {
         audioSyncStatus?.last = estimate
         audioSyncStatus?.estimates += 1
+        if estimate.isSure,
+           !run.jumpGuard.allows(estimate, from: run.tracker.applied ?? Double(run.expectedDelayMs) / 1000, heard: heard) {
+            audioSyncStatus?.note = String(
+                format: "Fits at %+.1f s (×%.3f); checking that it holds (%.0f of %.0f s)",
+                estimate.shift, estimate.scale, run.jumpGuard.held(at: heard), AudioJumpGuard.holdFor)
+            return
+        }
         let needsRetimeCopy = abs(estimate.shift) > AudioSubtitleSync.maxDelay || abs(estimate.scale - 1.0) > 0.0005
         if estimate.isSure, needsRetimeCopy {
             // Apply shifts beyond ±30 s or FPS rate changes via a retimed copy (preserving ASS/VTT styling).
