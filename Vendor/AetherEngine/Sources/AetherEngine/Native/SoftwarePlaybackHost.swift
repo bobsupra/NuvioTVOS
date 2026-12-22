@@ -2983,6 +2983,8 @@ final class SoftwarePlaybackHost {
         keyframeLedger.requireKeyframe()
     }
 
+    var keepsAudioRunningWhilePaused: Bool { audioOutput?.keepsAudioRunningWhilePaused ?? false }
+
     #if DEBUG
     /// Tests drive the recovery through the same entry the renderers use, without a session that has
     /// decoded a frame.
@@ -3026,7 +3028,6 @@ final class SoftwarePlaybackHost {
     var layerFramesForTesting: Int { renderer.acceptedFrameCount }
     var framesDecodedForTesting: Int { framesEnqueued }
     var audioOutputForTesting: AudioOutput? { audioOutput }
-    var keepsAudioRunningWhilePaused: Bool { audioOutput?.keepsAudioRunningWhilePaused ?? false }
     /// A session the system has invalidated and whose rebuild is owed, as `handleVideoSessionLost()` leaves it.
     func setVideoSessionRecoveryOwedForTesting() { videoSessionRecoveryOwed = true }
     func keyframeWhileSessionLostForTesting() { handleKeyframeWhileSessionLost() }
