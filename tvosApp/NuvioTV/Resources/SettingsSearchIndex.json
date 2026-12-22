@@ -5261,6 +5261,17 @@
   },
   {
    "category": "Playback",
+   "group": "tvos_settings_subtitle_autosync_title",
+   "groupText": "AutoSubSync",
+   "kind": "toggle",
+   "leaf": "pbSubs",
+   "pages": [],
+   "section": "Subtitles",
+   "title": "tvos_settings_subtitle_autosync_cohere_speech",
+   "titleText": "Sync by Non-English Audio"
+  },
+  {
+   "category": "Playback",
    "keywords": [
     "transport controls",
     "osd",

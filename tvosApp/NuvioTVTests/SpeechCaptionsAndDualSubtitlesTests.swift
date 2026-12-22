@@ -723,7 +723,7 @@ final class SpeechCaptionsAndDualSubtitlesTests: XCTestCase {
         let task = Task {
             await SpeechWordRecognizer.runPipeline(
                 audio: stream,
-                windowConfig: SpeechWindowConfig(window: 30, context: 2.5, step: 25),
+                windowConfig: SpeechWordRecognizer.cohereWindow,
                 transcribeCut: { cut, sampleRate in
                     await recorder.recordCompleted(cut.keeps)
                     // The 30 s window holds the skipped 0.256 s as silence.

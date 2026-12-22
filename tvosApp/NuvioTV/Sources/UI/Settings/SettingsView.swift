@@ -868,6 +868,9 @@ enum SettingsKey {
     static let subtitleAutoSync = "nuvio.tv.settings.playback.subtitleAutoSync"
     /// Automatically fall back to Sync by Audio when AutoSubSync can't find a reference or match.
     static let subtitleAutoSyncAudioFallback = "nuvio.tv.settings.playback.subtitleAutoSyncAudioFallback"
+    /// Downloads the Cohere speech model so Sync by Audio can time speech in the languages it
+    /// hears (Japanese, Korean, Chinese, Spanish…), English staying with Parakeet.
+    static let subtitleAutoSyncCohereSpeech = "nuvio.tv.settings.playback.subtitleAutoSyncCohereSpeech"
     /// Corrections up to this many milliseconds keep the subtitle's own timing.
     static let subtitleAutoSyncToleranceMs = "nuvio.tv.settings.playback.subtitleAutoSyncToleranceMs"
     /// On-device English speech-to-text subtitles when English audio has no English dialogue track.
@@ -983,7 +986,7 @@ enum SettingsKey {
         externalPlayerForwardSubtitles, assOverrideMode,
         playerShowPiP, playerShowEpisodes, playerShowSources, playerShowSubtitles, playerShowAudio, playerShowSpeed, playerShowEngineSwitch, playerShowCurrentTime, playerShowFinishTime, playerShowParentalGuide, shuffleAllSeries, playerButtonOrder, seekPreviewEnabled, seekPreviewBeyondBuffer, seekrApiKey, seekrEnabled, showLoadingStatus,
         timelineOpeningColor, timelineEndingColor, timelineSegmentsEnabled, timelineSnapEnabled,
-        subtitleAutoSync, subtitleAutoSyncAudioFallback, subtitleAutoSyncToleranceMs,
+        subtitleAutoSync, subtitleAutoSyncAudioFallback, subtitleAutoSyncCohereSpeech, subtitleAutoSyncToleranceMs,
         generatedSubtitlesFallback, generatedSubtitlesModelQuality, secondarySubtitlePosition,
         audioDelayPersistEnabled, persistentAudioDelayMs, audioDelayPerDeviceEnabled, audioDelayPerDeviceMap,
         sceneFeatureEnabled, sceneTabOrder, sceneTabDisabled,
@@ -17074,6 +17077,8 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.timelineSegmentsEnabled) private var timelineSegmentsEnabled = false
     @AppStorage(SettingsKey.subtitleAutoSync) private var subtitleAutoSync = false
     @AppStorage(SettingsKey.subtitleAutoSyncAudioFallback) private var subtitleAutoSyncAudioFallback = false
+    @AppStorage(SettingsKey.subtitleAutoSyncCohereSpeech) private var subtitleAutoSyncCohereSpeech = false
+    @ObservedObject private var cohereSpeechModel = CohereSpeechModelStore.shared
     @AppStorage(SettingsKey.subtitleAutoSyncToleranceMs) private var subtitleAutoSyncToleranceMs = 0
     @State private var seekrKeyCheck: SeekrKeyCheck = .unchecked
     @State private var seekrKeyCheckTask: Task<Void, Never>?
@@ -17440,6 +17445,27 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
                 .disabled(!subtitleAutoSync)
+                .settingsLeaf(.pbSubs, section: "Subtitles")
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_subtitle_autosync_cohere_speech", fallback: "Sync by Non-English Audio"),
+                    subtitle: subtitleAutoSyncCohereSpeech && cohereSpeechModel.state != .absent
+                        ? cohereSpeechModel.statusText
+                        : L10n.format(
+                            "tvos_settings_subtitle_autosync_cohere_speech_subtitle",
+                            fallback: "Hears speech in Japanese, Korean, French and other languages (AetherEngine only). %@ download, deleted when turned off. May need more memory than older Apple TVs have.",
+                            CohereSpeechModelStore.approxDownloadSizeLabel),
+                    isOn: Binding(
+                        get: { subtitleAutoSyncCohereSpeech },
+                        set: { newValue in
+                            subtitleAutoSyncCohereSpeech = newValue
+                            if !newValue {
+                                CohereSpeechModelStore.shared.removeModel()
+                            }
+                        }
+                    ),
+                    accentColor: accentColor
+                )
                 .settingsLeaf(.pbSubs, section: "Subtitles")
             }
             .settingsPlaces([SettingsPlace(.pbSubs, "Subtitles")])

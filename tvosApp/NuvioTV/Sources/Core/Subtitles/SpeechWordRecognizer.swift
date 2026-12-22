@@ -1,8 +1,10 @@
 import AetherEngine
 import AVFoundation
 import Combine
+import CoreML
 import FluidAudio
 import Foundation
+import os
 
 // MARK: - Model
 
@@ -199,6 +201,205 @@ final class SpeechModelStore: ObservableObject {
     /// Uses `loadLocal` rather than `load` so FluidAudio does not fetch an extra 115 MB CTC model.
     nonisolated static func load(quality: SpeechModelQuality) async -> AsrModels? {
         try? AsrModels.loadLocal(from: cacheDirectory(for: quality), version: quality.asrVersion)
+    }
+}
+
+// MARK: - Cohere Speech Model (Sync by Non-English Audio)
+
+/// Cohere Transcribe 2.0 Nano (Cohere Labs, Apache-2.0; Core ML INT8 conversion by
+/// FluidInference), for Sync by Audio on audio in the languages it hears other than English
+/// (`CohereSpeechLanguage`). It is downloaded into Caches/SpeechModels only when
+/// Settings › Playback › AutoSubSync › Sync by Non-English Audio is on, apart from the
+/// English model of Generated Subtitles.
+@MainActor
+final class CohereSpeechModelStore: ObservableObject {
+    static let shared = CohereSpeechModelStore()
+    nonisolated static let repo: Repo = .cohereTranscribe2NanoCoreml
+    static let approxDownloadSizeLabel = "~510 MB"
+
+    @Published private(set) var state: SpeechModelStore.State
+    private var download: Task<Void, Never>?
+
+    nonisolated static var cacheRoot: URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return caches.appendingPathComponent("SpeechModels", isDirectory: true)
+    }
+
+    /// Where `ModelHub` puts the model: `cacheRoot/<repo folder>`.
+    nonisolated static var modelDirectory: URL {
+        cacheRoot.appendingPathComponent(repo.folderName, isDirectory: true)
+    }
+
+    nonisolated static var modelsExist: Bool {
+        ModelNames.CohereTranscribe.requiredModelsNanoWithWordTimestamps.allSatisfy {
+            FileManager.default.fileExists(atPath: modelDirectory.appendingPathComponent($0).path)
+        }
+    }
+
+    private init() {
+        state = Self.modelsExist ? .ready : .absent
+    }
+
+    static var isWanted: Bool {
+        ProfileSettings.current.bool(forKey: SettingsKey.subtitleAutoSyncCohereSpeech)
+    }
+
+    var statusText: String {
+        switch state {
+        case .absent:
+            return L10n.format("player_generated_subs_download_sized", fallback: "Downloads %@", Self.approxDownloadSizeLabel)
+        case .downloading(let fraction):
+            return L10n.format("player_generated_subs_downloading", fallback: "Downloading %d%%", Int((fraction * 100).rounded()))
+        case .ready:
+            return L10n.string("tvos_settings_speech_model_ready", fallback: "Ready")
+        case .failed:
+            return L10n.string("tvos_settings_speech_model_failed", fallback: "Failed")
+        }
+    }
+
+    /// Ensure the model is on disk. Safe to call repeatedly.
+    func prepare() {
+        if Self.modelsExist {
+            state = .ready
+            return
+        }
+        guard download == nil else { return }
+        state = .downloading(0)
+        download = Task {
+            let report: @Sendable (Double) -> Void = { fraction in
+                Task { @MainActor in
+                    let store = CohereSpeechModelStore.shared
+                    if case .downloading = store.state {
+                        store.state = .downloading(fraction)
+                    }
+                }
+            }
+            do {
+                try await ModelHub.download(Self.repo, to: Self.cacheRoot) { progress in
+                    report(progress.fractionCompleted)
+                }
+                guard !Task.isCancelled else { return }
+                state = Self.modelsExist ? .ready : .failed
+            } catch {
+                guard !Task.isCancelled else { return }
+                print("[CohereSpeechModelStore] Download failed: \(error.localizedDescription)")
+                state = .failed
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { return }
+                download = nil
+                if Self.isWanted {
+                    prepare()
+                }
+                return
+            }
+            download = nil
+        }
+    }
+
+    /// Stops a download in progress; a model already on disk stays.
+    func cancelDownload() {
+        download?.cancel()
+        download = nil
+        if case .downloading = state {
+            state = .absent
+        }
+    }
+
+    /// Stops a download and deletes the model, giving its space back (the setting turned off).
+    func removeModel() {
+        cancelDownload()
+        try? FileManager.default.removeItem(at: Self.modelDirectory)
+        state = .absent
+    }
+
+    nonisolated static func load() async -> CoherePipeline.LoadedModels? {
+        let directory = modelDirectory
+        do {
+            return try await CoherePipeline.loadModels(
+                encoderDir: directory,
+                decoderDir: directory,
+                vocabDir: directory,
+                model: .transcribe2Nano,
+                // All on the CPU. On an Apple TV 4K (A15) the Neural Engine hears half a minute in
+                // 0.7 s against 1.2 s, but holds about 550 MB more and takes a minute to get
+                // ready the first time against 6 s. Subtitles line up the same.
+                encoderComputeUnits: .cpuOnly,
+                decoderComputeUnits: .cpuOnly,
+                wordTimestamps: true,
+                // FluidAudio puts the word timestamp heads on the GPU by default, and Core ML's
+                // GPU compile of them aborts the app on tvOS 27.3 (MPSGraphPackage assertion).
+                alignmentComputeUnits: .cpuOnly
+            )
+        } catch {
+            print("[CohereSpeechModelStore] Load failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+}
+
+/// Which audio Cohere hears for Sync by Audio: the languages Cohere Transcribe 2.0 Nano knows,
+/// English left to Parakeet (word anchors and the English bridge).
+enum CohereSpeechLanguage {
+    static let heard: [CohereAsrConfig.Language] = CohereAsrConfig.Language.allCases.filter { $0 != .english }
+
+    /// The language the first label that names one of `heard` names (a code such as `kor` or
+    /// `zh`, or a name such as "Korean"); nil when none does.
+    static func language(of labels: [String]) -> CohereAsrConfig.Language? {
+        for label in labels {
+            let text = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if let match = heard.first(where: { SubtitleLanguagePreferences.matches(text, target: $0.englishName) }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    /// The language Cohere hears in an audio track: the one its label or name gives, or the
+    /// title's own language when neither gives one. nil for English and languages not in `heard`.
+    static func inAudio(
+        language: String,
+        languageName: String,
+        trackName: String,
+        titleLanguage: String?
+    ) -> CohereAsrConfig.Language? {
+        switch AudioSyncLanguageRouter.classify(language: language, languageName: languageName, name: trackName) {
+        case .english:
+            return nil
+        case .ultraEuropean(let code), .otherNonEnglish(let code):
+            return self.language(of: [language, code])
+        case .unknown:
+            return self.language(of: [titleLanguage ?? ""])
+        }
+    }
+}
+
+/// Keeps Cohere from taking the app's last memory: tvOS closes an app that runs out of it, and
+/// older Apple TVs have less. Without Cohere, Sync by Audio goes on by voice alone.
+nonisolated enum CohereMemoryGuard {
+    /// Free memory asked for before the model is loaded. During playback on an Apple TV 4K (3rd
+    /// generation) the app's free memory fell by up to 500 MB while Cohere listened, the video's
+    /// own ups and downs included; the rest is `neededToGoOnMB`.
+    static let neededToLoadMB = 750
+    /// With less than this left, the model is let go while it listens.
+    static let neededToGoOnMB = 250
+
+    /// How much more tvOS lets the app use, 0 once it is over its limit; nil in the simulator,
+    /// which sets none.
+    static var freeMB: Int? {
+        #if targetEnvironment(simulator)
+        return nil
+        #else
+        return Int(os_proc_available_memory() / 1_048_576)
+        #endif
+    }
+
+    static func canLoad(freeMB: Int?) -> Bool {
+        freeMB.map { $0 >= neededToLoadMB } ?? true
+    }
+
+    static func canGoOn(freeMB: Int?) -> Bool {
+        freeMB.map { $0 >= neededToGoOnMB } ?? true
     }
 }
 
@@ -400,6 +601,69 @@ nonisolated enum SpeechWordRecognizer {
             onWords: onWords
         )
         await asr.cleanup()
+    }
+
+    /// Audio cut for Cohere Transcribe 2.0 Nano: half-minute windows hear whole sentences,
+    /// which its word timing needs; 2.5 s each side is context only.
+    static let cohereWindow = SpeechWindowConfig(window: 30.0, context: 2.5, step: 25.0)
+
+    /// Transcribe `audio` spoken in `language` with Cohere Transcribe 2.0 Nano, handing each
+    /// window's kept words to `onWords` as `run` does.
+    static func runCohere(
+        models: CoherePipeline.LoadedModels,
+        language: CohereAsrConfig.Language,
+        audio: AsyncStream<AudioTapBuffer>,
+        control: SpeechRecognitionControl? = nil,
+        onWords: @escaping @Sendable ([SpokenWord], ClosedRange<Double>, [SpokenWord]?, UInt64) async -> Void
+    ) async {
+        let pipeline = CoherePipeline()
+        await runPipeline(
+            audio: audio,
+            windowConfig: cohereWindow,
+            control: control,
+            transcribeCut: { cut, sampleRate in
+                guard !Task.isCancelled,
+                      let samples = resampledTo16k(cut.samples, sampleRate: sampleRate),
+                      !Task.isCancelled else { return nil }
+                guard let result = try? await pipeline.transcribeLong(
+                    audio: samples,
+                    models: models,
+                    language: language,
+                    skipSilentWindows: true
+                ), !Task.isCancelled else { return nil }
+                let words: [SpokenWord] = (result.wordTimings ?? []).compactMap { timing in
+                    guard timing.word.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+                    let start = cut.start + timing.startTime
+                    return SpokenWord(
+                        text: timing.word,
+                        start: start,
+                        end: max(start, cut.start + timing.endTime),
+                        confidence: 1
+                    )
+                }
+                let hasLeftContext = cut.keeps.lowerBound > cut.start + 0.05
+                let leftContext: [SpokenWord]? = hasLeftContext
+                    ? words.filter { ($0.start + $0.end) / 2 <= cut.keeps.lowerBound }
+                    : nil
+                let kept = words.filter {
+                    SpokenWordAlignment.owns(midpoint: ($0.start + $0.end) / 2, in: cut.keeps)
+                }
+                return RecognizedSpeechWindow(words: kept, leftContext: leftContext)
+            },
+            onWords: onWords
+        )
+    }
+
+    /// Mono samples at `sampleRate` as the 16 kHz mono Cohere expects.
+    static func resampledTo16k(_ samples: [Float], sampleRate: Double) -> [Float]? {
+        if sampleRate == 16_000 { return samples }
+        guard !samples.isEmpty,
+              let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = pcm.floatChannelData?[0] else { return nil }
+        pcm.frameLength = pcm.frameCapacity
+        samples.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: $0.count) }
+        return try? AudioConverter().resampleBuffer(pcm)
     }
 
     static func runPipeline(
