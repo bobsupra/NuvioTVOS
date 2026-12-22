@@ -4477,4 +4477,24 @@ final class TVGridHeroUpwardEntryTests: XCTestCase {
         XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: nil, in: sections))
         XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "missing", in: sections))
     }
+
+    func testUsesCatalogRowInGridRespectsShapesOnlyInTVApp() {
+        // Card rows always use TVCatalogRow in both Grid View and TV App.
+        for layout in ["Grid View", TVAppHome.layout] {
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.continueWatchingId, effectiveTileShape: .poster, homeLayout: layout))
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.upcomingId, effectiveTileShape: .poster, homeLayout: layout))
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.calendarTodayId, effectiveTileShape: .poster, homeLayout: layout))
+        }
+
+        // TV App uses TVCatalogRow for landscape, square, and Live TV rows, leaving portrait rows on the grid section.
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
+
+        // Grid View remains unchanged.
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: "Grid View"))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: "Grid View"))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .landscape, homeLayout: "Grid View"))
+    }
 }

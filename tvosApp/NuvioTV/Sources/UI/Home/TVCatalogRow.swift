@@ -24,6 +24,24 @@ enum TVHomeLayout {
     static func effectiveGridItemsPerRow(_ stored: Int, layout: String) -> Int {
         showsOneRowPerCatalog(layout) ? TVHomeGridLayout.seeAllItemsPerRow : stored
     }
+    /// Whether `homeGrid` renders `section` with `TVCatalogRow` (respecting its tile shape)
+    /// instead of the portrait `TVHomeCatalogGridSection`.
+    /// Only **TV App** extends this beyond Continue Watching, Upcoming and Today so non-portrait
+    /// catalogs (such as landscape Live TV rows or when Landscape Posters is enabled) match
+    /// Modern Home; **Grid View** keeps its existing behavior.
+    static func usesCatalogRowInGrid(
+        sectionID: String,
+        effectiveTileShape: CollectionTileShape,
+        homeLayout: String
+    ) -> Bool {
+        if sectionID == TVHomeSection.continueWatchingId
+            || sectionID == TVHomeSection.upcomingId
+            || sectionID == TVHomeSection.calendarTodayId {
+            return true
+        }
+        guard TVAppHome.isActive(homeLayout) else { return false }
+        return effectiveTileShape != .poster || sectionID == TVHomeSection.iptvLiveHomeId
+    }
     static let sectionSpacing: CGFloat = 28
     /// Keep the first catalog heading close to the hero description.
     static let heroBottomPadding: CGFloat = 20
