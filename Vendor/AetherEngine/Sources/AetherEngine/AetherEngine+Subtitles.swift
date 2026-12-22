@@ -376,9 +376,38 @@ extension AetherEngine {
         }
     }
 
+    /// Nuvio: a seek has landed. On the 500 ms beat alone the first tick came up to half a second
+    /// later, and each one that found the harvest still reading cost another beat, so a landing among
+    /// lines not delivered yet showed no subtitles for up to 1.9 s. Ticks quickly until the drain has
+    /// reached the picture.
+    func catchUpSubtitlesAfterLanding() {
+        subtitleLandingCatchUpTask?.cancel()
+        guard !subtitleDrainTargets.isEmpty else { return }
+        subtitleLandingCatchUpTask = Task { [weak self] in
+            for _ in 0..<Self.subtitleLandingMaxTicks {
+                guard let self, !Task.isCancelled else { return }
+                if self.subtitleDrainTickInFlight == nil {
+                    self.requestSubtitleDrainTick()
+                    if self.subtitleDrainTickInFlight == nil, self.subtitleDrainReachedPicture { return }
+                }
+                try? await Task.sleep(nanoseconds: Self.subtitleLandingTickNanoseconds)
+            }
+        }
+    }
+
+    /// Nuvio: whether every channel has decoded up to the picture.
+    private var subtitleDrainReachedPicture: Bool {
+        subtitleDrainTargets.keys.allSatisfy { channel in
+            guard let last = subtitleDrainCursors[channel]?.lastDecodedPts else { return false }
+            return last >= sourceTime
+        }
+    }
+
     func stopSubtitleDrainer(reason: SubtitleDrainStopReason) {
         subtitleDrainerTask?.cancel()
         subtitleDrainerTask = nil
+        subtitleLandingCatchUpTask?.cancel()
+        subtitleLandingCatchUpTask = nil
         subtitleDrainTickInFlight = nil   // AE#628: its batch lands on a stale serial and is dropped
         subtitleDrainTickRequested = false
         subtitleDrainTickSerial &+= 1
