@@ -141,6 +141,11 @@ struct CalendarService: Sendable {
                     continue
                 }
                 guard let key = found.followKeys[item.id] else { continue }
+                var item = item
+                if let title = found.titles[item.id] {
+                    item.name = CalendarText.readableLibraryTitle(item.name) ?? title.name
+                    item.posterURL = item.posterURL ?? title.posterURL
+                }
                 if isManualFollow {
                     manualFollowKeys.insert(key)
                     if manualFollowItems[key] == nil { manualFollowItems[key] = item }
