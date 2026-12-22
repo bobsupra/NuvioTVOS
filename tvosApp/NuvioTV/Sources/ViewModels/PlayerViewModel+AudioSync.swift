@@ -146,6 +146,8 @@ final class AudioSyncRun {
     var asrTargetCues: [SubtitleTimingCue]?
     var asrIsBridged = false
     var asrUsesLiveGeneratedBridge = false
+    /// All the audio heard when the speech model started, in seconds.
+    var asrHeardFrom: Double?
     var consumer: Task<Void, Never>?
     var control: Task<Void, Never>?
     var nextEstimateAt: TimeInterval = 0
@@ -442,6 +444,13 @@ extension PlayerViewModel {
         }
         run.lastEstimateHeardFrames = totalHeardFrames
         run.lastEstimatePlayhead = clock
+        // A subtitle the speech model can't match won't match later either: don't keep it loaded.
+        if run.asrSubscription != nil {
+            let heard = Double(totalHeardFrames) / Double(AudioSubtitleSync.framesPerSecond)
+            let from = run.asrHeardFrom ?? heard
+            run.asrHeardFrom = from
+            if heard - from >= AudioSubtitleSync.speechGiveUpAfter { stopAudioSyncASR(run) }
+        }
         let reading = await run.listener.estimate(around: clock, lines: run.lines)
         guard audioSyncRun === run else { return }
         audioSyncStatus?.heard = reading.heard
@@ -807,6 +816,11 @@ extension PlayerViewModel {
             if reuseGeneratedWords {
                 return
             }
+            // The voice may have set the shift while the English subtitle was being read.
+            guard run.tracker.applied == nil else {
+                self.stopAudioSyncASR(run)
+                return
+            }
             let control = SpeechRecognitionControl()
             run.asrControl = control
             self.sceneAudioTapBroker.updateEngine(self.aetherController?.engine)
@@ -943,6 +957,9 @@ extension PlayerViewModel {
         run.expectedDelayMs = ms
         run.pending = nil
         run.tracker.didApply(shift, provisional: isProvisional)
+        // Heard words only count until a shift is applied: let the speech model go, whichever of
+        // the two found it, instead of transcribing the rest of the video for nothing.
+        stopAudioSyncASR(run)
         if !isProvisional, run.lockedAt == nil {
             run.lockedAt = ProcessInfo.processInfo.systemUptime
         }

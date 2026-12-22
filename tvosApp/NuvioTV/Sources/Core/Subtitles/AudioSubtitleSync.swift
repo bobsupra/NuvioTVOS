@@ -35,6 +35,9 @@ enum AudioSubtitleSync {
     static let followEvery = 8.0
     static let unmatchedTimeout = 300.0
     static let unmatchedSearchEvery = 15.0
+    /// Audio the speech model hears without a match before it is let go. Speech lines up within
+    /// minutes or not at all: over 432 listens to 11 episodes, the last match came after 396 s.
+    static let speechGiveUpAfter = 600.0
     /// After this long locked, analyze 1 minute in 3 to reduce CPU/heat.
     static let dutyCycleAfter = 600.0
     static let dutyWindow = 60.0
