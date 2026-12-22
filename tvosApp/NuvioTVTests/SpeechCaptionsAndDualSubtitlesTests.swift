@@ -698,6 +698,22 @@ final class SpeechCaptionsAndDualSubtitlesTests: XCTestCase {
         XCTAssertTrue(delivered.allSatisfy { $0.1.lowerBound >= 200 })
     }
 
+    /// Parakeet hears English only: "English (Generated)" isn't offered on audio labelled otherwise.
+    func testGeneratedEnglishNeedsAudioThatCanBeEnglish() {
+        func track(_ language: String, _ name: String = "") -> AudioTrack {
+            AudioTrack(id: "1", name: "Audio", language: language, isSelected: true, languageName: name)
+        }
+        XCTAssertTrue(PlayerViewModel.canBeEnglish(track("eng")))
+        XCTAssertTrue(PlayerViewModel.canBeEnglish(track("en-US")))
+        XCTAssertTrue(PlayerViewModel.canBeEnglish(track("", "English")))
+        XCTAssertTrue(PlayerViewModel.canBeEnglish(track("")), "no label: it may be English")
+        XCTAssertTrue(PlayerViewModel.canBeEnglish(track("und")))
+        XCTAssertTrue(PlayerViewModel.canBeEnglish(nil))
+        XCTAssertFalse(PlayerViewModel.canBeEnglish(track("ger")))
+        XCTAssertFalse(PlayerViewModel.canBeEnglish(track("jpn", "Japanese")))
+        XCTAssertFalse(PlayerViewModel.canBeEnglish(track("und", "German")))
+    }
+
     /// A FLAC track through the software decoder skips 0.256 s every 20.7 s. That gap is filled
     /// with silence, so a 30 s window still fills and its words keep their place.
     func testSpeechWordRecognizerBridgesAShortTimelineSkip() async {
