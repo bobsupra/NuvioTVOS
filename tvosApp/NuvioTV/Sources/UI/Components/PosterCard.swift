@@ -565,7 +565,9 @@ struct PosterCard: View {
                             .frame(
                                 maxWidth: .infinity,
                                 maxHeight: .infinity,
-                                alignment: effectiveLandscape ? .topTrailing : .top
+                                alignment: isTVAppBottomAirsBadge
+                                    ? .bottom
+                                    : (effectiveLandscape ? .topTrailing : .top)
                             )
                     }
                     if let origin = shownOrigin {
@@ -635,7 +637,9 @@ struct PosterCard: View {
         if shouldShowLandscapeOverlay && !usesLoadedCustomLandscapeArtwork {
             ZStack(alignment: .bottomLeading) {
                 if shouldShowLandscapeGradient {
-                    if liquidGlassCards {
+                    if isTVAppLayout && !reduceTransparency {
+                        tvAppLandscapeBottomBlur
+                    } else if liquidGlassCards {
                         LinearGradient(
                             stops: [
                                 .init(color: .clear, location: 0.0),
@@ -683,6 +687,33 @@ struct PosterCard: View {
                 }
             }
         }
+    }
+
+    /// Apple TV-style frosted bottom blur replacing the heavy black scrim on TV App landscape cards.
+    private var tvAppLandscapeBottomBlur: some View {
+        ZStack {
+            Rectangle()
+                .fill(.thinMaterial)
+                .environment(\.colorScheme, .dark)
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.18)],
+                startPoint: .init(x: 0.5, y: 0.55),
+                endPoint: .bottom
+            )
+        }
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black.opacity(0.32), location: 0.32),
+                    .init(color: .black.opacity(0.84), location: 0.68),
+                    .init(color: .black, location: 1.0)
+                ],
+                startPoint: .init(x: 0.5, y: 0.34),
+                endPoint: .bottom
+            )
+        )
+        .allowsHitTesting(false)
     }
 
     private var continueLandscapeSummary: some View {
@@ -742,42 +773,68 @@ struct PosterCard: View {
     @ViewBuilder
     private var continueBadge: some View {
         if showsContinueWatchingLabels, let continueBadgeDisplayText {
-            let badgeRadius = AppCardStyle.badgeCornerRadius(for: cardCornerRadiusSetting, base: 10)
-            Text(continueBadgeDisplayText)
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundColor(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background {
-                    if reduceTransparency {
-                        // Solid, so the poster doesn't show through: black under the fill.
-                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                            .fill(Color.black)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                                    .fill(continueBadgeFill)
-                            )
-                    } else if liquidGlassCards {
-                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                            .fill(continueBadgeFill.opacity(0.75))
-                            .modifier(
-                                LiquidGlassBadgeModifier(
-                                    cornerRadius: badgeRadius,
-                                    isFocused: showsBadgeGlass
+            if isTVAppBottomAirsBadge {
+                let scale = landscapeOverlayScale
+                Text(continueBadgeDisplayText)
+                    .font(.system(size: 19 * scale, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.9))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 18 * scale)
+                    .padding(.bottom, 14 * scale)
+            } else {
+                let badgeRadius = AppCardStyle.badgeCornerRadius(for: cardCornerRadiusSetting, base: 10)
+                Text(continueBadgeDisplayText)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background {
+                        if reduceTransparency {
+                            // Solid, so the poster doesn't show through: black under the fill.
+                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                .fill(Color.black)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                        .fill(continueBadgeFill)
                                 )
-                            )
-                    } else {
-                        RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
-                            .fill(continueBadgeFill)
+                        } else if liquidGlassCards {
+                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                .fill(continueBadgeFill.opacity(0.75))
+                                .modifier(
+                                    LiquidGlassBadgeModifier(
+                                        cornerRadius: badgeRadius,
+                                        isFocused: showsBadgeGlass
+                                    )
+                                )
+                        } else {
+                            RoundedRectangle(cornerRadius: badgeRadius, style: .continuous)
+                                .fill(continueBadgeFill)
+                        }
                     }
-                }
-                .padding(.top, continueBadgeTopInset)
-                .padding(.bottom, 16)
-                .padding(.horizontal, effectiveLandscape ? 16 : 8)
+                    .padding(.top, continueBadgeTopInset)
+                    .padding(.bottom, 16)
+                    .padding(.horizontal, effectiveLandscape ? 16 : 8)
+            }
         }
+    }
+
+    /// TV App places Upcoming `AIRS …` / `COMING SOON` labels centered at the bottom
+    /// over the frosted blur with no pill behind them.
+    private var isTVAppBottomAirsBadge: Bool {
+        guard isTVAppLayout, continueIsUpNext, effectiveLandscape else { return false }
+        let badge = (continueUpNextBadgeText ?? "").uppercased()
+        let airsPrefix = L10n.format("cw_badge_airs_date", fallback: "AIRS %@")
+            .replacingOccurrences(of: "%@", with: "")
+            .trimmingCharacters(in: .whitespaces)
+            .uppercased()
+        return badge.hasPrefix("AIRS ")
+            || badge == "COMING SOON"
+            || (!airsPrefix.isEmpty && badge.hasPrefix(airsPrefix))
     }
 
     /// Art from Settings → Custom Poster URL often has its own tags printed
@@ -811,6 +868,10 @@ struct PosterCard: View {
     private var continueBadgeDisplayText: String? {
         if continueIsUpNext { return continueUpNextBadgeText ?? "Next Up" }
         guard let continueRemainingText else { return nil }
+        if isTVAppLayout {
+            // TV App shows remaining time beside the progress bar and keeps S# E# in the bottom-left summary.
+            return continueProgress == nil ? continueRemainingText : nil
+        }
         if let continueEpisodeText {
             return "\(continueEpisodeText) • \(continueRemainingText)"
         }
@@ -844,21 +905,52 @@ struct PosterCard: View {
             let scale = landscapeOverlayScale
             let inset = 22 * scale
             let barHeight = 8 * scale
-            let width = max(0, cardWidth - inset * 2)
+            let showsRemainingBesideBar = isTVAppLayout
+                && showsContinueWatchingLabels
+                && continueRemainingText != nil
 
             VStack {
                 Spacer(minLength: 0)
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.38))
-                        .frame(width: width, height: barHeight)
+                if showsRemainingBesideBar, let continueRemainingText {
+                    HStack(alignment: .center, spacing: 10 * scale) {
+                        GeometryReader { barProxy in
+                            let barWidth = max(barHeight, barProxy.size.width)
+                            ZStack(alignment: .leading) {
+                                Capsule()
+                                    .fill(Color.white.opacity(0.38))
+                                    .frame(width: barWidth, height: barHeight)
 
-                    Capsule()
-                        .fill(Color.white)
-                        .frame(width: max(barHeight, width * progress), height: barHeight)
+                                Capsule()
+                                    .fill(Color.white)
+                                    .frame(width: max(barHeight, barWidth * progress), height: barHeight)
+                            }
+                            .frame(maxHeight: .infinity, alignment: .center)
+                        }
+                        .frame(height: 20 * scale)
+
+                        Text(continueRemainingText)
+                            .font(.system(size: 20 * scale, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundColor(.white.opacity(0.88))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, inset)
+                    .padding(.bottom, 14 * scale)
+                } else {
+                    let width = max(0, cardWidth - inset * 2)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.38))
+                            .frame(width: width, height: barHeight)
+
+                        Capsule()
+                            .fill(Color.white)
+                            .frame(width: max(barHeight, width * progress), height: barHeight)
+                    }
+                    .padding(.leading, inset)
+                    .padding(.bottom, 16 * scale)
                 }
-                .padding(.leading, inset)
-                .padding(.bottom, 16 * scale)
             }
             .frame(width: cardWidth, height: cardHeight, alignment: .bottomLeading)
         }
