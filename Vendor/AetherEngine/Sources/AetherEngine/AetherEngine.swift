@@ -405,6 +405,7 @@ public final class AetherEngine: ObservableObject {
         emitSeekEvent(id: open.id, origin: open.origin, outcome: outcome, target: open.target,
                       departure: open.departure)
         ticket = nil
+        if case .landed = outcome { catchUpSubtitlesAfterLanding() }
     }
 
     /// The give-up contract: the seek drops out of `isSeeking`, but it is still alive inside AVPlayer as
@@ -2101,6 +2102,9 @@ public final class AetherEngine: ObservableObject {
     /// drains from the source's own store under `SidecarBitmapSource.streamKey`.
     var sidecarBitmapSources: [SubtitleChannel: SidecarBitmapSource] = [:]
     var subtitleDrainerTask: Task<Void, Never>?
+    /// Nuvio: the ticks after a seek landed, until the drain has reached the picture
+    /// (`catchUpSubtitlesAfterLanding`).
+    var subtitleLandingCatchUpTask: Task<Void, Never>?
     /// AE#628: the drain tick whose decode is running off the MainActor, nil while none is. At most
     /// one at a time, because a channel's decoder is one AVCodecContext and the tick in flight owns
     /// it; a tick asked for meanwhile sets `subtitleDrainTickRequested` and runs when it lands.
@@ -2230,6 +2234,10 @@ public final class AetherEngine: ObservableObject {
         behindSeconds: subtitleDrainBackscanSeconds, aheadSeconds: nil)
     nonisolated static let subtitleDrainJumpThresholdSeconds: Double = 2.5
     nonisolated static let subtitleDrainTickNanoseconds: UInt64 = 500_000_000
+    /// Nuvio: the beat right after a seek landed, and how often it is kept before the normal one is
+    /// left to finish (3 s; past the end of the subtitles the drain never reaches the picture).
+    nonisolated static let subtitleLandingTickNanoseconds: UInt64 = 50_000_000
+    nonisolated static let subtitleLandingMaxTicks = 60
     /// #271: per-tick decode cap for the overlay drainer, extended to the next PTS boundary
     /// (`SubtitleOverlayDrainer.batchEnd`). The drain window is bounded in seconds of content, so on
     /// a dense typeset track one window is thousands of packets and the loop holds the main actor

@@ -12,6 +12,13 @@ the public-API contract.
 
 ### Nuvio Host Patches
 
+- **A landed seek asks for its subtitles at once (Nuvio host patch).** The drain loop ticks every
+  500 ms, so after a seek past the lines read ahead the first tick came up to half a second late,
+  and each tick that found the harvest still reading cost another one. Measured on real typeset ASS
+  with seeks of two to five minutes: no subtitles for 0.2 to 0.7 s after the landing. Now a landing
+  ticks every 50 ms until the drain has reached the picture, for at most 3 s
+  (`catchUpSubtitlesAfterLanding`): 0.08 s at most on AVPlayer, nothing missing on the software
+  route.
 - **A pump restart no longer forgets that the relaxed QoS class is too slow (AE#850 follow-up, Nuvio
   host patch).** The verdict "`.utility` produced below real time" was kept on the producer, and a
   seek or a revive builds a new producer. Each restart of a heavy session (TrueHD

@@ -3064,8 +3064,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         case secondary
     }
 
-    private lazy var assCoordinator = ASSRenderCoordinator(player: engine, channel: .primary)
-    private lazy var secondaryASSCoordinator = ASSRenderCoordinator(player: engine, channel: .secondary)
+    private let assItemFrameTimes = ASSItemFrameTimes()
+    private lazy var assCoordinator = ASSRenderCoordinator(
+        player: engine, channel: .primary, itemFrames: assItemFrameTimes
+    )
+    private lazy var secondaryASSCoordinator = ASSRenderCoordinator(
+        player: engine, channel: .secondary, itemFrames: assItemFrameTimes
+    )
     private var activeASSTrackID: Int?
     private var activeASSHeader: String?
     private var activeSecondaryASSTrackID: Int?
@@ -4702,13 +4707,17 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         subtitleOverlayState.assPresentationDrive = assCoordinator.presentationDrive
         subtitleOverlayState.secondaryASSPresentationDrive = secondaryASSCoordinator.presentationDrive
-        // The software route's frame times, so libass subtitles show with the frames they belong
-        // to (`ASSVideoTimedOutput`).
+        // The times of the video's frames on either route, so libass subtitles show with the frames
+        // they belong to (`ASSVideoTimedOutput`).
         let primaryDrive = assCoordinator.presentationDrive
         let secondaryDrive = secondaryASSCoordinator.presentationDrive
         resolvedEngine.setSoftwareVideoFrameTimeObserver { frame in
             primaryDrive.noteVideoFrame(presentation: frame.presentation, generation: frame.generation)
             secondaryDrive.noteVideoFrame(presentation: frame.presentation, generation: frame.generation)
+        }
+        let itemFrames = assItemFrameTimes
+        resolvedEngine.setNativeVideoFrameTimeObserver { frame in
+            itemFrames.note(source: frame.source, item: frame.item, epoch: frame.epoch)
         }
         assCoordinator.onRendererChanged = { [weak self] renderer in
             guard let self else { return }
