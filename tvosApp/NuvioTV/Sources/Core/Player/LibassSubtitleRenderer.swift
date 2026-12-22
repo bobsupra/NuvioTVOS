@@ -90,6 +90,11 @@ final class ASSGPUFrame: @unchecked Sendable {
         self.pool = pool
     }
 
+    /// The memory its mask pages take.
+    var byteCount: Int {
+        pages.reduce(0) { $0 + $1.width * $1.height }
+    }
+
     deinit {
         pool?.give(pages)
     }
@@ -132,6 +137,10 @@ struct ASSPixelRect: Hashable {
 /// process-wide state.
 final class LibassSubtitleRenderer: @unchecked Sendable {
     private static let libassLock = NSLock()
+    /// How much libass keeps of what it has drawn. With its own limit one renderer took 240 MB in a
+    /// scene of heavy signs at 4K, and 62 MB with this one, at the same speed: what moves is drawn
+    /// anew every frame anyway, and signs that stand still stayed as fast.
+    private static let bitmapCacheMegabytes: Int32 = 32
 
     private let queue = DispatchQueue(label: "nuvio.libass-subtitles", qos: .userInteractive)
 
@@ -209,6 +218,7 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
             // The same font setup as SwiftAssRenderer's FontConfig with the CoreText provider.
             ass_set_extract_fonts(library, 1)
             ass_set_fonts(renderer, nil, nil, Int32(ASS_FONTPROVIDER_CORETEXT.rawValue), nil, 1)
+            ass_set_cache_limits(renderer, 0, Self.bitmapCacheMegabytes)
             self.library = library
             self.renderer = renderer
         }
@@ -376,6 +386,20 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return completion(nil) }
             completion(self.frame(at: offset))
+        }
+    }
+
+    /// Draws the frame at `offset` (seconds) on the renderer's queue and hands it over there with the
+    /// seconds it took: for frames drawn ahead of the picture (`ASSFramesAhead`).
+    func drawFrame(at offset: TimeInterval, completion: @escaping (ASSFrameImage?, TimeInterval) -> Void) {
+        queue.async { [weak self] in
+            guard let self else { return completion(nil, 0) }
+            // One frame follows another here for as long as it plays, so the queue may not drain.
+            autoreleasepool {
+                let started = CACurrentMediaTime()
+                let image = self.frame(at: offset)
+                completion(image, CACurrentMediaTime() - started)
+            }
         }
     }
 

@@ -1,3 +1,4 @@
+import AetherEngine
 import AVFoundation
 import CoreMedia
 import CoreVideo
@@ -20,6 +21,8 @@ final class ASSPresentationDrive: @unchecked Sendable {
         let shift: Double
         /// The display lead within `shift` (`ASSRenderCoordinator.videoDisplayLead`).
         let lead: Double
+        /// The subtitle delay within `shift`.
+        let delay: Double
         let epoch: Int
 
         /// The subtitle time of a video frame's time: the frame's time less the subtitle delay
@@ -33,11 +36,22 @@ final class ASSPresentationDrive: @unchecked Sendable {
         }
     }
 
-    /// The software route's clock, which its video layer shows frames by (`ASSVideoTimedOutput`).
+    /// The clock the video shows its frames by, which the subtitle layer follows too
+    /// (`ASSVideoTimedOutput`), and where the times of those frames come from.
     struct VideoClock {
+        enum Frames: Equatable {
+            /// The software route's, as it hands them to its video layer (`noteVideoFrame`).
+            case software
+            /// AVPlayer's route: the ones the engine muxed (`itemFrames`), with the item axis now.
+            case item(PresentationAxisMap)
+            /// AVPlayer playing a stream by itself: not known, so one for each refresh.
+            case refreshes
+        }
+
         let timebase: CMTimebase
         /// How far ahead of the clock the video shows a frame (`videoDisplayLead`).
         let lead: Double
+        var frames = Frames.software
     }
 
     private let lock = NSLock()
@@ -47,16 +61,27 @@ final class ASSPresentationDrive: @unchecked Sendable {
     private var videoClock: VideoClock?
     private var videoFrames: [CMTime] = []
     private var videoFrameGeneration: UInt64?
+    private var redrawFrom: Double?
+    /// AVPlayer's route's frame times, shared by both channels.
+    let itemFrames: ASSItemFrameTimes
 
-    func setPlan(rendererID: ObjectIdentifier, timebase: CMTimebase, shift: Double, lead: Double = 0) {
+    init(itemFrames: ASSItemFrameTimes = ASSItemFrameTimes()) {
+        self.itemFrames = itemFrames
+    }
+
+    func setPlan(
+        rendererID: ObjectIdentifier, timebase: CMTimebase, shift: Double, lead: Double = 0, delay: Double = 0
+    ) {
         lock.lock()
         defer { lock.unlock() }
         if let plan, plan.rendererID == rendererID, plan.timebase === timebase, abs(plan.shift - shift) < 0.0005,
-           abs(plan.lead - lead) < 0.0005 {
+           abs(plan.lead - lead) < 0.0005, abs(plan.delay - delay) < 0.0005 {
             return
         }
         epoch &+= 1
-        plan = Plan(rendererID: rendererID, timebase: timebase, shift: shift, lead: lead, epoch: epoch)
+        plan = Plan(
+            rendererID: rendererID, timebase: timebase, shift: shift, lead: lead, delay: delay, epoch: epoch
+        )
     }
 
     func clear() {
@@ -94,16 +119,17 @@ final class ASSPresentationDrive: @unchecked Sendable {
 
     // MARK: Video frames
 
-    /// The software route's clock while it plays this item, nil on AVPlayer's route. Set by the
-    /// coordinator whenever it learns the route.
-    func setVideoClock(_ timebase: CMTimebase?, lead: Double) {
+    /// The video's clock while it plays this item, nil before it has one. Set by the coordinator
+    /// whenever it learns the route.
+    func setVideoClock(_ timebase: CMTimebase?, lead: Double, frames: VideoClock.Frames = .software) {
         lock.withLock {
             guard let timebase else {
                 videoClock = nil
                 return
             }
-            if let videoClock, videoClock.timebase === timebase, abs(videoClock.lead - lead) < 0.0005 { return }
-            videoClock = VideoClock(timebase: timebase, lead: lead)
+            if let videoClock, videoClock.timebase === timebase, abs(videoClock.lead - lead) < 0.0005,
+               videoClock.frames == frames { return }
+            videoClock = VideoClock(timebase: timebase, lead: lead, frames: frames)
         }
     }
 
@@ -147,6 +173,67 @@ final class ASSPresentationDrive: @unchecked Sendable {
                 start += 1
             }
             return (frames, videoFrameGeneration)
+        }
+    }
+
+    /// Which run of the software route's frames is listed (`noteVideoFrame`), nil on AVPlayer's.
+    func frameGeneration(for clock: VideoClock) -> UInt64? {
+        clock.frames == .software ? lock.withLock { videoFrameGeneration } : nil
+    }
+
+    /// The frames to draw subtitles for next, in order: those after `after`, or with nothing drawn
+    /// yet the one on screen first, as far ahead as frames are drawn. `rate` is the clock's.
+    func framesToDraw(
+        after: CMTime?, plan: Plan, clock: VideoClock, onScreen: Double, rate: Double, refresh: Double
+    ) -> [ASSFrameTime] {
+        let through = onScreen + ASSFrameSchedule.horizon * rate
+        switch clock.frames {
+        case .software:
+            return videoFrames(after: after, onScreen: onScreen, through: through).frames.map {
+                ASSFrameTime(presentation: $0, subtitle: plan.subtitleTime(ofVideoFrameAt: $0.seconds))
+            }
+        case .item(let axis):
+            if let frames = itemFrames.frames(
+                after: after, onScreen: onScreen, through: through, limit: 240, delay: plan.delay, axis: axis
+            ) { return frames }
+        case .refreshes:
+            break
+        }
+        return Self.refreshes(
+            after: after, plan: plan, onScreen: onScreen,
+            through: onScreen + ASSFrameSchedule.refreshHorizon * rate, step: refresh * rate
+        )
+    }
+
+    /// A frame for each refresh, `step` apart on the clock, with the subtitles of the refresh's
+    /// middle (`ASSRenderCoordinator.sampleTime`).
+    static func refreshes(
+        after: CMTime?, plan: Plan, onScreen: Double, through: Double, step: Double
+    ) -> [ASSFrameTime] {
+        guard onScreen.isFinite, through.isFinite, step > 0.001 else { return [] }
+        var index = (onScreen / step).rounded(.down)
+        if let after { index = max(index, (after.seconds / step).rounded(.down)) }
+        var frames: [ASSFrameTime] = []
+        while index * step <= through, frames.count < 240 {
+            let time = CMTime(seconds: index * step, preferredTimescale: 1_000_000)
+            index += 1
+            if let after, time.seconds < after.seconds + step / 2 { continue }
+            frames.append(ASSFrameTime(
+                presentation: time, subtitle: plan.subtitleTime(ofVideoFrameAt: time.seconds + step / 2)
+            ))
+        }
+        return frames
+    }
+
+    /// New lines, or another style, from `subtitle` (seconds) on: what is drawn ahead there is old.
+    func redraw(from subtitle: Double) {
+        lock.withLock { redrawFrom = min(redrawFrom ?? .infinity, subtitle) }
+    }
+
+    func takeRedraw() -> Double? {
+        lock.withLock {
+            defer { redrawFrom = nil }
+            return redrawFrom
         }
     }
 }
@@ -462,8 +549,8 @@ final class ASSPresentationThread: NSObject, @unchecked Sendable {
 /// it shows that video frame on. Drawn for refresh times instead (the CAMetalLayer path), they
 /// changed a refresh before or after the video depending on where the frame times fell between
 /// refreshes, and that drifted while playing, since the clock follows the audio: steady for a
-/// while, then a refresh off, with a stutter between. The software route only; AVPlayer's has no
-/// frame times.
+/// while, then a refresh off, with a stutter between. On AVPlayer's route the clock is its item's
+/// and the times are those the engine wrote the frames with.
 final class ASSVideoTimedOutput: @unchecked Sendable {
     let layer: AVSampleBufferDisplayLayer
     private let videoRenderer: AVSampleBufferVideoRenderer
@@ -500,8 +587,9 @@ final class ASSVideoTimedOutput: @unchecked Sendable {
     }
 
     /// Puts the layer on `timebase`'s clock (a child of it, so nothing here can move the video's).
-    /// True once the layer has it; it is set on the main thread, so frames wait until then.
-    func follow(_ timebase: CMTimebase) -> Bool {
+    /// True once the layer has it; it is set on the main thread, so frames wait until then, and
+    /// `attached` is called.
+    func follow(_ timebase: CMTimebase, attached: @escaping () -> Void) -> Bool {
         if timebaseLock.withLock({ attachedSource === timebase }) { return true }
         guard requestedTimebase !== timebase else { return false }
         requestedTimebase = timebase
@@ -514,6 +602,7 @@ final class ASSVideoTimedOutput: @unchecked Sendable {
         DispatchQueue.main.async { [self] in
             MainActor.assumeIsolated { layer.controlTimebase = child }
             timebaseLock.withLock { attachedSource = timebase }
+            attached()
         }
         return false
     }
@@ -644,7 +733,7 @@ final class ASSVideoTimedOutput: @unchecked Sendable {
 /// nothing on the main thread holds them; otherwise frames come from the coordinator (`show`).
 final class ASSMetalPresenter: @unchecked Sendable {
     let layer = CAMetalLayer()
-    /// On the software route frames show here instead, timed by the video (`ASSVideoTimedOutput`).
+    /// Once the video has a clock frames show here instead, timed by it (`ASSVideoTimedOutput`).
     let videoOutput: ASSVideoTimedOutput?
     private let renderer: LibassSubtitleRenderer
     private let rendererID: ObjectIdentifier
@@ -655,8 +744,11 @@ final class ASSMetalPresenter: @unchecked Sendable {
     private var shownFrame: ASSGPUFrame?
     private var hasShown = false
     private var latestFrame: ASSGPUFrame?
-    /// Whether frames go to `videoOutput` now (the drive knows the software route's clock).
+    /// Whether frames go to `videoOutput` now (the drive knows the video's clock).
     private var showsOnVideoClock = false
+    private var ahead: ASSFramesAhead?
+    /// The clock at the last refresh, to notice it going back.
+    private var lastClockTime = -Double.infinity
 
     // Any thread.
     private let stateLock = NSLock()
@@ -682,6 +774,11 @@ final class ASSMetalPresenter: @unchecked Sendable {
         layer.isOpaque = false
         layer.presentsWithTransaction = false
         layer.maximumDrawableCount = 3
+        if let drive {
+            ahead = ASSFramesAhead(renderer: renderer, drive: drive) { [weak self] in
+                ASSPresentationThread.shared.perform { self?.handOverDue() }
+            }
+        }
     }
 
     /// Whether the last frame shown has something on it.
@@ -700,6 +797,7 @@ final class ASSMetalPresenter: @unchecked Sendable {
 
     func stop() {
         ASSPresentationThread.shared.remove(self)
+        ahead?.reset()
     }
 
     /// Shows `frame` (nil: nothing) at the next refresh.
@@ -728,8 +826,17 @@ final class ASSMetalPresenter: @unchecked Sendable {
 
     // MARK: Video clock
 
-    /// The software route's clock when frames go to the video-timed output, switching outputs
-    /// (and clearing the one left) when the route changes.
+    /// Puts the output on the clock. The first frame of a paused picture came before the layer had
+    /// the clock, and nothing else shows it again.
+    private func follow(_ clock: ASSPresentationDrive.VideoClock) -> Bool {
+        videoOutput?.follow(clock.timebase) { [weak self] in
+            guard let self, presentationDrive?.plan(for: rendererID) == nil else { return }
+            redisplay()
+        } ?? false
+    }
+
+    /// The video's clock when frames go to the video-timed output, switching outputs (and clearing
+    /// the one left) when it comes or goes.
     private func videoClockToShowOn() -> ASSPresentationDrive.VideoClock? {
         let clock = videoOutput == nil ? nil : presentationDrive?.currentVideoClock
         let onVideoClock = clock != nil
@@ -740,6 +847,7 @@ final class ASSMetalPresenter: @unchecked Sendable {
             } else {
                 videoOutput?.flush(removingImage: true)
                 videoOutput?.epoch = nil
+                ahead?.reset()
             }
         }
         return clock
@@ -755,8 +863,9 @@ final class ASSMetalPresenter: @unchecked Sendable {
     private func showNowOnVideoClock(_ frame: ASSGPUFrame?, clock: ASSPresentationDrive.VideoClock) {
         guard let videoOutput else { return }
         videoOutput.epoch = nil
+        ahead?.reset()
         let now = CMTimebaseGetTime(clock.timebase)
-        guard videoOutput.follow(clock.timebase), now.isNumeric else {
+        guard follow(clock), now.isNumeric else {
             videoOutput.flush(removingImage: frame == nil)
             setShown(frame, byDrive: false)
             return
@@ -774,36 +883,43 @@ final class ASSMetalPresenter: @unchecked Sendable {
         setShown(frame, byDrive: false)
     }
 
-    /// While playing: subtitles for each video frame about to show, drawn for that frame's time.
-    private func driveOnVideoClock(_ clock: ASSPresentationDrive.VideoClock) {
-        guard let videoOutput, let presentationDrive,
-              let plan = presentationDrive.plan(for: rendererID) else { return }
-        guard videoOutput.follow(clock.timebase) else { return }
-        if videoOutput.epoch != plan.epoch {
-            // A new plan (the drive taking over, a new delay): what waits was drawn for the old one.
-            videoOutput.flush(removingImage: false)
-            videoOutput.epoch = plan.epoch
-        }
+    /// While playing: hands over the frames about to show, each drawn for its video frame's time, and
+    /// keeps more being drawn ahead of them (`ASSFramesAhead`).
+    private func driveOnVideoClock(_ clock: ASSPresentationDrive.VideoClock, refresh: CFTimeInterval) {
+        guard let videoOutput, let ahead, let presentationDrive,
+              let plan = presentationDrive.plan(for: rendererID), follow(clock) else { return }
         let now = CMTimebaseGetTime(clock.timebase).seconds
         guard now.isFinite else { return }
-        // Far enough ahead for the video's lead and a few refreshes of drawing.
-        let (frames, generation) = presentationDrive.videoFrames(
-            after: videoOutput.lastEnqueued, onScreen: now + clock.lead, through: now + clock.lead + 0.12
-        )
-        if generation != videoOutput.generation {
+        let generation = presentationDrive.frameGeneration(for: clock)
+        // A new plan (the drive taking over, a new delay), another run of frames, or the clock gone
+        // back: what waits was drawn for the old one.
+        if videoOutput.epoch != plan.epoch || videoOutput.generation != generation || now < lastClockTime - 0.1 {
+            videoOutput.flush(removingImage: false)
+            videoOutput.epoch = plan.epoch
             videoOutput.generation = generation
-            if videoOutput.lastEnqueued != nil {
-                videoOutput.flush(removingImage: false)
-                return
-            }
+            ahead.reset()
         }
+        lastClockTime = now
+        if let changed = presentationDrive.takeRedraw() { ahead.redraw(from: changed) }
+        handOverDue()
+        ahead.drawNext(refresh: refresh)
+    }
+
+    /// Gives the layer the drawn frames that show soon.
+    private func handOverDue() {
+        guard let videoOutput, let ahead, let presentationDrive, let clock = presentationDrive.currentVideoClock,
+              let plan = presentationDrive.plan(for: rendererID), videoOutput.epoch == plan.epoch else { return }
+        let onScreen = CMTimebaseGetTime(clock.timebase).seconds + clock.lead
+        guard onScreen.isFinite else { return }
+        let through = onScreen + ASSFrameSchedule.handOver * max(1, CMTimebaseGetRate(clock.timebase))
         let size = pixelSize
-        for time in frames {
-            let image = renderer.renderNow(at: plan.subtitleTime(ofVideoFrameAt: time.seconds) + 0.0005)
-            guard presentationDrive.isCurrent(plan.epoch) else { return }
-            guard videoOutput.enqueue(image?.gpu, at: time, width: size.width, height: size.height) else { break }
-            latestFrame = image?.gpu
-            setShown(image?.gpu, byDrive: true)
+        while let next = ahead.due(onScreen: onScreen, through: through) {
+            guard presentationDrive.isCurrent(plan.epoch),
+                  videoOutput.enqueue(next.frame, at: next.time.presentation, width: size.width, height: size.height)
+            else { return }
+            ahead.didHandOver(next)
+            latestFrame = next.frame
+            setShown(next.frame, byDrive: true)
         }
     }
 
@@ -821,7 +937,7 @@ final class ASSMetalPresenter: @unchecked Sendable {
     /// this thread draw. Unchanged frames (libass gives the same one again) show nothing new.
     func drive(refreshAt target: CFTimeInterval, refresh: CFTimeInterval) {
         if let clock = videoClockToShowOn() {
-            driveOnVideoClock(clock)
+            driveOnVideoClock(clock, refresh: refresh)
             return
         }
         guard let presentationDrive,
