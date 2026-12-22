@@ -4729,6 +4729,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             .store(in: &cancellables)
         #if os(tvOS) || os(iOS)
         self.engine.ownsVideoNowPlayingSession = true
+        // On the software route the engine binds the shared remote commands along with its card (see
+        // `load`). `installRemoteCommands` already answers them, Watch Party included, so this keeps the
+        // engine from performing each one a second time.
+        self.engine.nowPlayingCommandInterceptor = { _ in true }
         self.engine.nativeAudioSessionActivationEnabled = true
         #endif
         subtitleTranslationState.onCueTranslationResolved = { [weak self] cueID in
@@ -6254,6 +6258,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             httpHeaders: request.httpHeaders
         )
         #if os(tvOS) || os(iOS)
+        // The software route has no AVPlayer to publish a Now Playing card from, so the engine writes the
+        // shared one. Not for live: a session handed back to the inline preview would keep the card.
+        engine.ownsSoftwareNowPlaying = !request.isLiveStream
         var nowPlaying: [String: Any] = [:]
         if let title = request.nowPlayingTitle ?? request.streamName, !title.isEmpty {
             nowPlaying[MPMediaItemPropertyTitle] = title
