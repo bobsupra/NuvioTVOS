@@ -831,4 +831,32 @@ final class SpatialAudioSettingsTests: XCTestCase {
         let controller = try XCTUnwrap(AetherPlaybackController(engine: try AetherEngine()))
         XCTAssertTrue(controller.engine.deactivatesAudioSessionOnStop)
     }
+
+    func testDecodeDTSXAndLineArtSettingsResolution() {
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.hdmiBitstreamDecodeDTSX))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleLineArtMode))
+        XCTAssertTrue(SettingsKey.all.contains(SettingsKey.upscaleLineArtSize))
+
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDecodeDTSX(codecs: [], storedValue: true))
+        XCTAssertFalse(AetherPlaybackController.resolvedBitstreamDecodeDTSX(codecs: BitstreamCodec.compressed, storedValue: nil))
+        XCTAssertTrue(AetherPlaybackController.resolvedBitstreamDecodeDTSX(codecs: BitstreamCodec.compressed, storedValue: true))
+        XCTAssertTrue(AetherPlaybackController.resolvedBitstreamDecodeDTSX(codecs: BitstreamCodec.compressed.union([.dtsHD]), storedValue: true))
+
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedLineArtSettings(modeChoice: nil, sizeChoice: nil),
+            LineArtSettings(mode: .restore, size: .small)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedLineArtSettings(modeChoice: "restoreSoft", sizeChoice: "medium"),
+            LineArtSettings(mode: .restoreSoft, size: .medium)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedLineArtSettings(modeChoice: "denoise", sizeChoice: "large"),
+            LineArtSettings(mode: .denoise, size: .large)
+        )
+        XCTAssertEqual(
+            AetherPlaybackController.resolvedLineArtSettings(modeChoice: "upscaleOnly", sizeChoice: "invalid"),
+            LineArtSettings(mode: .upscaleOnly, size: .small)
+        )
+    }
 }

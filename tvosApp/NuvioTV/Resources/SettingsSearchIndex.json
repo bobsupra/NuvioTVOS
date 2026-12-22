@@ -6180,6 +6180,39 @@
    "category": "Playback",
    "group": "tvos_settings_audio_processing",
    "groupText": "Audio Processing",
+   "keywords": [
+    "dts",
+    "dts:x",
+    "dtsx",
+    "decode",
+    "stereo",
+    "fallback",
+    "core",
+    "denon",
+    "x1700h",
+    "sony",
+    "str-dh790",
+    "dropout",
+    "bitstream",
+    "passthrough"
+   ],
+   "kind": "toggle",
+   "leaf": "pb",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "quickToggle": true,
+   "subtitle": "tvos_settings_hdmi_bitstream_decode_dtsx_subtitle",
+   "subtitleText": "Decodes DTS:X losslessly instead of falling back to stereo DTS-HD or DTS core where peaks can drop out (useful on Denon AVR-X1700H and Sony STR-DH790). With 8-channel HBR enabled, DTS:X still passes through whole. Applies next playback.",
+   "title": "tvos_settings_hdmi_bitstream_decode_dtsx",
+   "titleText": "Decode DTS:X (Avoid Stereo Fallback)",
+   "valueDefault": false,
+   "valueKey": "nuvio.tv.settings.playback.hdmiBitstreamDecodeDTSX"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_audio_processing",
+   "groupText": "Audio Processing",
    "kind": "toggle",
    "leaf": "pb",
    "pages": [
@@ -6369,6 +6402,55 @@
    "subtitleText": "Uses radial EWA Lanczos instead of standard Lanczos-3 when upscaling 720p or 1080p SDR video to 4K to smooth diagonal stair-stepping. Automatically falls back to standard Lanczos-3 if GPU time runs high. Applies next playback.",
    "title": "tvos_settings_upscale_ewa_lanczos",
    "titleText": "EWA Lanczos Upscaling"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_video_processing",
+   "groupText": "Video Processing",
+   "keywords": [
+    "anime4k",
+    "anime",
+    "line art",
+    "mode a",
+    "mode b",
+    "mode c",
+    "restore",
+    "denoise",
+    "upscale only"
+   ],
+   "kind": "option",
+   "leaf": "pb",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "subtitle": "tvos_settings_upscale_lineart_mode_subtitle",
+   "subtitleText": "Mode A restores blurry lines, Mode B is gentler for 720p, Mode C denoises clean sources, and Upscale Only keeps original grain and texture. Applies next playback.",
+   "title": "tvos_settings_upscale_lineart_mode",
+   "titleText": "Anime4K Mode"
+  },
+  {
+   "category": "Playback",
+   "group": "tvos_settings_video_processing",
+   "groupText": "Video Processing",
+   "keywords": [
+    "anime4k",
+    "anime",
+    "line art",
+    "network size",
+    "small",
+    "medium",
+    "large",
+    "gpu"
+   ],
+   "kind": "option",
+   "leaf": "pb",
+   "pages": [
+    "audioVideoProcessing"
+   ],
+   "subtitle": "tvos_settings_upscale_lineart_size_subtitle",
+   "subtitleText": "Larger networks sharpen further at ~2× (Medium) and ~4× (Large) the GPU cost. Automatically steps down if frame time runs high. Applies next playback.",
+   "title": "tvos_settings_upscale_lineart_size",
+   "titleText": "Anime4K Network Size"
   },
   {
    "category": "Playback",

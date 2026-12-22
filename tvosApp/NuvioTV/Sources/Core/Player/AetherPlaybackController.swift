@@ -6362,6 +6362,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let ewaLanczos: EWALanczosSettings? = (upscalesLowResolutionVideo && upscaleScaler != .lineArt)
             ? Self.resolvedEWALanczosSettings(choice: ewaLanczosChoice)
             : nil
+        let lineArtSettings = Self.resolvedLineArtSettings(
+            modeChoice: ProfileSettings.current.string(forKey: SettingsKey.upscaleLineArtMode),
+            sizeChoice: ProfileSettings.current.string(forKey: SettingsKey.upscaleLineArtSize)
+        )
         let hdr10ToneMapChoice = ProfileSettings.current.string(forKey: SettingsKey.hdr10ToneMapTargetPeakNits)
         let videoProcessing = Self.resolvedVideoProcessingOptions(choice: hdr10ToneMapChoice)
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
@@ -6371,6 +6375,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             codecs: bitstreamCodecs,
             storedValue: ProfileSettings.current.object(forKey: SettingsKey.hdmiBitstreamDTSHDHighBitRate) as? Bool
         )
+        let bitstreamDecodeDTSX = Self.resolvedBitstreamDecodeDTSX(
+            codecs: bitstreamCodecs,
+            storedValue: ProfileSettings.current.object(forKey: SettingsKey.hdmiBitstreamDecodeDTSX) as? Bool
+        )
+        let bitstreamMediaClock = !bitstreamCodecs.isEmpty && !BitstreamDiagnosticOverrides.mediaClockDisabled()
         let progressiveDeinterlacing = Self.isProgressiveDeinterlacingEnabled(
             storedValue: ProfileSettings.current.object(forKey: SettingsKey.progressiveDeinterlacing) as? Bool
         )
@@ -6490,8 +6499,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             // nudge/reload hitch whenever the sampler misreads a healthy picture.
             nativeVideoFrameRecovery: isLive
         )
+        builtOptions.lineArt = lineArtSettings
         builtOptions.audioBitstreamPassthroughCodecs = bitstreamCodecs
         builtOptions.audioBitstreamDTSHDHighBitRate = bitstreamDTSHDHighBitRate
+        builtOptions.audioBitstreamDecodesDTSX = bitstreamDecodeDTSX
+        builtOptions.audioBitstreamMediaClock = bitstreamMediaClock
         if !bitstreamCodecs.isEmpty {
             let codecNames = bitstreamCodecs.map(\.rawValue).sorted().joined(separator: ",")
             let overrides = BitstreamDiagnosticOverrides.activeEnvOverrides()
@@ -6501,7 +6513,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             PlaybackDiagnosticLogStore.shared.append(
                 source: "NuvioTV",
                 message: "[Passthrough] nuvio load config: preset=\(bitstreamChoice ?? "off") codecs=[\(codecNames)] "
-                    + "dtshdHBR=\(bitstreamDTSHDHighBitRate) losslessBridge=\(losslessAudioBridge) "
+                    + "dtshdHBR=\(bitstreamDTSHDHighBitRate) decodeDTSX=\(bitstreamDecodeDTSX) "
+                    + "mediaClock=\(bitstreamMediaClock) losslessBridge=\(losslessAudioBridge) "
                     + "shapingActive=\(initialAudioShaping.isActive) overrides=[\(overrides)]"
             )
         }
@@ -7689,6 +7702,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return storedValue ?? false
     }
 
+    nonisolated static func resolvedBitstreamDecodeDTSX(
+        codecs: Set<BitstreamCodec>,
+        storedValue: Bool?
+    ) -> Bool {
+        guard !codecs.isEmpty else { return false }
+        return storedValue ?? false
+    }
+
     nonisolated static func resolvedBitstreamPassthrough(
         choice: String?
     ) -> (standard: Bool, lossless: Bool) {
@@ -7756,6 +7777,34 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         default:
             return nil
         }
+    }
+
+    /// Resolves AetherEngine's Anime4K line-art mode and network size from stored preferences.
+    nonisolated static func resolvedLineArtSettings(
+        modeChoice: String?,
+        sizeChoice: String?
+    ) -> LineArtSettings {
+        let mode: LineArtSettings.Mode
+        switch modeChoice?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "restoreSoft":
+            mode = .restoreSoft
+        case "denoise":
+            mode = .denoise
+        case "upscaleOnly":
+            mode = .upscaleOnly
+        default:
+            mode = .restore
+        }
+        let size: LineArtSettings.Size
+        switch sizeChoice?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "medium":
+            size = .medium
+        case "large":
+            size = .large
+        default:
+            size = .small
+        }
+        return LineArtSettings(mode: mode, size: size)
     }
 
     /// Inline live previews and multiview tiles keep upscaling off; skip zero-reconnect

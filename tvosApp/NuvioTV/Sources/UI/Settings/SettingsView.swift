@@ -739,11 +739,14 @@ enum SettingsKey {
     static let lowResUpscaling = "nuvio.tv.settings.playback.lowResUpscaling"
     static let upscaleScaler = "nuvio.tv.settings.playback.upscaleScaler"
     static let upscaleLanczosMode = "nuvio.tv.settings.playback.upscaleLanczosMode"
+    static let upscaleLineArtMode = "nuvio.tv.settings.playback.upscaleLineArtMode"
+    static let upscaleLineArtSize = "nuvio.tv.settings.playback.upscaleLineArtSize"
     static let hdr10ToneMapTargetPeakNits = "nuvio.tv.settings.playback.hdr10ToneMapTargetPeakNits"
     static let progressiveDeinterlacing = "nuvio.tv.settings.playback.progressiveDeinterlacing"
     static let losslessAudioBridge = "nuvio.tv.settings.playback.losslessAudioBridge"
     static let hdmiBitstreamPassthrough = "nuvio.tv.settings.playback.hdmiBitstreamPassthrough"
     static let hdmiBitstreamDTSHDHighBitRate = "nuvio.tv.settings.playback.hdmiBitstreamDTSHDHighBitRate"
+    static let hdmiBitstreamDecodeDTSX = "nuvio.tv.settings.playback.hdmiBitstreamDecodeDTSX"
     static let preserveSubwooferBassInStereo = "nuvio.tv.settings.playback.preserveSubwooferBassInStereo"
     static let loudnessNormalizer = "nuvio.tv.settings.playback.loudnessNormalizer"
     static let loudnessTargetPreset = "nuvio.tv.settings.playback.loudnessTargetPreset"
@@ -967,7 +970,7 @@ enum SettingsKey {
         smbServers, smbLibraryIndex, smbLocalRowEnabled,
         jellyfinServers, jellyfinLibraryIndex, jellyfinLocalRowEnabled,
         plexServers, plexAccountName, plexLocalRowEnabled, plexHomeCollections,
-        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
+        playerEngine, trueHDSpatialAudio, trueHDSpatialAudioLayout, preferDualLayerDolbyVision, dualLayerRoute, foldsDolbyVisionFEL, profile7HDR10BaseLayer, dolbyVisionOnHDR10Mode, softwarePathHardwareDecode, preferHDR10Plus, lowResUpscaling, upscaleScaler, upscaleLanczosMode, upscaleLineArtMode, upscaleLineArtSize, hdr10ToneMapTargetPeakNits, progressiveDeinterlacing, losslessAudioBridge, hdmiBitstreamPassthrough, hdmiBitstreamDTSHDHighBitRate, hdmiBitstreamDecodeDTSX, preserveSubwooferBassInStereo, loudnessNormalizer, loudnessTargetPreset, binauralAudio, trickplayServer, externalPlayer, smartStreamSelection, reuseLastLink, reuseLastLinkCacheHours, rememberLastSourceFocus, smartStreamUseTopResult, smartStreamQuality, smartSubtitleMatching,
         backgroundStreamPreFetch,
         cachedOnlyStreams, preferHardwareDecodedStreams, preferAV1Sources, preserveAddonStreamOrder, streamSortOption, streamBadgeRules, showFileSizeBadges, showAddonLogo, streamNuvioBadges, streamBadgePlacement,
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
@@ -18311,6 +18314,7 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.losslessAudioBridge) private var losslessAudioBridge = false
     @AppStorage(SettingsKey.hdmiBitstreamPassthrough) private var hdmiBitstreamPassthrough = "off"
     @AppStorage(SettingsKey.hdmiBitstreamDTSHDHighBitRate) private var hdmiBitstreamDTSHDHighBitRate = false
+    @AppStorage(SettingsKey.hdmiBitstreamDecodeDTSX) private var hdmiBitstreamDecodeDTSX = false
     @AppStorage(SettingsKey.preserveSubwooferBassInStereo) private var preserveSubwooferBassInStereo = false
     @AppStorage(SettingsKey.loudnessNormalizer) private var loudnessNormalizer = false
     @AppStorage(SettingsKey.loudnessTargetPreset) private var loudnessTargetPreset = "standard"
@@ -18323,6 +18327,8 @@ private struct AudioVideoProcessingSettingsSection: View {
     @AppStorage(SettingsKey.lowResUpscaling) private var lowResUpscaling = AetherPlaybackController.defaultUpscalingEnabled
     @AppStorage(SettingsKey.upscaleScaler) private var upscaleScaler = "smart"
     @AppStorage(SettingsKey.upscaleLanczosMode) private var upscaleLanczosMode = "off"
+    @AppStorage(SettingsKey.upscaleLineArtMode) private var upscaleLineArtMode = "restore"
+    @AppStorage(SettingsKey.upscaleLineArtSize) private var upscaleLineArtSize = "small"
     @AppStorage(SettingsKey.hdr10ToneMapTargetPeakNits) private var hdr10ToneMapTargetPeakNits = "off"
     @AppStorage(SettingsKey.progressiveDeinterlacing) private var progressiveDeinterlacing = AetherPlaybackController.defaultProgressiveDeinterlacingEnabled
     @AppStorage(SettingsKey.softwarePathHardwareDecode) private var softwarePathHardwareDecode = false
@@ -18341,6 +18347,8 @@ private struct AudioVideoProcessingSettingsSection: View {
     private let dolbyVisionOnHDR10Modes = ["hdr10PlusFirst", "on", "off"]
     private let upscaleScalers = ["smart", "lineArt", "automatic", "off"]
     private let ewaLanczosModes = ["off", "ewaLanczos", "ewaLanczosSharp", "ewaLanczos4Sharpest"]
+    private let lineArtModes = ["restore", "restoreSoft", "denoise", "upscaleOnly"]
+    private let lineArtSizes = ["small", "medium", "large"]
     private let hdr10ToneMapTargets = ["off", "300", "400", "600", "800", "1000", "1500"]
     private let loudnessTargetPresets = ["standard", "night", "boost"]
     private let binauralAudioModes = ["off", "headphones", "always"]
@@ -18462,6 +18470,21 @@ private struct AudioVideoProcessingSettingsSection: View {
                             fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990D/Q990F soundbars; plays as noise on Q990C, Sony, and Denon AVRs. Applies next playback."
                         ),
                         isOn: $hdmiBitstreamDTSHDHighBitRate,
+                        accentColor: accentColor
+                    )
+                }
+
+                if hdmiBitstreamPassthrough != "off" {
+                    SettingsToggleRow(
+                        title: L10n.string(
+                            "tvos_settings_hdmi_bitstream_decode_dtsx",
+                            fallback: "Decode DTS:X (Avoid Stereo Fallback)"
+                        ),
+                        subtitle: L10n.string(
+                            "tvos_settings_hdmi_bitstream_decode_dtsx_subtitle",
+                            fallback: "Decodes DTS:X losslessly instead of falling back to stereo DTS-HD or DTS core where peaks can drop out (useful on Denon AVR-X1700H and Sony STR-DH790). With 8-channel HBR enabled, DTS:X still passes through whole. Applies next playback."
+                        ),
+                        isOn: $hdmiBitstreamDecodeDTSX,
                         accentColor: accentColor
                     )
                 }
@@ -18732,6 +18755,69 @@ private struct AudioVideoProcessingSettingsSection: View {
                 )
                 .disabled(!ewaLanczosAvailable)
                 .opacity(ewaLanczosAvailable ? 1 : 0.46)
+
+                let lineArtAvailable = lowResUpscaling && (upscaleScaler == "lineArt" || upscaleScaler == "smart")
+                SettingsOptionRow(
+                    title: L10n.string("tvos_settings_upscale_lineart_mode", fallback: "Anime4K Mode"),
+                    subtitle: L10n.string(
+                        "tvos_settings_upscale_lineart_mode_subtitle",
+                        fallback: "Mode A restores blurry lines, Mode B is gentler for 720p, Mode C denoises clean sources, and Upscale Only keeps original grain and texture. Applies next playback."
+                    ),
+                    selection: Binding(
+                        get: {
+                            lineArtModes.contains(upscaleLineArtMode) ? upscaleLineArtMode : "restore"
+                        },
+                        set: { newValue in
+                            upscaleLineArtMode = newValue
+                        }
+                    ),
+                    options: lineArtModes,
+                    accentColor: accentColor,
+                    optionLabel: { mode in
+                        switch mode {
+                        case "restoreSoft":
+                            return L10n.string("tvos_settings_upscale_lineart_mode_b", fallback: "Mode B (Restore Soft)")
+                        case "denoise":
+                            return L10n.string("tvos_settings_upscale_lineart_mode_c", fallback: "Mode C (Upscale Denoise)")
+                        case "upscaleOnly":
+                            return L10n.string("tvos_settings_upscale_lineart_mode_upscale", fallback: "Upscale Only")
+                        default:
+                            return L10n.string("tvos_settings_upscale_lineart_mode_a", fallback: "Mode A (Restore)")
+                        }
+                    }
+                )
+                .disabled(!lineArtAvailable)
+                .opacity(lineArtAvailable ? 1 : 0.46)
+
+                SettingsOptionRow(
+                    title: L10n.string("tvos_settings_upscale_lineart_size", fallback: "Anime4K Network Size"),
+                    subtitle: L10n.string(
+                        "tvos_settings_upscale_lineart_size_subtitle",
+                        fallback: "Larger networks sharpen further at ~2× (Medium) and ~4× (Large) the GPU cost. Automatically steps down if frame time runs high. Applies next playback."
+                    ),
+                    selection: Binding(
+                        get: {
+                            lineArtSizes.contains(upscaleLineArtSize) ? upscaleLineArtSize : "small"
+                        },
+                        set: { newValue in
+                            upscaleLineArtSize = newValue
+                        }
+                    ),
+                    options: lineArtSizes,
+                    accentColor: accentColor,
+                    optionLabel: { size in
+                        switch size {
+                        case "medium":
+                            return L10n.string("tvos_settings_upscale_lineart_size_m", fallback: "Medium (M)")
+                        case "large":
+                            return L10n.string("tvos_settings_upscale_lineart_size_l", fallback: "Large (L)")
+                        default:
+                            return L10n.string("tvos_settings_upscale_lineart_size_s", fallback: "Small (S)")
+                        }
+                    }
+                )
+                .disabled(!lineArtAvailable)
+                .opacity(lineArtAvailable ? 1 : 0.46)
 
                 SettingsOptionRow(
                     title: L10n.string("tvos_settings_hdr10_tone_mapping", fallback: "HDR10 Tone Mapping (BT.2390)"),
