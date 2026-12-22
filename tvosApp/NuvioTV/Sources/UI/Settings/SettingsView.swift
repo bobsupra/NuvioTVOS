@@ -3770,7 +3770,9 @@ struct SettingsView: View {
                     // The category's managers, which are pages and no longer sheets.
                     let classicPages = SettingsLeaf.classicPages(for: selectedCategory, essentialMode: essentialModeEnabled)
                     if !classicPages.isEmpty {
-                        leafRows(classicPages, lockToFirst: false)
+                        // Entry from the category list lands on the first row, as in the
+                        // desktop layout.
+                        leafRows(classicPages, lockToFirst: true)
                             .modifier(SettingsSectionCard())
                     }
                     categoryContent(selectedCategory)
