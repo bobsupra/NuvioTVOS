@@ -428,4 +428,12 @@ final class AudioSubtitleSyncTests: XCTestCase {
         let maxDiff = zip(fft, direct).map { abs($0 - $1) }.max() ?? .infinity
         XCTAssertLessThan(maxDiff, 0.01, "FFT cross-correlation should match direct vDSP_conv (maxDiff=\(maxDiff))")
     }
+
+    func testHIDIVESubtitleStyleIsTreatedAsDialogue() {
+        XCTAssertTrue(SubtitleTiming.isDialogue(style: "Subtitle", text: "Hello there."))
+        XCTAssertTrue(SubtitleTiming.isDialogue(style: "Subtitles", text: "Hello there."))
+        XCTAssertFalse(SubtitleTiming.isSongLike(style: "Subtitle", text: "Hello there."))
+        XCTAssertFalse(SubtitleTiming.isDialogue(style: "Title", text: "Episode 1"))
+        XCTAssertFalse(SubtitleTiming.isDialogue(style: "TitleCard", text: "Chapter 2"))
+    }
 }
