@@ -4199,6 +4199,11 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertEqual(listed[0].subtitle, 101.5, accuracy: 0.001)
     }
 
+    /// MPVKit/Sources/_LibassNEON has to come from the libass version it is linked into.
+    func testLibassMatchesItsARMRoutines() {
+        XCTAssertEqual(LibassSubtitleRenderer.libassVersion, 0x0170_5000, "update MPVKit/Sources/_LibassNEON too")
+    }
+
     func testASSItemFrameTimesTakeFramesShownBeforeTheFirstMuxedOne() throws {
         let list = ASSItemFrameTimes()
         noteItemFrames(0..<100, in: list, epoch: 1)

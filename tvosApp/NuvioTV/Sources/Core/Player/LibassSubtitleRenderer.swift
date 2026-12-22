@@ -142,6 +142,9 @@ final class LibassSubtitleRenderer: @unchecked Sendable {
     /// anew every frame anyway, and signs that stand still stayed as fast.
     private static let bitmapCacheMegabytes: Int32 = 32
 
+    /// The libass in the app, MPVKit's, as `ass_library_version` gives it (0xMMmmpp00).
+    static var libassVersion: Int32 { ass_library_version() }
+
     private let queue = DispatchQueue(label: "nuvio.libass-subtitles", qos: .userInteractive)
 
     // Owned by `queue`.
