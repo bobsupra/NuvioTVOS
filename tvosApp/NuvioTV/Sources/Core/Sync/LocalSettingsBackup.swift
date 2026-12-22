@@ -87,6 +87,17 @@ struct LocalSettingsBackup: Codable, Equatable, Sendable {
     let appVersion: String?
     let values: [String: TypedValue]
 
+    static let homeCatalogPayloadKeys: [String] = [
+        SettingsKey.homeCatalogOrder,
+        SettingsKey.homeCatalogDisabled,
+        SettingsKey.homeCollectionDisabled,
+        SettingsKey.homeCatalogCustomTitles,
+        SettingsKey.homeCatalogExplicitEnabled,
+        SettingsKey.homeCatalogDeleted
+    ]
+
+    static let defaultKeys: [String] = SettingsKey.all + homeCatalogPayloadKeys
+
     /// Keys explicitly excluded because they contain secrets, account tokens, or device-only runtime state.
     static let excludedKeySubstrings: [String] = [
         "apikey", "api_key", "token", "secret", "password", "credential", "session", "auth", "cookie"
@@ -99,14 +110,20 @@ struct LocalSettingsBackup: Codable, Equatable, Sendable {
 
     static func export(
         from store: UserDefaults = ProfileSettings.current,
-        keys: [String] = SettingsKey.all,
+        keys: [String] = LocalSettingsBackup.defaultKeys,
         appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
         now: Date = Date()
     ) -> LocalSettingsBackup {
+        let catalogKeys = Set(homeCatalogPayloadKeys)
         var exported: [String: TypedValue] = [:]
         for key in keys where isExportableKey(key) {
-            guard let raw = store.object(forKey: key),
-                  let typed = TypedValue.read(from: raw) else { continue }
+            let raw: Any?
+            if catalogKeys.contains(key) {
+                raw = HomeCatalogPayloadStore.data(forKey: key, in: store) ?? store.object(forKey: key)
+            } else {
+                raw = store.object(forKey: key)
+            }
+            guard let raw, let typed = TypedValue.read(from: raw) else { continue }
             exported[key] = typed
         }
         return LocalSettingsBackup(
@@ -120,7 +137,7 @@ struct LocalSettingsBackup: Codable, Equatable, Sendable {
 
     static func encode(
         from store: UserDefaults = ProfileSettings.current,
-        keys: [String] = SettingsKey.all,
+        keys: [String] = LocalSettingsBackup.defaultKeys,
         appVersion: String? = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
         now: Date = Date()
     ) throws -> Data {
@@ -162,17 +179,43 @@ struct LocalSettingsBackup: Codable, Equatable, Sendable {
     @discardableResult
     func apply(
         to store: UserDefaults = ProfileSettings.current,
-        allowedKeys: Set<String> = Set(SettingsKey.all)
+        allowedKeys: Set<String> = Set(LocalSettingsBackup.defaultKeys)
     ) -> ImportResult {
+        let catalogKeys = Set(Self.homeCatalogPayloadKeys)
         var applied = 0
         var skipped = 0
+        var appliedCatalogPayload = false
         for (key, value) in values {
             guard Self.isExportableKey(key), allowedKeys.contains(key) else {
                 skipped += 1
                 continue
             }
+            if catalogKeys.contains(key) {
+                guard case .dataBase64(let encoded) = value,
+                      let rawData = Data(base64Encoded: encoded) else {
+                    skipped += 1
+                    continue
+                }
+                if HomeCatalogPayloadStore.write(rawData, forKey: key, in: store) {
+                    applied += 1
+                    appliedCatalogPayload = true
+                } else {
+                    skipped += 1
+                }
+                continue
+            }
             value.write(to: store, forKey: key)
             applied += 1
+        }
+        if appliedCatalogPayload {
+            let post = {
+                NotificationCenter.default.post(name: TVHomeCatalogOrder.changedNotification, object: nil)
+            }
+            if Thread.isMainThread {
+                post()
+            } else {
+                DispatchQueue.main.async(execute: post)
+            }
         }
         return ImportResult(appliedCount: applied, skippedCount: skipped)
     }
