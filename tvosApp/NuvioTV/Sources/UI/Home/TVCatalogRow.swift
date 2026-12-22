@@ -289,15 +289,16 @@ struct TVAppFocusLift: ViewModifier {
     let isFocused: Bool
     let isActive: Bool
     var animates = true
+    var drawsShadow = true
 
     func body(content: Content) -> some View {
         if isActive {
             content.animation(animates ? TVAppHome.focusAnimation : nil) { view in
                 view
                     .shadow(
-                        color: .black.opacity(isFocused ? TVAppHome.focusShadowOpacity : 0),
-                        radius: isFocused ? TVAppHome.focusShadowRadius : 0,
-                        y: isFocused ? TVAppHome.focusShadowY : 0
+                        color: .black.opacity(drawsShadow && isFocused ? TVAppHome.focusShadowOpacity : 0),
+                        radius: drawsShadow && isFocused ? TVAppHome.focusShadowRadius : 0,
+                        y: drawsShadow && isFocused ? TVAppHome.focusShadowY : 0
                     )
                     .scaleEffect(isFocused ? TVAppHome.focusScale : 1)
             }
@@ -2794,7 +2795,6 @@ struct TVCollectionFolderRow: View {
             height: stripHeight,
             alignment: .topLeading
         )
-        .clipped()
         .offset(x: -horizontalEdgeInset)
         .animation(
             rowSmoothFocus && !suppressFocusAnimations && !fastNavigation ? TVHomeLayout.horizontalGlideAnimation : nil,
@@ -2973,9 +2973,10 @@ struct TVCollectionFolderCard: View {
     }
 
     // Only the focused card casts a shadow (see PosterCard). On TV App's page
-    // `TVAppFocusLift` draws it instead.
-    private var shadowOpacity: Double { showFocus && !tvAppPage ? 0.5 : 0 }
-    private var shadowRadius: CGFloat { showFocus && !tvAppPage ? 16 : 0 }
+    // `TVAppFocusLift` draws it instead, and native `.glassEffect()` covers already
+    // cast their own surface shadow across every layout.
+    private var shadowOpacity: Double { showFocus && !tvAppPage && !usesNativeGlassCover ? 0.5 : 0 }
+    private var shadowRadius: CGFloat { showFocus && !tvAppPage && !usesNativeGlassCover ? 16 : 0 }
 
     private var focusGifURLString: String? {
         folder.activeFocusGifURLString
@@ -3011,13 +3012,27 @@ struct TVCollectionFolderCard: View {
         .zIndex(showFocus ? 1 : 0)
     }
 
+    private var usesNativeGlassCover: Bool {
+        guard usesLogoCoverPresentation || (coverImageURL == nil && usesEmojiCover),
+              !(cardAppearance.amoled && cardAppearance.amoledSurfaces) else {
+            return false
+        }
+        #if os(tvOS)
+        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
+            return true
+        }
+        #endif
+        return false
+    }
+
     private var cardContent: some View {
         VStack(alignment: .leading, spacing: 9) {
             artTile
                 .modifier(TVAppFocusLift(
                     isFocused: showFocus,
                     isActive: tvAppPage,
-                    animates: smoothFocusAnimations
+                    animates: smoothFocusAnimations,
+                    drawsShadow: !usesNativeGlassCover
                 ))
 
             if showPosterLabels && !folder.hideTitle {
