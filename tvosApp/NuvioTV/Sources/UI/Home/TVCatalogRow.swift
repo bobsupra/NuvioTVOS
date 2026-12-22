@@ -2015,7 +2015,8 @@ struct TVHomeCatalogGridSection: View {
         }
         // TV App's row starts at the safe area's edge, as the Apple TV app's does.
         .padding(.horizontal, isTVApp ? 0 : TVHomeGridLayout.horizontalPadding)
-        .modifier(OptionalFocusSection(enabled: isTVApp))
+        // Desktop and TV App: a row is a focus section, so Up finds the row above.
+        .modifier(OptionalFocusSection(enabled: TVHomeLayout.showsOneRowPerCatalog(gridHomeLayout)))
         .defaultFocusIfAvailable(externalFocus, defaultFocusCardKey)
     }
 }

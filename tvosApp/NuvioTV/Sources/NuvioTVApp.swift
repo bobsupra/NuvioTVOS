@@ -10431,13 +10431,14 @@ struct TVHomeView: View {
                             appleLayout: isTVApp,
                             holdsPage: gridHeroHoldsPage,
                             shouldAllowUpwardEntry: {
-                                guard isTVApp else { return true }
+                                // Desktop has the same hero above one row per catalog.
+                                guard TVHomeLayout.showsOneRowPerCatalog(homeLayout) else { return true }
                                 return TVGridHeroUpwardEntry.allowsUpwardEntry(
                                     focusedSectionID: focusedSectionId,
                                     in: sections
                                 )
                             },
-                            onBlockedUpwardEntry: isTVApp ? {
+                            onBlockedUpwardEntry: TVHomeLayout.showsOneRowPerCatalog(homeLayout) ? {
                                 handleBlockedGridHeroUpwardEntry(
                                     sections: sections,
                                     using: verticalScrollProxy
@@ -12366,7 +12367,7 @@ struct TVHomeView: View {
         sections: [TVHomeSection],
         using proxy: ScrollViewProxy
     ) {
-        guard TVAppHome.isActive(homeLayout),
+        guard TVHomeLayout.showsOneRowPerCatalog(homeLayout),
               isActive,
               !isFullScreenOverlayPresented,
               !isGridHeroFocused,

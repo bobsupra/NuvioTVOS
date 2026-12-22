@@ -19,6 +19,16 @@ final class HomeLayoutOptionTests: XCTestCase {
         XCTAssertEqual(HomeLayoutOption.sorted, ["Compact", "Modern", "Desktop", "Grid View", TVAppHome.layout])
     }
 
+    func testDesktopAndTVAppShowOneRowPerCatalog() {
+        // The rules for a hero above one row per catalog, such as a fast Up press not skipping
+        // unbuilt rows to the hero, apply to both.
+        XCTAssertTrue(TVHomeLayout.showsOneRowPerCatalog("Desktop"))
+        XCTAssertTrue(TVHomeLayout.showsOneRowPerCatalog(TVAppHome.layout))
+        XCTAssertFalse(TVHomeLayout.showsOneRowPerCatalog("Modern"))
+        XCTAssertFalse(TVHomeLayout.showsOneRowPerCatalog("Grid View"))
+        XCTAssertFalse(TVHomeLayout.showsOneRowPerCatalog("Compact"))
+    }
+
     func testAnUnknownStoredValueKeepsItsOwnLabel() {
         XCTAssertEqual(HomeLayoutOption.label("Classic"), L10n.optionLabel("Classic"))
     }
