@@ -184,9 +184,10 @@ struct PlayerAutoSyncPanel: View {
                         "\(audio.candidatesTried) of \(audio.candidatesTotal) checked")
                 }
                 if audio.asrActive || audio.asrMatchedByWords {
-                    let mode = audio.asrUsesLiveGeneratedBridge
-                        ? "Live EN bridge"
-                        : (audio.asrUsedBridge ? "Word-anchor (bridge)" : "Word-anchor (Parakeet)")
+                    let mode = audio.asrUltraTimingLanguage.map { "Ultra timing (\($0))" }
+                        ?? (audio.asrUsesLiveGeneratedBridge
+                            ? "Live EN bridge"
+                            : (audio.asrUsedBridge ? "Word-anchor (bridge)" : "Word-anchor (Parakeet)"))
                     let detail = audio.asrMatchedByWords
                         ? "Matched · \(audio.asrWordsHeard) words"
                         : "Listening · \(audio.asrWordsHeard) words"

@@ -44,6 +44,7 @@ struct AudioSyncStatus: Equatable {
     var asrMatchedByWords = false
     var asrUsedBridge = false
     var asrUsesLiveGeneratedBridge = false
+    var asrUltraTimingLanguage: String? = nil
     /// A change waiting for a moment without a line on screen.
     var pending: Double?
     var changes: [Change] = []
@@ -697,39 +698,69 @@ extension PlayerViewModel {
     }
 
     private func startAudioSyncASRIfAvailable(_ run: AudioSyncRun) {
-        guard SpeechModelStore.shared.state == .ready,
-              let text = run.rawText,
+        guard let text = run.rawText,
               let format = run.format,
               activeEngineKind == .aether,
               let subtitle = activeAddonSubtitle,
               subtitle.url == run.subtitleURL else { return }
 
-        let targetIsEnglish = Self.isSameSubtitleLanguage(subtitle.language, "en")
-        let englishBridge = targetIsEnglish
+        let selectedAudio = audioTracks.first(where: { $0.isSelected }) ?? audioTracks.first
+        let route = AudioSyncLanguageRouter.route(
+            language: selectedAudio?.language ?? "",
+            languageName: selectedAudio?.languageName ?? "",
+            name: selectedAudio?.name ?? "",
+            selectedQuality: SpeechModelStore.shared.quality,
+            hasStandard: SpeechModelStore.isDownloaded(quality: .standard),
+            hasUltra: SpeechModelStore.isDownloaded(quality: .highAccuracy)
+        )
+
+        let targetQuality: SpeechModelQuality
+        let useUltraTimingOnly: Bool
+        let ultraLanguage: String?
+        switch route {
+        case .parakeetEnglishWords(let quality):
+            targetQuality = quality
+            useUltraTimingOnly = false
+            ultraLanguage = nil
+        case .parakeetUltraTiming(let code):
+            targetQuality = .highAccuracy
+            useUltraTimingOnly = true
+            ultraLanguage = code
+        case .vadOnly:
+            return
+        }
+
+        let targetIsEnglish = !useUltraTimingOnly && Self.isSameSubtitleLanguage(subtitle.language, "en")
+        let englishBridge = (useUltraTimingOnly || targetIsEnglish)
             ? nil
             : availableExternalSubtitles.first {
                 $0.url != subtitle.url && !$0.url.hasPrefix("file:") && Self.isSameSubtitleLanguage($0.language, "en")
             }
-        let useLiveGeneratedBridge = !targetIsEnglish && englishBridge == nil
+        let useLiveGeneratedBridge = useUltraTimingOnly || (!targetIsEnglish && englishBridge == nil)
 
-        let targetQuality = SpeechModelStore.shared.quality
         let windowConfig = preferredGeneratedSubtitleWindowConfig
-        let reuseGeneratedWords = generatedSubtitleRun?.task != nil
+        let reuseGeneratedWords = !useUltraTimingOnly && generatedSubtitleRun?.task != nil
 
         run.asrTargetCues = SubtitleTiming.cues(in: text, format: format)
         run.asrIsBridged = !targetIsEnglish
         run.asrUsesLiveGeneratedBridge = useLiveGeneratedBridge
         audioSyncStatus?.asrUsedBridge = run.asrIsBridged
         audioSyncStatus?.asrUsesLiveGeneratedBridge = useLiveGeneratedBridge
+        audioSyncStatus?.asrUltraTimingLanguage = ultraLanguage
         audioSyncStatus?.asrActive = true
 
         Task { @MainActor [weak self, weak run] in
             guard let self, let run, self.audioSyncRun === run else { return }
             if useLiveGeneratedBridge {
-                // No English add-on available: align directly against live Generated English cues.
-                let existingWords = (self.generatedSubtitleRun?.heardWords.words.count ?? 0) >= run.asrWords.words.count
-                    ? (self.generatedSubtitleRun?.heardWords.words ?? run.asrWords.words)
-                    : run.asrWords.words
+                // Align directly against speech-timed cues (live EN cues or Ultra timing on EU audio).
+                let existingWords: [SpokenWord]
+                if useUltraTimingOnly {
+                    existingWords = run.asrWords.words
+                } else {
+                    existingWords = (self.generatedSubtitleRun?.heardWords.words.count ?? 0) >= run.asrWords.words.count
+                        ? (self.generatedSubtitleRun?.heardWords.words ?? run.asrWords.words)
+                        : run.asrWords.words
+                }
                 if existingWords.count >= 8 {
                     self.evaluateASRWordAnchors(words: existingWords, run: run)
                     if self.audioSyncRun !== run || run.tracker.applied != nil { return }
@@ -832,7 +863,9 @@ extension PlayerViewModel {
                 scale: finalMapping.scale,
                 peakScore: bridged.fit.coverage,
                 isProvisional: false)
-            toastTag = "Synced by live English bridge"
+            toastTag = audioSyncStatus?.asrUltraTimingLanguage != nil
+                ? "Synced by Ultra speech timing"
+                : "Synced by live English bridge"
         } else {
             guard let matcher = run.asrMatcher else { return }
             let anchors = HeardWordAnchor.from(spokenWords: words)

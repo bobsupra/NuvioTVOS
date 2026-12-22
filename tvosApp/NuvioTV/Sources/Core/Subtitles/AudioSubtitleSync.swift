@@ -1501,3 +1501,149 @@ final class SileroVadMeter {
         return out
     }
 }
+
+// MARK: - Smart Audio-Language Router
+
+/// Chooses the single best already-downloaded speech model for the playing audio track
+/// without ever loading two models in RAM at once or triggering extra downloads:
+/// - English / untagged → Parakeet (110M or Ultra) for word-anchor sync or English bridging.
+/// - 24 non-English European languages covered by Parakeet Ultra (TDT 0.6B v3) → reuses Ultra
+///   in timing-only mode so any subtitle language can align with no extra download.
+/// - Everything else (e.g. Japanese/Korean/Chinese/Arabic/Vietnamese, or European when only 110M
+///   is downloaded) → skips English Parakeet and stays cleanly on Silero VAD v5.
+enum AudioSyncLanguageRouter {
+    enum AudioLanguageKind: Equatable, Sendable {
+        case english
+        /// One of the 24 non-English European languages supported by `AsrModelVersion.ultra`.
+        case ultraEuropean(String)
+        case otherNonEnglish(String)
+        case unknown
+    }
+
+    enum Route: Equatable, Sendable {
+        case parakeetEnglishWords(SpeechModelQuality)
+        case parakeetUltraTiming(language: String)
+        case vadOnly(reason: String)
+    }
+
+    /// Maps ISO-639-1, ISO-639-2/B/T codes, and common English track names to canonical 2-letter codes.
+    static let canonicalCodes: [String: String] = [
+        // English
+        "en": "en", "eng": "en", "english": "en",
+        // 24 non-English European languages supported by Parakeet Ultra / TDT v3
+        "bg": "bg", "bul": "bg", "bulgarian": "bg",
+        "hr": "hr", "hrv": "hr", "croatian": "hr",
+        "cs": "cs", "cze": "cs", "ces": "cs", "czech": "cs",
+        "da": "da", "dan": "da", "danish": "da",
+        "nl": "nl", "dut": "nl", "nld": "nl", "dutch": "nl",
+        "et": "et", "est": "et", "estonian": "et",
+        "fi": "fi", "fin": "fi", "finnish": "fi",
+        "fr": "fr", "fre": "fr", "fra": "fr", "french": "fr",
+        "de": "de", "ger": "de", "deu": "de", "german": "de",
+        "el": "el", "gre": "el", "ell": "el", "greek": "el",
+        "hu": "hu", "hun": "hu", "hungarian": "hu",
+        "it": "it", "ita": "it", "italian": "it",
+        "lv": "lv", "lav": "lv", "latvian": "lv",
+        "lt": "lt", "lit": "lt", "lithuanian": "lt",
+        "mt": "mt", "mlt": "mt", "maltese": "mt",
+        "pl": "pl", "pol": "pl", "polish": "pl",
+        "pt": "pt", "por": "pt", "portuguese": "pt",
+        "ro": "ro", "rum": "ro", "ron": "ro", "romanian": "ro",
+        "ru": "ru", "rus": "ru", "russian": "ru",
+        "sk": "sk", "slo": "sk", "slk": "sk", "slovak": "sk",
+        "sl": "sl", "slv": "sl", "slovenian": "sl",
+        "es": "es", "spa": "es", "spanish": "es",
+        "sv": "sv", "swe": "sv", "swedish": "sv",
+        "uk": "uk", "ukr": "uk", "ukrainian": "uk",
+        // Common non-Ultra languages (so we explicitly skip English Parakeet)
+        "ja": "ja", "jpn": "ja", "japanese": "ja",
+        "ko": "ko", "kor": "ko", "korean": "ko",
+        "zh": "zh", "chi": "zh", "zho": "zh", "chinese": "zh", "mandarin": "zh", "cantonese": "zh",
+        "ar": "ar", "ara": "ar", "arabic": "ar",
+        "vi": "vi", "vie": "vi", "vietnamese": "vi",
+        "tr": "tr", "tur": "tr", "turkish": "tr",
+        "hi": "hi", "hin": "hi", "hindi": "hi",
+        "th": "th", "tha": "th", "thai": "th",
+        "he": "he", "heb": "he", "hebrew": "he",
+        "fa": "fa", "per": "fa", "fas": "fa", "persian": "fa",
+        "id": "id", "ind": "id", "indonesian": "id",
+        "ms": "ms", "may": "ms", "msa": "ms", "malay": "ms",
+        "no": "no", "nor": "no", "nob": "no", "nno": "no", "norwegian": "no",
+    ]
+
+    static let ultraEuropeanCodes: Set<String> = [
+        "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it",
+        "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk",
+    ]
+
+    private static let unknownTags: Set<String> = ["", "und", "mul", "zxx", "mis", "unknown", "none"]
+
+    static func classify(language: String, languageName: String = "", name: String = "") -> AudioLanguageKind {
+        for raw in [language, languageName] {
+            if let code = normalizedCode(raw) {
+                return kind(for: code)
+            }
+        }
+        // Fall back to word tokens inside the track title (e.g. "Japanese Stereo").
+        let tokens = name.lowercased()
+            .split { !$0.isLetter }
+            .map(String.init)
+        for token in tokens where token.count >= 4 {
+            if let code = canonicalCodes[token] {
+                return kind(for: code)
+            }
+        }
+        let cleaned = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = cleaned.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? cleaned
+        if !unknownTags.contains(base) {
+            return .otherNonEnglish(base)
+        }
+        return .unknown
+    }
+
+    static func route(
+        language: String,
+        languageName: String = "",
+        name: String = "",
+        selectedQuality: SpeechModelQuality,
+        hasStandard: Bool,
+        hasUltra: Bool
+    ) -> Route {
+        let preferredEnglish: SpeechModelQuality? = {
+            if selectedQuality == .highAccuracy, hasUltra { return .highAccuracy }
+            if selectedQuality == .standard, hasStandard { return .standard }
+            if hasUltra { return .highAccuracy }
+            if hasStandard { return .standard }
+            return nil
+        }()
+
+        switch classify(language: language, languageName: languageName, name: name) {
+        case .english, .unknown:
+            if let preferredEnglish {
+                return .parakeetEnglishWords(preferredEnglish)
+            }
+            return .vadOnly(reason: "no speech model downloaded")
+        case .ultraEuropean(let code):
+            if hasUltra {
+                return .parakeetUltraTiming(language: code)
+            }
+            return .vadOnly(reason: "non-English audio (\(code)); Parakeet Ultra not downloaded")
+        case .otherNonEnglish(let code):
+            return .vadOnly(reason: "non-English audio (\(code)); using Silero VAD")
+        }
+    }
+
+    private static func normalizedCode(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        if let direct = canonicalCodes[trimmed] { return direct }
+        let base = trimmed.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? trimmed
+        return canonicalCodes[base]
+    }
+
+    private static func kind(for code: String) -> AudioLanguageKind {
+        if code == "en" { return .english }
+        if ultraEuropeanCodes.contains(code) { return .ultraEuropean(code) }
+        return .otherNonEnglish(code)
+    }
+}

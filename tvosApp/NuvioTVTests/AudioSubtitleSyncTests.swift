@@ -429,6 +429,43 @@ final class AudioSubtitleSyncTests: XCTestCase {
         XCTAssertLessThan(maxDiff, 0.01, "FFT cross-correlation should match direct vDSP_conv (maxDiff=\(maxDiff))")
     }
 
+    // MARK: Smart Audio-Language Router
+
+    func testAudioSyncLanguageRouterClassifiesAndRoutesCleanly() {
+        XCTAssertEqual(AudioSyncLanguageRouter.classify(language: "eng"), .english)
+        XCTAssertEqual(AudioSyncLanguageRouter.classify(language: "fre"), .ultraEuropean("fr"))
+        XCTAssertEqual(AudioSyncLanguageRouter.classify(language: "", name: "Czech 5.1"), .ultraEuropean("cs"))
+        XCTAssertEqual(AudioSyncLanguageRouter.classify(language: "jpn"), .otherNonEnglish("ja"))
+        XCTAssertEqual(AudioSyncLanguageRouter.classify(language: "und"), .unknown)
+
+        // English prefers selected model, falls back to whichever is downloaded.
+        XCTAssertEqual(
+            AudioSyncLanguageRouter.route(
+                language: "en", selectedQuality: .standard, hasStandard: true, hasUltra: true),
+            .parakeetEnglishWords(.standard))
+        XCTAssertEqual(
+            AudioSyncLanguageRouter.route(
+                language: "en", selectedQuality: .standard, hasStandard: false, hasUltra: true),
+            .parakeetEnglishWords(.highAccuracy))
+
+        // European non-English reuses Ultra in timing-only mode even when Standard is selected.
+        XCTAssertEqual(
+            AudioSyncLanguageRouter.route(
+                language: "fr", selectedQuality: .standard, hasStandard: true, hasUltra: true),
+            .parakeetUltraTiming(language: "fr"))
+        // Without Ultra, European non-English skips English 110M and stays on Silero VAD.
+        XCTAssertEqual(
+            AudioSyncLanguageRouter.route(
+                language: "fr", selectedQuality: .standard, hasStandard: true, hasUltra: false),
+            .vadOnly(reason: "non-English audio (fr); Parakeet Ultra not downloaded"))
+
+        // Non-Ultra languages (e.g. Japanese) skip Parakeet even when Ultra is downloaded.
+        XCTAssertEqual(
+            AudioSyncLanguageRouter.route(
+                language: "ja", selectedQuality: .highAccuracy, hasStandard: false, hasUltra: true),
+            .vadOnly(reason: "non-English audio (ja); using Silero VAD"))
+    }
+
     func testHIDIVESubtitleStyleIsTreatedAsDialogue() {
         XCTAssertTrue(SubtitleTiming.isDialogue(style: "Subtitle", text: "Hello there."))
         XCTAssertTrue(SubtitleTiming.isDialogue(style: "Subtitles", text: "Hello there."))

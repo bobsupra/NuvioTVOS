@@ -87,6 +87,13 @@ final class SpeechModelStore: ObservableObject {
             .appendingPathComponent(folderName, isDirectory: true)
     }
 
+    nonisolated static func isDownloaded(quality: SpeechModelQuality) -> Bool {
+        AsrModels.modelsExist(
+            at: cacheDirectory(for: quality),
+            version: quality.asrVersion
+        )
+    }
+
     private var download: Task<Void, Never>?
 
     private init() {
