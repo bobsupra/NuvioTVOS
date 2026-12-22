@@ -759,10 +759,14 @@ class PlayerViewModel: ObservableObject {
     /// The same segments for the views: the opening and the ending colored on
     /// the timeline, their badges in the chapter list.
     @Published private(set) var skipSegments: [SkipInterval] = []
+    /// The Opening / Ending badges in the chapter list, by chapter id.
+    @Published private(set) var chapterKinds: [Int: PlaybackChapters.Kind] = [:]
 
     private func publishSkipSegments() {
         let latest = effectiveSkipIntervals
         if latest != skipSegments { skipSegments = latest }
+        let kinds = PlaybackChapters.kinds(of: chapters, segments: latest)
+        if kinds != chapterKinds { chapterKinds = kinds }
     }
     private var autoHiddenSkipIntervalId: String?
     /// Segments the user skipped during this playback item. Keep these hidden
