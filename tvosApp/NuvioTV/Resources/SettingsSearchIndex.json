@@ -1637,14 +1637,11 @@
    "kind": "toggle",
    "leaf": "detail",
    "pages": [],
-   "quickToggle": true,
    "section": "APPEARANCE",
    "subtitle": "tvos_settings_details_actions_below_info_subtitle",
    "subtitleText": "Place the Play and action button row below the movie information and synopsis",
    "title": "tvos_settings_details_actions_below_info",
-   "titleText": "Action Buttons Below Info",
-   "valueDefault": false,
-   "valueKey": "nuvio.tv.settings.layout.detailsActionsBelowInfo"
+   "titleText": "Action Buttons Below Info"
   },
   {
    "category": "Layout & Discovery",

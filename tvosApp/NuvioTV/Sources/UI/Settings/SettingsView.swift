@@ -8988,7 +8988,14 @@ private struct LayoutDiscoverySettingsView: View {
                         "tvos_settings_details_actions_below_info_subtitle",
                         fallback: "Place the Play and action button row below the movie information and synopsis"
                     ),
-                    isOn: $detailsActionsBelowInfo,
+                    isOn: Binding(
+                        get: {
+                            _ = detailsActionsBelowInfo
+                            let stored = ProfileSettings.current.object(forKey: SettingsKey.detailsActionsBelowInfo) as? Bool
+                            return DetailsActionButtonLook.actionsBelowInfo(storedValue: stored, homeLayout: homeLayout)
+                        },
+                        set: { detailsActionsBelowInfo = $0 }
+                    ),
                     accentColor: accentColor
                 )
                 .settingsLeaf(.detail, section: "APPEARANCE")

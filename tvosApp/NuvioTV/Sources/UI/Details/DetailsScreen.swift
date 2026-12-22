@@ -5340,7 +5340,14 @@ struct TvDetailsContent: View {
     @AppStorage(SettingsKey.trailerDelay) private var trailerDelay = 7
     @AppStorage(SettingsKey.trailerSource) private var trailerSourceRaw = TrailerSourceMode.auto.rawValue
     @AppStorage(SettingsKey.trailerLanguage) private var trailerLanguageRaw = TrailerLanguagePreference.autoValue
+    @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
     @AppStorage(SettingsKey.detailsActionsBelowInfo) private var detailsActionsBelowInfo = false
+    private var showsActionsBelowInfo: Bool {
+        // Read `@AppStorage` so SwiftUI updates immediately when toggled in Settings.
+        _ = detailsActionsBelowInfo
+        let stored = ProfileSettings.current.object(forKey: SettingsKey.detailsActionsBelowInfo) as? Bool
+        return DetailsActionButtonLook.actionsBelowInfo(storedValue: stored, homeLayout: homeLayout)
+    }
     @AppStorage(SettingsKey.detailsShowPoster) private var detailsShowPoster = false
     @AppStorage(SettingsKey.detailsShowParentalGuide) private var detailsShowParentalGuide = false
     /// The sections below the first screen (episodes, cast, more like this…) are built a moment
@@ -6407,7 +6414,7 @@ struct TvDetailsContent: View {
 
                                         TvDetailsLogo(meta: meta)
 
-                                        if detailsActionsBelowInfo {
+                                        if showsActionsBelowInfo {
                                             TvDetailsSummary(
                                                 meta: meta,
                                                 creators: DetailsCreditLine.creators(in: uiState.people),
@@ -6441,7 +6448,7 @@ struct TvDetailsContent: View {
                                             .offset(y: -3)
                                     }
                                 }
-                                .padding(.trailing, -90)
+                                .padding(.trailing, TVAppHome.isActive(homeLayout) ? 0 : -90)
                                 .padding(.bottom, 52)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .frame(height: max(proxy.size.height, 800), alignment: .bottomLeading)
@@ -6471,7 +6478,7 @@ struct TvDetailsContent: View {
                                             if hasParentalGuide {
                                                 TvDetailsParentalGuideSection(
                                                     warnings: uiState.parentalGuide,
-                                                    maxRowWidth: max(proxy.size.width - 112, 1180),
+                                                    maxRowWidth: max(proxy.size.width - (TVAppHome.isActive(homeLayout) ? 0 : 112), 1180),
                                                     entryLocked: focusedDetailsSection != .parentalGuide,
                                                     externalFocus: $parentalGuideFocus,
                                                     onBack: handleDetailsBack,
@@ -6539,8 +6546,8 @@ struct TvDetailsContent: View {
                                     actionFocus = .play
                                 }
                             }
-                            // Inset and layout metrics matching Android TV.
-                            .padding(.leading, 56)
+                            // TV App starts at the safe-area edge like Home; other layouts keep Android TV's 56 pt inset.
+                            .padding(.leading, TVAppHome.isActive(homeLayout) ? 0 : 56)
                             .padding(.bottom, 96)
                             .frame(
                                 width: detailsWidth(
@@ -7571,6 +7578,11 @@ struct TvDetailsContent: View {
 
     // Give series more horizontal room so the episode cards aren't cramped.
     private func detailsWidth(_ proxy: GeometryProxy, hasEpisodes: Bool, showsPoster: Bool) -> CGFloat {
+        if TVAppHome.isActive(homeLayout) {
+            return showsPoster
+                ? min(proxy.size.width, 1_864)
+                : (hasEpisodes ? proxy.size.width : min(proxy.size.width * 0.64, 1180))
+        }
         if showsPoster {
             return min(proxy.size.width - 80, 1_864)
         }
@@ -7806,6 +7818,7 @@ private struct TvDetailsBackdrop: View {
         self.meta = meta
         self.blurRadius = blurRadius
         self.player = player
+        self.currentItem = currentItem
         self.isTrailerVisible = isTrailerVisible
         self.onTrailerLayerAvailable = onTrailerLayerAvailable
         self.onTrailerReadyForDisplay = onTrailerReadyForDisplay
@@ -8112,10 +8125,15 @@ private struct TvDetailsActionRow: View {
     /// Moving focus shrinks one button to its icon and widens the next to show its title.
     static let focusAnimation: Animation = .easeOut(duration: 0.2)
 
+    @AppStorage(SettingsKey.homeLayout) private var homeLayout = "Modern"
     @AppStorage(SettingsKey.detailsFocusedButtonTitle) private var focusedButtonTitle = DetailsActionButtonLook.focusedButtonTitleByDefault
 
+    private var isTVApp: Bool { TVAppHome.isActive(homeLayout) }
+
     var body: some View {
-        GlassControlsContainer(spacing: 12) {
+        // TV App skips `GlassEffectContainer` (matching the hero slideshow) so moving focus
+        // across 6–10 buttons doesn't re-morph every button's live glass shader together.
+        OptionalGlassControlsContainer(enabled: !isTVApp, spacing: 12) {
             HStack(spacing: 26) {
                 TvDetailsActionButton(
                     title: playTitle,
@@ -8123,6 +8141,7 @@ private struct TvDetailsActionRow: View {
                     accessibilityLabel: playTitle,
                     accessibilityHint: playHint,
                     isPrimary: true,
+                    isTVApp: isTVApp,
                     focus: focus,
                     tag: .play,
                     action: onPlayClick,
@@ -8144,6 +8163,7 @@ private struct TvDetailsActionRow: View {
                             ? L10n.string("details_shuffle_on_hint", fallback: "Turns shuffle off for this series")
                             : L10n.string("details_shuffle_hint", fallback: "Plays a random episode, then keeps Up Next random"),
                         isPrimary: false,
+                        isTVApp: isTVApp,
                         focus: focus,
                         tag: .shuffle,
                         action: onShuffleClick,
@@ -8160,6 +8180,7 @@ private struct TvDetailsActionRow: View {
                         accessibilityLabel: "Create Watch Party",
                         accessibilityHint: "Host a private room for this title",
                         isPrimary: false,
+                        isTVApp: isTVApp,
                         focus: focus,
                         tag: .party,
                         action: onHostWatchParty,
@@ -8181,6 +8202,7 @@ private struct TvDetailsActionRow: View {
                         ? L10n.string("details_remove_from_library_hint", fallback: "Removes this title from your library")
                         : L10n.string("details_add_to_library_hint", fallback: "Adds this title to your library"),
                     isPrimary: false,
+                    isTVApp: isTVApp,
                     focus: focus,
                     tag: .watchlist,
                     action: onWatchlistClick,
@@ -8198,7 +8220,8 @@ private struct TvDetailsActionRow: View {
                         accessibilityLabel: rateAccessibilityLabel,
                         accessibilityHint: L10n.string("details_rate_hint", fallback: "Rate this title on your connected trackers"),
                         isPrimary: false,
-                        isWide: hasUserRating,
+                        isWide: hasUserRating && !isTVApp,
+                        isTVApp: isTVApp,
                         focus: focus,
                         tag: .rate,
                         action: onRateClick,
@@ -8217,6 +8240,7 @@ private struct TvDetailsActionRow: View {
                         accessibilityHint: "Changes this title on your AniList list",
                         isPrimary: false,
                         isWide: true,
+                        isTVApp: isTVApp,
                         focus: focus,
                         tag: .anilist,
                         action: onAniListClick,
@@ -8235,6 +8259,7 @@ private struct TvDetailsActionRow: View {
                         accessibilityHint: "Changes this title on your MyAnimeList list",
                         isPrimary: false,
                         isWide: true,
+                        isTVApp: isTVApp,
                         focus: focus,
                         tag: .mal,
                         action: onMALClick,
@@ -8253,6 +8278,7 @@ private struct TvDetailsActionRow: View {
                         accessibilityHint: "Changes this title in your Kitsu library",
                         isPrimary: false,
                         isWide: true,
+                        isTVApp: isTVApp,
                         focus: focus,
                         tag: .kitsu,
                         action: onKitsuClick,
@@ -8274,6 +8300,7 @@ private struct TvDetailsActionRow: View {
                         ? L10n.string("details_mark_unwatched_hint", fallback: "Marks this title as unwatched")
                         : L10n.string("details_mark_watched_hint", fallback: "Marks this title as watched"),
                     isPrimary: false,
+                    isTVApp: isTVApp,
                     focus: focus,
                     tag: .watched,
                     action: onWatchedClick,
@@ -8288,6 +8315,7 @@ private struct TvDetailsActionRow: View {
                     accessibilityLabel: L10n.string("details_trailer", fallback: "Trailer"),
                     accessibilityHint: L10n.string("details_trailer_hint", fallback: "Plays the trailer when available"),
                     isPrimary: false,
+                    isTVApp: isTVApp,
                     focus: focus,
                     tag: .trailer,
                     action: onTrailerClick,
@@ -8300,7 +8328,7 @@ private struct TvDetailsActionRow: View {
             // were squeezed to an icon and "A…". The row may reach past the column's edge instead.
             .fixedSize(horizontal: true, vertical: false)
         }
-        .animation(focusedButtonTitle ? Self.focusAnimation : nil, value: focus.wrappedValue)
+        .animation(focusedButtonTitle && !TVAppHome.isActive(homeLayout) ? Self.focusAnimation : nil, value: focus.wrappedValue)
         .focusSection()
         .onExitCommand {
             onBack?()
@@ -8915,6 +8943,7 @@ private struct TvDetailsActionButton: View {
     let isPrimary: Bool
     /// Shows its title even when not focused: a list status such as "Watching 5/12".
     var isWide: Bool = false
+    var isTVApp: Bool = false
     var focus: FocusState<DetailsActionFocus?>.Binding
     let tag: DetailsActionFocus
     let action: () -> Void
@@ -8924,6 +8953,7 @@ private struct TvDetailsActionButton: View {
 
     @AppStorage(SettingsKey.detailsFocusedButtonTitle) private var focusedButtonTitle = DetailsActionButtonLook.focusedButtonTitleByDefault
     @State private var didTriggerHold = false
+    private var tvAppKind: TVAppHeroButtonLook.Kind { isPrimary ? .main : .round }
     private var isFocused: Bool { focus.wrappedValue == tag }
 
     private var showsTitle: Bool {
@@ -8933,15 +8963,29 @@ private struct TvDetailsActionButton: View {
             isWide: isWide,
             isFocused: isFocused,
             rowHasFocus: focus.wrappedValue != nil,
-            focusedButtonTitle: focusedButtonTitle
+            // TV App keeps Play and wide status buttons labeled and leaves icon buttons round.
+            focusedButtonTitle: isTVApp ? false : focusedButtonTitle
         )
     }
 
     private var isFilled: Bool {
-        DetailsActionButtonLook.isFilled(isPrimary: isPrimary, isFocused: isFocused, focusedButtonTitle: focusedButtonTitle)
+        isTVApp
+            ? isFocused
+            : DetailsActionButtonLook.isFilled(isPrimary: isPrimary, isFocused: isFocused, focusedButtonTitle: focusedButtonTitle)
     }
 
     var body: some View {
+        let side: CGFloat = isTVApp ? TVAppHeroButtonLook.side : 98
+        let mainMinWidth: CGFloat = isTVApp ? TVAppHeroButtonLook.mainMinWidth : 228
+        let symbolSize: CGFloat = isTVApp
+            ? TVAppHeroButtonLook.glyphSize(tvAppKind)
+            : (isPrimary ? 30 : 36)
+        let titleFontSize: CGFloat = isTVApp ? 28 : 32
+        let titleFontWeight: Font.Weight = isTVApp ? .semibold : .medium
+        let iconSpacing: CGFloat = showsTitle ? (isTVApp ? 12 : 16) : 0
+        let horizontalPadding: CGFloat = showsTitle
+            ? (isPrimary ? (isTVApp ? 30 : 44) : (isTVApp ? 24 : 32))
+            : 0
         Button(action: {
             if didTriggerHold {
                 didTriggerHold = false
@@ -8949,22 +8993,22 @@ private struct TvDetailsActionButton: View {
             }
             action()
         }) {
-            HStack(spacing: showsTitle ? 16 : 0) {
+            HStack(spacing: iconSpacing) {
                 if iconURL != nil || iconAsset != nil {
-                    TvDetailsServiceIcon(url: iconURL, assetName: iconAsset, systemName: systemName, size: 44)
+                    TvDetailsServiceIcon(url: iconURL, assetName: iconAsset, systemName: systemName, size: isTVApp ? 32 : 44)
                         .accessibilityHidden(true)
                 } else {
                     Image(systemName: systemName)
-                        .font(.system(size: isPrimary ? 30 : 36, weight: .bold))
+                        .font(.system(size: symbolSize, weight: .bold))
                         .foregroundColor((isFilled ? focusedIconColor : iconColor) ?? foregroundColor)
                         .accessibilityHidden(true)
                 }
 
-                if let title {
-                    // Always present, so it widens and fades with the capsule. Added and removed
-                    // instead, it showed at the circle's edge for a few frames before the capsule grew.
+                if let title, !isTVApp || showsTitle {
+                    // On non-TV App layouts keep the hidden title mounted so it widens and fades
+                    // with the capsule. On TV App icon buttons stay fixed circles, so skip it.
                     Text(title)
-                        .font(.appFont(size: 32, weight: .medium))
+                        .font(.appFont(size: titleFontSize, weight: titleFontWeight))
                         .lineLimit(1)
                         // A shown title is never cut short ("Watching 5/12", never "A…").
                         .fixedSize(horizontal: true, vertical: false)
@@ -8974,21 +9018,50 @@ private struct TvDetailsActionButton: View {
                 }
             }
             .foregroundColor(foregroundColor)
-            .padding(.horizontal, showsTitle ? (isPrimary ? 44 : 32) : 0)
-            .frame(minWidth: showsTitle && isPrimary ? 228 : 98, maxWidth: showsTitle ? nil : 98, minHeight: 98)
-            .frame(height: 98)
+            .animation(
+                isTVApp ? .linear(duration: TVAppHeroButtonLook.glyphColourDuration) : nil,
+                value: isFilled
+            )
+            .padding(.horizontal, horizontalPadding)
+            .frame(minWidth: showsTitle && isPrimary ? mainMinWidth : side, maxWidth: showsTitle ? nil : side, minHeight: side)
+            .frame(height: side)
+            // TV App's resting glass is nearly black so it doesn't lighten the backdrop.
+            .background(Color.black.opacity(isTVApp && !isFilled ? 0.5 : 0), in: Capsule())
             // While the button grows or shrinks, its title stays inside it.
             .clipShape(Capsule())
             // Only the focused button is white, so the white button is always where focus is.
-            .modifier(TvDetailsActionBackground(filled: isFilled))
-            .shadow(color: .black.opacity(isFocused ? 0.35 : 0), radius: isFocused ? 18 : 0, y: isFocused ? 8 : 0)
+            // TV App fills the main button with light grey and the round ones with white.
+            .modifier(TvDetailsActionBackground(
+                filled: isFilled,
+                fill: isTVApp && isPrimary ? Color(white: 0.9) : .white
+            ))
+            .overlay {
+                if isTVApp {
+                    Capsule()
+                        .strokeBorder(Color.white.opacity(isFilled ? 0 : 0.1), lineWidth: 1.5)
+                }
+            }
+            .shadow(
+                color: .black.opacity(isFocused ? 0.35 : 0),
+                radius: isTVApp ? 18 : (isFocused ? 18 : 0),
+                y: isTVApp ? 8 : (isFocused ? 8 : 0)
+            )
+            .animation(
+                isTVApp ? .easeOut(duration: TVAppHeroButtonLook.fillDuration(isFilled: isFilled)) : nil,
+                value: isFilled
+            )
         }
         .buttonStyle(TvPlayActionButtonStyle(onHold: longPressAction, didTriggerHold: $didTriggerHold))
         .focused(focus, equals: tag)
         .focusEffectDisabledIfAvailable()
-        .scaleEffect(isFocused ? 1.08 : 1)
-        // The same timing as the row, which moves the other buttons as this one resizes.
-        .animation(focusedButtonTitle ? TvDetailsActionRow.focusAnimation : .easeOut(duration: 0.14), value: isFocused)
+        .scaleEffect(isFocused ? (isTVApp ? TVAppHeroButtonLook.focusScale(tvAppKind) : 1.08) : 1)
+        // TV App uses the hero buttons' spring in / slow ease out; other layouts keep the row timing.
+        .animation(
+            isTVApp
+                ? TVAppHeroButtonLook.moveAnimation(isFocused: isFocused)
+                : (focusedButtonTitle ? TvDetailsActionRow.focusAnimation : .easeOut(duration: 0.14)),
+            value: isFocused
+        )
         .onChange(of: isFocused) { _, focused in
             if focused { onFocus() }
             didTriggerHold = false
@@ -9034,6 +9107,12 @@ enum DetailsActionButtonLook {
     static func isFilled(isPrimary: Bool, isFocused: Bool, focusedButtonTitle: Bool) -> Bool {
         focusedButtonTitle ? isFocused : (isPrimary || isFocused)
     }
+
+    /// TV App defaults the Details action buttons below the title/info block (matching its hero
+    /// slideshow); other layouts default them above unless the user explicitly chooses otherwise.
+    static func actionsBelowInfo(storedValue: Bool?, homeLayout: String) -> Bool {
+        storedValue ?? TVAppHome.isActive(homeLayout)
+    }
 }
 
 /// The action button's capsule. It stays the same view whether filled or not, so moving focus
@@ -9075,6 +9154,20 @@ private struct OptionalAccessibilityHint: ViewModifier {
     func body(content: Content) -> some View {
         if let hint, !hint.isEmpty {
             content.accessibilityHint(hint)
+        } else {
+            content
+        }
+    }
+}
+
+private struct OptionalGlassControlsContainer<Content: View>: View {
+    let enabled: Bool
+    var spacing: CGFloat = 28
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if enabled {
+            GlassControlsContainer(spacing: spacing) { content }
         } else {
             content
         }
