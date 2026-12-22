@@ -37,6 +37,10 @@ struct SoftwareLiveJoinPolicy: Equatable {
     static let calmGrowthRatio: Double = 1.5
     /// A start is moved only when it skips at least this much; less is not worth a later keyframe.
     static let minimumSkipSeconds: Double = 2
+    /// A source whose newest media grew by less than this multiple of the wall clock over the window
+    /// that found its connect burst landed is not flowing: it delivers in bursts, or in chunks it
+    /// happened to sit between. A realtime source grows about 1x.
+    static let flowingGrowthRatio: Double = 0.5
 
     enum Decision: Equatable {
         /// Play from the ring's first packet.
@@ -48,15 +52,29 @@ struct SoftwareLiveJoinPolicy: Equatable {
     private var firstObservedAt: TimeInterval?
     private var windowStartPts: Double?
     private var windowStartAt: TimeInterval?
+    private var settled = false
+    private var flowingAtSettle = true
+    /// Set when a join with `burstLeadSeconds` found the source not flowing once its connect burst
+    /// landed and started that far back.
+    private(set) var detectedBursts = false
 
     /// Notes the ring's first and newest PTS at `now` (seconds on any monotonic clock); nil while the
     /// burst is still landing, then the decision, once. `leadSeconds` is the source's join lead,
     /// `SoftwareLiveHoldback.joinLeadSeconds` (AE#813). `minimumSpanSeconds` is a host's
     /// `liveEdgeCushionSeconds`: a settled ring shallower than that keeps waiting, at 1x on a realtime
     /// source, for at most `maximumSettleSeconds` plus the cushion, and then starts on what it holds.
+    ///
+    /// `burstLeadSeconds` is for a source with no unit known yet. The window that finds the connect
+    /// burst landed also says whether the source is still flowing: one that grew at about real time
+    /// over it is continuous and starts `leadSeconds` back, as before. One that did not starts
+    /// `burstLeadSeconds` back, out of the connect burst it already sent, so a source that delivers in
+    /// bursts does not find the playhead dry at its first one. The decision costs no time: it is taken
+    /// at the moment the join started anyway. A continuous source that happened to sit between two
+    /// chunks only starts further back, and its origin is remembered as continuous for the next join.
     mutating func observe(firstPts: Double, newestPts: Double, at now: TimeInterval,
                           leadSeconds: Double = Self.leadSeconds,
-                          minimumSpanSeconds: Double? = nil) -> Decision? {
+                          minimumSpanSeconds: Double? = nil,
+                          burstLeadSeconds: Double? = nil) -> Decision? {
         guard let firstObservedAt, let windowStartPts, let windowStartAt else {
             self.firstObservedAt = now
             self.windowStartPts = newestPts
@@ -64,25 +82,34 @@ struct SoftwareLiveJoinPolicy: Equatable {
             return nil
         }
         let elapsed = now - firstObservedAt
-        var settled = elapsed >= Self.maximumSettleSeconds
-        if !settled, elapsed >= Self.minimumSettleSeconds, now - windowStartAt >= Self.calmWindowSeconds {
-            let grew = newestPts - windowStartPts
-            let wall = now - windowStartAt
-            if grew <= wall * Self.calmGrowthRatio {
-                settled = true
-            } else {
-                self.windowStartPts = newestPts
-                self.windowStartAt = now
+        if !settled {
+            var calm = elapsed >= Self.maximumSettleSeconds
+            if !calm, elapsed >= Self.minimumSettleSeconds, now - windowStartAt >= Self.calmWindowSeconds {
+                let grew = newestPts - windowStartPts
+                let wall = now - windowStartAt
+                if grew <= wall * Self.calmGrowthRatio {
+                    calm = true
+                    flowingAtSettle = grew >= wall * Self.flowingGrowthRatio
+                } else {
+                    self.windowStartPts = newestPts
+                    self.windowStartAt = now
+                }
             }
+            guard calm else { return nil }
+            settled = true
         }
-        guard settled else { return nil }
         let span = newestPts - firstPts
         if let minimum = minimumSpanSeconds, !(span >= minimum),
            elapsed < Self.maximumSettleSeconds + minimum {
             return nil
         }
-        guard span.isFinite, span >= leadSeconds + Self.minimumSkipSeconds else { return .fromStart }
-        return .place(targetPts: newestPts - leadSeconds)
+        var lead = leadSeconds
+        if let burstLeadSeconds, !flowingAtSettle {
+            lead = Swift.max(leadSeconds, burstLeadSeconds)
+            detectedBursts = true
+        }
+        guard span.isFinite, span >= lead + Self.minimumSkipSeconds else { return .fromStart }
+        return .place(targetPts: newestPts - lead)
     }
 
     // MARK: - Keyframe alignment (AE#844)
@@ -169,6 +196,10 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
 
     /// Upper bound on the join lead, whatever the unit.
     static let maximumLeadSeconds: Double = 45
+    /// The unit a join assumes for a source it found not flowing once the connect burst landed, until
+    /// the first gap is measured. Panels that burst tend to pass on HLS segments, and 10 s is the long
+    /// end of those: the 16 s lead it asks covers a burst that long.
+    static let assumedBurstUnitSeconds: Double = 10
     /// Margin over one unit before a rebuffer resumes.
     static let resumeSlackSeconds: Double = 2
 
@@ -239,6 +270,24 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
     /// the join lead, so an ordinary resume on a segmented source is never followed by a seek.
     var resumeCatchUpSpanSeconds: Double {
         (edgeHoldbackSeconds ?? joinLeadSeconds) + SoftwareLiveJoinPolicy.minimumSkipSeconds
+    }
+
+    /// How deep a ring that only holds the cushion (no `dvrWindowSeconds`) has to be: the cushion, or
+    /// the distance a session holding the join lead can fall behind before the next unit lands, plus
+    /// `LiveWindowSizing.edgeCushionWindowMarginSeconds`. A continuous source keeps the cushion plus
+    /// the margin it always had. On 10 s bursts that ring was 17.5 s deep for a 2.5 s cushion, and a
+    /// session 26 s behind would be evicted from under its own playhead.
+    func cushionRingWindowSeconds(cushion: Double) -> Double {
+        let held = deliveryUnitSeconds.map { joinLeadSeconds + $0 } ?? 0
+        return Swift.max(cushion, held) + LiveWindowSizing.edgeCushionWindowMarginSeconds
+    }
+
+    /// The depth a cushion-only ring starts at: deep enough for a join that finds the source bursting
+    /// to start `assumedBurstUnitSeconds`' lead back. The ring fills while the connect burst lands,
+    /// before the join knows, and a shallower one has already dropped the keyframe that start needs.
+    static func initialCushionRingWindowSeconds(cushion: Double) -> Double {
+        SoftwareLiveHoldback(deliveryUnitSeconds: assumedBurstUnitSeconds, edgeCushionSeconds: cushion)
+            .cushionRingWindowSeconds(cushion: cushion)
     }
 
     /// The unit a live ingest delivers in: the longest segment it served or the longest gap it has

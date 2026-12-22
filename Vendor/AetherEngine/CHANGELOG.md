@@ -29,8 +29,86 @@ the public-API contract.
   `sourceOutrunsConsumer` and caps subsequent bounded requests to `winHighWater - keptAhead` plus
   any AE#958 check overlap, so fast origins (such as the local playback cache server) complete
   cleanly at `connEndedAtRangeEnd` instead of tearing down 32 MB transfers mid-flight.
+- **Siri Remote Play/Pause resumes while paused on HDMI bitstream passthrough (AE#1284 / AE#1302
+  follow-up, Nuvio host patch).** `RemoteIOBurstOutput` keeps its audio unit running on idle zeros
+  across pauses so receivers hold lock, which makes tvOS deliver Play/Pause as `pause`.
+  `AetherEngine.pauseCommandMeansPlay` now checks `AudioOutput.keepsAudioRunningWhilePaused` on
+  both `SoftwarePlaybackHost` and `AudioPlaybackHost` in addition to the Atmos activator stream.
 
 ### Added
+
+- **DTS:X can decode while other DTS goes to the receiver (tvOS, experimental, AE#1302).** With
+  `LoadOptions.audioBitstreamDecodesDTSX`, a DTS:X track no longer goes over the stereo transport, where many frames
+  only fit as their core and a Denon AVR-X1700H and a Sony STR-DH790 dropped out at every switch. Off by default.
+
+### Changed
+
+- **The engine no longer sets Remote IO's undocumented media clock property unless asked (tvOS, experimental,
+  AE#1302).** App Store Review Guideline 2.5.1 allows public APIs only. `LoadOptions.audioBitstreamMediaClock` brings
+  it back. A host that sends bitstreams needs it: without it, a Samsung HW-Q990F and a Denon AVR-X1700H played every
+  format tested as noise, DD+ in stereo included.
+  `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` replaces `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
+
+### Fixed
+
+- **Segments reused after a stop report their frame times (AE#1319, reported by @samimt55).** With
+  `LoadOptions.retainsSessionCacheAfterStop`, the next load of the same source plays the kept segments, and its
+  producer starts after them. Only the producer calls `NativeVideoFrameTimeObserver`, so the whole reused stretch
+  had no frame times. They are now kept with each segment and reported whenever the new session starts a
+  producer, on the new item's axis and under its epoch.
+
+- **A Resume into reused segments no longer shifts the clock on open-GOP video (AE#1319).** Such a segment holds a
+  few B-frames that are shown before its keyframe, and AVPlayer reports it as held from there. The placement check
+  read that as a shift, so `presentationAxisMap` and `sourceTime` ran a few frames ahead of the picture until the
+  next seek (0.125 s in the report, 0.167 s on our test clip). In MP4 and other containers besides Matroska, the
+  same Resume also missed the distance between a keyframe's decode and presentation time, open GOP or not, and
+  ran about two frames or more behind the picture.
+
+- **A seek out of the buffer no longer leaves the clock behind the picture on open-GOP MP4.** Outside Matroska the
+  playlist starts a segment at its keyframe's decode time, and AVPlayer puts the keyframe there when a seek makes it
+  rebuild its timeline. In an open GOP that keyframe is shown later than the one the session started on, so
+  `sourceTime` and `presentationAxisMap` ran 0.167 s behind on our 24 fps test clip until the next seek.
+
+- **Raw live MPEG-TS that arrives in bursts no longer stalls, on either route.** A panel that sent 10 s of media
+  every 10 s was treated as continuous. The software path joined 4 s behind the newest media and moved back there
+  after every rebuffer, so it stalled at every burst; the loopback served a 9 s HOLD-BACK and stalled now and then.
+  A source that no longer flows once its connect burst has landed now starts 16 s back on the software path and is
+  served a 16 s HOLD-BACK on the loopback, decided at the moment the join decided anyway. The real gap between
+  bursts is measured and sizes the software holdback, and each origin's rhythm is remembered across launches, so
+  the next zap on the same panel starts at the right depth. A continuous source starts where it did. Measured:
+  no stall, first picture 0.57 to 0.94 s (before: 0.79 s software, 2.05 s loopback). Reported on Discord.
+
+- **TrueHD passthrough no longer drops out in loud passages (tvOS, experimental, AE#1302, found by bobsupra).** A
+  TrueHD burst was moved to its container stamp whenever the two were more than 5 ms apart. Inside a MAT frame that
+  is normal: the bitrate moves the access units by up to 75 ms. The move left a hole in the MAT stream or overwrote
+  the end of the last frame, and soundbars lost their Atmos lock at the same spot on every play. TrueHD bursts now
+  stay back to back, and only a cut in the container (by its own length) or a drift over 100 ms moves them.
+
+- **`deactivatesAudioSessionOnStop` works when the host lets the engine go right after `stop()` (AE#1302, found by
+  bobsupra).** The queued release needed the engine alive and was dropped without a log line.
+
+- **DTS-HD over eight channels falls back to stereo DTS-HD instead of decoding (tvOS, experimental, AE#1302, log
+  from FunnyBoy).** When the session refused eight channels during a load, the packer kept writing eight, Remote IO
+  could not start on the stereo output, and the source decoded. The session now rebuilds with the right packer.
+
+- **Eight channels hold on a route that falls back to stereo (tvOS, experimental, AE#1302).** A Samsung HW-Q995GF
+  gave eight channels while asked and two as soon as the preference was cleared. The preference now stays there. Not
+  confirmed on the soundbar yet.
+
+## [7.85.0] - 2026-12-21
+
+### Added
+
+- **Line art in every Anime4K mode and three sizes (AE#1317, asked for by LinkPass888).** `LoadOptions.lineArt` picks mode A
+  (restore, the default), mode B (soft restore), mode C (denoise) or the bare upscale, each with the S, M or L networks.
+  Custom GLSL is not loaded. A rung that overruns the frame budget steps one size down in its mode, then to the bare
+  upscale, before the stage leaves line art, and `UpscaleStatus.lineArt` says which rung runs. `aetherctl play
+  --line-art-preset` and five new `bench` cases cover it.
+
+- **A screenshot of the frame on screen (AE#1318, asked for by LinkPass888).** `captureDisplayedFrame()` returns it
+  at source resolution as an sRGB `CGImage`, plus the decoded `CVPixelBuffer` where it was read back. Paused, both
+  paths read the exact frame. Playing, the software path decodes the frame at the playhead again. Dolby Vision on the
+  native path is always decoded from the held segment, since an attached video output switches its processing off.
 
 - **A test switch for how long DTS-HD falls back to its core (tvOS, AE#1302).** `AETHER_BITSTREAM_DTSHD_FALLBACK_S`
   holds the core alone for that many seconds after a frame too large for the stereo transport, instead of only that
@@ -182,6 +260,31 @@ the public-API contract.
   what it is made of on both outputs. By default Remote IO plays zeros there and the renderer pause bursts.
 
 ### Fixed
+
+- **An SDR film on the software route is no longer drawn darker than on the native route (fixed by
+  zw8rdzmzv6-ctrl in PR #1314).** The frames libavcodec
+  decodes went to the display layer with their colour tags but no colour space, which VideoToolbox's own frames
+  carry. macOS draws a BT.709 frame without one with a darker curve: on macOS 27.2.1 a grey of 48.9 (of 255) showed
+  as 37.9, where AVPlayer shows 56.0. The decoder now attaches `ColorAttachments.colorSpace(for:)` of the frame's
+  tags, so both routes draw the same picture. SDR BT.2020 changes the same way. So do interlaced HD streams that have no
+  colour tags or name only a matrix, and any interlaced BT.709 stream on the CPU deinterlacer. HDR and Dolby Vision
+  look as before.
+
+- **An interlaced stream with BT.470 colour tags (old PAL and NTSC) is no longer too dark, and no longer freezes (PR #1314).**
+  For these tags the GPU deinterlacer writes a gamma level on its frames, and a colour space made from it. A grey of
+  48.9 showed as 25.1 for PAL and 44.9 for NTSC, where the same stream in progressive form shows 56.0. When the
+  stream started progressive, the renderer lost every interlaced frame and the picture stopped. The decoder now
+  replaces that space with the one of the frame's tags and removes the gamma level.
+
+- **A seek on the AVPlayer after the end brings the session back (AE#1353, reported by bulai0408).** AVKit's
+  scrubber, the native PiP window or a host holding `currentAVPlayer` could move an ended item back, and the state
+  stayed `.ended`, also while the item played again. Once the item stands more than 2 s from where it ended, the
+  state follows the transport again.
+
+- **An item that dies right after an audio switch revives where the switch was (AE#1338, found by
+  JordanDelorme).** The new item failed before its first frame, read position 0, and every revive reloaded it
+  from the start, so the title came back far from where the viewer was. It now revives at the position the
+  session was rebuilt for.
 
 - **An audio switch decides bitstream passthrough again (tvOS, AE#1338, found by JordanDelorme).** A title that
   started on a decoded track played native, and every later switch stayed there: a DTS-HD track the host allows

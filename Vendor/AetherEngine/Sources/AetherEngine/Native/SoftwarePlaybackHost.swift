@@ -378,6 +378,18 @@ final class SoftwarePlaybackHost {
         return renderer.lastEnqueuedFrame
     }
 
+    /// AE#1318: the frame on screen for a screenshot, with the format description it was enqueued
+    /// with, which holds the colour attachments the readback dropped. nil while the renderer plays (its readback answers only at
+    /// rate 0), while an upscale stage runs (its frames are display-sized, not the source), and for
+    /// a windowed upscale frame, which shows only part of the picture. Unlike `displayedFrame()` it
+    /// never answers with the newest enqueued frame itself: that one may be ahead of the screen.
+    func capturableShownFrame() -> (frame: CVPixelBuffer, format: CMFormatDescription?)? {
+        guard upscalePlan == nil, #available(visionOS 1.1, *),
+              let shown = renderer.displayLayer.sampleBufferRenderer.displayedPixelBuffer() else { return nil }
+        if case .some(.some) = renderer.window(ofShown: shown) { return nil }
+        return (shown, renderer.formatDescription(ofShown: shown))
+    }
+
     /// SW-PiP Phase C: engine-fed cue mirror + PiP gate for the renderer's frame compositor.
     func updateSubtitleCompositor(cues: [SubtitleCue], enabled: Bool, delaySeconds: Double) {
         renderer.subtitleCompositor.update(cues: cues, enabled: enabled, delaySeconds: delaySeconds)
@@ -875,10 +887,80 @@ final class SoftwarePlaybackHost {
     var onLiveSourceSeam: (() -> Void)?
     /// `LoadOptions.liveEdgeCushionSeconds`. Set by the engine before `load()`.
     nonisolated(unsafe) var liveEdgeCushionSeconds: Double?
+    /// The origin this live session's rhythm is remembered under (`LiveSourceCadenceMemory`), nil when
+    /// it is not an HTTP(S) URL. Set by the engine before `load()`.
+    nonisolated(unsafe) var liveCadenceOrigin: String?
+    /// Off only in tests whose fixture goes quiet on purpose: no burst join, no deep cushion-only ring,
+    /// and no measuring, so a slow test run cannot deepen the ring or the holdback under them.
+    nonisolated(unsafe) var handlesBursts = true
+    nonisolated(unsafe) private var liveCadenceVerdictAtLoad: LiveSourceCadenceMemory.Verdict?
+    nonisolated(unsafe) private var recordedContinuous = false
 
-    /// AE#813: how far behind the newest media this live session holds.
+    /// AE#813: how far behind the newest media this live session holds. A source with no unit of its
+    /// own (raw MPEG-TS) takes the one its arrivals show (`LiveBurstCadenceMeter`).
     nonisolated var liveHoldback: SoftwareLiveHoldback {
-        SoftwareLiveHoldback(deliveryUnitSeconds: liveDeliveryUnit?(), edgeCushionSeconds: liveEdgeCushionSeconds)
+        SoftwareLiveHoldback(deliveryUnitSeconds: liveDeliveryUnit?() ?? observedBurstUnitSeconds,
+                             edgeCushionSeconds: liveEdgeCushionSeconds)
+    }
+
+    /// The ring reader's arrivals, reset with the session. Its own lock: `liveHoldback` is read under
+    /// `liveEdgeLock`.
+    nonisolated(unsafe) private var burstCadence = LiveBurstCadenceMeter()
+    private let burstCadenceLock = NSLock()
+
+    nonisolated var observedBurstUnitSeconds: Double? {
+        burstCadenceLock.withLock { burstCadence.deliveryUnitSeconds }
+    }
+
+    /// A packet the ring reader stored. Once a gap closes that raises the unit, a ring that only holds
+    /// the cushion grows to what the new holdback keeps behind the newest media.
+    nonisolated private func noteRingArrival(pts: Double) {
+        // An HLS ingest knows its unit from its segments; its arrivals say nothing about raw TS there.
+        guard handlesBursts, liveDeliveryUnit == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let (gap, before, after, provenContinuous) = burstCadenceLock.withLock {
+            () -> (Double?, Double?, Double?, Bool) in
+            let before = burstCadence.deliveryUnitSeconds
+            let gap = burstCadence.observe(pts: pts, at: now)
+            var proven = false
+            if !recordedContinuous, !burstCadence.hasMeasuredGap,
+               burstCadence.steadySeconds(at: now) >= LiveBurstCadenceMeter.continuousProofSeconds {
+                // Steady long enough to be continuous; a unit taken on trust is dropped.
+                recordedContinuous = true
+                burstCadence.assume(unitSeconds: nil)
+                proven = true
+            }
+            return (gap, before, burstCadence.deliveryUnitSeconds, proven)
+        }
+        let repeated = burstCadenceLock.withLock { burstCadence.hasRepeatedGap }
+        if provenContinuous {
+            LiveSourceCadenceMemory.shared.learn(.continuous, for: liveCadenceOrigin)
+            if before != nil {
+                EngineLog.emit("[SWHost] live source delivered \(Int(LiveBurstCadenceMeter.continuousProofSeconds))s "
+                               + "without a gap: continuous after all, the assumed burst unit is dropped",
+                               category: .swPlayback)
+            }
+        }
+        if gap != nil, repeated, let measured = after {
+            LiveSourceCadenceMemory.shared.learn(.bursts(measured), for: liveCadenceOrigin)
+        }
+        guard let gap, let after, after != before else { return }
+        let holdback = liveHoldback
+        var ringNote = ""
+        if dvrRingHoldsCushionOnly, let ring = dvrRing, let cushion = LiveEdgePolicy.edgeCushion(liveEdgeCushionSeconds) {
+            let window = holdback.cushionRingWindowSeconds(cushion: cushion)
+            ring.deepen(toWindowSeconds: window)
+            ringNote = ", cushion ring \(String(format: "%.1f", window))s"
+        }
+        EngineLog.emit(
+            "[SWHost] live source delivers in bursts: \(String(format: "%.1f", gap))s without new media, "
+            + "unit \(String(format: "%.1f", after))s, join lead \(String(format: "%.1f", holdback.joinLeadSeconds))s, "
+            + "rebuffer resumes at \(String(format: "%.1f", holdback.resumeCushionSeconds ?? 0))s ahead\(ringNote)",
+            category: .swPlayback)
+    }
+
+    nonisolated private func noteRingReaderHeld() {
+        burstCadenceLock.withLock { burstCadence.interrupt() }
     }
 
     /// Guards `sessionStartPts` / `newestSourcePts` against the demux
@@ -1753,9 +1835,22 @@ final class SoftwarePlaybackHost {
                                requestedBytes: liveDVRByteBudget)
         } else if isLive, let cushion = LiveEdgePolicy.edgeCushion(liveEdgeCushionSeconds) {
             // The plain live feeder plays packets as the demuxer reads them, so there is nothing to
-            // play behind. A ring as deep as the loopback's cushion window gives the join one.
-            dvrRingHoldsCushionOnly = prepareLiveDVR(
-                windowSeconds: cushion + LiveWindowSizing.edgeCushionWindowMarginSeconds, retention: nil) != nil
+            // play behind. A ring as deep as the loopback's cushion window gives the join one, deep
+            // enough from the start for a join that finds the source bursting.
+            let window = handlesBursts
+                ? SoftwareLiveHoldback.initialCushionRingWindowSeconds(cushion: cushion)
+                : cushion + LiveWindowSizing.edgeCushionWindowMarginSeconds
+            dvrRingHoldsCushionOnly = prepareLiveDVR(windowSeconds: window, retention: nil) != nil
+        }
+        if isLive {
+            // What this origin showed last time decides the join without waiting to find out.
+            let verdict = LiveSourceCadenceMemory.shared.verdict(for: liveCadenceOrigin)
+            liveCadenceVerdictAtLoad = verdict
+            if case .bursts(let unit)? = verdict {
+                burstCadenceLock.withLock { burstCadence.assume(unitSeconds: unit) }
+                EngineLog.emit("[SWHost] live origin remembered as bursting every \(String(format: "%.1f", unit))s; "
+                               + "the join starts at that holdback", category: .swPlayback)
+            }
         }
 
         // Resolve the audio stream up front so the session-start log and the decoder agree. #133:
@@ -2106,6 +2201,9 @@ final class SoftwarePlaybackHost {
         // AudioOutput owns the AVSampleBufferRenderSynchronizer (master clock). Created unconditionally: video-only previously got no clock (frozen frame, currentTime=0). Layer attached in play() after the engine hangs it in the view hierarchy (attaching free-floating fails FigVideoQueueRemote -12080 on tvOS 26+).
         let audioOutput = AudioOutput()
         audioOutput.onBurstOutputFailed = bitstreamOutputFailed
+        #if os(iOS) || os(tvOS)
+        audioOutput.setNamesBurstMediaClock(bitstreamPassthrough.namesMediaClock)
+        #endif
         self.audioOutput = audioOutput
         audioOutput.onRendererFailure = { [weak self] epoch, message in
             guard let self else { return }
@@ -2895,6 +2993,7 @@ final class SoftwarePlaybackHost {
     var directLiveReadAheadForTesting: DirectLiveAudioReadAhead? { directLiveReadAhead }
     var feedCursorForTesting: Int { readFeedCursor() }
     var dvrRingFirstSeqForTesting: Int? { dvrRing?.seqBounds.first }
+    var dvrRingWindowSecondsForTesting: Double? { dvrRing?.retainedWindowSeconds }
     /// Observes successful renderer delivery; install before playback and never reenter the output.
     func observeDeliveredAudioForTesting(_ observer: @escaping @Sendable () -> Void) {
         audioOutput?.afterRendererEnqueueForTesting = observer
@@ -2927,6 +3026,7 @@ final class SoftwarePlaybackHost {
     var layerFramesForTesting: Int { renderer.acceptedFrameCount }
     var framesDecodedForTesting: Int { framesEnqueued }
     var audioOutputForTesting: AudioOutput? { audioOutput }
+    var keepsAudioRunningWhilePaused: Bool { audioOutput?.keepsAudioRunningWhilePaused ?? false }
     /// A session the system has invalidated and whose rebuild is owed, as `handleVideoSessionLost()` leaves it.
     func setVideoSessionRecoveryOwedForTesting() { videoSessionRecoveryOwed = true }
     func keyframeWhileSessionLostForTesting() { handleKeyframeWhileSessionLost() }
@@ -3615,6 +3715,8 @@ final class SoftwarePlaybackHost {
         liveJoinPolicy = SoftwareLiveJoinPolicy()
         newestSourcePts = .nan
         liveEdgeLock.unlock()
+        burstCadenceLock.withLock { burstCadence = LiveBurstCadenceMeter() }
+        recordedContinuous = false
 
         if let aOut = audioOutput {
             aOut.stop()
@@ -3865,11 +3967,29 @@ final class SoftwarePlaybackHost {
                 self.liveEdgeLock.lock()
                 defer { self.liveEdgeLock.unlock() }
                 guard self.sessionStartPts.isFinite, self.newestSourcePts.isFinite else { return nil }
-                return self.liveJoinPolicy.observe(firstPts: self.sessionStartPts,
-                                                   newestPts: self.newestSourcePts,
-                                                   at: ProcessInfo.processInfo.systemUptime,
-                                                   leadSeconds: self.liveHoldback.joinLeadSeconds,
-                                                   minimumSpanSeconds: self.liveHoldback.edgeCushionSeconds)
+                let holdback = self.liveHoldback
+                // A source with no unit yet (nothing remembered, no gap measured, no ingest segments)
+                // starts deep when it is not flowing once its connect burst has landed.
+                let burstLead: Double? = self.handlesBursts && self.liveDeliveryUnit == nil
+                    && holdback.deliveryUnitSeconds == nil && self.liveCadenceVerdictAtLoad == nil
+                    ? SoftwareLiveHoldback(deliveryUnitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds,
+                                           edgeCushionSeconds: self.liveEdgeCushionSeconds).joinLeadSeconds
+                    : nil
+                let decision = self.liveJoinPolicy.observe(firstPts: self.sessionStartPts,
+                                                           newestPts: self.newestSourcePts,
+                                                           at: ProcessInfo.processInfo.systemUptime,
+                                                           leadSeconds: holdback.joinLeadSeconds,
+                                                           minimumSpanSeconds: holdback.edgeCushionSeconds,
+                                                           burstLeadSeconds: burstLead)
+                if decision != nil, self.liveJoinPolicy.detectedBursts {
+                    self.burstCadenceLock.withLock {
+                        self.burstCadence.assume(unitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds)
+                    }
+                    EngineLog.emit("[SWHost] live source stopped flowing once its connect burst landed: "
+                                   + "taken as bursting, the join starts \(String(format: "%.1f", burstLead ?? 0))s back",
+                                   category: .swPlayback)
+                }
+                return decision
             }
             let liveHoldback: @Sendable () -> SoftwareLiveHoldback = { [weak self] in
                 self?.liveHoldback ?? .continuous
@@ -3900,6 +4020,8 @@ final class SoftwarePlaybackHost {
                     audioTimeBaseSeconds: aTbSec,
                     alternateAudioStreams: alternateAudio,
                     noteEdge: noteEdge,
+                    noteArrival: { [weak self] pts in self?.noteRingArrival(pts: pts) },
+                    noteReaderHeld: { [weak self] in self?.noteRingReaderHeld() },
                     readerMayAdvance: { [weak self] in
                         guard let self else { return false }
                         return !self.dvrRecoveryPending && !self.seekWindowOpen
@@ -4033,6 +4155,8 @@ final class SoftwarePlaybackHost {
         audioTimeBaseSeconds: Double,
         alternateAudioStreams: [Int32: Double] = [:],
         noteEdge: @Sendable (Double) -> Void,
+        noteArrival: @Sendable (Double) -> Void = { _ in },
+        noteReaderHeld: @Sendable () -> Void = {},
         readerMayAdvance: @Sendable () -> Bool = { true },
         stopRequested: @Sendable () -> Bool,
         onError: @Sendable (String) -> Void,
@@ -4052,10 +4176,13 @@ final class SoftwarePlaybackHost {
 
         func awaitReaderAdmission() -> Bool {
             condition.lock()
+            var held = false
             while !readerMayAdvance() && !stopRequested() {
+                held = true
                 _ = condition.wait(until: Date(timeIntervalSinceNow: 0.05))
             }
             condition.unlock()
+            if held { noteReaderHeld() }
             return !stopRequested()
         }
 
@@ -4180,6 +4307,7 @@ final class SoftwarePlaybackHost {
                 if rawPts != Int64.min, tbSec > 0 {
                     let ptsSec = Double(rawPts) * tbSec
                     noteEdge(ptsSec)
+                    noteArrival(ptsSec)
                     playedMedia?.record(isVideo ? .video : .audio, pts: ptsSec, bytes: Int(packet.pointee.size))
                     if let data = packet.pointee.data, packet.pointee.size > 0 {
                         let isKey = isVideo && (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0

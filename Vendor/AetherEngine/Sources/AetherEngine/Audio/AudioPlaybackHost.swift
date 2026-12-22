@@ -245,6 +245,9 @@ final class AudioPlaybackHost {
             normalizationGainDB: normalizationGainDB, timeline: nil, ptsShift: .zero, token: nil))
         self.audioOutput = AudioOutput()
         self.audioOutput?.onBurstOutputFailed = bitstreamOutputFailed
+        #if os(iOS) || os(tvOS)
+        self.audioOutput?.setNamesBurstMediaClock(bitstreamPassthrough.namesMediaClock)
+        #endif
         if case .bitstream = made.route { self.audioOutput?.keepsBurstsAcrossPause = true }
         self.audioOutput?.volume = volume
 
@@ -354,6 +357,8 @@ final class AudioPlaybackHost {
     var sessionZeroForTesting: Double { sessionZeroSeconds }
     var outputVolumeForTesting: Float? { audioOutput?.volume }
     #endif
+
+    var keepsAudioRunningWhilePaused: Bool { audioOutput?.keepsAudioRunningWhilePaused ?? false }
 
     func pause() {
         // Stops the clock, and also covers the moment before it arms. The demux loop can be between
