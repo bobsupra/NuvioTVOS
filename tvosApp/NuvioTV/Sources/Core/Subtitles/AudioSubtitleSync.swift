@@ -1062,11 +1062,26 @@ enum SubtitleASRBridge {
         }
         let forward = alignment.plan?.main ?? fit.mapping
         guard forward.scale > 0 else { return nil }
-        let inverse = SubtitleSyncMapping(
-            scale: 1.0 / forward.scale,
-            offset: -forward.offset / forward.scale)
+        let inverse = keepingOwnRate(
+            SubtitleSyncMapping(scale: 1.0 / forward.scale, offset: -forward.offset / forward.scale),
+            heard: firstGen.start...lastGen.end)
         guard abs(inverse.offset) <= maxShift else { return nil }
         return (inverse, fit)
+    }
+
+    /// A rate this close to 1 can't be told from 1 in minutes of heard speech (×0.999 moves a line
+    /// 0.1 s per 100 s), yet taken whole it moves far parts of the subtitle by over a second. Real
+    /// rate changes (25 against 23.976 fps, ×0.959) are far outside it.
+    static let liveRateTolerance = 0.002
+
+    /// `mapping` (subtitle time to media time) at the subtitle's own rate when its rate is within
+    /// `liveRateTolerance` of 1, holding the subtitle where it was heard.
+    static func keepingOwnRate(_ mapping: SubtitleSyncMapping, heard: ClosedRange<Double>) -> SubtitleSyncMapping {
+        guard mapping.scale != 1, abs(mapping.scale - 1) < liveRateTolerance else { return mapping }
+        let middle = (heard.lowerBound + heard.upperBound) / 2
+        // The subtitle time shown at the middle of what was heard.
+        let shown = (middle - mapping.offset) / mapping.scale
+        return SubtitleSyncMapping(scale: 1, offset: middle - shown)
     }
 }
 

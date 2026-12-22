@@ -392,6 +392,31 @@ final class AudioSubtitleSyncTests: XCTestCase {
         XCTAssertNil(SubtitleASRBridge.alignAgainstLiveReference(targetCues: full, generatedCues: tooShort))
     }
 
+    /// Minutes of heard speech can't tell ×0.999 from the subtitle's own rate: the subtitle keeps
+    /// its rate and sits where it was heard. A real rate change (×0.959) is still found.
+    func testHeardSpeechKeepsTheSubtitleRateUnlessItIsClearlyAnother() throws {
+        var numbers = Numbers(state: 77)
+        var t = 1500.0
+        var full: [SubtitleTimingCue] = []
+        for i in 0..<250 {
+            t += i % 9 == 8 ? 6.0 : 0.5 + 3.0 * numbers.next()
+            let length = 1.2 + 2.6 * numbers.next()
+            full.append(SubtitleTimingCue(start: t, end: t + length))
+            t += length
+        }
+        func heard(at rate: Double) -> [SubtitleTimingCue] {
+            full[60..<110].map { SubtitleTimingCue(start: $0.start * rate + 2, end: $0.end * rate + 2) }
+        }
+        let near = heard(at: 0.999)
+        let kept = try XCTUnwrap(SubtitleASRBridge.alignAgainstLiveReference(targetCues: full, generatedCues: near))
+        XCTAssertEqual(kept.mapping.scale, 1)
+        let middle = (near[0].start + near[49].end) / 2
+        XCTAssertEqual(kept.mapping.offset, middle - (middle - 2) / 0.999, accuracy: 0.2)
+
+        let pal = try XCTUnwrap(SubtitleASRBridge.alignAgainstLiveReference(targetCues: full, generatedCues: heard(at: 0.959)))
+        XCTAssertEqual(pal.mapping.scale, 0.959, accuracy: 0.002)
+    }
+
     // MARK: Silero VAD v5
 
     func testSileroVadLoadsBundledWeightsAndProducesValidProbabilities() throws {
