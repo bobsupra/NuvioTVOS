@@ -3209,7 +3209,7 @@ final class TrailerPlaybackDiagnostics: @unchecked Sendable {
 
 /// Observes an `AVPlayerItem`'s actual decoded video dimensions and failure state
 /// for trailer diagnostics without retaining the item strongly.
-final class TrailerAVPlayerDiagnosticObserver {
+final class TrailerAVPlayerDiagnosticObserver: @unchecked Sendable {
     private let token: UUID
     private var statusObserver: NSKeyValueObservation?
     private var sizeObserver: NSKeyValueObservation?
@@ -3259,18 +3259,21 @@ final class TrailerAVPlayerDiagnosticObserver {
             if shouldReport {
                 TrailerPlaybackDiagnostics.shared.recordPlaybackReady(token: token, resolution: nil)
             }
-            let tracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video }
-            guard !tracks.isEmpty else { return }
-            Task { [weak self] in
-                guard let self else { return }
-                for track in tracks {
-                    if let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
-                        let transformed = natural.applying(transform)
-                        let w = Int(abs(transformed.width).rounded())
-                        let h = Int(abs(transformed.height).rounded())
-                        if w > 0, h > 0 {
-                            self.reportResolutionIfChanged("\(w)×\(h)")
-                            return
+            DispatchQueue.global(qos: .utility).async { [weak self, weak item] in
+                guard let self, let item else { return }
+                let tracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video }
+                guard !tracks.isEmpty else { return }
+                Task { [weak self] in
+                    guard let self else { return }
+                    for track in tracks {
+                        if let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+                            let transformed = natural.applying(transform)
+                            let w = Int(abs(transformed.width).rounded())
+                            let h = Int(abs(transformed.height).rounded())
+                            if w > 0, h > 0 {
+                                self.reportResolutionIfChanged("\(w)×\(h)")
+                                return
+                            }
                         }
                     }
                 }

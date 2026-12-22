@@ -1422,6 +1422,7 @@ final class TrailerPlayerLayerView: UIView {
 
 struct TrailerPlayerSurface: UIViewRepresentable {
     let player: AVPlayer
+    var currentItem: AVPlayerItem? = nil
     var videoGravity: AVLayerVideoGravity = .resizeAspectFill
     var onLayerAvailable: ((AVPlayerLayer) -> Void)? = nil
     let onReadyForDisplay: () -> Void
@@ -1434,7 +1435,7 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         let view = TrailerPlayerLayerView()
         view.playerLayer.videoGravity = videoGravity
         view.playerLayer.player = player
-        context.coordinator.observe(layer: view.playerLayer, player: player)
+        context.coordinator.observe(layer: view.playerLayer, player: player, currentItem: currentItem)
         if let onLayerAvailable {
             let layer = view.playerLayer
             DispatchQueue.main.async {
@@ -1450,15 +1451,17 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         }
         if uiView.playerLayer.player !== player {
             uiView.playerLayer.player = player
-            context.coordinator.observe(layer: uiView.playerLayer, player: player)
+            context.coordinator.observe(layer: uiView.playerLayer, player: player, currentItem: currentItem)
             if let onLayerAvailable {
                 let layer = uiView.playerLayer
                 DispatchQueue.main.async {
                     onLayerAvailable(layer)
                 }
             }
+        } else if context.coordinator.needsReobserve(currentItem: currentItem) {
+            context.coordinator.observe(layer: uiView.playerLayer, player: player, currentItem: currentItem)
         } else {
-            context.coordinator.checkReadiness(layer: uiView.playerLayer, player: player)
+            context.coordinator.checkReadiness(layer: uiView.playerLayer)
         }
     }
 
@@ -1468,24 +1471,45 @@ struct TrailerPlayerSurface: UIViewRepresentable {
     }
 
     final class Coordinator {
+        private static let observerQueue = DispatchQueue(
+            label: "tv.nuvio.trailer-surface.observer",
+            qos: .userInitiated
+        )
+
+        private final class TimeObserverBox: @unchecked Sendable {
+            var token: Any?
+            weak var player: AVPlayer?
+            var activeGeneration: UInt64 = 0
+        }
+
         private let onReadyForDisplay: () -> Void
         private var readyObserver: NSKeyValueObservation?
-        private var timeObserver: Any?
         private var currentItemObserver: NSKeyValueObservation?
         private var itemStatusObserver: NSKeyValueObservation?
         private weak var observedPlayer: AVPlayer?
         private weak var observedLayer: AVPlayerLayer?
+        private weak var observedItem: AVPlayerItem?
+        private let timeObserverBox = TimeObserverBox()
+        private var observerGeneration: UInt64 = 0
         private var didNotify = false
 
         init(onReadyForDisplay: @escaping () -> Void) {
             self.onReadyForDisplay = onReadyForDisplay
         }
 
-        func observe(layer: AVPlayerLayer, player: AVPlayer) {
+        func needsReobserve(currentItem: AVPlayerItem?) -> Bool {
+            guard let currentItem else { return false }
+            return currentItem !== observedItem
+        }
+
+        func observe(layer: AVPlayerLayer, player: AVPlayer, currentItem: AVPlayerItem? = nil) {
             cleanup()
             self.observedPlayer = player
             self.observedLayer = layer
+            self.observedItem = currentItem
             self.didNotify = false
+            self.observerGeneration &+= 1
+            let expectedGeneration = self.observerGeneration
 
             if layer.isReadyForDisplay {
                 notifyReady()
@@ -1498,23 +1522,58 @@ struct TrailerPlayerSurface: UIViewRepresentable {
                 }
             }
 
-            currentItemObserver = player.observe(\.currentItem, options: [.new, .initial]) { [weak self] player, _ in
+            currentItemObserver = player.observe(\.currentItem, options: [.new]) { [weak self] _, change in
                 guard let self else { return }
-                self.observeCurrentItem(player.currentItem)
+                let newItem = change.newValue ?? nil
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.observerGeneration == expectedGeneration, !self.didNotify else { return }
+                    self.observedItem = newItem
+                    self.observeCurrentItem(newItem)
+                }
             }
 
-            timeObserver = player.addPeriodicTimeObserver(
-                forInterval: CMTime(value: 1, timescale: 30),
-                queue: .main
-            ) { [weak self] time in
-                if time.seconds > 0 {
-                    self?.notifyReady()
+            if let currentItem {
+                observeCurrentItem(currentItem)
+            } else {
+                Self.observerQueue.async { [weak self, weak player] in
+                    guard let player else { return }
+                    let item = player.currentItem
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.observerGeneration == expectedGeneration, !self.didNotify, let item else { return }
+                        self.observedItem = item
+                        self.observeCurrentItem(item)
+                    }
+                }
+            }
+
+            let box = timeObserverBox
+            Self.observerQueue.async { [weak self, weak player] in
+                guard let player, box.activeGeneration < expectedGeneration else { return }
+                box.activeGeneration = expectedGeneration
+                if let oldToken = box.token, let oldPlayer = box.player {
+                    oldPlayer.removeTimeObserver(oldToken)
+                    box.token = nil
+                    box.player = nil
+                }
+                let token = player.addPeriodicTimeObserver(
+                    forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+                    queue: Self.observerQueue
+                ) { [weak self] time in
+                    if time.seconds > 0 {
+                        self?.notifyReady()
+                    }
+                }
+                if box.activeGeneration == expectedGeneration {
+                    box.player = player
+                    box.token = token
+                } else {
+                    player.removeTimeObserver(token)
                 }
             }
         }
 
-        func checkReadiness(layer: AVPlayerLayer, player: AVPlayer) {
-            if layer.isReadyForDisplay || (player.currentItem?.status == .readyToPlay && player.currentTime().seconds > 0) {
+        func checkReadiness(layer: AVPlayerLayer) {
+            if !didNotify && layer.isReadyForDisplay {
                 notifyReady()
             }
         }
@@ -1535,26 +1594,37 @@ struct TrailerPlayerSurface: UIViewRepresentable {
         }
 
         private func notifyReady() {
-            guard !didNotify else { return }
-            didNotify = true
             DispatchQueue.main.async { [weak self] in
-                self?.onReadyForDisplay()
+                guard let self, !self.didNotify, self.observedLayer != nil else { return }
+                self.didNotify = true
+                self.cleanup()
+                self.onReadyForDisplay()
             }
         }
 
         func cleanup() {
+            observerGeneration &+= 1
+            let clearedGeneration = observerGeneration
             readyObserver?.invalidate()
             readyObserver = nil
             itemStatusObserver?.invalidate()
             itemStatusObserver = nil
             currentItemObserver?.invalidate()
             currentItemObserver = nil
-            if let timeObserver, let observedPlayer {
-                observedPlayer.removeTimeObserver(timeObserver)
-            }
-            timeObserver = nil
             observedPlayer = nil
             observedLayer = nil
+            observedItem = nil
+            let box = timeObserverBox
+            Self.observerQueue.async {
+                if clearedGeneration > box.activeGeneration {
+                    box.activeGeneration = clearedGeneration
+                }
+                if let token = box.token, let oldPlayer = box.player {
+                    oldPlayer.removeTimeObserver(token)
+                }
+                box.token = nil
+                box.player = nil
+            }
         }
 
         deinit {
@@ -1565,27 +1635,46 @@ struct TrailerPlayerSurface: UIViewRepresentable {
 
 /// Holds an `AVPlayer` for SwiftUI trailer surfaces so body rebuilds never
 /// eagerly allocate and discard a throwaway `AVPlayer` (and its `PlayerRemoteXPC`
-/// connection) on the main thread, tracks playback time from a periodic observer
-/// instead of synchronous `currentTime()` calls, and detaches/releases active
-/// `AVPlayerItem` instances off the main thread.
-// Main-actor confined for all UI/layer state; only `releasePlayerOffMain` touches `teardownQueue`.
+/// connection) on the main thread, prepares/loads `AVPlayerItem` instances and
+/// drives playback/observer operations off the main thread, and detaches/releases
+/// active players off the main thread.
+// Main-actor confined for all UI/layer state; `AVPlayer` lifecycle/control run on dedicated queues.
 class TrailerPlayerHolder: ObservableObject, @unchecked Sendable {
+    enum PrepareResult {
+        case invalidItem
+        case cancelled
+        case ready(AVPlayer, AVPlayerItem)
+    }
+
+    private final class ObserverState: @unchecked Sendable {
+        var token: Any?
+        weak var player: AVPlayer?
+    }
+
     private static let teardownQueue = DispatchQueue(
         label: "tv.nuvio.trailer-preview.teardown",
         qos: .utility
     )
+    private static let preparationQueue = DispatchQueue(
+        label: "tv.nuvio.trailer-preview.prepare",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let controlQueue = DispatchQueue(
+        label: "tv.nuvio.trailer-preview.control",
+        qos: .userInitiated
+    )
 
     @Published private(set) var player: AVPlayer?
+    @MainActor private(set) var currentItem: AVPlayerItem?
     weak var attachedLayer: AVPlayerLayer?
     var latestPlaybackSeconds: Double = 0
     var latestPlaybackSource: TrailerPlaybackSource?
 
-    private var timeObserverToken: Any?
-    private weak var timeObserverPlayer: AVPlayer?
+    private let observerState = ObserverState()
+    private var loadGeneration: UInt64 = 0
 
-    init() {
-        player = AVPlayer()
-    }
+    init() {}
 
     @MainActor
     @discardableResult
@@ -1599,72 +1688,178 @@ class TrailerPlayerHolder: ObservableObject, @unchecked Sendable {
     }
 
     @MainActor
+    func prepareAndLoad(
+        itemBuilder: @escaping () -> AVPlayerItem?,
+        soundEnabled: Bool,
+        shouldPlay: Bool
+    ) async -> PrepareResult {
+        if currentItem != nil {
+            detachAndReleasePlayer()
+        }
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let reusableEmptyPlayer = (currentItem == nil) ? player : nil
+
+        let result: (AVPlayer, AVPlayerItem)? = await withCheckedContinuation { continuation in
+            Self.preparationQueue.async {
+                guard let item = itemBuilder() else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let targetPlayer = reusableEmptyPlayer ?? AVPlayer()
+                targetPlayer.isMuted = !soundEnabled
+                targetPlayer.volume = soundEnabled ? 1 : 0
+                targetPlayer.replaceCurrentItem(with: item)
+                if shouldPlay {
+                    targetPlayer.play()
+                }
+                continuation.resume(returning: (targetPlayer, item))
+            }
+        }
+
+        guard let (preparedPlayer, item) = result else {
+            return .invalidItem
+        }
+        if Task.isCancelled || loadGeneration != generation {
+            if preparedPlayer !== player {
+                Self.releasePlayerOffMain(preparedPlayer)
+            }
+            return .cancelled
+        }
+        currentItem = item
+        if player !== preparedPlayer {
+            player = preparedPlayer
+        }
+        return .ready(preparedPlayer, item)
+    }
+
+    @MainActor
+    func play() {
+        guard let target = player else { return }
+        controlQueue.async {
+            target.play()
+        }
+    }
+
+    @MainActor
+    func pause() {
+        guard let target = player else { return }
+        controlQueue.async {
+            target.pause()
+        }
+    }
+
+    @MainActor
+    func setSoundEnabled(_ soundEnabled: Bool, activateAudioSession: Bool = false) {
+        if let target = player {
+            controlQueue.async {
+                target.isMuted = !soundEnabled
+                target.volume = soundEnabled ? 1 : 0
+            }
+        }
+        if soundEnabled && activateAudioSession {
+            PlaybackAudioSession.activateMoviePlayback()
+        }
+    }
+
+    @MainActor
     func trackPlaybackTime(
         on player: AVPlayer,
+        item: AVPlayerItem? = nil,
         interval: CMTime = CMTime(seconds: 0.25, preferredTimescale: 600),
         onTick: ((Double, Double) -> Void)? = nil
     ) {
-        cleanupTimeObserver()
-        timeObserverPlayer = player
-        timeObserverToken = player.addPeriodicTimeObserver(
-            forInterval: interval,
-            queue: .main
-        ) { [weak self, weak player] time in
-            let seconds = time.seconds
-            let duration = onTick == nil
-                ? .nan
-                : player?.currentItem?.duration.seconds ?? .nan
-            guard seconds.isFinite && seconds >= 0 else { return }
-            MainActor.assumeIsolated {
-                if seconds > 0.1 {
-                    self?.latestPlaybackSeconds = seconds
-                }
-                onTick?(seconds, duration)
+        let trackedItem = item ?? currentItem
+        let observerState = self.observerState
+        let queue = self.controlQueue
+        queue.async { [weak self, weak player, weak trackedItem] in
+            if let token = observerState.token, let observerPlayer = observerState.player {
+                observerPlayer.removeTimeObserver(token)
+                observerState.token = nil
+                observerState.player = nil
             }
+            guard let player else { return }
+            let token = player.addPeriodicTimeObserver(
+                forInterval: interval,
+                queue: queue
+            ) { [weak self, weak player, weak trackedItem] time in
+                let seconds = time.seconds
+                let duration = onTick == nil
+                    ? .nan
+                    : (trackedItem ?? player?.currentItem)?.duration.seconds ?? .nan
+                guard seconds.isFinite && seconds >= 0 else { return }
+                DispatchQueue.main.async {
+                    if seconds > 0.1 {
+                        self?.latestPlaybackSeconds = seconds
+                    }
+                    onTick?(seconds, duration)
+                }
+            }
+            observerState.player = player
+            observerState.token = token
         }
     }
 
     @MainActor
     func cleanupTimeObserver() {
-        if let token = timeObserverToken, let observerPlayer = timeObserverPlayer {
-            observerPlayer.removeTimeObserver(token)
+        let observerState = self.observerState
+        controlQueue.async {
+            if let token = observerState.token, let observerPlayer = observerState.player {
+                observerPlayer.removeTimeObserver(token)
+            }
+            observerState.token = nil
+            observerState.player = nil
         }
-        timeObserverToken = nil
-        timeObserverPlayer = nil
     }
 
     @MainActor
     func detachAndReleasePlayer() {
-        cleanupTimeObserver()
+        loadGeneration &+= 1
         attachedLayer?.player = nil
         attachedLayer = nil
+        currentItem = nil
         latestPlaybackSeconds = 0
         latestPlaybackSource = nil
-        guard let oldPlayer = player else { return }
+        let oldPlayer = player
         player = nil
-        Self.releasePlayerOffMain(oldPlayer)
+        let observerState = self.observerState
+        controlQueue.async {
+            if let token = observerState.token, let observerPlayer = observerState.player {
+                observerPlayer.removeTimeObserver(token)
+            }
+            observerState.token = nil
+            observerState.player = nil
+            if let oldPlayer {
+                Self.releasePlayerOffMain(oldPlayer)
+            }
+        }
     }
 
     private static func releasePlayerOffMain(_ oldPlayer: AVPlayer) {
-        oldPlayer.pause()
-        guard oldPlayer.currentItem != nil else { return }
         teardownQueue.async {
+            oldPlayer.pause()
             oldPlayer.replaceCurrentItem(with: nil)
         }
     }
 
     deinit {
         if Thread.isMainThread {
-            if let token = timeObserverToken, let observerPlayer = timeObserverPlayer {
-                observerPlayer.removeTimeObserver(token)
-            }
             attachedLayer?.player = nil
         }
-        timeObserverToken = nil
-        timeObserverPlayer = nil
         attachedLayer = nil
-        guard let oldPlayer = player else { return }
-        Self.releasePlayerOffMain(oldPlayer)
+        let oldPlayer = player
+        let observerState = self.observerState
+        let controlQueue = self.controlQueue
+        controlQueue.async {
+            if let token = observerState.token, let observerPlayer = observerState.player {
+                observerPlayer.removeTimeObserver(token)
+            }
+            observerState.token = nil
+            observerState.player = nil
+            if let oldPlayer {
+                Self.releasePlayerOffMain(oldPlayer)
+            }
+        }
     }
 }
 
@@ -1696,6 +1891,7 @@ struct TrailerPreviewPlayer: View {
             if let player = playerHolder.player {
                 TrailerPlayerSurface(
                     player: player,
+                    currentItem: playerHolder.currentItem,
                     onLayerAvailable: { layer in
                         playerHolder.attachedLayer = layer
                     }
@@ -1717,36 +1913,35 @@ struct TrailerPreviewPlayer: View {
         .allowsHitTesting(false)
         .onAppear {
             playbackActiveOverride = isActive
-            playerHolder.ensurePlayer()
         }
         .task(id: previewIdentity) {
             await startPreview()
         }
         .onChange(of: isActive) { _, active in
             playbackActiveOverride = active
-            guard let player = playerHolder.player else { return }
+            guard playerHolder.player != nil else { return }
             if active {
                 if isPlaybackUnavailable {
                     reportPlaybackUnavailable()
                     return
                 }
-                applySoundPreference(soundEnabled, to: player)
-                player.play()
+                playerHolder.setSoundEnabled(soundEnabled, activateAudioSession: true)
+                playerHolder.play()
                 if isRenderReady { onPlaybackReady() }
             } else {
-                player.pause()
+                playerHolder.pause()
             }
         }
         .onChange(of: soundEnabled) { _, soundEnabled in
-            guard let player = playerHolder.player else { return }
-            applySoundPreference(soundEnabled, to: player)
+            guard playerHolder.player != nil else { return }
+            playerHolder.setSoundEnabled(soundEnabled, activateAudioSession: wantsPlayback)
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime).receive(on: RunLoop.main)
         ) { notification in
             guard let item = notification.object as? AVPlayerItem,
-                  let player = playerHolder.player,
-                  item == player.currentItem else {
+                  let currentItem = playerHolder.currentItem,
+                  item === currentItem else {
                 return
             }
             onPlaybackFinished()
@@ -1792,9 +1987,6 @@ struct TrailerPreviewPlayer: View {
         diagnosticObserver = nil
         playerHolder.cleanupTimeObserver()
         cleanupFailureObservers()
-        if playerHolder.player?.currentItem != nil {
-            playerHolder.detachAndReleasePlayer()
-        }
 
         let playbackSource = await resolver.resolvePreview(for: meta)
         guard !Task.isCancelled else { return }
@@ -1812,30 +2004,46 @@ struct TrailerPreviewPlayer: View {
         playerHolder.latestPlaybackSource = playbackSource
         playerHolder.latestPlaybackSeconds = 0
 
-        guard let item = playbackSource.makePlayerItem(preferredForwardBufferDuration: 2.0) else {
+        let initialSound = soundEnabled
+        let initialWantsPlayback = wantsPlayback
+        let result = await playerHolder.prepareAndLoad(
+            itemBuilder: { playbackSource.makePlayerItem(preferredForwardBufferDuration: 2.0) },
+            soundEnabled: initialSound,
+            shouldPlay: initialWantsPlayback
+        )
+        switch result {
+        case .invalidItem:
             TrailerPlaybackDiagnostics.shared.recordPlaybackFailed(token: diagToken, errorDescription: "Invalid trailer URL")
             guard !Task.isCancelled else { return }
             reportPlaybackUnavailable()
             return
-        }
-        guard !Task.isCancelled else { return }
+        case .cancelled:
+            return
+        case .ready(let player, let item):
+            diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: diagToken)
+            observePlaybackFailure(for: item)
+            setupTimeObserver(for: player, item: item)
 
-        let player = playerHolder.ensurePlayer()
-        diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: diagToken)
-        player.replaceCurrentItem(with: item)
-        observePlaybackFailure(for: item, player: player)
-        applySoundPreference(soundEnabled, to: player)
-        setupTimeObserver(for: player)
-        if wantsPlayback {
-            player.play()
+            let currentSound = soundEnabled
+            let currentWantsPlayback = wantsPlayback
+            if currentSound != initialSound || (currentSound && currentWantsPlayback) {
+                playerHolder.setSoundEnabled(currentSound, activateAudioSession: currentWantsPlayback)
+            }
+            if currentWantsPlayback != initialWantsPlayback {
+                if currentWantsPlayback {
+                    playerHolder.play()
+                } else {
+                    playerHolder.pause()
+                }
+            }
         }
     }
 
-    private func setupTimeObserver(for player: AVPlayer) {
+    private func setupTimeObserver(for player: AVPlayer, item: AVPlayerItem) {
         let metaId = meta.id
         let source = currentPlaybackSource
         let progressCallback = onPlaybackProgress
-        playerHolder.trackPlaybackTime(on: player) { seconds, duration in
+        playerHolder.trackPlaybackTime(on: player, item: item) { seconds, duration in
             if let progressCallback, duration.isFinite, duration > 0 {
                 progressCallback(seconds, duration)
             }
@@ -1849,13 +2057,13 @@ struct TrailerPreviewPlayer: View {
         }
     }
 
-    private func observePlaybackFailure(for item: AVPlayerItem, player: AVPlayer) {
+    private func observePlaybackFailure(for item: AVPlayerItem) {
         guard onPlaybackUnavailable != nil else { return }
         itemStatusObserver?.invalidate()
-        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { [weak player] observedItem, _ in
+        itemStatusObserver = item.observe(\.status, options: [.initial, .new]) { observedItem, _ in
             guard observedItem.status == .failed else { return }
             Task { @MainActor in
-                guard let player, observedItem == player.currentItem else { return }
+                guard observedItem === self.playerHolder.currentItem else { return }
                 self.reportPlaybackUnavailable()
             }
         }
@@ -1863,10 +2071,10 @@ struct TrailerPreviewPlayer: View {
             forName: .AVPlayerItemFailedToPlayToEndTime,
             object: item,
             queue: .main
-        ) { [weak player] notification in
+        ) { notification in
             guard let failedItem = notification.object as? AVPlayerItem else { return }
             Task { @MainActor in
-                guard let player, failedItem == player.currentItem else { return }
+                guard failedItem === self.playerHolder.currentItem else { return }
                 self.reportPlaybackUnavailable()
             }
         }
@@ -1889,16 +2097,6 @@ struct TrailerPreviewPlayer: View {
         guard wantsPlayback, let onPlaybackUnavailable, !didReportUnavailable else { return }
         didReportUnavailable = true
         onPlaybackUnavailable()
-    }
-
-    private func applySoundPreference(_ soundEnabled: Bool, to player: AVPlayer) {
-        player.isMuted = !soundEnabled
-        player.volume = soundEnabled ? 1 : 0
-        guard soundEnabled, wantsPlayback else { return }
-
-        // Home previews do not pass through PlayerView, which normally
-        // activates the movie-playback audio session for full-screen video.
-        PlaybackAudioSession.activateMoviePlayback()
     }
 }
 

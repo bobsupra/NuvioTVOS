@@ -5472,9 +5472,9 @@ struct TvDetailsContent: View {
 
     private func presentFullscreenTrailer() {
         isTrailerParkedForScroll = false
-        if isTrailerPlaying, let player = trailerPlayer, player.currentItem != nil {
-            applySoundPreference(true, to: player)
-            player.play()
+        if isTrailerPlaying, trailerPlayerHolder.player != nil, trailerPlayerHolder.currentItem != nil {
+            trailerPlayerHolder.setSoundEnabled(true, activateAudioSession: true)
+            trailerPlayerHolder.play()
             withAnimation(.easeInOut(duration: 0.22)) {
                 isFullscreenTrailerPresented = true
             }
@@ -5491,8 +5491,8 @@ struct TvDetailsContent: View {
         withAnimation(.easeInOut(duration: 0.22)) {
             isFullscreenTrailerPresented = false
         }
-        if let player = trailerPlayer {
-            applySoundPreference(trailerSound, to: player)
+        if trailerPlayerHolder.player != nil {
+            trailerPlayerHolder.setSoundEnabled(trailerSound, activateAudioSession: trailerSound)
         }
         if !isBackgroundTrailerAllowed() {
             stopBackgroundTrailer(manual: false)
@@ -5547,52 +5547,72 @@ struct TvDetailsContent: View {
         requireBackgroundAllowed: Bool,
         hasHandoff: Bool
     ) async {
-        guard let item = playbackSource.makePlayerItem() else {
-            TrailerPlaybackDiagnostics.shared.recordPlaybackFailed(token: token, errorDescription: "Invalid trailer URL")
-            return
-        }
-        guard !Task.isCancelled else { return }
-        if requireBackgroundAllowed, !isBackgroundTrailerAllowed(hasHandoff: hasHandoff) {
-            return
-        }
-
         trailerPlayerHolder.diagnosticObserver?.invalidate()
         trailerPlayerHolder.diagnosticObserver = nil
-        if trailerPlayerHolder.player?.currentItem != nil {
-            trailerPlayerHolder.detachAndReleasePlayer()
-        }
-        let player = trailerPlayerHolder.ensurePlayer()
-        trailerPlayerHolder.diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: token)
-        trailerPlayerHolder.activeSource = playbackSource
-        trailerPlayerHolder.latestPlaybackSource = playbackSource
-        trailerCaptions = playbackSource.captions
-        trailerPlayerHolder.latestPlaybackSeconds = 0
-        player.replaceCurrentItem(with: item)
-        trailerPlayerHolder.trackPlaybackTime(on: player)
+        let needsHandoffSeek = (handoffTime ?? 0) > 0.1
+        let result = await trailerPlayerHolder.prepareAndLoad(
+            itemBuilder: { playbackSource.makePlayerItem() },
+            soundEnabled: soundEnabled,
+            shouldPlay: !needsHandoffSeek
+        )
+        switch result {
+        case .invalidItem:
+            TrailerPlaybackDiagnostics.shared.recordPlaybackFailed(token: token, errorDescription: "Invalid trailer URL")
+            return
+        case .cancelled:
+            return
+        case .ready(let player, let item):
+            guard !Task.isCancelled else {
+                trailerPlayerHolder.detachAndReleasePlayer()
+                return
+            }
+            if requireBackgroundAllowed, !isBackgroundTrailerAllowed(hasHandoff: hasHandoff) {
+                trailerPlayerHolder.detachAndReleasePlayer()
+                return
+            }
 
-        if let handoffTime, handoffTime > 0.1 {
-            await player.seek(
-                to: CMTime(seconds: handoffTime, preferredTimescale: 600),
-                toleranceBefore: .zero,
-                toleranceAfter: .zero
-            )
-        }
-        guard !Task.isCancelled else {
-            if trailerPlayerHolder.player === player {
-                trailerPlayerHolder.detachAndReleasePlayer()
+            trailerPlayerHolder.diagnosticObserver = TrailerAVPlayerDiagnosticObserver(item: item, token: token)
+            trailerPlayerHolder.activeSource = playbackSource
+            trailerPlayerHolder.latestPlaybackSource = playbackSource
+            trailerCaptions = playbackSource.captions
+            trailerPlayerHolder.latestPlaybackSeconds = 0
+            trailerPlayerHolder.trackPlaybackTime(on: player, item: item)
+
+            if needsHandoffSeek, let handoffTime {
+                await player.seek(
+                    to: CMTime(seconds: handoffTime, preferredTimescale: 600),
+                    toleranceBefore: .zero,
+                    toleranceAfter: .zero
+                )
+                guard !Task.isCancelled else {
+                    if trailerPlayerHolder.player === player {
+                        trailerPlayerHolder.detachAndReleasePlayer()
+                    }
+                    return
+                }
+                if requireBackgroundAllowed || !isFullscreenTrailerPresented,
+                   !isBackgroundTrailerAllowed(hasHandoff: hasHandoff) {
+                    if trailerPlayerHolder.player === player {
+                        trailerPlayerHolder.detachAndReleasePlayer()
+                    }
+                    return
+                }
+                trailerPlayerHolder.setSoundEnabled(soundEnabled, activateAudioSession: soundEnabled)
+                trailerPlayerHolder.play()
+            } else {
+                if requireBackgroundAllowed || !isFullscreenTrailerPresented,
+                   !isBackgroundTrailerAllowed(hasHandoff: hasHandoff) {
+                    if trailerPlayerHolder.player === player {
+                        trailerPlayerHolder.detachAndReleasePlayer()
+                    }
+                    return
+                }
+                if soundEnabled {
+                    PlaybackAudioSession.activateMoviePlayback()
+                }
             }
-            return
+            isTrailerPlaying = true
         }
-        if requireBackgroundAllowed || !isFullscreenTrailerPresented,
-           !isBackgroundTrailerAllowed(hasHandoff: hasHandoff) {
-            if trailerPlayerHolder.player === player {
-                trailerPlayerHolder.detachAndReleasePlayer()
-            }
-            return
-        }
-        applySoundPreference(soundEnabled, to: player)
-        isTrailerPlaying = true
-        player.play()
     }
 
     private func trailerMetadataIdentity(for meta: NuvioMeta) -> String {
@@ -5623,11 +5643,11 @@ struct TvDetailsContent: View {
             && !isFullscreenTrailerPresented
         guard shouldPark != isTrailerParkedForScroll else { return }
         isTrailerParkedForScroll = shouldPark
-        guard let player = trailerPlayer else { return }
+        guard trailerPlayer != nil else { return }
         if shouldPark {
-            player.pause()
+            trailerPlayerHolder.pause()
         } else if isTrailerPlaying, !isFullscreenTrailerPresented {
-            player.play()
+            trailerPlayerHolder.play()
         }
     }
 
@@ -5703,7 +5723,7 @@ struct TvDetailsContent: View {
         isTrailerPlaying = false
         isTrailerRenderReady = false
         isTrailerParkedForScroll = false
-        trailerPlayer?.pause()
+        trailerPlayerHolder.pause()
     }
 
     private var isScrolledDown: Bool {
@@ -5731,6 +5751,7 @@ struct TvDetailsContent: View {
             meta: meta,
             blurRadius: backdropBlurRadius,
             player: isFullscreenTrailerPresented ? nil : trailerPlayer,
+            currentItem: isFullscreenTrailerPresented ? nil : trailerPlayerHolder.currentItem,
             isTrailerVisible: isTrailerPlaying && isTrailerRenderReady && !isFullscreenTrailerPresented && !isTrailerParkedForScroll,
             onTrailerLayerAvailable: { layer in
                 trailerPlayerHolder.attachedLayer = layer
@@ -6736,15 +6757,16 @@ struct TvDetailsContent: View {
                 }
             }
             .onChange(of: trailerSound) { _, soundEnabled in
-                guard let player = trailerPlayer else { return }
-                applySoundPreference(isFullscreenTrailerPresented ? true : soundEnabled, to: player)
+                guard trailerPlayerHolder.player != nil else { return }
+                let effectiveSound = isFullscreenTrailerPresented ? true : soundEnabled
+                trailerPlayerHolder.setSoundEnabled(effectiveSound, activateAudioSession: effectiveSound)
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active {
                     cancelFocusRestoration()
-                    trailerPlayer?.pause()
+                    trailerPlayerHolder.pause()
                 } else if isTrailerPlaying {
-                    trailerPlayer?.play()
+                    trailerPlayerHolder.play()
                 }
             }
             .onChange(of: isFullscreenTrailerPresented) { _, presented in
@@ -6754,8 +6776,8 @@ struct TvDetailsContent: View {
                 NotificationCenter.default.publisher(for: AVPlayerItem.didPlayToEndTimeNotification).receive(on: RunLoop.main)
             ) { notification in
                 guard let item = notification.object as? AVPlayerItem,
-                      let player = trailerPlayer,
-                      item == player.currentItem else {
+                      let currentItem = trailerPlayerHolder.currentItem,
+                      item === currentItem else {
                     return
                 }
                 stopBackgroundTrailer(manual: false)
@@ -7745,6 +7767,7 @@ private struct TvDetailsBackdrop: View {
     let meta: NuvioMeta
     var blurRadius: CGFloat = 0
     var player: AVPlayer? = nil
+    var currentItem: AVPlayerItem? = nil
     var isTrailerVisible: Bool = false
     var onTrailerLayerAvailable: ((AVPlayerLayer) -> Void)? = nil
     var onTrailerReadyForDisplay: (() -> Void)? = nil
@@ -7775,6 +7798,7 @@ private struct TvDetailsBackdrop: View {
         meta: NuvioMeta,
         blurRadius: CGFloat = 0,
         player: AVPlayer? = nil,
+        currentItem: AVPlayerItem? = nil,
         isTrailerVisible: Bool = false,
         onTrailerLayerAvailable: ((AVPlayerLayer) -> Void)? = nil,
         onTrailerReadyForDisplay: (() -> Void)? = nil
@@ -7830,6 +7854,7 @@ private struct TvDetailsBackdrop: View {
             if let player {
                 TrailerPlayerSurface(
                     player: player,
+                    currentItem: currentItem,
                     onLayerAvailable: onTrailerLayerAvailable
                 ) {
                     onTrailerReadyForDisplay?()
