@@ -165,11 +165,18 @@ enum CalendarLibrarySource {
 
     /// Resolves add-on and provider IDs in the local ledger before handing
     /// them to TMDB. IMDb/TMDB IDs already resolve directly and need no lookup.
+    ///
+    /// Neither do AniList, MyAnimeList and Kitsu titles: with "Anime from AniList" the calendar
+    /// asks AniList for all of them in one request, else the offline tables give their IMDb id.
+    /// Their details take one AniList request or more each, and its limit on background work
+    /// then holds the whole calendar back for minutes.
     @MainActor
     static func localContinueWatchingMetas(
         for identityIDs: [String],
         profileContext: CalendarManualFollowStore.ProfileContext,
-        repository: CatalogRepository = CinemetaCatalogRepository()
+        repository: CatalogRepository = CinemetaCatalogRepository(),
+        animeFromAniList: Bool = CalendarOptions.aniList(),
+        animeIMDbID: (CalendarItem) async -> String? = CalendarLibrarySource.offlineIMDbID
     ) async -> [NuvioMeta] {
         guard profileContext.isCurrent,
               !RemoteTrackingState.isProgressSourceAuthenticated else { return [] }
@@ -180,9 +187,17 @@ enum CalendarLibrarySource {
             let tmdb = tmdbID(from: id)
             if imdb != nil || tmdb != nil {
                 result[index] = NuvioMeta(id: id, name: "", imdbId: imdb, tmdbId: tmdb, type: "series")
-            } else {
-                unresolved.append((index, id))
+                continue
             }
+            let item = CalendarItem(id: id, kind: .series)
+            if CalendarAniList.handles(item) {
+                let imdb = animeFromAniList ? nil : await animeIMDbID(item)
+                if animeFromAniList || imdb != nil {
+                    result[index] = NuvioMeta(id: id, name: "", imdbId: imdb, type: "series")
+                    continue
+                }
+            }
+            unresolved.append((index, id))
         }
 
         let batchSize = 6
@@ -209,6 +224,12 @@ enum CalendarLibrarySource {
         }
         guard !Task.isCancelled, profileContext.isCurrent else { return [] }
         return result.compactMap { $0 }
+    }
+
+    /// The IMDb id of an anime title, by the offline tables.
+    static func offlineIMDbID(of item: CalendarItem) async -> String? {
+        guard let entry = await CalendarAniList.aniListEntry(of: item) else { return nil }
+        return await AniListOfflineMaps.shared.imdb(aniListID: entry)
     }
 
     @MainActor
