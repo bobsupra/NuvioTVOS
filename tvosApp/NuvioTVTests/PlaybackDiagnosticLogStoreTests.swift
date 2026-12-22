@@ -241,7 +241,7 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
             binauralAudio: "off",
             loudnessNormalizer: false,
             preserveSubwooferBassInStereo: false,
-            envOverrides: ["AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK": "1"]
+            envOverrides: ["AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK": "1"]
         )
         let snapshotStore = PlaybackDiagnosticsSnapshotStore()
         let report = snapshotStore.makeExportReport(
@@ -258,7 +258,7 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
         let json = try XCTUnwrap(String(data: encoded, encoding: .utf8))
         XCTAssertTrue(json.contains("8-channel check"))
         XCTAssertTrue(json.contains("RemoteIOBurst"))
-        XCTAssertTrue(json.contains("AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK"))
+        XCTAssertTrue(json.contains("AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK"))
     }
 
     func testBitstreamDiagnosticOverridesSetAndClearEnvVars() {
@@ -271,7 +271,7 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
 
         BitstreamDiagnosticOverrides.resetAll(defaults: defaults)
         XCTAssertFalse(BitstreamDiagnosticOverrides.hasActiveOverride(defaults: defaults))
-        XCTAssertNil(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envNoMediaClock])
+        XCTAssertFalse(BitstreamDiagnosticOverrides.mediaClockDisabled(defaults: defaults))
 
         BitstreamDiagnosticOverrides.setMediaClockDisabled(true, defaults: defaults)
         BitstreamDiagnosticOverrides.setKeepMovieMode(true, defaults: defaults)
@@ -280,7 +280,7 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
         BitstreamDiagnosticOverrides.setIdlePauseBursts(true, defaults: defaults)
 
         XCTAssertTrue(BitstreamDiagnosticOverrides.hasActiveOverride(defaults: defaults))
-        XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envNoMediaClock], "1")
+        XCTAssertTrue(BitstreamDiagnosticOverrides.mediaClockDisabled(defaults: defaults))
         XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envKeepMode], "1")
         XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envRendererCopy], "1")
         XCTAssertEqual(ProcessInfo.processInfo.environment[BitstreamDiagnosticOverrides.envSilentRenderer], "1")
@@ -289,6 +289,7 @@ final class PlaybackDiagnosticLogStoreTests: XCTestCase {
 
         BitstreamDiagnosticOverrides.resetAll(defaults: defaults)
         XCTAssertFalse(BitstreamDiagnosticOverrides.hasActiveOverride(defaults: defaults))
+        XCTAssertFalse(BitstreamDiagnosticOverrides.mediaClockDisabled(defaults: defaults))
         for key in BitstreamDiagnosticOverrides.allEnvKeys {
             XCTAssertNil(ProcessInfo.processInfo.environment[key])
         }
