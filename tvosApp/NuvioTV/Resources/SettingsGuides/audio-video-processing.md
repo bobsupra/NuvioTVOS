@@ -6,13 +6,42 @@ Where: Settings › Playback › Audio & Video Processing. AetherEngine only (MP
 
 ![Settings › Playback › Audio & Video Processing › Audio Processing › Atmos & DTS:X Spatial Audio (Beta)](images/playback-audio-video-processing-audio-processing-atmos-dts-x-spatial-audio-beta.jpg)
 
-- [Atmos & DTS:X Spatial Audio (Beta)](setting:tvos_settings_truehd_spatial_audio) (default Off, or your speaker layout): renders TrueHD Atmos and DTS:X to your speakers. HDMI and other direct outputs get lossless 24-bit LPCM; AirPlay gets lossy APAC. Needs tvOS 26 or later.
+- [Atmos & DTS:X Spatial Audio (Beta)](setting:tvos_settings_truehd_spatial_audio) (default 7.1.4 on tvOS 26+, or Off / your speaker layout): renders TrueHD Atmos and DTS:X to your speakers. HDMI and other direct outputs get lossless 24-bit LPCM; AirPlay gets lossy APAC. Needs tvOS 26 or later.
 - [Lossless Audio Bridge (eARC / AVR)](setting:tvos_settings_lossless_audio_bridge) (off): turns surround tracks the Apple TV can't pass through (TrueHD, DTS-HD MA, Opus) into 24-bit 7.1 LPCM for receivers and eARC soundbars. Off: 5.1 Dolby Digital Plus, which works over plain ARC.
-- [HDMI Bitstream Passthrough (Experimental)](setting:tvos_settings_hdmi_bitstream_passthrough) (Off, Compressed, TrueHD + Compressed, Lossless): sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed passes AC-3, E-AC-3 Atmos and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (ideal for Sonos soundbars); Lossless adds DTS-HD MA and DTS:X.
-- [DTS-HD High Bit Rate (8-Channel)](setting:tvos_settings_hdmi_bitstream_dtshd_hbr) (shown when HDMI Bitstream Passthrough is Lossless; off by default): sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; some Denon AVRs play 8-channel bursts as noise.
+- [HDMI Bitstream Passthrough (Experimental)](setting:tvos_settings_hdmi_bitstream_passthrough) (Off, Compressed, DTS-HD + Compressed, TrueHD + Compressed, Lossless): sends undecoded IEC 61937 bitstreams over HDMI. Requires tvOS Continuous Audio Connection **Off** and **Navigation Clicks Off** (Apple TV Settings › Video and Audio; UI clicks get mixed into raw LPCM bitstreams as loud static when seeking or opening the playback menu). Compressed passes AC-3, E-AC-3 Atmos and DTS core; DTS-HD + Compressed adds 2-ch DTS-HD without 8-ch TrueHD (ideal for Samsung Q990C, Denon, and Sony sinks); TrueHD + Compressed adds TrueHD without DTS-HD (ideal for Sonos soundbars); Lossless adds TrueHD, DTS-HD MA and DTS:X.
+- [DTS-HD High Bit Rate (8-Channel)](setting:tvos_settings_hdmi_bitstream_dtshd_hbr) (shown when HDMI Bitstream Passthrough is Lossless; off by default): sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990D/Q990F soundbars; plays as noise on Q990C, Sony, and Denon AVRs.
 - [Preserve Subwoofer Bass in Stereo](setting:tvos_settings_preserve_subwoofer_bass) (off): when 5.1/7.1 is mixed down to stereo (soundbars, headphones, 2.1), folds the subwoofer channel in instead of dropping it.
 - [Audio Loudness Normalizer (EBU R128)](setting:tvos_settings_loudness_normalizer) (off): lifts quiet audio and dialogue by up to 18 dB without distortion. [Loudness Target](setting:tvos_settings_loudness_target) (default Standard −24 LUFS; Night −20 LUFS for extra dialogue at low volume; Boost −16 LUFS for the most gain).
 - [Binaural Headphone Audio (Experimental)](setting:tvos_settings_binaural_audio) (default Off; Headphones Only, Always On): renders 5.1, 7.1 and Atmos/DTS:X into binaural stereo for headphones. Headphones Only works with ordinary Bluetooth or wired headphones and leaves AirPods' own Spatial Audio alone.
+
+## Choosing HDMI Bitstream Passthrough vs Spatial Audio
+
+tvOS does not expose dedicated HDMI HBR compressed packets to apps, so [HDMI Bitstream Passthrough (Experimental)](setting:tvos_settings_hdmi_bitstream_passthrough) sends IEC 61937 bursts inside raw LPCM (2-channel for AC-3, E-AC-3 Atmos, DTS and 2-ch DTS-HD; 8-channel 192 kHz for TrueHD Atmos and [DTS-HD High Bit Rate (8-Channel)](setting:tvos_settings_hdmi_bitstream_dtshd_hbr)). Whether 8-channel bursts lock depends on your soundbar or AVR's HDMI receiver chip.
+
+**Required Apple TV settings whenever Bitstream Passthrough is enabled:**
+- Plug the Apple TV directly into the soundbar/AVR (or a TV with eARC set to Pass Through; many TVs cap eARC to 2 channels or 48 kHz).
+- In Apple TV **Settings › Video and Audio**, turn **Off**: **Continuous Audio Connection**, **Navigation Clicks** (UI clicks mix into raw LPCM bitstreams as loud static), **Enhance Dialogue**, and **Reduce Loud Sounds**.
+
+**Recommended setup by soundbar or AVR:**
+
+| Status | Soundbar / AVR | Recommended Nuvio settings | Notes |
+|---|---|---|---|
+| **Working (8-ch)** | **Samsung HW-Q990D / HW-Q990F** (HDMI 2.1, direct) | `Lossless (+ TrueHD / DTS-HD)` + [DTS-HD High Bit Rate (8-Channel)](setting:tvos_settings_hdmi_bitstream_dtshd_hbr) **On** | Locks native TrueHD Atmos, DTS:X HBR, and DD+ Atmos. |
+| **Working (8-ch, Dolby only)** | **Samsung HW-Q935GH** (direct) | `TrueHD + Compressed (No DTS-HD)` | Locks TrueHD Atmos, DD+ Atmos, and DD. Model has no DTS decoder, so DTS plays silent if passed through — use Bitstream **Off** if you play DTS. |
+| **Working (8-ch, eARC)** | **LG S80TR** (LG OLED eARC Pass Through, WOW Orchestra Off) | `Lossless (+ TrueHD / DTS-HD)` | Locks TrueHD Atmos and E-AC-3 over eARC. |
+| **Working (2-ch, eARC)** | **Sonos Arc / Beam** | `TrueHD + Compressed (No DTS-HD)` | Passes AC-3, E-AC-3 Atmos, and DTS core cleanly without DTS-HD. |
+| **The rest (2-ch-only / unsupported 8-ch)** | **Samsung HW-Q990C** (HDMI 2.0), **Denon AVR-X1700H / X1800H**, **Sony STR-DH790**, or any sink where TrueHD plays as static / `Multichannel PCM` | **Best overall:** [HDMI Bitstream Passthrough (Experimental)](setting:tvos_settings_hdmi_bitstream_passthrough) **Off** + [Atmos & DTS:X Spatial Audio (Beta)](setting:tvos_settings_truehd_spatial_audio) **7.1.4** + [Lossless Audio Bridge (eARC / AVR)](setting:tvos_settings_lossless_audio_bridge) **On** | Full TrueHD Atmos & DTS:X height channels, lossless 24-bit 7.1 LPCM, no seek/UI quirks. Use `DTS-HD + Compressed (No TrueHD)` only if you specifically want native receiver decoding/badges for 2-ch AC-3, E-AC-3 Atmos, DTS, and DTS-HD MA 5.1 (TrueHD Atmos still decodes via Spatial Audio 7.1.4). |
+
+**Why Bitstream Off + Spatial Audio 7.1.4 + Lossless Audio Bridge is better overall on 2-channel-only sinks (Q990C, Denon, Sony):**
+
+| Format | Bitstream **Off** + Spatial 7.1.4 + Lossless Bridge | `DTS-HD + Compressed (No TrueHD)` |
+|---|---|---|
+| **TrueHD Atmos** | Full 7.1.4 heights via Spatial Audio (`DOLBY ATMOS`) | Same — decodes via Spatial Audio (`DOLBY ATMOS`) |
+| **TrueHD 7.1 (non-Atmos)** | Lossless 24-bit 7.1 LPCM | Same — lossless 24-bit 7.1 LPCM |
+| **E-AC-3 Atmos** | Native `ec-3` stream-copy (`DOLBY ATMOS`) | IEC 61937 bitstream (`DOLBY ATMOS`) |
+| **DTS-HD MA 5.1 / DD / DTS** | Lossless 24-bit LPCM (shows `Multi Ch PCM`) | Native bitstream (shows `DTS-HD` / `DTS` / `Dolby Digital`) |
+| **DTS:X (with heights)** | **Better** — full lossless bed + real height objects, no dropouts | High-bitrate peaks overflow 2-ch 192 kHz and drop to plain DTS core |
+| **Start, seek & Apple TV UI** | **Better** — instant start/seek; works with Navigation Clicks & Continuous Audio on | Requires Continuous Audio Off + Navigation Clicks Off and ~0.7 s rate-switch delay |
 
 ## Video Processing
 
@@ -39,5 +68,6 @@ Where: Settings › Playback › Audio & Video Processing. AetherEngine only (MP
 
 ## Problems
 - **No sound or wrong channels on a receiver**: try Lossless Audio Bridge on (eARC/AVR) or off (ARC), and check the Apple TV's own audio format setting.
+- **Loud static when seeking or opening the playback menu with HDMI Bitstream Passthrough**: turn **Navigation Clicks** off in Apple TV Settings › Video and Audio (tvOS mixes UI click sounds directly into the raw LPCM stream carrying the IEC 61937 bursts).
 - **Dialogue too quiet**: Audio Loudness Normalizer on with Loudness Target Night.
 - **Dolby Vision rip looks wrong or seeks slowly**: try Profile 7 as HDR10 Base Layer, or turn off Dolby Vision FEL Dynamic Curves.

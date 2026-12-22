@@ -20,7 +20,7 @@ final class UsenetFallbackSession: @unchecked Sendable {
         static func make(for stream: NuvioStream) -> FallbackKey {
             let spec = stream.url.flatMap(URL.init(string:)).flatMap(UsenetStreamSpec.init(url:))
             let url = (spec?.nzbURL.absoluteString ?? stream.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let fileMatch = (spec?.fileMustInclude ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let fileMatch = (spec?.filePattern ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let headers = (stream.httpHeaders ?? [:])
                 .sorted { $0.key.lowercased() < $1.key.lowercased() }
                 .map { "\($0.key.lowercased())=\($0.value)" }

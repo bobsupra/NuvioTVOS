@@ -29,7 +29,12 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     private var burstStart: Double?
     /// The output frame the next burst starts on, nil until the first one and after a flush.
     private var nextFrame: Int64?
-    private var loggedPackError = false
+    /// TrueHD/MLP requires a major sync packet before `spdifenc` knows `samples_per_frame`;
+    /// skip leading non-major-sync packets after init/flush/reset instead of failing and resetting.
+    private var needsTrueHDMajorSync: Bool
+    private var packErrorLogCount = 0
+    private var maxLoggedTrueHDDriftMs = 5.0
+    private var reanchorLogCount = 0
     /// The start of a run goes out as silence: the renderer fades in the first samples it plays, over more
     /// than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver back to PCM.
     /// Pause bursts, marked so Remote IO plays zeros instead (`AudioOutput.burstLeadInKey`). Counted in
@@ -47,6 +52,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         self.sourceSampleRate = rate
         self.timeBase = stream.pointee.time_base
         self.tap = LazyTapDecoder(stream: stream)
+        self.needsTrueHDMajorSync = (codec == .trueHD)
         self.silentFramesLeft = Int(AudioOutput.burstResumeSilence * Double(muxer.outputSampleRate))
         guard let description = Self.formatDescription(sampleRate: outputSampleRate, channels: codec.channels) else {
             throw AudioDecoderError.noCodecParameters
@@ -57,6 +63,25 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// The source rates the muxer has a transport for. Anything else (DTS 96/24, 32 kHz AC-3) decodes.
     static func carries(_ codec: SpdifMuxer.Codec, sourceSampleRate rate: Int) -> Bool {
         rate == 48_000 || rate == 44_100 || (codec == .trueHD && rate == 96_000)
+    }
+
+    /// TrueHD/MLP major sync header (`0xF8726FBA` / `0xF8726FBB` at byte offset 4, matching FFmpeg's `spdifenc.c`).
+    static func isTrueHDMajorSync(_ data: UnsafePointer<UInt8>, count: Int) -> Bool {
+        count >= 10 && data[4] == 0xF8 && data[5] == 0x72 && data[6] == 0x6F
+            && (data[7] == 0xBA || data[7] == 0xBB)
+    }
+
+    /// How far a burst's measured container stamp may differ from the contiguous output frame before re-anchoring.
+    ///
+    /// AC-3, E-AC-3, and DTS emit bursts locked 1:1 to output sample count, so 5 ms absorbs container rounding
+    /// while catching real cuts. Dolby TrueHD MAT (`spdifenc.c`) is paced by `input_timing` (the MLP input FIFO),
+    /// not container PTS (`output_timing`), and can also hold a completed MAT frame in its pending queue across
+    /// discontinuities. During heavy Atmos peaks the FIFO legitimately swings 10–40+ ms relative to PTS: snapping
+    /// at 5 ms overwrites the previous MAT frame in `BurstRing` (negative drift) or injects raw zeros (positive
+    /// drift), causing deterministic receiver Atmos lock drops at the same peak timestamp. Keep MAT frames
+    /// contiguous across normal FIFO swings and only re-anchor on a true container cut (> 250 ms).
+    static func contiguousToleranceFrames(for codec: SpdifMuxer.Codec, outputSampleRate rate: Int64) -> Int64 {
+        codec == .trueHD ? rate / 4 : rate / 200
     }
 
     static func formatDescription(sampleRate: Int, channels: Int) -> CMAudioFormatDescription? {
@@ -80,11 +105,15 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     // MARK: - SoftwareAudioProducing
 
     func decode(packet: UnsafeMutablePointer<AVPacket>) -> [CMSampleBuffer] {
-        guard packet.pointee.data != nil, packet.pointee.size > 0 else { return [] }
+        guard let data = packet.pointee.data, packet.pointee.size > 0 else { return [] }
         let tb = timeBase
         let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
         lock.lock()
         defer { lock.unlock() }
+        if needsTrueHDMajorSync {
+            guard Self.isTrueHDMajorSync(data, count: Int(packet.pointee.size)) else { return [] }
+            needsTrueHDMajorSync = false
+        }
         let seconds: Double
         if ticks != Int64.min, tb.den > 0 {
             seconds = Double(ticks) * Double(tb.num) / Double(tb.den)
@@ -98,11 +127,12 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         do {
             bytes = try muxer.write(packet)
         } catch {
-            if !loggedPackError {
-                loggedPackError = true
+            if packErrorLogCount < 5 {
+                packErrorLogCount += 1
                 EngineLog.emit("[Passthrough] \(codec) frame not packed (\(error)), dropped", category: .swPlayback)
             }
             try? muxer.reset()
+            needsTrueHDMajorSync = (codec == .trueHD)
             burstStart = nil
             nextSeconds = nil
             return []
@@ -126,13 +156,25 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         // Stamped in output frames, each burst exactly where the last one ended. Stamps rounded from the
         // container's clock land a frame early or late now and then, and the renderer closes such a gap
         // by stretching the audio, which no receiver can parse as a burst any more. Only a real jump
-        // (a cut in the stream, over 5 ms) re-anchors.
+        // (over `contiguousToleranceFrames`) re-anchors.
         let rate = Int64(outputSampleRate)
         let measured = Int64((start * Double(rate)).rounded())
+        let tolerance = Self.contiguousToleranceFrames(for: codec, outputSampleRate: rate)
         var out: [CMSampleBuffer] = []
         let frame: Int64
-        if let expected = nextFrame, abs(measured - expected) <= rate / 200 {
+        if let expected = nextFrame, abs(measured - expected) <= tolerance {
             frame = expected
+            if codec == .trueHD {
+                let driftMs = Double(measured - expected) * 1000.0 / Double(rate)
+                let absDrift = abs(driftMs)
+                if absDrift > maxLoggedTrueHDDriftMs {
+                    maxLoggedTrueHDDriftMs = max(absDrift + 5.0, absDrift * 1.5)
+                    EngineLog.emit(
+                        String(format: "[Passthrough] TrueHD MAT kept contiguous across %+.1f ms input_timing swing (t=%.3fs)",
+                               driftMs, start),
+                        category: .swPlayback)
+                }
+            }
         } else if let expected = nextFrame, measured > expected, measured - expected <= rate,
                   let pause = Self.pauseBursts(frames: Int(measured - expected), channels: codec.channels,
                                                gapSourceSamples: Int((measured - expected) * Int64(sourceSampleRate) / rate)),
@@ -142,6 +184,14 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             out.append(filler)
             frame = measured
         } else {
+            if let expected = nextFrame, codec == .trueHD, reanchorLogCount < 5 {
+                reanchorLogCount += 1
+                let driftMs = Double(measured - expected) * 1000.0 / Double(rate)
+                EngineLog.emit(
+                    String(format: "[Passthrough] TrueHD MAT re-anchored by %+.1f ms at t=%.3fs (measured=%lld expected=%lld)",
+                           driftMs, start, measured, expected),
+                    category: .swPlayback)
+            }
             frame = measured
         }
         nextFrame = frame + Int64(frames)
@@ -184,9 +234,13 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     func flush() {
         lock.lock()
         try? muxer.reset()
+        needsTrueHDMajorSync = (codec == .trueHD)
         burstStart = nil
         nextSeconds = nil
         nextFrame = nil
+        packErrorLogCount = 0
+        maxLoggedTrueHDDriftMs = 5.0
+        reanchorLogCount = 0
         silentFramesLeft = silentFramesAtStart
         lock.unlock()
         tap.flush()

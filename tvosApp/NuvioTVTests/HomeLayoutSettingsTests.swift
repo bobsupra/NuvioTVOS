@@ -4317,3 +4317,52 @@ final class TVHomeInitialFocusResolutionTests: XCTestCase {
         )
     }
 }
+
+final class TVGridHeroUpwardEntryTests: XCTestCase {
+    private func section(id: String, hasItems: Bool) -> TVHomeSection {
+        TVHomeSection(
+            id: id,
+            title: id,
+            items: hasItems ? [NuvioMeta(id: "\(id)-item", name: id, type: "movie")] : []
+        )
+    }
+
+    func testAllowsUpwardEntryOnlyFromFirstContentRow() {
+        let sections = [
+            section(id: "empty-top", hasItems: false),
+            section(id: "row-1", hasItems: true),
+            section(id: "row-2", hasItems: true),
+            section(id: "row-3", hasItems: true)
+        ]
+
+        XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "row-1", in: sections))
+        XCTAssertNil(TVGridHeroUpwardEntry.previousRowIndex(from: "row-1", in: sections))
+
+        XCTAssertFalse(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "row-2", in: sections))
+        XCTAssertEqual(TVGridHeroUpwardEntry.previousRowIndex(from: "row-2", in: sections), 1)
+
+        XCTAssertFalse(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "row-3", in: sections))
+        XCTAssertEqual(TVGridHeroUpwardEntry.previousRowIndex(from: "row-3", in: sections), 2)
+    }
+
+    func testSkipsEmptyRowsWhenFindingPreviousContentRow() {
+        let sections = [
+            section(id: "row-0", hasItems: true),
+            section(id: "row-empty", hasItems: false),
+            section(id: "row-2", hasItems: true)
+        ]
+
+        XCTAssertFalse(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "row-2", in: sections))
+        XCTAssertEqual(TVGridHeroUpwardEntry.previousRowIndex(from: "row-2", in: sections), 0)
+    }
+
+    func testAllowsUpwardEntryWhenFocusedSectionIsNilOrMissing() {
+        let sections = [
+            section(id: "row-0", hasItems: true),
+            section(id: "row-1", hasItems: true)
+        ]
+
+        XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: nil, in: sections))
+        XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "missing", in: sections))
+    }
+}

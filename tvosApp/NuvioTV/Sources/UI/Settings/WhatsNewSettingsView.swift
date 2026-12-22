@@ -65,7 +65,7 @@ struct WhatsNewSettingsView: View {
     @State private var usenetAutoFallback = UsenetSettings.autoFallback()
     @State private var showingPhoneSetup = false
 
-    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "truehd", "lossless"]
+    private let hdmiBitstreamPassthroughModes = ["off", "compressed", "dtshd", "truehd", "lossless"]
     private let ewaLanczosModes = ["off", "ewaLanczos", "ewaLanczosSharp", "ewaLanczos4Sharpest"]
 
     var body: some View {
@@ -228,7 +228,7 @@ struct WhatsNewSettingsView: View {
                     ),
                     subtitle: L10n.string(
                         "tvos_settings_hdmi_bitstream_passthrough_subtitle",
-                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI when tvOS Continuous Audio Connection is off. Compressed sends AC-3, E-AC-3 Atmos, and DTS core; TrueHD + Compressed adds TrueHD without DTS-HD (for Sonos); Lossless adds DTS-HD MA and DTS:X. Applies next playback."
+                        fallback: "Sends undecoded IEC 61937 bitstreams over HDMI. Turn off tvOS Continuous Audio Connection and Navigation Clicks (UI clicks mix into bitstreams as loud static). Compressed: AC-3, E-AC-3 Atmos, DTS core; DTS-HD + Compressed: adds 2-ch DTS-HD (for Q990C / Denon / Sony); TrueHD + Compressed: adds TrueHD (for Sonos); Lossless: adds TrueHD and DTS-HD. Applies next playback."
                     ),
                     selection: Binding(
                         get: {
@@ -246,6 +246,11 @@ struct WhatsNewSettingsView: View {
                             return L10n.string(
                                 "tvos_settings_hdmi_bitstream_compressed",
                                 fallback: "Compressed (AC-3 / E-AC-3 / DTS)"
+                            )
+                        case "dtshd":
+                            return L10n.string(
+                                "tvos_settings_hdmi_bitstream_dtshd",
+                                fallback: "DTS-HD + Compressed (No TrueHD)"
                             )
                         case "truehd":
                             return L10n.string(
@@ -271,7 +276,7 @@ struct WhatsNewSettingsView: View {
                         ),
                         subtitle: L10n.string(
                             "tvos_settings_hdmi_bitstream_dtshd_hbr_subtitle",
-                            fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990 soundbars; may play as noise on Denon AVRs. Applies next playback."
+                            fallback: "Sends DTS-HD MA and DTS:X over 8-channel 192 kHz PCM (HDMI HBR) instead of stereo so high-bitrate DTS:X peaks fit whole. Helps Samsung Q990D/Q990F soundbars; plays as noise on Q990C, Sony, and Denon AVRs. Applies next playback."
                         ),
                         isOn: $hdmiBitstreamDTSHDHighBitRate,
                         accentColor: accentColor

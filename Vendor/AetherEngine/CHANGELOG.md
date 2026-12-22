@@ -84,6 +84,10 @@ the public-API contract.
 - **DTS-HD falls back to its DTS core before it decodes (tvOS, AE#1302).** When the session does not take
   192 kHz (a TV that copies a soundbar's 48 kHz limit), a DTS-HD track used to decode. It now goes as its DTS core
   at the source rate when the host lets the core through, and decodes only when that is refused too.
+- **The engine notices a host that changes the audio session under the bursts (tvOS, AE#1302).** Remote IO
+  checks the session's sample rate and mode twice a second. A change logs who to look at and takes the Remote IO
+  failure path: one rebuild, then decoding. A host's Now Playing code that reset both on every seek played white
+  noise on a Denon for days before anyone could see why.
 
 - **Bitstream passthrough starts about 5 s sooner, and Remote IO idles on zeros (tvOS, AE#1302).** Through Remote IO
   the MAT detour (4 s) and its 2 s settle are gone for stereo, a 0.5 s settle stays for the sample rate (eight
@@ -178,6 +182,17 @@ the public-API contract.
   what it is made of on both outputs. By default Remote IO plays zeros there and the renderer pause bursts.
 
 ### Fixed
+
+- **An audio switch decides bitstream passthrough again (tvOS, AE#1338, found by JordanDelorme).** A title that
+  started on a decoded track played native, and every later switch stayed there: a DTS-HD track the host allows
+  as bitstream decoded too. The switch now moves to the software host for a track the host lets through, unless
+  the picture needs the native route.
+
+- **7.1 on the software host plays its side and back pairs from the right speakers (AE#1313, found by
+  jwinhd-tech, fixed by Dev-ManishTomar in PR #1309).** The format description named FFmpeg's 7.1 order with
+  `MPEG_7_1_C`, which calls the back pair the surrounds and the side pair the rear surrounds. A 7.1 track on the
+  Dolby Vision FEL route, a DVD or a software codec played its sides from the back speakers and its backs from
+  the sides. The tag is now `WAVE_7_1` (L R C LFE Rls Rrs Ls Rs), the order FFmpeg writes. Follow-up to #401.
 
 - **`vodStartsPromptly` ends AVPlayer's hold when the first segment arrives in one piece (AE#1312, found by
   secunit404).** AVPlayer asks for the second segment only once it plays, so the buffer never grew after the first one

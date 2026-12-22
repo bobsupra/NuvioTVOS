@@ -445,7 +445,7 @@ final class UsenetAvailabilityChecker: ObservableObject {
     /// A hash of the NZB URL, and the episode of a pack.
     nonisolated static func memoryKey(_ spec: UsenetStreamSpec) -> String {
         var key = UsenetNZBCache.key(for: spec.nzbURL)
-        if let file = spec.fileMustInclude, !file.isEmpty { key += "|" + file.lowercased() }
+        if let file = spec.filePattern, !file.isEmpty { key += "|" + file.lowercased() }
         if let index = spec.fileIdx { key += "|#\(index)" }
         return key
     }
@@ -622,15 +622,16 @@ final class UsenetAvailabilityChecker: ObservableObject {
         let started = clock.now
         let nzb = try await UsenetEngineManager.loadNZB(spec.nzbURL)
         let loaded = clock.now
-        let plan = UsenetAvailability.plan(for: nzb, mustInclude: spec.fileMustInclude)
+        let plan = UsenetAvailability.plan(for: nzb, mustInclude: spec.filePattern)
         guard !plan.samples.isEmpty else { throw UsenetError.noPlayableFile }
         var report = try await UsenetAvailability.ask(plan, pool: pool)
         let done = clock.now
-        let name = nzb.title ?? UsenetAvailability.contentFiles(of: nzb, mustInclude: spec.fileMustInclude).first?.name ?? "release"
+        let name = nzb.title ?? UsenetAvailability.contentFiles(of: nzb, mustInclude: spec.filePattern).first?.name ?? "release"
         // A release whose articles are there gets a look inside its archive: the first article of
         // its first volume says whether the video in it would play.
         if report.verdict != .incomplete {
-            let resolver = UsenetReleaseResolver(nzb: nzb, pool: pool, mustInclude: spec.fileMustInclude, fileIdx: spec.fileIdx)
+            let resolver = UsenetReleaseResolver(nzb: nzb, pool: pool, mustInclude: spec.fileMustInclude, fileIdx: spec.fileIdx,
+                                                 filename: spec.filename)
             do {
                 let look = try await resolver.lookInsideArchive()
                 report.archive = look.finding

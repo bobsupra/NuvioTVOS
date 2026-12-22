@@ -750,6 +750,29 @@ enum TVHomeOverlayReturn: Equatable {
     }
 }
 
+/// Prevents upward focus from skipping unbuilt lazy rows in Home Grid / TV App
+/// and jumping straight to the always-mounted hero slideshow.
+enum TVGridHeroUpwardEntry {
+    /// Index of the nearest row with content above `focusedSectionID`, or `nil`
+    /// when focus is on the first content row, off the rows, or on a missing section.
+    static func previousRowIndex(
+        from focusedSectionID: String?,
+        in sections: [TVHomeSection]
+    ) -> Int? {
+        guard let focusedSectionID,
+              let rowIndex = sections.firstIndex(where: { $0.id == focusedSectionID })
+        else { return nil }
+        return sections[..<rowIndex].lastIndex(where: { $0.hasContent })
+    }
+
+    static func allowsUpwardEntry(
+        focusedSectionID: String?,
+        in sections: [TVHomeSection]
+    ) -> Bool {
+        previousRowIndex(from: focusedSectionID, in: sections) == nil
+    }
+}
+
 enum TVHomeBackAction: Equatable {
     case returnToRowBeginning(sectionID: String, cardKey: String)
     case moveToContinueWatchingOrTop(sectionID: String, cardKey: String)
@@ -1992,7 +2015,21 @@ struct TVHomeCatalogGridSection: View {
         }
         // TV App's row starts at the safe area's edge, as the Apple TV app's does.
         .padding(.horizontal, isTVApp ? 0 : TVHomeGridLayout.horizontalPadding)
+        .modifier(OptionalFocusSection(enabled: isTVApp))
         .defaultFocusIfAvailable(externalFocus, defaultFocusCardKey)
+    }
+}
+
+private struct OptionalFocusSection: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.focusSection()
+        } else {
+            content
+        }
     }
 }
 
