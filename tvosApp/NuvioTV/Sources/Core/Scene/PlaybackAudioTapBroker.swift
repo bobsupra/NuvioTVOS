@@ -51,6 +51,11 @@ final class PlaybackAudioTapBroker {
             let targets = Array(continuations.values)
             lock.unlock()
 
+            // Every subscriber reads the same buffer, on its own thread. AVAudioPCMBuffer fills its
+            // channel pointers on the first read, and a second reader at that moment gets an empty
+            // one and crashes copying from it. Filled here, they are only read from then on.
+            _ = buffer.buffer.floatChannelData
+
             for continuation in targets {
                 continuation.yield(buffer)
             }

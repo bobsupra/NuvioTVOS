@@ -35,6 +35,9 @@ enum AudioSubtitleSync {
     static let followEvery = 8.0
     static let unmatchedTimeout = 300.0
     static let unmatchedSearchEvery = 15.0
+    /// Audio the speech model hears without a match before it is let go. Speech lines up within
+    /// minutes or not at all: over 432 listens to 11 episodes, the last match came after 396 s.
+    static let speechGiveUpAfter = 600.0
     /// After this long locked, analyze 1 minute in 3 to reduce CPU/heat.
     static let dutyCycleAfter = 600.0
     static let dutyWindow = 60.0
@@ -642,6 +645,47 @@ struct AudioShiftTracker: Equatable {
     }
 }
 
+/// Keeps the voice estimate from jumping. It can line up with music, or with another episode's
+/// lines, and still come out sure (+46.5 s ×0.959 on one opening), but such a fit doesn't last. So a
+/// move past `aloneLimit` from where the subtitle is, or a rate change, is taken only once it has
+/// kept coming for `holdFor` of newly heard audio. Smaller corrections are taken at once.
+///
+/// Replayed over 540 listens to 11 episodes, sure but wrong moves went from 51 to 0; a right move
+/// of 20 to 45 s comes about a minute later.
+struct AudioJumpGuard: Equatable {
+    static let aloneLimit = 3.0
+    static let holdFor = 60.0
+    static let agreeWithin = 0.5
+
+    /// The big move seen first, and how much audio had been heard by then.
+    private(set) var waiting: AudioSyncEstimate?
+    private var heardAtFirst = 0.0
+
+    static func isJump(_ estimate: AudioSyncEstimate, from current: Double) -> Bool {
+        abs(estimate.scale - 1.0) > 0.0005 || abs(estimate.shift - current) > aloneLimit
+    }
+
+    /// Whether a sure estimate may be taken now. `heard` is all the audio heard so far, in seconds.
+    mutating func allows(_ estimate: AudioSyncEstimate, from current: Double, heard: Double) -> Bool {
+        guard Self.isJump(estimate, from: current) else {
+            waiting = nil
+            return true
+        }
+        guard !estimate.isProvisional else { return false }
+        guard let waiting,
+              abs(waiting.shift - estimate.shift) <= Self.agreeWithin,
+              abs(waiting.scale - estimate.scale) <= 0.0005 else {
+            waiting = estimate
+            heardAtFirst = heard
+            return false
+        }
+        return heard - heardAtFirst >= Self.holdFor
+    }
+
+    /// How long the waiting move has held.
+    func held(at heard: Double) -> Double { waiting == nil ? 0 : max(0, heard - heardAtFirst) }
+}
+
 enum AudioSyncGap {
     /// Whether the delay can change at `time` without a line jumping: none is on screen with the
     /// old delay or the new one, and none is due within `lead`.
@@ -1021,11 +1065,26 @@ enum SubtitleASRBridge {
         }
         let forward = alignment.plan?.main ?? fit.mapping
         guard forward.scale > 0 else { return nil }
-        let inverse = SubtitleSyncMapping(
-            scale: 1.0 / forward.scale,
-            offset: -forward.offset / forward.scale)
+        let inverse = keepingOwnRate(
+            SubtitleSyncMapping(scale: 1.0 / forward.scale, offset: -forward.offset / forward.scale),
+            heard: firstGen.start...lastGen.end)
         guard abs(inverse.offset) <= maxShift else { return nil }
         return (inverse, fit)
+    }
+
+    /// A rate this close to 1 can't be told from 1 in minutes of heard speech (×0.999 moves a line
+    /// 0.1 s per 100 s), yet taken whole it moves far parts of the subtitle by over a second. Real
+    /// rate changes (25 against 23.976 fps, ×0.959) are far outside it.
+    static let liveRateTolerance = 0.002
+
+    /// `mapping` (subtitle time to media time) at the subtitle's own rate when its rate is within
+    /// `liveRateTolerance` of 1, holding the subtitle where it was heard.
+    static func keepingOwnRate(_ mapping: SubtitleSyncMapping, heard: ClosedRange<Double>) -> SubtitleSyncMapping {
+        guard mapping.scale != 1, abs(mapping.scale - 1) < liveRateTolerance else { return mapping }
+        let middle = (heard.lowerBound + heard.upperBound) / 2
+        // The subtitle time shown at the middle of what was heard.
+        let shown = (middle - mapping.offset) / mapping.scale
+        return SubtitleSyncMapping(scale: 1, offset: middle - shown)
     }
 }
 

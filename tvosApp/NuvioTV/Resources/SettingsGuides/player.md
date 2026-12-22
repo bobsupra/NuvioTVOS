@@ -25,7 +25,7 @@ The control bar has the timeline (with "Ends at" the time it ends), and buttons 
 With [Enable InSight](setting:tvos_settings_enable_insight) on (Settings › Playback › InSight Sections), a swipe down during playback opens the InSight panel instead of the controls. Its tabs (turn them off or reorder them in InSight Sections):
 - **Scene**: who and what is on screen now: the actors (choose one for their movies and series) and the song playing (**Open in Music**).
 - **Chapters**: the file's chapters, with the opening and ending marked; choose one to jump there.
-- **AutoSubSync**: **Sync Now** compares an add-on subtitle's timing with the subtitles inside the video (MKV or MP4) and switches to a synced copy; **Sync by Audio** listens to the speech and follows it (AetherEngine only, with optional automatic fallback and alternative testing). Shows what was heard, the delay found and the result.
+- **AutoSubSync**: **Sync Now** compares an add-on subtitle's timing with the subtitles inside the video (MKV or MP4) and switches to a synced copy; **Sync by Audio** listens to the speech and follows it (AetherEngine only, with optional automatic fallback and alternative testing; it can also hear Japanese, Korean and other speech, see Sync by Non-English Audio in the subtitles guide). Shows what was heard, the delay found and the result.
 - **Info**: details about what's playing.
 - **Up Next**: the next episode, **Play Next Episode** or **Not Yet**.
 - **Watch Party**: the room, when you're in one.

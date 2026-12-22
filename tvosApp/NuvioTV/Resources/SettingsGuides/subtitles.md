@@ -25,7 +25,40 @@ Lines add-on subtitles up with the timing of the subtitles inside the video (MKV
 - [Use AutoSubSync](setting:tvos_settings_subtitle_autosync) (off).
 - [AutoSubSync Tolerance](setting:tvos_settings_subtitle_autosync_tolerance) (0, 100, 200, 300 or 500 ms): corrections this small or smaller are ignored.
 - [Sync by Audio Fallback](setting:tvos_settings_subtitle_autosync_audio_fallback) (off, AetherEngine only): when AutoSubSync has no reference or can't find a match, listens to speech automatically and tests same-language alternatives.
+- [Sync by Non-English Audio](setting:tvos_settings_subtitle_autosync_cohere_speech) (off, AetherEngine only): **Sync by Audio** also hears the speech itself in Japanese, Korean, Chinese and 10 more languages. See Sync by Non-English Audio below.
 - The original timing stays available in the player's subtitle settings; the InSight panel has an AutoSubSync tab.
+
+## Sync by Non-English Audio
+Where: Settings › Playback › AutoSubSync. **Sync by Audio** goes by when somebody speaks, which is usually right to about 0.3 s. With [Sync by Non-English Audio](setting:tvos_settings_subtitle_autosync_cohere_speech) on, it also hears where each line begins and ends, and gets closer, usually to 0.1–0.2 s. It helps most with anime and foreign films and series that have no subtitles inside the video to compare with.
+
+![Settings › Playback › AutoSubSync › Sync by Non-English Audio](images/playback-autosubsync-sync-by-non-english-audio.jpg)
+
+- **Audio it hears**: Arabic, Chinese, Dutch, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish and Vietnamese. It was tried on Japanese, Korean, Chinese, French, Spanish and German. English audio uses the Generated Subtitles model; other languages use the High Accuracy (Ultra) model if it knows them and is downloaded, or the voice only. Sync by Audio never runs two speech models together.
+- **Subtitles**: in any language. Only the timing is compared; nothing is translated and no subtitles are made from the speech.
+- **Model**: Cohere Transcribe 2.0 Nano, ~510 MB. It downloads the first time such audio is synced; until then the voice is used. Turning the setting off deletes it. Everything runs on the Apple TV and no audio leaves it.
+
+Use it:
+1. Turn [Sync by Non-English Audio](setting:tvos_settings_subtitle_autosync_cohere_speech) on.
+2. Play a video with such audio and turn on an add-on subtitle.
+3. In the player open InSight › AutoSubSync and select **Sync by Audio**. With Sync by Audio Fallback on, it starts by itself when AutoSubSync finds no match.
+4. Keep watching. The voice may move the subtitle first; the speech then sets it exactly, usually after one to five minutes, depending on how much is said.
+
+The tab shows **Cohere Nano** with the language next to Engine, how many words were heard, and **Matched** when it is done. The model is then let go at once. If nothing matches in 10 minutes of audio (a subtitle for another cut or episode, very little speech), it is let go too and the voice goes on alone.
+
+### Memory and older Apple TVs
+Measured during playback on an Apple TV 4K (3rd generation, tvOS 27.3), the only Apple TV it was measured on:
+
+| What | Measured |
+| --- | --- |
+| Memory while it listens | about 240 MB |
+| Lowest free memory for Nuvio in 10 minutes of listening | 467 MB |
+| Memory after a match or 10 minutes | given back within a second |
+| Half a minute of audio | about 3 s of work, 6 s at most |
+| Most memory tvOS gives one app | about 2.1 GB |
+
+- **Older Apple TVs**: Apple TV 4K (1st and 2nd generation) have 3 GB of memory instead of 4 GB and Apple TV HD has 2 GB, with slower chips, and it wasn't tested on them. Matching can take longer, playback may stutter, or there may not be enough memory to use it at all. If that happens, turn the setting off; Sync by Audio still works by voice.
+- **Not enough memory**: the model loads only when Nuvio has at least 750 MB free, and is let go when less than 250 MB is left or tvOS warns about memory. The tab then shows **Low memory, voice only** and the subtitle is still timed by voice. This makes a crash much less likely, but can't rule it out.
+- **To free memory**: close and reopen Nuvio, stop AIOStreams running on the Apple TV if you use it, then start **Sync by Audio** again.
 
 ## Subtitle Style
 Where: Settings › Subtitle Style. The look of text subtitles. ASS subtitles keep their own styling unless ASS/SSA Override changes it.
@@ -57,5 +90,7 @@ Where: Subtitle Style › Custom Fonts (in the Text group). Your own fonts for s
 
 ## Problems
 - **Subtitle out of sync**: turn on AutoSubSync (for add-on subtitles), or shift it in the player's subtitle settings.
+- **Subtitle a little off with Japanese, Korean or other non-English audio**: turn on [Sync by Non-English Audio](setting:tvos_settings_subtitle_autosync_cohere_speech) and start **Sync by Audio** in the player.
+- **Sync by Audio shows "Low memory, voice only"**: see Memory and older Apple TVs above.
 - **Anime signs in the wrong place or style**: keep ASS/SSA Override Off.
 - **No subtitle turns on**: check Preferred Subtitle has your language and Match Subtitle Language is on (Playback › Smart Stream Selection).
