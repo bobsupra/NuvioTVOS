@@ -372,7 +372,8 @@ final class SpatialAudioSettingsTests: XCTestCase {
             loudnessPreset: nil,
             preserveSubwooferBassInStereo: true,
             binauralMode: "headphones",
-            isHeadphoneRoute: false
+            isHeadphoneRoute: false,
+            isStereoRoute: true
         )
         XCTAssertFalse(hdmiBinauralHeadphones.binaural)
         XCTAssertEqual(hdmiBinauralHeadphones.maxChannels, 2)
@@ -385,13 +386,62 @@ final class SpatialAudioSettingsTests: XCTestCase {
             loudnessPreset: "night",
             preserveSubwooferBassInStereo: true,
             binauralMode: "headphones",
-            isHeadphoneRoute: true
+            isHeadphoneRoute: true,
+            isStereoRoute: true
         )
         XCTAssertTrue(activeBinaural.binaural)
         XCTAssertNil(activeBinaural.maxChannels)
         XCTAssertNil(activeBinaural.lfeMixDB)
         XCTAssertEqual(activeBinaural.dialogueGainDB, 3.0)
         XCTAssertEqual(activeBinaural.loudnessTargetLUFS, -20.0)
+    }
+
+    func testPreserveSubwooferBassFoldsOnlyOnStereoRoutes() {
+        func shaping(preserveBass: Bool, isStereoRoute: Bool, dialogue: EnhanceDialogueMode = .off) -> AudioShaping {
+            AetherPlaybackController.resolvedAudioShaping(
+                dialogue: dialogue,
+                reduceLoud: false,
+                loudnessNormalizer: false,
+                loudnessPreset: nil,
+                preserveSubwooferBassInStereo: preserveBass,
+                binauralMode: "off",
+                isHeadphoneRoute: false,
+                isStereoRoute: isStereoRoute
+            )
+        }
+
+        let stereo = shaping(preserveBass: true, isStereoRoute: true)
+        XCTAssertEqual(stereo.maxChannels, 2)
+        XCTAssertEqual(stereo.lfeMixDB, 0.0)
+
+        // #970: inactive shaping is what keeps E-AC-3 Atmos stream-copied to a receiver.
+        let multichannel = shaping(preserveBass: true, isStereoRoute: false)
+        XCTAssertEqual(multichannel, AudioShaping())
+        XCTAssertFalse(multichannel.isActive)
+
+        // The other processing still applies there, without the channel cap.
+        let dialogueOnMultichannel = shaping(preserveBass: true, isStereoRoute: false, dialogue: .enhance)
+        XCTAssertEqual(dialogueOnMultichannel, AudioShaping(dialogueGainDB: 3.0))
+
+        XCTAssertEqual(shaping(preserveBass: false, isStereoRoute: true), AudioShaping())
+    }
+
+    func testStereoRouteReadsTheMaximumChannelCount() {
+        XCTAssertTrue(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 1, isSpatialAudioEnabled: false))
+        XCTAssertTrue(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 2, isSpatialAudioEnabled: false))
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 6, isSpatialAudioEnabled: false))
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 8, isSpatialAudioEnabled: false))
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 32, isSpatialAudioEnabled: false))
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 2, isSpatialAudioEnabled: true))
+        // Unknown: leave the sound alone.
+        XCTAssertFalse(PlaybackSystemMonitor.isStereoRoute(maximumOutputChannels: 0, isSpatialAudioEnabled: false))
+    }
+
+    func testRouteChangesReapplyShapingWhenBassPreservationIsOn() {
+        XCTAssertTrue(AetherPlaybackController.audioShapingDependsOnRoute(binauralMode: "off", preserveSubwooferBassInStereo: true))
+        XCTAssertTrue(AetherPlaybackController.audioShapingDependsOnRoute(binauralMode: "headphones", preserveSubwooferBassInStereo: false))
+        XCTAssertFalse(AetherPlaybackController.audioShapingDependsOnRoute(binauralMode: "off", preserveSubwooferBassInStereo: false))
+        XCTAssertFalse(AetherPlaybackController.audioShapingDependsOnRoute(binauralMode: "always", preserveSubwooferBassInStereo: false))
     }
 
     func testAudioOutputTelemetrySurfacesChannelsShapingAndStereoFoldWarning() {

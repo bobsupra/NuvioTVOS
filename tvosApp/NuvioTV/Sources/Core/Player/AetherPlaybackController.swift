@@ -4575,7 +4575,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 sourceChannels: audioSource.channels,
                 delivery: engine.audioDelivery,
                 pipeline: audioSource.pipeline,
-                shaping: currentAudioShaping(),
+                shaping: engine.audioShaping,
                 shapingState: engine.audioShapingState,
                 route: routeStr
             )
@@ -5171,9 +5171,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             .sink { [weak self] _ in
                 guard let self,
                       !self.isAwaitingEngineLoad,
-                      self.activePlaybackRequest != nil,
-                      Self.resolvedBinauralMode(ProfileSettings.current.string(forKey: SettingsKey.binauralAudio)) == "headphones" else { return }
-                self.engine.setAudioShaping(self.currentAudioShaping())
+                      self.activePlaybackRequest != nil else { return }
+                self.reapplyRouteDependentAudioShaping()
             }
             .store(in: &cancellables)
 
@@ -6579,6 +6578,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 }
                 self.publishDiagnosticsSnapshot()
                 self.isPlayerLoading = false
+                // The route was read before the engine set up the audio session, and route changes
+                // during the load were ignored.
+                self.reapplyRouteDependentAudioShaping()
                 self.setSpeed(request.playbackRate)
                 #if os(tvOS) || os(iOS)
                 self.configureRemoteCommandsIfNeeded()
@@ -6871,7 +6873,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             loudnessPreset: loudnessPreset,
             preserveSubwooferBassInStereo: preserveSubwooferBass,
             binauralMode: binauralMode,
-            isHeadphoneRoute: isHeadphoneRoute
+            isHeadphoneRoute: isHeadphoneRoute,
+            isStereoRoute: preserveSubwooferBass && PlaybackSystemMonitor.isStereoAudioRouteActive
         )
     }
 
@@ -6897,6 +6900,22 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
     }
 
+    /// The engine ignores a value that is already in force.
+    private func reapplyRouteDependentAudioShaping() {
+        guard Self.audioShapingDependsOnRoute(
+            binauralMode: ProfileSettings.current.string(forKey: SettingsKey.binauralAudio),
+            preserveSubwooferBassInStereo: ProfileSettings.current.bool(forKey: SettingsKey.preserveSubwooferBassInStereo)
+        ) else { return }
+        engine.setAudioShaping(currentAudioShaping())
+    }
+
+    nonisolated static func audioShapingDependsOnRoute(
+        binauralMode: String?,
+        preserveSubwooferBassInStereo: Bool
+    ) -> Bool {
+        resolvedBinauralMode(binauralMode) == "headphones" || preserveSubwooferBassInStereo
+    }
+
     nonisolated static func resolvedAudioShaping(
         dialogue: EnhanceDialogueMode,
         reduceLoud: Bool,
@@ -6904,7 +6923,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         loudnessPreset: String?,
         preserveSubwooferBassInStereo: Bool,
         binauralMode: String?,
-        isHeadphoneRoute: Bool
+        isHeadphoneRoute: Bool,
+        isStereoRoute: Bool
     ) -> AudioShaping {
         let targetLUFS: Double?
         if loudnessNormalizer {
@@ -6920,8 +6940,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let binaural = isBinauralAudioEnabled(mode: binauralMode, isHeadphoneRoute: isHeadphoneRoute)
         // Leave all channels (including rendered Atmos/DTS:X heights) intact so AUSpatialMixer
         // can virtualize them instead of pre-folding to 2.0 via maxChannels = 2.
-        let lfeMixDB: Double? = (!binaural && preserveSubwooferBassInStereo) ? 0.0 : nil
-        let maxChannels: Int? = (!binaural && preserveSubwooferBassInStereo) ? 2 : nil
+        // A multichannel route plays the subwoofer channel itself, and a cap there would cost it
+        // surround and Atmos.
+        let foldsBassIntoStereo = !binaural && preserveSubwooferBassInStereo && isStereoRoute
+        let lfeMixDB: Double? = foldsBassIntoStereo ? 0.0 : nil
+        let maxChannels: Int? = foldsBassIntoStereo ? 2 : nil
 
         let dialogueGainDB: Double
         switch dialogue {
