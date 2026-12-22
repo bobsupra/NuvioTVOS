@@ -61,15 +61,121 @@ final class PlaybackChaptersTests: XCTestCase {
     }
 
     func testChapterNamesForOpeningAndEnding() {
-        for name in ["Opening", "OP", "OP2", "op 2", "Intro", "Opening Credits", "Opening Song", "OP - 1"] {
-            XCTAssertEqual(PlaybackChapters.kind(ofName: name), .opening, name)
+        let openings = [
+            "Opening", "OP", "OP2", "op 2", "Intro", "Opening Credits", "Opening Song", "OP - 1", "OPENING", "[OP]",
+            "OP_1", "OP1a", "OP 1v2", "ＯＰ", "NCOP", "NCOP1", "NC OP", "Creditless Opening", "2nd Opening",
+            "Opening Theme", "Opening Theme 2", "Opening - Koi Kaze", "OP: Black & White", "Opening Song (\"YES!\")",
+            "Opening (Song)", "Koi Kaze (OP)", "Koi Kaze - Opening Theme", "01. OP", "01 Intro", "Chapter 2: Opening",
+            "Episode 3 - OP", "♪ OP", "Opening Start", "Intro Start", "Intro:", "Introduction", "Opening Sequence",
+            "Main Titles", "1. Main Title", "Title Sequence", "Theme Song", "Abertura", "オープニング", "ｵｰﾌﾟﾆﾝｸﾞ",
+            "OP/Opening", "OP Theme", "Titles", "オープニング // Opening", "オーぺニング // Opening", "片头", "片頭曲", "오프닝", "Опенинг", "Vorspann",
+            "Générique de début", "Sigla iniziale", "Czołówka", "Úvodní znělka",
+        ]
+        for name in openings { XCTAssertEqual(PlaybackChapters.kind(ofName: name), .opening, name) }
+        let endings = [
+            "Ending", "ED", "ED1", "Credits", "End Credits", "Outro", "Ending Song", "ED2v2", "NCED", "Creditless Ending",
+            "Ending Theme", "Ending - Futari Dakara", "ED - Insert", "Ending Start", "Credits Start", "Credits:", "Credit",
+            "The Credits", "Closing", "Closing Credits", "End Titles", "Staff Roll", "エンディング", "スタッフ・クレジット",
+            "エンディング // Ending", "Ending/Credits", "片尾曲", "Эндинг", "Титры", "Encerramento", "Abspann", "Générique de fin",
+            "Titoli di coda", "Napisy końcowe", "Závěrečné titulky",
+        ]
+        for name in endings { XCTAssertEqual(PlaybackChapters.kind(ofName: name), .ending, name) }
+        let others = [
+            "Part A", "Prologue", "Preview", "Chapter 3", "Opera", "Edge", "Intro Scene", "Avant", "", "Cold Open", "Teaser",
+            "Epilogue", "Episode", "Title", "Title Card", "End Card", "End", "THE END", "PV", "Eyecatch", "Recap",
+            // The part after the song, not the song.
+            "Opening End", "Opening: End", "Intro End", "Ending End", "Credits End",
+            // A part of the episode in the same chapter.
+            "Part B + ED", "Part I/ED", "ED & Preview", "Opening - Part A", "Epilogue/End Credits", "Finale & Credits",
+            "Part B (ED)", "Opening & Welcome", "Intro/OP", "Opening/Ending", "2024 - Ending",
+            // Scenes that carry the word.
+            "Opening Night", "Grand Opening", "Opening Scene", "Proclamation of a meeting opening", "Photo Op", "Open air bath",
+            "Introduction to Tosca", "Intro - What Is the Drama About?", "Happy Ending", "Reunion - Ending", "Ed Gein",
+            "ED-209", "Credit Card", "Introdução", "00:01:30.000",
+        ]
+        for name in others { XCTAssertNil(PlaybackChapters.kind(ofName: name), name) }
+    }
+
+    /// The names of the chapters taken for the opening and the ending, in a file with
+    /// chapters at these starts (seconds).
+    private func skipped(_ chapters: [(String, Double)], total: Double, introDB: [SkipInterval] = []) -> [String] {
+        let list = PlaybackChapters.chapters(
+            from: chapters.enumerated().map { (id: $0.offset, name: $0.element.0, start: $0.element.1, duration: 0) },
+            totalDuration: total
+        )
+        let intervals = PlaybackChapters.merged(
+            introDB: introDB, chapters: PlaybackChapters.skipIntervals(from: list), chapterList: list
+        )
+        let kinds = PlaybackChapters.kinds(of: list, segments: intervals)
+        let names = intervals.map { interval in
+            (interval.isIntro ? "opening: " : "ending: ") + (list.first { $0.startSeconds == interval.startTime }?.name ?? "?")
         }
-        for name in ["Ending", "ED", "ED1", "Credits", "End Credits", "Outro", "Ending Song"] {
-            XCTAssertEqual(PlaybackChapters.kind(ofName: name), .ending, name)
+        // The badges say the same as the skip buttons.
+        XCTAssertEqual(list.compactMap { chapter in
+            kinds[chapter.id].map { ($0 == .opening ? "opening: " : "ending: ") + chapter.name }
+        }, names)
+        return names
+    }
+
+    func testIntroBeforeAnOpeningIsAScene() {
+        // Layouts of anime releases.
+        XCTAssertEqual(skipped([("Intro", 0), ("OP", 109), ("Part A", 198), ("Part B", 694), ("ED", 1174), ("Outro", 1263),
+                                ("End Card", 1414)], total: 1420), ["opening: OP", "ending: ED"])
+        XCTAssertEqual(skipped([("Intro", 0), ("Opening", 46), ("Part A", 136), ("Ending", 1352), ("Preview", 1442)],
+                               total: 1472), ["opening: Opening", "ending: Ending"])
+        XCTAssertEqual(skipped([("Avant", 0), ("OP", 209), ("Part A", 298), ("Part B", 720), ("ED", 1325), ("Part C", 1415)],
+                               total: 1480), ["opening: OP", "ending: ED"])
+        XCTAssertEqual(skipped([("Introdução", 0), ("Abertura", 131), ("Parte A", 221), ("Parte B", 697),
+                                ("Encerramento", 1276), ("Epílogo", 1365)], total: 1420),
+                       ["opening: Abertura", "ending: Encerramento"])
+        // The first episode often has its opening at the end.
+        XCTAssertEqual(skipped([("Intro", 0), ("Part A", 43), ("Part B", 695), ("OP", 1324), ("PV", 1414)], total: 1440),
+                       ["opening: OP"])
+        // The opening and a part in one long "OP" chapter: nothing to skip, least of all the scene.
+        XCTAssertEqual(skipped([("Intro", 0), ("OP", 60), ("ED", 1290)], total: 1380), ["ending: ED"])
+        XCTAssertEqual(skipped([("Opening", 0), ("Opening Credits", 100), ("Chapter 3", 160), ("Ending", 5400),
+                                ("End Credits", 5500)], total: 5700), ["opening: Opening Credits", "ending: End Credits"])
+    }
+
+    func testIntroWithoutAnOpening() {
+        // Where "Intro" is the only name for it, it is the opening, wherever it is.
+        XCTAssertEqual(skipped([("Cold Open", 0), ("Intro", 120), ("Act 1", 165), ("Credits", 2500)], total: 2560),
+                       ["opening: Intro", "ending: Credits"])
+        XCTAssertEqual(skipped([("Episode", 0), ("Intro", 95), ("Episode", 185), ("Credits", 1330), ("Preview", 1420)],
+                               total: 1440), ["opening: Intro", "ending: Credits"])
+        XCTAssertEqual(skipped([("Intro", 0), ("Episode", 60), ("Credits", 1330)], total: 1420),
+                       ["opening: Intro", "ending: Credits"])
+        // An episode without an opening in a release that would call it "OP".
+        XCTAssertEqual(skipped([("Intro", 0), ("Part A", 156), ("Part B", 781), ("ED", 1325), ("End Card", 1415)],
+                               total: 1420), ["ending: ED"])
+        // As long as a song, it is one.
+        XCTAssertEqual(skipped([("Intro", 0), ("Part A", 90), ("Part B", 781), ("ED", 1325)], total: 1415),
+                       ["opening: Intro", "ending: ED"])
+    }
+
+    func testIntroDBTellsTheSceneFromTheOpening() {
+        let chapters: [(String, Double)] = [("Intro", 0), ("Chapter 2", 60), ("Chapter 3", 150), ("Credits", 1330)]
+        func opening(_ start: Double, _ end: Double, _ provider: String = "introdb") -> [SkipInterval] {
+            [SkipInterval(startTime: start, endTime: end, type: "intro", provider: provider)]
         }
-        for name in ["Part A", "Prologue", "Preview", "Chapter 3", "Opera", "Edge", "Intro Scene", "Avant", ""] {
-            XCTAssertNil(PlaybackChapters.kind(ofName: name), name)
-        }
+        // The opening is the unnamed chapter after "Intro".
+        XCTAssertEqual(skipped(chapters, total: 1420, introDB: opening(63, 152)), ["opening: Chapter 2", "ending: Credits"])
+        // IntroDB means the "Intro" itself, a few seconds off.
+        XCTAssertEqual(skipped(chapters, total: 1420, introDB: opening(8, 66)), ["opening: Intro", "ending: Credits"])
+        // Times from other episodes of the season prove nothing about this one.
+        XCTAssertEqual(skipped(chapters, total: 1420, introDB: opening(63, 152, "introdb-season")),
+                       ["opening: Intro", "ending: Credits"])
+        // Nor do they beat an "Intro" after a cold open, or a real "OP".
+        XCTAssertEqual(skipped([("Cold Open", 0), ("Intro", 120), ("Act 1", 165)], total: 2560, introDB: opening(60, 105)),
+                       ["opening: Intro"])
+        XCTAssertEqual(skipped([("OP", 0), ("Part A", 90), ("Part B", 700)], total: 1420, introDB: opening(200, 290)),
+                       ["opening: OP"])
+    }
+
+    func testCreditsAtTheStartAreNotTheEnding() {
+        XCTAssertEqual(skipped([("Credit", 0), ("Prologue", 33), ("OP", 61), ("Episode", 151), ("ED", 1336), ("Next", 1427)],
+                               total: 1450), ["opening: OP", "ending: ED"])
+        XCTAssertEqual(skipped([("Credits", 0), ("Part 1", 60), ("Part 2", 700)], total: 1420), [])
     }
 
     func testSkipOnlyFromShortNamedChapters() {
@@ -112,9 +218,9 @@ final class PlaybackChaptersTests: XCTestCase {
 
     func testChapterBadgeFromNameOrFromTheMatchingSegment() {
         let introDB = [SkipInterval(startTime: 61, endTime: 151, type: "intro", provider: "introdb")]
-        XCTAssertEqual(PlaybackChapters.kind(of: chapter(0, "Opening", 300, 390), segments: []), .opening)
-        XCTAssertEqual(PlaybackChapters.kind(of: chapter(1, "Chapter 2", 60, 150), segments: introDB), .opening)
-        XCTAssertNil(PlaybackChapters.kind(of: chapter(2, "Chapter 3", 150, 600), segments: introDB))
+        XCTAssertEqual(PlaybackChapters.kinds(of: [chapter(0, "Opening", 300, 390)], segments: []), [0: .opening])
+        let unnamed = [chapter(1, "Chapter 2", 60, 150), chapter(2, "Chapter 3", 150, 600)]
+        XCTAssertEqual(PlaybackChapters.kinds(of: unnamed, segments: introDB), [1: .opening])
     }
 
     func testThumbnailIsAFewSecondsIntoTheChapter() {
