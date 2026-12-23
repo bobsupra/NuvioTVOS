@@ -5294,6 +5294,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             }
             .store(in: &cancellables)
 
+        engine.$isLoadingSubtitles
+            .removeDuplicates()
+            .filter { !$0 }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.reportFailedExternalSubtitleIfNeeded() }
+            .store(in: &cancellables)
+
         engine.$sidecarASSHeader
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -5645,6 +5652,28 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         refreshASSRenderer(for: tracks)
         refreshSecondaryASSRenderer(for: tracks)
+    }
+
+    /// Runs one main-queue hop after a load ended, so it reads the engine again: a newer
+    /// selection may already have replaced the one that ended.
+    private func reportFailedExternalSubtitleIfNeeded() {
+        let active = engine.subtitleTracks.first { $0.id == engine.activeSubtitleTrackIndex }
+        guard let id = active?.id, let url = externalSubtitleURLsByTrackID[id],
+              Self.externalSubtitleLoadFailed(
+                  isLoadingSubtitles: engine.isLoadingSubtitles,
+                  activeTrack: active,
+                  sidecarURL: URL(string: url),
+                  mediaURL: currentHTTPHeaderSourceURL,
+                  hasCues: !engine.subtitleCues.isEmpty,
+                  hasASSHeader: engine.sidecarASSHeader != nil,
+                  videoRoute: engine.videoRoute
+              ) else { return }
+        // The engine keeps a failed sidecar listed and selected, and the automatic pick would
+        // keep it too. MPV never lists a file it could not add.
+        engine.removeExternalSubtitleTrack(id: id)
+        externalSubtitleURLsByTrackID[id] = nil
+        mapSubtitleTracks(engine.subtitleTracks)
+        onExternalSubtitleLoadFailed?(url)
     }
 
     private var activeASSDialogueFontScale: Double? {
@@ -8242,6 +8271,28 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             return true
         }
         return false
+    }
+
+    /// AetherEngine publishes no failure for a sidecar: it clears the loading flag and leaves the
+    /// track active with nothing to draw. Picture subtitles and tracks AVPlayer draws look the
+    /// same after a successful load, so only the text formats on the overlay are judged. A link
+    /// without a known extension is listed as "subrip" whatever it holds, and Plex puts none on
+    /// its sidecars: those on the media's own origin, where its headers go, are not judged either.
+    static func externalSubtitleLoadFailed(
+        isLoadingSubtitles: Bool,
+        activeTrack: TrackInfo?,
+        sidecarURL: URL?,
+        mediaURL: URL?,
+        hasCues: Bool,
+        hasASSHeader: Bool,
+        videoRoute: VideoRoute
+    ) -> Bool {
+        guard let activeTrack, activeTrack.isExternal, !activeTrack.isNativelyRenderedSubtitle,
+              ["subrip", "ass", "webvtt"].contains(activeTrack.codec),
+              videoRoute != .remoteBypass, let sidecarURL,
+              AetherExternalSubtitleRegistration.headers(for: sidecarURL, matching: mediaURL, from: ["Origin": ""]).isEmpty
+        else { return false }
+        return !isLoadingSubtitles && !hasCues && !hasASSHeader
     }
 
     nonisolated static func nativeRefusedTrackTitle(
