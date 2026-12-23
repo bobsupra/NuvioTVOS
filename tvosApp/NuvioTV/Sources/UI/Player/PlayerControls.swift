@@ -4260,6 +4260,12 @@ struct PlayerSettingsPanel: View {
                 }
             }
         }
+        .onChange(of: viewModel.spokenPanel, initial: true) { _, panel in
+            guard let panel else { return }
+            viewModel.spokenPanel = nil
+            tab = panel == .audio ? .audio : panel == .speed ? .speed : .subtitles
+            focus = .tab(tab)
+        }
         .onAppear {
             style = SubtitleStyle.current
             viewModel.setControlsAutoHideSuspended(true)

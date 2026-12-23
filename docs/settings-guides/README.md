@@ -9,7 +9,8 @@ provider. No server, no analytics.
 - `vendor/`: marked 15.0.12 and DOMPurify 3.2.6 (their licenses beside them).
 - `images/`: the guides' pictures (`![caption](images/name.jpg)` in a guide), 1920 wide,
   the setting in a gold frame. Nuvio downloads them from here when a chapter shows one;
-  they aren't in the app.
+  they aren't in the app. `voice-remote.png` is an animated PNG: Nuvio plays it, and its first
+  frame says everything by itself.
 - `images/zoom/`: the part of each picture around the frame, shown when a setting's name
   is selected on the page.
 - `images/index.json`: which picture shows which setting (the setting's link in the guides).

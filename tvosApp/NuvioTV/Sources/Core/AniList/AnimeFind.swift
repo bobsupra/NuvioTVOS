@@ -131,6 +131,7 @@ struct AnimeFindOpening: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onOpenURL(perform: openURL)
+            .modifier(VoiceOpening(openURL: openURL))
             .onReceive(NotificationCenter.default.publisher(for: AnimeFind.openNotification).receive(on: RunLoop.main)) { note in
                 guard let id = note.userInfo?["id"] as? String, let type = note.userInfo?["type"] as? String else { return }
                 open(id, type)

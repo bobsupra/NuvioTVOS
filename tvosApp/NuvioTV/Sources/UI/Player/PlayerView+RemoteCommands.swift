@@ -25,6 +25,21 @@ extension PlayerView {
                 viewModel.togglePlayPause()
             }
             .onExitCommand(perform: handleRemoteBack)
+            .onReceive(NotificationCenter.default.publisher(for: VoiceInbox.playerNotification)) { note in
+                guard let request = note.object as? VoiceInbox.PlayerRequest else { return }
+                if request.action == .close {
+                    let hasPanel = viewModel.isSceneDetailVisible || viewModel.showScenePanel || viewModel.showSettingsPanel || viewModel.sidePanel != nil
+                    if hasPanel { handleRemoteBack() } else { request.leave() }
+                    return
+                }
+                Task { @MainActor in
+                    // Said while the video was still opening: once it plays.
+                    for _ in 0..<150 where !didReportPlaybackStarted && !viewModel.didShutdown {
+                        try? await Task.sleep(for: .milliseconds(200))
+                    }
+                    if didReportPlaybackStarted, !viewModel.didShutdown { viewModel.performVoice(request.action) }
+                }
+            }
     }
 
     /// Back / Menu during playback (also from the remote-gesture layer, which takes the remote).

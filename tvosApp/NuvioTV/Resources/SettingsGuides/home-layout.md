@@ -59,6 +59,16 @@ Hold Select on a catalog card (not Continue Watching) for: **Go to details**, **
 
 - [Show Live TV on Home](setting:iptv_show_home_row;group=nav_live_tv) (on, only with Live TV set up): favourite and recent channels and portal VOD rows on Home.
 
+## Voice Search
+
+![Settings › Layout & Discovery › Voice Search › All Commands](images/layout-discovery-voice-search-all-commands.jpg)
+
+Press the remote's microphone button briefly, then hold it and speak English: a title, "play Shrek", "calendar", "subtitle settings". More in the Voice Control guide.
+- [All Commands](setting:tvos_voice_commands): find what you can say, by a word like "movie".
+- [Custom Commands](setting:tvos_voice_shortcuts): phrases of your own that open a catalog, a setting, a title or a screen.
+- [What You Can Say](setting:tvos_voice_mode): **Search and commands**, or **Search only**.
+- [Several Titles with One Name](setting:tvos_voice_same_name): **Best known** opens the most popular one, **Choose in Search** shows the results.
+
 ## Discovery
 
 ![Settings › Layout › Discovery › Search Style](images/layout-discovery-discovery-search-style.jpg)

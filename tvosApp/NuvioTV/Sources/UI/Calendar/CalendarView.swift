@@ -581,6 +581,8 @@ struct CalendarView: View {
 
     @State private var displayedMonth = CalendarDay(date: Date()).firstOfMonth
     @State private var selectedDay = CalendarDay(date: Date())
+    /// The day asked for by voice, until the focus is on it.
+    @State private var spokenDay: CalendarDay?
     @State private var showingSkipped = false
     @State private var showingSuggestions = false
     @State private var showingOptions = false
@@ -737,6 +739,11 @@ struct CalendarView: View {
         .padding(.bottom, 30)
         .defaultFocusIfAvailable($focus, (useTopNavigation || didFocusToday) ? nil : .day(today))
         .onAppear(perform: focusTodayOnFirstOpen)
+        .onReceive(VoiceInbox.shared.$calendar.receive(on: RunLoop.main)) { _ in
+            guard let request = VoiceInbox.shared.calendar else { return }
+            VoiceInbox.shared.calendar = nil
+            showSpokenDay(request, in: result)
+        }
         // Back from the event panel returns to the day of the focused
         // event, which may differ from selectedDay after scrolling the list.
         // Other areas leave the Menu button to the native sidebar.
@@ -800,6 +807,30 @@ struct CalendarView: View {
         // After the focus engine's own first pass, as Details does for Play.
         if !useTopNavigation {
             DispatchQueue.main.async { focus = .day(today) }
+        }
+    }
+
+    /// "What's on tomorrow": that day, with its events beside the month.
+    private func showSpokenDay(_ request: VoiceCalendarRequest, in result: CalendarResult) {
+        showingSkipped = false
+        showingSuggestions = false
+        returnFocus = nil
+        didFocusToday = true
+        if let filter = request.filter { filterRaw = filter.rawValue }
+        let day = min(max(request.day, result.firstDay), result.lastDay)
+        spokenDay = day
+        displayedMonth = day.firstOfMonth
+        selectedDay = day
+        Task { @MainActor in
+            // After the focus engine's own pass on a screen that just appeared, which starts on
+            // today, and after the month's change, which selects the month's first day.
+            for delay in [50, 350, 400] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard spokenDay == day, !isCovered else { return }
+                if selectedDay != day { selectedDay = day }
+                if focus != .day(day) { focus = .day(day) }
+            }
+            spokenDay = nil
         }
     }
 

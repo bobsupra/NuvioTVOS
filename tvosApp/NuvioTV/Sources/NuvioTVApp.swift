@@ -925,6 +925,8 @@ struct ContentView: View {
     @State private var pendingDetailsFocusRequest: DetailsNavigationEntry?
     @State private var nextDetailsPlaybackRequestID: UInt = 0
     @State private var pendingDetailsPlaybackRequestID: UInt?
+    /// Whoever asked for playback out loud gets a source without a list to choose from.
+    @State private var detailsPlaybackPicksSource = false
     @State private var presentedAppNoticeDetails: AppNotice?
     @State private var appNoticeFocusRequestGeneration: UInt = 0
     /// Where the root Details screen should return. This is normally Home, but
@@ -1696,6 +1698,7 @@ struct ContentView: View {
         type: String,
         returnDestination: DetailsReturnDestination = .main,
         startPlayback: Bool = false,
+        picksSource: Bool = false,
         collectionContext: CollectionPlaybackContext? = nil,
         focusEpisode: DetailsEpisodeFocus? = nil,
         libraryWatchedContext: LibraryWatchedContext? = nil
@@ -1709,6 +1712,7 @@ struct ContentView: View {
         detailsFocusEpisode = focusEpisode
         detailsLibraryWatchedContext = libraryWatchedContext
         detailsReturnDestination = returnDestination
+        detailsPlaybackPicksSource = picksSource
         if startPlayback {
             nextDetailsPlaybackRequestID &+= 1
             pendingDetailsPlaybackRequestID = nextDetailsPlaybackRequestID
@@ -2013,6 +2017,13 @@ struct ContentView: View {
         let host = (url.host ?? "").lowercased()
         let pathParts = url.path.split(separator: "/").map(String.init)
 
+        // Spoken words: nuvio://voice?say=…
+        if host == "voice" {
+            let words = components?.queryItems?.first(where: { $0.name == "say" })?.value ?? ""
+            handleVoice(words)
+            return
+        }
+
         // Install: nuvio://addon?url=… or nuvio://install?manifest=…
         if host == "addon" || host == "install" || pathParts.first == "addon" {
             let manifest = components?.queryItems?.first(where: {
@@ -2041,6 +2052,396 @@ struct ContentView: View {
 
         withAnimation(.easeInOut(duration: 0.28)) {
             openDetailsRoot(id: id, type: type)
+        }
+    }
+
+    // MARK: Voice
+
+    /// Does what the words spoken to the remote's microphone ask for (see `VoiceCommand`).
+    private func handleVoice(_ words: String) {
+        let inbox = VoiceInbox.shared
+        guard VoiceWords(words).count > 0 else { return }
+        if let shortcut = VoiceShortcut.matching(words, in: VoiceShortcut.all()) {
+            run(shortcut, words: words)
+            return
+        }
+        var shownTitle: (id: String, type: String)?
+        if case let .details(id, type) = activeScreen { shownTitle = (id, type) }
+        let command = VoiceCommand(
+            heard: words, onlySearch: VoiceSettings.mode == VoiceSettings.searchOnly,
+            inPlayer: activeScreen.isPlayer, onPage: activeScreen != .main || VoiceInbox.isCovered, onTitle: shownTitle != nil, onCalendar: activeScreen == .main && selectedTab == .calendar
+        )
+        if command == .nothing, !activeScreen.isPlayer {
+            inbox.titleTask?.cancel()
+            inbox.show("“\(words)”")
+            return
+        }
+        if case .player(let action) = command {
+            inbox.show("“\(words)”", low: true)
+            let leave = {
+                guard case let .player(_, meta, subtitle, _, _, _) = activeScreen else { return }
+                dismissPlayer(meta: meta, subtitle: subtitle)
+            }
+            guard action != .stop else { leave(); return }
+            // "Never mind" leaves the video on.
+            let isCancelled = VoiceCommand(heard: words) == .nothing
+            let request = VoiceInbox.PlayerRequest(action, leave: isCancelled ? {} : leave)
+            NotificationCenter.default.post(name: VoiceInbox.playerNotification, object: request)
+            return
+        }
+        inbox.titleTask?.cancel()
+        // The series "season 2 episode 5" is about: its page, or the one being played.
+        if case let .player(_, meta, _, _, _, _) = activeScreen { shownTitle = (meta.id, meta.type) }
+        leaveScreensForVoice()
+
+        switch command {
+        case .playEpisode(let episode):
+            guard let shownTitle else { return }
+            inbox.show("“\(words)”")
+            inbox.titleTask = Task { @MainActor in
+                // Once its page, and what was open over it, is gone.
+                try? await Task.sleep(for: .milliseconds(400))
+                let focus = await episodeForVoice(episode, id: shownTitle.id, type: shownTitle.type)
+                guard !Task.isCancelled, activeScreen == .main else { return }
+                if focus == nil { inbox.show("“\(words)”: no such episode") }
+                openDetailsRoot(id: shownTitle.id, type: shownTitle.type, startPlayback: focus != nil, picksSource: true, focusEpisode: focus)
+            }
+        case .search(let request):
+            searchForVoice(request, words: words, then: .results)
+            inbox.show("“\(words)” → Search: \(request.title)")
+        case .name(let request):
+            // "Popular Movies" said alone is the catalog, when Home has one.
+            let whole = request.alternatives.first ?? request.title
+            if VoiceCatalog.words(whole).count > 1, openCatalogForVoice(whole, words: words, loosely: false) { return }
+            searchForVoice(request, words: words, then: .resultsAndOpen)
+            inbox.show("“\(words)” → Search: \(request.title)")
+        case .play(let request):
+            searchForVoice(request, words: words, then: .play)
+            inbox.show("“\(words)” → looking for \(request.title)…")
+        case .title(let request):
+            // "Popular Series" too, whose "series" is no kind of title.
+            for name in [request.title] + request.alternatives where openCatalogForVoice(name, words: words, loosely: false) { return }
+            searchForVoice(request, words: words, then: .open)
+            inbox.show("“\(words)” → looking for \(request.title)…")
+        case .catalog(let name):
+            if openCatalogForVoice(name, words: words, loosely: true) { return }
+            inbox.show("“\(words)”: no catalog called \(name) on Home")
+        case .settings(let queries, let whole):
+            openSettingsForVoice(queries, whole: whole, words: words)
+        case .open(let place):
+            openForVoice(place, words: words)
+        case .calendar(let request):
+            if openForVoice(.calendar, words: words) { inbox.calendar = request }
+        case .resume:
+            resumeForVoice(words: words)
+        case .commands(let filter):
+            inbox.titleTask = Task { @MainActor in
+                // Once what was open over the tabs is gone.
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                inbox.showCommands(filter: filter)
+            }
+        case .back:
+            inbox.show("“\(words)”")
+        case .playThis:
+            guard let shownTitle else { return }
+            inbox.show("“\(words)”")
+            inbox.titleTask = Task { @MainActor in
+                // Once its page, and what was open over it, is gone.
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled else { return }
+                openDetailsRoot(id: shownTitle.id, type: shownTitle.type, startPlayback: true, picksSource: true)
+            }
+        case .player, .nothing:
+            break
+        }
+    }
+
+    /// Does a command of the viewer's own.
+    private func run(_ shortcut: VoiceShortcut, words: String) {
+        let inbox = VoiceInbox.shared
+        inbox.titleTask?.cancel()
+        leaveScreensForVoice()
+        switch shortcut.action {
+        case .catalog:
+            if !openCatalogForVoice(shortcut.target, id: shortcut.targetID, words: words, loosely: false) {
+                inbox.show("“\(words)”: \(shortcut.target) is not on Home")
+            }
+        case .setting:
+            let index = SettingsSearchIndex.shared
+            let entry = index.entries.first { $0.id == shortcut.targetID }
+            let answer = entry.map {
+                VoiceSettingsSearch.Answer(query: $0.localizedTitle, entry: $0, results: [])
+            } ?? VoiceSettingsSearch.answer([shortcut.target])
+                ?? VoiceSettingsSearch.Answer(query: shortcut.target, entry: nil, results: [])
+            inbox.settings = VoiceInbox.SettingsRequest(answer: answer)
+            selectedTab = .settings
+            inbox.show("“\(words)” → Settings: \(answer.query)")
+        case .openTitle, .playTitle:
+            searchForVoice(VoiceTitleRequest(title: shortcut.target), words: words, then: shortcut.action == .playTitle ? .play : .open)
+            inbox.show("“\(words)” → looking for \(shortcut.target)…")
+        case .search:
+            searchForVoice(VoiceTitleRequest(title: shortcut.target), words: words, then: .results)
+            inbox.show("“\(words)” → Search: \(shortcut.target)")
+        case .resume:
+            resumeForVoice(words: words)
+        case .screen:
+            if shortcut.targetID == "settings" {
+                openSettingsForVoice([], whole: nil, words: words)
+            } else if let place = shortcut.targetID.flatMap(VoiceCommand.Place.init) {
+                openForVoice(place, words: words)
+            }
+        }
+    }
+
+    private func openSettingsForVoice(_ queries: [String], whole: VoiceTitleRequest?, words: String) {
+        let inbox = VoiceInbox.shared
+        if let category = VoiceSettingsSearch.category(queries.first) {
+            inbox.settings = VoiceInbox.SettingsRequest(answer: nil, category: category)
+            selectedTab = .settings
+            inbox.show("“\(words)” → Settings: \(category.title)")
+            return
+        }
+        guard let answer = VoiceSettingsSearch.answer(queries) else {
+            inbox.settings = VoiceInbox.SettingsRequest(answer: nil)
+            selectedTab = .settings
+            inbox.show("“\(words)” → Settings")
+            return
+        }
+        let show = {
+            inbox.settings = VoiceInbox.SettingsRequest(answer: answer)
+            selectedTab = .settings
+            inbox.show("“\(words)” → Settings: \(answer.query)")
+        }
+        guard answer.results.isEmpty, let whole else { show(); return }
+        // No such setting: "Setting Sun" is a film.
+        inbox.titleTask = Task { @MainActor in
+            let isTitle = await VoiceInbox.titleExists(whole.title, within: 3) { VoiceTitle.hasExact(whole.title, in: $0) }
+            guard !Task.isCancelled else { return }
+            if isTitle {
+                searchForVoice(whole, words: words, then: .results)
+                inbox.show("“\(words)” → Search: \(whole.title)")
+            } else {
+                show()
+            }
+        }
+    }
+
+    /// Opens a row of Home in full, or a folder of a collection.
+    private func openCatalogForVoice(_ name: String, id: String? = nil, words: String, loosely: Bool) -> Bool {
+        enum Target { case row(TVHomeSection), folder(TVCollectionFolderItem, String) }
+        var targets: [(id: String, target: Target, names: [String])] = []
+        for section in homeStore.sections {
+            let type = section.contentType.map { $0 == "movie" ? "movies" : $0 } ?? ""
+            var names = [section.title, "\(section.title) \(type)"]
+            if let addon = section.addonName { names += ["\(addon) \(section.title)", "\(addon) \(section.title) \(type)"] }
+            for folder in section.collectionFolders {
+                let folderID = VoiceShortcut.folderID(collection: folder.collectionId, folder: folder.folderId)
+                targets.append((folderID, .folder(folder, section.title), [folder.title, "\(section.title) \(folder.title)"]))
+            }
+            targets.append((section.id, .row(section), names))
+        }
+        guard let index = id.flatMap({ id in targets.firstIndex { $0.id == id } })
+            ?? VoiceCatalog.pick(name, among: targets.map(\.names), loosely: loosely) else { return false }
+        selectedTab = .home
+        switch targets[index].target {
+        case .folder(let folder, let title):
+            VoiceInbox.shared.show("“\(words)” → \(folder.title)")
+            pushTransientFolder(folder: folder, collectionTitle: title)
+        case .row(let section):
+            VoiceInbox.shared.show("“\(words)” → \(section.title)")
+            // These rows are no catalogs: Home shows them.
+            let homeOnly = [TVHomeSection.continueWatchingId, TVHomeSection.upcomingId, TVHomeSection.calendarTodayId]
+            guard !homeOnly.contains(section.id), section.collectionFolders.isEmpty else { return true }
+            VoiceInbox.shared.titleTask = Task { @MainActor in
+                // Once what covered Home is gone.
+                try? await Task.sleep(for: .milliseconds(500))
+                guard !Task.isCancelled else { return }
+                VoiceInbox.shared.catalog = section
+            }
+        }
+        return true
+    }
+
+    /// Closes what covers the tabs. A video ends as with Back, which saves where it was.
+    private func leaveScreensForVoice() {
+        if isResolvingContinueWatchingStream { dismissOverlay() }
+        if case let .player(_, meta, subtitle, _, _, _) = activeScreen {
+            dismissPlayer(meta: meta, subtitle: subtitle)
+        } else if case .liveMultiview = activeScreen {
+            exitMultiviewToLiveTV(previewHandoff: nil)
+        }
+        cardMenuMeta = nil
+        continueWatchingMenuItem = nil
+        presentedAppNoticeDetails = nil
+        NotificationCenter.default.post(name: VoiceInbox.leaveNotification, object: nil)
+        VoiceInbox.closePages()
+        reopenStreamPickerOnDetails = false
+        reopenStreamPickerEpisode = nil
+        reopenStreamPickerResumePosition = nil
+        pendingDetailsFocusRequest = nil
+        detailsBackStack.removeAll()
+        activeScreen = .main
+    }
+
+    @discardableResult
+    private func openForVoice(_ place: VoiceCommand.Place, words: String) -> Bool {
+        let tab: TVTab
+        switch place {
+        case .home: tab = .home
+        case .search: tab = .search
+        case .library: tab = .library
+        case .calendar: tab = .calendar
+        case .liveTV: tab = .liveTV
+        case .surprise: tab = .surprise
+        case .party: tab = .party
+        }
+        guard TVTab.allCases.contains(tab) else {
+            VoiceInbox.shared.show("“\(words)”: \(tab.title) is turned off in Settings")
+            return false
+        }
+        selectedTab = tab
+        VoiceInbox.shared.show("“\(words)” → \(tab.title)")
+        return true
+    }
+
+    private func resumeForVoice(words: String) {
+        let items = PlexContinueWatchingMerge.mergedNow(into: ContinueWatchingStore.items())
+        guard let item = items.first(where: { !ContinueWatchingDismissStore.isDismissed($0) }) else {
+            VoiceInbox.shared.show("“\(words)”: nothing to continue")
+            return
+        }
+        VoiceInbox.shared.show("“\(words)” → \(item.meta.name)")
+        VoiceInbox.shared.titleTask = Task { @MainActor in
+            // Once the screens changed: a change of the screen cancels resuming.
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            resumeTopShelfContinueWatching(item, shelfID: item.meta.id)
+        }
+    }
+
+    private var usesNetflixSearch: Bool {
+        (ProfileSettings.current.string(forKey: SettingsKey.searchStyle) ?? "Netflix") == "Netflix"
+    }
+
+    private func setVoiceSearchText(_ text: String, kind: VoiceTitleRequest.Kind?) {
+        let type: SearchContentType = switch kind {
+        case .movie: .movie
+        case .series: .series
+        case nil: .all
+        }
+        if usesNetflixSearch {
+            netflixSearchViewModel.setType(type)
+            netflixSearchViewModel.searchText = text
+        } else {
+            searchViewModel.setType(type)
+            searchViewModel.searchText = text
+        }
+    }
+
+    private var voiceSearchState: (text: String, isLoading: Bool, results: [NuvioMeta]) {
+        usesNetflixSearch
+            ? (netflixSearchViewModel.searchText, netflixSearchViewModel.isLoading, netflixSearchViewModel.results)
+            : (searchViewModel.searchText, searchViewModel.isLoading, searchViewModel.results)
+    }
+
+    private enum VoiceTitleAction { case results, resultsAndOpen, open, play }
+
+    /// Searches for a title, among films or series when that was said. One called as everything
+    /// that was said, command word and all, comes first. A title said alone shows the results and
+    /// opens over them. One to open or play opens straight from where the viewer is, and Search
+    /// shows only when they have to choose.
+    private func searchForVoice(_ request: VoiceTitleRequest, words: String, then wantedAction: VoiceTitleAction) {
+        // "Shrek movies" are several.
+        let action = request.isMany ? .results : wantedAction
+        setVoiceSearchText(request.title, kind: request.searchKind)
+        let showsResults = action == .results || action == .resultsAndOpen
+        if showsResults { selectedTab = .search }
+        guard action != .results || !request.alternatives.isEmpty else { return }
+        let tab = selectedTab
+        VoiceInbox.shared.titleTask = Task { @MainActor in
+            var request = request
+            // Nobody went elsewhere or typed since.
+            func isStillWanted(_ title: String) -> Bool {
+                !Task.isCancelled && activeScreen == .main && selectedTab == tab && voiceSearchState.text == title
+            }
+            if let whole = await VoiceInbox.firstTitle(of: request, within: 3) {
+                guard isStillWanted(request.title) else { return }
+                request = request.whole(whole)
+                setVoiceSearchText(whole, kind: nil)
+                VoiceInbox.shared.show("“\(words)” → Search: \(whole)")
+            }
+            guard action != .results else { return }
+
+            // The search starts a moment after the text changes, and add-ons answer one by one.
+            let title = request.title
+            async let englishTitles = VoiceEnglishTitles.search(title)
+            try? await Task.sleep(for: .milliseconds(400))
+            let english = await englishTitles ?? []
+            // Whoever sees the results may be choosing already.
+            let end = Date().addingTimeInterval(showsResults ? 6 : 12)
+            var settled: Date?
+            while isStillWanted(title), Date() < end {
+                let state = voiceSearchState
+                if !state.isLoading { break }
+                if settled == nil {
+                    let found = VoiceEnglishTitles.matches(state.results, english: english).map(\.candidate)
+                    if !VoiceTitle.contenders(title, kind: request.kind, year: request.year, in: found).isEmpty { settled = Date().addingTimeInterval(1.5) }
+                }
+                if let settled, Date() > settled { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard isStillWanted(title) else { return }
+            let results = voiceSearchState.results
+            // A title being watched is the one meant, whatever else has its name, unless its name
+            // only begins so.
+            let watching = ContinueWatchingStore.items().filter { !ContinueWatchingDismissStore.isDismissed($0) }
+            let watched = VoiceEnglishTitles.matches(watching.map(\.meta), english: english).prefix(watching.count)
+            var chosen: VoiceEnglishTitles.Match?
+            if request.part == nil, VoiceTitle.isNamed(VoiceTitle.contenders(title, kind: request.kind, year: request.year, in: watched.map(\.candidate))) {
+                chosen = await VoiceEnglishTitles.pick(request, picksBestKnown: true, in: Array(watched))
+            }
+            if chosen == nil {
+                chosen = await VoiceEnglishTitles.pick(
+                    request, picksBestKnown: VoiceSettings.picksBestKnown, in: VoiceEnglishTitles.matches(results, english: english)
+                )
+            }
+            guard isStillWanted(title) else { return }
+            guard let meta = chosen else {
+                if action == .open, openCatalogForVoice(title, words: words, loosely: true) { return }
+                selectedTab = .search
+                VoiceInbox.shared.show(results.isEmpty ? "“\(words)”: nothing found for \(title)" : "“\(words)” → choose \(title) from the results")
+                return
+            }
+
+            var focus: DetailsEpisodeFocus?
+            var isMissing = false
+            if let episode = request.episode {
+                focus = await episodeForVoice(episode, id: meta.id, type: meta.type)
+                guard isStillWanted(title) else { return }
+                isMissing = focus == nil
+            }
+            let plays = action == .play && !isMissing
+            let name = meta.name + (focus.map { " S\($0.season) E\($0.episode)" } ?? "")
+            VoiceInbox.shared.show(isMissing ? "“\(words)”: \(name) has no such episode" : "“\(words)” → \(plays ? "playing " : "")\(name)")
+            if plays, request.isFromBeginning, focus == nil,
+               let item = watching.first(where: { $0.meta.matches(id: meta.id) || $0.meta.matches(id: meta.englishID ?? meta.id) }) {
+                resumePlayback(item, startFromBeginning: true)
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.28)) {
+                openDetailsRoot(id: meta.id, type: meta.type, startPlayback: plays, picksSource: plays, focusEpisode: focus)
+            }
+        }
+    }
+
+    /// The episode that was said, as the add-on numbers them; nil when the series has none such.
+    private func episodeForVoice(_ wanted: VoiceTitleRequest.Episode, id: String, type: String) async -> DetailsEpisodeFocus? {
+        guard let videos = try? await CinemetaCatalogRepository().getMetadata(id: id, type: type).videos else { return nil }
+        let watching = ContinueWatchingStore.items().first { $0.meta.matches(id: id) }?.season
+        let all = videos.map { (season: $0.season, episode: $0.episode, released: $0.released) }
+        return VoiceTitle.episode(wanted, in: all, watching: watching, today: VoiceEnglishTitles.today).map {
+            DetailsEpisodeFocus(metaID: id, season: all[$0].season, episode: all[$0].episode)
         }
     }
 
@@ -4106,6 +4507,7 @@ struct ContentView: View {
                 pendingDetailsFocusRequest = nil
             },
             initialPlaybackRequestID: pendingDetailsPlaybackRequestID,
+            initialPlaybackPicksSource: detailsPlaybackPicksSource,
             onInitialPlaybackRequestConsumed: { requestID in
                 guard pendingDetailsPlaybackRequestID == requestID else { return }
                 pendingDetailsPlaybackRequestID = nil
@@ -6769,6 +7171,14 @@ private struct TVMainTabView: View {
                 onSwitchProfile()
             }
         )
+        .onReceive(VoiceInbox.shared.$settings.receive(on: RunLoop.main)) { _ in
+            guard let request = VoiceInbox.shared.settings else { return }
+            VoiceInbox.shared.settings = nil
+            if let category = request.category { settingsSearch.openingCategory = category; return }
+            guard let answer = request.answer else { settingsSearch.close(); return }
+            settingsSearch.query = answer.query
+            if let entry = answer.entry { settingsSearch.opening = entry } else { settingsSearch.open() }
+        }
     }
 
     private func collectionTabContent(_ destination: CollectionHomeDestination) -> some View {
@@ -10197,8 +10607,12 @@ struct TVHomeView: View {
         bodyWithModifiers
             .overlay { ambientModeOverlay }
             .background(UserActivityMonitorInstaller().frame(width: 0, height: 0))
+            .modifier(VoiceCatalogOpening(isHome: collectionHome == nil, section: $browsingSection))
             .fullScreenCover(item: $browsingSection) { section in
                 browseSectionView(section: section)
+                    .modifier(VoiceNote())
+                    // Another catalog said over an open one starts anew.
+                    .id(section.id)
                     .cs3BusyGate()
             }
             .onExitCommand(perform: canHandleExitCommand ? handleBackCommand : nil)
