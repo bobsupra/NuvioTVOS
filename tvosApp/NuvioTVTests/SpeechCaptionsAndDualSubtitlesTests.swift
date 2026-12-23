@@ -1077,6 +1077,43 @@ final class SpeechCaptionsAndDualSubtitlesTests: XCTestCase {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.generatedSubtitlesModelQuality))
     }
 
+    @MainActor
+    func testSpeechModelStoreRetriesAFailedDownloadAtOnceAndKeepsOneInProgress() async throws {
+        // prepare() looks in the real Caches folder first: with the model there, nothing is fetched.
+        try XCTSkipIf(SpeechModelStore.isDownloaded(quality: SpeechModelQuality.current))
+        var attempts = 0
+        var finishRetry: CheckedContinuation<Void, Never>?
+        let store = SpeechModelStore { _, _, _ in
+            attempts += 1
+            if attempts == 1 { throw URLError(.notConnectedToInternet) }
+            await withCheckedContinuation { finishRetry = $0 }
+        }
+
+        store.prepare()
+        await waitUntil { store.state == .failed }
+        XCTAssertEqual(store.state, .failed)
+
+        // What selecting "Download failed — select to retry" does.
+        store.prepare()
+        XCTAssertEqual(store.state, .downloading(0))
+        await waitUntil { finishRetry != nil }
+        XCTAssertEqual(attempts, 2)
+
+        // A download in progress is left alone.
+        store.prepare()
+        finishRetry?.resume()
+        await waitUntil { store.state == .ready }
+        XCTAssertEqual(store.state, .ready)
+        XCTAssertEqual(attempts, 2)
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<500 where !condition() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     // MARK: - InSight Cast Name Correction
 
     @MainActor

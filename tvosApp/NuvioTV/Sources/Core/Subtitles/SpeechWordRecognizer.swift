@@ -97,8 +97,14 @@ final class SpeechModelStore: ObservableObject {
     }
 
     private var download: Task<Void, Never>?
+    private let fetch: (URL, AsrModelVersion, @escaping ProgressHandler) async throws -> Void
 
-    private init() {
+    init(
+        fetch: @escaping (URL, AsrModelVersion, @escaping ProgressHandler) async throws -> Void = { directory, version, progress in
+            _ = try await AsrModels.download(to: directory, version: version, progressHandler: progress)
+        }
+    ) {
+        self.fetch = fetch
         let initialQuality = SpeechModelQuality.current
         quality = initialQuality
         state = AsrModels.modelsExist(
@@ -157,6 +163,11 @@ final class SpeechModelStore: ObservableObject {
             state = .ready
             return
         }
+        // A failed download waits before retrying on its own; a new request retries now.
+        if state == .failed {
+            download?.cancel()
+            download = nil
+        }
         guard download == nil else { return }
         state = .downloading(0)
         download = Task {
@@ -170,7 +181,7 @@ final class SpeechModelStore: ObservableObject {
                 }
             }
             do {
-                try await AsrModels.download(to: targetDir, version: version) { progress in
+                try await fetch(targetDir, version) { progress in
                     report(progress.fractionCompleted)
                 }
                 guard !Task.isCancelled, self.quality == targetQuality else { return }
