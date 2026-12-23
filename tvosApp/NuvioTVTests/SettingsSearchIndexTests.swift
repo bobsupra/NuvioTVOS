@@ -89,6 +89,23 @@ final class SettingsSearchIndexTests: XCTestCase {
         }
     }
 
+    /// A switch nobody touched shows its default: Settings and the list must show the one
+    /// Details plays with, or they say Off while trailers play behind every details page.
+    func testBackgroundTrailersShowTheDefaultDetailsPlaysWith() throws {
+        let entry = try XCTUnwrap(bundledIndex().entries.first { $0.valueKey == SettingsKey.backgroundTrailersEnabled })
+        let details = try String(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("NuvioTV/Sources/UI/Details/DetailsScreen.swift"), encoding: .utf8)
+        let declaration = "@AppStorage(SettingsKey.backgroundTrailersEnabled) private var backgroundTrailersEnabled = "
+        let played = try XCTUnwrap(
+            details.range(of: declaration).flatMap { Bool(String(details[$0.upperBound...].prefix(while: \.isLetter))) },
+            "Details no longer declares the setting's default this way"
+        )
+        XCTAssertEqual(entry.valueDefault, .bool(played),
+                       "Settings shows another default than the one Details plays with; after fixing it, \(Self.regenerate)")
+    }
+
     func testTheRealListFindsASettingByItsEnglishName() throws {
         let results = SettingsSearchEngine.results(for: "ass ssa", in: try bundledIndex())
         XCTAssertEqual(results.first?.entry.titleText, "ASS/SSA Override")

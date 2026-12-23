@@ -39,7 +39,7 @@ Where: Settings › Playback. The player, what happens around playback (next epi
 ![Settings › Playback › Trailers & Previews › Autoplay Trailers](images/playback-trailers-previews-autoplay-trailers.jpg)
 
 - [Autoplay Trailers](setting:tvos_settings_autoplay_trailers) (on): previews start after the focus settles on a card. [Trailer Delay](setting:tvos_settings_trailer_delay) (default 7 s, 0–15).
-- [Background Trailers](setting:tvos_settings_background_trailers) (off): trailers in the background of details pages.
+- [Background Trailers](setting:tvos_settings_background_trailers) (on): trailers in the background of details pages.
 - [Card Trailer Sound](setting:tvos_settings_card_trailer_sound) (off): sound for focused-card trailers. [Trailer Sound](setting:tvos_settings_trailer_sound): sound for details, post-play and the Grid hero trailers.
 - [Trailer Source](setting:tvos_settings_trailer_source) (default Auto; also Trailerio only, add-on trailers only, YouTube only): Auto prefers trailers the add-ons give, then Trailerio, IMDb or YouTube by language.
 - [Trailer Language](setting:tvos_settings_trailer_language) (default Auto; App Language or a language): independent of the TMDB language. Auto uses English when TMDB trailers are off.
