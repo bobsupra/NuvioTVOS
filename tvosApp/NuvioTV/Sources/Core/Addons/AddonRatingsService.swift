@@ -1311,6 +1311,23 @@ enum AddonRatingsService {
         return filteredAndOrderedHeroRatings(result, defaults: defaults)
     }
 
+    /// The ratings the title's page shows. The IMDb score a title brings itself stands in, as in
+    /// the hero, when neither MDBList nor an add-on sends one.
+    static func detailsDisplayRatings(
+        for meta: NuvioMeta,
+        defaults: UserDefaults = ProfileSettings.current
+    ) -> [NuvioExternalRating] {
+        let ratings = meta.externalRatings ?? []
+        let imdb = MdbListDetailsService.providerIMDb
+        guard let score = meta.rating, score.isFinite, score > 0,
+              // Without an IMDb id the score is another site's, such as TMDB's or AniList's.
+              !AniListMetaBuilder.isAniListID(meta.id), !AnimeSource.isOtherSourceTitle(meta.id),
+              NuvioMeta.canonicalImdbID(from: meta.imdbId ?? meta.id) != nil,
+              !ratings.contains(where: { normalizedSourceKey($0.source) == imdb }),
+              isHeroRatingSourceEnabled(imdb, defaults: defaults) else { return ratings }
+        return ratings + [NuvioExternalRating(source: imdb, value: score, max: 10)]
+    }
+
     /// The ratings the hero's "All" row shows for an in-progress or upcoming episode.
     static func heroEpisodeDisplayRatings(
         for meta: NuvioMeta,

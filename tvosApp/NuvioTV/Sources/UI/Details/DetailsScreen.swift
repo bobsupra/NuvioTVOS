@@ -9349,7 +9349,7 @@ private struct TvDetailsSummary: View {
     }
 
     private var externalRatingBadges: [TvRatingBadge] {
-        TvRatingBadge.badges(from: meta.externalRatings ?? [])
+        TvRatingBadge.badges(from: AddonRatingsService.detailsDisplayRatings(for: meta))
     }
 }
 

@@ -576,6 +576,27 @@ final class ExternalRatingsTests: XCTestCase {
         XCTAssertNil(nilResult)
     }
 
+    func testTheTitlesPageShowsItsOwnIMDbScore() {
+        let defaults = UserDefaults(suiteName: "details-imdb")!
+        defaults.removePersistentDomain(forName: "details-imdb")
+        defer { defaults.removePersistentDomain(forName: "details-imdb") }
+        func shown(_ id: String, imdbId: String? = nil, rating: Double? = 8.8, _ external: [NuvioExternalRating]? = nil) -> [String] {
+            let meta = NuvioMeta(id: id, name: "A", imdbId: imdbId, type: "movie", rating: rating, externalRatings: external)
+            return AddonRatingsService.detailsDisplayRatings(for: meta, defaults: defaults).map { "\($0.source) \($0.value)" }
+        }
+        let csfd = NuvioExternalRating(source: "csfd", value: 88, name: "ČSFD")
+        XCTAssertEqual(shown("tt1375666"), ["imdb 8.8"])
+        XCTAssertEqual(shown("tt1375666", [csfd]), ["csfd 88.0", "imdb 8.8"])
+        XCTAssertEqual(shown("tt1375666", [csfd, NuvioExternalRating(source: "imdb", value: 8.7)]), ["csfd 88.0", "imdb 8.7"], "MDBList's stays")
+        XCTAssertEqual(shown("tt1375666", rating: nil), [])
+        XCTAssertEqual(shown("tt1375666", rating: 0), [])
+        XCTAssertEqual(shown("tmdb:27205"), [], "TMDB's score")
+        XCTAssertEqual(shown("tmdb:27205", imdbId: "tt1375666"), ["imdb 8.8"])
+        XCTAssertEqual(shown("anilist:16498", imdbId: "tt2560140"), [], "AniList's score")
+        defaults.set(false, forKey: SettingsKey.mdbListUseImdb)
+        XCTAssertEqual(shown("tt1375666", [csfd]), ["csfd 88.0"], "IMDb is off")
+    }
+
     func testSampleRatingString() {
         XCTAssertEqual(AddonRatingsService.sampleRatingString(for: "imdb"), "IMDb 8.6")
         XCTAssertEqual(AddonRatingsService.sampleRatingString(for: "tomatoes"), "Rotten Tomatoes 92%")
