@@ -16,6 +16,7 @@ These local performance patches must survive a rebase as well, all listed in `Ve
 - The pump's "relaxed QoS is slower than real time" verdict (AE#850) is held per session (`PumpRelaxationVerdict`, handed to every producer in `HLSVideoEngine.makeProducer`), so a seek or revive does not re-measure it.
 - Bounded VOD range refills in `AVIOReader` (`sourceOutrunsConsumer`) fit the remaining window room (`winHighWater - keptAhead` plus any AE#958 check overlap) after hitting high-water backpressure, so fast origins (including the local playback disk cache) complete at `connEndedAtRangeEnd` instead of cancelling mid-32MB-range with loopback TCP resets.
 - A landed seek drains subtitles every 50 ms until they reach the picture (`catchUpSubtitlesAfterLanding`, called from `closeSeekTicket`), instead of waiting for the 500 ms beat.
+- The subtitle packet store does not evict packets its drain has not decoded yet, up to twice the per-stream cap (`SubtitlePacketStore.setUndecodedPositions`, called from `prepareSubtitleDrainTick`).
 
 Retain the local spatial-bridge patch that reports persistent APAC encoding failures independently of successful TrueHD decoding, along with its regression tests. The patch is merged with the 7.40 bed-split renderer and its telemetry reporting.
 
