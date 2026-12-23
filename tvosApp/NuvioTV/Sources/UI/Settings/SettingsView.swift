@@ -17453,7 +17453,7 @@ private struct PlaybackSettingsView: View {
                         ? cohereSpeechModel.statusText
                         : L10n.format(
                             "tvos_settings_subtitle_autosync_cohere_speech_subtitle",
-                            fallback: "Hears speech in Japanese, Korean, French and other languages (AetherEngine only). %@ download, deleted when turned off. May need more memory than older Apple TVs have.",
+                            fallback: "Hears speech in Japanese, Korean, French and other languages (AetherEngine only), with Apple's speech recognition or, where the Apple TV lacks it, a %@ download that is deleted when turned off and may need more memory than older Apple TVs have.",
                             CohereSpeechModelStore.approxDownloadSizeLabel),
                     isOn: Binding(
                         get: { subtitleAutoSyncCohereSpeech },
@@ -17461,6 +17461,9 @@ private struct PlaybackSettingsView: View {
                             subtitleAutoSyncCohereSpeech = newValue
                             if !newValue {
                                 CohereSpeechModelStore.shared.removeModel()
+                                if #available(tvOS 26.0, *) {
+                                    Task { await AppleSpeechRecognizer.releaseModels() }
+                                }
                             }
                         }
                     ),

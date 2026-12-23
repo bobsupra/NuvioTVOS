@@ -1072,6 +1072,32 @@ enum SubtitleASRBridge {
         return (inverse, fit)
     }
 
+    /// The words of a sung opening can happen to fit dialogue half a minute away, but only for a
+    /// while. So speech heard by Apple's recognizer moves a subtitle by more than this at once only
+    /// when it said the same before the newest `heardSpeechHold` seconds of it. Replayed over 828
+    /// starts in 5 anime episodes, wrong matches went from 4 to 1 (a subtitle already 25 s off).
+    static let heardSpeechAloneLimit = 3.0
+    static let heardSpeechHold = 40.0
+
+    /// Whether `mapping`, found in `words`, may move the subtitle from `current` (its delay now).
+    static func heardSpeechHolds(
+        _ mapping: SubtitleSyncMapping,
+        words: [SpokenWord],
+        targetCues: [SubtitleTimingCue],
+        from current: Double
+    ) -> Bool {
+        guard abs(mapping.offset - current) > heardSpeechAloneLimit || abs(mapping.scale - 1) > 0.0005 else { return true }
+        guard let last = words.map(\.end).max() else { return false }
+        let earlier = words.filter { $0.end < last - heardSpeechHold }
+        guard let before = alignAgainstLiveReference(
+            targetCues: targetCues,
+            generatedCues: SpeechUtterances.cues(from: earlier))?.mapping else { return false }
+        // Compared where the earlier speech was heard.
+        let middle = ((earlier.first?.start ?? 0) + (earlier.last?.end ?? 0)) / 2
+        func delay(_ mapping: SubtitleSyncMapping) -> Double { mapping.offset + (mapping.scale - 1) * middle }
+        return abs(delay(before) - delay(mapping)) <= 0.5
+    }
+
     /// A rate this close to 1 can't be told from 1 in minutes of heard speech (×0.999 moves a line
     /// 0.1 s per 100 s), yet taken whole it moves far parts of the subtitle by over a second. Real
     /// rate changes (25 against 23.976 fps, ×0.959) are far outside it.

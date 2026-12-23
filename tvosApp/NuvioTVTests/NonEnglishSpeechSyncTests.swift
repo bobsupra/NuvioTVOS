@@ -1,9 +1,13 @@
+import AetherEngine
+import AVFoundation
 import FluidAudio
+import os
 import XCTest
 @testable import NuvioTV
 
-/// Sync by Audio on audio Cohere hears (Japanese here, Korean or Chinese alike): the heard words
-/// become spoken stretches, and a subtitle in another language is lined up with them by timing.
+/// Sync by Audio on audio that isn't English (Japanese here, Korean or Chinese alike), heard by
+/// Apple's recognizer or Cohere: the heard words become spoken stretches, and a subtitle in
+/// another language is lined up with them by timing.
 final class NonEnglishSpeechSyncTests: XCTestCase {
     private struct Numbers {
         var state: UInt64
@@ -84,6 +88,95 @@ final class NonEnglishSpeechSyncTests: XCTestCase {
         XCTAssertFalse(CohereSpeechLanguage.heard.contains(.english))
     }
 
+    func testAppleIsAskedForTheTracksOwnRegion() {
+        func locale(_ language: CohereAsrConfig.Language, _ track: String) -> String {
+            CohereSpeechLanguage.appleLocale(for: language, trackLanguage: track)
+        }
+        XCTAssertEqual(locale(.japanese, "jpn"), "ja-JP")
+        XCTAssertEqual(locale(.portuguese, "por"), "pt-BR")
+        XCTAssertEqual(locale(.portuguese, "pt-PT"), "pt-PT")
+        XCTAssertEqual(locale(.spanish, "es_419"), "es-419")
+        XCTAssertEqual(locale(.chinese, "zh-TW"), "zh-TW")
+        // The title's language decided, not the track's code.
+        XCTAssertEqual(locale(.korean, "und"), "ko-KR")
+        // Apple doesn't know these (yet): it is asked, and Cohere hears them.
+        XCTAssertEqual(locale(.dutch, "dut"), "nl")
+    }
+
+    func testAppleWordsEndOnTheirLetters() throws {
+        // Apple stretches the last word over the pause after it.
+        let word = try XCTUnwrap(AppleSpeechWords.word(" 本当", start: 3.0, end: 5.4))
+        XCTAssertEqual(word.text, "本当")
+        XCTAssertEqual(word.start, 3.0 - AppleSpeechWords.late, accuracy: 0.001)
+        XCTAssertEqual(word.end - word.start, 0.38, accuracy: 0.001)
+        let short = try XCTUnwrap(AppleSpeechWords.word("oui", start: 3.0, end: 3.2))
+        XCTAssertEqual(short.end - short.start, 0.2, accuracy: 0.001)
+        XCTAssertNil(AppleSpeechWords.word("。", start: 3.0, end: 3.1))
+        XCTAssertNil(AppleSpeechWords.word(" ", start: 3.0, end: 3.1))
+        XCTAssertNil(AppleSpeechWords.word("あ", start: .nan, end: 3.1))
+    }
+
+    private struct RecognizerDown: Error {}
+
+    /// `seconds` of audio from 100 s on, heard by `transcribe` as Apple's recognizer.
+    private func hear(
+        seconds: Int,
+        endsAudio: Bool = true,
+        transcribe: @escaping @Sendable ([Float], Double) async throws -> [SpokenWord]
+    ) async throws -> (isDone: Bool, words: [SpokenWord]) {
+        let rate = 16_000.0
+        let (stream, feed) = AsyncStream.makeStream(of: AudioTapBuffer.self)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+        for second in 0..<seconds {
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate)))
+            pcm.frameLength = pcm.frameCapacity
+            // Every sample is the video's own time, so that a window can tell where it is.
+            for index in 0..<Int(rate) {
+                pcm.floatChannelData?[0][index] = Float(100 + second) + Float(index) / Float(rate)
+            }
+            feed.yield(AudioTapBuffer(buffer: pcm, sourceTime: Double(100 + second)))
+        }
+        if endsAudio { feed.finish() }
+        let heard = OSAllocatedUnfairLock(initialState: [SpokenWord]())
+        let isDone = await SpeechWordRecognizer.runApple(audio: stream, transcribe: transcribe) { words, _, _, _ in
+            heard.withLock { $0 += words }
+        }
+        return (isDone, heard.withLock { $0 })
+    }
+
+    func testAppleWindowsReportEveryWordOnceInItsPlace() async throws {
+        // A word every half second of the video, timed from the window's start as Apple does.
+        let result = try await hear(seconds: 60) { samples, rate in
+            let start = Double(samples[0])
+            let end = start + Double(samples.count) / rate
+            return stride(from: (start * 2).rounded(.up) / 2, to: end - 0.2, by: 0.5).map {
+                SpokenWord(text: String($0), start: $0 - start, end: $0 - start + 0.2, confidence: 1)
+            }
+        }
+        XCTAssertTrue(result.isDone)
+        XCTAssertEqual(result.words.count, 120)
+        XCTAssertEqual(Set(result.words.map(\.text)).count, 120, "no word twice where windows meet")
+        for word in result.words {
+            XCTAssertEqual(word.start, try XCTUnwrap(Double(word.text)), accuracy: 0.01)
+        }
+    }
+
+    func testCohereTakesOverOnlyWhenAppleKeepsFailing() async throws {
+        // The audio goes on, as in a playing video: only giving up ends the listening.
+        let down = try await hear(seconds: 60, endsAudio: false) { _, _ in throw RecognizerDown() }
+        XCTAssertFalse(down.isDone)
+        XCTAssertTrue(down.words.isEmpty)
+
+        // One bad window among good ones is no reason to stop.
+        let windows = OSAllocatedUnfairLock(initialState: 0)
+        let shaky = try await hear(seconds: 60) { _, _ in
+            guard windows.withLock({ $0 += 1; return $0 % 2 == 0 }) else { throw RecognizerDown() }
+            return [SpokenWord(text: "あ", start: 5, end: 5.2, confidence: 1)]
+        }
+        XCTAssertTrue(shaky.isDone)
+        XCTAssertGreaterThanOrEqual(shaky.words.count, 2)
+    }
+
     func testCzechSubtitleLinesUpWithHeardJapaneseLines() throws {
         // Dialogue of an episode on the subtitle's clock.
         var numbers = Numbers(state: 2024)
@@ -122,6 +215,38 @@ final class NonEnglishSpeechSyncTests: XCTestCase {
             generatedCues: heard))
         XCTAssertEqual(result.mapping.scale, 1.0, accuracy: 0.002)
         XCTAssertEqual(result.mapping.offset, shift, accuracy: 0.1)
+    }
+
+    /// Speech over a song can fit other lines for a while: a big move has to have been there before
+    /// the newest speech, a small one is taken at once.
+    func testBigMoveFromHeardSpeechHasToHold() {
+        var numbers = Numbers(state: 77)
+        var t = 20.0
+        var subtitle: [SubtitleTimingCue] = []
+        for _ in 0..<200 {
+            t += 0.6 + 3.5 * numbers.next()
+            let length = 1.0 + 2.5 * numbers.next()
+            subtitle.append(SubtitleTimingCue(start: t, end: t + length))
+            t += length
+        }
+        func words(moved shift: Double, until end: Double) -> [SpokenWord] {
+            subtitle.filter { $0.end < end }.flatMap { cue in
+                stride(from: cue.start + shift + 0.15, to: cue.end + shift - 0.1, by: 0.2).map {
+                    SpokenWord(text: "の", start: $0, end: $0 + 0.18, confidence: 1)
+                }
+            }
+        }
+        func holds(_ shift: Double, words: [SpokenWord], from current: Double = 0) -> Bool {
+            SubtitleASRBridge.heardSpeechHolds(
+                SubtitleSyncMapping(scale: 1, offset: shift), words: words, targetCues: subtitle, from: current)
+        }
+        let long = words(moved: 12, until: 260)
+        XCTAssertTrue(holds(12, words: long), "the speech said so all along")
+        XCTAssertFalse(holds(-20, words: long), "the earlier speech says something else")
+        XCTAssertFalse(holds(12, words: words(moved: 12, until: 90)), "too little speech to have said it before")
+        XCTAssertTrue(holds(1.5, words: words(moved: 1.5, until: 90)), "a small move doesn't wait")
+        XCTAssertTrue(holds(12, words: words(moved: 12, until: 90), from: 11), "small from where the subtitle is")
+        XCTAssertFalse(holds(12, words: []))
     }
 
     /// Cohere needs room to load and is let go before the app's memory runs out; no limit known
