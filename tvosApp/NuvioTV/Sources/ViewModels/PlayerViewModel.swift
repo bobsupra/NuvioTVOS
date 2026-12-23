@@ -8538,6 +8538,9 @@ class PlayerViewModel: ObservableObject {
     func handleExternalSubtitleLoadFailed(_ url: String) {
         guard !url.isEmpty else { return }
         failedExternalSubtitleURLs.insert(url)
+        // AetherEngine listed the file as a selected track until it failed: that row is stale,
+        // and the pick below would keep it.
+        subtitles.removeAll { $0.externalFilename == url }
         pendingExternalSubtitles.removeAll { $0.url == url }
         if pendingSelectedExternalSubtitleURL == url {
             pendingSelectedExternalSubtitleURL = nil
