@@ -132,6 +132,8 @@
 	<string>Allow $(PRODUCT_NAME) to access your local network</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>This app does not require microphone access.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Sync by Audio lines subtitles up with the speech in the video. It is heard on this Apple TV and nothing leaves it.</string>
 	<key>PREMIUMIZE_CLIENT_ID</key>
 	<string></string>
 	<key>WETRAKR_CLIENT_ID</key>
