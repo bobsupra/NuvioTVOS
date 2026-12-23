@@ -12,6 +12,13 @@ the public-API contract.
 
 ### Nuvio Host Patches
 
+- **Subtitle lines the drain has not decoded yet are no longer evicted (Nuvio host patch).** The
+  packet store keeps 32 MB per stream and dropped the oldest packets past that, on the assumption
+  that text tracks stay far below it. A film typeset with 33 MB of ASS in ten seconds pushed out
+  the lines before that scene while they were still waiting to be decoded, and nothing reads them
+  again: the opening's karaoke disappeared for its last five seconds. The drain now tells the store
+  how far it has decoded (`SubtitlePacketStore.setUndecodedPositions`); up to twice the cap, only
+  packets before that go.
 - **A landed seek asks for its subtitles at once (Nuvio host patch).** The drain loop ticks every
   500 ms, so after a seek past the lines read ahead the first tick came up to half a second late,
   and each tick that found the harvest still reading cost another one. Measured on real typeset ASS
