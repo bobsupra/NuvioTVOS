@@ -152,7 +152,7 @@ enum SoftwareNowPlayingPolicy {
     static func perform(_ command: NowPlayingRemoteCommand, on transport: any SoftwareNowPlayingTransport) {
         var command = command
         if command == .pause, transport.pauseCommandMeansPlay {
-            EngineLog.emit("[NowPlaying] pause while paused with the Atmos stream held, resuming (AE#1284)", category: .engine)
+            EngineLog.emit("[NowPlaying] pause while paused with audio output still active, resuming (AE#1284)", category: .engine)
             command = .play
         }
         if transport.interceptRemoteCommand(command) { return }

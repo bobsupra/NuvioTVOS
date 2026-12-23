@@ -126,10 +126,13 @@ final class ASSRenderCoordinator {
     nonisolated static let visibleReplacementHoldSeconds = 0.12
     nonisolated static let clockStepBackHoldSeconds = 0.5
 
-    init(player: AetherEngine, channel: SubtitleChannel = .primary) {
+    init(
+        player: AetherEngine, channel: SubtitleChannel = .primary,
+        itemFrames: ASSItemFrameTimes = ASSItemFrameTimes()
+    ) {
         self.player = player
         self.channel = channel
-        presentationDrive = ASSPresentationDrive()
+        presentationDrive = ASSPresentationDrive(itemFrames: itemFrames)
         ASSGPUContext.prepare()
     }
 
@@ -285,6 +288,7 @@ final class ASSRenderCoordinator {
     private func applyLinePosition() {
         renderer?.setLinePosition(linePosition)
         preparedRenderer?.setLinePosition(linePosition)
+        presentationDrive.redraw(from: -.infinity)
     }
 
     /// Applied to the renderers in place; the next frame is drawn with it.
@@ -293,6 +297,7 @@ final class ASSRenderCoordinator {
         dialogueFontScale = scale
         renderer?.setDialogueFontScale(scale)
         preparedRenderer?.setDialogueFontScale(scale)
+        presentationDrive.redraw(from: -.infinity)
         requestRender(at: currentPlaybackTime() - subtitleDelaySeconds)
     }
 
@@ -410,10 +415,21 @@ final class ASSRenderCoordinator {
         displayLink = nil
     }
 
-    /// Tells the presentation thread the software route's clock, which the video-timed output
-    /// shows frames by (nil on AVPlayer's route).
+    /// Tells the presentation thread the video's clock, which the video-timed output shows frames
+    /// by, and whose frames they are: the software route's, or on AVPlayer's the ones the engine
+    /// muxed. A stream AVPlayer opens itself, and a live one, whose item starts at a time of its
+    /// own, gives no frame times.
     private func updateVideoClock() {
-        presentationDrive.setVideoClock(player.softwarePresentationTimebase, lead: displayLead)
+        if let timebase = player.softwarePresentationTimebase {
+            presentationDrive.setVideoClock(timebase, lead: displayLead)
+        } else {
+            let knowsFrames = player.videoRoute == .loopback && !player.isLive
+            presentationDrive.setVideoClock(
+                player.currentAVPlayer?.currentItem?.timebase,
+                lead: displayLead,
+                frames: knowsFrames ? .item(player.presentationAxisMap) : .refreshes
+            )
+        }
     }
 
     @objc private func handleDisplayLink(_ link: CADisplayLink) {
@@ -443,7 +459,7 @@ final class ASSRenderCoordinator {
     /// refresh (the timebase, the display lead, the delay), renewed on each refresh here. True
     /// while the thread draws.
     private func drivePresentationIfPossible() -> Bool {
-        guard canDrawAhead, let renderer,
+        guard canDrive, let renderer,
               presentationDrive.hasPresenter(for: ObjectIdentifier(renderer)) else {
             stopDrivingPresentation()
             return false
@@ -452,7 +468,8 @@ final class ASSRenderCoordinator {
         let lead = displayLead
         if let timebase = player.softwarePresentationTimebase {
             presentationDrive.setPlan(
-                rendererID: rendererID, timebase: timebase, shift: lead - subtitleDelaySeconds, lead: lead
+                rendererID: rendererID, timebase: timebase, shift: lead - subtitleDelaySeconds, lead: lead,
+                delay: subtitleDelaySeconds
             )
         } else if let timebase = player.currentAVPlayer?.currentItem?.timebase,
                   let itemTime = Self.timebaseTime(timebase, atHostTime: CACurrentMediaTime()) {
@@ -460,7 +477,8 @@ final class ASSRenderCoordinator {
                 rendererID: rendererID,
                 timebase: timebase,
                 shift: sourceTime(forItemSeconds: itemTime) - itemTime + lead - subtitleDelaySeconds,
-                lead: lead
+                lead: lead,
+                delay: subtitleDelaySeconds
             )
         } else {
             stopDrivingPresentation()
@@ -484,17 +502,27 @@ final class ASSRenderCoordinator {
     /// Frames are drawn ahead while playing, except during a reload (it has its own passes) and
     /// while the picture settles after a skip (`settledOffset` corrects those times).
     private var canDrawAhead: Bool {
+        canPlayAhead && !isSettlingJump
+    }
+
+    /// The presentation thread need not wait for the picture to settle where the video has a clock:
+    /// its frames carry the times of the video's and follow that clock, right after a skip too.
+    /// Drawn here meanwhile, a sign that changes every frame blinked for that second and a half.
+    private var canDrive: Bool {
+        canPlayAhead && (!isSettlingJump || presentationDrive.currentVideoClock != nil)
+    }
+
+    private var canPlayAhead: Bool {
         displayLink != nil
             && player.state == .playing
             && reloadInFlightRevision == nil
-            && !isSettlingJump
     }
 
     /// Asks for the frame of the refresh it will be ready for: the render takes `renderCost`,
     /// and a frame ready between two refreshes shows on the later one.
     private func requestFrameAhead() {
         // The presentation thread draws every refresh, so it shows any change on the next one.
-        if isDrivingPresentation, canDrawAhead { return }
+        if isDrivingPresentation, canDrive { return }
         guard canDrawAhead, let link = displayLink else {
             requestRender(at: currentPlaybackTime() - subtitleDelaySeconds)
             return
@@ -876,7 +904,8 @@ final class ASSRenderCoordinator {
         guard let renderer else { return }
         // While playing, frames are drawn ahead for every refresh; any other ordinary request
         // (new lines, a lift, a font scale) is drawn by the next of them.
-        if !scheduled, reloadRevision == nil, !isRequiredReloadRender, canDrawAhead {
+        if !scheduled, reloadRevision == nil, !isRequiredReloadRender,
+           canDrawAhead || (isDrivingPresentation && canDrive) {
             requestFrameAhead()
             return
         }
@@ -1216,11 +1245,13 @@ final class ASSRenderCoordinator {
     private func appendNewEvents(to renderer: LibassSubtitleRenderer) {
         guard loadedEventCount < events.count else { return }
         let lines = events[loadedEventCount...].map { $0.identity }
+        let start = events[loadedEventCount...].map(\.start).min() ?? 0
         loadedEventCount = events.count
         timelineEventCount = events.count
         timelineRevision &+= 1
         resetSnapshotCache()
         renderer.appendEvents(lines)
+        presentationDrive.redraw(from: start)
         requestRender(at: currentPlaybackTime() - subtitleDelaySeconds)
     }
 

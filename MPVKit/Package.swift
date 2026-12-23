@@ -56,7 +56,7 @@ let package = Package(
             name: "_FFmpeg",
             dependencies: [
                 "Libavcodec", "Libavdevice", "Libavfilter", "Libavformat", "Libavutil", "Libswresample", "Libswscale",
-                "Libssl", "Libcrypto", "Libass", "Libfreetype", "Libfribidi", "Libharfbuzz",
+                "Libssl", "Libcrypto", "Libass", "_LibassNEON", "Libfreetype", "Libfribidi", "Libharfbuzz",
                 "MoltenVK", "Libshaderc_combined", "lcms2", "Libplacebo", "Libdovi", "Libunibreak",
                 "gmp", "nettle", "hogweed", "gnutls", "Libdav1d", "Libuavs3d"
             ],
@@ -76,6 +76,13 @@ let package = Package(
                 .linkedLibrary("z"),
                 .linkedLibrary("c++"),
             ]
+        ),
+        // Nuvio: the ARM routines "Libass" is built without (Sources/_LibassNEON/README.md).
+        .target(
+            name: "_LibassNEON",
+            path: "Sources/_LibassNEON",
+            exclude: ["aarch64", "x86", "COPYING", "README.md"],
+            cSettings: [.headerSearchPath(".")]
         ),
         .target(
             name: "_MPVKit-GPL",

@@ -70,6 +70,38 @@ final class EasiestPortsTests: XCTestCase {
         }
     }
 
+    func testLocalSettingsBackupRoundTripsHomeCatalogOrder() throws {
+        let sourceID = "easiest-backup-src-\(UUID().uuidString)"
+        let targetID = "easiest-backup-dst-\(UUID().uuidString)"
+        let sourceSuite = "nuvio.tv.profile.settings.\(sourceID)"
+        let targetSuite = "nuvio.tv.profile.settings.\(targetID)"
+        let source = UserDefaults(suiteName: sourceSuite)!
+        let target = UserDefaults(suiteName: targetSuite)!
+        source.set(sourceID, forKey: "nuvio.tv.profile.settings.profileID")
+        target.set(targetID, forKey: "nuvio.tv.profile.settings.profileID")
+        defer {
+            HomeCatalogPayloadStore.removeAll(in: source, profileID: sourceID)
+            HomeCatalogPayloadStore.removeAll(in: target, profileID: targetID)
+            source.removePersistentDomain(forName: sourceSuite)
+            target.removePersistentDomain(forName: targetSuite)
+        }
+
+        let orderData = try JSONEncoder().encode(["example.addon_series_two", "example.addon_movie_one"])
+        XCTAssertTrue(HomeCatalogPayloadStore.write(orderData, forKey: SettingsKey.homeCatalogOrder, in: source))
+
+        let encoded = try LocalSettingsBackup.encode(from: source, appVersion: "3.6.0")
+        let decoded = try LocalSettingsBackup.decode(from: encoded)
+        XCTAssertNotNil(decoded.values[SettingsKey.homeCatalogOrder])
+
+        let result = decoded.apply(to: target)
+        XCTAssertGreaterThanOrEqual(result.appliedCount, 1)
+        XCTAssertEqual(
+            HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogOrder, in: target),
+            orderData
+        )
+        XCTAssertNil(target.data(forKey: SettingsKey.homeCatalogOrder))
+    }
+
     // MARK: - UsenetFallbackSession
 
     private func makeUsenetStream(_ id: String, nzb: String? = nil) -> NuvioStream {

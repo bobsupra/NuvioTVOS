@@ -16,6 +16,8 @@ final class ICloudSettingsSyncManager: ObservableObject {
     /// Posted when iCloud settings are pulled and applied to local UserDefaults.
     static let iCloudSettingsDidSyncNotification = Notification.Name("nuvio.tv.icloud.settingsDidSync")
 
+    static let maxCatalogOrderPayloadBytes = 16 * 1024
+
     private static let profileSettingsPrefix = "nuvio.icloud.profile.settings."
     private static let globalSettingsKey = "nuvio.icloud.global.settings"
     private static let cloudTimestampKey = "nuvio.icloud.lastModified"
@@ -101,6 +103,17 @@ final class ICloudSettingsSyncManager: ObservableObject {
             }
         })
 
+        observers.append(center.addObserver(
+            forName: TVHomeCatalogOrder.changedNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isEnabled, !self.isApplyingRemote else { return }
+                self.schedulePush()
+            }
+        })
+
         // Initial check and registration with iCloud
         NSUbiquitousKeyValueStore.default.synchronize()
         if isEnabled {
@@ -151,11 +164,11 @@ final class ICloudSettingsSyncManager: ObservableObject {
 
         for profileId in collectProfileIds() {
             let profileDefaults = ProfileSettings.store(for: profileId)
-            localPayloads["\(Self.profileSettingsPrefix)\(profileId)"] = extractSettingsPayload(from: profileDefaults)
+            localPayloads["\(Self.profileSettingsPrefix)\(profileId)"] = extractSettingsPayload(from: profileDefaults, profileID: profileId)
         }
 
         // Global settings in UserDefaults.standard
-        localPayloads[Self.globalSettingsKey] = extractSettingsPayload(from: .standard)
+        localPayloads[Self.globalSettingsKey] = extractSettingsPayload(from: .standard, profileID: nil)
 
         let changed = Self.payloadsToPush(local: localPayloads, cloud: store.dictionaryRepresentation)
         guard !changed.isEmpty else { return false }
@@ -261,14 +274,14 @@ final class ICloudSettingsSyncManager: ObservableObject {
             guard !profileId.isEmpty, let dict = store.dictionary(forKey: key) else { continue }
 
             let profileDefaults = ProfileSettings.store(for: profileId)
-            if applySettingsPayload(dict, to: profileDefaults) { changedAny = true }
+            if applySettingsPayload(dict, to: profileDefaults, profileID: profileId) { changedAny = true }
             appliedAny = true
         }
 
         // Apply global settings
         if changedKeys == nil || (changedKeys?.contains(Self.globalSettingsKey) ?? false) {
             if let globalDict = store.dictionary(forKey: Self.globalSettingsKey) {
-                if applySettingsPayload(globalDict, to: .standard) { changedAny = true }
+                if applySettingsPayload(globalDict, to: .standard, profileID: nil) { changedAny = true }
                 appliedAny = true
             }
         }
@@ -281,6 +294,7 @@ final class ICloudSettingsSyncManager: ObservableObject {
             // Notify UI to refresh appearance, layout, integrations
             AppLocaleManager.shared.reloadFromProfileStore()
             AppFontManager.shared.reloadFromProfileStore()
+            NotificationCenter.default.post(name: TVHomeCatalogOrder.changedNotification, object: nil)
             NotificationCenter.default.post(name: Self.iCloudSettingsDidSyncNotification, object: nil)
             NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: nil)
         }
@@ -297,7 +311,7 @@ final class ICloudSettingsSyncManager: ObservableObject {
         return ids
     }
 
-    func extractSettingsPayload(from defaults: UserDefaults) -> [String: Any] {
+    func extractSettingsPayload(from defaults: UserDefaults, profileID: String? = nil) -> [String: Any] {
         var payload: [String: Any] = [:]
         for key in SettingsKey.all {
             guard !SettingsKey.deviceLocal.contains(key),
@@ -317,12 +331,19 @@ final class ICloudSettingsSyncManager: ObservableObject {
                 }
             }
         }
+        if let orderData = HomeCatalogPayloadStore.data(
+            forKey: SettingsKey.homeCatalogOrder,
+            in: defaults,
+            profileID: profileID
+        ), !orderData.isEmpty, orderData.count <= Self.maxCatalogOrderPayloadBytes {
+            payload[SettingsKey.homeCatalogOrder] = orderData
+        }
         return payload
     }
 
     /// Writes the iCloud values that differ from `defaults` and returns whether it wrote any.
     @discardableResult
-    func applySettingsPayload(_ payload: [String: Any], to defaults: UserDefaults) -> Bool {
+    func applySettingsPayload(_ payload: [String: Any], to defaults: UserDefaults, profileID: String? = nil) -> Bool {
         var changed = false
         let safePayload = Self.sanitizeCredentialValues(in: payload)
         for (key, value) in safePayload {
@@ -352,6 +373,25 @@ final class ICloudSettingsSyncManager: ObservableObject {
                 changed = true
             } else if let arrayVal = value as? [String], (currentVal as? [String]) != arrayVal {
                 defaults.set(arrayVal, forKey: key)
+                changed = true
+            }
+        }
+
+        if let orderData = safePayload[SettingsKey.homeCatalogOrder] as? Data,
+           orderData.count <= Self.maxCatalogOrderPayloadBytes,
+           (try? JSONDecoder().decode([String].self, from: orderData)) != nil {
+            let currentOrderData = HomeCatalogPayloadStore.data(
+                forKey: SettingsKey.homeCatalogOrder,
+                in: defaults,
+                profileID: profileID
+            )
+            if currentOrderData != orderData,
+               HomeCatalogPayloadStore.write(
+                   orderData,
+                   forKey: SettingsKey.homeCatalogOrder,
+                   in: defaults,
+                   profileID: profileID
+               ) {
                 changed = true
             }
         }

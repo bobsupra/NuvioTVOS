@@ -29,6 +29,21 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("(`4000,2000` is the renderer's pair)", docs)
     }
 
+    /// docs/api.md › `lineArt`: the size table is each rung's multiply-adds against the small upscale alone
+    /// (AE#1317). A regenerated network that changes its cost has to change the table too.
+    func testLineArtCostTableMatchesDocumentation() throws {
+        let docs = try documentation()
+        let unit = Double(LineArtSettings(mode: .upscaleOnly, size: .small).multiplyAdds)
+        func ratio(_ mode: LineArtSettings.Mode, _ size: LineArtSettings.Size) -> String {
+            String(format: "%gx", (Double(LineArtSettings(mode: mode, size: size).multiplyAdds) / unit * 10).rounded() / 10)
+        }
+        for (size, name) in [(LineArtSettings.Size.small, "small"), (.medium, "medium"), (.large, "large")] {
+            XCTAssertEqual(ratio(.restore, size), ratio(.restoreSoft, size))
+            XCTAssertEqual(ratio(.denoise, size), ratio(.upscaleOnly, size))
+            assertDocumented("| `.\(name)` | \(ratio(.restore, size)) | \(ratio(.upscaleOnly, size)) |", docs)
+        }
+    }
+
     /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
     func testEWALanczosLimitsMatchDocumentation() throws {
         let docs = try documentation()
@@ -148,6 +163,12 @@ final class DocumentedConstantsTests: XCTestCase {
     func testEndedSwitchFlagGraceMatchesDocumentation() throws {
         XCTAssertEqual(DisplayCriteriaController.endedSwitchFlagGraceMs, 1000)
         assertDocumented("until one second after the recorded end", try documentation())
+    }
+
+    /// docs/api.md › `.ended` is terminal: the margin a seek on the AVPlayer has to clear (AE#1353).
+    func testLeftEndMarginMatchesDocumentation() throws {
+        XCTAssertEqual(NativeAVPlayerHost.leftEndMarginSeconds, 2.0)
+        assertDocumented("more than 2 s from where it ended", try documentation())
     }
 
     func testSoftwarePositioningBudgetMatchesDocumentation() throws {
@@ -345,6 +366,31 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(SoftwareLiveHoldback.resumeSlackSeconds, 2)
         assertDocumented("`1.5 x segment + 1 s` behind the newest media (4 s on 2 s segments, 16 s on 10 s segments, at most 45 s)",
                          try documentation())
+    }
+
+    /// docs/formats.md quotes how a raw live source that arrives in bursts is held.
+    func testBurstingRawLiveSourceMatchesDocumentation() throws {
+        XCTAssertEqual(LiveBurstCadenceMeter.minimumGapSeconds, 2)
+        let h = SoftwareLiveHoldback(deliveryUnitSeconds: 10, edgeCushionSeconds: 2.5)
+        XCTAssertEqual(h.joinLeadSeconds, 16)
+        XCTAssertEqual(h.resumeCushionSeconds, 12)
+        XCTAssertEqual(h.resumeCatchUpSpanSeconds, 28)
+        XCTAssertEqual(SoftwareLiveHoldback.initialCushionRingWindowSeconds(cushion: 2.5), 41)
+        XCTAssertEqual(SoftwareLiveJoinPolicy.flowingGrowthRatio, 0.5)
+        XCTAssertEqual(SoftwareLiveHoldback.assumedBurstUnitSeconds, 10)
+        XCTAssertEqual(SoftwareLiveHoldback(deliveryUnitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds).joinLeadSeconds, 16)
+        XCTAssertEqual(LiveEdgePolicy.burstHoldBackSeconds(unitSeconds: 10, targetDuration: 3), 16)
+        XCTAssertEqual(LiveBurstCadenceMeter.continuousProofSeconds, 12)
+        let docs = try documentation()
+        assertDocumented("The longest recent gap of 2 s or more becomes the source's delivery unit", docs)
+        assertDocumented("a 16 s join lead, a rebuffer that resumes at 12 s ahead, and no catch-up unless the picture falls more than 28 s behind", docs)
+        assertDocumented("(`SoftwareLiveJoinPolicy.flowingGrowthRatio`, 0.5)", docs)
+        assertDocumented("taken as bursting with a 10 s unit (`SoftwareLiveHoldback.assumedBurstUnitSeconds`)", docs)
+        assertDocumented("the loopback serves a 16 s HOLD-BACK (`LiveEdgePolicy.burstHoldBackSeconds`: `1.5 x unit + 1 s`, at least one unit plus one TARGETDURATION plus 2 s", docs)
+        assertDocumented("A source that delivers 12 s without a gap, at about real time, is remembered as continuous.", docs)
+        XCTAssertEqual(LiveBurstCadenceMeter.maximumGapSeconds, 30)
+        assertDocumented("A silence over 30 s (`LiveBurstCadenceMeter.maximumGapSeconds`) is an outage", docs)
+        assertDocumented("(41 s for a 2.5 s cushion)", docs)
     }
 
     /// docs/formats.md quotes the two bounds of the dual-reader merge (a demuxed audio rendition
@@ -841,15 +887,19 @@ final class DocumentedConstantsTests: XCTestCase {
     }
 
     /// The Swift and Xcode rows in README and docs/installation.md are the toolchain CI builds and tests with, not a taste
-    /// (audit OPS-103): every macOS job runs on the `xcode-27` image and none selects another Xcode.
-    /// Moving CI to another image without the rows, or the rows without CI, fails here.
+    /// (audit OPS-103): every macOS job on main runs on the `xcode-27` image and none selects another Xcode.
+    /// Moving CI to another image without the rows, or the rows without CI, fails here. The one other
+    /// choice is the maintainer's Mac for a same-repo PR, which still falls back to `xcode-27`; main always
+    /// runs on the image, so the rows stay what main is tested with.
     func testToolchainRowsAreTheOnesCITestsWith() throws {
         let ci = try sourceFile(".github/workflows/ci.yml")
+        let sameRepoPROnMac = "${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}"
         let macOSJobs = ci.components(separatedBy: "runs-on: ").dropFirst()
             .map { entry in entry.prefix { !$0.isNewline } }
             .filter { !$0.hasPrefix("ubuntu") }
         XCTAssertFalse(macOSJobs.isEmpty, "ci.yml has no macOS job")
-        XCTAssertTrue(macOSJobs.allSatisfy { $0 == "xcode-27" }, "macOS jobs run on \(macOSJobs)")
+        XCTAssertTrue(macOSJobs.allSatisfy { $0 == "xcode-27" || $0 == sameRepoPROnMac },
+                      "macOS jobs run on \(macOSJobs)")
         XCTAssertFalse(ci.contains("xcode-version:"), "a job selects its own Xcode instead of the image's")
         let docs = try documentation()
         assertDocumented("| Xcode | 27.0 |", docs)
@@ -926,6 +976,15 @@ final class DocumentedConstantsTests: XCTestCase {
     func testHeldPictureFrameWaitMatchesDocumentation() throws {
         XCTAssertEqual(AetherEngine.defaultHeldPictureFrameWaitSeconds, 0.5)
         assertDocumented("waits up to 0.5 s for that frame", try documentation())
+    }
+
+    /// docs/api.md › The frame on screen: the native readback's wait (AE#1318).
+    func testFrameCaptureNativeWaitMatchesDocumentation() throws {
+        XCTAssertEqual(AetherEngine.frameCaptureNativeWait, .milliseconds(500))
+        XCTAssertEqual(AetherEngine.frameCaptureDecodeBudgetSeconds, 10)
+        let docs = try documentation()
+        assertDocumented("About 20 ms paused, about 300 ms playing, at most 500 ms.", docs)
+        assertDocumented("A decode route gives up after 10 s.", docs)
     }
 
     func testLayerJoinRepairRunMatchesDocumentation() throws {

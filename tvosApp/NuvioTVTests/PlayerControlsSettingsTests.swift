@@ -1218,6 +1218,32 @@ final class PlayerControlsSettingsTests: XCTestCase {
         controller.destroyPlayer()
     }
 
+    /// #859: the software route has no AVPlayer, so only the engine can publish its Now Playing card.
+    @MainActor
+    func testAetherLoadPublishesSoftwareNowPlayingExceptForLive() throws {
+        let controller = try XCTUnwrap(AetherPlaybackController())
+        defer { controller.destroyPlayer() }
+        let url = URL(fileURLWithPath: "/nonexistent/now-playing.mkv")
+        controller.load(PlaybackLoadRequest(videoURL: url), generation: 1)
+        XCTAssertTrue(controller.engine.ownsSoftwareNowPlaying)
+        controller.load(PlaybackLoadRequest(videoURL: url, isLiveStream: true), generation: 2)
+        XCTAssertFalse(controller.engine.ownsSoftwareNowPlaying)
+    }
+
+    /// The engine binds the shared remote commands with that card; this controller already answers them.
+    @MainActor
+    func testAetherLeavesRemoteCommandsToTheController() throws {
+        let controller = try XCTUnwrap(AetherPlaybackController())
+        defer { controller.destroyPlayer() }
+        let interceptor = try XCTUnwrap(controller.engine.nowPlayingCommandInterceptor)
+        let commands: [NowPlayingRemoteCommand] = [
+            .play, .pause, .togglePlayPause, .skip(seconds: 10), .skip(seconds: -10), .changePosition(to: 42)
+        ]
+        for command in commands {
+            XCTAssertTrue(interceptor(command), "\(command) would be performed twice")
+        }
+    }
+
     func testSiriSkipIntervalKeepsRequestedMagnitudeAndDirection() {
         guard case .skip(let forward)? = PlayerRemoteIntent.skipInterval(37.5, isForward: true),
               case .skip(let backward)? = PlayerRemoteIntent.skipInterval(37.5, isForward: false) else {

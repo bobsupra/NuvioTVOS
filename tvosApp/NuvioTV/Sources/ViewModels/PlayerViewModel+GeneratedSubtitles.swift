@@ -27,8 +27,28 @@ final class GeneratedSubtitleRun {
 }
 
 extension PlayerViewModel {
+    /// Whether the playing audio can be English, the only language Parakeet hears: a track labelled
+    /// as another language can't, one without a label may be.
+    var playsPossiblyEnglishAudio: Bool {
+        Self.canBeEnglish(audioTracks.first(where: { $0.isSelected }) ?? audioTracks.first)
+    }
+
+    nonisolated static func canBeEnglish(_ audio: AudioTrack?) -> Bool {
+        guard let audio else { return true }
+        let lang = audio.language.trimmingCharacters(in: .whitespacesAndNewlines)
+        let langName = audio.languageName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if lang.isEmpty || lang.caseInsensitiveCompare("und") == .orderedSame {
+            return langName.isEmpty || SubtitleLanguagePreferences.matches(langName, target: "English")
+        }
+        return SubtitleLanguagePreferences.matches(lang, target: "English")
+            || (!langName.isEmpty && SubtitleLanguagePreferences.matches(langName, target: "English"))
+    }
+
+    /// Offered on AetherEngine while the audio can be English. Once on it stays listed, so it can
+    /// still be turned off after a switch to audio in another language.
     var offersGeneratedSubtitles: Bool {
         activeEngineKind == .aether && aetherController != nil
+            && (playsPossiblyEnglishAudio || showsGeneratedSubtitles)
     }
 
     var showsGeneratedSubtitles: Bool {
@@ -93,7 +113,7 @@ extension PlayerViewModel {
     }
 
     func selectGeneratedSubtitle(slot: SubtitleSelectionSlot, isExplicit: Bool = true) {
-        guard offersGeneratedSubtitles else {
+        guard activeEngineKind == .aether, aetherController != nil else {
             showPlayerToast(
                 L10n.string(
                     "player_generated_subs_requires_aether",
@@ -102,6 +122,7 @@ extension PlayerViewModel {
             )
             return
         }
+        guard offersGeneratedSubtitles else { return }
 
         SpeechModelStore.shared.setQuality(SpeechModelQuality.current, prepareIfNeeded: true)
         speechModelState = SpeechModelStore.shared.state
@@ -221,7 +242,7 @@ extension PlayerViewModel {
 
     func syncGeneratedSubtitleRecognition() {
         SpeechModelStore.shared.setQuality(SpeechModelQuality.current, prepareIfNeeded: false)
-        guard showsGeneratedSubtitles, offersGeneratedSubtitles else {
+        guard showsGeneratedSubtitles, offersGeneratedSubtitles, playsPossiblyEnglishAudio else {
             stopGeneratedSubtitleTask()
             return
         }
@@ -404,6 +425,8 @@ extension PlayerViewModel {
         if showsGeneratedSubtitles {
             aetherController?.updateGeneratedSubtitleCues([])
         }
+        // Stops for audio in another language, starts again when it is back to English.
+        syncGeneratedSubtitleRecognition()
     }
 
     func resetGeneratedSubtitles() {
@@ -421,18 +444,7 @@ extension PlayerViewModel {
               !hasExplicitSubtitleSelection,
               !showsGeneratedSubtitles else { return }
 
-        let effectiveAudio = audioTracks.first(where: { $0.isSelected }) ?? audioTracks.first
-        let isEnglishOrUnlabeledAudio: Bool = {
-            guard let audio = effectiveAudio else { return true }
-            let lang = audio.language.trimmingCharacters(in: .whitespacesAndNewlines)
-            let langName = audio.languageName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if lang.isEmpty || lang.caseInsensitiveCompare("und") == .orderedSame {
-                return langName.isEmpty || SubtitleLanguagePreferences.matches(langName, target: "English")
-            }
-            return SubtitleLanguagePreferences.matches(lang, target: "English")
-                || (!langName.isEmpty && SubtitleLanguagePreferences.matches(langName, target: "English"))
-        }()
-        guard isEnglishOrUnlabeledAudio else { return }
+        guard playsPossiblyEnglishAudio else { return }
 
         let activePrimary = subtitles.first(where: { $0.id != "off" && $0.isSelected })
         if activePrimary == nil {

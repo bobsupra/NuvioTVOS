@@ -622,6 +622,21 @@ enum PlaybackSystemMonitor {
         return isBinauralHeadphoneRoute(outputs: outputs)
     }
 
+    /// Returns true when the active route can't play more than two channels. Reads the route's maximum,
+    /// not its current count: an idle HDMI link reports 2 even into a multichannel receiver.
+    /// Headphones with Spatial Audio take multichannel, whatever count they report.
+    static var isStereoAudioRouteActive: Bool {
+        let session = AVAudioSession.sharedInstance()
+        return isStereoRoute(
+            maximumOutputChannels: session.maximumOutputNumberOfChannels,
+            isSpatialAudioEnabled: session.currentRoute.outputs.contains(where: \.isSpatialAudioEnabled)
+        )
+    }
+
+    static func isStereoRoute(maximumOutputChannels: Int, isSpatialAudioEnabled: Bool) -> Bool {
+        !isSpatialAudioEnabled && (1...2).contains(maximumOutputChannels)
+    }
+
     static func isBinauralHeadphoneRoute(
         outputs: [(portType: AVAudioSession.Port, isSpatialAudioEnabled: Bool)]
     ) -> Bool {

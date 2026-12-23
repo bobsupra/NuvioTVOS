@@ -2233,6 +2233,118 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertTrue(TVHomeCatalogOrder.explicitHomeCatalogKeys().isEmpty)
     }
 
+    func testHomeCatalogOrderSurvivesFileCachePurgeAndExplicitClearRemovesBackup() throws {
+        let profile = activateHomeVisibilityProfile()
+        defer { clearHomeVisibilityProfile(profile) }
+
+        let customOrder = ["example.addon_series_trending", "example.addon_movie_popular"]
+        let disabledData = try JSONEncoder().encode(["example.addon_movie_hidden"])
+        let deletedData = try JSONEncoder().encode(["example.addon_movie_deleted"])
+        let explicitData = try JSONEncoder().encode(["example.addon_series_trending"])
+
+        TVHomeCatalogOrder.save(customOrder)
+        XCTAssertTrue(HomeCatalogPayloadStore.write(disabledData, forKey: SettingsKey.homeCatalogDisabled, in: profile.suite, profileID: profile.id))
+        XCTAssertTrue(HomeCatalogPayloadStore.write(deletedData, forKey: SettingsKey.homeCatalogDeleted, in: profile.suite, profileID: profile.id))
+        XCTAssertTrue(HomeCatalogPayloadStore.write(explicitData, forKey: SettingsKey.homeCatalogExplicitEnabled, in: profile.suite, profileID: profile.id))
+
+        XCTAssertNotNil(profile.suite.data(forKey: HomeCatalogPayloadStore.durableBackupKey))
+        XCTAssertNil(profile.suite.data(forKey: SettingsKey.homeCatalogOrder))
+
+        let snapshotFileKey = "homeCatalogSnapshot_profile:\(profile.id)"
+        LargePayloadStore.remove(key: snapshotFileKey, directory: "homeCatalogSettings")
+        XCTAssertNil(LargePayloadStore.read(key: snapshotFileKey, directory: "homeCatalogSettings"))
+        HomeCatalogPayloadStore.resetInMemoryCacheForTesting()
+
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), customOrder)
+        XCTAssertEqual(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogDisabled, in: profile.suite, profileID: profile.id), disabledData)
+        XCTAssertEqual(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogDeleted, in: profile.suite, profileID: profile.id), deletedData)
+        XCTAssertEqual(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogExplicitEnabled, in: profile.suite, profileID: profile.id), explicitData)
+        XCTAssertNotNil(LargePayloadStore.read(key: snapshotFileKey, directory: "homeCatalogSettings"))
+
+        // Explicit removal must update the durable backup so removed order does not resurrect.
+        HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogOrder, in: profile.suite, profileID: profile.id)
+        LargePayloadStore.remove(key: snapshotFileKey, directory: "homeCatalogSettings")
+        HomeCatalogPayloadStore.resetInMemoryCacheForTesting()
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), [])
+
+        TVHomeCatalogOrder.save(customOrder)
+        TVHomeCatalogOrder.clearOrder()
+        LargePayloadStore.remove(key: snapshotFileKey, directory: "homeCatalogSettings")
+        HomeCatalogPayloadStore.resetInMemoryCacheForTesting()
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), [])
+        XCTAssertNil(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogDeleted, in: profile.suite, profileID: profile.id))
+        XCTAssertNil(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogExplicitEnabled, in: profile.suite, profileID: profile.id))
+        // `clearOrder()` preserves hidden catalog state until explicitly removed.
+        XCTAssertEqual(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogDisabled, in: profile.suite, profileID: profile.id), disabledData)
+
+        HomeCatalogPayloadStore.remove(forKey: SettingsKey.homeCatalogDisabled, in: profile.suite, profileID: profile.id)
+        XCTAssertNil(profile.suite.data(forKey: HomeCatalogPayloadStore.durableBackupKey))
+    }
+
+    func testHomeCatalogDurableBackupRespectsByteCapAndPrioritizesCustomOrder() throws {
+        let profile = activateHomeVisibilityProfile()
+        defer { clearHomeVisibilityProfile(profile) }
+
+        let customOrder = ["example.addon_series_two", "example.addon_movie_one"]
+        let oversizedSyncedOrder = (0..<1_500).map { "synced.addon_\($0)_movie_catalog_\($0)" }
+        let oversizedSyncedData = try JSONEncoder().encode(oversizedSyncedOrder)
+        XCTAssertGreaterThan(oversizedSyncedData.count, 30 * 1024)
+
+        var oversizedTitles: [String: String] = [:]
+        for index in 0..<6_000 {
+            oversizedTitles["titles.addon.\(index)_movie_cat_\(index)"] = String(repeating: "T", count: 180)
+        }
+        let oversizedTitlesData = try JSONEncoder().encode(oversizedTitles)
+        XCTAssertGreaterThan(oversizedTitlesData.count, 1024 * 1024)
+
+        TVHomeCatalogOrder.save(customOrder)
+        XCTAssertTrue(HomeCatalogPayloadStore.write(oversizedSyncedData, forKey: SettingsKey.homeCatalogSyncedOrder, in: profile.suite, profileID: profile.id))
+        XCTAssertTrue(HomeCatalogPayloadStore.write(oversizedTitlesData, forKey: SettingsKey.homeCatalogCustomTitles, in: profile.suite, profileID: profile.id))
+
+        let backupData = try XCTUnwrap(profile.suite.data(forKey: HomeCatalogPayloadStore.durableBackupKey))
+        XCTAssertLessThanOrEqual(backupData.count, HomeCatalogPayloadStore.maxDurableBackupBytes)
+
+        let snapshotFileKey = "homeCatalogSnapshot_profile:\(profile.id)"
+        LargePayloadStore.remove(key: snapshotFileKey, directory: "homeCatalogSettings")
+        HomeCatalogPayloadStore.resetInMemoryCacheForTesting()
+
+        XCTAssertEqual(TVHomeCatalogOrder.savedOrder(), customOrder)
+        XCTAssertNil(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogSyncedOrder, in: profile.suite, profileID: profile.id))
+        XCTAssertNil(HomeCatalogPayloadStore.data(forKey: SettingsKey.homeCatalogCustomTitles, in: profile.suite, profileID: profile.id))
+    }
+
+    func testSyncItemsFollowsCustomOrderEvenWhenSnapshotRowsDiffer() throws {
+        let profile = activateHomeVisibilityProfile()
+        defer { clearHomeVisibilityProfile(profile) }
+
+        let rowA = TVHomeCatalogOrder.SnapshotRow(
+            id: "addon_example.addon_movie_a",
+            title: "Catalog A",
+            addonName: "Example",
+            addonId: "example.addon",
+            contentType: "movie",
+            catalogId: "a",
+            settingsKey: "example.addon_movie_a"
+        )
+        let rowB = TVHomeCatalogOrder.SnapshotRow(
+            id: "addon_example.addon_movie_b",
+            title: "Catalog B",
+            addonName: "Example",
+            addonId: "example.addon",
+            contentType: "movie",
+            catalogId: "b",
+            settingsKey: "example.addon_movie_b"
+        )
+
+        TVHomeCatalogOrder.setFollowAddonOrderEnabled(false, in: profile.suite)
+        TVHomeCatalogOrder.writeSnapshotRows([rowA, rowB], in: profile.suite)
+        TVHomeCatalogOrder.save([rowB.id, rowA.id])
+
+        let items = TVHomeCatalogOrder.syncItems()
+        let catalogIDs = items.compactMap { $0["catalog_id"] as? String }
+        XCTAssertEqual(catalogIDs, ["b", "a"])
+    }
+
     func testHiddenCollectionSyncsWithoutHomeSnapshotAndKeepsPendingLocalChoice() throws {
         let profile = activateHomeVisibilityProfile()
         defer { clearHomeVisibilityProfile(profile) }
@@ -4364,5 +4476,25 @@ final class TVGridHeroUpwardEntryTests: XCTestCase {
 
         XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: nil, in: sections))
         XCTAssertTrue(TVGridHeroUpwardEntry.allowsUpwardEntry(focusedSectionID: "missing", in: sections))
+    }
+
+    func testUsesCatalogRowInGridRespectsShapesOnlyInTVApp() {
+        // Card rows always use TVCatalogRow in both Grid View and TV App.
+        for layout in ["Grid View", TVAppHome.layout] {
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.continueWatchingId, effectiveTileShape: .poster, homeLayout: layout))
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.upcomingId, effectiveTileShape: .poster, homeLayout: layout))
+            XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.calendarTodayId, effectiveTileShape: .poster, homeLayout: layout))
+        }
+
+        // TV App uses TVCatalogRow for landscape, square, and Live TV rows, leaving portrait rows on the grid section.
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: TVAppHome.layout))
+        XCTAssertTrue(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .poster, homeLayout: TVAppHome.layout))
+
+        // Grid View remains unchanged.
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .landscape, homeLayout: "Grid View"))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: "addon_catalog", effectiveTileShape: .square, homeLayout: "Grid View"))
+        XCTAssertFalse(TVHomeLayout.usesCatalogRowInGrid(sectionID: TVHomeSection.iptvLiveHomeId, effectiveTileShape: .landscape, homeLayout: "Grid View"))
     }
 }

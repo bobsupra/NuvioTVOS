@@ -14,6 +14,9 @@ public enum PlaybackState: Sendable, Equatable {
     /// host can run end-of-playback handling (mark-watched, autoplay-next, dismiss) without observing the
     /// AVPlayer directly, which is impossible on the software-decode path (#63). Cleared by the next
     /// `load(...)`. Transport calls (`seek`, `togglePlayPause`) are no-ops here; reload to replay.
+    /// The one exception is a seek made on the AVPlayer itself on the native route (AVKit's scrubber,
+    /// native PiP, `currentAVPlayer`): once the item stands more than 2 s from where it ended, the
+    /// state follows the transport again, and the next end publishes `.ended` again (AE#1353).
     case ended
     /// Terminal failure carrying a human-readable message. The text is a payload, not a classification key:
     /// part of it is the engine's own sentence naming the cause, the rest is forwarded from the failure
@@ -720,10 +723,17 @@ public struct LoadOptions: Sendable, Equatable {
 
     /// Which scaler the upscale stage runs when `upscalesLowResolutionVideo` is on (AE#1039). `.automatic`
     /// (the default) is the route described there. `.lineArt` replaces it with a 2x line-art network
-    /// (Anime4K Upscale CNN S) made for animation, and widens the route to 1080p sources and 10-bit SDR.
+    /// (Anime4K, mode and size from `lineArt`) made for animation, and widens the route to 1080p sources
+    /// and 10-bit SDR.
     /// It suits drawn content only, so a host sets it per title (from the genre, or a per-show switch).
     /// Ignored while `upscalesLowResolutionVideo` is off. A tuning field like it.
     public var upscaleScaler: UpscaleScaler = .automatic
+
+    /// Which Anime4K mode and network size `.lineArt` runs (AE#1317). The default is today's `.lineArt`:
+    /// mode A (restore, then upscale) in the small size. Larger sizes cost about twice (medium) and four
+    /// times (large) as much GPU time; a size the device cannot keep up with steps down by itself
+    /// (`LineArtSettings`). Ignored unless `upscaleScaler` is `.lineArt`. A tuning field like it.
+    public var lineArt: LineArtSettings = LineArtSettings()
 
     /// Opt in to upscaling SDR 1080p sources (larger than 1280x720 on either axis, at most 1920x1080, so
     /// cropped rips such as 1916x1036 count) to the display with `UpscaleScaler.lanczos`. An Apple TV
@@ -874,7 +884,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// settings: with it on, tvOS wraps every output in Dolby MAT, so the engine detects it and decodes as
     /// before. The bursts go out through Remote IO with the renderer as the clock (AE#1302, see
     /// `docs/formats.md`). TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, and decodes where
-    /// tvOS grants fewer than eight channels.
+    /// tvOS grants fewer than eight channels. In practice it also needs `audioBitstreamMediaClock`: both
+    /// receivers tested without it played noise.
     public var audioBitstreamPassthroughCodecs: Set<BitstreamCodec> = []
 
     /// tvOS, experimental: DTS-HD under `.dtsHD` goes over eight channels at 192 kHz (HDMI high bit rate)
@@ -883,6 +894,21 @@ public struct LoadOptions: Sendable, Equatable {
     /// (AVR-X1700H, AVR-X1800H) played eight-channel bursts as noise (AE#1302). Where tvOS grants fewer
     /// than eight channels, DTS-HD goes in stereo as without this.
     public var audioBitstreamDTSHDHighBitRate: Bool = false
+
+    /// tvOS, experimental: a DTS:X track decodes instead of going out over the stereo transport, whole or as
+    /// its core. Many DTS:X frames do not fit there and go as the core alone, so a receiver can keep switching
+    /// between DTS-HD and DTS and drop out each time (Denon AVR-X1700H, Sony STR-DH790, AE#1302). Decoded, the
+    /// track stays lossless, with heights under `objectAudioRendering`. Other DTS tracks are not affected, and
+    /// with `audioBitstreamDTSHDHighBitRate` DTS:X still goes whole where tvOS grants eight channels. Goes by
+    /// the profile the probe found, which misses some DTS:X tracks.
+    public var audioBitstreamDecodesDTSX: Bool = false
+
+    /// tvOS, experimental: names the HDMI output as the clock Remote IO runs on, through a Remote IO property
+    /// Apple does not document (2024). App Store Review Guideline 2.5.1 allows public APIs only, so it is off
+    /// by default and the engine then never sets it. Without it, a Samsung HW-Q990F and a Denon AVR-X1700H
+    /// played every format tested as noise, DD+ in stereo included. With it the Samsung locked on TrueHD,
+    /// DTS-HD and DD+, the Denon on DTS-HD and DD+ in stereo (AE#1302).
+    public var audioBitstreamMediaClock: Bool = false
 
     /// Shorthand for `audioBitstreamPassthroughCodecs`: true adds `BitstreamCodec.compressed` (and
     /// `BitstreamCodec.lossless` if `audioBitstreamPassthroughLossless` is set), false empties the set.
@@ -1777,6 +1803,7 @@ public struct LoadOptions: Sendable, Equatable {
         upscaleScaler: UpscaleScaler = .automatic,
         upscalesFullHDVideo: Bool = false,
         ewaLanczos: EWALanczosSettings? = nil,
+        lineArt: LineArtSettings = LineArtSettings(),
         videoProcessing: VideoProcessingOptions? = nil,
         matchContentEnabled: Bool = true,
         panelIsInHDRMode: Bool = false,
@@ -1877,6 +1904,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.foldsDolbyVisionFEL = foldsDolbyVisionFEL
         self.upscalesLowResolutionVideo = upscalesLowResolutionVideo
         self.upscaleScaler = upscaleScaler
+        self.lineArt = lineArt
         self.upscalesFullHDVideo = upscalesFullHDVideo
         self.ewaLanczos = ewaLanczos
         self.videoProcessing = videoProcessing
@@ -2736,14 +2764,62 @@ public enum UpscaleScaler: Sendable, Hashable {
     /// no super-resolution factor fits; anything larger gets `.lanczos` (SDR 8 or 10-bit, AE#1229).
     /// `UpscaleStatus.scaler` names the one that runs.
     case automatic
-    /// A 2x line-art network for animation (Anime4K Upscale CNN S, half precision), then a bilinear
-    /// resample to the target where 2x does not land on it. SDR 8 or 10-bit 4:2:0 up to 1920x1080.
+    /// A 2x line-art network for animation (Anime4K, half precision; `LoadOptions.lineArt` picks the mode
+    /// and size), then a bilinear resample to the target where 2x does not land on it. SDR 8 or 10-bit
+    /// 4:2:0 up to 1920x1080.
     case lineArt
     /// Lanczos-3 on the Y'CbCr planes, no network and no RGB round trip: a separable pass along the rows,
     /// then along the columns, straight to the target. SDR 8 or 10-bit 4:2:0 up to 1920x1080. What
     /// `LoadOptions.upscalesFullHDVideo` runs, and what a 1080p line-art stage falls back to when it
     /// overruns.
     case lanczos
+}
+
+/// What the line-art scaler runs (`LoadOptions.lineArt`, AE#1317): one of Anime4K's modes in one of its
+/// network sizes, ported to Metal with the weights unchanged. Anime4K's own advice is that "the correct mode
+/// is the one that looks best"; the notes on each mode are its documentation's.
+///
+/// **Cost.** Per source pixel, relative to the small upscale alone: `.restore` and `.restoreSoft` about 1.9x
+/// small, 4.2x medium, 8.6x large; `.denoise` and `.upscaleOnly` 1x, 2.1x and 4.4x. On an A15 Apple TV the
+/// small upscale alone takes 8.6 ms for 1080p to 2160p, and mode A small 15.6 ms.
+///
+/// **Stepping down.** A rung that overruns the frame budget gives way to the next one down: one size
+/// smaller in the same mode, then, from small, the bare upscale (for a mode with a restore network), then
+/// the automatic route or Lanczos (`UpscaleScaler.lineArt`). `UpscaleStatus.lineArt` says which rung runs.
+public struct LineArtSettings: Sendable, Hashable {
+    public enum Mode: String, Sendable, Hashable, CaseIterable {
+        /// Mode A: Clamp_Highlights, Restore CNN, then Upscale CNN x2. For most 1080p anime and older 720p
+        /// and SD anime: blur, resampling artifacts, compression smear. Reconstructs lines and darkens
+        /// them; can smooth grain and painted texture away.
+        case restore
+        /// Mode B: Clamp_Highlights, Restore CNN Soft, then Upscale CNN x2. For most 720p anime and 1080p
+        /// downscaled to 720p: little blur, some ringing. Gentler than `.restore`.
+        case restoreSoft
+        /// Mode C: Clamp_Highlights, then Upscale Denoise CNN x2, no restore network. For clean sources with
+        /// no degradation; reduces noise, can amplify ringing that is already there. Costs what
+        /// `.upscaleOnly` does.
+        case denoise
+        /// Upscale CNN x2 alone: keeps grain and texture as they are, only sharper than Lanczos. The cheapest,
+        /// and the rung every mode with a restore network steps down to last.
+        case upscaleOnly
+    }
+
+    /// Anime4K's network sizes. VL and UL are left out: VL alone took 96 ms a frame for 1080p on an A15.
+    public enum Size: Int, Sendable, Hashable, CaseIterable, Comparable {
+        case small
+        case medium
+        case large
+
+        public static func < (lhs: Size, rhs: Size) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    public var mode: Mode
+    public var size: Size
+
+    public init(mode: Mode = .restore, size: Size = .small) {
+        self.mode = mode
+        self.size = size
+    }
 }
 
 /// libplacebo's EWA ("elliptical weighted average") Lanczos, as `LoadOptions.ewaLanczos` runs it in place
@@ -2797,6 +2873,9 @@ public struct UpscaleStatus: Sendable, Equatable {
     /// The EWA settings a `.lanczos` stage runs (`LoadOptions.ewaLanczos`), nil for the separable Lanczos-3
     /// and every other scaler. nil again after EWA overran and fell back.
     public let ewaLanczos: EWALanczosSettings?
+    /// The rung a `.lineArt` stage runs (`LoadOptions.lineArt`), nil for every other scaler. Below the
+    /// requested one after an overrun stepped down, with `degraded` true.
+    public let lineArt: LineArtSettings?
     /// Set while the picture is zoomed (`AetherEngine.setFillPictureArea`) and the stage scales only the
     /// visible part of it, normalized to the source picture, in one Lanczos-3 pass to the screen pixels it
     /// covers. `scaler` then reads `.lanczos` and `targetSize` is that part's size on screen, whatever scaler
@@ -2807,6 +2886,7 @@ public struct UpscaleStatus: Sendable, Equatable {
         sourceSize = CGSize(width: plan.sourceWidth, height: plan.sourceHeight)
         scaler = plan.scaler
         ewaLanczos = plan.ewa
+        lineArt = plan.scaler == .lineArt ? plan.lineArt : nil
         window = plan.window?.normalized(toWidth: plan.sourceWidth, height: plan.sourceHeight)
         mlScale = plan.mlScale
         targetSize = CGSize(width: plan.targetWidth, height: plan.targetHeight)
@@ -2829,15 +2909,17 @@ public struct UpscaleStatus: Sendable, Equatable {
                       degraded: current?.degraded ?? false,
                       scaler: current?.scaler ?? plan.scaler,
                       ewaLanczos: current.map(\.ewaLanczos) ?? plan.ewa,
+                      lineArt: current.map(\.lineArt) ?? (plan.scaler == .lineArt ? plan.lineArt : nil),
                       window: current?.window,
                       disabledReason: reason)
     }
 
     private init(sourceSize: CGSize, mlScale: Float?, targetSize: CGSize, degraded: Bool, scaler: UpscaleScaler,
-                 ewaLanczos: EWALanczosSettings?, window: CGRect?, disabledReason: String?) {
+                 ewaLanczos: EWALanczosSettings?, lineArt: LineArtSettings?, window: CGRect?, disabledReason: String?) {
         self.sourceSize = sourceSize
         self.scaler = scaler
         self.ewaLanczos = ewaLanczos
+        self.lineArt = lineArt
         self.window = window
         self.mlScale = mlScale
         self.targetSize = targetSize

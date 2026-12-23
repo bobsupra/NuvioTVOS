@@ -461,6 +461,7 @@
   "tvos_settings_stream_list_width": "layout-discovery-stream-list-list-width.jpg",
   "tvos_settings_stream_sort": "playback-source-filters-sorting-stream-sort.jpg",
   "tvos_settings_subtitle_autosync": "playback-autosubsync-use-autosubsync.jpg",
+  "tvos_settings_subtitle_autosync_cohere_speech": "playback-autosubsync-sync-by-non-english-audio.jpg",
   "tvos_settings_subtitle_autosync_tolerance": "playback-autosubsync-autosubsync-tolerance.jpg",
   "tvos_settings_sw_path_hw_decode": "playback-audio-video-processing-video-processing-hardware-decode-on-software-path-experime.jpg",
   "tvos_settings_sync_now;group=tvos_settings_watch_stats;page=mdbListAccount": "integrations-mdblist-watch-stats-sync-now.jpg",

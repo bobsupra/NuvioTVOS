@@ -1,5 +1,5 @@
 {
-  "originHash" : "d2f9abbe3a6addd743f8adf55be326487106201d777f17b1da7ce10709b7a7ab",
+  "originHash" : "fad31b19f4a1a368299836ba5e9a439a4e678ca97cafa6d484d8027c2528cc09",
   "pins" : [
     {
       "identity" : "libdovi",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "caff700968700467c089a3f38c8b4180620518b5",
         "version" : "2.2.0"
+      }
+    },
+    {
+      "identity" : "libtruehd",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/superuser404notfound/LibTrueHD",
+      "state" : {
+        "revision" : "75d2090039f09a52ac7bcc81e78fb2dafb1371af",
+        "version" : "3.2.1"
       }
     },
     {

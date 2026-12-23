@@ -44,6 +44,16 @@ final class DetailsFocusedButtonTitleTests: XCTestCase {
         XCTAssertFalse(look(hasTitle: false, isPrimary: true, isFocused: true, rowHasFocus: true, on: false).title)
     }
 
+    func testActionsBelowInfoDefaultsOnOnlyForTVAppAndRespectsExplicitChoice() {
+        XCTAssertTrue(DetailsActionButtonLook.actionsBelowInfo(storedValue: nil, homeLayout: TVAppHome.layout))
+        XCTAssertFalse(DetailsActionButtonLook.actionsBelowInfo(storedValue: nil, homeLayout: "Modern"))
+        XCTAssertFalse(DetailsActionButtonLook.actionsBelowInfo(storedValue: nil, homeLayout: "Compact"))
+        XCTAssertFalse(DetailsActionButtonLook.actionsBelowInfo(storedValue: nil, homeLayout: "Grid View"))
+
+        XCTAssertFalse(DetailsActionButtonLook.actionsBelowInfo(storedValue: false, homeLayout: TVAppHome.layout))
+        XCTAssertTrue(DetailsActionButtonLook.actionsBelowInfo(storedValue: true, homeLayout: "Modern"))
+    }
+
     private func look(
         hasTitle: Bool = true,
         isPrimary: Bool = false,

@@ -4139,6 +4139,173 @@ final class PlaybackBackendPolicyTests: XCTestCase {
         XCTAssertNil(drive.currentVideoClock)
     }
 
+    /// 24 fps frames muxed in decode order (a B-frame pyramid), item time = source time - 100.
+    private func noteItemFrames(
+        _ range: Range<Int>, in list: ASSItemFrameTimes, epoch: UInt64, shift: Double = 100
+    ) {
+        for start in stride(from: range.lowerBound, to: range.upperBound, by: 4) {
+            for index in [start, start + 3, start + 1, start + 2] where range.contains(index) {
+                list.note(
+                    source: CMTime(seconds: Double(index) / 24 + shift, preferredTimescale: 90_000),
+                    item: CMTime(value: CMTimeValue(index * 1000), timescale: 24_000),
+                    epoch: epoch
+                )
+            }
+        }
+    }
+
+    func testASSItemFrameTimesListTheFramesAVPlayerShows() throws {
+        let list = ASSItemFrameTimes()
+        let axis = PresentationAxisMap.anchored(shiftSeconds: 100)
+        func frames(after: Int? = nil, onScreen: Double, through: Double, limit: Int = 100,
+                    axis map: PresentationAxisMap? = nil) -> [ASSFrameTime]? {
+            list.frames(
+                after: after.map { CMTime(value: CMTimeValue($0 * 1000), timescale: 24_000) },
+                onScreen: onScreen, through: through, limit: limit, delay: 0.5, axis: map ?? axis
+            )
+        }
+        XCTAssertNil(frames(onScreen: 0, through: 1), "no frames yet")
+        noteItemFrames(0..<240, in: list, epoch: 5)
+
+        // Sorted, from the one on screen, each with the subtitle time of its source.
+        var listed = try XCTUnwrap(frames(onScreen: 49.5 / 24, through: 52.5 / 24))
+        XCTAssertEqual(listed.map { Int(($0.presentation.seconds * 24).rounded()) }, [49, 50, 51, 52])
+        XCTAssertEqual(listed[0].presentation, CMTime(value: 49_000, timescale: 24_000), "the exact time written")
+        XCTAssertEqual(listed[0].subtitle, 49.0 / 24 + 99.5, accuracy: 0.0001)
+        listed = try XCTUnwrap(frames(after: 50, onScreen: 49.5 / 24, through: 5, limit: 2))
+        XCTAssertEqual(listed.map { Int(($0.presentation.seconds * 24).rounded()) }, [51, 52])
+        // Drawn long ago (a skip ahead): from the picture on, not everything in between.
+        listed = try XCTUnwrap(frames(after: 3, onScreen: 200.5 / 24, through: 202 / 24))
+        XCTAssertEqual(listed.map { Int(($0.presentation.seconds * 24).rounded()) }, [200, 201, 202])
+        // Past the last known frame for long: not known.
+        XCTAssertNotNil(frames(onScreen: 10.5, through: 11))
+        XCTAssertNil(frames(onScreen: 13, through: 14))
+
+        // A skip starts muxing again at frame 120, on another axis; the frames before it stay.
+        noteItemFrames(120..<240, in: list, epoch: 8, shift: 100.2)
+        noteItemFrames(0..<240, in: list, epoch: 6, shift: 7)
+        var seams = axis
+        seams.appendSeam(shiftSeconds: 100.2, activatingAtItemSeconds: 5)
+        listed = try XCTUnwrap(frames(onScreen: 118.5 / 24, through: 121.5 / 24, axis: seams))
+        XCTAssertEqual(listed.map { Int(($0.presentation.seconds * 24).rounded()) }, [118, 119, 120, 121])
+        XCTAssertEqual(listed[1].subtitle, 119.0 / 24 + 99.5, accuracy: 0.0001)
+        XCTAssertEqual(listed[2].subtitle, 120.0 / 24 + 99.7, accuracy: 0.0001)
+
+        // AVPlayer turned out to hold the stretch 0.3 s later than it was written.
+        let moved = PresentationAxisMap.anchored(shiftSeconds: 99.7)
+        listed = try XCTUnwrap(frames(onScreen: 48.5 / 24 + 0.3, through: 50.5 / 24 + 0.3, axis: moved))
+        XCTAssertEqual(listed.count, 3)
+        XCTAssertEqual(listed[0].presentation.seconds, 2.3, accuracy: 0.001)
+        XCTAssertEqual(listed[0].subtitle, 101.5, accuracy: 0.001)
+    }
+
+    /// MPVKit/Sources/_LibassNEON has to come from the libass version it is linked into.
+    func testLibassMatchesItsARMRoutines() {
+        XCTAssertEqual(LibassSubtitleRenderer.libassVersion, 0x0170_5000, "update MPVKit/Sources/_LibassNEON too")
+    }
+
+    func testASSItemFrameTimesTakeFramesShownBeforeTheFirstMuxedOne() throws {
+        let list = ASSItemFrameTimes()
+        noteItemFrames(0..<100, in: list, epoch: 1)
+        // An open group: frame 52 comes first, then 50 and 51, which show before it.
+        for index in [52, 50, 51, 53] {
+            list.note(
+                source: CMTime(seconds: Double(index) / 24 + 200, preferredTimescale: 90_000),
+                item: CMTime(value: CMTimeValue(index * 1000), timescale: 24_000), epoch: 2
+            )
+        }
+        let listed = try XCTUnwrap(list.frames(
+            after: nil, onScreen: 48.5 / 24, through: 60, limit: 100, delay: 0, axis: PresentationAxisMap()
+        ))
+        XCTAssertEqual(listed.map { Int(($0.presentation.seconds * 24).rounded()) }, [48, 49, 50, 51, 52, 53])
+        XCTAssertEqual(listed.map { $0.subtitle > 150 }, [false, false, true, true, true, true])
+    }
+
+    /// Resume of a title just closed: the engine reports every segment it kept, then muxes on from
+    /// where they end, or one of them again.
+    func testASSItemFrameTimesTakeAWholeFilmKeptFromTheLastTime() throws {
+        let list = ASSItemFrameTimes()
+        let film = 3 * 3600 * 24
+        XCTAssertLessThan(film, ASSItemFrameTimes.capacity)
+        let start = Date()
+        noteItemFrames(0..<film, in: list, epoch: 3)
+        XCTAssertLessThan(-start.timeIntervalSinceNow, 5)
+        func frames(at index: Int, limit: Int = 3) -> [ASSFrameTime]? {
+            list.frames(after: nil, onScreen: (Double(index) + 0.5) / 24, through: .infinity, limit: limit, delay: 0, axis: PresentationAxisMap())
+        }
+        for index in [0, film / 2, film - 3] {
+            XCTAssertEqual(frames(at: index)?.map { Int(($0.presentation.seconds * 24).rounded()) }, [index, index + 1, index + 2])
+        }
+        // Muxed again in the same epoch, a fraction of a millisecond off: one frame, the later one.
+        for index in 1000..<1004 {
+            list.note(
+                source: CMTime(seconds: Double(index) / 24 + 300, preferredTimescale: 90_000),
+                item: CMTime(value: CMTimeValue(index * 1000 + 12), timescale: 24_000), epoch: 3
+            )
+        }
+        let listed = try XCTUnwrap(frames(at: 999, limit: 6))
+        XCTAssertEqual(listed.map { Int(($0.presentation.seconds * 24).rounded()) }, [999, 1000, 1001, 1002, 1003, 1004])
+        XCTAssertEqual(listed.map { $0.subtitle > 330 }, [false, true, true, true, true, false])
+    }
+
+    func testASSFrameScheduleSkipsFramesThatCannotBeReady() {
+        let frames = (10..<20).map {
+            ASSFrameTime(presentation: CMTime(value: CMTimeValue($0 * 40), timescale: 1000), subtitle: Double($0) * 0.04)
+        }
+        XCTAssertEqual(ASSFrameSchedule.next(frames, ready: 0.3), frames[0], "in time: in order")
+        XCTAssertEqual(ASSFrameSchedule.next(frames, ready: 0.41), frames[1], "0.40 s cannot be ready")
+        XCTAssertEqual(ASSFrameSchedule.next(frames, ready: 0.55), frames[4])
+        XCTAssertEqual(ASSFrameSchedule.next(frames, ready: 5), frames[9], "all late: the newest")
+        XCTAssertNil(ASSFrameSchedule.next([], ready: 0))
+        XCTAssertEqual(ASSFrameSchedule.expectedCost(after: 0.05, previous: 0.01), 0.05)
+        XCTAssertEqual(ASSFrameSchedule.expectedCost(after: 0, previous: 0.05), 0.04, accuracy: 1e-9)
+    }
+
+    func testASSPresentationDriveListsRefreshesWhereNoFramesAreKnown() throws {
+        let itemFrames = ASSItemFrameTimes()
+        let drive = ASSPresentationDrive(itemFrames: itemFrames)
+        var timebase: CMTimebase?
+        _ = CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault, sourceClock: CMClockGetHostTimeClock(),
+                                            timebaseOut: &timebase)
+        let clockTimebase = try XCTUnwrap(timebase)
+        let renderer = LibassSubtitleRenderer(fontsDirectory: URL(fileURLWithPath: NSTemporaryDirectory()))
+        drive.setPlan(
+            rendererID: ObjectIdentifier(renderer), timebase: clockTimebase, shift: 100 + 0.08 - 0.5, lead: 0.08, delay: 0.5
+        )
+        let plan = try XCTUnwrap(drive.plan(for: ObjectIdentifier(renderer)))
+        func times(_ clock: ASSPresentationDrive.VideoClock, after: Double? = nil, rate: Double = 1) -> [ASSFrameTime] {
+            drive.framesToDraw(
+                after: after.map { CMTime(seconds: $0, preferredTimescale: 1_000_000) },
+                plan: plan, clock: clock, onScreen: 2.005, rate: rate, refresh: 0.02
+            )
+        }
+        let stream = ASSPresentationDrive.VideoClock(timebase: clockTimebase, lead: 0.08, frames: .refreshes)
+        var listed = times(stream)
+        XCTAssertEqual(listed.first?.presentation.seconds ?? 0, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(listed.first?.subtitle ?? 0, 2.01 + 99.5, accuracy: 1e-6, "the middle of the refresh")
+        XCTAssertEqual(listed.count, 16, "0.3 s ahead")
+        XCTAssertEqual(times(stream, after: 2.1).first?.presentation.seconds ?? 0, 2.12, accuracy: 1e-6)
+        XCTAssertEqual(times(stream, rate: 2)[1].presentation.seconds, 2.04, accuracy: 1e-6, "twice as fast")
+        XCTAssertTrue(times(stream, rate: 0).isEmpty)
+
+        // AVPlayer's route goes by the muxed frames, and by the refreshes until there are some.
+        let item = ASSPresentationDrive.VideoClock(
+            timebase: clockTimebase, lead: 0.08, frames: .item(.anchored(shiftSeconds: 100))
+        )
+        XCTAssertEqual(times(item), listed)
+        noteItemFrames(0..<240, in: itemFrames, epoch: 1)
+        listed = times(item)
+        XCTAssertEqual(listed.first?.presentation, CMTime(value: 48_000, timescale: 24_000))
+        XCTAssertEqual(listed.first?.subtitle ?? 0, 101.5, accuracy: 0.0001)
+        XCTAssertEqual(listed.count, 25, "a second ahead")
+
+        XCTAssertNil(drive.takeRedraw())
+        drive.redraw(from: 5)
+        drive.redraw(from: 3)
+        XCTAssertEqual(drive.takeRedraw(), 3)
+        XCTAssertNil(drive.takeRedraw())
+    }
+
     func testASSPresentationDriveHandsOutOnlyItsRenderersCurrentPlan() throws {
         let drive = ASSPresentationDrive()
         var timebase: CMTimebase?

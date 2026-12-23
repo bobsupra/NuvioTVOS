@@ -24,6 +24,24 @@ enum TVHomeLayout {
     static func effectiveGridItemsPerRow(_ stored: Int, layout: String) -> Int {
         showsOneRowPerCatalog(layout) ? TVHomeGridLayout.seeAllItemsPerRow : stored
     }
+    /// Whether `homeGrid` renders `section` with `TVCatalogRow` (respecting its tile shape)
+    /// instead of the portrait `TVHomeCatalogGridSection`.
+    /// Only **TV App** extends this beyond Continue Watching, Upcoming and Today so non-portrait
+    /// catalogs (such as landscape Live TV rows or when Landscape Posters is enabled) match
+    /// Modern Home; **Grid View** keeps its existing behavior.
+    static func usesCatalogRowInGrid(
+        sectionID: String,
+        effectiveTileShape: CollectionTileShape,
+        homeLayout: String
+    ) -> Bool {
+        if sectionID == TVHomeSection.continueWatchingId
+            || sectionID == TVHomeSection.upcomingId
+            || sectionID == TVHomeSection.calendarTodayId {
+            return true
+        }
+        guard TVAppHome.isActive(homeLayout) else { return false }
+        return effectiveTileShape != .poster || sectionID == TVHomeSection.iptvLiveHomeId
+    }
     static let sectionSpacing: CGFloat = 28
     /// Keep the first catalog heading close to the hero description.
     static let heroBottomPadding: CGFloat = 20
@@ -289,15 +307,16 @@ struct TVAppFocusLift: ViewModifier {
     let isFocused: Bool
     let isActive: Bool
     var animates = true
+    var drawsShadow = true
 
     func body(content: Content) -> some View {
         if isActive {
             content.animation(animates ? TVAppHome.focusAnimation : nil) { view in
                 view
                     .shadow(
-                        color: .black.opacity(isFocused ? TVAppHome.focusShadowOpacity : 0),
-                        radius: isFocused ? TVAppHome.focusShadowRadius : 0,
-                        y: isFocused ? TVAppHome.focusShadowY : 0
+                        color: .black.opacity(drawsShadow && isFocused ? TVAppHome.focusShadowOpacity : 0),
+                        radius: drawsShadow && isFocused ? TVAppHome.focusShadowRadius : 0,
+                        y: drawsShadow && isFocused ? TVAppHome.focusShadowY : 0
                     )
                     .scaleEffect(isFocused ? TVAppHome.focusScale : 1)
             }
@@ -2797,7 +2816,6 @@ struct TVCollectionFolderRow: View {
             height: stripHeight,
             alignment: .topLeading
         )
-        .clipped()
         .offset(x: -horizontalEdgeInset)
         .animation(
             rowSmoothFocus && !suppressFocusAnimations && !fastNavigation ? TVHomeLayout.horizontalGlideAnimation : nil,
@@ -2976,9 +2994,10 @@ struct TVCollectionFolderCard: View {
     }
 
     // Only the focused card casts a shadow (see PosterCard). On TV App's page
-    // `TVAppFocusLift` draws it instead.
-    private var shadowOpacity: Double { showFocus && !tvAppPage ? 0.5 : 0 }
-    private var shadowRadius: CGFloat { showFocus && !tvAppPage ? 16 : 0 }
+    // `TVAppFocusLift` draws it instead, and native `.glassEffect()` covers already
+    // cast their own surface shadow across every layout.
+    private var shadowOpacity: Double { showFocus && !tvAppPage && !usesNativeGlassCover ? 0.5 : 0 }
+    private var shadowRadius: CGFloat { showFocus && !tvAppPage && !usesNativeGlassCover ? 16 : 0 }
 
     private var focusGifURLString: String? {
         folder.activeFocusGifURLString
@@ -3014,13 +3033,27 @@ struct TVCollectionFolderCard: View {
         .zIndex(showFocus ? 1 : 0)
     }
 
+    private var usesNativeGlassCover: Bool {
+        guard usesLogoCoverPresentation || (coverImageURL == nil && usesEmojiCover),
+              !(cardAppearance.amoled && cardAppearance.amoledSurfaces) else {
+            return false
+        }
+        #if os(tvOS)
+        if #available(tvOS 26.0, *), AppleTVCapability.current.supportsLiquidGlass {
+            return true
+        }
+        #endif
+        return false
+    }
+
     private var cardContent: some View {
         VStack(alignment: .leading, spacing: 9) {
             artTile
                 .modifier(TVAppFocusLift(
                     isFocused: showFocus,
                     isActive: tvAppPage,
-                    animates: smoothFocusAnimations
+                    animates: smoothFocusAnimations,
+                    drawsShadow: !usesNativeGlassCover
                 ))
 
             if showPosterLabels && !folder.hideTitle {

@@ -131,44 +131,15 @@ enum PlaybackChapters {
     static let maxEndingSeconds: Double = 240
     static let minSegmentSeconds: Double = 15
 
-    /// What a chapter name says: "Opening", "OP", "OP2", "Intro", "Opening
-    /// Credits" → opening; "Ending", "ED", "Credits", "End Credits", "Outro" →
-    /// ending. Anything else (Part A, Prologue, Preview, Chapter 3) → nil.
-    static func kind(ofName name: String) -> Kind? {
-        let normalized = name.lowercased()
-            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
-        guard !normalized.isEmpty else { return nil }
-        if normalized.range(of: #"^(op ?\d*|opening( (credits|song|theme|titles))?|intro(duction)?)( \d+)?$"#,
-                            options: .regularExpression) != nil {
-            return .opening
-        }
-        if normalized.range(of: #"^(ed ?\d*|ending( (credits|song|theme))?|end credits|closing credits|credits|outro)( \d+)?$"#,
-                            options: .regularExpression) != nil {
-            return .ending
-        }
-        return nil
-    }
-
-    /// Skip Intro / Skip Ending intervals from chapter names: the first short
-    /// opening and the first short ending chapter.
+    /// Skip Intro / Skip Ending intervals from chapter names (see `named(_:in:)`): the first
+    /// opening and the first ending.
     static func skipIntervals(from chapters: [PlaybackChapter]) -> [SkipInterval] {
-        var opening: SkipInterval?
-        var ending: SkipInterval?
-        for chapter in chapters {
-            guard let kind = kind(ofName: chapter.name), chapter.durationSeconds >= minSegmentSeconds else { continue }
-            switch kind {
-            case .opening where opening == nil && chapter.durationSeconds <= maxOpeningSeconds:
-                opening = SkipInterval(startTime: chapter.startSeconds, endTime: chapter.endSeconds,
-                                       type: "intro", provider: "chapters")
-            case .ending where ending == nil && chapter.durationSeconds <= maxEndingSeconds:
-                ending = SkipInterval(startTime: chapter.startSeconds, endTime: chapter.endSeconds,
-                                      type: "outro", provider: "chapters")
-            default:
-                break
+        func interval(_ kind: Kind, type: String) -> SkipInterval? {
+            named(kind, in: chapters).first.map {
+                SkipInterval(startTime: $0.startSeconds, endTime: $0.endSeconds, type: type, provider: "chapters")
             }
         }
-        return [opening, ending].compactMap { $0 }
+        return [interval(.opening, type: "intro"), interval(.ending, type: "outro")].compactMap { $0 }
     }
 
     /// Where the opening and the ending sit on the timeline, as fractions of
@@ -326,21 +297,11 @@ enum PlaybackChapters {
         return 0.299 * red + 0.587 * green + 0.114 * blue >= 0.6
     }
 
-    /// A chapter's badge in the list: from its name, or from the segment it
-    /// lines up with (IntroDB's opening over an unnamed chapter).
-    static func kind(of chapter: PlaybackChapter, segments: [SkipInterval]) -> Kind? {
-        if let named = kind(ofName: chapter.name) { return named }
-        let match = segments.first {
-            abs($0.startTime - chapter.startSeconds) <= 3 && abs($0.endTime - chapter.endSeconds) <= 3
-        }
-        guard let match else { return nil }
-        return match.isIntro ? .opening : (match.isEnding ? .ending : nil)
-    }
-
     /// The opening and the ending in use, on the file's own cut: IntroDB's times come from
     /// another release (or the season's template), so they can sit seconds off this file.
     /// - An opening or ending chapter by name (`chapters`, from `skipIntervals(from:)`) takes
-    ///   the place of IntroDB's segment of that kind.
+    ///   the place of IntroDB's segment of that kind, but for an "Intro" at the start of the
+    ///   file when IntroDB has the opening after it (`isSceneBeforeOpening`).
     /// - IntroDB's other segments take the start and end of the chapter they line up with
     ///   (`chapterList`, see `aligned(_:to:)`).
     static func merged(
@@ -348,6 +309,7 @@ enum PlaybackChapters {
         chapters: [SkipInterval],
         chapterList: [PlaybackChapter] = []
     ) -> [SkipInterval] {
+        let chapters = chapters.filter { !isSceneBeforeOpening($0, chapters: chapterList, introDB: introDB) }
         let namedIntro = chapters.contains(where: \.isIntro)
         let namedEnding = chapters.contains(where: \.isEnding)
         let fromIntroDB = introDB
