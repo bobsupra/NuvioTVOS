@@ -1284,6 +1284,7 @@ struct ContentView: View {
             syncManager.activeProfileChanged(profile)
             guard profile != nil else { return }
             SMBServerStore.shared.reload()
+            SMBLibraryIndex.shared.reload()
             JellyfinServerStore.shared.reload()
             PlexServerStore.shared.reload()
             PlexLibraryIndex.shared.reload()
