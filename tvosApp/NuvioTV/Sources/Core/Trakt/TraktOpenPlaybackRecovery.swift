@@ -41,8 +41,10 @@ enum TraktOpenPlaybackRecovery {
         guard duration > 60, position > 0,
               force || now.timeIntervalSince(lastSave) >= saveInterval else { return }
         lastSave = now
+        // A series meta can carry its entire episode guide; the pause only needs the ids,
+        // so the guide stays out of this single-slot preference.
         let note = Note(
-            meta: meta,
+            meta: meta.persistenceSnapshot,
             position: position,
             duration: duration,
             season: season,

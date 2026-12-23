@@ -79,4 +79,18 @@ final class TraktOpenPlaybackRecoveryTests: XCTestCase {
                                          profileID: "1", now: now.addingTimeInterval(40))
         XCTAssertEqual(TraktOpenPlaybackRecovery.read()?.position, 640)
     }
+
+    func testTheNoteLeavesOutTheEpisodeGuide() throws {
+        let json = #"""
+        {"id":"tt0903747","name":"Breaking Bad","type":"series",
+         "videos":[{"id":"tt0903747:1:1","title":"Pilot","season":1,"episode":1}]}
+        """#
+        let series = try JSONDecoder().decode(NuvioMeta.self, from: Data(json.utf8))
+        TraktOpenPlaybackRecovery.update(meta: series, position: 600, duration: 2800, season: 1, episode: 1,
+                                         profileID: "1", force: true)
+        let note = try XCTUnwrap(TraktOpenPlaybackRecovery.read())
+        XCTAssertNil(note.meta.videos)
+        XCTAssertTrue(note.meta.isSeries)
+        XCTAssertEqual(note.meta.id, "tt0903747")
+    }
 }
