@@ -716,17 +716,35 @@ enum AniListAccount {
     }
 
     private static func favourites(_ login: Login) async -> [AniListMedia] {
+        await favourites { page in
+            try? await AniListClient.shared.answer(
+                AniListQueries.favourites, variables: ["userId": login.viewerID, "page": page], ttl: listTTL, token: login.token
+            ).data
+        }
+    }
+
+    static let favouritePages = 10
+
+    /// AniList gives favourites a page at a time; a page that fails keeps the ones before it.
+    static func favourites(page: (Int) async -> Data?) async -> [AniListMedia] {
         struct Response: Decodable {
-            struct Nodes: Decodable { var nodes: [AniListMedia]? = nil }
+            struct Nodes: Decodable {
+                var pageInfo: AniListPageInfo? = nil
+                var nodes: [AniListMedia]? = nil
+            }
             struct Favourites: Decodable { var anime: Nodes? = nil }
             struct Viewer: Decodable { var favourites: Favourites? = nil }
             struct DataField: Decodable { var User: Viewer? = nil }
             var data: DataField? = nil
         }
-        guard let answer = try? await AniListClient.shared.answer(
-            AniListQueries.favourites, variables: ["userId": login.viewerID, "page": 1], ttl: listTTL, token: login.token
-        ) else { return [] }
-        return (try? decoder.decode(Response.self, from: answer.data))?.data?.User?.favourites?.anime?.nodes ?? []
+        var result: [AniListMedia] = []
+        for number in 1...favouritePages {
+            guard let data = await page(number),
+                  let block = (try? decoder.decode(Response.self, from: data))?.data?.User?.favourites?.anime else { break }
+            result += block.nodes ?? []
+            if block.pageInfo?.hasNextPage != true { break }
+        }
+        return result
     }
 
     static func forgetLists() {
@@ -740,7 +758,9 @@ enum AniListAccount {
             for variables in variants {
                 await AniListClient.shared.forget(AniListQueries.lists, variables: variables, token: login.token)
             }
-            await AniListClient.shared.forget(AniListQueries.favourites, variables: ["userId": login.viewerID, "page": 1], token: login.token)
+            for page in 1...favouritePages {
+                await AniListClient.shared.forget(AniListQueries.favourites, variables: ["userId": login.viewerID, "page": page], token: login.token)
+            }
         }
     }
 }
