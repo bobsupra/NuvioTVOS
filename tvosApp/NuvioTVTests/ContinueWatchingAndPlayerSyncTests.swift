@@ -3772,4 +3772,76 @@ final class NuvioSyncProfileAvatarPushTests: XCTestCase {
         XCTAssertNil(row["avatar_id"])
         XCTAssertNil(row["avatar_url"])
     }
+
+    /// A profile store in a temporary folder. ProfileManager mirrors its file and
+    /// its active profile into standard defaults, so both are put back afterwards.
+    private func makeProfileManager(storedProfiles: String? = nil) throws -> ProfileManager {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("profile-color-push-\(UUID().uuidString)")
+        let defaults = UserDefaults.standard
+        let saved = ["nuvio.profiles", "nuvio.active_profile_id"].map { ($0, defaults.object(forKey: $0)) }
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: directory)
+            saved.forEach { defaults.set($0.1, forKey: $0.0) }
+        }
+        // An empty mirror keeps the app's own profiles out of the test folder.
+        defaults.set(Data("[]".utf8), forKey: "nuvio.profiles")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try storedProfiles?.write(
+            to: directory.appendingPathComponent("nuvio-profiles.json"),
+            atomically: true,
+            encoding: .utf8
+        )
+        return try ProfileManager(baseDir: directory.path)
+    }
+
+    private func pushedColor() throws -> String? {
+        let request = try XCTUnwrap(ProfileSettingsSyncURLProtocol.capturedRequests().first {
+            $0.rpc == "sync_push_profiles"
+        })
+        let row = try XCTUnwrap((request.params["p_profiles"] as? [[String: Any]])?.first)
+        return row["avatar_color_hex"] as? String
+    }
+
+    func testPulledProfileColorIsPushedBackUnchanged() async throws {
+        let pulls: [String: Any] = [
+            "sync_pull_profiles": [["profile_index": 1, "name": "Test", "avatar_color_hex": "#E53935"]],
+            "sync_pull_profile_locks": [["profile_index": 1, "pin_enabled": false]]
+        ]
+        ProfileSettingsSyncURLProtocol.install { request in
+            (200, pulls[request.rpc].map { try! JSONSerialization.data(withJSONObject: $0) } ?? Data("null".utf8))
+        }
+        let client = NuvioAPIClient(session: session)
+        let manager = try makeProfileManager()
+        // Already bound to slot 1, as after a first sync: the pull keeps this
+        // id and the only defaults key written is the one tearDown removes.
+        UserDefaults.standard.set(1, forKey: "nuvio.tv.sync.profileIndex.\(profileId)")
+
+        // The path of a profile edit: pulled at launch, kept in the profile
+        // file, then sent back with the whole profile list.
+        let pulled = try await client.pullProfiles(session: authSession)
+        try manager.replaceProfiles(ProfileSyncIndexStore.localProfiles(
+            from: pulled,
+            preserving: [Profile(id: profileId, name: "Test")]
+        ))
+        try await client.pushProfiles(session: authSession, profiles: manager.getProfiles())
+
+        XCTAssertEqual(try pushedColor(), "#E53935")
+    }
+
+    func testProfileStoredWithoutColorPushesDefaultColor() async throws {
+        // A profile file written before the color was kept. A profile
+        // created on Apple TV has no color either.
+        let manager = try makeProfileManager(storedProfiles: """
+        [{"id":"\(profileId)","name":"Test","isPinProtected":false,"isAdmin":true,"avatarId":""}]
+        """)
+        ProfileSettingsSyncURLProtocol.install { _ in (200, Data("null".utf8)) }
+
+        try await NuvioAPIClient(session: session).pushProfiles(
+            session: authSession,
+            profiles: manager.getProfiles()
+        )
+
+        XCTAssertEqual(try pushedColor(), "#1E88E5")
+    }
 }
