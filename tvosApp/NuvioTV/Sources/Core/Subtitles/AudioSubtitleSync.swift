@@ -1074,8 +1074,8 @@ enum SubtitleASRBridge {
 
     /// The words of a sung opening can happen to fit dialogue half a minute away, but only for a
     /// while. So speech heard by Apple's recognizer moves a subtitle by more than this at once only
-    /// when it said the same before the newest `heardSpeechHold` seconds of it. Replayed over 828
-    /// starts in 5 anime episodes, wrong matches went from 4 to 1 (a subtitle already 25 s off).
+    /// when it said the same before the newest `heardSpeechHold` seconds of it. Replayed over 3,728
+    /// starts in 11 episodes and 6 languages, wrong matches went from 3 to 0.
     static let heardSpeechAloneLimit = 3.0
     static let heardSpeechHold = 40.0
 

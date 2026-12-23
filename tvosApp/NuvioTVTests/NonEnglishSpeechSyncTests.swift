@@ -103,14 +103,18 @@ final class NonEnglishSpeechSyncTests: XCTestCase {
         XCTAssertEqual(locale(.dutch, "dut"), "nl")
     }
 
-    func testAppleWordsEndOnTheirLetters() throws {
-        // Apple stretches the last word over the pause after it.
+    func testAppleWordsStartWhenTheyAreSaid() throws {
+        // Apple gives a word the pause before it: 2 s of silence, then two signs.
         let word = try XCTUnwrap(AppleSpeechWords.word(" 本当", start: 3.0, end: 5.4))
         XCTAssertEqual(word.text, "本当")
-        XCTAssertEqual(word.start, 3.0 - AppleSpeechWords.late, accuracy: 0.001)
-        XCTAssertEqual(word.end - word.start, 0.38, accuracy: 0.001)
+        XCTAssertEqual(word.end, 5.4, accuracy: 0.001)
+        XCTAssertEqual(word.start, 5.4 - 0.36, accuracy: 0.001)
+        // A Latin letter is quicker to say than a sign that is a whole syllable.
+        let latin = try XCTUnwrap(AppleSpeechWords.word("déjà", start: 3.0, end: 5.4))
+        XCTAssertEqual(latin.start, 5.4 - 0.28, accuracy: 0.001)
         let short = try XCTUnwrap(AppleSpeechWords.word("oui", start: 3.0, end: 3.2))
-        XCTAssertEqual(short.end - short.start, 0.2, accuracy: 0.001)
+        XCTAssertEqual(short.start, 3.0, accuracy: 0.001)
+        XCTAssertEqual(short.end, 3.2, accuracy: 0.001)
         XCTAssertNil(AppleSpeechWords.word("。", start: 3.0, end: 3.1))
         XCTAssertNil(AppleSpeechWords.word(" ", start: 3.0, end: 3.1))
         XCTAssertNil(AppleSpeechWords.word("あ", start: .nan, end: 3.1))

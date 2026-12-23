@@ -34,9 +34,13 @@ nonisolated struct AppleSpeechRecognizer: Sendable {
         _ locale: Locale,
         progress: @escaping @Sendable (Double) async -> Void
     ) async throws -> AppleSpeechRecognizer? {
-        // An Apple TV lets an app hold one language at a time and refuses the next one.
-        for held in await AssetInventory.reservedLocales where held != locale {
-            await AssetInventory.release(reservedLocale: held)
+        // An Apple TV 4K (3rd generation) lets an app hold one language at a time and refuses the
+        // next one. A language let go is downloaded anew when it is needed again.
+        let held = await AssetInventory.reservedLocales
+        if !held.contains(locale) {
+            for old in held.dropLast(max(AssetInventory.maximumReservedLocales - 1, 0)) {
+                await AssetInventory.release(reservedLocale: old)
+            }
         }
         let transcriber = transcriber(for: locale)
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
@@ -174,21 +178,24 @@ nonisolated struct AppleSpeechRecognizer: Sendable {
 
 /// Apple's word times, made to line subtitles up as Cohere's do.
 nonisolated enum AppleSpeechWords {
-    /// Apple's words come this much later than Cohere's. Measured over 5 anime episodes, 0.18 to
-    /// 0.23 s in each of them.
-    static let late = 0.2
-
-    /// A word of the transcript, nil for punctuation and spaces. Apple stretches a word over the
-    /// pause after it: it ends on its letters instead, capped as Parakeet's words are, so that
-    /// pauses still part the spoken stretches (`SpeechUtterances`).
+    /// A word of the transcript, nil for punctuation and spaces. Apple's words end where Cohere's
+    /// do, but take the pause before them along (a word after 3 s of silence starts 3 s early), and
+    /// a spoken stretch would then start too soon (`SpeechUtterances`). So a word starts no earlier
+    /// than it takes to say.
     static func word(_ text: String, start: Double, end: Double) -> SpokenWord? {
         let word = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let letters = word.filter { $0.isLetter || $0.isNumber }.count
-        guard letters > 0, start.isFinite, end.isFinite else { return nil }
-        return SpokenWord(
-            text: word,
-            start: start - late,
-            end: max(start, min(end, start + 0.2 + 0.09 * Double(letters))) - late,
-            confidence: 1)
+        guard start.isFinite, end.isFinite, word.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+        return SpokenWord(text: word, start: min(max(start, end - duration(of: word)), end), end: end, confidence: 1)
+    }
+
+    /// About how long `word` takes to say. Measured on the words after a pause in 11 episodes:
+    /// 0.05 s a letter in Spanish, French and German, 0.12 to 0.24 s a sign in Japanese, Korean
+    /// and Chinese, where one is a syllable or more.
+    private static func duration(of word: String) -> Double {
+        word.reduce(0.08) { length, character in
+            guard character.isLetter || character.isNumber else { return length }
+            let isLatinLetter = character.isLetter && character.unicodeScalars.allSatisfy { $0.value < 0x370 }
+            return length + (isLatinLetter ? 0.05 : 0.14)
+        }
     }
 }
