@@ -3814,6 +3814,34 @@ final class DetailsParentalGuideTests: XCTestCase {
 
 /// Settings → Layout → Home Layout → TV App.
 final class TVAppHomeLayoutTests: XCTestCase {
+    /// TV App's rows move as the Apple TV app's do: focus crosses the cards on screen and
+    /// tvOS scrolls the row once focus reaches its edge. The other layouts keep the focused
+    /// card under the row's title, which the row does by moving itself.
+    func testOnlyTVAppLetsTheSystemScrollItsRows() {
+        XCTAssertTrue(TVAppHome.usesSystemRowScroll(TVAppHome.layout))
+        for layout in ["Modern", "Grid View", "Compact"] {
+            XCTAssertFalse(TVAppHome.usesSystemRowScroll(layout), layout)
+        }
+    }
+
+    /// A row tvOS scrolls ends with its last card at the row's own margin. A row that moves
+    /// itself leaves room for the last card to come under the title, and room to build cards.
+    func testASystemScrolledRowEndsAtItsMargin() {
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: true, titleLeading: 80, stripWidth: 2080, cardWidth: 400, buildRoom: 500),
+            80
+        )
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: false, titleLeading: 80, stripWidth: 2080, cardWidth: 400, buildRoom: 500),
+            2100
+        )
+        // A card wider than the strip still leaves the title's margin after it.
+        XCTAssertEqual(
+            TVAppHome.rowTrailingRoom(systemScroll: false, titleLeading: 80, stripWidth: 400, cardWidth: 400, buildRoom: 0),
+            80
+        )
+    }
+
     func testTVAppIsAGridLayoutWithOneRowPerCatalog() {
         XCTAssertTrue(TVHomeLayout.isGrid(TVAppHome.layout))
         XCTAssertTrue(TVHomeLayout.showsOneRowPerCatalog(TVAppHome.layout))
