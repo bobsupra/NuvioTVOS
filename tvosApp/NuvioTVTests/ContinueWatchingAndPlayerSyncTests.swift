@@ -110,6 +110,62 @@ final class ContinueWatchingAndPlayerSyncTests: XCTestCase {
         XCTAssertEqual(WatchProgressLedger.records().first { $0.contentId == meta.id }?.position, 700)
     }
 
+    @MainActor
+    func testThePlayersPeriodicSaveRecordsACompletedTitleOnce() throws {
+        let movie = NuvioMeta(id: "tt-completed-save-\(UUID().uuidString)", name: "Completed save", type: "movie")
+        let coordinator = PlaybackSessionCoordinator(
+            aetherControllerFactory: { nil }, engineSettingProvider: { "MPVKit" }, loadDispatcher: { _, _, _ in }
+        )
+        let model = PlayerViewModel(sessionCoordinator: coordinator)
+        defer {
+            model.shutdown()
+            coordinator.stopAll()
+            WatchProgressLedger.waitForPendingWrites()
+        }
+        func ledgerRow() throws -> WatchProgressRecord {
+            try XCTUnwrap(WatchProgressLedger.record(contentId: movie.id, season: nil, episode: nil))
+        }
+        func periodicSave(at position: Double) {
+            model.time = PlayerTime(current: position, duration: 1_200)
+            model.saveProgress(force: false, isPeriodicHeartbeat: true)
+        }
+        model.load(url: URL(fileURLWithPath: "/tmp/nuvio-completed-save.mkv"), meta: movie, subtitle: "", resumeFrom: 6)
+        model.status = .playing
+
+        // The periodic save that crosses the completion boundary records the title.
+        periodicSave(at: 1_100)
+        let completed = try ledgerRow()
+        XCTAssertEqual(completed.position, 1_200)
+        XCTAssertEqual(WatchedStore.watchCount(meta: movie), 1)
+
+        // Observed from here on, and only on this thread, so the work the first completion
+        // started elsewhere in the app cannot be mistaken for the player's.
+        var ledgerAnnouncements = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: WatchProgressLedger.changedNotification, object: nil, queue: nil
+        ) { _ in ledgerAnnouncements += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Ten seconds further into the credits there is nothing new to record.
+        periodicSave(at: 1_110)
+        XCTAssertEqual(try ledgerRow().lastWatchedAt, completed.lastWatchedAt, "The completed row was written again")
+        XCTAssertEqual(ledgerAnnouncements, 0)
+
+        // Seeking back makes the title resumable again, so crossing the boundary again is recorded.
+        periodicSave(at: 300)
+        XCTAssertEqual(try ledgerRow().position, 300)
+        periodicSave(at: 1_100)
+        let completedAgain = try ledgerRow()
+        XCTAssertEqual(completedAgain.position, 1_200)
+        XCTAssertGreaterThan(completedAgain.lastWatchedAt, completed.lastWatchedAt)
+
+        // A save of the player's own (pausing, leaving) still records the completion.
+        model.time = PlayerTime(current: 1_110, duration: 1_200)
+        model.saveProgress(force: true)
+        XCTAssertGreaterThan(try ledgerRow().lastWatchedAt, completedAgain.lastWatchedAt)
+        XCTAssertEqual(WatchedStore.watchCount(meta: movie), 1)
+    }
+
     override func tearDown() {
         ContinueWatchingStore.eraseProfile(dismissalTestProfileId)
         WatchedStore.eraseProfile(dismissalTestProfileId)
