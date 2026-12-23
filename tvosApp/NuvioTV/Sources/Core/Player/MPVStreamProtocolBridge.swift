@@ -16,6 +16,21 @@ private struct MPVStreamSessionMemoryState: Sendable {
 }
 #endif
 
+/// Scheme, host and port of an http(s) URL: the scope a source's request headers belong to.
+struct MPVHTTPOrigin: Equatable, Sendable {
+    let scheme: String
+    let host: String
+    let port: Int
+
+    init?(_ url: URL?) {
+        guard let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        self.scheme = scheme
+        self.host = host
+        port = url.port ?? (scheme == "https" ? 443 : 80)
+    }
+}
+
 /// Bridges `libmpv` custom stream callbacks (`mpv_stream_cb`) to native `URLSession` HTTP range requests.
 /// This allows MPV to stream over `http://` (including the local caching proxy `http://127.0.0.1:...`) and
 /// `https://` even when the precompiled `Libavformat` binary lacks embedded network protocol handlers.
@@ -24,6 +39,7 @@ final class MPVStreamProtocolBridge: @unchecked Sendable {
 
     private let lock = NSLock()
     private var customHeaders: [String: String] = [:]
+    private var headerOrigin: MPVHTTPOrigin?
     private var isLiveStream: Bool = false
 #if NUVIO_MPV_MEMORY_WATCHDOG && os(tvOS)
     private let memoryDiagnosticLock = NSLock()
@@ -58,16 +74,19 @@ final class MPVStreamProtocolBridge: @unchecked Sendable {
     }
 #endif
 
-    func setHTTPHeaders(_ headers: [String: String], isLiveStream: Bool = false) {
+    func setHTTPHeaders(_ headers: [String: String], sourceURL: URL?, isLiveStream: Bool = false) {
         lock.lock()
         customHeaders = headers
+        headerOrigin = MPVHTTPOrigin(sourceURL)
         self.isLiveStream = isLiveStream
         lock.unlock()
     }
 
-    func currentConfiguration() -> (headers: [String: String], isLiveStream: Bool) {
+    /// The stored headers were supplied for the source: a URL on another origin opens without them.
+    func configuration(for url: URL) -> (headers: [String: String], isLiveStream: Bool) {
         lock.lock()
         defer { lock.unlock() }
+        guard let headerOrigin, MPVHTTPOrigin(url) == headerOrigin else { return ([:], isLiveStream) }
         return (customHeaders, isLiveStream)
     }
 
@@ -87,7 +106,7 @@ final class MPVStreamProtocolBridge: @unchecked Sendable {
             guard let url = URL(string: uri) else { return MPV_ERROR_LOADING_FAILED.rawValue }
 
             let bridge = MPVStreamProtocolBridge.shared
-            let config = bridge.currentConfiguration()
+            let config = bridge.configuration(for: url)
 
             guard let session = MPVStreamSession(url: url, headers: config.headers, isLiveStream: config.isLiveStream) else {
                 return MPV_ERROR_LOADING_FAILED.rawValue
