@@ -10768,6 +10768,12 @@ class PlayerViewModel: ObservableObject {
         #endif
         // The periodic save of a title still playing writes quietly: see `ProgressAnnouncements`.
         let isQuietHeartbeat = isPeriodicHeartbeat && !force && !completesPlayback
+        // Past the completion boundary the periodic save has nothing new to record once the
+        // ledger row is complete. Seeking back makes the row resumable again, so the next
+        // crossing is recorded.
+        let completionIsSaved = completesPlayback && isPeriodicHeartbeat && !force
+            && WatchProgressLedger.record(contentId: activeMeta.id, season: season, episode: episode)
+                .map(WatchProgressLedger.isComplete) == true
         if isQuietHeartbeat { ProgressAnnouncements.beginHolding() }
         if !completesPlayback && !usesWatchPartySharedSource {
             LastPlaybackStreamStore.save(
@@ -10789,7 +10795,7 @@ class PlayerViewModel: ObservableObject {
                 profileId: WatchedStore.activeProfileId
             )
         }
-        if shouldSaveNuvioSyncProgress {
+        if shouldSaveNuvioSyncProgress, !completionIsSaved {
             if completesPlayback {
                 // Record completion, not the raw position. An ending marker fires
                 // during the credits — well before the 90% the ledger needs to call
