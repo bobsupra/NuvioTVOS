@@ -145,6 +145,7 @@ struct CalendarItem: Codable, Hashable, Identifiable, Sendable {
 enum CalendarTimeSource: String, Codable, Hashable, Sendable {
     case anilist
     case tvmaze
+    case simkl
 }
 
 enum CalendarReleaseKind: String, Codable, Hashable, Sendable {
@@ -181,7 +182,7 @@ struct CalendarEntry: Codable, Hashable, Identifiable, Sendable {
     /// Japanese anime, eligible for broadcast times from AniList.
     var isAnime: Bool = false
     /// Exact broadcast time when known (anime from AniList, other series
-    /// from TVmaze).
+    /// from TVmaze, what neither has from Simkl).
     var airTime: Date?
     /// Where `airTime` came from, to credit it.
     var airTimeSource: CalendarTimeSource?

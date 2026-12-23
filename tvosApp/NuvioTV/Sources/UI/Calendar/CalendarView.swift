@@ -364,14 +364,16 @@ final class CalendarViewModel: ObservableObject {
         scheduleSourceRefresh(force: true)
     }
 
-    /// Exact broadcast times for regular series (TVmaze), added once the
+    /// Exact broadcast times for regular series (TVmaze), then for what is
+    /// left without one (Simkl, with the viewer's client ID), added once the
     /// calendar is already on screen, a few shows at a time on the first
     /// run; a newer load discards them.
     private func addAirTimes(to result: CalendarResult, generation: Int) {
         airTimesTask?.cancel()
-        guard CalendarOptions.tvmazeTimes(), result.allEntries.contains(where: CalendarTvmazeTimes.isEligible) else {
-            return
-        }
+        guard CalendarOptions.tvmazeTimes() else { return }
+        let simklClientID = SimklConfig.clientID
+        guard result.allEntries.contains(where: CalendarTvmazeTimes.isEligible)
+            || !simklClientID.isEmpty && result.allEntries.contains(where: CalendarSimklTimes.isEligible) else { return }
         var ids: [Int: CalendarTvmazeTimes.ShowIds] = [:]
         let followedItems = result.manualFollowItems.merging(result.automaticFollowItems) { first, _ in first }
         for (key, item) in followedItems where item.kind == .series {
@@ -382,7 +384,7 @@ final class CalendarViewModel: ObservableObject {
         }
         let client = CalendarLibrarySource.makeClient()
         airTimesTask = Task { [weak self] in
-            let entries = await CalendarTvmazeTimes().apply(
+            var entries = await CalendarTvmazeTimes().apply(
                 to: result.allEntries,
                 ids: ids,
                 externalIds: { tmdb in
@@ -395,6 +397,12 @@ final class CalendarViewModel: ObservableObject {
                     await self?.showAirTimes(partial, generation: generation)
                 }
             )
+            guard !Task.isCancelled else { return }
+            if !simklClientID.isEmpty {
+                entries = await CalendarSimklTimes(clientID: simklClientID).apply(
+                    to: entries, imdbByTmdb: ids.compactMapValues(\.imdb), today: CalendarDay(date: Date())
+                )
+            }
             guard !Task.isCancelled else { return }
             self?.showAirTimes(entries, generation: generation, isFinal: true)
         }
@@ -449,7 +457,7 @@ final class CalendarViewModel: ObservableObject {
             TmdbDetailsService.currentApiKey ?? "",
             TmdbDetailsService.preferredLanguage,
             String(TraktSettingsStore.continueWatchingDaysCap),
-            CalendarOptions.tvmazeTimes() ? "tvmaze" : "",
+            CalendarOptions.tvmazeTimes() ? (SimklConfig.isConfigured ? "tvmaze+simkl" : "tvmaze") : "",
             CalendarOptions.aniListSignature(),
         ].joined(separator: "|")
     }
@@ -1035,7 +1043,7 @@ struct CalendarView: View {
             checkAvailability.toggle()
         }
         Button(CalendarFormat.option(
-            L10n.string("calendar_option_tvmaze", fallback: "Exact air times (TVmaze)"), isOn: tvmazeTimes
+            CalendarFormat.airTimesOption(withSimkl: SimklConfig.isConfigured), isOn: tvmazeTimes
         )) {
             tvmazeTimes.toggle()
             model.airTimesChanged(enabled: tvmazeTimes)
@@ -1463,9 +1471,9 @@ private struct CalendarDayPanel: View {
         result.days.filter { $0.date.isSameMonth(as: month) }
     }
 
-    /// TVmaze's data has to be credited where its times are shown.
-    private var showsTvmazeTimes: Bool {
-        sections.contains { $0.entries.contains { $0.airTimeSource == .tvmaze } }
+    /// TVmaze and Simkl have to be credited where their times are shown.
+    private var airTimesCredit: String? {
+        CalendarFormat.airTimesCredit(for: Set(sections.flatMap { $0.entries.compactMap(\.airTimeSource) }))
     }
 
     /// The section to bring into view: the selected day, or the next day
@@ -1517,8 +1525,8 @@ private struct CalendarDayPanel: View {
                         )
                         .id(section.id)
                     }
-                    if showsTvmazeTimes {
-                        Text(L10n.string("calendar_tvmaze_credit", fallback: "Series air times: TVmaze (CC BY-SA)"))
+                    if let airTimesCredit {
+                        Text(airTimesCredit)
                             .font(.system(size: 17))
                             .foregroundColor(.white.opacity(0.5))
                             .padding(.top, 6)
@@ -1753,6 +1761,27 @@ enum CalendarFormat {
         if count <= capacity { return (count, 0) }
         let shown = capacity - 1
         return (shown, count - shown)
+    }
+
+    private static let tvmazeCredit = "TVmaze (CC BY-SA)"
+    private static let simklCredit = "Simkl (simkl.com)"
+
+    /// "Series air times: TVmaze (CC BY-SA), Simkl (simkl.com)", with those
+    /// of the two whose times are shown; nil with neither.
+    static func airTimesCredit(for sources: Set<CalendarTimeSource>) -> String? {
+        let names = [
+            sources.contains(.tvmaze) ? tvmazeCredit : nil,
+            sources.contains(.simkl) ? simklCredit : nil,
+        ].compactMap { $0 }
+        guard !names.isEmpty else { return nil }
+        return L10n.string("calendar_tvmaze_credit", fallback: "Series air times: TVmaze (CC BY-SA)")
+            .replacingOccurrences(of: tvmazeCredit, with: names.joined(separator: ", "))
+    }
+
+    /// "Exact air times (TVmaze)", with Simkl too once it has a client ID.
+    static func airTimesOption(withSimkl: Bool) -> String {
+        let title = L10n.string("calendar_option_tvmaze", fallback: "Exact air times (TVmaze)")
+        return withSimkl ? title.replacingOccurrences(of: "TVmaze", with: "TVmaze, Simkl") : title
     }
 
     static func entryCount(_ count: Int) -> String {

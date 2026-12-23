@@ -138,17 +138,19 @@ struct CalendarAnimeTimes: Sendable {
     /// preferring the same episode number, then the closer day. An episode
     /// with none takes the airing of its own number up to
     /// `numberTolerance` days away: TMDB's date is wrong then.
-    static func match(_ entries: [CalendarEntry], airings: [Int: [Airing]], timeZone: TimeZone) -> [CalendarEntry] {
+    static func match(
+        _ entries: [CalendarEntry], airings: [Int: [Airing]], timeZone: TimeZone, source: CalendarTimeSource = .anilist
+    ) -> [CalendarEntry] {
         var used = Set<Airing>()
         var result = entries
         func take(_ airing: Airing, for index: Int) {
             used.insert(airing)
             result[index].date = CalendarDay(date: airing.at, timeZone: timeZone)
             result[index].airTime = airing.at
-            result[index].airTimeSource = .anilist
+            result[index].airTimeSource = source
         }
         let order = result.indices
-            .filter { result[$0].isAnime && airings[result[$0].tmdbId] != nil }
+            .filter { result[$0].isAnime && result[$0].airTime == nil && airings[result[$0].tmdbId] != nil }
             .sorted { (result[$0].date, result[$0].episodeNumber ?? 0) < (result[$1].date, result[$1].episodeNumber ?? 0) }
         for index in order {
             let entry = result[index]

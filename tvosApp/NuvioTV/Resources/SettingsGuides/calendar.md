@@ -21,7 +21,7 @@ The calendar only reads: it never changes your follows on trackers, your watched
 In the calendar's header; kept per profile:
 - **Hide spoilers**: hides the name and picture of episodes you haven't watched.
 - **Check availability**: for things already out (not cinema releases), looks in your own libraries (network share, Jellyfin, Emby, Plex) and asks your stream add-ons, then your plugins, whether they have them, so the day shows **Available** (or **Watched**, **Checking…**).
-- **Exact air times (TVmaze)**: moves episodes of regular series to the local day they air and adds the broadcast time. TMDB only has the date in the show's own country, so an evening US episode would otherwise land a day early in Europe. Streaming drops without a set time keep TMDB's date. Credited as "Series air times: TVmaze (CC BY-SA)".
+- **Exact air times (TVmaze)**: moves episodes of regular series to the local day they air and adds the broadcast time. TMDB only has the date in the show's own country, so an evening US episode would otherwise land a day early in Europe. Streaming drops TVmaze has no time for keep TMDB's date. With a [Simkl Client ID](setting:tvos_settings_simkl_client_id_title) set (Settings › Integrations › Simkl; no sign-in needed), Simkl's public calendar adds the times TVmaze and AniList don't have, mostly for streaming services, from last month to a month ahead. Both are credited under the list of days.
 - **Anime from AniList** (only with AniList switched on in Settings): anime straight from AniList's broadcast schedule, with AniList's titles, covers, episode numbers and exact times. It adds the anime you follow through AniList (your Watching list, and the titles Nuvio follows) with their later seasons.
 - **Premieres from Planning** (with Anime from AniList): the first episodes of the anime on your AniList Planning list too.
 
@@ -51,6 +51,6 @@ Settings › Layout & Discovery › Calendar › [Today Row](setting:settings_ca
 - **"No followed titles air this month"**: nothing you follow comes out this month. Add titles with Add to calendar, or check the next month.
 - **"%d not shown"**: some followed titles couldn't be placed. Choose it to see **Not shown in the calendar** with the reason, such as **No TMDB match** (the title has no id TMDB knows).
 - **"The calendar couldn't reach TMDB"**: there's no internet connection, or TMDB is down. With a calendar loaded before, that one stays on screen; a title TMDB didn't answer for keeps its last known dates and is asked again after a few minutes.
-- **An episode is a day off**: turn on **Exact air times (TVmaze)**. A streaming drop without a broadcast time keeps TMDB's date.
+- **An episode is a day off**: turn on **Exact air times**. A streaming drop without a broadcast time keeps TMDB's date; a Simkl Client ID adds many of them.
 - **Anime missing**: turn on **Anime from AniList** (needs AniList connected), or add it from **Anime this season**.
 - **A movie I added doesn't show**: movies appear on their release dates (cinema, digital, disc) for your region; one with no date in TMDB has nothing to show yet.

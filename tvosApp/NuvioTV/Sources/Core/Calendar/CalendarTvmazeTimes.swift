@@ -121,7 +121,9 @@ struct CalendarTvmazeTimes: Sendable {
     /// show gets the date's airing when that is alone too; otherwise (a
     /// double episode TVmaze lists once, say) the entries keep TMDB's date,
     /// so they don't end up split over two days.
-    static func match(_ entries: [CalendarEntry], airings: [Int: [Airing]], timeZone: TimeZone) -> [CalendarEntry] {
+    static func match(
+        _ entries: [CalendarEntry], airings: [Int: [Airing]], timeZone: TimeZone, source: CalendarTimeSource = .tvmaze
+    ) -> [CalendarEntry] {
         var used = Set<Airing>()
         var result = entries
         // Numbered matches first, so a date-only match can't take their airing.
@@ -137,7 +139,7 @@ struct CalendarTvmazeTimes: Sendable {
             }
             if let numbered {
                 used.insert(numbered)
-                place(&result[index], at: numbered, timeZone: timeZone)
+                place(&result[index], at: numbered, timeZone: timeZone, source: source)
             } else {
                 unmatched.append(index)
             }
@@ -152,16 +154,18 @@ struct CalendarTvmazeTimes: Sendable {
             let sameDay = (airings[entry.tmdbId] ?? []).filter { $0.airdate == entry.date.iso && !used.contains($0) }
             guard sameDay.count == 1, let only = sameDay.first else { continue }
             used.insert(only)
-            place(&result[index], at: only, timeZone: timeZone)
+            place(&result[index], at: only, timeZone: timeZone, source: source)
         }
         return result
     }
 
-    private static func place(_ entry: inout CalendarEntry, at airing: Airing, timeZone: TimeZone) {
+    private static func place(
+        _ entry: inout CalendarEntry, at airing: Airing, timeZone: TimeZone, source: CalendarTimeSource
+    ) {
         guard let at = airing.at else { return }
         entry.date = CalendarDay(date: at, timeZone: timeZone)
         entry.airTime = at
-        entry.airTimeSource = .tvmaze
+        entry.airTimeSource = source
     }
 
     // MARK: - Shows

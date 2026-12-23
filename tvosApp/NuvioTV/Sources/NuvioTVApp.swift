@@ -20114,6 +20114,7 @@ enum AppCacheManager {
         await TmdbDetailsService.clearCache()
         await CalendarSnapshotStore.shared.clear()
         await CalendarTvmazeCache.shared.clear()
+        await CalendarSimklCache.shared.clear()
 
         // 4. Notify Home to reset loaded rows and reload
         NotificationCenter.default.post(name: didClearCacheNotification, object: nil)
