@@ -121,6 +121,8 @@ enum CalendarBuilder {
 
     // MARK: Movies
 
+    static let fallbackRegion = "US"
+
     /// Release-date types the calendar shows, with the label they map to.
     static let movieReleaseTypes: [Int: CalendarReleaseKind] = [3: .theatrical, 4: .digital, 5: .physical]
 
@@ -133,7 +135,7 @@ enum CalendarBuilder {
         item: CalendarItem,
         details: CalendarTmdb.MovieDetails,
         region: String,
-        fallbackRegion: String = "US",
+        fallbackRegion: String = CalendarBuilder.fallbackRegion,
         first: CalendarDay,
         last: CalendarDay
     ) -> [CalendarEntry] {

@@ -38,9 +38,11 @@ struct CalendarService: Sendable {
     var animeTimes: CalendarAnimeTimes?
     /// Anime straight from AniList (calendar option); nil leaves AniList titles to TMDB.
     var aniList: CalendarAniList?
+    /// TMDB's last answers; nil asks for every title.
+    var titles: CalendarTitleCache?
 
     init(client: CalendarTmdb.Client, maxConcurrent: Int = 6, region: String,
-         animeTimes: CalendarAnimeTimes? = nil, aniList: CalendarAniList? = nil,
+         animeTimes: CalendarAnimeTimes? = nil, aniList: CalendarAniList? = nil, titles: CalendarTitleCache? = nil,
          resolveTmdbId: @escaping IdResolver) {
         self.client = client
         self.resolveTmdbId = resolveTmdbId
@@ -48,6 +50,7 @@ struct CalendarService: Sendable {
         self.region = region
         self.animeTimes = animeTimes
         self.aniList = aniList
+        self.titles = titles
     }
 
     enum Outcome: Sendable {
@@ -59,13 +62,16 @@ struct CalendarService: Sendable {
         case authFailure
     }
 
+    /// - Parameter refreshAll: asks TMDB for every title, also those asked for
+    ///   a moment ago (the Refresh button).
     func load(
         items: [CalendarItem],
         first: CalendarDay,
         last: CalendarDay,
         manualFollowItemIDs: Set<String>? = nil,
         automaticFollowItemIDs: Set<String> = [],
-        previous: CalendarResult? = nil
+        previous: CalendarResult? = nil,
+        refreshAll: Bool = false
     ) async throws -> CalendarResult {
         guard !client.apiKey.isEmpty else { throw CalendarLoadError.tmdbNotConfigured }
 
@@ -84,8 +90,11 @@ struct CalendarService: Sendable {
         // 1. Resolve ids, then drop duplicates (the same title saved twice
         //    under different ids).
         let lastKnown = LastCalendar(previous, first: first, last: last)
-        let resolutions = await concurrentMap(items) { item in
-            (item, await resolveTmdbId(item) ?? lastKnown.tmdbIDs[item.sourceIdentityKey])
+        let resolutions = await concurrentMap(items) { item -> (CalendarItem, Int?) in
+            let known = lastKnown.tmdbIDs[item.sourceIdentityKey]
+            // An id doesn't change; looking it up is a request for IMDb ones.
+            if titles != nil, !refreshAll, let known { return (item, known) }
+            return (item, await resolveTmdbId(item) ?? known)
         }
 
         var skipped: [CalendarSkippedItem] = []
@@ -120,9 +129,11 @@ struct CalendarService: Sendable {
         let connection = CalendarConnection()
         let outcomes = await concurrentMap(targets) { target in
             (target, await fetch(
-                item: target.item, tmdbId: target.tmdbId, first: first, last: last, connection: connection
+                item: target.item, tmdbId: target.tmdbId, first: first, last: last, connection: connection,
+                refresh: refreshAll
             ))
         }
+        await titles?.flush()
         // An id TMDB didn't resolve looks the same as no connection: when
         // nothing at all was answered, ask whether TMDB is there.
         let nothingAnswered = outcomes.allSatisfy { if case .unanswered = $0.1 { return true } else { return false } }
@@ -181,7 +192,10 @@ struct CalendarService: Sendable {
             }
             entries = await animeTimes.apply(
                 to: entries, imdbByTmdb: imdbByTmdb, first: first, last: last,
-                tvdbID: { [client] tmdb in try? await client.externalIds(tmdbId: tmdb, kind: .series).tvdbId },
+                tvdbID: { [client, titles] tmdb in
+                    if let known = await titles?.externalIds(tmdbShow: tmdb) { return known.tvdbId }
+                    return try? await client.externalIds(tmdbId: tmdb, kind: .series).tvdbId
+                },
                 previous: lastKnown.byID
             )
         }
@@ -270,8 +284,15 @@ struct CalendarService: Sendable {
     }
 
     func fetch(
-        item: CalendarItem, tmdbId: Int, first: CalendarDay, last: CalendarDay, connection: CalendarConnection? = nil
+        item: CalendarItem, tmdbId: Int, first: CalendarDay, last: CalendarDay, connection: CalendarConnection? = nil,
+        refresh: Bool = true
     ) async -> Outcome {
+        let key = "\(item.kind.rawValue):\(tmdbId)"
+        if !refresh, let title = await titles?.title(
+            key, language: client.language, region: region, first: first, last: last
+        ), let outcome = outcome(of: title, item: item, tmdbId: tmdbId, first: first, last: last) {
+            return outcome
+        }
         if let connection, await connection.isDown { return .unanswered(Self.describe(URLError(.cannotConnectToHost))) }
         do {
             let outcome = try await request(item: item, tmdbId: tmdbId, first: first, last: last)
@@ -280,27 +301,23 @@ struct CalendarService: Sendable {
         } catch {
             await connection?.note(error)
             if Self.isAuthError(error) { return .authFailure }
+            if error as? CalendarTmdbError == .notFound { await titles?.remove(key) }
             let reason = Self.describe(error)
             return CalendarTmdbError.isMissingAnswer(error) ? .unanswered(reason) : .skipped(.failed(reason))
         }
     }
 
     private func request(item: CalendarItem, tmdbId: Int, first: CalendarDay, last: CalendarDay) async throws -> Outcome {
+        var title = CalendarTitleCache.Title()
+        var missingSeasons = Set<Int>()
         switch item.kind {
         case .series:
             let details = try await client.tvDetails(tmdbId)
-            let resolvedItem = self.item(
-                filling: item,
-                tmdbId: tmdbId,
-                name: details.readableName ?? details.name,
-                posterPath: details.posterPath
-            )
-            let seasons = CalendarBuilder.seasonsToFetch(for: details, first: first, last: last)
-            var episodes: [CalendarTmdb.Episode] = []
-            var missingSeasons = Set<Int>()
-            for number in seasons {
+            title.show = details
+            for number in CalendarBuilder.seasonsToFetch(for: details, first: first, last: last) {
+                title.seasons.insert(number)
                 do {
-                    episodes += try await client.season(tmdbId, number: number).episodes ?? []
+                    title.episodes += try await client.season(tmdbId, number: number).episodes ?? []
                 } catch {
                     if Self.isAuthError(error) { return .authFailure }
                     if CalendarTmdbError.isMissingAnswer(error) { missingSeasons.insert(number) }
@@ -308,24 +325,45 @@ struct CalendarService: Sendable {
                     // fall back to the episodes the show page names.
                     for known in [details.lastEpisodeToAir, details.nextEpisodeToAir].compactMap({ $0 })
                     where known.seasonNumber == number {
-                        episodes.append(known)
+                        title.episodes.append(known)
                     }
                 }
             }
+        case .movie:
+            title.movie = try await client.movieDetails(tmdbId)
+        }
+        // Incomplete, it is asked for again next time.
+        if missingSeasons.isEmpty {
+            await titles?.set(
+                "\(item.kind.rawValue):\(tmdbId)", title, language: client.language, region: region, first: first
+            )
+        }
+        return outcome(of: title, item: item, tmdbId: tmdbId, first: first, last: last, missingSeasons: missingSeasons)
+            ?? .skipped(.failed(Self.describe(CalendarTmdbError.decoding)))
+    }
+
+    /// nil when `title` is not of the item's kind.
+    private func outcome(
+        of title: CalendarTitleCache.Title, item: CalendarItem, tmdbId: Int, first: CalendarDay, last: CalendarDay,
+        missingSeasons: Set<Int> = []
+    ) -> Outcome? {
+        switch item.kind {
+        case .series:
+            guard let details = title.show else { return nil }
+            let resolvedItem = self.item(
+                filling: item, tmdbId: tmdbId, name: details.readableName ?? details.name, posterPath: details.posterPath
+            )
             return .entries(
                 CalendarBuilder.episodeEntries(
-                    item: resolvedItem, details: details, episodes: episodes, first: first, last: last
+                    item: resolvedItem, details: details, episodes: title.episodes, first: first, last: last
                 ),
                 resolvedItem: resolvedItem,
                 missingSeasons: missingSeasons
             )
         case .movie:
-            let details = try await client.movieDetails(tmdbId)
+            guard let details = title.movie else { return nil }
             let resolvedItem = self.item(
-                filling: item,
-                tmdbId: tmdbId,
-                name: details.title,
-                posterPath: details.posterPath
+                filling: item, tmdbId: tmdbId, name: details.title, posterPath: details.posterPath
             )
             return .entries(
                 CalendarBuilder.movieEntries(

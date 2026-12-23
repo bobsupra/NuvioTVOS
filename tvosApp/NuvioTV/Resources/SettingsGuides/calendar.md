@@ -12,7 +12,7 @@ The calendar needs TMDB: turn on [Enable TMDB](setting:settings_tmdb_enable) and
 The calendar only reads: it never changes your follows on trackers, your watched state or sync.
 
 ## Using it
-- **Previous month** / **Next month**, **Today** jumps back. **Refresh** loads again ("Updated …" says when it last did).
+- **Previous month** / **Next month**, **Today** jumps back. **Refresh** loads everything again ("Updated …" says when the calendar last did). By itself the calendar asks TMDB only for titles that may have changed: shows with an episode around these days every few hours, others once a day, ended shows and older movies once a week.
 - A day shows its posters; choose it to see what comes out that day: the episode (Episode 5, "S2E5"), its broadcast time, and whether it's a **Series premiere**, **Season premiere**, **Mid-season finale** or **Season finale**. Movies show their release kind: **In theaters**, **Digital release** or **Blu-ray / DVD** (dates for your Apple TV's region; a digital or disc date it doesn't have comes from the US).
 - Choose an entry to open the title (an AniList entry opens the AniList title, where your progress is).
 - The filter in the header: **Everything**, **Premieres & finales**, **Series**, **Anime**, **Movies**.

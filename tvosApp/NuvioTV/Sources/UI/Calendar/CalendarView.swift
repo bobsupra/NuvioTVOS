@@ -108,7 +108,9 @@ final class CalendarViewModel: ObservableObject {
         return result
     }
 
-    func load() {
+    /// - Parameter refreshAll: the viewer asked for new data; otherwise TMDB
+    ///   is asked only for titles that may have changed (`CalendarTitleCache`).
+    func load(refreshAll: Bool = false) {
         restoreTask?.cancel()
         restoreTask = nil
         loadAfterRestore = nil
@@ -189,7 +191,8 @@ final class CalendarViewModel: ObservableObject {
                         last: period.last,
                         manualFollowItemIDs: sources.manualFollowItemIDs,
                         automaticFollowItemIDs: sources.automaticFollowItemIDs,
-                        previous: previous
+                        previous: previous,
+                        refreshAll: refreshAll
                     )
                 }
                 guard let self, !Task.isCancelled, self.loadGeneration == generation else { return }
@@ -388,7 +391,9 @@ final class CalendarViewModel: ObservableObject {
                 to: result.allEntries,
                 ids: ids,
                 externalIds: { tmdb in
-                    guard let external = try? await client.externalIds(tmdbId: tmdb, kind: .series) else { return nil }
+                    var external = await CalendarTitleCache.shared.externalIds(tmdbShow: tmdb)
+                    if external == nil { external = try? await client.externalIds(tmdbId: tmdb, kind: .series) }
+                    guard let external else { return nil }
                     return CalendarTvmazeTimes.ShowIds(imdb: external.validImdbId, tvdb: external.tvdbId)
                 },
                 first: result.firstDay,
@@ -1012,7 +1017,7 @@ struct CalendarView: View {
             }
 
             Button {
-                model.load()
+                model.load(refreshAll: true)
             } label: {
                 // The calendar stays on screen while a newer one loads.
                 Image(systemName: model.isRefreshing ? "hourglass" : "arrow.clockwise")

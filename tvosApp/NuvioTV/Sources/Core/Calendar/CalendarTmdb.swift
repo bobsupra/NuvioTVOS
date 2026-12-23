@@ -122,7 +122,7 @@ enum CalendarTmdb {
         return URL(string: imageBase + size + path)
     }
 
-    struct Episode: Decodable, Hashable, Sendable {
+    struct Episode: Codable, Hashable, Sendable {
         let airDate: String?
         let episodeNumber: Int?
         let seasonNumber: Int?
@@ -152,7 +152,7 @@ enum CalendarTmdb {
         }
     }
 
-    struct SeasonSummary: Decodable, Hashable, Sendable {
+    struct SeasonSummary: Codable, Hashable, Sendable {
         let seasonNumber: Int?
         let airDate: String?
 
@@ -167,7 +167,7 @@ enum CalendarTmdb {
         }
     }
 
-    struct TvDetails: Decodable, Hashable, Sendable {
+    struct TvDetails: Codable, Hashable, Sendable {
         let id: Int
         let name: String?
         let posterPath: String?
@@ -178,12 +178,15 @@ enum CalendarTmdb {
         let genres: [Genre]?
         let originCountry: [String]?
         let translations: Translations?
+        /// "Returning Series", "Ended", "Canceled"…
+        let status: String?
+        let externalIds: ExternalIds?
 
-        struct Genre: Decodable, Hashable, Sendable { let id: Int }
+        struct Genre: Codable, Hashable, Sendable { let id: Int }
 
-        struct Translations: Decodable, Hashable, Sendable {
-            struct Item: Decodable, Hashable, Sendable {
-                struct Payload: Decodable, Hashable, Sendable { let name: String? }
+        struct Translations: Codable, Hashable, Sendable {
+            struct Item: Codable, Hashable, Sendable {
+                struct Payload: Codable, Hashable, Sendable { let name: String? }
                 let language: String?
                 let data: Payload?
                 enum CodingKeys: String, CodingKey {
@@ -195,12 +198,13 @@ enum CalendarTmdb {
         }
 
         enum CodingKeys: String, CodingKey {
-            case id, name, seasons, genres, translations
+            case id, name, seasons, genres, translations, status
             case posterPath = "poster_path"
             case backdropPath = "backdrop_path"
             case nextEpisodeToAir = "next_episode_to_air"
             case lastEpisodeToAir = "last_episode_to_air"
             case originCountry = "origin_country"
+            case externalIds = "external_ids"
         }
 
         /// A name the viewer can read: the localized one, or English when
@@ -217,7 +221,8 @@ enum CalendarTmdb {
         init(id: Int, name: String?, posterPath: String? = nil, backdropPath: String? = nil,
              nextEpisodeToAir: Episode? = nil,
              lastEpisodeToAir: Episode? = nil, seasons: [SeasonSummary]? = nil,
-             genres: [Genre]? = nil, originCountry: [String]? = nil, translations: Translations? = nil) {
+             genres: [Genre]? = nil, originCountry: [String]? = nil, translations: Translations? = nil,
+             status: String? = nil, externalIds: ExternalIds? = nil) {
             self.id = id
             self.name = name
             self.posterPath = posterPath
@@ -228,6 +233,19 @@ enum CalendarTmdb {
             self.genres = genres
             self.originCountry = originCountry
             self.translations = translations
+            self.status = status
+            self.externalIds = externalIds
+        }
+
+        /// Without the names in every other language.
+        var trimmed: TvDetails {
+            TvDetails(
+                id: id, name: name, posterPath: posterPath, backdropPath: backdropPath,
+                nextEpisodeToAir: nextEpisodeToAir, lastEpisodeToAir: lastEpisodeToAir, seasons: seasons,
+                genres: genres, originCountry: originCountry,
+                translations: Translations(translations: translations?.translations?.filter { $0.language == "en" }),
+                status: status, externalIds: externalIds
+            )
         }
 
         /// Japanese animation: TMDB dates these by the Japanese broadcast day.
@@ -236,11 +254,11 @@ enum CalendarTmdb {
         }
     }
 
-    struct SeasonDetails: Decodable, Hashable, Sendable {
+    struct SeasonDetails: Codable, Hashable, Sendable {
         let episodes: [Episode]?
     }
 
-    struct ReleaseDate: Decodable, Hashable, Sendable {
+    struct ReleaseDate: Codable, Hashable, Sendable {
         let releaseDate: String?
         /// 1 premiere, 2 limited theatrical, 3 theatrical, 4 digital, 5 physical, 6 TV.
         let type: Int?
@@ -256,7 +274,7 @@ enum CalendarTmdb {
         }
     }
 
-    struct CountryReleases: Decodable, Hashable, Sendable {
+    struct CountryReleases: Codable, Hashable, Sendable {
         let country: String?
         let releaseDates: [ReleaseDate]?
 
@@ -271,7 +289,7 @@ enum CalendarTmdb {
         }
     }
 
-    struct MovieDetails: Decodable, Hashable, Sendable {
+    struct MovieDetails: Codable, Hashable, Sendable {
         let id: Int
         let title: String?
         let posterPath: String?
@@ -280,7 +298,7 @@ enum CalendarTmdb {
         let overview: String?
         let releaseDates: ReleaseDatesContainer?
 
-        struct ReleaseDatesContainer: Decodable, Hashable, Sendable {
+        struct ReleaseDatesContainer: Codable, Hashable, Sendable {
             let results: [CountryReleases]?
         }
 
@@ -301,6 +319,15 @@ enum CalendarTmdb {
             self.releaseDate = releaseDate
             self.overview = overview
             self.releaseDates = countries.map { ReleaseDatesContainer(results: $0) }
+        }
+
+        /// With the dates of these countries only.
+        func trimmed(to countries: Set<String>) -> MovieDetails {
+            MovieDetails(
+                id: id, title: title, posterPath: posterPath, backdropPath: backdropPath,
+                releaseDate: releaseDate, overview: overview,
+                countries: releaseDates?.results?.filter { countries.contains($0.country?.uppercased() ?? "") }
+            )
         }
     }
 
@@ -340,7 +367,7 @@ enum CalendarTmdb {
         enum CodingKeys: String, CodingKey { case tvResults = "tv_results" }
     }
 
-    struct ExternalIds: Decodable, Sendable {
+    struct ExternalIds: Codable, Hashable, Sendable {
         let imdbId: String?
         let tvdbId: Int?
         enum CodingKeys: String, CodingKey {
@@ -386,8 +413,9 @@ enum CalendarTmdb {
         }
 
         func tvDetails(_ id: Int) async throws -> TvDetails {
-            // Translations ride along so CJK fallback names can be swapped for English.
-            try await get("tv/\(id)", query: ["append_to_response": "translations"])
+            // Translations ride along so CJK fallback names can be swapped for English,
+            // the other ids for the services that know the show by those.
+            try await get("tv/\(id)", query: ["append_to_response": "translations,external_ids"])
         }
 
         func season(_ tvId: Int, number: Int) async throws -> SeasonDetails {
