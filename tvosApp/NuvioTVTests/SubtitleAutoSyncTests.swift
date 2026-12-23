@@ -80,6 +80,60 @@ final class SubtitleAutoSyncTests: XCTestCase {
         XCTAssertTrue(retimed.contains("مرحبا بكم في هذا الفيلم الرائع"))
     }
 
+    private static func codePage(_ encoding: CFStringEncodings) -> String.Encoding {
+        String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(encoding.rawValue)))
+    }
+
+    /// A subtitle in a legacy code page reads back unchanged for each way add-ons name its language.
+    private func assertLegacyText(
+        _ words: String, in encoding: String.Encoding, languages: [String], line: UInt = #line
+    ) throws {
+        let text = "1\n00:00:01,000 --> 00:00:02,000\n\(words)\n"
+        let legacy = try XCTUnwrap(text.data(using: encoding), line: line)
+        XCTAssertNil(String(data: legacy, encoding: .utf8), "not valid UTF-8, so legacy decoding is exercised", line: line)
+        for language in languages {
+            XCTAssertEqual(SubtitleTiming.decodeText(legacy, language: language), text, language, line: line)
+        }
+    }
+
+    func testFrenchTextInWindows1252() throws {
+        try assertLegacyText("Très bien, garçon, à bientôt", in: .windowsCP1252,
+                             languages: ["fre", "fr", "French", "fr-CA", "French (Canada)"])
+    }
+
+    func testRussianTextInWindows1251() throws {
+        try assertLegacyText("Привет, как дела? Всё хорошо, спасибо.", in: .windowsCP1251,
+                             languages: ["rus", "ru", "Russian"])
+    }
+
+    func testGreekTextInWindows1253() throws {
+        try assertLegacyText("Καλησπέρα, τι κάνεις; Όλα καλά, ευχαριστώ.", in: .windowsCP1253,
+                             languages: ["gre", "ell", "el", "Greek"])
+    }
+
+    func testTurkishTextInWindows1254() throws {
+        try assertLegacyText("Günaydın, nasılsın? Çok teşekkür ederim, iyiyim.", in: .windowsCP1254,
+                             languages: ["tur", "tr", "Turkish"])
+    }
+
+    func testHebrewTextInWindows1255() throws {
+        try assertLegacyText("שלום, מה שלומך היום? הכול בסדר, תודה רבה.", in: Self.codePage(.windowsHebrew),
+                             languages: ["heb", "he", "Hebrew"])
+    }
+
+    func testLithuanianTextInWindows1257() throws {
+        try assertLegacyText("Ačiū, viskas gerai. Žiūrėk į mane.", in: Self.codePage(.windowsBalticRim),
+                             languages: ["lit", "lt", "Lithuanian"])
+    }
+
+    func testLanguageHintLeavesUnicodeAndWindows1250Alone() throws {
+        let text = "1\n00:00:01,000 --> 00:00:02,000\nŽluťoučký kůň\n"
+        XCTAssertEqual(SubtitleTiming.decodeText(Data(text.utf8), language: "fre"), text)
+        XCTAssertEqual(SubtitleTiming.decodeText(try XCTUnwrap(text.data(using: .utf16)), language: "rus"), text)
+        try assertLegacyText("Žluťoučký kůň", in: .windowsCP1250, languages: ["cze", "Czech", "Unknown", ""])
+        try assertLegacyText("Dziękuję bardzo, wszystko w porządku.", in: .windowsCP1250, languages: ["pol", "Unknown"])
+    }
+
     // MARK: Rewriting times
 
     func testRetimedSRTKeepsItsText() throws {
