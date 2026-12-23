@@ -12,6 +12,8 @@ struct IPTVHomeLiveChannelItem: Codable, Equatable, Identifiable, Sendable {
     let currentProgrammeTitle: String?
     let programmeProgress: Double?
     let isFavorite: Bool
+    /// Nil in snapshots stored before this field existed.
+    let guideKeys: [String]?
 }
 
 /// Lightweight per-profile snapshot of favorite and recently watched Live TV
@@ -204,6 +206,8 @@ final class IPTVHomeLiveSnapshotStore: @unchecked Sendable {
             } else {
                 progress = nil
             }
+            // Home only reads this channel's own source guide, so backup keys of other sources never match.
+            let sourcePrefix = IPTVPreparedLineup.guidePrefix(for: channel.sourceID)
             return IPTVHomeLiveChannelItem(
                 id: channel.id,
                 sourceID: channel.sourceID,
@@ -215,7 +219,8 @@ final class IPTVHomeLiveSnapshotStore: @unchecked Sendable {
                 streamURL: channel.streamURL?.absoluteString,
                 currentProgrammeTitle: current?.title,
                 programmeProgress: progress,
-                isFavorite: isFavorite
+                isFavorite: isFavorite,
+                guideKeys: channel.guideLookupKeys().filter { $0.hasPrefix(sourcePrefix) }
             )
         }
 
@@ -252,5 +257,17 @@ final class IPTVHomeLiveSnapshotStore: @unchecked Sendable {
         }
 
         return result
+    }
+
+    /// The item's own programmes out of its source's cached guide, which holds
+    /// every channel of that source: the player expects a single channel.
+    static func programmes(for item: IPTVHomeLiveChannelItem, in guide: [IPTVProgramme]) -> [IPTVProgramme] {
+        for key in item.guideKeys ?? [] {
+            let matching = guide.filter { $0.channelID == key }
+            if !matching.isEmpty {
+                return matching
+            }
+        }
+        return []
     }
 }
