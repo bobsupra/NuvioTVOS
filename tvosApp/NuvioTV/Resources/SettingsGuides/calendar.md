@@ -12,15 +12,17 @@ The calendar needs TMDB: turn on [Enable TMDB](setting:settings_tmdb_enable) and
 The calendar only reads: it never changes your follows on trackers, your watched state or sync.
 
 ## Using it
-The buttons above the month, from the left:
+![Calendar: the month, the chosen day's list beside it, and the buttons above, numbered as in the table](images/calendar.jpg)
+
+The buttons above the month:
 
 | Button | What it does |
 |---|---|
-| Arrows left and right | **Previous month** and **Next month**, from last month to two months ahead. |
-| Three lines in a circle | **Show in the calendar**: which titles to show, and the options below. The circle is filled while only some titles are shown. "Updated …" there says when the calendar was last loaded. |
-| Two frames with a plus | **Add to calendar**. |
-| Crossed-out eye | Titles that couldn't be placed, with the reason. It's there only when there are some. |
-| Round arrow | **Refresh**: loads everything again. It turns into an hourglass while a newer calendar loads. |
+| 1. Arrows left and right | **Previous month** and **Next month**, from last month to two months ahead. |
+| 2. Three lines in a circle | **Show in the calendar**: which titles to show, and the options below. The circle is filled while only some titles are shown. "Updated …" there says when the calendar was last loaded. |
+| 3. Two frames with a plus | **Add to calendar**. |
+| 4. Crossed-out eye | Titles that couldn't be placed, with the reason. It's there only when there are some. |
+| 5. Round arrow | **Refresh**: loads everything again. It turns into an hourglass while a newer calendar loads. |
 
 - The calendar opens on today. Move to a day and the list on the right goes to it. "+4" means four more titles: stay on the day for a moment and it grows to show more of them.
 - Select the day to go to its list, and Back to return to the month. An entry shows the episode ("S2E5" and its name), its broadcast time, and whether it's a **Series premiere**, **Season premiere**, **Mid-season finale** or **Season finale**. Movies show their release kind: **In theaters**, **Digital release** or **Blu-ray / DVD** (dates for your Apple TV's region; a digital or disc date it doesn't have comes from the US).
