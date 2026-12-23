@@ -401,7 +401,8 @@ enum VoiceNumber {
         "h": 3600, "hr": 3600, "hour": 3600, "hours": 3600,
     ]
 
-    static func value(_ word: String) -> Double? { Double(word) ?? words[word] }
+    /// `Double` reads "infinity", "nan" and "1e30" too: only what an `Int` holds is a number here.
+    static func value(_ word: String) -> Double? { Double(word).flatMap { Int(exactly: $0.rounded()) != nil ? $0 : nil } ?? words[word] }
 
     /// Seconds in "90 seconds", "1 minute 30 seconds", "five minutes", "1:30"; a bare number is seconds.
     static func seconds(_ said: [String]) -> Double? {

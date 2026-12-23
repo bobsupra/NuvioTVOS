@@ -46,6 +46,28 @@ final class VoiceCommandTests: XCTestCase {
         XCTAssertEqual(command("play it", onTitle: true), .playThis)
     }
 
+    /// `Double` reads "infinity", "nan" and "1e30" as numbers, which no season, episode or part is.
+    func testInfinityIsAWordOfTheTitle() {
+        func title(_ said: String) -> String? {
+            switch command(said) {
+            case .play(let title), .name(let title): return title.title
+            default: return nil
+            }
+        }
+        XCTAssertEqual(title("Watch the series Infinity Train"), "Infinity Train")
+        for (said, kept) in [("the series Infinity Train", "Infinity Train"), ("Demon Slayer episode Infinity Castle", "Infinity Castle"),
+                             ("play season infinity of Naruto", "infinity"), ("play part 1e30 of shrek", "1e30"), ("play part nan of shrek", "nan")] {
+            XCTAssertEqual(title(said)?.contains(kept), true, said)
+        }
+        XCTAssertEqual(title("play Fargo season twenty five episode 3"), "Fargo")
+    }
+
+    func testInfinityIsNoPlaceInAVideo() {
+        if case .player = command("go to infinity", inPlayer: true) { XCTFail("a seek to infinity") }
+        XCTAssertEqual(command("go to ninety seconds", inPlayer: true), .player(.seek(seconds: 90)))
+        guard case .name = command("season infinity", inPlayer: true) else { return XCTFail("a name") }
+    }
+
     func testWhatCanISay() {
         XCTAssertEqual(command("What can I say?"), .commands(""))
         XCTAssertEqual(command("what can I say about movies"), .commands("movies"))
