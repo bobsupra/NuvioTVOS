@@ -21207,6 +21207,12 @@ private struct LicensesAttributionsSheet: View {
             license: "CC BY-SA 4.0"
         ),
         LicenseEntry(
+            id: "simkl-calendar",
+            title: "Simkl",
+            body: "Air times of episodes AniList and TVmaze have none for, in the calendar, when Exact air times is on and a Simkl Client ID is set. Data from simkl.com.",
+            license: "Simkl API Terms"
+        ),
+        LicenseEntry(
             id: "stream-badge-marks",
             title: "Stream badge marks",
             body: "The Dolby, DTS, HDR10+ and Blu-ray Disc marks and the streaming service logos on Nuvio Badges, from Wikimedia Commons. The DTS:X mark is by CinemaLover24680, changed to a single color. The 4K Ultra HD and HEVC marks are drawn for the app. All marks are trademarks of their owners and only name a stream's format or the service it came from.",

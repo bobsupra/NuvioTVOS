@@ -30,9 +30,32 @@ enum CalendarTmdbError: Error, Equatable, Sendable {
     case notFound
     case http(Int)
     case decoding
+
+    /// Another try a moment later may work: TMDB is busy (429), has a problem
+    /// of its own (5xx), or the connection dropped. Not when there is no
+    /// connection at all.
+    static func isWorthRetrying(_ error: Error) -> Bool {
+        if case .http(let status)? = error as? CalendarTmdbError {
+            return status == 429 || (500...599).contains(status)
+        }
+        guard let network = error as? URLError else { return false }
+        return [.networkConnectionLost, .timedOut, .cannotConnectToHost, .secureConnectionFailed].contains(network.code)
+    }
+
+    /// The title is there, only the answer is missing: everything but "TMDB
+    /// has no such title" and a rejected key.
+    static func isMissingAnswer(_ error: Error) -> Bool {
+        guard let tmdb = error as? CalendarTmdbError else { return true }
+        switch tmdb {
+        case .http, .decoding: return true
+        case .notFound, .unauthorized, .missingApiKey: return false
+        }
+    }
 }
 
 enum CalendarText {
+    private static let idPrefixes = ["tmdb:", "tvdb:", "anilist:", "mal:", "kitsu:", "anidb:", "simkl:", "trakt:"]
+
     /// IDs from tracker/library records are not display titles. Prefer a
     /// resolved TMDB name over an IMDb or TMDB identifier when available.
     static func readableLibraryTitle(_ candidate: String?) -> String? {
@@ -44,7 +67,7 @@ enum CalendarText {
            imdb.dropFirst(2).allSatisfy({ $0.isNumber }) {
             return nil
         }
-        if lower.hasPrefix("tmdb:"), Int(lower.dropFirst(5)) != nil {
+        for prefix in idPrefixes where lower.hasPrefix(prefix) && Int(lower.dropFirst(prefix.count)) != nil {
             return nil
         }
         return text
@@ -99,7 +122,7 @@ enum CalendarTmdb {
         return URL(string: imageBase + size + path)
     }
 
-    struct Episode: Decodable, Hashable, Sendable {
+    struct Episode: Codable, Hashable, Sendable {
         let airDate: String?
         let episodeNumber: Int?
         let seasonNumber: Int?
@@ -129,7 +152,7 @@ enum CalendarTmdb {
         }
     }
 
-    struct SeasonSummary: Decodable, Hashable, Sendable {
+    struct SeasonSummary: Codable, Hashable, Sendable {
         let seasonNumber: Int?
         let airDate: String?
 
@@ -144,7 +167,7 @@ enum CalendarTmdb {
         }
     }
 
-    struct TvDetails: Decodable, Hashable, Sendable {
+    struct TvDetails: Codable, Hashable, Sendable {
         let id: Int
         let name: String?
         let posterPath: String?
@@ -155,12 +178,15 @@ enum CalendarTmdb {
         let genres: [Genre]?
         let originCountry: [String]?
         let translations: Translations?
+        /// "Returning Series", "Ended", "Canceled"…
+        let status: String?
+        let externalIds: ExternalIds?
 
-        struct Genre: Decodable, Hashable, Sendable { let id: Int }
+        struct Genre: Codable, Hashable, Sendable { let id: Int }
 
-        struct Translations: Decodable, Hashable, Sendable {
-            struct Item: Decodable, Hashable, Sendable {
-                struct Payload: Decodable, Hashable, Sendable { let name: String? }
+        struct Translations: Codable, Hashable, Sendable {
+            struct Item: Codable, Hashable, Sendable {
+                struct Payload: Codable, Hashable, Sendable { let name: String? }
                 let language: String?
                 let data: Payload?
                 enum CodingKeys: String, CodingKey {
@@ -172,12 +198,13 @@ enum CalendarTmdb {
         }
 
         enum CodingKeys: String, CodingKey {
-            case id, name, seasons, genres, translations
+            case id, name, seasons, genres, translations, status
             case posterPath = "poster_path"
             case backdropPath = "backdrop_path"
             case nextEpisodeToAir = "next_episode_to_air"
             case lastEpisodeToAir = "last_episode_to_air"
             case originCountry = "origin_country"
+            case externalIds = "external_ids"
         }
 
         /// A name the viewer can read: the localized one, or English when
@@ -194,7 +221,8 @@ enum CalendarTmdb {
         init(id: Int, name: String?, posterPath: String? = nil, backdropPath: String? = nil,
              nextEpisodeToAir: Episode? = nil,
              lastEpisodeToAir: Episode? = nil, seasons: [SeasonSummary]? = nil,
-             genres: [Genre]? = nil, originCountry: [String]? = nil, translations: Translations? = nil) {
+             genres: [Genre]? = nil, originCountry: [String]? = nil, translations: Translations? = nil,
+             status: String? = nil, externalIds: ExternalIds? = nil) {
             self.id = id
             self.name = name
             self.posterPath = posterPath
@@ -205,6 +233,19 @@ enum CalendarTmdb {
             self.genres = genres
             self.originCountry = originCountry
             self.translations = translations
+            self.status = status
+            self.externalIds = externalIds
+        }
+
+        /// Without the names in every other language.
+        var trimmed: TvDetails {
+            TvDetails(
+                id: id, name: name, posterPath: posterPath, backdropPath: backdropPath,
+                nextEpisodeToAir: nextEpisodeToAir, lastEpisodeToAir: lastEpisodeToAir, seasons: seasons,
+                genres: genres, originCountry: originCountry,
+                translations: Translations(translations: translations?.translations?.filter { $0.language == "en" }),
+                status: status, externalIds: externalIds
+            )
         }
 
         /// Japanese animation: TMDB dates these by the Japanese broadcast day.
@@ -213,11 +254,11 @@ enum CalendarTmdb {
         }
     }
 
-    struct SeasonDetails: Decodable, Hashable, Sendable {
+    struct SeasonDetails: Codable, Hashable, Sendable {
         let episodes: [Episode]?
     }
 
-    struct ReleaseDate: Decodable, Hashable, Sendable {
+    struct ReleaseDate: Codable, Hashable, Sendable {
         let releaseDate: String?
         /// 1 premiere, 2 limited theatrical, 3 theatrical, 4 digital, 5 physical, 6 TV.
         let type: Int?
@@ -233,7 +274,7 @@ enum CalendarTmdb {
         }
     }
 
-    struct CountryReleases: Decodable, Hashable, Sendable {
+    struct CountryReleases: Codable, Hashable, Sendable {
         let country: String?
         let releaseDates: [ReleaseDate]?
 
@@ -248,7 +289,7 @@ enum CalendarTmdb {
         }
     }
 
-    struct MovieDetails: Decodable, Hashable, Sendable {
+    struct MovieDetails: Codable, Hashable, Sendable {
         let id: Int
         let title: String?
         let posterPath: String?
@@ -257,7 +298,7 @@ enum CalendarTmdb {
         let overview: String?
         let releaseDates: ReleaseDatesContainer?
 
-        struct ReleaseDatesContainer: Decodable, Hashable, Sendable {
+        struct ReleaseDatesContainer: Codable, Hashable, Sendable {
             let results: [CountryReleases]?
         }
 
@@ -278,6 +319,15 @@ enum CalendarTmdb {
             self.releaseDate = releaseDate
             self.overview = overview
             self.releaseDates = countries.map { ReleaseDatesContainer(results: $0) }
+        }
+
+        /// With the dates of these countries only.
+        func trimmed(to countries: Set<String>) -> MovieDetails {
+            MovieDetails(
+                id: id, title: title, posterPath: posterPath, backdropPath: backdropPath,
+                releaseDate: releaseDate, overview: overview,
+                countries: releaseDates?.results?.filter { countries.contains($0.country?.uppercased() ?? "") }
+            )
         }
     }
 
@@ -317,7 +367,7 @@ enum CalendarTmdb {
         enum CodingKeys: String, CodingKey { case tvResults = "tv_results" }
     }
 
-    struct ExternalIds: Decodable, Sendable {
+    struct ExternalIds: Codable, Hashable, Sendable {
         let imdbId: String?
         let tvdbId: Int?
         enum CodingKeys: String, CodingKey {
@@ -339,18 +389,33 @@ enum CalendarTmdb {
         let language: String
         private let http: CalendarHTTPClient
         private let baseURL: URL
+        /// Waits before asking again after an answer worth another try
+        /// (`CalendarTmdbError.isWorthRetrying`); as many tries as waits.
+        private let retryDelays: [Duration]
 
         init(apiKey: String, language: String = "en-US", http: CalendarHTTPClient = CalendarURLSessionClient(),
-             baseURL: URL = URL(string: "https://api.themoviedb.org/3")!) {
+             baseURL: URL = URL(string: "https://api.themoviedb.org/3")!,
+             retryDelays: [Duration] = [.milliseconds(700), .seconds(3)]) {
             self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             self.language = language
             self.http = http
             self.baseURL = baseURL
+            self.retryDelays = retryDelays
+        }
+
+        /// Whether TMDB can be reached at all: any answer counts, no connection throws.
+        func ping() async throws {
+            let _: Ignored = try await get("configuration")
+        }
+
+        private struct Ignored: Decodable {
+            init(from decoder: Decoder) throws {}
         }
 
         func tvDetails(_ id: Int) async throws -> TvDetails {
-            // Translations ride along so CJK fallback names can be swapped for English.
-            try await get("tv/\(id)", query: ["append_to_response": "translations"])
+            // Translations ride along so CJK fallback names can be swapped for English,
+            // the other ids for the services that know the show by those.
+            try await get("tv/\(id)", query: ["append_to_response": "translations,external_ids"])
         }
 
         func season(_ tvId: Int, number: Int) async throws -> SeasonDetails {
@@ -419,17 +484,32 @@ enum CalendarTmdb {
             components.queryItems = items
             guard let url = components.url else { throw CalendarTmdbError.http(0) }
 
-            let (data, status) = try await http.get(url)
-            switch status {
-            case 200...299: break
-            case 401: throw CalendarTmdbError.unauthorized
-            case 404: throw CalendarTmdbError.notFound
-            default: throw CalendarTmdbError.http(status)
-            }
+            let data = try await body(of: url)
             do {
                 return try JSONDecoder().decode(T.self, from: data)
             } catch {
                 throw CalendarTmdbError.decoding
+            }
+        }
+
+        /// The answer to one request, asked again after a pause when TMDB is
+        /// busy or the connection dropped. One title's hiccup must not cost
+        /// its place in the calendar.
+        private func body(of url: URL) async throws -> Data {
+            var delays = retryDelays[...]
+            while true {
+                do {
+                    let (data, status) = try await http.get(url)
+                    switch status {
+                    case 200...299: return data
+                    case 401: throw CalendarTmdbError.unauthorized
+                    case 404: throw CalendarTmdbError.notFound
+                    default: throw CalendarTmdbError.http(status)
+                    }
+                } catch {
+                    guard CalendarTmdbError.isWorthRetrying(error), let delay = delays.popFirst() else { throw error }
+                    try await Task.sleep(for: delay)
+                }
             }
         }
     }

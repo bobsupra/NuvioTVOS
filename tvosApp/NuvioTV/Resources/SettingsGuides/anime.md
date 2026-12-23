@@ -103,7 +103,7 @@ AniList, MAL and Kitsu keep every season (and often every cour) as a separate en
 Progress is kept per choice, so switching later shows the other view's progress.
 
 ## Anime in the calendar
-The calendar can show anime straight from AniList's broadcast schedule at the exact time (Anime from AniList, Premieres from Planning), and Add to calendar has **Anime today** and **Anime this season**. See the calendar guide.
+The calendar can show anime straight from AniList's broadcast schedule at the exact time (Anime from AniList, Premieres from Planning), and **Add to calendar** › **Anime** lists what airs today and this season. See the calendar guide.
 
 ## Common tasks
 - Anime rows from AniList on Home: Enable AniList, then choose rows in AniList Catalogs and order them in Home Catalogs.

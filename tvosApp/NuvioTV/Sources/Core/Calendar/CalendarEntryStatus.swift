@@ -17,7 +17,7 @@ enum CalendarEntryRules {
         return airTime <= now
     }
 
-    /// Worth asking the add-ons about: out already, and not a cinema release.
+    /// Worth asking add-ons and plugins about: out already, and not a cinema release.
     static func checksAvailability(_ entry: CalendarEntry, today: CalendarDay, now: Date) -> Bool {
         entry.releaseKind != .theatrical && isReleased(entry, today: today, now: now)
     }
@@ -48,7 +48,7 @@ enum CalendarEntryRules {
     }
 }
 
-/// Watched state and add-on availability for the entries the day panel shows.
+/// Watched state and availability for the entries the day panel shows.
 ///
 /// Episodes are matched to the add-on's episode the way opening one does
 /// (number, then air date), from the title's metadata, which is loaded once
@@ -88,7 +88,7 @@ final class CalendarEntryStatusModel: ObservableObject {
             try? await CinemetaCatalogRepository().getMetadata(id: id, type: type)
         },
         probe: @escaping StreamProbe = { type, videoId in
-            await StreamsRepository.hasAnyAddonStream(type: type, videoId: videoId)
+            await StreamsRepository.hasAnyStream(type: type, videoId: videoId)
         },
         isWatched: @escaping WatchedLookup = CalendarEntryStatusModel.storeIsWatched,
         availabilityDelay: Duration = .seconds(1)
@@ -149,7 +149,7 @@ final class CalendarEntryStatusModel: ObservableObject {
 
     // MARK: Availability
 
-    /// Asks the add-ons about the selected day's released entries once the
+    /// Asks add-ons and plugins about the selected day's released entries once the
     /// cursor has rested on it. Moving on cancels what hasn't finished.
     func checkAvailability(for entries: [CalendarEntry], today: CalendarDay, now: Date = Date()) {
         cancelAvailability()
