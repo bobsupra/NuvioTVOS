@@ -6708,11 +6708,7 @@ private struct TVMainTabView: View {
             var guideProgrammes: [IPTVProgramme] = []
             if let source = savedSource,
                let cachedGuide = IPTVLineupDiskCache.shared.loadGuide(profileID: profileId, source: source) {
-                let channelPrefix = IPTVPreparedLineup.guidePrefix(for: source.id)
-                let matching = cachedGuide.filter { $0.channelID.hasPrefix(channelPrefix) }
-                if !matching.isEmpty {
-                    guideProgrammes = matching
-                }
+                guideProgrammes = IPTVHomeLiveSnapshotStore.programmes(for: item, in: cachedGuide)
             }
             let meta = NuvioMeta(
                 id: "iptv:\(item.id)",
