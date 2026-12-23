@@ -27,7 +27,7 @@ It builds itself from what you watch in Nuvio on this profile; "No 2026 watch hi
 
 ![Settings › Layout › Discovery › Search Style](images/layout-discovery-discovery-search-style.jpg)
 
-Where: Search in the sidebar. Type at least 2 characters; "Recent searches" lists what you looked for (**Clear** empties it).
+Where: Search in the sidebar. Type at least 2 characters; "Recent searches" lists what you looked for (**Clear** empties it). Or say it: press the remote's microphone button briefly, then hold it and speak ("Shrek", "search for Naruto"); see the Voice Control guide.
 Results come from:
 - your catalog add-ons that can search (Cinemeta and others),
 

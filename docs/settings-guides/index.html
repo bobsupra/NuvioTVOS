@@ -89,6 +89,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .prose th, .prose td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
 .prose th { background: var(--surface-2); }
 .prose p.where { background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent); padding: 10px 14px; border-radius: 10px; color: var(--text-2); }
+.command-filter { position: sticky; top: 72px; z-index: 5; display: flex; align-items: center; gap: 14px; margin: 18px 0; padding: 10px 0; }
+.command-filter input { flex: 1; min-width: 0; font: 17px var(--font); color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
+.command-filter input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.command-filter span { color: var(--text-2); font-size: 14px; }
 .setting {
   color: var(--accent-2); font-weight: 600; cursor: pointer; border-bottom: 1px dotted color-mix(in srgb, var(--accent) 70%, transparent);
   background: none; border-top: 0; border-left: 0; border-right: 0; padding: 0;
@@ -422,7 +426,7 @@ const GROUPS = [
   ['Get started', ['sideloading', 'addons', 'account-profiles', 'ai-features']],
   ['Streams and sources', ['aiostreams', 'usenet', 'usenet-direct', 'plugins', 'debrid-p2p', 'streams-and-sources', 'stream-list', 'media-servers', 'live-tv']],
   ['Watching', ['player', 'playback', 'subtitles', 'audio-video-processing', 'watch-party']],
-  ['Home and discovery', ['home-layout', 'details-page', 'collections', 'calendar', 'library-search', 'top-shelf', 'appearance']],
+  ['Home and discovery', ['home-layout', 'details-page', 'collections', 'calendar', 'library-search', 'voice', 'voice-commands', 'top-shelf', 'appearance']],
   ['Integrations', ['anime', 'trackers', 'metadata-ratings']],
   ['More', ['advanced-about']],
 ];
@@ -898,6 +902,37 @@ function chapterSettings(md) {
   return [...seen].map(([target, name]) => ({ target, name, path: pathText(target, false) })).filter((s) => s.path);
 }
 
+// The Voice Commands guide is a list to look things up in: "movie" leaves every command about movies.
+const COMMAND_FILTER = `
+  <div class="command-filter" role="search">
+    <input id="commandFilter" type="search" placeholder="Find a command: movie, subtitles, episode…" autocomplete="off" aria-label="Find a command">
+    <span id="commandCount" aria-live="polite"></span>
+  </div>`;
+function watchCommandFilter() {
+  const input = $('commandFilter');
+  const stems = (text) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((w) => (w.length > 3 ? w.replace(/s$/, '') : w));
+  const chapters = [...document.querySelectorAll('.chapter')].map((el) => ({
+    el, title: stems(el.querySelector('h2, h3')?.textContent || ''),
+    rows: [...el.querySelectorAll('tbody tr')].map((row) => ({ row, words: stems(row.textContent) })),
+  }));
+  const apply = () => {
+    const wanted = stems(input.value);
+    const hasAll = (words) => wanted.every((w) => words.some((word) => word.startsWith(w)));
+    let count = 0;
+    for (const c of chapters) {
+      const found = c.rows.filter((r) => hasAll(r.words));
+      // A whole chapter when that is its name, or only its name has the words, as in Nuvio.
+      const isNamed = wanted.join(' ') === c.title.join(' ');
+      const shown = isNamed || (!found.length && hasAll(c.title)) ? c.rows : found;
+      for (const r of c.rows) r.row.hidden = !shown.includes(r);
+      c.el.hidden = wanted.length > 0 && !shown.length;
+      count += shown.length;
+    }
+    $('commandCount').textContent = !wanted.length ? '' : count ? `${count} command${count === 1 ? '' : 's'}` : 'No command has that word. A title said alone is searched for.';
+  };
+  input.addEventListener('input', apply);
+}
+
 function viewGuide(id, chapterN) {
   const g = state.byId[id];
   if (!g) { viewHome(); return; }
@@ -922,8 +957,10 @@ function viewGuide(id, chapterN) {
       <button class="btn small" data-act="ask-guide" data-guide="${escapeHTML(id)}">Ask AI about this</button>
     </div>
     ${toc ? `<nav class="toc" aria-label="Chapters">${toc}</nav>` : ''}
+    ${id === 'voice-commands' ? COMMAND_FILTER : ''}
     ${body}
     <div class="foot-note">Something wrong or missing? The guides live on GitHub: <a href="https://github.com/bobsupra/NuvioTVOS/blob/main/tvosApp/NuvioTV/Resources/SettingsGuides/${encodeURIComponent(g.id)}.md">${escapeHTML(g.id)}.md</a>.</div>`;
+  if (id === 'voice-commands') watchCommandFilter();
   if (chapterN != null) {
     const el = document.getElementById(`c-${chapterN}`);
     if (el) { el.scrollIntoView({ block: 'start' }); return; }

@@ -19,6 +19,8 @@ struct DetailsScreen: View {
     let type: String
     let libraryWatchedContext: LibraryWatchedContext?
     let initialPlaybackRequestID: UInt?
+    /// The requested playback starts the best source even when the viewer chooses sources by hand.
+    let initialPlaybackPicksSource: Bool
     let onInitialPlaybackRequestConsumed: ((UInt) -> Void)?
     /// (streamURL, httpHeaders, meta, episodeSubtitleLine, streamSubtitles, currentEpisode, orderedEpisodes, actionSession).
     /// The last two carry series context for the player's next-episode auto-play;
@@ -74,6 +76,7 @@ struct DetailsScreen: View {
     @State private var startupBenchmarkToken: UUID?
     @State private var pendingInitialPlaybackRequestID: UInt?
     @State private var readyInitialPlaybackRequestID: UInt?
+    @State private var picksNextSource = false
     @State private var initialPlaybackPreparationTask: Task<Void, Never>?
     @State private var initialPlaybackPreparationError: String?
     @State private var streamPickerAvailabilityMessage: String?
@@ -210,6 +213,7 @@ struct DetailsScreen: View {
         initialFocusTarget: DetailsFocusTarget? = nil,
         onFocusRequestFinished: ((DetailsFocusTarget) -> Void)? = nil,
         initialPlaybackRequestID: UInt? = nil,
+        initialPlaybackPicksSource: Bool = false,
         onInitialPlaybackRequestConsumed: ((UInt) -> Void)? = nil,
         initiallyPresentStreamPicker: Bool = false,
         initialStreamPickerEpisode: NuvioVideo? = nil,
@@ -250,6 +254,7 @@ struct DetailsScreen: View {
         self.initialFocusTarget = initialFocusTarget
         self.onFocusRequestFinished = onFocusRequestFinished
         self.initialPlaybackRequestID = initialPlaybackRequestID
+        self.initialPlaybackPicksSource = initialPlaybackPicksSource
         self.onInitialPlaybackRequestConsumed = onInitialPlaybackRequestConsumed
         self.onPlayClick = onPlayClick
         self.onBack = onBack
@@ -319,6 +324,7 @@ struct DetailsScreen: View {
                     onFocusRequestFinished: onFocusRequestFinished,
                     openedID: id,
                     onInitialPlayRequestConsumed: { requestID in
+                        picksNextSource = initialPlaybackPicksSource
                         finishInitialPlaybackRequest(requestID)
                     },
                     onPlayClick: {
@@ -461,6 +467,7 @@ struct DetailsScreen: View {
                 // A CloudStream extension updated since it was converted is converted again
                 // as it searches: its progress over the picker, not behind it.
                 .cs3BusyGate()
+                .modifier(VoiceNote(top: -34))  // Above the filters.
             } else {
                 Color.black.ignoresSafeArea()
             }
@@ -859,6 +866,8 @@ struct DetailsScreen: View {
     }
 
     private func startStreamFlow(streamId: String, type: String, reload: Bool, forceManualPicker: Bool = false) {
+        let picksSource = smartStreamSelection || picksNextSource
+        picksNextSource = false
         guard let meta = viewModel.uiState.meta else { return }
         streamPickerAvailabilityMessage = nil
         let targetStreamId = pendingEpisode.map { canonicalEpisodeStreamId(for: $0, meta: meta) }
@@ -900,7 +909,7 @@ struct DetailsScreen: View {
             return
         }
 
-        if forceManualPicker || !smartStreamSelection {
+        if forceManualPicker || !picksSource {
             if forceManualPicker {
                 resetPreResolutionCandidate()
             }
@@ -6874,7 +6883,14 @@ struct TvDetailsContent: View {
                       consumedInitialPlayRequestID != requestID else { return }
                 consumedInitialPlayRequestID = requestID
                 onInitialPlayRequestConsumed?(requestID)
-                handlePlayClick(playTarget: playTarget)
+                // Opened to play one episode, not the next one to watch.
+                if let episode = initialFocusEpisode?.pick(from: uiState.meta?.videos ?? []) {
+                    cancelFocusRestoration()
+                    stopBackgroundTrailer(manual: false)
+                    onEpisodeSelected(episode)
+                } else {
+                    handlePlayClick(playTarget: playTarget)
+                }
             }
             #endif
         } else {
@@ -15586,7 +15602,9 @@ private struct TvStreamPickerOverlay: View {
     /// it stops the moment focus lands.
     private func grabFocus(_ id: String, attempt: Int) {
         guard pickerIsVisible else { return }
-        if attempt > 0, let current = focusedItem, current != id { return }
+        // The filter has the focus only until there is a source: a slow opening can give it the
+        // focus while the first source is already asking.
+        if attempt > 0, let current = focusedItem, current != id, current != filterAllKey { return }
         if focusedItem == id { return }
         focusedItem = id
         guard attempt < 12 else { return }

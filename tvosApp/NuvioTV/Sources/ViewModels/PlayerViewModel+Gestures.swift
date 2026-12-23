@@ -71,6 +71,64 @@ extension PlayerViewModel {
         showPlayerToast("Chapter \(target + 1) · \(PlaybackChapters.displayName(chapters[target], index: target))")
     }
 
+    /// What was said about the video on screen.
+    func performVoice(_ action: VoicePlayerAction) {
+        switch action {
+        case .pause: if engine.isTransportPlaying { togglePlayPause() }
+        case .play: if !engine.isTransportPlaying { togglePlayPause() }
+        case .stop, .close: break
+        case .nextEpisode: if nextEpisode != nil { playNextEpisode() } else { showPlayerToast("No next episode") }
+        case .previousEpisode:
+            if let previousEpisode { selectEpisode(previousEpisode) } else { showPlayerToast("No previous episode") }
+        case .open(let panel):
+            switch panel {
+            case .episodes where previousEpisode != nil || nextEpisode != nil: openSidePanel(.episodes)
+            case .episodes: showPlayerToast("No other episodes")
+            case .sources: openSidePanel(.sources)
+            case .subtitles, .audio, .speed:
+                if sidePanel != nil { closeSidePanel() }
+                spokenPanel = panel
+                showSettingsPanel = true
+            }
+        case .faster: changeSpeedByVoice(1)
+        case .slower: changeSpeedByVoice(-1)
+        case .normalSpeed: setSpeedByVoice(.normal)
+        case .speed(let wanted):
+            setSpeedByVoice(PlaybackSpeed.allCases.min { abs(Double($0.rawValue) - wanted) < abs(Double($1.rawValue) - wanted) } ?? .normal)
+        case .unknown: showPlayerToast("Nuvio can't do that")
+        case .skipIntro: skipSegmentByGesture()
+        case .restart: seek(to: 0)
+        case .nextChapter: jumpChapter(forward: true)
+        case .previousChapter: jumpChapter(forward: false)
+        case .subtitles(let on):
+            if subtitles.contains(where: { $0.isSelected && $0.id != "off" }) != on { toggleSubtitlesByGesture() }
+        case .skip(let seconds, let forward):
+            if let seconds { jumpByVoice(forward ? seconds : -seconds) } else if forward { skipForward() } else { skipBackward() }
+        case .seek(let seconds): jumpByVoice(seconds - time.current, toast: Duration.seconds(seconds).formatted(.time(pattern: seconds < 3600 ? .minuteSecond : .hourMinuteSecond)))
+        }
+    }
+
+    /// Not past the end, which would start the next episode: a misheard number.
+    private func jumpByVoice(_ seconds: Double, toast: String? = nil) {
+        if time.duration > 0, time.current + seconds > time.duration - 1 {
+            showPlayerToast("The video is not that long")
+        } else {
+            jumpBy(seconds)
+            if let toast { showPlayerToast(toast) }
+        }
+    }
+
+    private func changeSpeedByVoice(_ steps: Int) {
+        let speeds = PlaybackSpeed.allCases
+        let index = (speeds.firstIndex(of: playbackSpeed) ?? 0) + steps
+        setSpeedByVoice(speeds[min(max(index, 0), speeds.count - 1)])
+    }
+
+    private func setSpeedByVoice(_ speed: PlaybackSpeed) {
+        setSpeed(speed)
+        showPlayerToast("Speed \(speed.label)")
+    }
+
     private func jumpBy(_ seconds: Double) {
         let duration = time.duration
         let target = max(0, min(time.current + seconds, duration > 0 ? duration - 1 : time.current + seconds))

@@ -1547,6 +1547,58 @@
   },
   {
    "category": "Layout & Discovery",
+   "group": "tvos_voice",
+   "groupText": "Voice Search",
+   "kind": "action",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_commands_subtitle",
+   "subtitleText": "Find what you can say, by a word like movie, subtitles or episode",
+   "title": "tvos_voice_commands",
+   "titleText": "All Commands"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_voice",
+   "groupText": "Voice Search",
+   "kind": "action",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_shortcuts_subtitle",
+   "subtitleText": "Phrases of your own that open a catalog, a setting, a title or a screen",
+   "title": "tvos_voice_shortcuts",
+   "titleText": "Custom Commands"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_voice",
+   "groupText": "Voice Search",
+   "kind": "option",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_mode_subtitle",
+   "subtitleText": "Search and commands also understands play, open, settings, library, calendar, your catalogs and continue watching; Search only searches for everything you say",
+   "title": "tvos_voice_mode",
+   "titleText": "What You Can Say"
+  },
+  {
+   "category": "Layout & Discovery",
+   "group": "tvos_voice",
+   "groupText": "Voice Search",
+   "kind": "option",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_same_name_subtitle",
+   "subtitleText": "Best known opens the most popular one; a title you are watching comes first",
+   "title": "tvos_voice_same_name",
+   "titleText": "Several Titles with One Name"
+  },
+  {
+   "category": "Layout & Discovery",
    "group": "tvos_layout_discovery",
    "groupText": "Discovery",
    "keywords": [
@@ -9558,6 +9610,17 @@
    "subtitleText": "Control Live TV and portal VOD rows pinned on the Home screen",
    "title": "nav_live_tv",
    "titleText": "Live TV"
+  },
+  {
+   "category": "Layout & Discovery",
+   "kind": "group",
+   "leaf": "cd",
+   "pages": [],
+   "section": "VOICE SEARCH",
+   "subtitle": "tvos_voice_subtitle",
+   "subtitleText": "Press the remote's microphone button briefly, then hold it and speak English. Needs Siri and Dictation on this Apple TV",
+   "title": "tvos_voice",
+   "titleText": "Voice Search"
   },
   {
    "category": "Layout & Discovery",

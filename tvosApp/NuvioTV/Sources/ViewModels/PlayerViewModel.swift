@@ -441,6 +441,8 @@ class PlayerViewModel: ObservableObject {
     @Published var isReduceLoudSoundsActive: Bool = false
     /// Whether the active playback route can apply dialogue/loudness processing.
     @Published private(set) var supportsAudioProcessing = false
+    /// The tab of the panel that was said.
+    @Published var spokenPanel: VoicePlayerAction.Panel?
     /// Full-screen settings panel (subtitles / audio / speed) visibility.
     @Published var showSettingsPanel: Bool = false {
         didSet {
@@ -2764,6 +2766,11 @@ class PlayerViewModel: ObservableObject {
         EpisodeShuffle.shared.stop(seriesID: meta.id)
         nextEpisode = Self.nextEpisode(after: currentEpisodeVideo, in: seriesEpisodes)
         shuffleRevision &+= 1
+    }
+
+    var previousEpisode: NuvioVideo? {
+        guard let current = currentEpisodeVideo, let index = seriesEpisodes.firstIndex(where: { $0.id == current.id }) else { return nil }
+        return seriesEpisodes.prefix(index).last { $0.season > 0 }
     }
 
     private static func nextEpisode(after current: NuvioVideo?, in episodes: [NuvioVideo]) -> NuvioVideo? {

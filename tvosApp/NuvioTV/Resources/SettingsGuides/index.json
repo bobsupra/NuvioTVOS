@@ -1,5 +1,5 @@
 {
-  "version": 16,
+  "version": 17,
   "guides": [
     {
       "id": "aiostreams",
@@ -1309,6 +1309,46 @@
         "on hold",
         "completed",
         "dropped"
+      ]
+    },
+    {
+      "id": "voice",
+      "title": "Voice Control",
+      "file": "voice.md",
+      "keywords": [
+        "voice",
+        "voice search",
+        "siri",
+        "microphone",
+        "mikrofon",
+        "dictation",
+        "diktov",
+        "speak",
+        "mluvit",
+        "hlas",
+        "hlasov",
+        "talk",
+        "remote button",
+        "custom commands"
+      ]
+    },
+    {
+      "id": "voice-commands",
+      "title": "Voice Commands",
+      "file": "voice-commands.md",
+      "keywords": [
+        "voice commands",
+        "commands",
+        "command",
+        "povel",
+        "povely",
+        "příkaz",
+        "prikaz",
+        "příkazy",
+        "what can i say",
+        "phrases",
+        "say",
+        "siri"
       ]
     }
   ]

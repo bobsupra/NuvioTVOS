@@ -307,7 +307,7 @@ enum SettingsLeaf: String, Hashable, Identifiable {
         case .acc: return ["Account", "Profiles"]
         case .adv: return ["STARTUP", "DIAGNOSTICS", "CACHE", "NAVIGATION", "RESET"]
         case .app: return ["EXPERIENCE & SETUP", "THEME", "DISPLAY", "NUVIO ANDROID TV STYLING"]
-        case .cd: return ["SOURCES", "DISCOVERY", "SEARCH"]
+        case .cd: return ["SOURCES", "DISCOVERY", "SEARCH", "VOICE SEARCH"]
         case .cs: return ["CONNECTED SERVICES", "ACCOUNTS", "RESULT MANAGEMENT"]
         case .cw: return ["VISIBILITY", "POSTER CARD STYLE", "NEXT UP BEHAVIOR", "SORT ORDER"]
         case .detail: return ["APPEARANCE", "SECTIONS"]
@@ -389,6 +389,17 @@ enum SettingsLeaf: String, Hashable, Identifiable {
             if let rest = child.pages(to: leaf) { return [self] + rest }
         }
         return nil
+    }
+
+    static func page(titled title: String) -> SettingsLeaf? {
+        func first(in pages: [SettingsLeaf]) -> SettingsLeaf? {
+            for page in pages {
+                if page.title == title { return page }
+                if let found = first(in: page.children) { return found }
+            }
+            return nil
+        }
+        return first(in: SettingsPageGroup.allCases.flatMap(\.pages))
     }
 
     /// The first page, in the groups' order, that draws `category`: where a setting no page
@@ -2507,6 +2518,10 @@ struct SettingsSearchState {
     var lastResultID: String?
     /// A setting opened from a guide: Back returns to that guide's chapter.
     var guideReturn: SettingsGuideReturn?
+    /// A setting to go to right away: it was said.
+    var opening: SettingsSearchEntry?
+    /// A page of Settings that was said.
+    var openingCategory: SettingsCategory?
 
     /// The search field selected: the search opens and the focus goes to its keyboard.
     mutating func open() {
@@ -2744,6 +2759,17 @@ struct SettingsView: View {
                 }
             }
             .onAppear(perform: alignGroupSelection)
+            .onChange(of: search.openingCategory, initial: true) { _, category in
+                guard let category else { return }
+                search.openingCategory = nil
+                searchNavigator.cancel()
+                openSpokenCategory(category)
+            }
+            .onChange(of: search.opening?.id, initial: true) { _, id in
+                guard id != nil, let entry = search.opening else { return }
+                search.opening = nil
+                openSearchResult(entry)
+            }
             .onChange(of: useDesktopSettingsLayout) { _, enabled in
                 if enabled {
                     let group = SettingsPageGroup.containing(selectedCategory)
@@ -3173,6 +3199,29 @@ struct SettingsView: View {
             iconName: selectedCategory.iconName,
             accentColor: accentColor
         )
+    }
+
+    /// Opens a page of Settings asked for by voice.
+    private func openSpokenCategory(_ category: SettingsCategory) {
+        leaveSearch()
+        search.query = ""
+        leafPath = []
+        selectedCategory = category
+        guard useDesktopSettingsLayout else {
+            DispatchQueue.main.async { focusedCategory = selectedCategory }
+            return
+        }
+        alignGroupSelection()
+        // The page of that name, or the first with something of it.
+        let page: SettingsLeaf? = SettingsLeaf.page(titled: category.title) ?? SettingsLeaf.firstPage(showing: category)
+        guard let page, let route = SettingsPageGroup.route(to: page), let last = route.pages.last else {
+            DispatchQueue.main.async { focusedCategory = selectedCategory }
+            return
+        }
+        groupSelection = route.group
+        selectedCategory = route.group.anchorCategory
+        leafPath = Array(route.pages.dropLast())
+        openLeaf(last)
     }
 
     /// Opens a page. The focused row goes away with the list and tvOS would
@@ -4661,14 +4710,29 @@ private struct SettingsGuidePicture: View {
     }
 
     private func load() async {
-        guard image == nil else { return }
         let library = SettingsGuideLibrary.shared
         let data = await SettingsGuidePictures.shared.data(for: path, source: SettingsGuideLibrary.pictureSource, version: library.version)
         if let data, let picture = UIImage(data: data) {
-            image = picture
-        } else {
+            if image == nil { image = picture }
+            await animate(data)
+        } else if image == nil {
             failed = true
         }
+    }
+
+    /// Plays an animated PNG until the picture goes off screen. Its first frame says it all, for
+    /// those who reduced motion.
+    private func animate(_ data: Data) async {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 1,
+              !UIAccessibility.isReduceMotionEnabled else { return }
+        final class Playing { var isOn = true }
+        let playing = Playing()
+        CGAnimateImageDataWithBlock(data as CFData, nil) { _, frame, stop in
+            guard playing.isOn else { stop.pointee = true; return }
+            image = UIImage(cgImage: frame)
+        }
+        while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+        playing.isOn = false
     }
 }
 
@@ -8376,6 +8440,9 @@ private struct LayoutDiscoverySettingsView: View {
     @AppStorage(SettingsKey.landscapePosters) private var landscapePosters = false
     @AppStorage(SettingsKey.discoverLocation) private var discoverLocation = "Search"
     @AppStorage(SettingsKey.searchStyle) private var searchStyle = "Netflix"
+    @State private var showingVoiceShortcuts = false
+    @AppStorage(VoiceSettings.modeKey) private var voiceMode = VoiceSettings.commands
+    @AppStorage(VoiceSettings.sameNameKey) private var voiceSameName = VoiceSettings.bestKnown
     @AppStorage(SettingsKey.preferAddonArtworkInSearch) private var preferAddonArtworkInSearch = true
     @AppStorage(SettingsKey.continueWatchingVisible) private var continueWatchingVisible = true
     @AppStorage(SettingsKey.continueWatchingPerishAnimation) private var continueWatchingPerishAnimation = false
@@ -8889,6 +8956,65 @@ private struct LayoutDiscoverySettingsView: View {
                 .settingsLeaf(.home, section: "HOME LAYOUT")
             }
             .settingsPlaces([SettingsPlace(.home, "HOME LAYOUT")])
+
+            SettingsGroup(
+                title: L10n.string("tvos_voice", fallback: "Voice Search"),
+                subtitle: L10n.string(
+                    "tvos_voice_subtitle",
+                    fallback: "Press the remote's microphone button briefly, then hold it and speak English. Needs Siri and Dictation on this Apple TV"
+                )
+            ) {
+                SettingsActionRow(
+                    title: L10n.string("tvos_voice_commands", fallback: "All Commands"),
+                    subtitle: L10n.string("tvos_voice_commands_subtitle", fallback: "Find what you can say, by a word like movie, subtitles or episode"),
+                    value: "",
+                    accentColor: accentColor
+                ) {
+                    VoiceInbox.shared.showCommands()
+                }
+                .settingsLeaf(.cd, section: "VOICE SEARCH")
+
+                SettingsActionRow(
+                    title: L10n.string("tvos_voice_shortcuts", fallback: "Custom Commands"),
+                    subtitle: L10n.string(
+                        "tvos_voice_shortcuts_subtitle",
+                        fallback: "Phrases of your own that open a catalog, a setting, a title or a screen"
+                    ),
+                    value: "",
+                    accentColor: accentColor
+                ) {
+                    showingVoiceShortcuts = true
+                }
+                .settingsLeaf(.cd, section: "VOICE SEARCH")
+
+                SettingsOptionRow(
+                    title: L10n.string("tvos_voice_mode", fallback: "What You Can Say"),
+                    subtitle: L10n.string(
+                        "tvos_voice_mode_subtitle",
+                        fallback: "Search and commands also understands play, open, settings, library, calendar, your catalogs and continue watching; Search only searches for everything you say"
+                    ),
+                    selection: $voiceMode,
+                    options: VoiceSettings.modes,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.cd, section: "VOICE SEARCH")
+
+                SettingsOptionRow(
+                    title: L10n.string("tvos_voice_same_name", fallback: "Several Titles with One Name"),
+                    subtitle: L10n.string(
+                        "tvos_voice_same_name_subtitle",
+                        fallback: "Best known opens the most popular one; a title you are watching comes first"
+                    ),
+                    selection: $voiceSameName,
+                    options: VoiceSettings.sameNameActions,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.cd, section: "VOICE SEARCH")
+            }
+            .settingsPlaces([SettingsPlace(.cd, "VOICE SEARCH")])
+            .fullScreenCover(isPresented: $showingVoiceShortcuts) {
+                VoiceShortcutsView(accentColor: accentColor)
+            }
 
             SettingsGroup(
                 title: L10n.string("tvos_layout_discovery", fallback: "Discovery"),
@@ -31578,7 +31704,7 @@ private struct SettingsStepperRow: View {
     }
 }
 
-private struct SettingsTextFieldRow: View {
+struct SettingsTextFieldRow: View {
     let title: String
     let subtitle: String
     let placeholder: String
