@@ -889,6 +889,44 @@ final class AniListTests: XCTestCase {
         XCTAssertEqual(list.first?.media?.isFavourite, true)
     }
 
+    /// The favourites read when AniList answers `answer(page)` (nil: the request failed), with the pages asked.
+    private func favourites(_ answer: (Int) -> String?) async -> (ids: [Int], asked: [Int]) {
+        var asked: [Int] = []
+        let media = await AniListAccount.favourites { page in
+            asked.append(page)
+            return answer(page).map { Data($0.utf8) }
+        }
+        return (media.map(\.id), asked)
+    }
+
+    private func favouritesPage(_ id: Int, hasNextPage: Bool) -> String {
+        #"{"data":{"User":{"favourites":{"anime":{"pageInfo":{"hasNextPage":\#(hasNextPage)},"nodes":[{"id":\#(id)}]}}}}}"#
+    }
+
+    func testFavouritesAreReadPageAfterPage() async {
+        let read = await favourites { self.favouritesPage($0, hasNextPage: $0 < 3) }
+        XCTAssertEqual(read.ids, [1, 2, 3])
+        XCTAssertEqual(read.asked, [1, 2, 3])
+        XCTAssertTrue(AniListQueries.favourites.contains("pageInfo { hasNextPage }"), "without it AniList never says there is a next page")
+    }
+
+    func testFavouritesWithinOnePageCostOneRequest() async {
+        let read = await favourites { self.favouritesPage($0, hasNextPage: false) }
+        XCTAssertEqual(read.ids, [1])
+        XCTAssertEqual(read.asked, [1])
+    }
+
+    func testFavouritesKeepThePagesReadWhenALaterOneFails() async {
+        let read = await favourites { $0 == 1 ? self.favouritesPage(1, hasNextPage: true) : nil }
+        XCTAssertEqual(read.ids, [1])
+        XCTAssertEqual(read.asked, [1, 2])
+    }
+
+    func testFavouritesStopAtThePageCap() async {
+        let read = await favourites { self.favouritesPage($0, hasNextPage: true) }
+        XCTAssertEqual(read.asked, Array(1...AniListAccount.favouritePages))
+    }
+
     // MARK: Cinemeta anime on AniList
 
     func testAirDaysAreComparedAsDays() {
