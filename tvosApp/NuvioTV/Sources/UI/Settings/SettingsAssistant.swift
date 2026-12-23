@@ -124,7 +124,9 @@ actor SettingsAssistantGuideStore {
                 return current.guides
             }
             let guides = await download(changed.index)
-            let fresh = Cache(fetchedAt: Date(), guides: guides, etag: changed.etag)
+            // Without every guide the ETag isn't kept, so the next check downloads them again.
+            let complete = guides.count == changed.index.guides.count
+            let fresh = Cache(fetchedAt: Date(), guides: guides, etag: complete ? changed.etag : nil)
             cache = fresh
             save(fresh)
             lastCheck = Date()
