@@ -157,13 +157,17 @@ final class CalendarViewModel: ObservableObject {
             let period = CalendarBuilder.period(today: inputs.day)
             let service = CalendarLibrarySource.makeService(metas: sources.metas)
             do {
-                let result = try await service.load(
-                    items: sources.items,
-                    first: period.first,
-                    last: period.last,
-                    manualFollowItemIDs: sources.manualFollowItemIDs,
-                    automaticFollowItemIDs: sources.automaticFollowItemIDs
-                )
+                // With nothing to show meanwhile, the few AniList requests go ahead of
+                // Home's: behind them they waited up to a minute.
+                let result = try await AniListClient.$isInteractive.withValue(!keepsShown) {
+                    try await service.load(
+                        items: sources.items,
+                        first: period.first,
+                        last: period.last,
+                        manualFollowItemIDs: sources.manualFollowItemIDs,
+                        automaticFollowItemIDs: sources.automaticFollowItemIDs
+                    )
+                }
                 guard let self, !Task.isCancelled, self.loadGeneration == generation else { return }
                 guard profileContext.isCurrent else {
                     self.discardStaleProfileLoad(generation)

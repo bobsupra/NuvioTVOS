@@ -1097,6 +1097,12 @@ final class TrailerMasterFileTests: XCTestCase {
 #if os(tvOS)
 @MainActor
 final class TrailerPlayerHolderTests: XCTestCase {
+    func testInitDoesNotEagerlyAllocatePlayer() {
+        let holder = TrailerPlayerHolder()
+        XCTAssertNil(holder.player)
+        XCTAssertNil(holder.currentItem)
+    }
+
     func testEnsurePlayerReusesPlayerUntilDetachedAndDetachesLayer() {
         let holder = TrailerPlayerHolder()
         let initial = holder.ensurePlayer()
@@ -1110,6 +1116,7 @@ final class TrailerPlayerHolderTests: XCTestCase {
         holder.detachAndReleasePlayer()
 
         XCTAssertNil(holder.player)
+        XCTAssertNil(holder.currentItem)
         XCTAssertNil(holder.attachedLayer)
         XCTAssertNil(layer.player)
         XCTAssertEqual(holder.latestPlaybackSeconds, 0)
@@ -1117,6 +1124,73 @@ final class TrailerPlayerHolderTests: XCTestCase {
 
         let recreated = holder.ensurePlayer()
         XCTAssertFalse(recreated === initial)
+    }
+
+    func testPrepareAndLoadRunsOffMainThreadAndPublishesOnMain() async {
+        let holder = TrailerPlayerHolder()
+        var ranOffMain = false
+        let source = TrailerPlaybackSource(videoUrl: "https://example.com/trailer.mp4")
+
+        let result = await holder.prepareAndLoad(
+            itemBuilder: {
+                ranOffMain = !Thread.isMainThread
+                return source.makePlayerItem(preferredForwardBufferDuration: 2.0)
+            },
+            soundEnabled: false,
+            shouldPlay: false
+        )
+
+        XCTAssertTrue(ranOffMain)
+        guard case .ready(let player, let item) = result else {
+            return XCTFail("Expected .ready result")
+        }
+        XCTAssertTrue(holder.player === player)
+        XCTAssertTrue(holder.currentItem === item)
+        holder.detachAndReleasePlayer()
+    }
+
+    func testPrepareAndLoadDiscardsResultWhenDetachedWhileInFlight() async {
+        let holder = TrailerPlayerHolder()
+        let entered = expectation(description: "itemBuilder entered")
+        let release = DispatchSemaphore(value: 0)
+        let source = TrailerPlaybackSource(videoUrl: "https://example.com/trailer.mp4")
+
+        let loadTask = Task { @MainActor in
+            await holder.prepareAndLoad(
+                itemBuilder: {
+                    entered.fulfill()
+                    release.wait()
+                    return source.makePlayerItem(preferredForwardBufferDuration: 2.0)
+                },
+                soundEnabled: false,
+                shouldPlay: false
+            )
+        }
+
+        await fulfillment(of: [entered], timeout: 2.0)
+        holder.detachAndReleasePlayer()
+        release.signal()
+
+        let result = await loadTask.value
+        guard case .cancelled = result else {
+            return XCTFail("Expected .cancelled result after detach while in flight")
+        }
+        XCTAssertNil(holder.player)
+        XCTAssertNil(holder.currentItem)
+    }
+
+    func testPrepareAndLoadReturnsInvalidItemWhenBuilderReturnsNil() async {
+        let holder = TrailerPlayerHolder()
+        let result = await holder.prepareAndLoad(
+            itemBuilder: { nil },
+            soundEnabled: false,
+            shouldPlay: false
+        )
+        guard case .invalidItem = result else {
+            return XCTFail("Expected .invalidItem result")
+        }
+        XCTAssertNil(holder.player)
+        XCTAssertNil(holder.currentItem)
     }
 }
 #endif

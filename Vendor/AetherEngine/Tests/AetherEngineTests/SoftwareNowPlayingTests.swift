@@ -195,6 +195,30 @@ struct SoftwareNowPlayingTests {
         #expect(t.intercepted == [.play, .pause])
     }
 
+    @Test("pauseCommandMeansPlay treats pause as play when Atmos stream or audio output stays active while paused (AE#1284, AE#1302)")
+    func shouldTreatPauseCommandAsPlayDecisionTable() {
+        #expect(AetherEngine.shouldTreatPauseCommandAsPlay(
+            state: .paused, atmosStreamPlaying: false, outputKeepsAudioRunning: true))
+        #expect(AetherEngine.shouldTreatPauseCommandAsPlay(
+            state: .paused, atmosStreamPlaying: true, outputKeepsAudioRunning: false))
+        #expect(AetherEngine.shouldTreatPauseCommandAsPlay(
+            state: .paused, atmosStreamPlaying: true, outputKeepsAudioRunning: true))
+        #expect(!AetherEngine.shouldTreatPauseCommandAsPlay(
+            state: .paused, atmosStreamPlaying: false, outputKeepsAudioRunning: false))
+
+        let nonPausedStates: [PlaybackState] = [.playing, .loading, .seeking, .ended, .idle]
+        for state in nonPausedStates {
+            #expect(!AetherEngine.shouldTreatPauseCommandAsPlay(
+                state: state, atmosStreamPlaying: true, outputKeepsAudioRunning: false))
+            #expect(!AetherEngine.shouldTreatPauseCommandAsPlay(
+                state: state, atmosStreamPlaying: false, outputKeepsAudioRunning: true))
+            #expect(!AetherEngine.shouldTreatPauseCommandAsPlay(
+                state: state, atmosStreamPlaying: true, outputKeepsAudioRunning: true))
+        }
+
+        #expect(!AudioOutput().keepsAudioRunningWhilePaused)
+    }
+
     @Test("skip and position targets clamp to the item")
     func clamps() {
         #expect(SoftwareNowPlayingPolicy.skipTarget(current: 3, delta: -10, duration: 100) == 0)

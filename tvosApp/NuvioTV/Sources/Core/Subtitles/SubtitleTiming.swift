@@ -384,12 +384,12 @@ enum SubtitleTiming {
 
     /// Styles of signs, songs, karaoke and typesetting, by the names fansubs give them.
     static let nonDialogueStyle = try! NSRegularExpression(
-        pattern: #"sign|song|kara|lyric|romaji|kanji|title|typeset|insert|logo|note|credit|next ?ep|eyecatch|^ts\b|\bop\b|\bed\b|^(op|ed)(\d|[\W_]|jp|cz|sk|en|ro|kar|tl|$)|opening|ending"#,
+        pattern: #"sign|song|kara|lyric|romaji|kanji|(?<!sub)title|typeset|insert|logo|note|credit|next ?ep|eyecatch|^ts\b|\bop\b|\bed\b|^(op|ed)(\d|[\W_]|jp|cz|sk|en|ro|kar|tl|$)|opening|ending"#,
         options: [.caseInsensitive])
     /// The song lines (NimeToDex anime-titulky, czmask.js): opening / ending styles in all the
     /// spellings fansubs use ("OPJP", "ED-romaji"), signs, karaoke; and any line with \k tags.
     static let songStyle = try! NSRegularExpression(
-        pattern: #"sign|song|kara|\bop\b|\bed\b|^(op|ed)(\d|[\W_]|jp|cz|sk|en|ro|kar|tl|$)|title|note|typeset|lyric|credit|insert|next ?ep|eyecatch"#,
+        pattern: #"sign|song|kara|\bop\b|\bed\b|^(op|ed)(\d|[\W_]|jp|cz|sk|en|ro|kar|tl|$)|(?<!sub)title|note|typeset|lyric|credit|insert|next ?ep|eyecatch"#,
         options: [.caseInsensitive])
     static let karaokeTag = try! NSRegularExpression(pattern: #"\\k"#, options: [.caseInsensitive])
 

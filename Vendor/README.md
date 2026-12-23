@@ -1,8 +1,8 @@
 # Vendored playback dependencies
 
-## AetherEngine (upstream main snapshot 8d0c3245a after 7.84.0)
+## AetherEngine (upstream main snapshot d9149e8af after 7.85.0)
 
-Local pin of [AetherEngine upstream main snapshot 8d0c3245a](https://github.com/superuser404notfound/AetherEngine/commit/8d0c3245ad55eb5d09149d535dd8d7c0db0b496e) (including `#1340`–`#1343`, `#1345`, `#1347`, `#1309`, `AE#1302`, `AE#1312`, `AE#1327`, `AE#1303`, `AE#1301`, `AE#1260`, `AE#1310`, `AE#1311`, `AE#1328` after 7.84.0). Imports remain rewritten to the namespaced FFmpeg modules below, and Nuvio's static product, five enabled default traits (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DualLayerDolbyVision`, `DolbyVisionFelCurves`, and `DolbyVisionStillReshaping`), local FFmpeg path dependency, and host integration patches are retained. Recent upstream upgrades incorporate:
+Local pin of [AetherEngine upstream main snapshot d9149e8af](https://github.com/superuser404notfound/AetherEngine/commit/d9149e8af731317bf4832c45979cb59164204877) (including `7.85.0`, PRs `#1314`, `#1317`, `#1318`, `#1319`, `#1349`–`#1357`, `#1371` TrueHD back-to-back MAT bursts in loud passages, `#1374` refused 8-ch transport rebuilds, `#1377` opt-in `audioBitstreamMediaClock` & `audioBitstreamDecodesDTSX`, `#1378`, `#1379`, and `#1382`). Imports remain rewritten to the namespaced FFmpeg modules below, and Nuvio's static product, five enabled default traits (`TrueHDObjectAudio`, `DTSXObjectAudio`, `DualLayerDolbyVision`, `DolbyVisionFelCurves`, and `DolbyVisionStillReshaping`), local FFmpeg path dependency, and host integration patches are retained. Recent upstream upgrades incorporate:
 - `LoadOptions.transcodesVideoForAirPlayReceiver` (AE#1216), live HLS fMP4/CMAF (`EXT-X-MAP`) ingest in `HLSLiveIngestReader`, per-tune isolated sessions, and AirPlay/loopback lifecycle fixes (AE#1213, AE#1217, AE#1150).
 - `LoadOptions.softwarePathHardwareDecode` (PR #1163), H.264 4:2:2/4:4:4 & HDR tvOS routing policy, `LoadOptions.dolbyVisionHandling = .baseLayerOnlyForProfile7` (AE#1157), `dolbyVisionFoldState` (AE#1158), and per-scene keyframe FEL curve refitting & reduced memory (AE#1209, AE#1156).
 - `rebufferProgress` + `LoadOptions.liveRebufferResumeSeconds` (AE#1168), `LoadOptions.readsContainerAttachmentsAtFirstFrame` (AE#1202), `LoadOptions.detourBlockBudgetSeconds`, `LoadOptions.decryption` (`ClearKeyDecryption` AE#1180), `EngineNetwork.proxyConfigurations` (AE#1196), `sourceVideoStereoLayout` (PR #1154), `failureDisposition(of:event:)` (AE#1151), `SystemCaptionRequest.trackID`, and `$airPlayRouteAwaitsLoad`.
@@ -11,10 +11,11 @@ Local pin of [AetherEngine upstream main snapshot 8d0c3245a](https://github.com/
 
 Nuvio's custom remote playback startup patches, frame extraction (`thumbnail`/`boundedLocalStill` guards, 1920px analysis cap / 960px CPU reshape cap, persistent capture fallback), disc image hints, Dav1d decode tuning policy, HDR tone-mapping scrub preview pipeline, synchronized external audio track support, audio processing DSP extensions, live HLS recovery/diagnostics, and local spatial audio bridge failure reporting are fully preserved.
 
-Two local performance patches must survive a rebase as well, both listed in `Vendor/AetherEngine/CHANGELOG.md` under Unreleased:
+These local performance patches must survive a rebase as well, all listed in `Vendor/AetherEngine/CHANGELOG.md` under Unreleased:
 - The persistent thumbnail output (`captureCurrentVideoFrame`) asks AVFoundation for a picture 480 pixels wide (`NativeVideoOutputPolicy.persistentCaptureSize`, `SessionLoadContract.videoFrameCaptureSize`) instead of converting every decoded frame at source size.
 - The pump's "relaxed QoS is slower than real time" verdict (AE#850) is held per session (`PumpRelaxationVerdict`, handed to every producer in `HLSVideoEngine.makeProducer`), so a seek or revive does not re-measure it.
 - Bounded VOD range refills in `AVIOReader` (`sourceOutrunsConsumer`) fit the remaining window room (`winHighWater - keptAhead` plus any AE#958 check overlap) after hitting high-water backpressure, so fast origins (including the local playback disk cache) complete at `connEndedAtRangeEnd` instead of cancelling mid-32MB-range with loopback TCP resets.
+- A landed seek drains subtitles every 50 ms until they reach the picture (`catchUpSubtitlesAfterLanding`, called from `closeSeekTicket`), instead of waiting for the 500 ms beat.
 
 Retain the local spatial-bridge patch that reports persistent APAC encoding failures independently of successful TrueHD decoding, along with its regression tests. The patch is merged with the 7.40 bed-split renderer and its telemetry reporting.
 

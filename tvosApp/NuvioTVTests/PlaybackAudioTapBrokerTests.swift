@@ -71,4 +71,45 @@ final class PlaybackAudioTapBrokerTests: XCTestCase {
         let times = await received(broker, id: sub.id, stream: sub.stream)
         XCTAssertEqual(times, [12])
     }
+
+    /// Two features read the same buffer at the same moment (the voice meter and the speech model of
+    /// Sync by Audio). `AVAudioPCMBuffer` fills `floatChannelData` on its first read, so one of them
+    /// could see an empty channel and crash copying it.
+    @MainActor
+    func testBuffersCanBeReadByTwoSubscribersAtOnce() async {
+        final class Reader: @unchecked Sendable {
+            let buffers: [AVAudioPCMBuffer]
+            var empty = [0, 0]
+            init(buffers: [AVAudioPCMBuffer]) { self.buffers = buffers }
+        }
+        let format = AetherEngine.audioTapFormat
+        var empty = 0
+        for _ in 0..<8 {
+            let broker = PlaybackAudioTapBroker(engine: nil)
+            let count = 20_000
+            let (id, stream) = broker.subscribe(bufferingCapacity: count)
+            for index in 0..<count {
+                let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16)!
+                pcm.frameLength = 16
+                broker.broadcast(
+                    buffer: AudioTapBuffer(buffer: pcm, sourceTime: Double(index)),
+                    generation: broker.consumerGeneration)
+            }
+            broker.unsubscribe(id: id)
+            var buffers: [AVAudioPCMBuffer] = []
+            for await buffer in stream { buffers.append(buffer.buffer) }
+            XCTAssertEqual(buffers.count, count)
+
+            let reader = Reader(buffers: buffers)
+            DispatchQueue.concurrentPerform(iterations: 2) { side in
+                for buffer in reader.buffers {
+                    guard let channels = buffer.floatChannelData else { continue }
+                    // The first entry as it is in memory: Swift takes it for never empty.
+                    if UnsafeRawPointer(channels).load(as: UInt.self) == 0 { reader.empty[side] += 1 }
+                }
+            }
+            empty += reader.empty[0] + reader.empty[1]
+        }
+        XCTAssertEqual(empty, 0)
+    }
 }

@@ -282,10 +282,16 @@ final class AudioOutput: @unchecked Sendable {
     /// (an IPC round trip and a ring of megabytes). Until it is attached the renderer plays the bursts as
     /// before, and what it got meanwhile waits in `burstOutputPending`. All guarded by `lock`.
     private var burstOutput: RemoteIOBurstOutput?
+    private var _namesBurstMediaClock = false
     private var burstOutputDecided = false
     private var burstOutputBuilding = false
     private var burstOutputPending: [CMSampleBuffer] = []
     private var burstOutputRetired = false
+
+    /// `BitstreamPassthroughPolicy.namesMediaClock`, set before the first burst.
+    func setNamesBurstMediaClock(_ value: Bool) {
+        lock.lock(); _namesBurstMediaClock = value; lock.unlock()
+    }
 
     /// Called with `lock` held, for every burst buffer the renderer gets.
     private func mirrorBurstLocked(_ buffer: CMSampleBuffer) {
@@ -308,9 +314,10 @@ final class AudioOutput: @unchecked Sendable {
         let rate = asbd.mSampleRate
         let timebase = synchronizer.timebase
         let latency = AudioRouteDescription.routeCache.outputLatency ?? 0
+        let namesMediaClock = _namesBurstMediaClock
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let built = RemoteIOBurstOutput(channels: channels, sampleRate: rate, timebase: timebase,
-                                            outputLatency: latency)
+                                            outputLatency: latency, namesMediaClock: namesMediaClock)
             guard let self else { built?.stop(); return }
             self.attachBurstOutput(built)
         }
@@ -623,6 +630,19 @@ final class AudioOutput: @unchecked Sendable {
             }
             applyVolumeLocked()
         }
+    }
+    /// True while this output still keeps audio running across a pause (either Remote IO keeping its
+    /// audio unit alive on idle zeros for AE#1302, or a bitstream pause draining to its cut point),
+    /// so tvOS counts the process as playing audio and sends Play/Pause as `pause` (AE#1284).
+    var keepsAudioRunningWhilePaused: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        #if os(iOS) || os(tvOS)
+        if burstOutput != nil || (burstOutputBuilding && !burstOutputRetired) {
+            return true
+        }
+        #endif
+        return burstPause != nil
     }
     private var _keepsBurstsAcrossPause = false
     /// The last burst went to Remote IO alone (`burstsBypassRendererLocked`), iOS and tvOS only.

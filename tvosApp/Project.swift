@@ -345,8 +345,9 @@ let project = Project(
         .package(url: "https://github.com/scinfu/SwiftSoup.git", .exact("2.14.3")),
         // Lottie for iOS as a prebuilt framework, for Nuvio's launch animation.
         .package(url: "https://github.com/airbnb/lottie-spm.git", .exact("4.6.1")),
-        // On-device Parakeet TDT-CTC speech recognition for live English subtitles.
-        .package(url: "https://github.com/FluidInference/FluidAudio", .revision("1b0ed50d686873128a4129b3510ce3914c849bab")),
+        // On-device speech recognition: Parakeet TDT-CTC for live English subtitles, Cohere
+        // Transcribe 2.0 Nano for Sync by Audio on other languages (Japanese, Korean…).
+        .package(url: "https://github.com/FluidInference/FluidAudio", .revision("7e73ea3099706a21cf06e478c4440d1e9cdd0830")),
     ],
     settings: .settings(
         base: projectBaseSettings,

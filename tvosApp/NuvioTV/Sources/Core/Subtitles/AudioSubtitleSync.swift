@@ -35,6 +35,9 @@ enum AudioSubtitleSync {
     static let followEvery = 8.0
     static let unmatchedTimeout = 300.0
     static let unmatchedSearchEvery = 15.0
+    /// Audio the speech model hears without a match before it is let go. Speech lines up within
+    /// minutes or not at all: over 432 listens to 11 episodes, the last match came after 396 s.
+    static let speechGiveUpAfter = 600.0
     /// After this long locked, analyze 1 minute in 3 to reduce CPU/heat.
     static let dutyCycleAfter = 600.0
     static let dutyWindow = 60.0
@@ -642,6 +645,47 @@ struct AudioShiftTracker: Equatable {
     }
 }
 
+/// Keeps the voice estimate from jumping. It can line up with music, or with another episode's
+/// lines, and still come out sure (+46.5 s ×0.959 on one opening), but such a fit doesn't last. So a
+/// move past `aloneLimit` from where the subtitle is, or a rate change, is taken only once it has
+/// kept coming for `holdFor` of newly heard audio. Smaller corrections are taken at once.
+///
+/// Replayed over 540 listens to 11 episodes, sure but wrong moves went from 51 to 0; a right move
+/// of 20 to 45 s comes about a minute later.
+struct AudioJumpGuard: Equatable {
+    static let aloneLimit = 3.0
+    static let holdFor = 60.0
+    static let agreeWithin = 0.5
+
+    /// The big move seen first, and how much audio had been heard by then.
+    private(set) var waiting: AudioSyncEstimate?
+    private var heardAtFirst = 0.0
+
+    static func isJump(_ estimate: AudioSyncEstimate, from current: Double) -> Bool {
+        abs(estimate.scale - 1.0) > 0.0005 || abs(estimate.shift - current) > aloneLimit
+    }
+
+    /// Whether a sure estimate may be taken now. `heard` is all the audio heard so far, in seconds.
+    mutating func allows(_ estimate: AudioSyncEstimate, from current: Double, heard: Double) -> Bool {
+        guard Self.isJump(estimate, from: current) else {
+            waiting = nil
+            return true
+        }
+        guard !estimate.isProvisional else { return false }
+        guard let waiting,
+              abs(waiting.shift - estimate.shift) <= Self.agreeWithin,
+              abs(waiting.scale - estimate.scale) <= 0.0005 else {
+            waiting = estimate
+            heardAtFirst = heard
+            return false
+        }
+        return heard - heardAtFirst >= Self.holdFor
+    }
+
+    /// How long the waiting move has held.
+    func held(at heard: Double) -> Double { waiting == nil ? 0 : max(0, heard - heardAtFirst) }
+}
+
 enum AudioSyncGap {
     /// Whether the delay can change at `time` without a line jumping: none is on screen with the
     /// old delay or the new one, and none is due within `lead`.
@@ -1021,11 +1065,26 @@ enum SubtitleASRBridge {
         }
         let forward = alignment.plan?.main ?? fit.mapping
         guard forward.scale > 0 else { return nil }
-        let inverse = SubtitleSyncMapping(
-            scale: 1.0 / forward.scale,
-            offset: -forward.offset / forward.scale)
+        let inverse = keepingOwnRate(
+            SubtitleSyncMapping(scale: 1.0 / forward.scale, offset: -forward.offset / forward.scale),
+            heard: firstGen.start...lastGen.end)
         guard abs(inverse.offset) <= maxShift else { return nil }
         return (inverse, fit)
+    }
+
+    /// A rate this close to 1 can't be told from 1 in minutes of heard speech (×0.999 moves a line
+    /// 0.1 s per 100 s), yet taken whole it moves far parts of the subtitle by over a second. Real
+    /// rate changes (25 against 23.976 fps, ×0.959) are far outside it.
+    static let liveRateTolerance = 0.002
+
+    /// `mapping` (subtitle time to media time) at the subtitle's own rate when its rate is within
+    /// `liveRateTolerance` of 1, holding the subtitle where it was heard.
+    static func keepingOwnRate(_ mapping: SubtitleSyncMapping, heard: ClosedRange<Double>) -> SubtitleSyncMapping {
+        guard mapping.scale != 1, abs(mapping.scale - 1) < liveRateTolerance else { return mapping }
+        let middle = (heard.lowerBound + heard.upperBound) / 2
+        // The subtitle time shown at the middle of what was heard.
+        let shown = (middle - mapping.offset) / mapping.scale
+        return SubtitleSyncMapping(scale: 1, offset: middle - shown)
     }
 }
 
@@ -1499,5 +1558,151 @@ final class SileroVadMeter {
         }
         position -= Double(inputCount)
         return out
+    }
+}
+
+// MARK: - Smart Audio-Language Router
+
+/// Chooses the single best already-downloaded speech model for the playing audio track
+/// without ever loading two models in RAM at once or triggering extra downloads:
+/// - English / untagged → Parakeet (110M or Ultra) for word-anchor sync or English bridging.
+/// - 24 non-English European languages covered by Parakeet Ultra (TDT 0.6B v3) → reuses Ultra
+///   in timing-only mode so any subtitle language can align with no extra download.
+/// - Everything else (e.g. Japanese/Korean/Chinese/Arabic/Vietnamese, or European when only 110M
+///   is downloaded) → skips English Parakeet and stays cleanly on Silero VAD v5.
+enum AudioSyncLanguageRouter {
+    enum AudioLanguageKind: Equatable, Sendable {
+        case english
+        /// One of the 24 non-English European languages supported by `AsrModelVersion.ultra`.
+        case ultraEuropean(String)
+        case otherNonEnglish(String)
+        case unknown
+    }
+
+    enum Route: Equatable, Sendable {
+        case parakeetEnglishWords(SpeechModelQuality)
+        case parakeetUltraTiming(language: String)
+        case vadOnly(reason: String)
+    }
+
+    /// Maps ISO-639-1, ISO-639-2/B/T codes, and common English track names to canonical 2-letter codes.
+    static let canonicalCodes: [String: String] = [
+        // English
+        "en": "en", "eng": "en", "english": "en",
+        // 24 non-English European languages supported by Parakeet Ultra / TDT v3
+        "bg": "bg", "bul": "bg", "bulgarian": "bg",
+        "hr": "hr", "hrv": "hr", "croatian": "hr",
+        "cs": "cs", "cze": "cs", "ces": "cs", "czech": "cs",
+        "da": "da", "dan": "da", "danish": "da",
+        "nl": "nl", "dut": "nl", "nld": "nl", "dutch": "nl",
+        "et": "et", "est": "et", "estonian": "et",
+        "fi": "fi", "fin": "fi", "finnish": "fi",
+        "fr": "fr", "fre": "fr", "fra": "fr", "french": "fr",
+        "de": "de", "ger": "de", "deu": "de", "german": "de",
+        "el": "el", "gre": "el", "ell": "el", "greek": "el",
+        "hu": "hu", "hun": "hu", "hungarian": "hu",
+        "it": "it", "ita": "it", "italian": "it",
+        "lv": "lv", "lav": "lv", "latvian": "lv",
+        "lt": "lt", "lit": "lt", "lithuanian": "lt",
+        "mt": "mt", "mlt": "mt", "maltese": "mt",
+        "pl": "pl", "pol": "pl", "polish": "pl",
+        "pt": "pt", "por": "pt", "portuguese": "pt",
+        "ro": "ro", "rum": "ro", "ron": "ro", "romanian": "ro",
+        "ru": "ru", "rus": "ru", "russian": "ru",
+        "sk": "sk", "slo": "sk", "slk": "sk", "slovak": "sk",
+        "sl": "sl", "slv": "sl", "slovenian": "sl",
+        "es": "es", "spa": "es", "spanish": "es",
+        "sv": "sv", "swe": "sv", "swedish": "sv",
+        "uk": "uk", "ukr": "uk", "ukrainian": "uk",
+        // Common non-Ultra languages (so we explicitly skip English Parakeet)
+        "ja": "ja", "jpn": "ja", "japanese": "ja",
+        "ko": "ko", "kor": "ko", "korean": "ko",
+        "zh": "zh", "chi": "zh", "zho": "zh", "chinese": "zh", "mandarin": "zh", "cantonese": "zh",
+        "ar": "ar", "ara": "ar", "arabic": "ar",
+        "vi": "vi", "vie": "vi", "vietnamese": "vi",
+        "tr": "tr", "tur": "tr", "turkish": "tr",
+        "hi": "hi", "hin": "hi", "hindi": "hi",
+        "th": "th", "tha": "th", "thai": "th",
+        "he": "he", "heb": "he", "hebrew": "he",
+        "fa": "fa", "per": "fa", "fas": "fa", "persian": "fa",
+        "id": "id", "ind": "id", "indonesian": "id",
+        "ms": "ms", "may": "ms", "msa": "ms", "malay": "ms",
+        "no": "no", "nor": "no", "nob": "no", "nno": "no", "norwegian": "no",
+    ]
+
+    static let ultraEuropeanCodes: Set<String> = [
+        "bg", "hr", "cs", "da", "nl", "et", "fi", "fr", "de", "el", "hu", "it",
+        "lv", "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk",
+    ]
+
+    private static let unknownTags: Set<String> = ["", "und", "mul", "zxx", "mis", "unknown", "none"]
+
+    static func classify(language: String, languageName: String = "", name: String = "") -> AudioLanguageKind {
+        for raw in [language, languageName] {
+            if let code = normalizedCode(raw) {
+                return kind(for: code)
+            }
+        }
+        // Fall back to word tokens inside the track title (e.g. "Japanese Stereo").
+        let tokens = name.lowercased()
+            .split { !$0.isLetter }
+            .map(String.init)
+        for token in tokens where token.count >= 4 {
+            if let code = canonicalCodes[token] {
+                return kind(for: code)
+            }
+        }
+        let cleaned = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = cleaned.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? cleaned
+        if !unknownTags.contains(base) {
+            return .otherNonEnglish(base)
+        }
+        return .unknown
+    }
+
+    static func route(
+        language: String,
+        languageName: String = "",
+        name: String = "",
+        selectedQuality: SpeechModelQuality,
+        hasStandard: Bool,
+        hasUltra: Bool
+    ) -> Route {
+        let preferredEnglish: SpeechModelQuality? = {
+            if selectedQuality == .highAccuracy, hasUltra { return .highAccuracy }
+            if selectedQuality == .standard, hasStandard { return .standard }
+            if hasUltra { return .highAccuracy }
+            if hasStandard { return .standard }
+            return nil
+        }()
+
+        switch classify(language: language, languageName: languageName, name: name) {
+        case .english, .unknown:
+            if let preferredEnglish {
+                return .parakeetEnglishWords(preferredEnglish)
+            }
+            return .vadOnly(reason: "no speech model downloaded")
+        case .ultraEuropean(let code):
+            if hasUltra {
+                return .parakeetUltraTiming(language: code)
+            }
+            return .vadOnly(reason: "non-English audio (\(code)); Parakeet Ultra not downloaded")
+        case .otherNonEnglish(let code):
+            return .vadOnly(reason: "non-English audio (\(code)); using Silero VAD")
+        }
+    }
+
+    private static func normalizedCode(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        if let direct = canonicalCodes[trimmed] { return direct }
+        let base = trimmed.split(whereSeparator: { $0 == "-" || $0 == "_" }).first.map(String.init) ?? trimmed
+        return canonicalCodes[base]
+    }
+
+    private static func kind(for code: String) -> AudioLanguageKind {
+        if code == "en" { return .english }
+        if ultraEuropeanCodes.contains(code) { return .ultraEuropean(code) }
+        return .otherNonEnglish(code)
     }
 }

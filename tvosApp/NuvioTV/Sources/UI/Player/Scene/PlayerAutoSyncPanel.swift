@@ -172,7 +172,8 @@ struct PlayerAutoSyncPanel: View {
             VStack(alignment: .leading, spacing: 8) {
                 let engineText: String = {
                     guard isOnAether else { return "MPV" }
-                    let detector = audio.usesSileroVad ? "Silero VAD v5" : "energy band"
+                    var detector = audio.usesSileroVad ? "Silero VAD v5" : "energy band"
+                    if let language = audio.asrCohereLanguage { detector += " + Cohere Nano (\(language))" }
                     return audio.isAutoFallback
                         ? "Aether · \(detector) (auto)"
                         : "Aether · \(detector)"
@@ -183,10 +184,15 @@ struct PlayerAutoSyncPanel: View {
                     row(L10n.string("player_autosync_alternatives", fallback: "Alternatives"),
                         "\(audio.candidatesTried) of \(audio.candidatesTotal) checked")
                 }
+                if let note = audio.asrModelNote, !audio.asrActive {
+                    row("Speech model", note)
+                }
                 if audio.asrActive || audio.asrMatchedByWords {
-                    let mode = audio.asrUsesLiveGeneratedBridge
-                        ? "Live EN bridge"
-                        : (audio.asrUsedBridge ? "Word-anchor (bridge)" : "Word-anchor (Parakeet)")
+                    let mode = audio.asrCohereLanguage.map { "\($0) speech" }
+                        ?? audio.asrUltraTimingLanguage.map { "Ultra timing (\($0))" }
+                        ?? (audio.asrUsesLiveGeneratedBridge
+                            ? "Live EN bridge"
+                            : (audio.asrUsedBridge ? "Word-anchor (bridge)" : "Word-anchor (Parakeet)"))
                     let detail = audio.asrMatchedByWords
                         ? "Matched · \(audio.asrWordsHeard) words"
                         : "Listening · \(audio.asrWordsHeard) words"

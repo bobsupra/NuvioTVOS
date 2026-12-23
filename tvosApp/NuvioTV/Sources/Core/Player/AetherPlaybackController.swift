@@ -3064,8 +3064,13 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         case secondary
     }
 
-    private lazy var assCoordinator = ASSRenderCoordinator(player: engine, channel: .primary)
-    private lazy var secondaryASSCoordinator = ASSRenderCoordinator(player: engine, channel: .secondary)
+    private let assItemFrameTimes = ASSItemFrameTimes()
+    private lazy var assCoordinator = ASSRenderCoordinator(
+        player: engine, channel: .primary, itemFrames: assItemFrameTimes
+    )
+    private lazy var secondaryASSCoordinator = ASSRenderCoordinator(
+        player: engine, channel: .secondary, itemFrames: assItemFrameTimes
+    )
     private var activeASSTrackID: Int?
     private var activeASSHeader: String?
     private var activeSecondaryASSTrackID: Int?
@@ -4575,7 +4580,7 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 sourceChannels: audioSource.channels,
                 delivery: engine.audioDelivery,
                 pipeline: audioSource.pipeline,
-                shaping: currentAudioShaping(),
+                shaping: engine.audioShaping,
                 shapingState: engine.audioShapingState,
                 route: routeStr
             )
@@ -4702,13 +4707,17 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
         subtitleOverlayState.assPresentationDrive = assCoordinator.presentationDrive
         subtitleOverlayState.secondaryASSPresentationDrive = secondaryASSCoordinator.presentationDrive
-        // The software route's frame times, so libass subtitles show with the frames they belong
-        // to (`ASSVideoTimedOutput`).
+        // The times of the video's frames on either route, so libass subtitles show with the frames
+        // they belong to (`ASSVideoTimedOutput`).
         let primaryDrive = assCoordinator.presentationDrive
         let secondaryDrive = secondaryASSCoordinator.presentationDrive
         resolvedEngine.setSoftwareVideoFrameTimeObserver { frame in
             primaryDrive.noteVideoFrame(presentation: frame.presentation, generation: frame.generation)
             secondaryDrive.noteVideoFrame(presentation: frame.presentation, generation: frame.generation)
+        }
+        let itemFrames = assItemFrameTimes
+        resolvedEngine.setNativeVideoFrameTimeObserver { frame in
+            itemFrames.note(source: frame.source, item: frame.item, epoch: frame.epoch)
         }
         assCoordinator.onRendererChanged = { [weak self] renderer in
             guard let self else { return }
@@ -4729,6 +4738,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             .store(in: &cancellables)
         #if os(tvOS) || os(iOS)
         self.engine.ownsVideoNowPlayingSession = true
+        // On the software route the engine binds the shared remote commands along with its card (see
+        // `load`). `installRemoteCommands` already answers them, Watch Party included, so this keeps the
+        // engine from performing each one a second time.
+        self.engine.nowPlayingCommandInterceptor = { _ in true }
         self.engine.nativeAudioSessionActivationEnabled = true
         #endif
         subtitleTranslationState.onCueTranslationResolved = { [weak self] cueID in
@@ -5171,9 +5184,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             .sink { [weak self] _ in
                 guard let self,
                       !self.isAwaitingEngineLoad,
-                      self.activePlaybackRequest != nil,
-                      Self.resolvedBinauralMode(ProfileSettings.current.string(forKey: SettingsKey.binauralAudio)) == "headphones" else { return }
-                self.engine.setAudioShaping(self.currentAudioShaping())
+                      self.activePlaybackRequest != nil else { return }
+                self.reapplyRouteDependentAudioShaping()
             }
             .store(in: &cancellables)
 
@@ -6254,6 +6266,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             httpHeaders: request.httpHeaders
         )
         #if os(tvOS) || os(iOS)
+        // The software route has no AVPlayer to publish a Now Playing card from, so the engine writes the
+        // shared one. Not for live: a session handed back to the inline preview would keep the card.
+        engine.ownsSoftwareNowPlaying = !request.isLiveStream
         var nowPlaying: [String: Any] = [:]
         if let title = request.nowPlayingTitle ?? request.streamName, !title.isEmpty {
             nowPlaying[MPMediaItemPropertyTitle] = title
@@ -6362,6 +6377,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let ewaLanczos: EWALanczosSettings? = (upscalesLowResolutionVideo && upscaleScaler != .lineArt)
             ? Self.resolvedEWALanczosSettings(choice: ewaLanczosChoice)
             : nil
+        let lineArtSettings = Self.resolvedLineArtSettings(
+            modeChoice: ProfileSettings.current.string(forKey: SettingsKey.upscaleLineArtMode),
+            sizeChoice: ProfileSettings.current.string(forKey: SettingsKey.upscaleLineArtSize)
+        )
         let hdr10ToneMapChoice = ProfileSettings.current.string(forKey: SettingsKey.hdr10ToneMapTargetPeakNits)
         let videoProcessing = Self.resolvedVideoProcessingOptions(choice: hdr10ToneMapChoice)
         let losslessAudioBridge = ProfileSettings.current.bool(forKey: SettingsKey.losslessAudioBridge)
@@ -6371,6 +6390,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             codecs: bitstreamCodecs,
             storedValue: ProfileSettings.current.object(forKey: SettingsKey.hdmiBitstreamDTSHDHighBitRate) as? Bool
         )
+        let bitstreamDecodeDTSX = Self.resolvedBitstreamDecodeDTSX(
+            codecs: bitstreamCodecs,
+            storedValue: ProfileSettings.current.object(forKey: SettingsKey.hdmiBitstreamDecodeDTSX) as? Bool
+        )
+        let bitstreamMediaClock = !bitstreamCodecs.isEmpty && !BitstreamDiagnosticOverrides.mediaClockDisabled()
         let progressiveDeinterlacing = Self.isProgressiveDeinterlacingEnabled(
             storedValue: ProfileSettings.current.object(forKey: SettingsKey.progressiveDeinterlacing) as? Bool
         )
@@ -6490,8 +6514,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             // nudge/reload hitch whenever the sampler misreads a healthy picture.
             nativeVideoFrameRecovery: isLive
         )
+        builtOptions.lineArt = lineArtSettings
         builtOptions.audioBitstreamPassthroughCodecs = bitstreamCodecs
         builtOptions.audioBitstreamDTSHDHighBitRate = bitstreamDTSHDHighBitRate
+        builtOptions.audioBitstreamDecodesDTSX = bitstreamDecodeDTSX
+        builtOptions.audioBitstreamMediaClock = bitstreamMediaClock
         if !bitstreamCodecs.isEmpty {
             let codecNames = bitstreamCodecs.map(\.rawValue).sorted().joined(separator: ",")
             let overrides = BitstreamDiagnosticOverrides.activeEnvOverrides()
@@ -6501,7 +6528,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             PlaybackDiagnosticLogStore.shared.append(
                 source: "NuvioTV",
                 message: "[Passthrough] nuvio load config: preset=\(bitstreamChoice ?? "off") codecs=[\(codecNames)] "
-                    + "dtshdHBR=\(bitstreamDTSHDHighBitRate) losslessBridge=\(losslessAudioBridge) "
+                    + "dtshdHBR=\(bitstreamDTSHDHighBitRate) decodeDTSX=\(bitstreamDecodeDTSX) "
+                    + "mediaClock=\(bitstreamMediaClock) losslessBridge=\(losslessAudioBridge) "
                     + "shapingActive=\(initialAudioShaping.isActive) overrides=[\(overrides)]"
             )
         }
@@ -6566,6 +6594,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
                 }
                 self.publishDiagnosticsSnapshot()
                 self.isPlayerLoading = false
+                // The route was read before the engine set up the audio session, and route changes
+                // during the load were ignored.
+                self.reapplyRouteDependentAudioShaping()
                 self.setSpeed(request.playbackRate)
                 #if os(tvOS) || os(iOS)
                 self.configureRemoteCommandsIfNeeded()
@@ -6858,7 +6889,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             loudnessPreset: loudnessPreset,
             preserveSubwooferBassInStereo: preserveSubwooferBass,
             binauralMode: binauralMode,
-            isHeadphoneRoute: isHeadphoneRoute
+            isHeadphoneRoute: isHeadphoneRoute,
+            isStereoRoute: preserveSubwooferBass && PlaybackSystemMonitor.isStereoAudioRouteActive
         )
     }
 
@@ -6884,6 +6916,22 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         }
     }
 
+    /// The engine ignores a value that is already in force.
+    private func reapplyRouteDependentAudioShaping() {
+        guard Self.audioShapingDependsOnRoute(
+            binauralMode: ProfileSettings.current.string(forKey: SettingsKey.binauralAudio),
+            preserveSubwooferBassInStereo: ProfileSettings.current.bool(forKey: SettingsKey.preserveSubwooferBassInStereo)
+        ) else { return }
+        engine.setAudioShaping(currentAudioShaping())
+    }
+
+    nonisolated static func audioShapingDependsOnRoute(
+        binauralMode: String?,
+        preserveSubwooferBassInStereo: Bool
+    ) -> Bool {
+        resolvedBinauralMode(binauralMode) == "headphones" || preserveSubwooferBassInStereo
+    }
+
     nonisolated static func resolvedAudioShaping(
         dialogue: EnhanceDialogueMode,
         reduceLoud: Bool,
@@ -6891,7 +6939,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         loudnessPreset: String?,
         preserveSubwooferBassInStereo: Bool,
         binauralMode: String?,
-        isHeadphoneRoute: Bool
+        isHeadphoneRoute: Bool,
+        isStereoRoute: Bool
     ) -> AudioShaping {
         let targetLUFS: Double?
         if loudnessNormalizer {
@@ -6907,8 +6956,11 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         let binaural = isBinauralAudioEnabled(mode: binauralMode, isHeadphoneRoute: isHeadphoneRoute)
         // Leave all channels (including rendered Atmos/DTS:X heights) intact so AUSpatialMixer
         // can virtualize them instead of pre-folding to 2.0 via maxChannels = 2.
-        let lfeMixDB: Double? = (!binaural && preserveSubwooferBassInStereo) ? 0.0 : nil
-        let maxChannels: Int? = (!binaural && preserveSubwooferBassInStereo) ? 2 : nil
+        // A multichannel route plays the subwoofer channel itself, and a cap there would cost it
+        // surround and Atmos.
+        let foldsBassIntoStereo = !binaural && preserveSubwooferBassInStereo && isStereoRoute
+        let lfeMixDB: Double? = foldsBassIntoStereo ? 0.0 : nil
+        let maxChannels: Int? = foldsBassIntoStereo ? 2 : nil
 
         let dialogueGainDB: Double
         switch dialogue {
@@ -7689,6 +7741,14 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return storedValue ?? false
     }
 
+    nonisolated static func resolvedBitstreamDecodeDTSX(
+        codecs: Set<BitstreamCodec>,
+        storedValue: Bool?
+    ) -> Bool {
+        guard !codecs.isEmpty else { return false }
+        return storedValue ?? false
+    }
+
     nonisolated static func resolvedBitstreamPassthrough(
         choice: String?
     ) -> (standard: Bool, lossless: Bool) {
@@ -7756,6 +7816,34 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         default:
             return nil
         }
+    }
+
+    /// Resolves AetherEngine's Anime4K line-art mode and network size from stored preferences.
+    nonisolated static func resolvedLineArtSettings(
+        modeChoice: String?,
+        sizeChoice: String?
+    ) -> LineArtSettings {
+        let mode: LineArtSettings.Mode
+        switch modeChoice?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "restoreSoft":
+            mode = .restoreSoft
+        case "denoise":
+            mode = .denoise
+        case "upscaleOnly":
+            mode = .upscaleOnly
+        default:
+            mode = .restore
+        }
+        let size: LineArtSettings.Size
+        switch sizeChoice?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "medium":
+            size = .medium
+        case "large":
+            size = .large
+        default:
+            size = .small
+        }
+        return LineArtSettings(mode: mode, size: size)
     }
 
     /// Inline live previews and multiview tiles keep upscaling off; skip zero-reconnect

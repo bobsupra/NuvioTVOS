@@ -3,9 +3,9 @@ import AVFoundation
 import OSLog
 import AetherEngine
 
-/// Local-only A/B overrides for AetherEngine's dynamic `AETHER_BITSTREAM_*` switches so remote IPA
-/// testers can isolate receiver/soundbar behavior without Xcode environment variables.
-/// Every mapped flag is re-read by `RemoteIOBurstOutput` on playback start.
+/// Local-only A/B overrides for AetherEngine's bitstream options and dynamic `AETHER_BITSTREAM_*` switches
+/// so remote IPA testers can isolate receiver/soundbar behavior without Xcode environment variables.
+/// Every mapped flag is re-read on playback start (`mediaClockDisabled` controls `LoadOptions.audioBitstreamMediaClock`).
 enum BitstreamDiagnosticOverrides {
     private static let keyPrefix = "nuvio.tv.diagnostics.bitstream."
     static let mediaClockDisabledKey = keyPrefix + "mediaClockDisabled"
@@ -14,7 +14,6 @@ enum BitstreamDiagnosticOverrides {
     static let useLegacyRendererKey = keyPrefix + "useLegacyRenderer"
     static let idlePauseBurstsKey = keyPrefix + "idlePauseBursts"
 
-    static let envNoMediaClock = "AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK"
     static let envKeepMode = "AETHER_BITSTREAM_REMOTEIO_KEEP_MODE"
     static let envRendererCopy = "AETHER_BITSTREAM_REMOTEIO_RENDERER_COPY"
     static let envSilentRenderer = "AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER"
@@ -22,7 +21,6 @@ enum BitstreamDiagnosticOverrides {
     static let envIdle = "AETHER_BITSTREAM_IDLE"
 
     static let allEnvKeys = [
-        envNoMediaClock,
         envKeepMode,
         envRendererCopy,
         envSilentRenderer,
@@ -114,7 +112,6 @@ enum BitstreamDiagnosticOverrides {
         applyLock.lock()
         defer { applyLock.unlock() }
         didApply = true
-        setFlag(envNoMediaClock, value: mediaClockDisabled(defaults: defaults) ? "1" : nil)
         setFlag(envKeepMode, value: keepMovieMode(defaults: defaults) ? "1" : nil)
         switch rendererCopyMode(defaults: defaults) {
         case .none:

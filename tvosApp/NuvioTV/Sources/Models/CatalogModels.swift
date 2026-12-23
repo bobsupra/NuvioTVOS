@@ -3209,7 +3209,7 @@ final class TrailerPlaybackDiagnostics: @unchecked Sendable {
 
 /// Observes an `AVPlayerItem`'s actual decoded video dimensions and failure state
 /// for trailer diagnostics without retaining the item strongly.
-final class TrailerAVPlayerDiagnosticObserver {
+final class TrailerAVPlayerDiagnosticObserver: @unchecked Sendable {
     private let token: UUID
     private var statusObserver: NSKeyValueObservation?
     private var sizeObserver: NSKeyValueObservation?
@@ -3259,18 +3259,21 @@ final class TrailerAVPlayerDiagnosticObserver {
             if shouldReport {
                 TrailerPlaybackDiagnostics.shared.recordPlaybackReady(token: token, resolution: nil)
             }
-            let tracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video }
-            guard !tracks.isEmpty else { return }
-            Task { [weak self] in
-                guard let self else { return }
-                for track in tracks {
-                    if let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
-                        let transformed = natural.applying(transform)
-                        let w = Int(abs(transformed.width).rounded())
-                        let h = Int(abs(transformed.height).rounded())
-                        if w > 0, h > 0 {
-                            self.reportResolutionIfChanged("\(w)×\(h)")
-                            return
+            DispatchQueue.global(qos: .utility).async { [weak self, weak item] in
+                guard let self, let item else { return }
+                let tracks = item.tracks.compactMap(\.assetTrack).filter { $0.mediaType == .video }
+                guard !tracks.isEmpty else { return }
+                Task { [weak self] in
+                    guard let self else { return }
+                    for track in tracks {
+                        if let (natural, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+                            let transformed = natural.applying(transform)
+                            let w = Int(abs(transformed.width).rounded())
+                            let h = Int(abs(transformed.height).rounded())
+                            if w > 0, h > 0 {
+                                self.reportResolutionIfChanged("\(w)×\(h)")
+                                return
+                            }
                         }
                     }
                 }
@@ -8592,6 +8595,9 @@ enum LargePayloadStore {
 /// File-backed storage for the profile's Home catalog layout payloads.
 /// Legacy UserDefaults values are removed only after a durable file copy exists.
 enum HomeCatalogPayloadStore {
+    static let durableBackupKey = "nuvio.tv.homeCatalogLayout.durableBackup.v1"
+    static let maxDurableBackupBytes = 24 * 1024
+
     private static let directoryName = "homeCatalogSettings"
     private static let snapshotKeyPrefix = "homeCatalogSnapshot_"
     private static let payloadKeys = [
@@ -8604,6 +8610,17 @@ enum HomeCatalogPayloadStore {
         SettingsKey.homeCatalogDeleted,
         SettingsKey.homeCatalogAddonManifestOrder
     ]
+    /// Priority-ordered keys mirrored into the size-capped UserDefaults backup.
+    /// Excludes derived manifest ordering so user layout always fits first.
+    private static let durableBackupKeys = [
+        SettingsKey.homeCatalogOrder,
+        SettingsKey.homeCatalogDisabled,
+        SettingsKey.homeCollectionDisabled,
+        SettingsKey.homeCatalogExplicitEnabled,
+        SettingsKey.homeCatalogDeleted,
+        SettingsKey.homeCatalogSyncedOrder,
+        SettingsKey.homeCatalogCustomTitles
+    ]
     private struct Snapshot: Codable {
         var values: [String: Data] = [:]
     }
@@ -8612,6 +8629,13 @@ enum HomeCatalogPayloadStore {
     private static var snapshots: [String: Snapshot] = [:]
     private static var customTitlesByProfile: [String: [String: String]] = [:]
 
+    static func resetInMemoryCacheForTesting() {
+        lock.lock()
+        snapshots.removeAll()
+        customTitlesByProfile.removeAll()
+        lock.unlock()
+    }
+
     static func data(
         forKey key: String,
         in settings: UserDefaults = ProfileSettings.current,
@@ -8619,12 +8643,17 @@ enum HomeCatalogPayloadStore {
     ) -> Data? {
         var legacyToRemove: String?
         var scopeForInvalidation: String?
+        var resolvedScope = ""
+        var backupToPersist: Data?
+        var shouldPersistBackup = false
         let result: Data? = {
             lock.lock()
             defer { lock.unlock() }
 
             let scope = profileScope(in: settings, profileID: profileID)
-            var snapshot = loadSnapshot(for: scope)
+            resolvedScope = scope
+            let loaded = loadSnapshot(for: scope, in: settings)
+            var snapshot = loaded.snapshot
             let stored = snapshot.values[key]
             if let legacy = settings.data(forKey: key) {
                 if stored != legacy {
@@ -8632,13 +8661,21 @@ enum HomeCatalogPayloadStore {
                     if writeSnapshot(snapshot, for: scope) {
                         legacyToRemove = key
                         scopeForInvalidation = scope
+                        backupToPersist = encodeDurableBackup(from: snapshot)
+                        shouldPersistBackup = true
                     }
                     return legacy
                 }
                 legacyToRemove = key
+                backupToPersist = encodeDurableBackup(from: snapshot)
+                shouldPersistBackup = true
                 return legacy
             }
 
+            if let backfill = loaded.backupToBackfill {
+                backupToPersist = backfill
+                shouldPersistBackup = true
+            }
             return stored
         }()
 
@@ -8649,6 +8686,9 @@ enum HomeCatalogPayloadStore {
                 invalidateCustomTitlesCache(for: keyToRemove, scope: scope)
                 lock.unlock()
             }
+        }
+        if shouldPersistBackup {
+            persistDurableBackup(backupToPersist, for: resolvedScope, in: settings)
         }
         return result
     }
@@ -8661,25 +8701,29 @@ enum HomeCatalogPayloadStore {
         in settings: UserDefaults = ProfileSettings.current,
         profileID: String? = nil
     ) -> Bool {
-        let (success, shouldRemove) = { () -> (Bool, Bool) in
+        let (success, shouldRemove, scope, backupToPersist, shouldPersistBackup) = { () -> (Bool, Bool, String, Data?, Bool) in
             lock.lock()
             defer { lock.unlock() }
 
             let scope = profileScope(in: settings, profileID: profileID)
-            var snapshot = loadSnapshot(for: scope)
+            let loaded = loadSnapshot(for: scope, in: settings)
+            var snapshot = loaded.snapshot
             let legacy = settings.data(forKey: key)
             if snapshot.values[key] == data, (legacy == nil || legacy == data) {
-                return (true, legacy != nil)
+                return (true, legacy != nil, scope, loaded.backupToBackfill, loaded.backupToBackfill != nil)
             }
 
             snapshot.values[key] = data
-            guard writeSnapshot(snapshot, for: scope) else { return (false, false) }
+            guard writeSnapshot(snapshot, for: scope) else { return (false, false, scope, nil, false) }
             invalidateCustomTitlesCache(for: key, scope: scope)
-            return (true, true)
+            return (true, true, scope, encodeDurableBackup(from: snapshot), true)
         }()
 
         if shouldRemove {
             settings.removeObject(forKey: key)
+        }
+        if shouldPersistBackup {
+            persistDurableBackup(backupToPersist, for: scope, in: settings)
         }
         return success
     }
@@ -8691,12 +8735,13 @@ enum HomeCatalogPayloadStore {
         in settings: UserDefaults = ProfileSettings.current,
         profileID: String? = nil
     ) -> Bool {
-        let (success, keysToRemove) = { () -> (Bool, [String]) in
+        let (success, keysToRemove, scope, backupToPersist, shouldPersistBackup) = { () -> (Bool, [String], String, Data?, Bool) in
             lock.lock()
             defer { lock.unlock() }
 
             let scope = profileScope(in: settings, profileID: profileID)
-            var snapshot = loadSnapshot(for: scope)
+            let loaded = loadSnapshot(for: scope, in: settings)
+            var snapshot = loaded.snapshot
             let didChange = values.contains { entry in
                 let legacy = settings.data(forKey: entry.key)
                 return snapshot.values[entry.key] != entry.value
@@ -8706,18 +8751,23 @@ enum HomeCatalogPayloadStore {
                 for (key, value) in values {
                     snapshot.values[key] = value
                 }
-                guard writeSnapshot(snapshot, for: scope) else { return (false, []) }
+                guard writeSnapshot(snapshot, for: scope) else { return (false, [], scope, nil, false) }
             }
 
             for key in values.keys {
                 invalidateCustomTitlesCache(for: key, scope: scope)
             }
-            return (true, Array(values.keys))
+            let backup = didChange ? encodeDurableBackup(from: snapshot) : loaded.backupToBackfill
+            let persistBackup = didChange || loaded.backupToBackfill != nil
+            return (true, Array(values.keys), scope, backup, persistBackup)
         }()
 
         if success {
             for key in keysToRemove {
                 settings.removeObject(forKey: key)
+            }
+            if shouldPersistBackup {
+                persistDurableBackup(backupToPersist, for: scope, in: settings)
             }
         }
         return success
@@ -8728,33 +8778,40 @@ enum HomeCatalogPayloadStore {
         in settings: UserDefaults = ProfileSettings.current,
         profileID: String? = nil
     ) {
-        let shouldRemoveLegacy = { () -> Bool in
+        let (shouldRemoveLegacy, scope, backupToPersist, shouldPersistBackup) = { () -> (Bool, String, Data?, Bool) in
             lock.lock()
             defer { lock.unlock() }
 
             let scope = profileScope(in: settings, profileID: profileID)
-            var snapshot = loadSnapshot(for: scope)
-            if snapshot.values.removeValue(forKey: key) != nil,
-               !writeSnapshot(snapshot, for: scope) {
-                return false
+            let loaded = loadSnapshot(for: scope, in: settings)
+            var snapshot = loaded.snapshot
+            let didRemove = snapshot.values.removeValue(forKey: key) != nil
+            if didRemove, !writeSnapshot(snapshot, for: scope) {
+                return (false, scope, nil, false)
             }
             invalidateCustomTitlesCache(for: key, scope: scope)
-            return true
+            let backup = didRemove ? encodeDurableBackup(from: snapshot) : loaded.backupToBackfill
+            let persistBackup = didRemove || loaded.backupToBackfill != nil
+            return (true, scope, backup, persistBackup)
         }()
 
         if shouldRemoveLegacy {
             settings.removeObject(forKey: key)
         }
+        if shouldPersistBackup {
+            persistDurableBackup(backupToPersist, for: scope, in: settings)
+        }
     }
 
     @discardableResult
     static func migrateLegacyPreferences(in settings: UserDefaults, profileID: String? = nil) -> Bool {
-        let (success, keysToClean) = { () -> (Bool, [String]) in
+        let (success, keysToClean, scope, backupToPersist, shouldPersistBackup) = { () -> (Bool, [String], String, Data?, Bool) in
             lock.lock()
             defer { lock.unlock() }
 
             let scope = profileScope(in: settings, profileID: profileID)
-            var snapshot = loadSnapshot(for: scope)
+            let loaded = loadSnapshot(for: scope, in: settings)
+            var snapshot = loaded.snapshot
             var migratedKeys: [String] = []
             var didChange = false
             for key in payloadKeys where settings.data(forKey: key) != nil {
@@ -8765,19 +8822,24 @@ enum HomeCatalogPayloadStore {
                 migratedKeys.append(key)
             }
 
-            guard !migratedKeys.isEmpty else { return (true, []) }
+            guard !migratedKeys.isEmpty else {
+                return (true, [], scope, loaded.backupToBackfill, loaded.backupToBackfill != nil)
+            }
             let hasFileCopy = migratedKeys.allSatisfy { snapshot.values[$0] != nil }
-            guard hasFileCopy else { return (false, []) }
-            if didChange && !writeSnapshot(snapshot, for: scope) { return (false, []) }
+            guard hasFileCopy else { return (false, [], scope, nil, false) }
+            if didChange && !writeSnapshot(snapshot, for: scope) { return (false, [], scope, nil, false) }
             for key in migratedKeys {
                 invalidateCustomTitlesCache(for: key, scope: scope)
             }
-            return (true, migratedKeys)
+            return (true, migratedKeys, scope, encodeDurableBackup(from: snapshot), true)
         }()
 
         if success {
             for key in keysToClean {
                 settings.removeObject(forKey: key)
+            }
+            if shouldPersistBackup {
+                persistDurableBackup(backupToPersist, for: scope, in: settings)
             }
         }
         return success
@@ -8802,6 +8864,7 @@ enum HomeCatalogPayloadStore {
         customTitlesByProfile.removeValue(forKey: scope)
         lock.unlock()
 
+        settings.removeObject(forKey: durableBackupStorageKey(for: scope, in: settings))
         for key in payloadKeys {
             settings.removeObject(forKey: key)
         }
@@ -8827,13 +8890,84 @@ enum HomeCatalogPayloadStore {
         return titles
     }
 
-    private static func loadSnapshot(for scope: String) -> Snapshot {
-        if let cached = snapshots[scope] { return cached }
-        let snapshot = LargePayloadStore.read(key: snapshotKey(for: scope), directory: directoryName)
+    private static func loadSnapshot(
+        for scope: String,
+        in settings: UserDefaults
+    ) -> (snapshot: Snapshot, backupToBackfill: Data?) {
+        if let cached = snapshots[scope] { return (cached, nil) }
+
+        let fileSnapshot = LargePayloadStore.read(key: snapshotKey(for: scope), directory: directoryName)
             .flatMap { try? PropertyListDecoder().decode(Snapshot.self, from: $0) }
-            ?? Snapshot()
-        snapshots[scope] = snapshot
-        return snapshot
+        let storageKey = durableBackupStorageKey(for: scope, in: settings)
+        let backupSnapshot = settings.data(forKey: storageKey)
+            .flatMap { try? PropertyListDecoder().decode(Snapshot.self, from: $0) }
+
+        if var file = fileSnapshot {
+            if let backup = backupSnapshot {
+                var didRestoreAny = false
+                for (key, value) in backup.values where file.values[key] == nil {
+                    file.values[key] = value
+                    didRestoreAny = true
+                }
+                if didRestoreAny {
+                    _ = writeSnapshot(file, for: scope)
+                }
+                snapshots[scope] = file
+                return (file, nil)
+            }
+            snapshots[scope] = file
+            return (file, encodeDurableBackup(from: file))
+        }
+
+        if let backup = backupSnapshot {
+            snapshots[scope] = backup
+            _ = writeSnapshot(backup, for: scope)
+            return (backup, nil)
+        }
+
+        let empty = Snapshot()
+        snapshots[scope] = empty
+        return (empty, nil)
+    }
+
+    private static func durableBackupStorageKey(for scope: String, in settings: UserDefaults) -> String {
+        if settings === UserDefaults.standard && scope != "standard" {
+            return "\(durableBackupKey).\(scope)"
+        }
+        return durableBackupKey
+    }
+
+    private static func encodeDurableBackup(from snapshot: Snapshot) -> Data? {
+        var durable = Snapshot()
+        var bestEncoded: Data?
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+
+        for key in durableBackupKeys {
+            guard let value = snapshot.values[key],
+                  value.count <= maxDurableBackupBytes else { continue }
+            var candidate = durable
+            candidate.values[key] = value
+            guard let encoded = try? encoder.encode(candidate),
+                  encoded.count <= maxDurableBackupBytes else { continue }
+            durable = candidate
+            bestEncoded = encoded
+        }
+        return durable.values.isEmpty ? nil : bestEncoded
+    }
+
+    private static func persistDurableBackup(
+        _ backupData: Data?,
+        for scope: String,
+        in settings: UserDefaults
+    ) {
+        let storageKey = durableBackupStorageKey(for: scope, in: settings)
+        if settings.data(forKey: storageKey) == backupData { return }
+        if let backupData {
+            settings.set(backupData, forKey: storageKey)
+        } else {
+            settings.removeObject(forKey: storageKey)
+        }
     }
 
     private static func writeSnapshot(_ snapshot: Snapshot, for scope: String) -> Bool {
