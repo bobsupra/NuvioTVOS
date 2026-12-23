@@ -259,6 +259,15 @@ protocol CatalogRepository {
         genre: String?
     ) async throws -> CatalogPage
 
+    /// Same, starting after the `skip` items already received: an add-on
+    /// chooses its own page size, so `page` alone does not say where a page starts.
+    func browseDiscover(
+        option: DiscoverCatalogOption,
+        page: Int,
+        skip: Int,
+        genre: String?
+    ) async throws -> CatalogPage
+
     /// Resolve a synced collection folder's add-on catalog sources into items.
     /// Unresolvable sources (unknown add-on ids, TMDB/Trakt) are skipped.
     func getCollectionFolderItems(sources: [NuvioCollectionCatalogSource], limit: Int) async -> [NuvioMeta]
@@ -335,6 +344,15 @@ extension CatalogRepository {
             year: nil,
             sort: nil
         )
+    }
+
+    func browseDiscover(
+        option: DiscoverCatalogOption,
+        page: Int,
+        skip: Int,
+        genre: String?
+    ) async throws -> CatalogPage {
+        try await browseDiscover(option: option, page: page, genre: genre)
     }
 
     func homeCatalogsProgressively() -> AsyncThrowingStream<[NuvioCatalog], Error> {
@@ -3847,8 +3865,16 @@ final class CinemetaCatalogRepository: CatalogRepository {
         page: Int,
         genre: String?
     ) async throws -> CatalogPage {
+        try await browseDiscover(option: option, page: page, skip: max(page - 1, 0) * 100, genre: genre)
+    }
+
+    func browseDiscover(
+        option: DiscoverCatalogOption,
+        page: Int,
+        skip: Int,
+        genre: String?
+    ) async throws -> CatalogPage {
         let metadataContext = Self.metadataCacheContext
-        let skip = max(page - 1, 0) * 100
         let sourceBaseURL = option.manifestURL.lastPathComponent.lowercased() == "manifest.json"
             ? option.manifestURL.deletingLastPathComponent()
             : option.manifestURL
