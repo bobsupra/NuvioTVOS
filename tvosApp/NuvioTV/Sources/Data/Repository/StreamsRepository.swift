@@ -529,10 +529,81 @@ final class StreamsRepository: ObservableObject {
         return state.requestKey == key ? state.allStreams : []
     }
 
+    /// Whether anything has a stream for this title or episode: the viewer's
+    /// own libraries, the add-ons, and the plugins when none of those does
+    /// (one plugin's search can take many requests). Leaves the shared search
+    /// that Details and the player use alone (the calendar's "Available" tag
+    /// asks this), and stops at the first source that has one.
+    static func hasAnyStream(type: String, videoId: String) async -> Bool {
+        if isInOwnLibrary(videoId: videoId) { return true }
+        if await hasAnyAddonStream(type: type, videoId: videoId) { return true }
+        guard !Task.isCancelled else { return false }
+        return await hasAnyPluginStream(type: type, videoId: videoId)
+    }
+
+    /// On a network share, Jellyfin, Emby or Plex, by the indexes already on
+    /// this Apple TV: no request.
+    private static func isInOwnLibrary(videoId: String) -> Bool {
+        let contentId = baseContentId(from: videoId)
+        let (season, episode) = seasonEpisode(fromVideoId: videoId)
+        let shares = Set(SMBServerStore.shared.servers.map(\.id))
+        if SMBLibraryIndex.shared.files(forContentId: contentId, season: season, episode: episode)
+            .contains(where: { shares.contains($0.serverID) }) { return true }
+        let mediaServers = Set(JellyfinServerStore.shared.servers.map(\.id))
+        if JellyfinLibraryIndex.shared.titles(matching: contentId).contains(where: { title in
+            mediaServers.contains(title.serverID)
+                && title.items.contains { $0.season == season && $0.episode == episode }
+        }) { return true }
+        return PlexLibraryIndex.shared.titles(matching: contentId).contains { title in
+            PlexServerStore.shared.server(id: title.serverID) != nil
+                && title.items.contains { $0.season == season && $0.episode == episode }
+        }
+    }
+
+    /// Plugins asked at once for one title or episode.
+    private static let pluginProbeConcurrency = 3
+
+    private static func hasAnyPluginStream(type: String, videoId: String) async -> Bool {
+        guard !PluginStreamDiscovery.targets(type: type).isEmpty else { return false }
+        let pluginId = await pluginVideoId(for: videoId)
+        var targets = PluginStreamDiscovery.targets(type: type, videoID: pluginId)[...]
+        guard !targets.isEmpty, !Task.isCancelled else { return false }
+        return await withTaskGroup(of: Bool?.self) { group in
+            func askNext() {
+                guard let target = targets.popFirst() else { return }
+                group.addTask {
+                    let found = await PluginStreamDiscovery.fetchGroup(target: target, type: type, videoID: pluginId)
+                    return found.streams.contains { !$0.isNotPlayable }
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(pluginProbeTimeout))
+                return nil
+            }
+            var running = 0
+            for _ in 0..<pluginProbeConcurrency where !targets.isEmpty {
+                askNext()
+                running += 1
+            }
+            for await answer in group {
+                // nil: time is up.
+                guard let found = answer, !found else {
+                    group.cancelAll()
+                    return answer == true
+                }
+                running -= 1
+                if !targets.isEmpty {
+                    askNext()
+                    running += 1
+                }
+                if running == 0 { break }
+            }
+            group.cancelAll()
+            return false
+        }
+    }
+
     /// Whether any enabled add-on has a stream for this title or episode.
-    /// Leaves the shared search that Details and the player use alone (the
-    /// calendar's "Available" tag asks this), and stops at the first add-on
-    /// that has one.
     static func hasAnyAddonStream(type: String, videoId: String) async -> Bool {
         let manifestURLs = CinemetaCatalogRepository.configuredStreamAddonManifestURLs
         guard !manifestURLs.isEmpty else { return false }
@@ -559,6 +630,8 @@ final class StreamsRepository: ObservableObject {
 
     /// A shorter wait than a real search: a slow add-on only delays the tag.
     nonisolated static let availabilityProbeTimeout: TimeInterval = 12
+    /// For all plugins together: some search several sites one after another.
+    nonisolated static let pluginProbeTimeout: TimeInterval = 25
 
     /// One add-on's answer, fetched and decoded off the main actor. Message
     /// rows ("no results", "configure me") don't count. A 404 that still

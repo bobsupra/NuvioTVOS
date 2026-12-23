@@ -30,9 +30,32 @@ enum CalendarTmdbError: Error, Equatable, Sendable {
     case notFound
     case http(Int)
     case decoding
+
+    /// Another try a moment later may work: TMDB is busy (429), has a problem
+    /// of its own (5xx), or the connection dropped. Not when there is no
+    /// connection at all.
+    static func isWorthRetrying(_ error: Error) -> Bool {
+        if case .http(let status)? = error as? CalendarTmdbError {
+            return status == 429 || (500...599).contains(status)
+        }
+        guard let network = error as? URLError else { return false }
+        return [.networkConnectionLost, .timedOut, .cannotConnectToHost, .secureConnectionFailed].contains(network.code)
+    }
+
+    /// The title is there, only the answer is missing: everything but "TMDB
+    /// has no such title" and a rejected key.
+    static func isMissingAnswer(_ error: Error) -> Bool {
+        guard let tmdb = error as? CalendarTmdbError else { return true }
+        switch tmdb {
+        case .http, .decoding: return true
+        case .notFound, .unauthorized, .missingApiKey: return false
+        }
+    }
 }
 
 enum CalendarText {
+    private static let idPrefixes = ["tmdb:", "tvdb:", "anilist:", "mal:", "kitsu:", "anidb:", "simkl:", "trakt:"]
+
     /// IDs from tracker/library records are not display titles. Prefer a
     /// resolved TMDB name over an IMDb or TMDB identifier when available.
     static func readableLibraryTitle(_ candidate: String?) -> String? {
@@ -44,7 +67,7 @@ enum CalendarText {
            imdb.dropFirst(2).allSatisfy({ $0.isNumber }) {
             return nil
         }
-        if lower.hasPrefix("tmdb:"), Int(lower.dropFirst(5)) != nil {
+        for prefix in idPrefixes where lower.hasPrefix(prefix) && Int(lower.dropFirst(prefix.count)) != nil {
             return nil
         }
         return text
@@ -339,13 +362,27 @@ enum CalendarTmdb {
         let language: String
         private let http: CalendarHTTPClient
         private let baseURL: URL
+        /// Waits before asking again after an answer worth another try
+        /// (`CalendarTmdbError.isWorthRetrying`); as many tries as waits.
+        private let retryDelays: [Duration]
 
         init(apiKey: String, language: String = "en-US", http: CalendarHTTPClient = CalendarURLSessionClient(),
-             baseURL: URL = URL(string: "https://api.themoviedb.org/3")!) {
+             baseURL: URL = URL(string: "https://api.themoviedb.org/3")!,
+             retryDelays: [Duration] = [.milliseconds(700), .seconds(3)]) {
             self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             self.language = language
             self.http = http
             self.baseURL = baseURL
+            self.retryDelays = retryDelays
+        }
+
+        /// Whether TMDB can be reached at all: any answer counts, no connection throws.
+        func ping() async throws {
+            let _: Ignored = try await get("configuration")
+        }
+
+        private struct Ignored: Decodable {
+            init(from decoder: Decoder) throws {}
         }
 
         func tvDetails(_ id: Int) async throws -> TvDetails {
@@ -419,17 +456,32 @@ enum CalendarTmdb {
             components.queryItems = items
             guard let url = components.url else { throw CalendarTmdbError.http(0) }
 
-            let (data, status) = try await http.get(url)
-            switch status {
-            case 200...299: break
-            case 401: throw CalendarTmdbError.unauthorized
-            case 404: throw CalendarTmdbError.notFound
-            default: throw CalendarTmdbError.http(status)
-            }
+            let data = try await body(of: url)
             do {
                 return try JSONDecoder().decode(T.self, from: data)
             } catch {
                 throw CalendarTmdbError.decoding
+            }
+        }
+
+        /// The answer to one request, asked again after a pause when TMDB is
+        /// busy or the connection dropped. One title's hiccup must not cost
+        /// its place in the calendar.
+        private func body(of url: URL) async throws -> Data {
+            var delays = retryDelays[...]
+            while true {
+                do {
+                    let (data, status) = try await http.get(url)
+                    switch status {
+                    case 200...299: return data
+                    case 401: throw CalendarTmdbError.unauthorized
+                    case 404: throw CalendarTmdbError.notFound
+                    default: throw CalendarTmdbError.http(status)
+                    }
+                } catch {
+                    guard CalendarTmdbError.isWorthRetrying(error), let delay = delays.popFirst() else { throw error }
+                    try await Task.sleep(for: delay)
+                }
             }
         }
     }

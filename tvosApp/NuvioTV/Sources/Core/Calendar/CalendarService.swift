@@ -3,14 +3,30 @@ import Foundation
 enum CalendarLoadError: Error, Equatable, Sendable {
     case tmdbNotConfigured
     case invalidApiKey
+    /// No title got an answer: no connection, or TMDB is down.
+    case unreachable
+}
+
+/// Notices when requests stop getting through, so a calendar of hundreds of
+/// titles doesn't wait for each one to time out.
+actor CalendarConnection {
+    static let failuresBeforeGivingUp = 8
+    private var failuresInARow = 0
+    var isDown: Bool { failuresInARow >= Self.failuresBeforeGivingUp }
+
+    /// Any answer counts, also an error page; only a dead connection doesn't.
+    func note(_ error: Error?) {
+        failuresInARow = error is URLError ? failuresInARow + 1 : 0
+    }
 }
 
 /// Loads the calendar for manual follows and automatic watch sources.
 ///
 /// Read-only: it never changes follows, watched state or sync. A failure
-/// for one title is recorded as skipped and does not stop the others; only a
-/// missing or rejected TMDB key fails the whole load. Titles with nothing in
-/// the period are simply absent.
+/// for one title does not stop the others: it keeps what the last calendar
+/// had for it, or is recorded as skipped. A missing or rejected TMDB key, or
+/// no title getting an answer at all, fails the whole load. Titles with
+/// nothing in the period are simply absent.
 struct CalendarService: Sendable {
     typealias IdResolver = @Sendable (CalendarItem) async -> Int?
 
@@ -35,8 +51,11 @@ struct CalendarService: Sendable {
     }
 
     enum Outcome: Sendable {
-        case entries([CalendarEntry], resolvedItem: CalendarItem)
+        /// `missingSeasons`: their pages got no answer.
+        case entries([CalendarEntry], resolvedItem: CalendarItem, missingSeasons: Set<Int>)
         case skipped(CalendarSkipReason)
+        /// TMDB didn't answer; the title may well have something on.
+        case unanswered(String)
         case authFailure
     }
 
@@ -45,7 +64,8 @@ struct CalendarService: Sendable {
         first: CalendarDay,
         last: CalendarDay,
         manualFollowItemIDs: Set<String>? = nil,
-        automaticFollowItemIDs: Set<String> = []
+        automaticFollowItemIDs: Set<String> = [],
+        previous: CalendarResult? = nil
     ) async throws -> CalendarResult {
         guard !client.apiKey.isEmpty else { throw CalendarLoadError.tmdbNotConfigured }
 
@@ -63,8 +83,9 @@ struct CalendarService: Sendable {
 
         // 1. Resolve ids, then drop duplicates (the same title saved twice
         //    under different ids).
+        let lastKnown = LastCalendar(previous, first: first, last: last)
         let resolutions = await concurrentMap(items) { item in
-            (item, await resolveTmdbId(item))
+            (item, await resolveTmdbId(item) ?? lastKnown.tmdbIDs[item.sourceIdentityKey])
         }
 
         var skipped: [CalendarSkippedItem] = []
@@ -96,20 +117,57 @@ struct CalendarService: Sendable {
         }
 
         // 2. Fetch episodes / releases inside the period.
+        let connection = CalendarConnection()
         let outcomes = await concurrentMap(targets) { target in
-            (target, await fetch(item: target.item, tmdbId: target.tmdbId, first: first, last: last))
+            (target, await fetch(
+                item: target.item, tmdbId: target.tmdbId, first: first, last: last, connection: connection
+            ))
+        }
+        // An id TMDB didn't resolve looks the same as no connection: when
+        // nothing at all was answered, ask whether TMDB is there.
+        let nothingAnswered = outcomes.allSatisfy { if case .unanswered = $0.1 { return true } else { return false } }
+        if nothingAnswered, !items.isEmpty {
+            do {
+                try await client.ping()
+            } catch {
+                if Self.isAuthError(error) { throw CalendarLoadError.invalidApiKey }
+                if CalendarTmdbError.isMissingAnswer(error) { throw CalendarLoadError.unreachable }
+            }
         }
 
         var entries: [CalendarEntry] = []
+        var unansweredCount = 0
         for (target, outcome) in outcomes {
             switch outcome {
-            case .entries(let found, let resolvedItem):
+            case .entries(let found, let resolvedItem, let missingSeasons):
                 entries.append(contentsOf: found)
+                if !missingSeasons.isEmpty {
+                    unansweredCount += 1
+                    let ids = Set(found.map(\.id))
+                    entries += (lastKnown.entries[target.key] ?? []).filter { entry in
+                        entry.seasonNumber.map(missingSeasons.contains) == true && !ids.contains(entry.id)
+                    }
+                }
                 if manualFollowItems[target.key] != nil { manualFollowItems[target.key] = resolvedItem }
                 if automaticFollowItems[target.key] != nil { automaticFollowItems[target.key] = resolvedItem }
             case .skipped(let reason):
                 if manualFollowKeys.contains(target.key) {
                     skipped.append(CalendarSkippedItem(item: manualFollowItems[target.key] ?? target.item, reason: reason))
+                }
+            case .unanswered(let reason):
+                unansweredCount += 1
+                let kept = lastKnown.entries[target.key] ?? []
+                entries.append(contentsOf: kept)
+                if let known = lastKnown.items[target.key] {
+                    if manualFollowItems[target.key] != nil { manualFollowItems[target.key] = known }
+                    if automaticFollowItems[target.key] != nil { automaticFollowItems[target.key] = known }
+                }
+                // Also a title followed automatically: it would be missing
+                // without a word.
+                if kept.isEmpty {
+                    skipped.append(CalendarSkippedItem(
+                        item: manualFollowItems[target.key] ?? target.item, reason: .failed(reason)
+                    ))
                 }
             case .authFailure:
                 throw CalendarLoadError.invalidApiKey
@@ -121,7 +179,11 @@ struct CalendarService: Sendable {
             for target in targets where target.item.kind == .series && target.item.id.hasPrefix("tt") {
                 imdbByTmdb[target.tmdbId] = String(target.item.id.prefix { $0 != ":" })
             }
-            entries = await animeTimes.apply(to: entries, imdbByTmdb: imdbByTmdb, first: first, last: last)
+            entries = await animeTimes.apply(
+                to: entries, imdbByTmdb: imdbByTmdb, first: first, last: last,
+                tvdbID: { [client] tmdb in try? await client.externalIds(tmdbId: tmdb, kind: .series).tvdbId },
+                previous: lastKnown.byID
+            )
         }
 
         if let aniList {
@@ -131,11 +193,22 @@ struct CalendarService: Sendable {
             let covered = await CalendarAniList.covered(shows: shows, cache: animeTimes?.cache ?? .shared)
             let found = await aniList.load(followed: aniListFollows, covered: covered, first: first, last: last)
             entries += found.entries
+            if found.failed {
+                unansweredCount += 1
+                entries += lastKnown.byID.values.filter(\.isFromAniList).sorted { $0.id < $1.id }
+            }
             for item in aniListFollows {
                 let isManualFollow = manualFollowItemIDs?.contains(item.sourceIdentityKey) ?? true
                 let isAutomaticFollow = automaticFollowItemIDs.contains(item.sourceIdentityKey)
                 if found.failed {
-                    if isManualFollow {
+                    if let key = lastKnown.keys[item.sourceIdentityKey] {
+                        let known = lastKnown.items[key] ?? item
+                        if isManualFollow {
+                            manualFollowKeys.insert(key)
+                            if manualFollowItems[key] == nil { manualFollowItems[key] = known }
+                        }
+                        if isAutomaticFollow, automaticFollowItems[key] == nil { automaticFollowItems[key] = known }
+                    } else if isManualFollow {
                         skipped.append(CalendarSkippedItem(item: item, reason: .failed("AniList didn't answer")))
                     }
                     continue
@@ -163,60 +236,104 @@ struct CalendarService: Sendable {
             skipped: skipped,
             manualFollowKeys: manualFollowKeys,
             manualFollowItems: manualFollowItems,
-            automaticFollowItems: automaticFollowItems
+            automaticFollowItems: automaticFollowItems,
+            unansweredCount: unansweredCount > 0 ? unansweredCount : nil
         )
     }
 
-    func fetch(item: CalendarItem, tmdbId: Int, first: CalendarDay, last: CalendarDay) async -> Outcome {
+    /// What the last calendar knew, to fall back on.
+    private struct LastCalendar: Sendable {
+        /// Its entries in the period now loaded, by title ("series:1396").
+        var entries: [String: [CalendarEntry]] = [:]
+        var byID: [String: CalendarEntry] = [:]
+        /// The followed titles by the same key, and that key by library item.
+        var items: [String: CalendarItem] = [:]
+        var keys: [String: String] = [:]
+        /// TMDB ids by library item.
+        var tmdbIDs: [String: Int] = [:]
+
+        init(_ result: CalendarResult?, first: CalendarDay, last: CalendarDay) {
+            guard let result else { return }
+            for entry in result.allEntries where entry.date >= first && entry.date <= last {
+                entries["\(entry.kind.rawValue):\(entry.tmdbId)", default: []].append(entry)
+                byID[entry.id] = entry
+            }
+            items = result.manualFollowItems.merging(result.automaticFollowItems) { first, _ in first }
+            for follows in [result.manualFollowItems, result.automaticFollowItems] {
+                for (key, item) in follows {
+                    keys[item.sourceIdentityKey] = key
+                    guard let id = Int(key.drop { $0 != ":" }.dropFirst()), id > 0 else { continue }
+                    tmdbIDs[item.sourceIdentityKey] = id
+                }
+            }
+        }
+    }
+
+    func fetch(
+        item: CalendarItem, tmdbId: Int, first: CalendarDay, last: CalendarDay, connection: CalendarConnection? = nil
+    ) async -> Outcome {
+        if let connection, await connection.isDown { return .unanswered(Self.describe(URLError(.cannotConnectToHost))) }
         do {
-            switch item.kind {
-            case .series:
-                let details = try await client.tvDetails(tmdbId)
-                let resolvedItem = self.item(
-                    filling: item,
-                    tmdbId: tmdbId,
-                    name: details.readableName ?? details.name,
-                    posterPath: details.posterPath
-                )
-                let seasons = CalendarBuilder.seasonsToFetch(for: details, first: first, last: last)
-                var episodes: [CalendarTmdb.Episode] = []
-                for number in seasons {
-                    do {
-                        episodes += try await client.season(tmdbId, number: number).episodes ?? []
-                    } catch {
-                        if Self.isAuthError(error) { return .authFailure }
-                        // A missing season page should not hide the rest;
-                        // fall back to the episodes the show page names.
-                        for known in [details.lastEpisodeToAir, details.nextEpisodeToAir].compactMap({ $0 })
-                        where known.seasonNumber == number {
-                            episodes.append(known)
-                        }
+            let outcome = try await request(item: item, tmdbId: tmdbId, first: first, last: last)
+            await connection?.note(nil)
+            return outcome
+        } catch {
+            await connection?.note(error)
+            if Self.isAuthError(error) { return .authFailure }
+            let reason = Self.describe(error)
+            return CalendarTmdbError.isMissingAnswer(error) ? .unanswered(reason) : .skipped(.failed(reason))
+        }
+    }
+
+    private func request(item: CalendarItem, tmdbId: Int, first: CalendarDay, last: CalendarDay) async throws -> Outcome {
+        switch item.kind {
+        case .series:
+            let details = try await client.tvDetails(tmdbId)
+            let resolvedItem = self.item(
+                filling: item,
+                tmdbId: tmdbId,
+                name: details.readableName ?? details.name,
+                posterPath: details.posterPath
+            )
+            let seasons = CalendarBuilder.seasonsToFetch(for: details, first: first, last: last)
+            var episodes: [CalendarTmdb.Episode] = []
+            var missingSeasons = Set<Int>()
+            for number in seasons {
+                do {
+                    episodes += try await client.season(tmdbId, number: number).episodes ?? []
+                } catch {
+                    if Self.isAuthError(error) { return .authFailure }
+                    if CalendarTmdbError.isMissingAnswer(error) { missingSeasons.insert(number) }
+                    // A missing season page should not hide the rest;
+                    // fall back to the episodes the show page names.
+                    for known in [details.lastEpisodeToAir, details.nextEpisodeToAir].compactMap({ $0 })
+                    where known.seasonNumber == number {
+                        episodes.append(known)
                     }
                 }
-                return .entries(
-                    CalendarBuilder.episodeEntries(
-                        item: resolvedItem, details: details, episodes: episodes, first: first, last: last
-                    ),
-                    resolvedItem: resolvedItem
-                )
-            case .movie:
-                let details = try await client.movieDetails(tmdbId)
-                let resolvedItem = self.item(
-                    filling: item,
-                    tmdbId: tmdbId,
-                    name: details.title,
-                    posterPath: details.posterPath
-                )
-                return .entries(
-                    CalendarBuilder.movieEntries(
-                        item: resolvedItem, details: details, region: region, first: first, last: last
-                    ),
-                    resolvedItem: resolvedItem
-                )
             }
-        } catch {
-            if Self.isAuthError(error) { return .authFailure }
-            return .skipped(.failed(Self.describe(error)))
+            return .entries(
+                CalendarBuilder.episodeEntries(
+                    item: resolvedItem, details: details, episodes: episodes, first: first, last: last
+                ),
+                resolvedItem: resolvedItem,
+                missingSeasons: missingSeasons
+            )
+        case .movie:
+            let details = try await client.movieDetails(tmdbId)
+            let resolvedItem = self.item(
+                filling: item,
+                tmdbId: tmdbId,
+                name: details.title,
+                posterPath: details.posterPath
+            )
+            return .entries(
+                CalendarBuilder.movieEntries(
+                    item: resolvedItem, details: details, region: region, first: first, last: last
+                ),
+                resolvedItem: resolvedItem,
+                missingSeasons: []
+            )
         }
     }
 

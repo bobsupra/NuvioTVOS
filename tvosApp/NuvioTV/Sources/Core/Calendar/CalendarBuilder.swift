@@ -112,8 +112,11 @@ enum CalendarBuilder {
     static func releaseKind(for episode: CalendarTmdb.Episode, season: Int, number: Int) -> CalendarReleaseKind {
         if season == 0 { return .episode }
         if number == 1 { return season == 1 ? .seriesPremiere : .seasonPremiere }
-        if episode.episodeType?.lowercased() == "finale" { return .seasonFinale }
-        return .episode
+        switch episode.episodeType?.lowercased() {
+        case "finale": return .seasonFinale
+        case "mid_season": return .midSeasonFinale
+        default: return .episode
+        }
     }
 
     // MARK: Movies
@@ -121,9 +124,11 @@ enum CalendarBuilder {
     /// Release-date types the calendar shows, with the label they map to.
     static let movieReleaseTypes: [Int: CalendarReleaseKind] = [3: .theatrical, 4: .digital, 5: .physical]
 
-    /// Releases of a movie in `region` inside the period. When TMDB has no
-    /// theatrical, digital or physical date for that region, `fallbackRegion`
-    /// is used, and as a last resort the movie's primary release date.
+    /// Releases of a movie in `region` inside the period. A kind TMDB has no
+    /// date of for that region (often only the cinema date is known there)
+    /// comes from `fallbackRegion`. Its cinema date only stands in when the
+    /// region has no date at all: it says nothing about cinemas elsewhere.
+    /// As a last resort it is the movie's primary release date.
     static func movieEntries(
         item: CalendarItem,
         details: CalendarTmdb.MovieDetails,
@@ -144,8 +149,11 @@ enum CalendarBuilder {
         }
 
         var candidates = releases(in: region)
-        if candidates.isEmpty, fallbackRegion.uppercased() != region.uppercased() {
-            candidates = releases(in: fallbackRegion)
+        if fallbackRegion.uppercased() != region.uppercased() {
+            let known = Set(candidates.map(\.1))
+            candidates += releases(in: fallbackRegion).filter { _, kind in
+                known.isEmpty || (kind != .theatrical && !known.contains(kind))
+            }
         }
         if candidates.isEmpty, let primary = CalendarDay(iso: details.releaseDate) {
             candidates = [(primary, .release)]

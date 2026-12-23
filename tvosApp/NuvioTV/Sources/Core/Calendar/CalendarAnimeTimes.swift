@@ -7,13 +7,21 @@ import Foundation
 /// TMDB/IMDb id → AniList ids via arm-server (all seasons of the show), then
 /// one AniList query for the airing schedule of all of them. Episodes are
 /// matched by date, not number: AniList numbers each cour on its own while
-/// TMDB counts per season. Anything that doesn't match keeps its TMDB date.
+/// TMDB counts per season. A date TMDB has wrong by a few days is put right by
+/// the episode number. Shows left without a time are looked up once more, by
+/// TheTVDB id and as the sequel of a season already known. Anything that
+/// doesn't match keeps its TMDB date.
 struct CalendarAnimeTimes: Sendable {
     let http: CalendarAnimeHTTPClient
     var timeZone: TimeZone = .current
     var cache: AniListIdCache = .shared
     static let maxConcurrent = 4
     static let maxPages = 20
+    /// How far TMDB's date may be off for an episode found by its number:
+    /// less than a week, so a weekly show's next episode never fits.
+    static let numberTolerance = 6
+    /// Later seasons followed from a known one: S1 known, S3 airing.
+    static let sequelSteps = 2
 
     init(http: CalendarAnimeHTTPClient = CalendarAnimeURLSessionClient(),
          timeZone: TimeZone = .current,
@@ -27,8 +35,12 @@ struct CalendarAnimeTimes: Sendable {
     actor AniListIdCache {
         static let shared = AniListIdCache()
         private var values: [Int: [Int]] = [:]
+        /// Shows looked up by every way there is, whatever came out.
+        private var exhausted = Set<Int>()
         func get(_ tmdbId: Int) -> [Int]? { values[tmdbId] }
         func set(_ tmdbId: Int, _ ids: [Int]) { values[tmdbId] = ids }
+        func isExhausted(_ tmdbId: Int) -> Bool { exhausted.contains(tmdbId) }
+        func markExhausted(_ tmdbId: Int) { exhausted.insert(tmdbId) }
     }
 
     struct Airing: Hashable, Sendable {
@@ -37,7 +49,19 @@ struct CalendarAnimeTimes: Sendable {
         let at: Date
     }
 
-    func apply(to entries: [CalendarEntry], imdbByTmdb: [Int: String], first: CalendarDay, last: CalendarDay) async -> [CalendarEntry] {
+    /// - Parameters:
+    ///   - tvdbID: the TheTVDB id of a TMDB show, asked for only when the other
+    ///     ids found no broadcast.
+    ///   - previous: the entries of the last calendar by id. When AniList or
+    ///     arm doesn't answer, their times stay instead of vanishing.
+    func apply(
+        to entries: [CalendarEntry],
+        imdbByTmdb: [Int: String],
+        first: CalendarDay,
+        last: CalendarDay,
+        tvdbID: (@Sendable (Int) async -> Int?)? = nil,
+        previous: [String: CalendarEntry] = [:]
+    ) async -> [CalendarEntry] {
         let animeShows = Set(entries.filter { $0.isAnime && $0.kind == .series }.map(\.tmdbId))
         guard !animeShows.isEmpty else { return entries }
 
@@ -46,27 +70,83 @@ struct CalendarAnimeTimes: Sendable {
         for (tmdb, ids) in anilist {
             for id in ids where showByMedia[id] == nil { showByMedia[id] = tmdb }
         }
-        guard !showByMedia.isEmpty else { return entries }
+        let unanswered = animeShows.subtracting(anilist.keys)
 
         // One day of margin on both sides of the period.
         let from = first.adding(days: -1).startDate(in: timeZone)
         let to = last.adding(days: 2).startDate(in: timeZone)
-        guard let airings = try? await schedule(mediaIds: Array(showByMedia.keys), from: from, to: to) else {
-            return entries
-        }
         var byShow: [Int: [Airing]] = [:]
+        if !showByMedia.isEmpty {
+            guard let airings = try? await schedule(mediaIds: Array(showByMedia.keys), from: from, to: to) else {
+                return Self.keepingTimes(of: previous, in: entries, shows: animeShows)
+            }
+            for airing in airings {
+                if let tmdb = showByMedia[airing.mediaId] { byShow[tmdb, default: []].append(airing) }
+            }
+        }
+        let matched = Self.match(entries, airings: byShow, timeZone: timeZone)
+
+        // Shows with episodes left over: other ids, and seasons their ids don't name yet.
+        var missing: [Int] = []
+        for show in Set(matched.filter { $0.isAnime && $0.kind == .series && $0.airTime == nil }.map(\.tmdbId)).sorted()
+        where !unanswered.contains(show) {
+            if await !cache.isExhausted(show) { missing.append(show) }
+        }
+        let (found, open) = await furtherIds(for: missing, known: anilist, tvdbID: tvdbID)
+        for (show, ids) in found {
+            for id in ids where showByMedia[id] == nil { showByMedia[id] = show }
+        }
+        let further = found.values.flatMap { $0 }.filter { anilistIdIsNew($0, in: anilist) }
+        guard !further.isEmpty else {
+            return Self.keepingTimes(of: previous, in: matched, shows: unanswered.union(open))
+        }
+        guard let airings = try? await schedule(mediaIds: further, from: from, to: to) else {
+            return Self.keepingTimes(of: previous, in: matched, shows: unanswered.union(missing))
+        }
         for airing in airings {
             if let tmdb = showByMedia[airing.mediaId] { byShow[tmdb, default: []].append(airing) }
         }
-        return Self.match(entries, airings: byShow, timeZone: timeZone)
+        return Self.keepingTimes(
+            of: previous, in: Self.match(entries, airings: byShow, timeZone: timeZone), shows: unanswered.union(open)
+        )
+    }
+
+    private func anilistIdIsNew(_ id: Int, in known: [Int: [Int]]) -> Bool {
+        !known.values.contains { $0.contains(id) }
+    }
+
+    /// Entries of `shows` nothing is known about this time, with the day and
+    /// time the last calendar had for them.
+    static func keepingTimes(
+        of previous: [String: CalendarEntry], in entries: [CalendarEntry], shows: Set<Int>
+    ) -> [CalendarEntry] {
+        guard !previous.isEmpty, !shows.isEmpty else { return entries }
+        return entries.map { entry in
+            guard entry.isAnime, entry.airTime == nil, shows.contains(entry.tmdbId),
+                  let old = previous[entry.id], old.airTime != nil, old.airTimeSource == .anilist,
+                  abs(old.date.days(until: entry.date)) <= numberTolerance else { return entry }
+            var kept = entry
+            kept.date = old.date
+            kept.airTime = old.airTime
+            kept.airTimeSource = old.airTimeSource
+            return kept
+        }
     }
 
     /// For each anime episode take an unused airing of the same show on the
     /// TMDB day or the day before (Japan is ahead of Europe and America),
-    /// preferring the same episode number, then the closer day.
+    /// preferring the same episode number, then the closer day. An episode
+    /// with none takes the airing of its own number up to
+    /// `numberTolerance` days away: TMDB's date is wrong then.
     static func match(_ entries: [CalendarEntry], airings: [Int: [Airing]], timeZone: TimeZone) -> [CalendarEntry] {
         var used = Set<Airing>()
         var result = entries
+        func take(_ airing: Airing, for index: Int) {
+            used.insert(airing)
+            result[index].date = CalendarDay(date: airing.at, timeZone: timeZone)
+            result[index].airTime = airing.at
+            result[index].airTimeSource = .anilist
+        }
         let order = result.indices
             .filter { result[$0].isAnime && airings[result[$0].tmdbId] != nil }
             .sorted { (result[$0].date, result[$0].episodeNumber ?? 0) < (result[$1].date, result[$1].episodeNumber ?? 0) }
@@ -86,11 +166,17 @@ struct CalendarAnimeTimes: Sendable {
                 if aDay != bDay { return aDay }
                 return a.at < b.at
             }
-            guard let best else { continue }
-            used.insert(best)
-            result[index].date = CalendarDay(date: best.at, timeZone: timeZone)
-            result[index].airTime = best.at
-            result[index].airTimeSource = .anilist
+            if let best { take(best, for: index) }
+        }
+        for index in order where result[index].airTime == nil {
+            let entry = result[index]
+            func gap(_ airing: Airing) -> Int {
+                abs(CalendarDay(date: airing.at, timeZone: timeZone).days(until: entry.date))
+            }
+            let best = (airings[entry.tmdbId] ?? [])
+                .filter { $0.episode != nil && $0.episode == entry.episodeNumber && !used.contains($0) && gap($0) <= numberTolerance }
+                .min { (gap($0), $0.at) < (gap($1), $1.at) }
+            if let best { take(best, for: index) }
         }
         return result
     }
@@ -140,6 +226,64 @@ struct CalendarAnimeTimes: Sendable {
         return byTmdb
     }
 
+    /// AniList ids for shows none of whose known ids has a broadcast, on top of
+    /// the known ones: by TheTVDB id (arm knows some new shows by that alone),
+    /// then the seasons after the known ones. Each show is tried once per
+    /// session; one that got no answer (`open`) is tried again next time.
+    func furtherIds(
+        for shows: [Int], known: [Int: [Int]], tvdbID: (@Sendable (Int) async -> Int?)?
+    ) async -> (ids: [Int: [Int]], open: Set<Int>) {
+        guard !shows.isEmpty else { return ([:], []) }
+        var ids: [Int: [Int]] = [:]
+        var answered = Set(shows)
+        await withTaskGroup(of: (Int, [Int]?).self) { group in
+            var waiting = shows[...]
+            func next() {
+                guard let show = waiting.popFirst() else { return }
+                group.addTask { (show, await byTvdb(show: show, tvdbID: tvdbID)) }
+            }
+            for _ in 0..<Self.maxConcurrent { next() }
+            while let (show, found) = await group.next() {
+                if found == nil { answered.remove(show) }
+                var all = known[show] ?? []
+                for id in found ?? [] where !all.contains(id) { all.append(id) }
+                ids[show] = all
+                next()
+            }
+        }
+
+        var pending: [Int: Int] = [:]
+        for (show, all) in ids { for id in all { pending[id] = show } }
+        for _ in 0..<Self.sequelSteps where !pending.isEmpty {
+            guard let sequels = await sequels(of: Array(pending.keys)) else {
+                answered = []
+                break
+            }
+            var next: [Int: Int] = [:]
+            for (id, later) in sequels {
+                guard let show = pending[id] else { continue }
+                for sequel in later where ids[show]?.contains(sequel) != true {
+                    ids[show, default: []].append(sequel)
+                    next[sequel] = show
+                }
+            }
+            pending = next
+        }
+
+        for show in answered {
+            await cache.set(show, ids[show] ?? [])
+            await cache.markExhausted(show)
+        }
+        return (ids, Set(shows).subtracting(answered))
+    }
+
+    /// nil = no answer; [] = TMDB or arm has no TheTVDB id for it.
+    private func byTvdb(show: Int, tvdbID: (@Sendable (Int) async -> Int?)?) async -> [Int]? {
+        guard let tvdb = await tvdbID?(show) else { return [] }
+        let offline = await AniListOfflineMaps.shared.aniListIDs(tvdb: tvdb)
+        return offline.isEmpty ? await armIds(path: "thetvdb", id: String(tvdb)) : offline
+    }
+
     private func armIds(path: String, id: String) async -> [Int]? {
         var components = URLComponents(string: "https://arm.haglund.dev/api/v2/\(path)")!
         components.queryItems = [URLQueryItem(name: "id", value: id)]
@@ -181,6 +325,53 @@ struct CalendarAnimeTimes: Sendable {
       }
     }
     """
+
+    static let sequelsQuery = """
+    query ($page: Int, $ids: [Int]) {
+      Page(page: $page, perPage: 50) {
+        pageInfo { hasNextPage }
+        media(id_in: $ids, type: ANIME) {
+          id
+          relations { edges { relationType node { id type format } } }
+        }
+      }
+    }
+    """
+
+    private struct SequelsResponse: Decodable {
+        struct DataBlock: Decodable { let Page: PageBlock? }
+        struct PageBlock: Decodable {
+            let pageInfo: ScheduleResponse.PageInfo?
+            let media: [Media]?
+        }
+        struct Media: Decodable {
+            let id: Int
+            let relations: CalendarAnimeToday.AniList.Relations?
+        }
+        let data: DataBlock?
+    }
+
+    /// The next seasons of AniList entries (no films or specials); nil when
+    /// AniList didn't answer.
+    private func sequels(of ids: [Int]) async -> [Int: [Int]]? {
+        var result: [Int: [Int]] = [:]
+        for page in 1...Self.maxPages {
+            let variables: [String: Any] = ["page": page, "ids": ids.sorted()]
+            guard let body = try? JSONSerialization.data(withJSONObject: ["query": Self.sequelsQuery, "variables": variables]),
+                  let (data, status) = try? await http.post(CalendarAnimeToday.AniList.endpoint, json: body),
+                  (200..<300).contains(status),
+                  let block = try? JSONDecoder().decode(SequelsResponse.self, from: data).data?.Page else { return nil }
+            for media in block.media ?? [] {
+                result[media.id] = (media.relations?.edges ?? []).compactMap { edge in
+                    guard edge.relationType == "SEQUEL", let node = edge.node, node.type == nil || node.type == "ANIME",
+                          node.format.map(CalendarAnimeToday.AniList.seasonFormats.contains) ?? true else { return nil }
+                    return node.id
+                }
+            }
+            if block.pageInfo?.hasNextPage != true { break }
+        }
+        return result
+    }
 
     struct ScheduleResponse: Decodable {
         struct DataBlock: Decodable { let Page: PageBlock? }
