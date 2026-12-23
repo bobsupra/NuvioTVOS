@@ -3894,6 +3894,9 @@ final class NuvioAPIClient {
                 payload["avatar_url"] = avatarURL
             } else if !avatarValue.isEmpty {
                 payload["avatar_id"] = avatarValue
+                // A stored custom link wins over avatar_id on pull, so a
+                // catalog choice has to clear it or the old link comes back.
+                payload["avatar_url"] = NSNull()
             }
             if let bgId = profile.profileBackgroundId?.trimmingCharacters(in: .whitespacesAndNewlines), !bgId.isEmpty {
                 payload["profile_background_id"] = bgId

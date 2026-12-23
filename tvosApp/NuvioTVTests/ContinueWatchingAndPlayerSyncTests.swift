@@ -3710,3 +3710,66 @@ final class NuvioSyncProfileSettingsTests: XCTestCase {
         XCTAssertEqual(totalUploadCount, firstUploadCount)
     }
 }
+
+final class NuvioSyncProfileAvatarPushTests: XCTestCase {
+    private let profileId = "profile-avatar-push-\(UUID().uuidString)"
+    private var session: URLSession!
+    private let authSession = AuthSession(
+        accessToken: "test-access",
+        refreshToken: "test-refresh",
+        userId: "test-user",
+        email: nil,
+        expiresAt: nil
+    )
+
+    override func setUp() {
+        super.setUp()
+        ProfileSettingsSyncURLProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProfileSettingsSyncURLProtocol.self]
+        session = URLSession(configuration: configuration)
+    }
+
+    override func tearDown() {
+        ProfileSettingsSyncURLProtocol.reset()
+        session.invalidateAndCancel()
+        session = nil
+        // pushProfiles records the profile's remote slot in standard defaults.
+        UserDefaults.standard.removeObject(forKey: "nuvio.tv.sync.profileIndex.\(profileId)")
+        super.tearDown()
+    }
+
+    private func pushedRow(avatarId: String) async throws -> [String: Any] {
+        ProfileSettingsSyncURLProtocol.install { _ in (200, Data("null".utf8)) }
+        try await NuvioAPIClient(session: session).pushProfiles(
+            session: authSession,
+            profiles: [Profile(id: profileId, name: "Test", avatarId: avatarId)]
+        )
+        let request = try XCTUnwrap(ProfileSettingsSyncURLProtocol.capturedRequests().first {
+            $0.rpc == "sync_push_profiles"
+        })
+        return try XCTUnwrap((request.params["p_profiles"] as? [[String: Any]])?.first)
+    }
+
+    func testCatalogAvatarPushClearsCustomAvatarLink() async throws {
+        let row = try await pushedRow(avatarId: "catalog-avatar")
+
+        XCTAssertEqual(row["avatar_id"] as? String, "catalog-avatar")
+        // The server keeps a stored link when the key is omitted, and the link wins on pull.
+        XCTAssertTrue(row["avatar_url"] is NSNull)
+    }
+
+    func testCustomAvatarLinkPushSendsOnlyTheLink() async throws {
+        let row = try await pushedRow(avatarId: "https://example.com/avatar.png")
+
+        XCTAssertEqual(row["avatar_url"] as? String, "https://example.com/avatar.png")
+        XCTAssertNil(row["avatar_id"])
+    }
+
+    func testEmptyAvatarPushLeavesRemoteAvatarUntouched() async throws {
+        let row = try await pushedRow(avatarId: "")
+
+        XCTAssertNil(row["avatar_id"])
+        XCTAssertNil(row["avatar_url"])
+    }
+}
