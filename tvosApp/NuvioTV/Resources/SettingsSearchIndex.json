@@ -5654,7 +5654,7 @@
    "subtitleText": "Play automatic trailers in the background on detail pages",
    "title": "tvos_settings_background_trailers",
    "titleText": "Background Trailers",
-   "valueDefault": false,
+   "valueDefault": true,
    "valueKey": "nuvio.tv.settings.playback.backgroundTrailersEnabled"
   },
   {
