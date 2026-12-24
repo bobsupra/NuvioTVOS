@@ -216,7 +216,7 @@
    "titleText": "Sign In"
   },
   {
-   "category": "Appearance",
+   "category": "Account & Profiles",
    "group": "settings_experience_mode_title",
    "groupText": "Experience & Setup",
    "keywords": [
@@ -240,7 +240,7 @@
    "valueKey": "nuvio.tv.settings.appearance.essentialModeEnabled"
   },
   {
-   "category": "Appearance",
+   "category": "Account & Profiles",
    "group": "settings_experience_mode_title",
    "groupText": "Experience & Setup",
    "keywords": [
@@ -257,7 +257,7 @@
     "stream template"
    ],
    "kind": "action",
-   "leaf": "app",
+   "leaf": "acc",
    "pages": [],
    "section": "EXPERIENCE & SETUP",
    "subtitle": "settings_phone_setup_subtitle",
@@ -9523,9 +9523,9 @@
    "titleText": "Account"
   },
   {
-   "category": "Appearance",
+   "category": "Account & Profiles",
    "kind": "group",
-   "leaf": "app",
+   "leaf": "acc",
    "pages": [],
    "section": "EXPERIENCE & SETUP",
    "subtitle": "settings_experience_mode_subtitle",

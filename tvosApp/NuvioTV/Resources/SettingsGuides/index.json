@@ -370,7 +370,13 @@
         "save to nuvio account",
         "add profile",
         "přidat profil",
-        "pridat profil"
+        "pridat profil",
+        "essential mode",
+        "phone setup",
+        "qr",
+        "backup",
+        "debrid template",
+        "stream template"
       ]
     },
     {
@@ -427,13 +433,7 @@
         "hat",
         "snow",
         "holiday",
-        "winter",
-        "essential mode",
-        "phone setup",
-        "qr",
-        "backup",
-        "debrid template",
-        "stream template"
+        "winter"
       ]
     },
     {

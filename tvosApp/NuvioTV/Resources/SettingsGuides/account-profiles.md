@@ -14,6 +14,10 @@ Where: Settings › Account & Profiles. A Nuvio account syncs profiles, add-ons,
 - [iCloud Settings Sync](setting:tvos_account_icloud_sync) (off by default): syncs themes, layout and player preferences between Apple TVs signed in to the same iCloud account. This is separate from the Nuvio account; integration keys sync through the Nuvio account instead.
 - [Sync Now](setting:tvos_settings_icloud_sync_now) (with iCloud Settings Sync on): pushes and pulls the latest settings to and from iCloud right away. **Last iCloud Sync** shows when it last happened.
 
+## Experience & Setup
+- [Essential Mode](setting:settings_essential_mode_title) (off): matches Android TV's streamlined mode—hides layout extras (leaving Home Layout), Plugins in Integrations, detailed Playback tuning, and Advanced diagnostics/cache/reset tools. Advanced stays visible with [Switch to Advanced Mode](setting:experience_mode_switch_to_advanced), or turn it off here anytime.
+- [Set Up From Phone (QR)](setting:settings_phone_setup_title): opens a temporary local-network QR page to download or restore a secret-free JSON settings backup, add Stremio add-on URLs, and edit Debrid Stream Templates with live preview from your phone keyboard.
+
 ## Profiles
 The "Who's watching?" screen lists the account's profiles (the primary one marked PRIMARY); **Add Profile** creates one for another viewer (name, avatar, optionally a PIN). Each profile has its own settings, add-ons (unless it uses the primary profile's), library, progress and integrations.
 

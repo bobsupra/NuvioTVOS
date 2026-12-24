@@ -304,9 +304,9 @@ enum SettingsLeaf: String, Hashable, Identifiable {
     var sections: [String?] {
         switch self {
         case .about: return ["ABOUT", "ANNOUNCEMENTS", nil]
-        case .acc: return ["Account", "Profiles"]
+        case .acc: return ["Account", "Profiles", "EXPERIENCE & SETUP"]
         case .adv: return ["STARTUP", "DIAGNOSTICS", "CACHE", "NAVIGATION", "RESET"]
-        case .app: return ["EXPERIENCE & SETUP", "THEME", "DISPLAY", "NUVIO ANDROID TV STYLING"]
+        case .app: return ["THEME", "DISPLAY", "NUVIO ANDROID TV STYLING"]
         case .cd: return ["SOURCES", "DISCOVERY", "SEARCH", "VOICE SEARCH"]
         case .cs: return ["CONNECTED SERVICES", "ACCOUNTS", "RESULT MANAGEMENT"]
         case .cw: return ["VISIBILITY", "POSTER CARD STYLE", "NEXT UP BEHAVIOR", "SORT ORDER"]
@@ -4976,10 +4976,12 @@ private struct AccountSettingsView: View {
     }
     @AppStorage(SettingsKey.accountSyncWatchState) private var syncWatchState = true
     @AppStorage(SettingsKey.iCloudSyncEnabled, store: .standard) private var iCloudSyncEnabled = false
+    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
     @ObservedObject private var iCloudSyncManager = ICloudSettingsSyncManager.shared
     @State private var editableProfileName = ""
     @State private var showingAvatarPicker = false
     @State private var showingBackgroundPicker = false
+    @State private var showingPhoneSetup = false
     @State private var confirmingSignOut = false
     @State private var showingRecap = false
 
@@ -5286,6 +5288,32 @@ private struct AccountSettingsView: View {
                 }
             }
             .settingsPlaces([SettingsPlace(.acc, "Account")])
+
+            SettingsGroup(
+                title: L10n.string("settings_experience_mode_title", fallback: "Experience & Setup"),
+                subtitle: L10n.string("settings_experience_mode_subtitle", fallback: "Switch between streamlined and full settings, or configure from your phone")
+            ) {
+                SettingsToggleRow(
+                    title: L10n.string("settings_essential_mode_title", fallback: "Essential Mode"),
+                    subtitle: L10n.string("settings_essential_mode_subtitle", fallback: "Hide layout customization, plugins, detailed playback tuning, and advanced diagnostics."),
+                    isOn: $essentialModeEnabled,
+                    accentColor: accentColor
+                )
+
+                SettingsActionRow(
+                    title: L10n.string("settings_phone_setup_title", fallback: "Set Up From Phone (QR)"),
+                    subtitle: L10n.string("settings_phone_setup_subtitle", fallback: "Back up or restore settings JSON and add Stremio add-ons from your phone."),
+                    value: "",
+                    accentColor: accentColor
+                ) {
+                    showingPhoneSetup = true
+                }
+            }
+            .sheet(isPresented: $showingPhoneSetup) {
+                PhoneSetupSheet(accentColor: accentColor)
+                    .modifier(ClearPresentationBackgroundIfAvailable())
+            }
+            .settingsPlaces([SettingsPlace(.acc, "EXPERIENCE & SETUP")])
         }
         .onAppear { refreshEditableName() }
         .onChange(of: activeProfile) { _, _ in refreshEditableName() }
@@ -5653,8 +5681,6 @@ private struct AppearanceSettingsView: View {
     @AppStorage(SettingsKey.showWatchPartyTab) private var showWatchPartyTab = true
     @AppStorage(SettingsKey.nativeIPTVEnabled) private var nativeIPTVEnabled = false
     @AppStorage(SettingsKey.showLiveTVHomeRow) private var showLiveTVHomeRow = true
-    @AppStorage(SettingsKey.essentialModeEnabled) private var essentialModeEnabled = false
-    @State private var showingPhoneSetup = false
     @AppStorage(SettingsKey.customPosterURLPattern) private var customPosterURLPattern = ""
     @AppStorage(SettingsKey.customPosterEnabledScreens) private var customPosterEnabledScreens = "all"
     @State private var showingCustomPosterSettings = false
@@ -5694,33 +5720,6 @@ private struct AppearanceSettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             SettingsGroup(
-                title: L10n.string("settings_experience_mode_title", fallback: "Experience & Setup"),
-                subtitle: L10n.string("settings_experience_mode_subtitle", fallback: "Switch between streamlined and full settings, or configure from your phone")
-            ) {
-                SettingsToggleRow(
-                    title: L10n.string("settings_essential_mode_title", fallback: "Essential Mode"),
-                    subtitle: L10n.string("settings_essential_mode_subtitle", fallback: "Hide layout customization, plugins, detailed playback tuning, and advanced diagnostics."),
-                    isOn: $essentialModeEnabled,
-                    accentColor: accentColor
-                )
-                .settingsEntryAnchor()
-
-                SettingsActionRow(
-                    title: L10n.string("settings_phone_setup_title", fallback: "Set Up From Phone (QR)"),
-                    subtitle: L10n.string("settings_phone_setup_subtitle", fallback: "Back up or restore settings JSON and add Stremio add-ons from your phone."),
-                    value: "",
-                    accentColor: accentColor
-                ) {
-                    showingPhoneSetup = true
-                }
-            }
-            .sheet(isPresented: $showingPhoneSetup) {
-                PhoneSetupSheet(accentColor: accentColor)
-                    .modifier(ClearPresentationBackgroundIfAvailable())
-            }
-            .settingsPlaces([SettingsPlace(.app, "EXPERIENCE & SETUP")])
-
-            SettingsGroup(
                 title: L10n.string("settings_poster_card_style", fallback: "Card & Poster Style"),
                 subtitle: L10n.string(
                     "settings_poster_description",
@@ -5746,6 +5745,7 @@ private struct AppearanceSettingsView: View {
                     options: cardSizeOptions,
                     accentColor: accentColor
                 )
+                .settingsEntryAnchor()
                 .onAppear {
                     if CardSizeOption(rawValue: cardSize) == nil {
                         cardSize = CardSizeOption.from(rawValue: cardSize).rawValue
