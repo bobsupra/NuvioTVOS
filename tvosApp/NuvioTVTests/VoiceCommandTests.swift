@@ -46,6 +46,19 @@ final class VoiceCommandTests: XCTestCase {
         XCTAssertEqual(command("play it", onTitle: true), .playThis)
     }
 
+    func testToTheOpeningAndTheEnding() {
+        for said in ["go to the opening", "Play the intro", "don't skip the intro", "go back to the opening song", "watch the op"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.watch(.opening)), said)
+        }
+        for said in ["skip to the ending", "jump to the credits", "play the ending song"] {
+            XCTAssertEqual(command(said, inPlayer: true), .player(.watch(.ending)), said)
+        }
+        XCTAssertEqual(command("skip the ending", inPlayer: true), .player(.skipIntro))
+        XCTAssertEqual(command("skip the preview", inPlayer: true), .player(.skipIntro))
+        // Without a video they are words of a title.
+        if case .player = command("play the opening") { XCTFail("nothing plays") }
+    }
+
     /// `Double` reads "infinity", "nan" and "1e30" as numbers, which no season, episode or part is.
     func testInfinityIsAWordOfTheTitle() {
         func title(_ said: String) -> String? {

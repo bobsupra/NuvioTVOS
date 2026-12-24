@@ -1168,6 +1168,26 @@ final class AniListTests: XCTestCase {
         XCTAssertNil(M.number(at: 40, in: M.segments("1-13")!))
     }
 
+    /// What sharing an opening says about the anime, whichever id its title came with.
+    func testAnAnimesNumbersElsewhereComeFromTheOfflineTables() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("anilist-offline-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var index = try offlineSample()
+        index.builtAt = Date()
+        try JSONEncoder().encode(index).write(to: directory.appendingPathComponent("index.json"))
+        let maps = AniListOfflineMaps(directory: directory)
+        let entry = await maps.entry(aniListID: 166531), malID = try XCTUnwrap(entry?.mal)
+
+        let ids = await OpeningContribution.animeIDs(malID: malID, episode: 3, tables: maps)
+        XCTAssertEqual(ids, [
+            "mal": "\(malID)", "anilist": "166531", "anidb": try XCTUnwrap(entry?.anidb.map(String.init)), "kitsu": "47759",
+            "imdb": "tt21030032", "tmdb": "203737", "tvdb": "421069", "tvdbSeason": "2", "tvdbEpisode": "3",
+        ])
+        let unknown = await OpeningContribution.animeIDs(malID: 999_999_999, episode: 1, tables: maps)
+        XCTAssertEqual(unknown, ["mal": "999999999"])
+    }
+
     func testTheOfflineTablesAnswerFromTheCache() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("anilist-offline-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

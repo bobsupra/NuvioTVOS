@@ -5,6 +5,8 @@ enum VoicePlayerAction: Equatable {
 
     /// Stop ends the video; close ends what is open over it first.
     case pause, play, stop, close, nextEpisode, previousEpisode, skipIntro, restart, nextChapter, previousChapter
+    /// To where the opening or the ending starts, to watch it: also after it was skipped.
+    case watch(PlaybackChapters.Kind)
     /// The player's own panel: subtitles, audio and speed, the episodes or the sources.
     case open(Panel)
     case faster, slower, normalSpeed, speed(Double)
@@ -318,8 +320,14 @@ extension VoicePlayerAction {
     private static let previouses: Set<String> = Set(
         ["", "play ", "watch ", "go to ", "go back to ", "start "].flatMap { verb in ["previous episode", "last episode", "episode before"].flatMap { ["\(verb)\($0)", "\(verb)the \($0)"] } }
     )
-    private static let intros: Set<String> = Set(["intro", "opening", "recap", "credits", "outro", "ending", "introduction", "op", "song", "opening song", "opening credits", "end credits"]
+    private static let intros: Set<String> = Set(["intro", "opening", "recap", "preview", "credits", "outro", "ending", "introduction", "op", "song", "opening song", "opening credits", "end credits"]
         .flatMap { ["skip \($0)", "skip the \($0)"] }).union(["skip this", "skip this part", "skip it"])
+    private static let songs: [(PlaybackChapters.Kind, Set<String>)] = [
+        (.opening, ["intro", "opening", "introduction", "op", "opening song", "opening credits", "opening theme"]),
+        (.ending, ["outro", "ending", "credits", "end credits", "ending song", "ending theme", "closing credits"]),
+    ]
+    private static let watching = ["go to", "go back to", "back to", "skip to", "skip back to", "skip ahead to", "jump to", "jump back to", "rewind to", "fast forward to",
+                                   "play", "watch", "show", "show me", "replay", "dont skip", "do not skip", "i want to watch", "i want to see", "let me watch", "let me see"]
     private static let panels: [(Panel, Set<String>)] = [
         (.episodes, ["episodes", "the episodes", "episode list", "the episode list", "list of episodes", "all episodes", "other episodes"]),
         (.sources, ["sources", "the sources", "source", "the source", "streams", "the streams", "stream", "the stream", "other sources", "another source", "another stream", "a different source"]),
@@ -346,6 +354,8 @@ extension VoicePlayerAction {
         if Self.nexts.contains(plain) { self = .nextEpisode; return }
         if Self.previouses.contains(plain) { self = .previousEpisode; return }
         if Self.intros.contains(plain) { self = .skipIntro; return }
+        if let song = words.after(Self.watching)?.dropping(starts: ["the"]).plain,
+           let kind = Self.songs.first(where: { $0.1.contains(song) })?.0 { self = .watch(kind); return }
         if Self.pauses.contains(plain) { self = .pause; return }
         if Self.plays.contains(plain) { self = .play; return }
         if Self.closes.contains(plain) { self = .close; return }

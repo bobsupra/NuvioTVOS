@@ -499,11 +499,14 @@ final class SeekPreviewRangeReader: IOReader, @unchecked Sendable {
     private var closed = false
 
     private let maximumFetchBytes: Int
+    private let cacheLimitBytes: Int
 
     /// `maximumFetchBytes` caps how far a running read grows; a Usenet stream keeps it small,
     /// since every megabyte there is articles fetched one after another.
-    init(transport: SeekPreviewRangeTransport, maximumFetchBytes: Int = SeekPreviewRangeReader.defaultMaximumFetchBytes) {
+    init(transport: SeekPreviewRangeTransport, maximumFetchBytes: Int = SeekPreviewRangeReader.defaultMaximumFetchBytes,
+         cacheLimitBytes: Int = SeekPreviewRangeReader.cacheLimitBytes) {
         self.transport = transport
+        self.cacheLimitBytes = cacheLimitBytes
         self.maximumFetchBytes = max(Self.initialFetchBytes, maximumFetchBytes)
     }
 
@@ -691,7 +694,7 @@ final class SeekPreviewRangeReader: IOReader, @unchecked Sendable {
         let index = segments.firstIndex(where: { $0.start > start }) ?? segments.count
         segments.insert(segment, at: index)
         cachedBytesStorage += data.count
-        while cachedBytesStorage > Self.cacheLimitBytes, segments.count > 1 {
+        while cachedBytesStorage > cacheLimitBytes, segments.count > 1 {
             guard let victim = segments.indices
                 .filter({ segments[$0].start != start })
                 .min(by: { segments[$0].lastUse < segments[$1].lastUse }) else { break }
@@ -1253,32 +1256,39 @@ final class SeekPreviewLaneHost {
         localFrame: @escaping SeekPreviewLane.LocalFrame
     ) async -> SeekPreviewLane? {
         if let lane, laneContextID == context.contextID, !lane.isShutDown { return lane }
-        guard unavailableContextID != context.contextID, let playbackURL = context.playbackURL else { return nil }
-        let descriptor = PlaybackThumbnailSourceFallback.isCacheProxyURL(playbackURL)
-            ? await PlaybackStreamCacheManager.shared.thumbnailSource(for: playbackURL)
-            : nil
+        guard unavailableContextID != context.contextID, context.playbackURL != nil else { return nil }
+        let origin = await Self.origin(of: context)
         guard isCurrent() else { return nil }
         if let lane, laneContextID == context.contextID, !lane.isShutDown { return lane }
-        guard let origin = SeekPreviewNetworkPolicy.previewOrigin(
-            playbackURL: playbackURL,
-            headerSourceURL: context.headerSourceURL,
-            descriptorRemoteURL: descriptor?.remoteURL,
-            isLive: context.isLive,
-            isKnownHLS: context.isKnownHLS
-        ) else {
+        guard let origin else {
             unavailableContextID = context.contextID
             return nil
         }
         lane?.shutdown()
         let created = SeekPreviewLane(
-            originURL: origin,
-            headers: descriptor?.originalHeaders ?? context.requestHeaders,
+            originURL: origin.url,
+            headers: origin.headers,
             diskKey: SeekPreviewLane.diskKey(for: diskStreamKey),
             admission: admission,
             localFrame: localFrame)
         lane = created
         laneContextID = context.contextID
         return created
+    }
+
+    /// Where a second connection may read what plays, or nil when there is no such place.
+    static func origin(of context: PlaybackThumbnailSourceContext) async -> (url: URL, headers: [String: String])? {
+        guard let playbackURL = context.playbackURL else { return nil }
+        let descriptor = PlaybackThumbnailSourceFallback.isCacheProxyURL(playbackURL)
+            ? await PlaybackStreamCacheManager.shared.thumbnailSource(for: playbackURL)
+            : nil
+        return SeekPreviewNetworkPolicy.previewOrigin(
+            playbackURL: playbackURL,
+            headerSourceURL: context.headerSourceURL,
+            descriptorRemoteURL: descriptor?.remoteURL,
+            isLive: context.isLive,
+            isKnownHLS: context.isKnownHLS
+        ).map { ($0, descriptor?.originalHeaders ?? context.requestHeaders) }
     }
 
     /// Whether the lane may serve `context` (without creating it); a cache proxy counts, its

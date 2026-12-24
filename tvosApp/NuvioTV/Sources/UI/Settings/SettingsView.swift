@@ -811,6 +811,9 @@ enum SettingsKey {
     static let autoPlayNextCountdown = "nuvio.tv.settings.playback.autoPlayNextCountdown"
     static let stillWatchingPromptEnabled = "nuvio.tv.settings.playback.stillWatchingPromptEnabled"
     static let autoSkipIntro = "nuvio.tv.settings.playback.autoSkipIntro"
+    static let openingBySound = "nuvio.tv.settings.playback.openingBySound"
+    static let openingAhead = "nuvio.tv.settings.playback.openingAhead"
+    static let shareOpenings = "nuvio.tv.settings.playback.shareOpenings"
     static let autoSkipRecap = "nuvio.tv.settings.playback.autoSkipRecap"
     static let autoSkipOutro = "nuvio.tv.settings.playback.autoSkipOutro"
     static let autoSkipMovieCredits = "nuvio.tv.settings.playback.autoSkipMovieCredits"
@@ -994,7 +997,7 @@ enum SettingsKey {
         streamListTextScale, streamListCardSize, streamListWidth, streamListNameLines, streamListDescriptionLines, streamListEpisodeHeader, streamListExpandFocused, streamListHideFileSize,
         streamListHideAddonName, streamListHideTitle, streamListHideDescription, streamListSymbolIcons, streamListFilterCounts,
         streamListTitleSize, streamListTitleWeight, streamListDetailSize, streamListBadgeSize, streamListBadgeSpacing, streamListLogoSize, streamListSpacing, streamListHeight,
-        autoPlayNext, autoPlayNextCountdown, stillWatchingPromptEnabled, autoSkipIntro, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
+        autoPlayNext, autoPlayNextCountdown, stillWatchingPromptEnabled, autoSkipIntro, openingBySound, openingAhead, shareOpenings, autoSkipRecap, autoSkipOutro, autoSkipMovieCredits, streamAutoPlayPreferBingeGroup, streamAutoPlayReuseBingeGroup, postPlayRecommendationsEnabled, trailersEnabled, backgroundTrailersEnabled, trailerPreviewSound, trailerSound, trailerDelay, trailerSource, trailerLanguage,
         focusedPosterBackdropEnabled, focusedPosterBackdropDelay, audioLanguage, secondaryAudioLanguage, prioritizeSecondaryAudioLanguage,
         subtitleLanguages, subtitleLanguage, subtitleLanguageSecondary, subtitleLanguageTertiary,
         forcedSubtitles, preferExternalSubtitles, preferredSubtitleFormat, subtitleSize, frameRateMatching, networkCache, fastVODStart, hybridDiskCacheEnabled, hybridDiskCacheLimitGB, playbackTrackSelections, showAudioLanguages,
@@ -17254,6 +17257,12 @@ private struct PlaybackSettingsView: View {
     @AppStorage(SettingsKey.autoPlayNext) private var autoPlayNext = true
     @AppStorage(SettingsKey.stillWatchingPromptEnabled) private var stillWatchingPromptEnabled = false
     @AppStorage(SettingsKey.autoSkipIntro) private var autoSkipIntro = false
+    @AppStorage(SettingsKey.openingBySound) private var openingBySound = true
+    @AppStorage(SettingsKey.openingAhead) private var openingAhead = false
+    @AppStorage(SettingsKey.shareOpenings) private var shareOpenings = false
+    /// The name of the GitHub account openings are shared with.
+    @State private var sharingAccount: String?
+    @State private var showingOpeningSignIn = false
     @AppStorage(SettingsKey.autoSkipRecap) private var autoSkipRecap = false
     @AppStorage(SettingsKey.autoSkipOutro) private var autoSkipOutro = false
     @AppStorage(SettingsKey.autoSkipMovieCredits) private var autoSkipMovieCredits = false
@@ -17859,6 +17868,70 @@ private struct PlaybackSettingsView: View {
                     accentColor: accentColor
                 )
                 .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
+
+                SettingsToggleRow(
+                    title: L10n.string("tvos_settings_opening_by_sound", fallback: "Recognize Openings and Endings by Sound"),
+                    subtitle: L10n.string(
+                        "tvos_settings_opening_by_sound_subtitle",
+                        fallback: "When nobody has marked them: an anime's from AnimeThemes, other openings from the episodes you watch"
+                    ),
+                    isOn: $openingBySound,
+                    accentColor: accentColor
+                )
+                .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
+
+                if openingBySound {
+                    SettingsToggleRow(
+                        title: L10n.string("tvos_settings_opening_ahead", fallback: "Look Through the Whole File"),
+                        subtitle: L10n.string(
+                            "tvos_settings_opening_ahead_subtitle",
+                            fallback: "Finds known openings and endings right after the start: reads a few seconds of sound here and there, over a second connection while the buffer is healthy. Off: only while paused, otherwise in what is already loaded."
+                        ),
+                        isOn: $openingAhead,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
+                }
+
+                if openingBySound {
+                    SettingsToggleRow(
+                        title: L10n.string("tvos_settings_share_openings", fallback: "Share Found Openings and Endings"),
+                        subtitle: L10n.string(
+                            "tvos_settings_share_openings_subtitle",
+                            fallback: "So others can skip them right away. Public on GitHub under your account's name: the show and episode, the file's size, length and track languages, where the opening and the ending are, and their fingerprint. Never links, and the file's name only as a hash."
+                        ),
+                        isOn: $shareOpenings,
+                        accentColor: accentColor
+                    )
+                    .settingsLeaf(.pbSkip, section: "SKIP SEGMENTS")
+                    .onAppear { sharingAccount = OpeningGitHub.login(for: ProfileSettings.activeProfileScope)?.userName }
+                    .onChange(of: shareOpenings) { _, isOn in
+                        if isOn {
+                            showingOpeningSignIn = sharingAccount == nil
+                        } else {
+                            sharingAccount = nil
+                            let profile = ProfileSettings.activeProfileScope
+                            OpeningGitHub.signOut(profile)
+                            Task { await OpeningShare.of(profile).forget() }
+                        }
+                    }
+                    .sheet(isPresented: $showingOpeningSignIn, onDismiss: { shareOpenings = sharingAccount != nil }) {
+                        OpeningSignInSheet { sharingAccount = $0 }
+                    }
+
+                    if shareOpenings, !showingOpeningSignIn {
+                        Text(sharingAccount.map {
+                            L10n.format("tvos_settings_share_openings_account", fallback: "Signed in to GitHub as %@", $0)
+                        } ?? L10n.string(
+                            "tvos_settings_share_openings_no_account",
+                            fallback: "Nothing is sent: this Apple TV isn't signed in to GitHub. Turn sharing off and on again to sign in."
+                        ))
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundColor(.white.opacity(0.62))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                    }
+                }
 
                 SettingsToggleRow(
                     title: L10n.string("auto_skip_recap", fallback: "Recap"),

@@ -1074,7 +1074,8 @@ extension PlayerViewModel {
             return nil
         }
         sceneAudioTapBroker.updateEngine(aetherController?.engine)
-        guard sceneAudioTapBroker.hasDeliverySource else { return nil }
+        // Joining only the listening for openings would start the tap over, and it takes longer than this waits.
+        guard sceneAudioTapBroker.hasDeliverySource, !sceneAudioTapBroker.isOnlyListenedAlong else { return nil }
 
         let (subID, stream) = sceneAudioTapBroker.subscribe()
         defer { sceneAudioTapBroker.unsubscribe(id: subID) }

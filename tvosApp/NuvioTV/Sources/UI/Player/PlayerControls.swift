@@ -4118,6 +4118,7 @@ struct PlayerSettingsPanel: View {
         case seekPreview
         case loadingStatus
         case debugOverlay
+        case refused(PlaybackChapters.Kind)
         case aspect(String)
         case style(StyleControl)
         /// A font in the Font list: a built-in option's name, or "custom:" and an added family.
@@ -5744,6 +5745,9 @@ struct PlayerSettingsPanel: View {
                 columnHeader(L10n.string("player_options", fallback: "Options"))
                 ScrollView(showsIndicators: false) {
                     VStack(spacing: 12) {
+                        refuseRow(.opening, title: L10n.string("player_opening_does_not_fit", fallback: "Opening Doesn't Fit"))
+                        refuseRow(.ending, title: L10n.string("player_ending_does_not_fit", fallback: "Ending Doesn't Fit"))
+
                         toggleRow(
                             title: L10n.string("playback_show_loading_status", fallback: "Show loading status"),
                             isOn: viewModel.isShowLoadingStatusEnabled,
@@ -5775,6 +5779,14 @@ struct PlayerSettingsPanel: View {
             .frame(width: 420, alignment: .leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Only while the episode has such a time, or it was refused.
+    @ViewBuilder
+    private func refuseRow(_ kind: PlaybackChapters.Kind, title: String) -> some View {
+        if let isRefused = viewModel.isRefused(kind) {
+            simpleRow(title: title, isSelected: isRefused, focusKey: .refused(kind)) { viewModel.refuse(kind) }
+        }
     }
 
     // MARK: Gestures

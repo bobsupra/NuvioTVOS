@@ -14536,6 +14536,7 @@ enum ProfileSettings {
             StreamBadgeSettingsStore.removeRules(for: id)
             AniListAccount.removeLogin(for: id)
             MALKeychain.remove(for: id)
+            OpeningShare.removeProfile(id)
             UserDefaults.standard.removePersistentDomain(forName: "\(suitePrefix).\(id)")
         }
         HomeCatalogPayloadStore.removeAll(in: .standard)
@@ -14548,6 +14549,7 @@ enum ProfileSettings {
         AniListAccount.removeLogin(for: "default")
         AniListAccount.clearStates()
         MALKeychain.remove(for: "default")
+        OpeningShare.removeProfile("default")
         Task { await MALAccount.lists.forget() }
         Task { await AISubtitleTranslationCache.shared.removeAll(profileScope: "default") }
         StreamBadgeSettingsStore.removeRules(for: "default")

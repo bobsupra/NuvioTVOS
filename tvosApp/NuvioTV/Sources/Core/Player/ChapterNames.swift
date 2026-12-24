@@ -60,6 +60,30 @@ struct ChapterName {
         self.isSong = isSong
     }
 
+    /// What isn't the episode's own story: a recap of what came before, or a look at the next one.
+    enum Extra: Equatable { case recap, preview }
+
+    /// "Recap", "Previously on Lost", "The Story So Far: Water Tribe"; "Preview", "Next Episode - Homecoming".
+    /// Nil when the chapter holds something else as well: "Recap & Opening", "ED/Preview".
+    static func extra(_ name: String) -> Extra? {
+        let segments = segments(of: name)
+        guard let head = segments.first, !segments.contains(where: { isEndMark($0) || isEpisodePart($0) }) else { return nil }
+        if let extra = matchExtra(head) { return extra }
+        // The title first, or the same in another script: "Lost - Recap", "次回予告 // Preview".
+        return segments.dropFirst().lazy.compactMap(matchExtra).first
+    }
+
+    private static func matchExtra(_ segment: String) -> Extra? {
+        let parts = segment.split(separator: "+").map { part -> Extra? in
+            let words = replacing(#" ?\d{1,2}$"#, in: part.trimmingCharacters(in: .whitespaces), with: "")
+            // "Previously on Lost", "Last time on Dragon Ball".
+            if matches(#"^(?:previously|last (?:time|week|episode|season)) (?:on|in) "#, words) { return .recap }
+            return extras[words]
+        }
+        guard let first = parts.first ?? nil, parts.allSatisfy({ $0 == first }) else { return nil }
+        return first
+    }
+
     // MARK: - Reading a name
 
     /// Lowercase, without accents and full-width forms, so "ＯＰ" is "op" and "Générique" "generique".
@@ -197,6 +221,30 @@ struct ChapterName {
         add(ChapterName(.ending, .loose), ["Outro"])
         return names
     }()
+
+    private static let extras: [String: Extra] = {
+        var extras: [String: Extra] = [:]
+        func add(_ extra: Extra, _ words: [String]) {
+            for word in words { extras[segments(of: word).joined(separator: " ")] = extra }
+        }
+        add(.recap, [
+            "Recap", "Episode Recap", "Season Recap", "Story Recap", "Recap of Previous Episode", "Previously", "Previously on", "Previous Episode",
+            "Last Time", "Last Time on", "Last Week", "Last Episode", "Last Season", "Summary", "Story So Far", "The Story So Far",
+            "Road So Far", "The Road So Far", "Catch Up", "あらすじ", "前回のあらすじ", "前回まで", "前回までのあらすじ", "これまでのあらすじ", "前情提要", "지난 이야기",
+            "Was bisher geschah", "Zusammenfassung", "Rückblick", "Résumé", "Précédemment", "Anteriormente", "Previamente", "Resumen", "Resumo",
+            "Riassunto", "Negli episodi precedenti", "Nelle puntate precedenti", "Poprzednio", "W poprzednich odcinkach", "Streszczenie",
+            "Rekapitulace", "Minule jste viděli", "V minulých dílech", "Ранее", "Краткое содержание", "В предыдущих сериях",
+        ])
+        add(.preview, [
+            "Preview", "Previews", "PV", "Next", "Next Episode", "Next Ep", "Next Time", "Next Time on", "Next Week", "Next Episode Preview",
+            "Next Ep Preview", "Preview of Next Episode", "Preview Next Episode", "Episode Preview", "Coming Up", "Coming Up Next", "Coming Soon",
+            "Sneak Peek", "Up Next", "予告", "次回", "次回予告", "予告編", "预告", "預告", "下集预告", "下集預告", "예고", "다음 이야기",
+            "Vorschau", "Nächste Folge", "Prochain épisode", "Prochainement", "Avance", "Próximo episodio", "Próximo capítulo", "Próximo episódio",
+            "Prévia", "Prossimo episodio", "Prossimamente", "Anteprima", "Zapowiedź", "W następnym odcinku",
+            "Ukázka", "Ukázka z příštího dílu", "Příště", "Анонс", "В следующей серии",
+        ])
+        return extras
+    }()
 }
 
 extension PlaybackChapters {
@@ -232,6 +280,21 @@ extension PlaybackChapters {
               !songSeconds.contains(intro.durationSeconds),
               chapters.contains(where: { ChapterName.isAnimeStyle($0.name) }) else { return named }
         return Array(named.dropFirst())
+    }
+
+    /// The recap and the look at the next episode by name: the recap in an episode's first half, the
+    /// preview in its second. Only chapters as short as those are, never a whole recap episode.
+    static func extras(in chapters: [PlaybackChapter]) -> [SkipInterval] {
+        let half = (chapters.map(\.endSeconds).max() ?? 0) / 2
+        func first(_ extra: ChapterName.Extra, type: String, _ isInPlace: (PlaybackChapter) -> Bool) -> SkipInterval? {
+            chapters.first {
+                isInPlace($0) && extraSeconds.contains($0.durationSeconds) && ChapterName.extra($0.name) == extra
+            }.map { SkipInterval(startTime: $0.startSeconds, endTime: $0.endSeconds, type: type, provider: "chapters") }
+        }
+        return [
+            first(.recap, type: "recap") { $0.endSeconds <= half },
+            first(.preview, type: SkipInterval.previewType) { $0.startSeconds >= half },
+        ].compactMap { $0 }
     }
 
     /// Whether `chapter` opens the file as "Intro": its opening, or the scene before it.
