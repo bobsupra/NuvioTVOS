@@ -95,6 +95,15 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertEqual(results.first?.entry.settingsCategory, .playback)
     }
 
+    func testTheRealListFindsVoiceSearchByTheNameOfItsGuide() throws {
+        let index = try bundledIndex()
+        for query in ["voice control", "voice commands", "siri", "microphone", "hlasové povely"] {
+            let found = SettingsSearchEngine.results(for: query, in: index).map(\.entry.titleText)
+            XCTAssertTrue(found.contains("All Commands"), "expected All Commands for '\(query)'")
+            XCTAssertTrue(found.contains("Voice Search"), "expected the Voice Search group for '\(query)'")
+        }
+    }
+
     func testTheRealListFindsLiveTVByIPTVAliases() throws {
         let index = try bundledIndex()
         for query in ["iptv", "m3u", "xtream", "stalker", "epg"] {
