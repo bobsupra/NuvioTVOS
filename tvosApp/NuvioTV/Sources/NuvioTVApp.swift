@@ -20534,6 +20534,11 @@ extension TVHeroView: Equatable {
             && lhs.continueItem?.episodeLabel == rhs.continueItem?.episodeLabel
             && lhs.continueItem?.remainingText == rhs.continueItem?.remainingText
             && lhs.continueItem?.episodeVideo?.rating == rhs.continueItem?.episodeVideo?.rating
+            && effectiveEpisodeRating(for: lhs) == effectiveEpisodeRating(for: rhs)
+            && lhs.continueItem?.released == rhs.continueItem?.released
+            && lhs.continueItem?.episodeVideo?.released == rhs.continueItem?.episodeVideo?.released
+            && AddonRatingsService.episodeVideosSignature(lhs.meta.videos)
+                == AddonRatingsService.episodeVideosSignature(rhs.meta.videos)
             && lhs.continueItem?.season == rhs.continueItem?.season
             && lhs.continueItem?.episode == rhs.continueItem?.episode
             && lhs.continueItem?.episodeOverview == rhs.continueItem?.episodeOverview
@@ -20542,6 +20547,18 @@ extension TVHeroView: Equatable {
             && lhs.revealNextEpisodeSpoilers == rhs.revealNextEpisodeSpoilers
             && lhs.hideUnwatchedEpisodeDescriptions == rhs.hideUnwatchedEpisodeDescriptions
             && lhs.hideUnwatchedEpisodeTitles == rhs.hideUnwatchedEpisodeTitles
+    }
+
+    private static func effectiveEpisodeRating(for view: TVHeroView) -> Double? {
+        guard let continueItem = view.continueItem else { return nil }
+        if let numbers = continueItem.episodeNumbers,
+           let matchingVideo = view.meta.videos?.first(where: {
+               $0.season == numbers.season && $0.episode == numbers.episode
+           }),
+           let rating = AddonRatingsService.displayableEpisodeIMDbRating(from: matchingVideo.rating) {
+            return rating
+        }
+        return AddonRatingsService.displayableEpisodeIMDbRating(from: continueItem.episodeVideo?.rating)
     }
 }
 
@@ -22106,14 +22123,31 @@ struct TVHeroMetaLine: View {
     }
 
     private var targetEpisodeVideo: NuvioVideo? {
-        guard isEpisodeRatingsEnabled, meta.isSeries, let continueItem else { return nil }
-        if let video = continueItem.episodeVideo, video.rating != nil {
-            return video
-        }
-        if let numbers = continueItem.episodeNumbers {
-            if let video = meta.videos?.first(where: { $0.season == numbers.season && $0.episode == numbers.episode }) {
-                return video
+        guard isEpisodeRatingsEnabled else { return nil }
+        return Self.preferredEpisodeVideo(in: meta, continueItem: continueItem)
+    }
+
+    static func preferredEpisodeVideo(in meta: NuvioMeta, continueItem: ContinueWatchingItem?) -> NuvioVideo? {
+        guard meta.isSeries, let continueItem else { return nil }
+        if let numbers = continueItem.episodeNumbers,
+           let video = meta.videos?.first(where: { $0.season == numbers.season && $0.episode == numbers.episode }) {
+            if AddonRatingsService.displayableEpisodeIMDbRating(from: video.rating) == nil,
+               let continueVideo = continueItem.episodeVideo,
+               continueVideo.season == numbers.season,
+               continueVideo.episode == numbers.episode,
+               AddonRatingsService.displayableEpisodeIMDbRating(from: continueVideo.rating) != nil {
+                return NuvioVideo(
+                    id: video.id,
+                    title: video.title,
+                    season: video.season,
+                    episode: video.episode,
+                    thumbnail: video.thumbnail,
+                    overview: video.overview,
+                    released: video.released,
+                    rating: continueVideo.rating
+                )
             }
+            return video
         }
         return continueItem.episodeVideo
     }
@@ -22142,7 +22176,7 @@ struct TVHeroMetaLine: View {
         // Include the active profile and rating settings: catalog enrichment can add IDs, and
         // provider/order changes must not reuse a fetch made under the previous configuration.
         let ratingsKey = isEpisodeMode
-            ? AddonRatingsService.heroEpisodeRatingsCacheKey(for: episodeId!)
+            ? AddonRatingsService.episodeRatingsCacheKey(for: episodeId!, seriesVideos: meta.videos)
             : AddonRatingsService.heroRatingsCacheKey(for: meta)
         let titleRatingsKey = AddonRatingsService.heroRatingsCacheKey(for: meta)
         let fetched = fetchedRatingsKey == ratingsKey ? fetchedRatings : nil
@@ -22225,17 +22259,17 @@ struct TVHeroMetaLine: View {
                             await SeriesGraphRatingsService.shared.registerTmdbId(tmdbId, forImdbId: imdb)
                         }
                     }
-                    episodeRatings = await AddonRatingsService.fetchRatingsForEpisode(episodeId: episodeId)
+                    episodeRatings = await AddonRatingsService.fetchRatingsForEpisode(episodeId: episodeId, seriesVideos: meta.videos)
                     guard !Task.isCancelled,
                           homeHeroRatingsEnabled,
                           ProfileSettings.activeProfileID == expectedProfileID,
-                          AddonRatingsService.heroEpisodeRatingsCacheKey(for: episodeId) == expectedRatingsKey else { return }
+                          AddonRatingsService.episodeRatingsCacheKey(for: episodeId, seriesVideos: meta.videos) == expectedRatingsKey else { return }
                     HomeHeroRatingsCache.shared.setRatings(episodeRatings, for: expectedRatingsKey)
                 }
                 guard !Task.isCancelled,
                       homeHeroRatingsEnabled,
                       ProfileSettings.activeProfileID == expectedProfileID,
-                      AddonRatingsService.heroEpisodeRatingsCacheKey(for: episodeId) == expectedRatingsKey else { return }
+                      AddonRatingsService.episodeRatingsCacheKey(for: episodeId, seriesVideos: meta.videos) == expectedRatingsKey else { return }
                 fetchedRatings = episodeRatings
                 fetchedRatingsKey = expectedRatingsKey
 

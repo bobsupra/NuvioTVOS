@@ -6,6 +6,7 @@
 //
 
 import XCTest
+import SwiftUI
 @testable import NuvioTV
 
 final class HeroRatingsTests: XCTestCase {
@@ -195,22 +196,21 @@ final class HeroRatingsTests: XCTestCase {
         let defaults = isolatedDefaults()
         let meta = NuvioMeta(id: "tt0007", name: "G", type: "movie")
         let secret = "hero-ratings-secret-\(UUID().uuidString)"
-        defaults.set(secret, forKey: SettingsKey.mdbListApiKey)
-        let first = AddonRatingsService.heroRatingsCacheKey(for: meta, defaults: defaults)
+        let first = AddonRatingsService.heroRatingsCacheKey(for: meta, defaults: defaults, apiKeyOverride: secret)
         XCTAssertFalse(first.contains(secret))
 
-        defaults.set("changed-\(UUID().uuidString)", forKey: SettingsKey.mdbListApiKey)
-        let changedCredential = AddonRatingsService.heroRatingsCacheKey(for: meta, defaults: defaults)
+        let changedSecret = "changed-\(UUID().uuidString)"
+        let changedCredential = AddonRatingsService.heroRatingsCacheKey(for: meta, defaults: defaults, apiKeyOverride: changedSecret)
         XCTAssertNotEqual(first, changedCredential)
 
         AddonRatingsService.setSourceEnabled("csfd", enabled: false, defaults: defaults)
-        let changedProvider = AddonRatingsService.heroRatingsCacheKey(for: meta, defaults: defaults)
+        let changedProvider = AddonRatingsService.heroRatingsCacheKey(for: meta, defaults: defaults, apiKeyOverride: changedSecret)
         XCTAssertNotEqual(changedCredential, changedProvider)
 
         AddonRatingsService.setRatingOrder(["imdb", "csfd"], defaults: defaults)
-        let changedOrder = AddonRatingsService.heroRatingsCacheKey(for: meta, defaults: defaults)
+        let changedOrder = AddonRatingsService.heroRatingsCacheKey(for: meta, defaults: defaults, apiKeyOverride: changedSecret)
         XCTAssertNotEqual(changedProvider, changedOrder)
-        XCTAssertFalse(changedOrder.contains("changed-"))
+        XCTAssertFalse(changedOrder.contains(changedSecret))
         XCTAssertNotEqual(
             AddonRatingsService.heroEpisodeRatingsCacheKey(for: "tt0007:1:1", defaults: defaults),
             AddonRatingsService.heroEpisodeRatingsCacheKey(for: "tt0007:1:1", defaults: UserDefaults(suiteName: "HeroRatingsTests-empty-\(UUID().uuidString)")!)
@@ -379,6 +379,155 @@ final class HeroRatingsTests: XCTestCase {
         XCTAssertEqual(rawNumeric?.tmdbId, 213375)
         XCTAssertEqual(rawNumeric?.season, 1)
         XCTAssertEqual(rawNumeric?.episode, 5)
+    }
+
+    func testHeroEpisodeRatingStringDoesNotMislabelVideoRatingForNonImdbSources() {
+        let meta = NuvioMeta(id: "tmdb:999", name: "Series", tmdbId: 999, type: "series")
+        let episode = NuvioVideo(id: "tmdb:999:1:8", title: "Finale", season: 1, episode: 8, rating: "7.4")
+
+        XCTAssertEqual(
+            AddonRatingsService.heroEpisodeRatingString(for: meta, video: episode, source: "imdb", ratings: []),
+            "IMDb 7.4"
+        )
+        XCTAssertEqual(
+            AddonRatingsService.heroEpisodeRatingString(for: meta, video: episode, source: "tmdb", ratings: []),
+            "IMDb 7.4"
+        )
+        XCTAssertEqual(
+            AddonRatingsService.heroEpisodeRatingString(for: meta, video: episode, source: "tomatoes", ratings: []),
+            "IMDb 7.4"
+        )
+    }
+
+    func testHeroRatingStringIgnoresZeroAndNonFiniteMetaRating() {
+        let zeroMeta = NuvioMeta(id: "tt9999", name: "Zero", type: "movie", rating: 0.0)
+        let nanMeta = NuvioMeta(id: "tt9998", name: "NaN", type: "movie", rating: .nan)
+        let validMeta = NuvioMeta(id: "tt9997", name: "Valid", type: "movie", rating: 7.4)
+        let invalidRatings = [
+            NuvioExternalRating(source: "imdb", value: 0, max: 10),
+            NuvioExternalRating(source: "tmdb", value: .infinity, max: 10),
+            NuvioExternalRating(source: "tomatoes", value: 0, max: 100)
+        ]
+
+        XCTAssertNil(AddonRatingsService.heroRatingString(for: zeroMeta, source: "imdb", ratings: []))
+        XCTAssertNil(AddonRatingsService.heroRatingString(for: zeroMeta, source: "tmdb", ratings: []))
+        XCTAssertNil(AddonRatingsService.heroRatingString(for: nanMeta, source: "imdb", ratings: []))
+        XCTAssertEqual(AddonRatingsService.heroRatingString(for: validMeta, source: "imdb", ratings: invalidRatings), "IMDb 7.4")
+        XCTAssertEqual(AddonRatingsService.heroRatingString(for: validMeta, source: "tomatoes", ratings: invalidRatings), "Rotten Tomatoes 0%")
+        XCTAssertEqual(
+            AddonRatingsService.heroEpisodeRatingString(
+                for: validMeta,
+                video: NuvioVideo(id: "tt9997:1:1", title: "Episode", season: 1, episode: 1, rating: "infinity"),
+                source: "imdb",
+                ratings: [NuvioExternalRating(source: "imdb", value: 0)]
+            ),
+            "IMDb 7.4"
+        )
+    }
+
+    func testDisplayRatingsFilterZeroUnratedScoresWhileKeepingZeroPercentCritics() {
+        let defaults = isolatedDefaults()
+        let meta = NuvioMeta(id: "tt8888", name: "Test", type: "movie", rating: 7.2)
+        let fetched = [
+            NuvioExternalRating(source: "imdb", value: 0.0, max: 10),
+            NuvioExternalRating(source: "tmdb", value: 0.0, max: 10),
+            NuvioExternalRating(source: "tomatoes", value: 0.0, max: 100),
+            NuvioExternalRating(source: "metacritic", value: .nan, max: 100)
+        ]
+
+        let hero = AddonRatingsService.heroDisplayRatings(for: meta, fetched: fetched, defaults: defaults)
+        XCTAssertEqual(hero.map(\.source), ["imdb", "tomatoes"])
+        XCTAssertEqual(hero.first(where: { $0.source == "imdb" })?.value, 7.2)
+        XCTAssertEqual(hero.first(where: { $0.source == "tomatoes" })?.value, 0.0)
+
+        let cards = AddonRatingsService.episodeCardRatings(fetched, defaults: defaults)
+        XCTAssertEqual(cards.map(\.source), ["tomatoes"])
+
+        XCTAssertFalse(
+            AddonRatingsService.heroHasEnabledEpisodeRatings(
+                video: nil,
+                fetched: [NuvioExternalRating(source: "imdb", value: 0.0, max: 10)],
+                defaults: defaults
+            )
+        )
+    }
+
+    func testEpisodeRatingsCacheKeyChangesWithSeriesVideosSignature() {
+        let defaults = isolatedDefaults()
+        let s1 = [NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 1)]
+        let s1s2 = s1 + [NuvioVideo(id: "tt:2:1", title: "Ep 2", season: 2, episode: 1)]
+        let changedId = [NuvioVideo(id: "tt:other:1", title: "Ep 1", season: 1, episode: 1)]
+        let changedNumber = [NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 2)]
+        let changedDate = [NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 1, released: "2025-01-01")]
+
+        XCTAssertNotEqual(
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: nil, defaults: defaults),
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: s1, defaults: defaults)
+        )
+        XCTAssertNotEqual(
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: s1, defaults: defaults),
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: s1s2, defaults: defaults)
+        )
+        XCTAssertNotEqual(
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: s1, defaults: defaults),
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: changedId, defaults: defaults)
+        )
+        XCTAssertNotEqual(
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: s1, defaults: defaults),
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: changedNumber, defaults: defaults)
+        )
+        XCTAssertNotEqual(
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: s1, defaults: defaults),
+            AddonRatingsService.episodeRatingsCacheKey(for: "tt:1:1", seriesVideos: changedDate, defaults: defaults)
+        )
+    }
+
+    func testHeroEqualityTracksMatchingGuideScoreWhenContinueSnapshotIsStale() {
+        let episode = NuvioVideo(id: "tt123:1:1", title: "Pilot", season: 1, episode: 1)
+        let staleMeta = NuvioMeta(id: "tt123", name: "Series", type: "series", videos: [episode])
+        let currentMeta = staleMeta.withVideos([
+            NuvioVideo(id: episode.id, title: episode.title, season: episode.season, episode: episode.episode, rating: "8.2")
+        ])
+        let continueItem = ContinueWatchingItem(
+            meta: staleMeta,
+            streamUrl: "",
+            position: 1,
+            duration: 100,
+            lastWatchedAt: Date(),
+            season: 1,
+            episode: 1
+        )
+        let before = TVHeroView(meta: staleMeta, continueItem: continueItem, onSelect: {})
+        let after = TVHeroView(meta: currentMeta, continueItem: continueItem, onSelect: {})
+
+        XCTAssertFalse(before == after)
+    }
+
+    func testHeroKeepsContinueEpisodeScoreWhenCurrentGuideHasNoScore() {
+        let storedEpisode = NuvioVideo(
+            id: "tt123:1:1",
+            title: "Pilot",
+            season: 1,
+            episode: 1,
+            rating: "7.8"
+        )
+        let storedMeta = NuvioMeta(id: "tt123", name: "Series", type: "series", videos: [storedEpisode])
+        let continueItem = ContinueWatchingItem(
+            meta: storedMeta,
+            streamUrl: "",
+            position: 1,
+            duration: 100,
+            lastWatchedAt: Date(),
+            season: 1,
+            episode: 1
+        )
+        let currentGuideMeta = storedMeta.withVideos([
+            NuvioVideo(id: storedEpisode.id, title: storedEpisode.title, season: 1, episode: 1, rating: nil)
+        ])
+
+        let target = TVHeroMetaLine.preferredEpisodeVideo(in: currentGuideMeta, continueItem: continueItem)
+        XCTAssertEqual(target?.id, storedEpisode.id)
+        XCTAssertEqual(target?.rating, "7.8")
     }
 }
 

@@ -590,6 +590,17 @@ final class ExternalRatingsTests: XCTestCase {
         XCTAssertEqual(shown("tt1375666", [csfd, NuvioExternalRating(source: "imdb", value: 8.7)]), ["csfd 88.0", "imdb 8.7"], "MDBList's stays")
         XCTAssertEqual(shown("tt1375666", rating: nil), [])
         XCTAssertEqual(shown("tt1375666", rating: 0), [])
+        XCTAssertEqual(
+            shown("tt1375666", [
+                NuvioExternalRating(source: "imdb", value: 0),
+                NuvioExternalRating(source: "tmdb", value: .infinity),
+                NuvioExternalRating(source: "tomatoes", value: 0),
+                NuvioExternalRating(source: "audience", value: 0),
+                NuvioExternalRating(source: "metacritic", value: 0)
+            ]),
+            ["tomatoes 0.0", "audience 0.0", "metacritic 0.0", "imdb 8.8"],
+            "unrenderable external scores are removed before the IMDb fallback is considered"
+        )
         XCTAssertEqual(shown("tmdb:27205"), [], "TMDB's score")
         XCTAssertEqual(shown("tmdb:27205", imdbId: "tt1375666"), ["imdb 8.8"])
         XCTAssertEqual(shown("anilist:16498", imdbId: "tt2560140"), [], "AniList's score")
@@ -986,8 +997,185 @@ final class ExternalRatingsTests: XCTestCase {
         XCTAssertEqual(merged?.first?.rating, "7.8")
     }
 
+    @MainActor
+    func testMergeEpisodesDoesNotCopyTmdbRatingIntoVideoRating() {
+        let existing = [
+            NuvioVideo(
+                id: "tt1234567:1:8",
+                title: "The Banks Must Pay",
+                season: 1,
+                episode: 8,
+                rating: nil
+            )
+        ]
+        let tmdb = [
+            NuvioVideo(
+                id: "tmdb:999:1:8",
+                title: "The Banks Must Pay",
+                season: 1,
+                episode: 8,
+                rating: "1.0"
+            ),
+            NuvioVideo(
+                id: "tmdb:999:1:9",
+                title: "TMDB Only",
+                season: 1,
+                episode: 9,
+                rating: "8.4"
+            )
+        ]
+
+        let merged = DetailsViewModel.mergeEpisodes(
+            existing: existing,
+            fromTmdb: tmdb,
+            parentId: "tt1234567"
+        )
+        XCTAssertEqual(merged?.count, 2)
+        XCTAssertNil(merged?.first(where: { $0.episode == 8 })?.rating)
+        XCTAssertNil(merged?.first(where: { $0.episode == 9 })?.rating)
+
+        let tmdbOnly = DetailsViewModel.mergeEpisodes(
+            existing: nil,
+            fromTmdb: tmdb,
+            parentId: "tt1234567"
+        )
+        XCTAssertEqual(tmdbOnly?.compactMap(\.rating), [])
+    }
+
+    @MainActor
+    func testSeriesGraphRatingsAreReappliedFromProviderBaselineAfterTmdbChangesDates() {
+        let videos = [
+            NuvioVideo(id: "tt1234567:1:1", title: "Ep 1", season: 1, episode: 1, released: "2020-01-01", rating: "6.0"),
+            NuvioVideo(id: "tt1234567:2:1", title: "Ep 2", season: 2, episode: 1, released: "2020-01-15", rating: "6.6")
+        ]
+        let meta = NuvioMeta(id: "tt1234567", name: "Series", type: "series", videos: videos)
+        let ratings: [String: SeriesGraphEpisodeRating] = [
+            "1:1": SeriesGraphEpisodeRating(season: 1, episode: 1, rating: 7.1, airDate: "2020-01-01"),
+            "1:2": SeriesGraphEpisodeRating(season: 1, episode: 2, rating: 8.2, airDate: "2020-01-15")
+        ]
+        let viewModel = DetailsViewModel(
+            repository: CinemetaCatalogRepository(),
+            streamDiscoveryMode: .repository
+        )
+
+        viewModel.applySeriesGraphRatingsForTesting(ratings, to: meta)
+        XCTAssertEqual(viewModel.uiState.meta?.videos?.first(where: { $0.season == 1 })?.rating, "7.1")
+        XCTAssertEqual(viewModel.uiState.meta?.videos?.first(where: { $0.season == 2 })?.rating, "8.2")
+
+        viewModel.applyTmdbEpisodesForTesting([
+            NuvioVideo(id: "tmdb:999:1:1", title: "Ep 1", season: 1, episode: 1, released: "2020-01-01", rating: "9.8"),
+            NuvioVideo(id: "tmdb:999:2:1", title: "Ep 2", season: 2, episode: 1, released: "2020-01-30", rating: "9.7")
+        ])
+
+        let updatedVideos = viewModel.uiState.meta?.videos ?? []
+        XCTAssertEqual(updatedVideos.first(where: { $0.season == 1 })?.rating, "7.1")
+        XCTAssertEqual(updatedVideos.first(where: { $0.season == 2 })?.rating, "6.6", "unmatched SeriesGraph scores restore the original provider value")
+        XCTAssertEqual(updatedVideos.first(where: { $0.season == 2 })?.released, "2020-01-30")
+    }
+
     func testSettingsKeyIncludesEpisodeRatings() {
         XCTAssertTrue(SettingsKey.all.contains(SettingsKey.continueWatchingEpisodeRatings))
+    }
+
+    func testSeriesGraphAlignmentMatchesByAirDateWhenSeasonNumbersDiffer() {
+        let videos = [
+            NuvioVideo(id: "tt:1:1", title: "Part 1", season: 1, episode: 1, released: "2020-01-01"),
+            NuvioVideo(id: "tt:2:1", title: "Part 2", season: 2, episode: 1, released: "2020-01-09"),
+            NuvioVideo(id: "tt:2:2", title: "Part 2 Ep 2", season: 2, episode: 2, released: "2020-01-15")
+        ]
+        let ratings: [String: SeriesGraphEpisodeRating] = [
+            "1:1": SeriesGraphEpisodeRating(season: 1, episode: 1, rating: 7.4, airDate: "2020-01-01"),
+            // Offset by 1 day from add-on date (timezone difference)
+            "1:2": SeriesGraphEpisodeRating(season: 1, episode: 2, rating: 8.6, airDate: "2020-01-08"),
+            "1:3": SeriesGraphEpisodeRating(season: 1, episode: 3, rating: 9.1, airDate: "2020-01-15"),
+            "0:1": SeriesGraphEpisodeRating(season: 0, episode: 1, rating: 6.5, airDate: "2020-01-20")
+        ]
+
+        let aligned = SeriesGraphEpisodeRatingsAlignment.align(videos: videos, ratings: ratings)
+        XCTAssertEqual(aligned["1:1"]?.rating, 7.4)
+        XCTAssertEqual(aligned["2:1"]?.rating, 8.6)
+        XCTAssertEqual(aligned["2:2"]?.rating, 9.1)
+        XCTAssertEqual(aligned["0:1"]?.rating, 6.5)
+        XCTAssertNil(aligned["1:2"])
+        XCTAssertNil(aligned["1:3"])
+    }
+
+    func testSeriesGraphAlignmentFallsBackToAiredOrderWhenDatesMissing() {
+        let videos = [
+            NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 1, released: nil),
+            NuvioVideo(id: "tt:2:1", title: "Ep 2", season: 2, episode: 1, released: nil)
+        ]
+        let ratings: [String: SeriesGraphEpisodeRating] = [
+            "1:1": SeriesGraphEpisodeRating(season: 1, episode: 1, rating: 7.0, airDate: nil),
+            "1:2": SeriesGraphEpisodeRating(season: 1, episode: 2, rating: 8.2, airDate: nil)
+        ]
+
+        let aligned = SeriesGraphEpisodeRatingsAlignment.align(videos: videos, ratings: ratings)
+        XCTAssertEqual(aligned["1:1"]?.rating, 7.0)
+        XCTAssertEqual(aligned["2:1"]?.rating, 8.2)
+    }
+
+    func testSeriesGraphAlignmentIsNoOpWhenSeasonSetsMatch() {
+        let videos = [
+            NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 1, released: "2020-01-01"),
+            NuvioVideo(id: "tt:1:2", title: "Ep 2", season: 1, episode: 2, released: "2020-01-08")
+        ]
+        let ratings: [String: SeriesGraphEpisodeRating] = [
+            "1:1": SeriesGraphEpisodeRating(season: 1, episode: 1, rating: 7.5, airDate: "2020-03-01"),
+            "1:2": SeriesGraphEpisodeRating(season: 1, episode: 2, rating: 7.8, airDate: "2020-03-08")
+        ]
+
+        let aligned = SeriesGraphEpisodeRatingsAlignment.align(videos: videos, ratings: ratings)
+        XCTAssertEqual(aligned, ratings)
+    }
+
+    func testSeriesGraphAlignmentPrefersExactDayAndDoesNotReuseClaimedDays() {
+        let videos = [
+            NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 1, released: "2020-01-01"),
+            NuvioVideo(id: "tt:2:1", title: "Ep 2", season: 2, episode: 1, released: "2020-01-02"),
+            NuvioVideo(id: "tt:2:2", title: "Invalid", season: 2, episode: 2, released: "2026-02-31")
+        ]
+        let ratings: [String: SeriesGraphEpisodeRating] = [
+            "1:1": SeriesGraphEpisodeRating(season: 1, episode: 1, rating: 7.0, airDate: "2020-01-01"),
+            // Would otherwise have matched "2020-01-02" by +1 day if Jan 1 were not already claimed.
+            "1:2": SeriesGraphEpisodeRating(season: 1, episode: 2, rating: 8.8, airDate: "2020-03-03")
+        ]
+
+        let aligned = SeriesGraphEpisodeRatingsAlignment.align(videos: videos, ratings: ratings)
+        XCTAssertEqual(aligned["1:1"]?.rating, 7.0)
+        XCTAssertNil(aligned["2:1"])
+        XCTAssertNil(aligned["2:2"])
+    }
+
+    func testSeriesGraphAlignmentKeepsPartialUndatedMatchesAfterDatedMatches() {
+        let videos = [
+            NuvioVideo(id: "tt:1:1", title: "Ep 1", season: 1, episode: 1, released: "2020-01-01"),
+            NuvioVideo(id: "tt:2:1", title: "Ep 2", season: 2, episode: 1, released: nil),
+            NuvioVideo(id: "tt:2:2", title: "Ep 3", season: 2, episode: 2, released: "2020-01-15")
+        ]
+        let ratings: [String: SeriesGraphEpisodeRating] = [
+            "1:1": SeriesGraphEpisodeRating(season: 1, episode: 1, rating: 7.1, airDate: "2020-01-01"),
+            "1:2": SeriesGraphEpisodeRating(season: 1, episode: 2, rating: 8.2, airDate: nil),
+            "1:3": SeriesGraphEpisodeRating(season: 1, episode: 3, rating: 9.3, airDate: "2020-01-15")
+        ]
+
+        let aligned = SeriesGraphEpisodeRatingsAlignment.align(videos: videos, ratings: ratings)
+        XCTAssertEqual(aligned["1:1"]?.rating, 7.1)
+        XCTAssertEqual(aligned["2:1"]?.rating, 8.2)
+        XCTAssertEqual(aligned["2:2"]?.rating, 9.3)
+    }
+
+    func testSeriesGraphAlignmentDoesNotOrderMatchConflictingKnownDates() {
+        let videos = [
+            NuvioVideo(id: "tt:2:1", title: "Ep 1", season: 2, episode: 1, released: "2020-01-01")
+        ]
+        let ratings: [String: SeriesGraphEpisodeRating] = [
+            "1:1": SeriesGraphEpisodeRating(season: 1, episode: 1, rating: 8.2, airDate: "2020-03-01")
+        ]
+
+        let aligned = SeriesGraphEpisodeRatingsAlignment.align(videos: videos, ratings: ratings)
+        XCTAssertNil(aligned["2:1"])
+        XCTAssertNil(aligned["1:1"])
     }
 }
 

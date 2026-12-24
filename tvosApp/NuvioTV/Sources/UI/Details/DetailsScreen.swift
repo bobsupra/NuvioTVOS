@@ -13910,7 +13910,11 @@ private struct TvEpisodeCard: View {
     }
 
     private var ratingText: String? {
-        guard let r = video.rating?.trimmingCharacters(in: .whitespaces), !r.isEmpty else {
+        guard let r = video.rating?.trimmingCharacters(in: .whitespaces),
+              !r.isEmpty,
+              let parsed = Double(r),
+              parsed.isFinite,
+              parsed > 0 else {
             return nil
         }
         return r
