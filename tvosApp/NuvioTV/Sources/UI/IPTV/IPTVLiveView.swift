@@ -627,6 +627,9 @@ struct IPTVLiveView: View {
                             onPlayCatchup: { channel, programme in
                                 playCatchup(channel: channel, programme: programme)
                             },
+                            onRecord: { channel, programme, toNAS in
+                                record(channel: channel, programme: programme, toNAS: toNAS)
+                            },
                             onExitToSidebar: returnToSidebarCurrentTab
                         )
                     } else {
@@ -3182,45 +3185,24 @@ struct IPTVLiveView: View {
         }
     }
 
-    private func playCatchup(channel: IPTVBaseChannel, programme: IPTVProgramme) {
-        guard let streamURL = channel.streamURL,
-              let catchup = channel.catchupInfo else { return }
+    private func xtreamCredentials(for channel: IPTVBaseChannel) -> IPTVXtreamCredentials? {
+        guard let source = sourceRecord(for: channel.sourceID),
+              source.kind == .xtream,
+              let server = URL(string: source.playlistURL),
+              let username = source.username,
+              let password = source.password else { return nil }
+        return IPTVXtreamCredentials(
+            server: server,
+            username: username,
+            password: password,
+            output: source.xtreamOutput,
+            userAgent: source.customUserAgent
+        )
+    }
 
-        var xtreamCreds: IPTVXtreamCredentials? = nil
-        if let source = sourceRecord(for: channel.sourceID),
-           source.kind == .xtream,
-           let server = URL(string: source.playlistURL),
-           let u = source.username,
-           let p = source.password {
-            xtreamCreds = IPTVXtreamCredentials(
-                server: server,
-                username: u,
-                password: p,
-                output: source.xtreamOutput,
-                userAgent: source.customUserAgent
-            )
-        }
-
-        guard let builtURL = IPTVCatchupURLBuilder.buildURL(
-            channelStreamURL: streamURL,
-            catchup: catchup,
-            programme: programme,
-            xtreamCredentials: xtreamCreds
-        ) else {
-            errorMessage = L10n.string("iptv_catchup_unavailable", fallback: "Catch-up replay is unavailable for this program.")
-            return
-        }
-
-        let resolvedURL = resolvedLiveStreamURL(builtURL, sourceID: channel.sourceID)
-        let headers = playbackHeaders(for: channel.sourceID)
-        stopInlinePreview(releaseAetherEngine: true)
-        inlinePreviewChannelID = nil
-        IPTVLivePreviewHandoffStore.shared.discard()
-        IPTVLivePlaybackBridge.shared.clear()
-        externalFullscreenReturnChannelID = nil
-
-        let meta = NuvioMeta(
-            id: "catchup:\(channel.id):\(Int(programme.start.timeIntervalSince1970))",
+    private func catchupMeta(channel: IPTVBaseChannel, programme: IPTVProgramme) -> NuvioMeta {
+        NuvioMeta(
+            id: Recording.metaID(channelID: channel.id, start: programme.start),
             name: "\(programme.title) · \(channel.name)",
             description: "\(channel.name)  •  \(formatTimeRange(start: programme.start, end: programme.end))",
             posterUrl: channel.logoURL?.absoluteString,
@@ -3241,7 +3223,61 @@ struct IPTVLiveView: View {
             country: nil,
             released: nil
         )
-        onPlay(resolvedURL, meta, headers, [])
+    }
+
+    /// Hands the programme to tvOS (`DownloadManager`), which records it with Nuvio closed too.
+    private func record(channel: IPTVBaseChannel, programme: IPTVProgramme, toNAS: Bool) {
+        Task { @MainActor in
+            var stream = channel.streamURL, headers = playbackHeaders(for: channel.sourceID)
+            if let scheme = stream?.scheme?.lowercased(), scheme == "stalker" || scheme == IPTVAddonProtocol.channelURLScheme {
+                // These hand out a link only for a short while.
+                let isOn = programme.start <= Date() && Date() < programme.end
+                let resolved = isOn ? try? await resolvePlayableChannel(channel) : nil
+                stream = resolved?.url
+                headers = resolved?.headers ?? headers
+            }
+            let plan = RecordingPlan.make(
+                programme, channel: channel.name, stream: stream, isXtream: sourceRecord(for: channel.sourceID)?.kind == .xtream,
+                catchup: channel.catchupInfo, credentials: xtreamCredentials(for: channel)
+            )
+            switch plan {
+            case let .success((url, recording)):
+                DownloadManager.shared.record(
+                    catchupMeta(channel: channel, programme: programme), title: programme.title, from: url, headers: headers, recording, toNAS: toNAS
+                )
+            case .failure(.over):
+                DownloadManager.shared.show(L10n.string("recording_error_over", fallback: "It is over, and the channel's archive doesn't offer it as a file."))
+            case .failure(.hls):
+                DownloadManager.shared.show(L10n.string("recording_error_hls", fallback: "This channel comes as HLS, which can't be recorded."))
+            case .failure(.onlyWhileOn):
+                DownloadManager.shared.show(L10n.string("recording_error_only_on", fallback: "This source's programs can be recorded only while they are on."))
+            }
+        }
+    }
+
+    private func playCatchup(channel: IPTVBaseChannel, programme: IPTVProgramme) {
+        guard let streamURL = channel.streamURL,
+              let catchup = channel.catchupInfo else { return }
+
+        guard let builtURL = IPTVCatchupURLBuilder.buildURL(
+            channelStreamURL: streamURL,
+            catchup: catchup,
+            programme: programme,
+            xtreamCredentials: xtreamCredentials(for: channel)
+        ) else {
+            errorMessage = L10n.string("iptv_catchup_unavailable", fallback: "Catch-up replay is unavailable for this program.")
+            return
+        }
+
+        let resolvedURL = resolvedLiveStreamURL(builtURL, sourceID: channel.sourceID)
+        let headers = playbackHeaders(for: channel.sourceID)
+        stopInlinePreview(releaseAetherEngine: true)
+        inlinePreviewChannelID = nil
+        IPTVLivePreviewHandoffStore.shared.discard()
+        IPTVLivePlaybackBridge.shared.clear()
+        externalFullscreenReturnChannelID = nil
+
+        onPlay(resolvedURL, catchupMeta(channel: channel, programme: programme), headers, [])
     }
 
     private func play(
@@ -6171,6 +6207,7 @@ private struct IPTVTimeGuideView: View {
         case retrySummary
         case retryEmpty
         case detailsCatchup
+        case detailsRecord
         case detailsClose
     }
 
@@ -6222,12 +6259,15 @@ private struct IPTVTimeGuideView: View {
     let onRetryGuide: () -> Void
     let onTuneChannel: (IPTVBaseChannel) -> Void
     let onPlayCatchup: (IPTVBaseChannel, IPTVProgramme) -> Void
+    let onRecord: (IPTVBaseChannel, IPTVProgramme, _ toNAS: Bool) -> Void
     let onExitToSidebar: () -> Void
 
     @FocusState private var guideFocusTarget: GuideFocusTarget?
     @State private var guideTimelineWidth: CGFloat = 1
     @State private var cachedRows: [IPTVGuideDisplayRow] = []
     @State private var renderedRowLimit = initialRowBatch
+    /// Not the manager itself: it changes with every second of a download.
+    @State private var recordingIDs = DownloadManager.shared.recordingIDs
 
     private let guideChannelColumnWidth: CGFloat = 232
     private let guideProgrammeGap: CGFloat = 3
@@ -6367,6 +6407,9 @@ private struct IPTVTimeGuideView: View {
             }
             .onChange(of: rowsDependencyKey, initial: true) { _, _ in
                 rebuildGuideRows()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: DownloadManager.changed)) { _ in
+                recordingIDs = DownloadManager.shared.recordingIDs
             }
             .onChange(of: focusNowRequestID, initial: true) { _, _ in
                 Task { @MainActor in
@@ -6611,10 +6654,20 @@ private struct IPTVTimeGuideView: View {
                 onTuneChannel(row.channel)
             } else if isCatchupEligible, row.channel.streamURL != nil {
                 onPlayCatchup(row.channel, programme)
+            } else if row.channel.streamURL != nil {
+                // Its card opens above the guide.
+                Task { @MainActor in
+                    await Task.yield()
+                    guideFocusTarget = .control(.detailsRecord)
+                }
             }
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
+                    if isRecording(programme, on: row.channel) {
+                        Circle().fill(Color(red: 0.96, green: 0.24, blue: 0.28)).frame(width: 12, height: 12)
+                            .accessibilityLabel(L10n.string("recording_mark", fallback: "Recording"))
+                    }
                     Text(programme.title)
                         .font(.system(size: width < 100 ? 16 : 20, weight: .semibold))
                         .foregroundColor(.white)
@@ -6641,8 +6694,44 @@ private struct IPTVTimeGuideView: View {
         }
         .frame(width: width, height: 74)
         .buttonStyle(PosterCardButtonStyle())
+        .contentShape(.contextMenuPreview, shape)
+        .contextMenu { recordingChoices(programme, on: row.channel) }
         .focused($guideFocusTarget, equals: .programme(channelID: row.channel.id, start: programme.start))
         .accessibilityLabel("\(programme.title), \(formatTimeRange(start: programme.start, end: programme.end))")
+    }
+
+    private func isRecording(_ programme: IPTVProgramme, on channel: IPTVBaseChannel) -> Bool {
+        !recordingIDs.isEmpty && recordingIDs.contains(Recording.metaID(channelID: channel.id, start: programme.start))
+    }
+
+    @ViewBuilder
+    private func recordingChoices(_ programme: IPTVProgramme, on channel: IPTVBaseChannel) -> some View {
+        if isRecording(programme, on: channel) {
+            Button(role: .destructive) { stopRecording(programme, on: channel) } label: {
+                Label(stopTitle(programme), systemImage: "stop.circle")
+            }
+        } else if channel.streamURL != nil {
+            Button { onRecord(channel, programme, false) } label: {
+                Label(L10n.string("recording_record", fallback: "Record"), systemImage: "record.circle")
+            }
+            if let nas = DownloadManager.shared.nas {
+                Button { onRecord(channel, programme, true) } label: {
+                    Label(L10n.format("recording_record_to", fallback: "Record to %@", nas.title), systemImage: "externaldrive.badge.plus")
+                }
+            }
+        }
+    }
+
+    private func stopTitle(_ programme: IPTVProgramme) -> String {
+        programme.start > Date()
+            ? L10n.string("recording_cancel", fallback: "Don't Record")
+            : L10n.string("recording_stop", fallback: "Stop Recording")
+    }
+
+    /// What was recorded so far stays. A programme that has not begun leaves the list.
+    private func stopRecording(_ programme: IPTVProgramme, on channel: IPTVBaseChannel) {
+        guard let item = DownloadManager.shared.recording(Recording.metaID(channelID: channel.id, start: programme.start)) else { return }
+        if item.isLiveRecording { DownloadManager.shared.endRecording(item.id) } else { DownloadManager.shared.remove(item.id) }
     }
 
     private func guideProgrammeVisualSpan(_ span: GuideProgrammeSpan) -> some View {
@@ -6696,6 +6785,19 @@ private struct IPTVTimeGuideView: View {
                     focusTarget: .control(.detailsCatchup)
                 ) {
                     onPlayCatchup(selectedChannel, programme)
+                }
+            }
+            if let selectedChannel, selectedChannel.streamURL != nil, let programme = selectedGuideProgramme {
+                let isRecording = isRecording(programme, on: selectedChannel)
+                guidePageButton(
+                    isRecording
+                        ? stopTitle(programme)
+                        : L10n.string("recording_record", fallback: "Record"),
+                    icon: isRecording ? "stop.circle" : "record.circle",
+                    enabled: true,
+                    focusTarget: .control(.detailsRecord)
+                ) {
+                    if isRecording { stopRecording(programme, on: selectedChannel) } else { onRecord(selectedChannel, programme, false) }
                 }
             }
             guidePageButton(L10n.string("action_close", fallback: "Close"), icon: "xmark", enabled: true, focusTarget: .control(.detailsClose)) {
@@ -6795,7 +6897,7 @@ struct IPTVChannelBadgeView: View {
     }
 }
 
-private struct IPTVChannelLogoImage<Placeholder: View>: View {
+struct IPTVChannelLogoImage<Placeholder: View>: View {
     let url: URL
     let maxPixelSize: CGFloat
     @ViewBuilder let placeholder: () -> Placeholder

@@ -468,6 +468,10 @@ struct DetailsScreen: View {
                 // as it searches: its progress over the picker, not behind it.
                 .cs3BusyGate()
                 .modifier(VoiceNote(top: -34))  // Above the filters.
+                .overlay { DownloadCorner() }
+                .onReceive(NotificationCenter.default.publisher(for: StreamsRepository.downloadsChanged)) { _ in
+                    viewModel.showChangedDownloads()
+                }
             } else {
                 Color.black.ignoresSafeArea()
             }
@@ -4762,8 +4766,8 @@ enum StreamPickerListBuilder {
         return result
     }
 
-    /// The viewer's own libraries: network shares, Jellyfin, Emby, and Plex.
-    static let ownedLibraryAddonIds: Set<String> = ["local.smb", "local.jellyfin", "local.emby", "local.plex"]
+    /// The viewer's own libraries: downloads, network shares, Jellyfin, Emby, and Plex.
+    static let ownedLibraryAddonIds: Set<String> = ["local.downloads", "local.smb", "local.jellyfin", "local.emby", "local.plex"]
 
     /// Add-on names of the library groups in `groups`.
     static func ownedLibraryNames(in groups: [AddonStreamGroup]) -> Set<String> {
@@ -14082,6 +14086,8 @@ private struct TvStreamPickerOverlay: View {
     /// the list's current `select` (`TvStreamCard` is Equatable).
     @State private var cardActions = TvStreamCardActions()
     @State private var cachedOnlyHidAllStreams = false
+    /// Whether torrents can be downloaded.
+    @State private var hasDebrid = false
 
 
     private let filterAllKey = "filter::all"
@@ -14225,6 +14231,7 @@ private struct TvStreamPickerOverlay: View {
             // first card once results exist.
             .onAppear {
                 refreshSpoilerEvidence()
+                hasDebrid = DebridResolver(store: ProfileSettings.current).isEnabled
                 pickerIsVisible = true
                 pickerProfileID = ProfileSettings.activeProfileID
                 refreshDisplayedStreamsIfNeeded()
@@ -14237,6 +14244,9 @@ private struct TvStreamPickerOverlay: View {
             // Progressive add-on results, filter chips, sort, and debrid toggle
             // all flow through this cache key. Focus is excluded.
             .onChange(of: listCacheKey) { _, _ in
+                // The last downloaded file was deleted, and its filter went with it.
+                if selectedAddonId == StreamsRepository.downloadsGroupID, !isLoading,
+                   !groups.contains(where: { $0.addonId == selectedAddonId }) { selectedAddonId = nil }
                 refreshDisplayedStreamsIfNeeded()
                 seedStreamFocusIfNeeded()
             }
@@ -14275,7 +14285,7 @@ private struct TvStreamPickerOverlay: View {
                 // range probe can cause an add-on to add or download a release.
                 guard newValue == nil else { return }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                    if focusedItem == nil {
+                    if focusedItem == nil, !DownloadCorner.hasFocus {
                         seedInitialFocus()
                     }
                 }
@@ -15088,8 +15098,13 @@ private struct TvStreamPickerOverlay: View {
         selected ? "\(title) ✓" : title
     }
 
+    private func canDownload(_ stream: NuvioStream) -> Bool {
+        DownloadLink.url(for: stream) != nil || (hasDebrid && DownloadItem.Torrent(stream) != nil)
+    }
+
     private var streamPanel: some View {
         cardActions.select = { stream, player in select(stream, player: player) }
+        cardActions.download = { stream, toNAS in DownloadManager.shared.start(stream, meta: meta, episode: episode, toNAS: toNAS) }
         let actions = cardActions
         // Resolve once per panel body — focus changes hit the cache path only.
         let style = streamListStyle
@@ -15185,7 +15200,9 @@ private struct TvStreamPickerOverlay: View {
                                         lastPlayedAt: lastPlayedAt,
                                         externalFocus: $focusedItem,
                                         action: { actions.select(lastPlayedStream, nil) },
-                                        onSelectPlayer: { player in actions.select(lastPlayedStream, player) },
+                                        onSelectPlayer: lastPlayedStream.isDownload ? nil : { player in actions.select(lastPlayedStream, player) },
+                                        onDownload: canDownload(lastPlayedStream) ? { actions.download(lastPlayedStream, $0) } : nil,
+                                        managesDownload: true,
                                         availability: availability
                                     )
                                     .equatable()
@@ -15255,7 +15272,9 @@ private struct TvStreamPickerOverlay: View {
                                         lastPlayedAt: lastPlayedAt,
                                         externalFocus: $focusedItem,
                                         action: { actions.select(stream, nil) },
-                                        onSelectPlayer: { player in actions.select(stream, player) },
+                                        onSelectPlayer: stream.isDownload ? nil : { player in actions.select(stream, player) },
+                                        onDownload: canDownload(stream) ? { actions.download(stream, $0) } : nil,
+                                        managesDownload: true,
                                         availability: availability
                                     )
                                     .equatable()
@@ -16099,11 +16118,39 @@ actor TvStreamCardPresentationBuilder {
 /// The Play with menu of a stream card, only where a player can be picked. The player's
 /// Sources panel passes no `onSelectPlayer`, so its cards have no menu.
 private struct TvStreamCardPlayWithMenu: ViewModifier {
+    /// A file from Downloads, with what Downloads can do with it instead of the players.
+    let downloaded: NuvioStream?
+    let onPlay: () -> Void
     let onSelectPlayer: ((ExternalPlayer) -> Void)?
+    let onDownload: ((Bool) -> Void)?
+    /// Shown, greyed out, instead of Download.
+    let obstacle: String?
 
     func body(content: Content) -> some View {
-        if let onSelectPlayer {
+        if let downloaded {
             content.contextMenu {
+                DownloadedSourceChoices(source: downloaded) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: onPlay)
+                }
+            }
+        } else if let onSelectPlayer {
+            content.contextMenu {
+                if let onDownload {
+                    Button {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onDownload(false) }
+                    } label: {
+                        Label(L10n.string("downloads_download", fallback: "Download"), systemImage: "arrow.down.circle")
+                    }
+                    if let nas = DownloadManager.shared.nas {
+                        Button {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { onDownload(true) }
+                        } label: {
+                            Label(L10n.format("downloads_download_to", fallback: "Download to %@", nas.title), systemImage: "externaldrive.badge.plus")
+                        }
+                    }
+                } else if let obstacle {
+                    Button {} label: { Label(obstacle, systemImage: "arrow.down.circle") }.disabled(true)
+                }
                 Section(L10n.string("details_play_with", fallback: "Play with")) {
                     // Every player with its app icon. The ones not installed on
                     // this Apple TV are greyed out and can't be picked.
@@ -16137,6 +16184,7 @@ private struct TvStreamCardPlayWithMenu: ViewModifier {
 @MainActor
 private final class TvStreamCardActions {
     var select: (NuvioStream, ExternalPlayer?) -> Void = { _, _ in }
+    var download: (NuvioStream, _ toNAS: Bool) -> Void = { _, _ in }
 }
 
 /// Internal, not private: the player's Sources panel draws the same cards.
@@ -16160,6 +16208,7 @@ struct TvStreamCard: View, Equatable {
             && lhs.previewFocused == rhs.previewFocused
             && lhs.availability == rhs.availability
             && (lhs.onSelectPlayer == nil) == (rhs.onSelectPlayer == nil)
+            && (lhs.onDownload == nil) == (rhs.onDownload == nil)
     }
 
     let stream: NuvioStream
@@ -16180,6 +16229,11 @@ struct TvStreamCard: View, Equatable {
     let externalFocus: FocusState<String?>.Binding
     let action: () -> Void
     var onSelectPlayer: ((ExternalPlayer) -> Void)? = nil
+    /// nil for a source tvOS can't download (`DownloadLink`).
+    /// Told whether it goes on to the NAS.
+    var onDownload: ((Bool) -> Void)? = nil
+    /// Whether a downloaded file has its menu. Not in the player, which may be playing it.
+    var managesDownload = false
     /// A Usenet stream's check on the servers (`UsenetAvailabilityChecker`); nil for other
     /// streams and before one.
     var availability: UsenetAvailabilityChecker.State? = nil
@@ -16204,6 +16258,8 @@ struct TvStreamCard: View, Equatable {
         externalFocus: FocusState<String?>.Binding,
         action: @escaping () -> Void,
         onSelectPlayer: ((ExternalPlayer) -> Void)? = nil,
+        onDownload: ((Bool) -> Void)? = nil,
+        managesDownload: Bool = false,
         availability: UsenetAvailabilityChecker.State? = nil
     ) {
         self.stream = stream
@@ -16223,6 +16279,8 @@ struct TvStreamCard: View, Equatable {
         self.externalFocus = externalFocus
         self.action = action
         self.onSelectPlayer = onSelectPlayer
+        self.onDownload = onDownload
+        self.managesDownload = managesDownload
         let hasBadges = !presentation.importedBadges.isEmpty
             || !presentation.nuvioBadges.isEmpty
             || resolvedFileSizeLabel != nil
@@ -16395,7 +16453,10 @@ struct TvStreamCard: View, Equatable {
         .scaleEffect(looksFocused ? 1.025 : 1)
         .animation(.easeOut(duration: 0.14), value: isFocused)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .modifier(TvStreamCardPlayWithMenu(onSelectPlayer: onSelectPlayer))
+        .modifier(TvStreamCardPlayWithMenu(
+            downloaded: managesDownload && stream.isDownload ? stream : nil, onPlay: action, onSelectPlayer: onSelectPlayer, onDownload: onDownload,
+            obstacle: onSelectPlayer == nil || onDownload != nil ? nil : DownloadLink.obstacle(for: stream)
+        ))
     }
 
     /// The source add-on's real logo, falling back to a neutral stream glyph

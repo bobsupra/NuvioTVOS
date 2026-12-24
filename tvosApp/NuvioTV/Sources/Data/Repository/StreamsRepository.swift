@@ -37,6 +37,8 @@ final class StreamsRepository: ObservableObject {
     private var activeProfileID: String?
     private var activeRequestTimedOut = false
     nonisolated(unsafe) private var profileChangeObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var downloadsObserver: NSObjectProtocol?
+    private var activeVideoID: String?
     /// Counts discovery runs, so work left over from an earlier run of the
     /// same request key can't change a newer one.
     private var discoveryRun = 0
@@ -57,11 +59,23 @@ final class StreamsRepository: ObservableObject {
                 self?.resetForProfileChange()
             }
         }
+        downloadsObserver = NotificationCenter.default.addObserver(
+            forName: DownloadManager.changed,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updateDownloads()
+            }
+        }
     }
 
     deinit {
         if let profileChangeObserver {
             NotificationCenter.default.removeObserver(profileChangeObserver)
+        }
+        if let downloadsObserver {
+            NotificationCenter.default.removeObserver(downloadsObserver)
         }
     }
 
@@ -120,6 +134,47 @@ final class StreamsRepository: ObservableObject {
             return videoId
         }
         return parts.dropLast(2).joined(separator: ":")
+    }
+
+    /// Sent once `state` has the downloads that came or went. The title's page reads `state` only
+    /// while add-ons still answer.
+    nonisolated static let downloadsChanged = Notification.Name("nuvio.tv.streams.downloadsChanged")
+    static let downloadsGroupID = "local.downloads"
+
+    /// Groups from the viewer's own libraries, which come before the add-ons.
+    private static let libraryGroupIDs: Set<String> = [downloadsGroupID, "local.smb", "local.jellyfin", "local.emby"]
+
+    private func downloadsStreamGroup(videoId: String) -> AddonStreamGroup? {
+        let streams = DownloadManager.shared.streams(for: videoId)
+        guard !streams.isEmpty else { return nil }
+        return AddonStreamGroup(addonId: Self.downloadsGroupID, displayName: DownloadItem.sourceName, streams: streams, isLoading: false)
+    }
+
+    /// A download that arrived or went while its title's list is open, or since: the list is
+    /// kept for the title, and not built again when it is opened next.
+    private func updateDownloads() {
+        guard let activeVideoID, let activeRequestKey, state.requestKey == activeRequestKey else { return }
+        var groups = state.groups
+        let shown = groups.firstIndex { $0.addonId == Self.downloadsGroupID }
+        let downloads = downloadsStreamGroup(videoId: activeVideoID)
+        guard downloads?.streams.map(\.id) != shown.map({ groups[$0].streams.map(\.id) }) else { return }
+        if let shown { groups.remove(at: shown) }
+        if var downloads {
+            if let external = runExternalSubtitles, external.run == discoveryRun {
+                downloads.streams = downloads.streams.map { $0.mergingExternalSubtitles(external.subtitles) }
+            }
+            groups.insert(downloads, at: 0)
+        }
+        let isEmpty = groups.allSatisfy(\.streams.isEmpty)
+        state = StreamsDiscoveryState(
+            requestKey: activeRequestKey,
+            revision: state.revision &+ 1,
+            groups: groups,
+            isAnyLoading: state.isAnyLoading,
+            emptyStateReason: isEmpty ? state.emptyStateReason ?? (state.isAnyLoading ? nil : .noStreamsFound) : nil,
+            hasResolvedTargets: state.hasResolvedTargets
+        )
+        NotificationCenter.default.post(name: Self.downloadsChanged, object: nil)
     }
 
     private func localStreamGroup(videoId: String) -> AddonStreamGroup? {
@@ -329,8 +384,7 @@ final class StreamsRepository: ObservableObject {
             if let index = groups.firstIndex(where: { $0.addonId == plex.addonId }) {
                 groups[index] = plex
             } else {
-                let owned: Set<String> = ["local.smb", "local.jellyfin", "local.emby"]
-                groups.insert(plex, at: groups.prefix { owned.contains($0.addonId) }.count)
+                groups.insert(plex, at: groups.prefix { Self.libraryGroupIDs.contains($0.addonId) }.count)
             }
             // Only the groups change. The loading and resolved-targets flags
             // stay as they are: the in-player picker stops once targets are
@@ -392,6 +446,7 @@ final class StreamsRepository: ObservableObject {
         }
 
         activeRequestKey = key
+        activeVideoID = videoId
         activeAddonManifestURLs = addonManifestURLs
         activeProfileID = currentProfileID
         activeRequestTimedOut = false
@@ -717,6 +772,7 @@ final class StreamsRepository: ObservableObject {
         )
         guard !Task.isCancelled else { return }
         let ownedGroups = [
+            downloadsStreamGroup(videoId: videoId),
             localStreamGroup(videoId: videoId),
             jellyfinStreamGroup(videoId: videoId),
             embyStreamGroup(videoId: videoId),
@@ -928,9 +984,8 @@ final class StreamsRepository: ObservableObject {
             let addedDuringMerge = state.groups.filter { !mergedIDs.contains($0.addonId) }
             if !addedDuringMerge.isEmpty {
                 let mergedAdditions = Self.mergingExternalSubtitles(externalSubtitles, into: addedDuringMerge)
-                let owned: Set<String> = ["local.smb", "local.jellyfin", "local.emby"]
                 for addition in mergedAdditions {
-                    let insertIndex = finalGroups.prefix { owned.contains($0.addonId) }.count
+                    let insertIndex = finalGroups.prefix { Self.libraryGroupIDs.contains($0.addonId) }.count
                     finalGroups.insert(addition, at: insertIndex)
                 }
             }

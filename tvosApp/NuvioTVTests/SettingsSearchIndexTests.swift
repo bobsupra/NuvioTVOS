@@ -124,6 +124,15 @@ final class SettingsSearchIndexTests: XCTestCase {
         XCTAssertTrue(SettingsSearchEngine.results(for: "nzb", in: index).map(\.entry.titleText).contains("Usenet"))
     }
 
+    func testTheRealListFindsDownloadsByWhatTheyDo() throws {
+        let index = try bundledIndex()
+        for query in ["download movie", "download to nas", "save to nas", "webdav", "record tv", "record iptv", "dvr", "free space", "nahrávání"] {
+            let found = SettingsSearchEngine.results(for: query, in: index).map(\.entry.titleText)
+            XCTAssertTrue(found.contains("Downloads"), "expected Downloads for '\(query)'")
+        }
+        XCTAssertEqual(SettingsSearchEngine.results(for: "nas", in: index).first?.entry.titleText, "Add Server")
+    }
+
     // MARK: Matching
 
     private func index(_ entries: [[String: Any]]) throws -> SettingsSearchIndex {

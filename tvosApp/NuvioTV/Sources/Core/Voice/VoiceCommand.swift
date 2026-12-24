@@ -40,6 +40,10 @@ enum VoiceCommand: Equatable {
     case playThis
     /// "Season 2 episode 5" during a series or on its page.
     case playEpisode(VoiceTitleRequest.Episode)
+    /// "Pause the download", during a video too: it goes on.
+    case downloads(Downloads)
+    /// "Download Inception": its sources, to choose the file. nil is the title on screen.
+    case download(VoiceTitleRequest?)
     /// "What can I say about movies": the list of commands, those with the words when some follow.
     case commands(String)
     /// "Go back": closes what is open.
@@ -47,7 +51,8 @@ enum VoiceCommand: Equatable {
     /// "Never mind".
     case nothing
 
-    enum Place: String { case home, search, library, calendar, liveTV, surprise, party }
+    enum Place: String { case home, search, library, calendar, liveTV, surprise, party, downloads }
+    enum Downloads: Equatable { case pause, resume, stop }
 
     // MARK: Words
 
@@ -112,9 +117,22 @@ enum VoiceCommand: Equatable {
         "calendar": .calendar, "the calendar": .calendar, "my calendar": .calendar, "schedule": .calendar, "upcoming": .calendar,
         "upcoming episodes": .calendar, "upcoming shows": .calendar, "new episodes": .calendar,
         "live tv": .liveTV, "live television": .liveTV, "tv channels": .liveTV, "channels": .liveTV, "iptv": .liveTV, "tv guide": .liveTV,
+        "downloads": .downloads, "download": .downloads, "my downloads": .downloads, "the downloads": .downloads, "download list": .downloads, "downloaded": .downloads,
+        "downloaded movies": .downloads, "whats downloaded": .downloads, "what is downloaded": .downloads, "what have i downloaded": .downloads,
+        "recordings": .downloads, "my recordings": .downloads, "delete downloads": .downloads, "delete my downloads": .downloads,
         "surprise me": .surprise, "surprise": .surprise, "watch party": .party, "the watch party": .party,
         "what is in my library": .library, "whats in my library": .library, "whats on my watchlist": .library, "whats on my watch list": .library, "whats on my list": .library,
     ]
+    private static let downloadsNames = Set(["", "the ", "my ", "all ", "all the ", "all my ", "this ", "that "].flatMap { start in ["download", "downloads", "downloading"].map { start + $0 } })
+    private static let downloadsVerbs: [(Downloads, [String])] = [
+        (.pause, ["pause", "hold", "suspend"]),
+        (.resume, ["resume", "continue", "continue with", "unpause", "restart", "start"]),
+        (.stop, ["stop", "cancel", "abort", "end"]),
+    ]
+    private static let downloadWords = ["start downloading", "downloading", "download"]
+    private static let downloadThisPhrases: Set<String> = Set(downloadWords.flatMap { verb in
+        ["", " it", " this", " this one", " that", " the movie", " the film", " this movie", " this film", " the episode", " this episode"].map { verb + $0 }
+    })
     private static let placeEnds = ["screen", "page", "tab", "menu"]
 
     private static let airingEnds = [
@@ -160,6 +178,10 @@ enum VoiceCommand: Equatable {
         guard !onlySearch else { self = .search(VoiceTitleRequest(title: said.text)); return }
 
         let words = said.dropping(starts: Self.politeStarts).dropping(ends: Self.politeEnds)
+        for (action, verbs) in Self.downloadsVerbs {
+            if let rest = words.after(verbs), Self.downloadsNames.contains(rest.plain) { self = .downloads(action); return }
+        }
+        if inPlayer || onTitle, Self.downloadThisPhrases.contains(words.plain) { self = .download(nil); return }
         if inPlayer, let action = VoicePlayerAction(words) { self = .player(action); return }
         if Self.nothingPhrases.contains(words.plain) || Self.nothingPhrases.contains(said.plain) { self = .nothing; return }
         if Self.backPhrases.contains(words.plain) || (onPage && Self.closePhrases.contains(words.plain)) { self = .back; return }
@@ -219,6 +241,7 @@ enum VoiceCommand: Equatable {
             self = .play(request)
             return
         }
+        if let rest = words.after(Self.downloadWords) { self = .download(VoiceTitleRequest(rest, saidWhole: said)); return }
         if let rest = words.after(Self.playWords) { self = .play(VoiceTitleRequest(rest, saidWhole: said)); return }
         if let rest = words.after(Self.openWords) { self = .title(VoiceTitleRequest(rest, saidWhole: said)); return }
         if let rest = words.after(Self.searchWords) { self = .search(VoiceTitleRequest(rest, saidWhole: said)); return }
