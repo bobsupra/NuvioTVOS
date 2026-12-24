@@ -21709,7 +21709,7 @@ private struct TVGridHeroSlideshowView: View {
                     .foregroundColor(.white.opacity(0.75))
                     .lineLimit(2)
                     .lineSpacing(2)
-                    .frame(maxWidth: 520, alignment: .leading)
+                    .frame(maxWidth: 720, alignment: .leading)
                     .shadow(color: .black.opacity(0.7), radius: 4, y: 2)
                     .id("hero-desc-\(item.id)")
                     .transition(.opacity)
