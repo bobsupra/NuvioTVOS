@@ -4592,7 +4592,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             dynamicRange: range,
             resolution: resolutionStr,
             frameRate: fpsStr,
-            videoUpscaling: Self.upscaleSummary(engine.activeUpscale),
+            videoUpscaling: Self.upscaleSummary(
+                engine.activeUpscale,
+                holdsSoftwarePath: engine.upscalerHoldsSoftwarePath
+            ),
             videoToneMapping: Self.videoProcessingSummary(
                 engine.activeVideoProcessing,
                 skipReason: engine.videoProcessingSkipReason,
@@ -6544,6 +6547,9 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             nativeVideoFrameRecovery: isLive
         )
         builtOptions.lineArt = lineArtSettings
+        // Preserve native DD+ Atmos instead of silently dropping it for SDR upscaling when
+        // Spatial Audio isn't decoding E-AC-3 JOC to a bed (UpscaleRouteDecision.costsAtmos).
+        builtOptions.upscaleYieldsToAtmos = true
         builtOptions.audioBitstreamPassthroughCodecs = bitstreamCodecs
         builtOptions.audioBitstreamDTSHDHighBitRate = bitstreamDTSHDHighBitRate
         builtOptions.audioBitstreamDecodesDTSX = bitstreamDecodeDTSX
@@ -7920,7 +7926,10 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         return true
     }
 
-    nonisolated static func upscaleSummary(_ status: UpscaleStatus?) -> String? {
+    nonisolated static func upscaleSummary(
+        _ status: UpscaleStatus?,
+        holdsSoftwarePath: Bool = false
+    ) -> String? {
         guard let status else { return nil }
         return formatUpscaleSummary(
             scaler: status.scaler,
@@ -7929,7 +7938,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             sourceSize: status.sourceSize,
             targetSize: status.targetSize,
             degraded: status.degraded,
-            disabledReason: status.disabledReason
+            disabledReason: status.disabledReason,
+            holdsSoftwarePath: holdsSoftwarePath
         )
     }
 
@@ -7940,7 +7950,8 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
         sourceSize: CGSize,
         targetSize: CGSize,
         degraded: Bool,
-        disabledReason: String?
+        disabledReason: String?,
+        holdsSoftwarePath: Bool = false
     ) -> String {
         if let disabledReason, !disabledReason.isEmpty {
             return "Disabled (\(disabledReason))"
@@ -7964,14 +7975,15 @@ final class AetherPlaybackController: UIViewController, PlaybackEngineControllin
             scalerName = mlScale != nil ? "VT Super Res + MetalFX" : "MetalFX"
         }
         let fallbackSuffix = degraded ? " (Fallback)" : ""
+        let routeSuffix = holdsSoftwarePath ? " · SW Path" : ""
         let srcW = Int(sourceSize.width)
         let srcH = Int(sourceSize.height)
         let dstW = Int(targetSize.width)
         let dstH = Int(targetSize.height)
         if srcW > 0, srcH > 0, dstW > 0, dstH > 0 {
-            return "\(scalerName)\(fallbackSuffix) · \(srcW)×\(srcH) → \(dstW)×\(dstH)"
+            return "\(scalerName)\(fallbackSuffix) · \(srcW)×\(srcH) → \(dstW)×\(dstH)\(routeSuffix)"
         }
-        return "\(scalerName)\(fallbackSuffix)"
+        return "\(scalerName)\(fallbackSuffix)\(routeSuffix)"
     }
 
     nonisolated static var supportsHDR10ToneMapping: Bool {
