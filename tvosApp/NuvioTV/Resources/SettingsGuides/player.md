@@ -16,7 +16,7 @@ The control bar has the timeline (with "Ends at" the time it ends), and buttons 
 - **Sources**: the same stream list as before playback, to switch to another stream. Playback continues from the same position.
 - **Next Episode** near the end (Up Next, with Auto-Play when it's on in Settings › Playback; "Auto-Play cancelled" if you stop it).
 - Live TV: **Previous Channel**, **Next Channel**, **Live Channels**, **Multiview** (see the Live TV guide).
-- Skip buttons for intros, recaps, credits and post-credits scenes when Nuvio knows them (Plex markers, IntroDB, the file's chapters; see the playback guide).
+- Skip buttons for intros, recaps, endings, previews of the next episode, credits and post-credits scenes when Nuvio knows them (Plex markers, IntroDB, the file's chapters, or the sound of the song; see the guide Openings and Endings by Sound).
 
 ## InSight (swipe down)
 

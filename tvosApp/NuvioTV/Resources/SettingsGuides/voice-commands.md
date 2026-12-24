@@ -68,7 +68,8 @@ Works alone (opens the series' page on that episode) and after "play".
 | "next episode" · "play the next episode" · "skip this episode" | The next episode. |
 | "previous episode" · "go back to the last episode" | The episode before. |
 | "season 2 episode 3" · "episode 5" · "latest episode" | Another episode of the series you're watching. |
-| "skip intro" · "skip the opening" · "skip recap" · "skip credits" · "skip this" | Skips the intro, recap or credits when there is one now. |
+| "skip intro" · "skip the opening" · "skip recap" · "skip preview" · "skip credits" · "skip this" | Skips the intro, recap, preview or credits when there is one now. |
+| "go to the opening" · "play the intro" · "don't skip the intro" · "go to the ending" · "skip to the credits" | Goes to where the opening or the ending starts, also after it was skipped. |
 | "skip forward" · "fast forward" · "skip ahead 30 seconds" · "forward five minutes" | Skips ahead: by the time you said, else by the length from Settings. |
 | "rewind" · "go back 10 seconds" · "skip back a minute and a half" · "what did he say" | Skips back. |
 | "go to 45 minutes" · "skip to one hour ten minutes" · "jump to 1:05:00" | Goes to that time in the video. |

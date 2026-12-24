@@ -1,5 +1,5 @@
 {
-  "version": 19,
+  "version": 20,
   "guides": [
     {
       "id": "aiostreams",
@@ -619,6 +619,48 @@
         "still watching",
         "auto pause",
         "binge"
+      ]
+    },
+    {
+      "id": "openings",
+      "title": "Openings and Endings by Sound",
+      "file": "openings.md",
+      "keywords": [
+        "animethemes",
+        "by sound",
+        "podle zvuku",
+        "fingerprint",
+        "otisk",
+        "znělk",
+        "znelk",
+        "shazam",
+        "shazamkit",
+        "recognize opening",
+        "recognize ending",
+        "skip opening",
+        "skip ending",
+        "no skip button",
+        "share openings",
+        "sdílen",
+        "sdilen",
+        "github",
+        "database of openings",
+        "databáze",
+        "databaze",
+        "introdb",
+        "anime opening",
+        "anime ending",
+        "doesn't fit",
+        "nesedí",
+        "wrong skip",
+        "wrong opening",
+        "dub",
+        "recap",
+        "preview",
+        "ukázk",
+        "ukazk",
+        "whole file",
+        "second connection"
       ]
     },
     {
