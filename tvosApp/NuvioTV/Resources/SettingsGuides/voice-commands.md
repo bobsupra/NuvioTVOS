@@ -101,6 +101,15 @@ Works alone (opens the series' page on that episode) and after "play".
 | "go back" · "close this page" | Closes what is open. |
 | "never mind" · "cancel" | Does nothing. |
 
+## Downloads
+| Say | What happens |
+|---|---|
+| "download Shrek" · "download the movie Shrek" | Opens the movie's list of sources: hold Select on one and choose **Download**. A series opens on its episodes. |
+| "downloads" · "open downloads" · "my recordings" | Opens the Downloads screen. |
+| "pause the download" · "pause downloads" | Pauses what is being downloaded. What is here stays. |
+| "resume the download" · "resume downloads" | Goes on from where it was paused. |
+| "stop the download" · "cancel downloads" | Asks first, then stops and deletes what is here so far. |
+
 ## Settings
 | Say | What happens |
 |---|---|

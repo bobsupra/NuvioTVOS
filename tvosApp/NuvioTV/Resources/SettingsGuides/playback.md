@@ -23,6 +23,7 @@ Where: Settings › Playback. The player, what happens around playback (next epi
 - [Post-Play Recommendations](setting:tvos_settings_post_play_recommendations) (on): at the end of a movie or series, recommendations with trailer previews and quick play.
 - [Show current time](setting:player_show_current_time) (on): the Apple TV's clock in the player while paused.
 - [Show estimated finish time](setting:player_show_finish_time) (on): when the video will end, in the controls.
+- [Show downloads while paused](setting:player_show_downloads) (on): the progress of running downloads in the corner of the player while paused.
 - [Show loading status](setting:playback_show_loading_status) (on): step-by-step progress while the player starts.
 - [Show parental guide](setting:player_show_parental_guide): content advisories (violence, profanity, nudity, alcohol & drugs) when playback starts, from IMDb's parental guide.
 - [Shuffle for all series](setting:details_shuffle_all_series) (off): the Shuffle button normally shows only on shows with stand-alone episodes (sitcoms); on shows it on every series.
