@@ -47,11 +47,19 @@ enum PlaybackIssueReportStore {
     static func enqueue(_ report: PlaybackIssueReport) {
         queue.async {
             let manager = FileManager.default
-            guard let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
-            let directory = support.appendingPathComponent("NuvioTV", isDirectory: true)
-                .appendingPathComponent("PlaybackIssueReports", isDirectory: true)
-            _ = write(report, to: directory)
+            // A physical Apple TV refuses writes to Application Support: Caches is the fallback.
+            let directories = [
+                manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("NuvioTV", isDirectory: true),
+                manager.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("Nuvio", isDirectory: true)
+            ].compactMap { $0?.appendingPathComponent("PlaybackIssueReports", isDirectory: true) }
+            _ = write(report, toFirstWritable: directories)
         }
+    }
+
+    /// Stops at the first directory that accepts the report; internal for the same tests.
+    @discardableResult
+    static func write(_ report: PlaybackIssueReport, toFirstWritable directories: [URL]) -> Bool {
+        directories.contains { write(report, to: $0) }
     }
 
     /// Called on the serial writer queue; internal for isolated filesystem tests.
