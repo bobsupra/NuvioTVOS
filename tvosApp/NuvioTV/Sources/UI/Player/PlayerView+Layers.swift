@@ -827,6 +827,17 @@ extension PlayerView {
             .buttonStyle(PosterCardButtonStyle())
             .focusEffectDisabledIfAvailable()
             .focused($skipSegmentFocused)
+            .onExitCommand(perform: handleRemoteBack)
+            .onAppear {
+                guard !viewModel.showControls,
+                      !viewModel.showNextEpisodeCard,
+                      !viewModel.postPlayState.isVisible,
+                      !viewModel.showSettingsPanel,
+                      !viewModel.showScenePanel,
+                      !viewModel.isSceneDetailVisible,
+                      viewModel.sidePanel == nil else { return }
+                focusSkipSegment()
+            }
             .disabled(
                 PlayerControlsVerticalNavigationPolicy.shouldDisableSkipSegmentForTimelineFocus(
                     isQuickMenuPresented: isPlayerQuickMenuPresented,

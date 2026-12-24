@@ -299,7 +299,24 @@ struct PlayerView: View {
     func focusRemoteInput() {
         guard !viewModel.postPlayState.isVisible, viewModel.currentErrorDiagnostic == nil else { return }
         DispatchQueue.main.async {
-            guard viewModel.currentErrorDiagnostic == nil else { return }
+            guard !viewModel.postPlayState.isVisible, viewModel.currentErrorDiagnostic == nil else { return }
+            if !viewModel.showControls,
+               !viewModel.showSettingsPanel,
+               !viewModel.showScenePanel,
+               !viewModel.isSceneDetailVisible,
+               viewModel.sidePanel == nil,
+               !viewModel.showPauseOverlay,
+               !viewModel.isScrubbing,
+               !viewModel.isHoldingSeek {
+                if viewModel.showNextEpisodeCard {
+                    focusNextEpisode()
+                    return
+                }
+                if viewModel.showSkipSegmentCard {
+                    focusSkipSegment()
+                    return
+                }
+            }
             // The gesture layer holds the remote: the sink stays out of its way.
             guard !isGestureCaptureActive else { return }
             remoteInputFocused = true
@@ -347,8 +364,7 @@ struct PlayerView: View {
                   viewModel.sidePanel == nil,
                   !viewModel.isScrubbing,
                   !viewModel.isHoldingSeek,
-                  viewModel.currentErrorDiagnostic == nil,
-                  !isWakingFromBackground else { return }
+                  viewModel.currentErrorDiagnostic == nil else { return }
             skipSegmentFocused = true
         }
     }
