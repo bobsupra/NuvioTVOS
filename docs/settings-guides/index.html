@@ -92,6 +92,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .command-filter { position: sticky; top: 72px; z-index: 5; display: flex; align-items: center; gap: 14px; margin: 18px 0; padding: 10px 0; }
 .command-filter input { flex: 1; min-width: 0; font: 17px var(--font); color: var(--text); background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; }
 .command-filter input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.commands-link { margin: 18px 0; }
 .command-filter span { color: var(--text-2); font-size: 14px; }
 .setting {
   color: var(--accent-2); font-weight: 600; cursor: pointer; border-bottom: 1px dotted color-mix(in srgb, var(--accent) 70%, transparent);
@@ -908,6 +909,8 @@ const COMMAND_FILTER = `
     <input id="commandFilter" type="search" placeholder="Find a command: movie, subtitles, episode…" autocomplete="off" aria-label="Find a command">
     <span id="commandCount" aria-live="polite"></span>
   </div>`;
+// Voice Control explains how to speak. The list of what to say is a guide of its own, and guides can't link to each other.
+const COMMANDS_LINK = '<p class="commands-link"><a class="btn primary" href="#/g/voice-commands">See and search all voice commands</a></p>';
 function watchCommandFilter() {
   const input = $('commandFilter');
   const stems = (text) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map((w) => (w.length > 3 ? w.replace(/s$/, '') : w));
@@ -958,6 +961,7 @@ function viewGuide(id, chapterN) {
     </div>
     ${toc ? `<nav class="toc" aria-label="Chapters">${toc}</nav>` : ''}
     ${id === 'voice-commands' ? COMMAND_FILTER : ''}
+    ${id === 'voice' && state.byId['voice-commands'] ? COMMANDS_LINK : ''}
     ${body}
     <div class="foot-note">Something wrong or missing? The guides live on GitHub: <a href="https://github.com/bobsupra/NuvioTVOS/blob/main/tvosApp/NuvioTV/Resources/SettingsGuides/${encodeURIComponent(g.id)}.md">${escapeHTML(g.id)}.md</a>.</div>`;
   if (id === 'voice-commands') watchCommandFilter();
