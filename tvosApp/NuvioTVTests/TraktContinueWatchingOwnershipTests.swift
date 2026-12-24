@@ -24,7 +24,7 @@ final class TraktContinueWatchingOwnershipTests: XCTestCase {
                 activate(profileID)
                 TraktProgressService.forgetLocalPlayback(meta: checkpointMeta, notify: false)
                 TraktProgressService.forgetLocalPlayback(meta: remoteMeta, notify: false)
-                UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+                Self.removeProfileDefaultsAndProviderCredentialMarkers(for: profileID)
             }
             ContinueWatchingStore.setActiveProfile(previousContinueWatchingProfileID)
             if let previousSettingsProfileID {
@@ -76,6 +76,85 @@ final class TraktContinueWatchingOwnershipTests: XCTestCase {
         ))
         XCTAssertEqual(current(checkpointMeta)?.position, 300)
         XCTAssertNil(current(remoteMeta))
+    }
+
+    @MainActor
+    func testRemoteGuideReleaseDateWinsWhenLocalCheckpointOwnsPlayback() throws {
+        let contentID = "cw-guide-release-\(profileA)"
+        let localReleased = "2099-01-01"
+        let remoteReleased = "2025-02-03"
+        let localMeta = releaseSeriesMeta(id: contentID, released: localReleased)
+        let remoteMeta = releaseSeriesMeta(id: contentID, released: remoteReleased)
+        TraktProgressService.recordLocalPlayback(
+            meta: localMeta,
+            position: 300,
+            duration: 1_000,
+            season: 1,
+            episode: 2,
+            source: .trakt,
+            notify: false
+        )
+        defer { TraktProgressService.forgetLocalPlayback(meta: localMeta, notify: false) }
+        let remote = ContinueWatchingItem(
+            meta: remoteMeta,
+            streamUrl: "",
+            position: 100,
+            duration: 1_000,
+            lastWatchedAt: Date(),
+            season: 1,
+            episode: 2,
+            released: remoteReleased
+        )
+
+        let result = try XCTUnwrap(TraktProgressService.mergingLocalPlaybackCheckpoints(
+            into: [remote],
+            source: .trakt,
+            profileId: profileA,
+            limit: nil
+        ).first)
+
+        XCTAssertEqual(result.position, 300, "The local checkpoint still owns playback position")
+        XCTAssertEqual(result.released, remoteReleased)
+        XCTAssertEqual(result.meta.videos?.first?.released, remoteReleased)
+    }
+
+    @MainActor
+    func testInvalidRemoteGuideReleaseFallsBackToValidLocalGuideDate() throws {
+        let contentID = "cw-guide-release-fallback-\(profileA)"
+        let localReleased = "2024-06-12"
+        let localMeta = releaseSeriesMeta(id: contentID, released: localReleased)
+        let remoteMeta = releaseSeriesMeta(id: contentID, released: "invalid date")
+        TraktProgressService.recordLocalPlayback(
+            meta: localMeta,
+            position: 300,
+            duration: 1_000,
+            season: 1,
+            episode: 2,
+            source: .trakt,
+            notify: false
+        )
+        defer { TraktProgressService.forgetLocalPlayback(meta: localMeta, notify: false) }
+        let remote = ContinueWatchingItem(
+            meta: remoteMeta,
+            streamUrl: "",
+            position: 100,
+            duration: 1_000,
+            lastWatchedAt: Date(),
+            season: 1,
+            episode: 2,
+            released: "also invalid"
+        )
+
+        let result = try XCTUnwrap(TraktProgressService.mergingLocalPlaybackCheckpoints(
+            into: [remote],
+            source: .trakt,
+            profileId: profileA,
+            limit: nil
+        ).first)
+
+        XCTAssertEqual(result.position, 300)
+        XCTAssertEqual(result.released, localReleased)
+        XCTAssertEqual(result.meta.videos?.first?.released, localReleased)
     }
 
     @MainActor
@@ -461,7 +540,7 @@ final class TraktContinueWatchingOwnershipTests: XCTestCase {
             TraktWatchedShowsStubURLProtocol.reset()
             TraktKeychainStorage.shared.removeSession(for: testProfileID)
             TraktKeychainStorage.shared.setClientID(nil, for: testProfileID)
-            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+            Self.removeProfileDefaultsAndProviderCredentialMarkers(for: testProfileID)
             if let previousProfileID {
                 ProfileSettings.setActiveProfile(previousProfileID, isPrimary: previousIsPrimary)
             } else {
@@ -469,6 +548,19 @@ final class TraktContinueWatchingOwnershipTests: XCTestCase {
             }
         }
         return (service, cleanup)
+    }
+
+    private static func removeProfileDefaultsAndProviderCredentialMarkers(for profileID: String) {
+        UserDefaults.standard.removePersistentDomain(forName: "nuvio.tv.profile.settings.\(profileID)")
+        for key in ProviderCredentialStore.keys {
+            let account = "\(profileID):\(key)"
+            UserDefaults.standard.removeObject(
+                forKey: "nuvio.tv.security.providerCredentialDeletionPending.\(account)"
+            )
+            UserDefaults.standard.removeObject(
+                forKey: "nuvio.tv.security.providerCredentialExplicitlyCleared.\(account)"
+            )
+        }
     }
 
     private static func pageNumber(from request: URLRequest) -> Int {
@@ -512,6 +604,24 @@ final class TraktContinueWatchingOwnershipTests: XCTestCase {
 
     private var checkpointMeta: NuvioMeta { NuvioMeta(id: "cw-checkpoint-\(profileA)", name: "Local", type: "movie") }
     private var remoteMeta: NuvioMeta { NuvioMeta(id: "cw-remote-\(profileA)", name: "Remote", type: "movie") }
+
+    private func releaseSeriesMeta(id: String, released: String) -> NuvioMeta {
+        NuvioMeta(
+            id: id,
+            name: "Guide Release",
+            type: "series",
+            videos: [NuvioVideo(
+                id: "\(id):1:2",
+                title: "Episode 2",
+                season: 1,
+                episode: 2,
+                thumbnail: nil,
+                overview: nil,
+                released: released,
+                rating: nil
+            )]
+        )
+    }
 
     private func activate(_ profileID: String) {
         ProfileSettings.setActiveProfile(profileID, isPrimary: false)

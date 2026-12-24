@@ -2490,6 +2490,70 @@ final class ContinueWatchingAndPlayerSyncTests: XCTestCase {
         XCTAssertFalse(ContinueWatchingBuilder.shouldKeepCachedUpNext(futureCachedEpisode, after: nil))
     }
 
+    func testUpNextReleaseSelectionUsesEnrichmentAndFallsThroughIneligiblePlaceholder() {
+        let key = EpisodeReleasePolicy.showUnairedNextUpKey
+        let previousShowUnaired = ProfileSettings.current.object(forKey: key)
+        defer {
+            if let previousShowUnaired {
+                ProfileSettings.current.set(previousShowUnaired, forKey: key)
+            } else {
+                ProfileSettings.current.removeObject(forKey: key)
+            }
+        }
+        ProfileSettings.current.set(false, forKey: key)
+
+        let metadata = NuvioMeta(
+            id: "tt-cw-enriched-release-\(UUID().uuidString)",
+            name: "Enriched Release",
+            type: "series",
+            videos: [
+                NuvioVideo(
+                    id: "s2e1",
+                    title: "Stale placeholder",
+                    season: 2,
+                    episode: 1,
+                    thumbnail: nil,
+                    overview: nil,
+                    released: "2099-01-01",
+                    rating: nil
+                ),
+                NuvioVideo(
+                    id: "s2e2",
+                    title: "Later aired episode",
+                    season: 2,
+                    episode: 2,
+                    thumbnail: nil,
+                    overview: nil,
+                    released: "2000-01-01",
+                    rating: nil
+                )
+            ]
+        )
+        let candidates = metadata.videos ?? []
+
+        let enrichedSelection = ContinueWatchingBuilder.nextSurfacingEpisode(
+            in: candidates,
+            metadata: metadata,
+            watchedSeason: 1,
+            hasCurrentSeedEpisode: true,
+            enrichedSeason: 2,
+            enrichedEpisode: 1,
+            enrichedReleased: "2001-02-01"
+        )
+        XCTAssertEqual(enrichedSelection?.episode, 1, "A valid enriched date repairs the stale guide date")
+
+        let guideFallback = ContinueWatchingBuilder.nextSurfacingEpisode(
+            in: candidates,
+            metadata: metadata,
+            watchedSeason: 1,
+            hasCurrentSeedEpisode: true,
+            enrichedSeason: 2,
+            enrichedEpisode: 1,
+            enrichedReleased: nil
+        )
+        XCTAssertEqual(guideFallback?.episode, 2, "A still-ineligible placeholder must not hide a later aired episode")
+    }
+
     func testHomeMergeExcludesRemovedPersistedItemAndLetsStoreWin() {
         let now = Date()
         let persistedMeta = NuvioMeta(id: "tt-cw-persisted-\(UUID().uuidString)", name: "Persisted", type: "series")

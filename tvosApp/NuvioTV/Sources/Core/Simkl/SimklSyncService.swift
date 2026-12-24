@@ -3852,25 +3852,18 @@ struct SimklProgressService {
             }
         }
 
-        let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
-        if let matchedVideo, matchedVideo.released != nil {
-            guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
-                watchedSeason: watchedSeason,
-                candidateSeason: targetSeason,
-                released: matchedVideo.released,
-                seriesHasDatedEpisodes: seriesHasDated
-            ) else {
-                return nil
-            }
-        }
-
         let enriched = await EpisodeMetadataEnrichment.fetch(
             meta: meta,
             season: targetSeason,
             episode: targetEpisode
         )
-        let effectiveReleased = enriched?.released ?? matchedVideo?.released
-        if matchedVideo != nil {
+        let effectiveReleased = EpisodeReleasePolicy.firstValidRelease(
+            enriched?.released,
+            matchedVideo?.released
+        )
+        let seriesHasDated = EpisodeReleasePolicy.hasDatedEpisodes(in: meta.videos)
+            || EpisodeReleasePolicy.releaseDate(for: enriched?.released) != nil
+        if matchedVideo != nil || EpisodeReleasePolicy.releaseDate(for: enriched?.released) != nil {
             guard EpisodeReleasePolicy.shouldSurfaceNextEpisode(
                 watchedSeason: watchedSeason,
                 candidateSeason: targetSeason,
@@ -3881,8 +3874,13 @@ struct SimklProgressService {
             }
         }
         let duration = max(runtimeSeconds(for: meta), 120)
+        let resolvedMeta = meta.updatingEpisodeReleaseDate(
+            season: targetSeason,
+            episode: targetEpisode,
+            released: effectiveReleased
+        )
         return ContinueWatchingItem(
-            meta: meta,
+            meta: resolvedMeta,
             streamUrl: "",
             position: 1,
             duration: duration,

@@ -12144,14 +12144,23 @@ enum TvDetailsPlayTargetBuilder {
                 isPlayable: true
             )
         }
+        let seriesHasDatedEpisodes = EpisodeReleasePolicy.hasDatedEpisodes(in: episodes)
 
         if let continueItem,
            let numbers = continueItem.episodeNumbers,
            let target = episodes.first(where: { $0.season == numbers.season && $0.episode == numbers.episode }) {
-            if continueItem.isUpNextEntry, !continueItem.hasAired {
-                let label = continueItem.airDateText.map { L10n.format("details_airs_date", fallback: "Airs %@", $0) }
-                    ?? L10n.string("details_upcoming", fallback: "Upcoming")
-                return TvDetailsPlayTarget(episode: target, label: label, isPlayable: false)
+            if continueItem.isUpNextEntry {
+                let effectiveReleased = EpisodeReleasePolicy.firstValidRelease(
+                    target.released,
+                    continueItem.episodeVideo?.released,
+                    continueItem.released
+                )
+                if !EpisodeReleasePolicy.hasAired(effectiveReleased, seriesHasDatedEpisodes: seriesHasDatedEpisodes) {
+                    let label = EpisodeReleasePolicy.airDateText(for: effectiveReleased).map {
+                        L10n.format("details_airs_date", fallback: "Airs %@", $0)
+                    } ?? L10n.string("details_upcoming", fallback: "Upcoming")
+                    return TvDetailsPlayTarget(episode: target, label: label, isPlayable: false)
+                }
             }
             let verb = continueItem.isUpNextEntry
                 ? L10n.string("details_next", fallback: "Next")
@@ -12176,13 +12185,14 @@ enum TvDetailsPlayTargetBuilder {
                        && ($0.season, $0.episode) > (latestWatched.season, latestWatched.episode)
                        && !watched.contains("\($0.season):\($0.episode)")
                }) {
-                let verb = EpisodeReleasePolicy.hasAired(next.released, in: episodes)
+                let nextHasAired = EpisodeReleasePolicy.hasAired(next.released, seriesHasDatedEpisodes: seriesHasDatedEpisodes)
+                let verb = nextHasAired
                     ? L10n.string("details_next", fallback: "Next")
                     : L10n.string("details_upcoming", fallback: "Upcoming")
                 return TvDetailsPlayTarget(
                     episode: next,
                     label: "\(verb) \(AniListMetaBuilder.episodeCode(next))",
-                    isPlayable: EpisodeReleasePolicy.hasAired(next.released, in: episodes)
+                    isPlayable: nextHasAired
                 )
             }
             if let firstUnwatched = episodes.first(where: {
@@ -12790,7 +12800,7 @@ private struct TvDetailsEpisodes: View {
                 }
             }
             let ids = episodes.map { meta.canonicalEpisodeStreamId(for: $0) }
-            let results = await AddonRatingsService.fetchRatingsForEpisodes(episodeIds: ids)
+            let results = await AddonRatingsService.fetchRatingsForEpisodes(episodeIds: ids, seriesVideos: meta.videos)
             if !results.isEmpty {
                 var hasNew = false
                 for (id, ratings) in results {
@@ -15055,7 +15065,11 @@ private struct TvStreamPickerOverlay: View {
             items.append(TvEpisodeRatingItem(rating))
         }
 
-        if let ratingText = episode.rating?.trimmingCharacters(in: .whitespaces), !ratingText.isEmpty,
+        if let ratingText = episode.rating?.trimmingCharacters(in: .whitespaces),
+           !ratingText.isEmpty,
+           let parsed = Double(ratingText),
+           parsed.isFinite,
+           parsed > 0,
            AddonRatingsService.isHeroRatingSourceEnabled(MdbListDetailsService.providerIMDb),
            !items.contains(where: { AddonRatingsService.normalizedSourceKey($0.source) == "imdb" }) {
             items.append(

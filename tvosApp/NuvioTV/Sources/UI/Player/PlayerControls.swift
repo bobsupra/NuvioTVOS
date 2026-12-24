@@ -3595,6 +3595,7 @@ struct NextEpisodeOverlay: View {
     /// The series plays in shuffle: this is a random episode, not the following one.
     var isShuffled: Bool = false
     var isPlayableOverride: Bool? = nil
+    var seriesEpisodes: [NuvioVideo]? = nil
 
     @AppStorage(SettingsKey.cardCornerRadius) private var cardCornerRadiusSetting = AppCardStyle.defaultCornerRadiusRaw
     @AppStorage(SettingsKey.blurUnwatchedEpisodes) private var blurUnwatchedEpisodes = false
@@ -3619,11 +3620,13 @@ struct NextEpisodeOverlay: View {
     }
 
     private var isPlayable: Bool {
-        isPlayableOverride ?? EpisodeReleasePolicy.hasAired(episode.released)
+        isPlayableOverride ?? EpisodeReleasePolicy.hasAired(episode.released, in: seriesEpisodes)
     }
 
     private var airDateText: String {
-        EpisodeReleasePolicy.airDateText(for: episode.released).map { "Airs \($0)" } ?? "Upcoming"
+        EpisodeReleasePolicy.airDateText(for: episode.released).map {
+            L10n.format("details_airs_date", fallback: "Airs %@", $0)
+        } ?? L10n.string("details_upcoming", fallback: "Upcoming")
     }
 
     var body: some View {
