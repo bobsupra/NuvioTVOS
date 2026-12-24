@@ -62,6 +62,53 @@ final class HomeStartupFocusTests: XCTestCase {
             coverLifted: false, firstFocusCard: "a", focusedCard: "a", homeInFront: true, sinceHomeAppeared: .seconds(3)
         ))
     }
+
+    func testTheLaunchCoverWaitsWhileAFirstRowIsOnItsWay() {
+        // Loaded, nothing to focus: the rows are known and shown as placeholders.
+        XCTAssertTrue(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: ["a", "b"], firstRows: ["a", "b"], queuedRows: ["b"], fetchingRows: ["a"], fetchedRows: []
+        ))
+        XCTAssertTrue(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: ["a", "b"], firstRows: ["a", "b"], queuedRows: ["b"], fetchingRows: [], fetchedRows: []
+        ))
+        // "a" came back empty; "b" is still being fetched.
+        XCTAssertTrue(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: ["b"], firstRows: ["a", "b"], queuedRows: [], fetchingRows: ["b"], fetchedRows: []
+        ))
+    }
+
+    func testTheLaunchCoverWaitsForAFetchedFirstRowToReachTheScreen() {
+        // Fetched, but Home still shows its placeholder: the row is published a moment later.
+        XCTAssertTrue(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: ["a"], firstRows: ["a"], queuedRows: [], fetchingRows: [], fetchedRows: ["a"]
+        ))
+    }
+
+    func testTheLaunchCoverDoesNotWaitOnceTheFirstRowsHaveAnswered() {
+        // Every first row failed or came back empty: Home is empty and opens at once.
+        XCTAssertFalse(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: ["a", "b"], firstRows: ["a", "b"], queuedRows: [], fetchingRows: [], fetchedRows: []
+        ))
+        // The fetched row is on screen with nothing to focus in it (its titles are filtered out).
+        XCTAssertFalse(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: [], firstRows: ["a"], queuedRows: [], fetchingRows: [], fetchedRows: ["a"]
+        ))
+    }
+
+    func testTheLaunchCoverDoesNotWaitForRowsThatAreNotFirstOrNotShown() {
+        // No add-on, or Grid View and TV App, which load their rows before Home is loaded.
+        XCTAssertFalse(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: [], firstRows: [], queuedRows: [], fetchingRows: [], fetchedRows: []
+        ))
+        // A row further down, asked for because it scrolled near.
+        XCTAssertFalse(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: ["z"], firstRows: ["a"], queuedRows: ["z"], fetchingRows: [], fetchedRows: []
+        ))
+        // A first row Home does not show (add-on catalogs hidden from Home).
+        XCTAssertFalse(TVHomeStartupFocus.waitsForFirstRows(
+            placeholderRows: [], firstRows: ["a"], queuedRows: [], fetchingRows: ["a"], fetchedRows: []
+        ))
+    }
 }
 
 final class TopBarUpwardScrollPolicyTests: XCTestCase {
