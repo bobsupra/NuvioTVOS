@@ -1453,6 +1453,12 @@ final class StreamsRepository: ObservableObject {
         for url in urls {
             if let cached = await manifestCache.success(for: url) {
                 result[url] = cached
+            } else if let entry = await StremioManifestDataCache.shared.cachedDataEntry(for: url),
+                      let manifest = try? JSONDecoder().decode(StreamAddonManifest.self, from: entry.data) {
+                // Home already holds this add-on's manifest response: the first
+                // source search after a launch need not download it again.
+                await manifestCache.storeSuccess(manifest, for: url)
+                result[url] = manifest
             } else {
                 missing.append(url)
             }
