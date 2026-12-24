@@ -2551,6 +2551,49 @@ final class StreamsDiscoveryTests: XCTestCase {
         XCTAssertEqual(subtitles.first?.source, "OpenSubtitles")
     }
 
+    func testManifestLoadReusesTheResponseHomeAlreadyHolds() async {
+        // Nothing answers this host: the manifest can only come from Home's copy.
+        let manifestURL = URL(string: "https://home-held-addon.invalid/manifest.json")!
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockStreamHTTPURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+
+        var requestedPaths: [String] = []
+        MockStreamHTTPURLProtocol.handler = { request in
+            let path = request.url?.path ?? ""
+            requestedPaths.append(path)
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            let payload = path == "/manifest.json"
+                ? #"{"id":"home.held","name":"Home Held","resources":["subtitles"],"types":["movie","series"],"idPrefixes":["tt"],"catalogs":[]}"#
+                : #"{"subtitles":[{"id":"sub-1","url":"https://subs.example/en.srt","lang":"eng"}]}"#
+            return (response, Data(payload.utf8))
+        }
+        await StremioManifestDataCache.shared.setSessionForTesting(session)
+        let homeCopy = await StremioManifestDataCache.shared.data(for: manifestURL)
+
+        let subtitles = await StreamsRepository.fetchExternalSubtitles(
+            type: "series",
+            videoId: "tt0903747:1:2",
+            manifestURLs: [manifestURL],
+            session: session
+        )
+        let reused = await StreamsRepository.cachedManifest(for: manifestURL)
+
+        MockStreamHTTPURLProtocol.handler = nil
+        await StremioManifestDataCache.shared.setSessionForTesting(nil)
+        await StreamsRepository.clearManifestCache()
+
+        XCTAssertNotNil(homeCopy)
+        XCTAssertEqual(reused?.id, "home.held")
+        XCTAssertEqual(requestedPaths, ["/manifest.json", "/subtitles/series/tt0903747:1:2.json"])
+        XCTAssertEqual(subtitles.map(\.url), ["https://subs.example/en.srt"])
+    }
+
     func testCachedOnlyFilteredOutAllStreamsDetectsHiddenUncachedTorrentStreams() {
         let cometStream = NuvioStream(
             url: "https://comet.example/resolve/torbox/hash123",
