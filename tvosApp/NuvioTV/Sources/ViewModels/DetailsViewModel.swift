@@ -139,6 +139,7 @@ private final class DetailsPlaybackWarmOperationState: @unchecked Sendable {
 @MainActor
 final class DetailsPlaybackPrewarmer {
     typealias WarmSource = @Sendable (URL, [String: String]) async -> Void
+    typealias WarmSourceWithStart = @Sendable (URL, [String: String], Double?) async -> Void
     typealias DiscardSource = @Sendable (URL) -> Void
     typealias WarmRangeProbe = @Sendable (URL, [String: String], String, UUID) async -> Void
     typealias DiscardRangeProbe = @Sendable (UUID) -> Void
@@ -148,15 +149,18 @@ final class DetailsPlaybackPrewarmer {
         let url: URL
         let headers: [String: String]
         let hybridProfileID: String?
+        let startPosition: Double?
 
         static func == (lhs: Key, rhs: Key) -> Bool {
             lhs.url.absoluteString == rhs.url.absoluteString
                 && lhs.headers == rhs.headers
                 && lhs.hybridProfileID == rhs.hybridProfileID
+                && lhs.startPosition == rhs.startPosition
         }
     }
 
     private let warmSource: WarmSource
+    private let warmSourceWithStart: WarmSourceWithStart?
     private let discardSource: DiscardSource
     private let warmRangeProbe: WarmRangeProbe?
     private let discardRangeProbe: DiscardRangeProbe?
@@ -177,12 +181,14 @@ final class DetailsPlaybackPrewarmer {
 
     init(
         warm: @escaping WarmSource,
+        warmWithStart: WarmSourceWithStart? = nil,
         discard: @escaping DiscardSource,
         warmRangeProbe: WarmRangeProbe? = nil,
         discardRangeProbe: DiscardRangeProbe? = nil,
         afterWarmPrepared: @escaping PreparedWarmHook = {}
     ) {
         warmSource = warm
+        warmSourceWithStart = warmWithStart
         discardSource = discard
         self.warmRangeProbe = warmRangeProbe
         self.discardRangeProbe = discardRangeProbe
@@ -193,6 +199,13 @@ final class DetailsPlaybackPrewarmer {
         DetailsPlaybackPrewarmer(
             warm: { url, headers in
                 _ = await AetherEngine.prewarm(url: url, httpHeaders: headers)
+            },
+            warmWithStart: { url, headers, startPosition in
+                _ = await AetherEngine.prewarm(
+                    url: url,
+                    httpHeaders: headers,
+                    startPosition: startPosition
+                )
             },
             discard: { url in
                 AetherEngine.discardPrewarmedSource(url: url)
@@ -208,14 +221,43 @@ final class DetailsPlaybackPrewarmer {
         )
     }
 
+    static func resolvedPrewarmStartPosition(
+        episode: NuvioVideo?,
+        continueItem: ContinueWatchingItem?
+    ) -> Double? {
+        guard let item = continueItem, item.position.isFinite, item.position > 1.0 else {
+            return nil
+        }
+        if item.duration.isFinite, item.duration > 0, item.position >= item.duration - 5.0 {
+            return nil
+        }
+        if let episode {
+            guard item.season == episode.season, item.episode == episode.episode else {
+                return nil
+            }
+        }
+        return item.position
+    }
+
     func activateContext() {
         didHandOff = false
         isContextActive = true
     }
 
-    func warm(url: URL, headers: [String: String], hybridProfileID: String? = nil) {
+    func warm(
+        url: URL,
+        headers: [String: String],
+        hybridProfileID: String? = nil,
+        startPosition: Double? = nil
+    ) {
         guard isContextActive, !didHandOff else { return }
-        let key = Key(url: url, headers: headers, hybridProfileID: hybridProfileID)
+        let normalizedStart = startPosition.flatMap { $0.isFinite && $0 > 1.0 ? $0 : nil }
+        let key = Key(
+            url: url,
+            headers: headers,
+            hybridProfileID: hybridProfileID,
+            startPosition: normalizedStart
+        )
         if requestedKey == key || completedKey == key { return }
 
         if let completedKey {
@@ -356,14 +398,20 @@ final class DetailsPlaybackPrewarmer {
         let operationState = DetailsPlaybackWarmOperationState()
         activeOperationState = operationState
 
-        let operation = Task.detached(priority: .utility) { [warmSource, discardSource, warmRangeProbe, discardRangeProbe, afterWarmPrepared] in
+        let operation = Task.detached(priority: .utility) { [warmSource, warmSourceWithStart, discardSource, warmRangeProbe, discardRangeProbe, afterWarmPrepared] in
             guard !Task.isCancelled else {
                 operationState.cancel()
                 discardSource(key.url)
                 discardRangeProbe?(warmID)
                 return
             }
-            async let sourceWarm: Void = warmSource(key.url, key.headers)
+            async let sourceWarm: Void = {
+                if let warmSourceWithStart {
+                    await warmSourceWithStart(key.url, key.headers, key.startPosition)
+                } else {
+                    await warmSource(key.url, key.headers)
+                }
+            }()
             if let profileID = key.hybridProfileID, let warmRangeProbe {
                 async let cacheProbe: Void = warmRangeProbe(key.url, key.headers, profileID, warmID)
                 _ = await (sourceWarm, cacheProbe)

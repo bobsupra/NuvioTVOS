@@ -1404,10 +1404,18 @@ struct DetailsScreen: View {
             isLiveOrSports: isLiveOrSports
         )
         if eligible {
+            let continueItem = RemoteTrackingState.isProgressSourceAuthenticated
+                ? TraktProgressService.currentContinueWatchingItem(for: meta)
+                : (ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id))
+            let startPosition = DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(
+                episode: episode,
+                continueItem: continueItem
+            )
             playbackPrewarmer.warm(
                 url: url,
                 headers: headers,
-                hybridProfileID: hybridDiskCacheEnabled ? (ProfileSettings.activeProfileID ?? "") : nil
+                hybridProfileID: hybridDiskCacheEnabled ? (ProfileSettings.activeProfileID ?? "") : nil,
+                startPosition: startPosition
             )
         } else {
             playbackPrewarmer.discardCurrent()
@@ -1448,10 +1456,18 @@ struct DetailsScreen: View {
             isSavedPlaybackTarget: true
         )
         if eligible {
+            let continueItem = RemoteTrackingState.isProgressSourceAuthenticated
+                ? TraktProgressService.currentContinueWatchingItem(for: meta)
+                : (ContinueWatchingStore.item(for: meta) ?? ContinueWatchingStore.item(for: meta.id))
+            let startPosition = DetailsPlaybackPrewarmer.resolvedPrewarmStartPosition(
+                episode: episode,
+                continueItem: continueItem
+            )
             playbackPrewarmer.warm(
                 url: target.url,
                 headers: target.httpHeaders,
-                hybridProfileID: hybridDiskCacheEnabled ? (ProfileSettings.activeProfileID ?? "") : nil
+                hybridProfileID: hybridDiskCacheEnabled ? (ProfileSettings.activeProfileID ?? "") : nil,
+                startPosition: startPosition
             )
         } else {
             playbackPrewarmer.discardCurrent()
