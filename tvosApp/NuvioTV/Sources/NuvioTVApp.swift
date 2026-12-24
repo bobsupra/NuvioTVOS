@@ -8077,6 +8077,15 @@ enum TVHomePrefetchPlanner {
             && !AnimeSource.isAnimeTitleID(meta.id)
     }
 
+    /// Whether a row first built `rowDistance` rows from the focused one gets its cards a few at
+    /// a time (`TVCatalogRow.stagesCardBuild`): a row that is off screen, and any row but the
+    /// focused one in a fast run of moves. Under the hero the row two away is off screen too, and
+    /// it is where a catalog loaded on demand arrives once focus rests, its real row replacing
+    /// the skeleton in one update.
+    static func stagesRowCardBuild(rowDistance: Int, showsHero: Bool, isFastRun: Bool) -> Bool {
+        rowDistance > (showsHero ? 1 : 2) || (rowDistance != 0 && isFastRun)
+    }
+
     static func adjacentItems(in items: [NuvioMeta], around index: Int) -> [NuvioMeta] {
         var result: [NuvioMeta] = []
         if items.indices.contains(index + 1) {
@@ -13094,8 +13103,11 @@ struct TVHomeView: View {
                             externalFocus: cardFocusBinding,
                             ownsCardFocus: usesRowFocus,
                             focusRequest: rowFocusRequest.forRow(section.id),
-                            stagesCardBuild: abs(index - focusedRowIndex) > 2
-                                || (index != focusedRowIndex && (isFastScrolling || fastNavigation || focusWork.isStagingRowsAfterJump)),
+                            stagesCardBuild: TVHomePrefetchPlanner.stagesRowCardBuild(
+                                rowDistance: abs(index - focusedRowIndex),
+                                showsHero: heroEnabled,
+                                isFastRun: isFastScrolling || fastNavigation || focusWork.isStagingRowsAfterJump
+                            ),
                             restrictFocusToCardKey: rowFocusRestriction(section.id),
                             retainFocusAppearanceForCardKey: activeFocusRestrictionCardID,
                 suppressFocusAnimations: rowSuppressesReturnFocusAnimations(section.id),

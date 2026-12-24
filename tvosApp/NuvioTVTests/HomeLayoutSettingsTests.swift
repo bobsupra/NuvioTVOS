@@ -3112,6 +3112,30 @@ final class HomeLayoutSettingsTests: XCTestCase {
         XCTAssertEqual(TVHomePrefetchPlanner.adjacentItems(in: [metas[0]], around: 0), [])
     }
 
+    func testRowTwoFromFocusBuildsItsCardsInStagesUnderTheHero() {
+        func stages(_ rowDistance: Int, showsHero: Bool) -> Bool {
+            TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: rowDistance, showsHero: showsHero, isFastRun: false)
+        }
+        // Under the hero only the focused row and the top of the next one show: the row two
+        // away, where a catalog loaded on demand arrives, is off screen like the rows after it.
+        XCTAssertFalse(stages(0, showsHero: true))
+        XCTAssertFalse(stages(1, showsHero: true))
+        XCTAssertTrue(stages(2, showsHero: true))
+        XCTAssertTrue(stages(3, showsHero: true))
+        // Hero Section off: the rows take the whole screen, and the row two away is on it.
+        XCTAssertFalse(stages(1, showsHero: false))
+        XCTAssertFalse(stages(2, showsHero: false))
+        XCTAssertTrue(stages(3, showsHero: false))
+    }
+
+    func testEveryRowButTheFocusedOneBuildsInStagesInAFastRun() {
+        for showsHero in [true, false] {
+            XCTAssertFalse(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 0, showsHero: showsHero, isFastRun: true))
+            XCTAssertTrue(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 1, showsHero: showsHero, isFastRun: true))
+            XCTAssertTrue(TVHomePrefetchPlanner.stagesRowCardBuild(rowDistance: 2, showsHero: showsHero, isFastRun: true))
+        }
+    }
+
     func testRowRatingsPrefetchMetasIncludesFocusedRowAndNextItemRowSkippingPlaceholders() {
         func makeMetas(_ prefix: String, count: Int) -> [NuvioMeta] {
             (0..<count).map { NuvioMeta(id: "\(prefix)\($0)", name: "\(prefix) \($0)", type: "movie") }
