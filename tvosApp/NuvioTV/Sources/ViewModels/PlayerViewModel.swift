@@ -9741,11 +9741,15 @@ class PlayerViewModel: ObservableObject {
         seriesEpisodes
     }
 
-    func isEpisodeWatched(_ episode: NuvioVideo) -> Bool {
-        guard let meta = activeMeta else { return false }
-        let key = "\(episode.season):\(episode.episode)"
-        return WatchedStore.catalogWatchedEpisodeKeys(meta: meta).contains(key)
-            || WatchedStore.episodeWatchCount(meta: meta, season: episode.season, episode: episode.episode) > 0
+    /// "season:episode" of the listed episodes that were watched. For all of them at once: the
+    /// snapshot looks up every connected service, too much for each row on every redraw.
+    func watchedPanelEpisodeKeys(in snapshot: WatchedSnapshot) -> Set<String> {
+        guard let meta = activeMeta else { return [] }
+        var keys = snapshot.catalogWatchedEpisodeKeys(meta: meta)
+        for episode in panelEpisodes where snapshot.episodeWatchCount(meta: meta, season: episode.season, episode: episode.episode) > 0 {
+            keys.insert("\(episode.season):\(episode.episode)")
+        }
+        return keys
     }
 
     var canShowLiveChannelsPanel: Bool {

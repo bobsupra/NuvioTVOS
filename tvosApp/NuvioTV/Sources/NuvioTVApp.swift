@@ -413,6 +413,11 @@ enum TVScreen: Equatable, CustomStringConvertible {
         if case .player = self { return true }
         return false
     }
+
+    var isFullScreenPlayback: Bool {
+        if case .liveMultiview = self { return true }
+        return isPlayer
+    }
 }
 
 public enum PlaybackOrigin {
@@ -1194,6 +1199,7 @@ struct ContentView: View {
         .onChange(of: activeScreen) { oldScreen, newScreen in
             if oldScreen != newScreen { cancelTopShelfResumeProgressRefresh() }
             TVHomeDebugTrace.log("app.activeScreen changed from \(oldScreen) to \(newScreen)")
+            FullScreenPlayback.shared.update(isOpen: newScreen.isFullScreenPlayback)
             // A title opened from the search screen covers it: its CloudStream searches stop too.
             if oldScreen == .main, newScreen != .main, selectedTab == .search { CS3Runtime.shared.stop([.search]) }
             if oldScreen.isPlayer, !newScreen.isPlayer,
