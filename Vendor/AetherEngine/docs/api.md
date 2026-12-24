@@ -441,6 +441,20 @@ Read `audioTapHasDeliverySource` synchronously after installing. `false` means t
 - A source that states only a channel count is read in the default order for that count.
 - Dialogue that lives only in Atmos objects is not in the centre channel and is missed either way.
 
+**Further ahead.** `installAudioTap(channels:leadSeconds:)` hands the audio over up to `leadSeconds` ahead of the playhead (10 s without it, on the software path about 4 s). It reaches as far as the session has loaded for playback and downloads nothing for it, so the real lead is the buffer's. A live or remote HLS session, and a local file on the software path, ignore it.
+
+### Sound from elsewhere in the title
+
+**What the host must do:** keep the `AudioSampler` only as long as its session, and `close()` it.
+
+`makeAudioSampler(reader:)` decodes short stretches of the playing audio track at any position, in the tap's format, while playback goes on. `sample(at:length:)` begins at the keyframe before the asked position and answers with one of:
+
+- `.sound([AudioTapBuffer])`, stamped with source time.
+- `.yielded`: playback needed the source for itself. Ask again later.
+- `.unavailable`: nothing can be read there, or the sampler is closed. `close()` ends a read that is under way; cancelling the task alone does not.
+
+Pass an `IOReader` of your own to say over which connection it reads; the sampler closes it. Without one it reads through the engine's byte store, which a source limited to one request (`heldSourceConnection`, `sequentialOrigin`) does not allow. It returns `nil` then, and also for live, for remote HLS, for a separate audio file, and when nothing is loaded.
+
 ### Correcting a `LoadOption` without restarting the item
 
 **What the host must do:** to change an option on a playing session, call `reloadAtCurrentPosition(applying:)`, not a fresh `load()`. Handle its two refusals, and do not use it to change `autoplay`.
@@ -1629,7 +1643,8 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 | `selectAudioTrack(index:)` | Session-preserving reload, or an in-place switch on a software live session with a ring. `index` is `TrackInfo.id`. See [Switching audio tracks](#switching-audio-tracks). |
 | `audioShaping`, `setAudioShaping(_:)`, `$audioShapingState` | Shape the session's audio before it reaches the output (AE#923). See [Audio shaping](#audio-shaping). |
 | `normalizationGainDB`, `setNormalizationGain(_:)`, `normalizationGainReport` | Per-track loudness gain on audio-only sessions, lift included. See [Track loudness on audio-only sessions](#track-loudness-on-audio-only-sessions). |
-| `installAudioTap(channels:)`, `removeAudioTap()`, `audioTapHasDeliverySource`, `AetherEngine.audioTapFormat` | Opt-in decoded PCM, mono Float32 48 kHz with source-PTS stamps, off the render path. `channels` is an `AudioTapChannels`: `.downmix` (default) or `.dialogue` (the centre channel alone). See [the audio tap contract](#the-audio-tap-ends-with-its-session). |
+| `makeAudioSampler(reader:)`, `AudioSampler` | Short stretches of the playing audio track from anywhere in the title, without moving playback. See [sound from elsewhere](#sound-from-elsewhere-in-the-title). |
+| `installAudioTap(channels:leadSeconds:)`, `removeAudioTap()`, `audioTapHasDeliverySource`, `AetherEngine.audioTapFormat` | Opt-in decoded PCM, mono Float32 48 kHz with source-PTS stamps, off the render path. `channels` is an `AudioTapChannels`: `.downmix` (default) or `.dialogue` (the centre channel alone). See [the audio tap contract](#the-audio-tap-ends-with-its-session). |
 
 **`$audioTracks` on `.remoteBypass`** lists the audio tracks AVPlayer built for the item, normally just the one playing. They are read from their format descriptions:
 

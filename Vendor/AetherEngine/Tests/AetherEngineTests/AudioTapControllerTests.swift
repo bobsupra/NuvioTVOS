@@ -59,6 +59,11 @@ final class AudioTapControllerTests: XCTestCase {
         controller.teardown()
     }
 
+    func testALongerLeadGetsALongerQueue() {
+        XCTAssertEqual(AudioTapController.streamCapacity(leadSeconds: AudioTapDefaults.leadSeconds), AudioTapController.streamCapacity)
+        XCTAssertGreaterThanOrEqual(AudioTapController.streamCapacity(leadSeconds: 120), Int(122 / 0.1))
+    }
+
     func testTeardownStopsReaderAndYieldGoesDead() {
         let controller = AudioTapController()
         var stopped = false

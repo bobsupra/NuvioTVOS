@@ -18,7 +18,7 @@ final class LoopbackAudioReaderTests: XCTestCase {
         var chunkSeconds: Double = 1.0
     }
 
-    private func makeReader(_ w: World) -> LoopbackAudioReader {
+    private func makeReader(_ w: World, leadSeconds: Double = AudioTapDefaults.leadSeconds) -> LoopbackAudioReader {
         let deps = LoopbackAudioReader.Dependencies(
             playhead: { w.playhead },
             shiftSeconds: { w.shift },
@@ -42,7 +42,7 @@ final class LoopbackAudioReaderTests: XCTestCase {
             },
             emit: { w.emitted.append($0) }
         )
-        return LoopbackAudioReader(deps: deps)
+        return LoopbackAudioReader(deps: deps, leadSeconds: leadSeconds)
     }
 
     func testDecodesForwardWithinLeadThenSleeps() {
@@ -56,6 +56,36 @@ final class LoopbackAudioReaderTests: XCTestCase {
         // First buffer after install is a discontinuity, the rest abut.
         XCTAssertTrue(w.emitted[0].discontinuity)
         XCTAssertFalse(w.emitted[1].discontinuity)
+    }
+
+    func testALongLeadGoesAsFarAsSegmentsAreReady() {
+        let w = World()
+        w.segments = Set(0...39); w.highestStored = 39
+        let reader = makeReader(w, leadSeconds: 120)
+        for _ in 0..<40 { XCTAssertEqual(reader.runOnce(), .decoded) }
+        XCTAssertEqual(reader.runOnce(), .slept, "not produced yet")
+        XCTAssertEqual(w.emitted.count, 40)
+
+        // More is ready, the playhead has moved: on from there, nothing twice.
+        w.segments = Set(0...200); w.highestStored = 200
+        w.playhead = 5
+        for _ in 0..<85 { XCTAssertEqual(reader.runOnce(), .decoded) }
+        XCTAssertEqual(reader.runOnce(), .slept, "the whole lead")
+        XCTAssertEqual(w.decoded, Array(0..<125))
+        XCTAssertEqual(w.emitted.filter(\.discontinuity).count, 1)
+    }
+
+    func testALongLeadGrowsWithoutABurst() {
+        let w = World()
+        w.segments = Set(0...100); w.highestStored = 100
+        w.segmentSeconds = 4
+        let reader = makeReader(w, leadSeconds: 120)
+        for _ in 0..<2 {
+            XCTAssertEqual(reader.runOnce(), .decoded)
+            XCTAssertEqual(reader.catchUpPause, 0, "the default lead comes at once")
+        }
+        XCTAssertEqual(reader.runOnce(), .decoded)
+        XCTAssertEqual(reader.catchUpPause, 4 / LoopbackAudioReader.catchUpRate, accuracy: 0.001)
     }
 
     func testSourceTimeFoldsShift() {

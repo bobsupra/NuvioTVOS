@@ -537,6 +537,27 @@ final class SoftwarePlaybackHost {
     var cachedVODBytes: Int64? { vodPacketReadAhead.map { Int64($0.snapshot.residentBytes) } }
     var vodPacketCacheSnapshot: SoftwarePacketReadAhead.Snapshot? { vodPacketReadAhead?.snapshot }
 
+    /// Reads the audio stored ahead of the player for the tap (Nuvio host patch). Nil without a packet
+    /// read-ahead (live, a local file) or a decoder.
+    func makeStoredTapReader(
+        channels: AudioTapChannels, leadSeconds: Double, emit: @escaping @Sendable (AudioTapBuffer) -> Void
+    ) -> StoredAudioTapReader? {
+        guard let source = vodPacketReadAhead, let stream = demuxer?.stream(at: audioStreamIndex) else { return nil }
+        let decoder = AudioTapDecoder(channels: channels)
+        guard (try? decoder.open(stream: stream)) != nil else { return nil }
+        return StoredAudioTapReader(deps: .init(
+            playhead: { [weak source] in source?.playheadSeconds ?? 0 },
+            packets: { [weak source] in source?.audioRun(from: $0, span: $1, warmsUp: $2) },
+            decode: { stored in
+                guard let packet = try? stored.makeAVPacket() else { return [] }
+                defer { av_packet_free_safe(packet) }
+                return decoder.decode(packet: packet)
+            },
+            flush: { decoder.flush() },
+            emit: emit
+        ), leadSeconds: leadSeconds)
+    }
+
     /// #107 round 2: a session-axis position on the source axis. The one place that mapping is
     /// made, for callers inside the host and outside it alike; the identity for a zero-based
     /// source, which is why the omissions only ever showed on a mid-stream-joined one.

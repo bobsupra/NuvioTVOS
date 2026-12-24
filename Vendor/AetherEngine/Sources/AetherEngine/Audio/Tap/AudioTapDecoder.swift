@@ -93,6 +93,16 @@ final class AudioTapDecoder: @unchecked Sendable {
         return chunks
     }
 
+    /// The next packet comes from somewhere else in the source.
+    func flush() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let codecContext { avcodec_flush_buffers(codecContext) }
+        pending.removeAll()
+        anchorPTS = nil
+        samplesSinceAnchor = 0
+    }
+
     func close() {
         stateLock.lock()
         defer { stateLock.unlock() }
