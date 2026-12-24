@@ -80,11 +80,13 @@ struct PlaybackDiagnosticTimeline: Codable, Sendable, Equatable {
 
 /// Serial disk writer with a bounded ingress queue, independent of the main actor.
 final class PlaybackDiagnosticTimelineStore: @unchecked Sendable {
-    static let shared = PlaybackDiagnosticTimelineStore()
+    static let shared = PlaybackDiagnosticTimelineStore(
+        fallback: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Nuvio/DiagnosticTimeline", isDirectory: true))
     static let maximumPendingEvents = 128
     private let queue = DispatchQueue(label: "nuvio.diagnostic-timeline", qos: .utility)
     private let lock = NSLock()
-    private let file: URL?
+    private let files: [URL]
     private var pending: [(PlaybackDiagnosticTimeline.Event, PlaybackDiagnosticTimeline.Session)] = []
     private var droppedPending = 0
     private var scheduled = false
@@ -96,9 +98,10 @@ final class PlaybackDiagnosticTimelineStore: @unchecked Sendable {
         let writeFailed: Bool
     }
 
+    /// A physical Apple TV refuses writes to Application Support, so `shared` adds a Caches fallback.
     init(directory: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-        .appendingPathComponent("NuvioTV/DiagnosticTimeline", isDirectory: true)) {
-        file = directory?.appendingPathComponent("timeline.json")
+        .appendingPathComponent("NuvioTV/DiagnosticTimeline", isDirectory: true), fallback: URL? = nil) {
+        files = [directory, fallback].compactMap { $0?.appendingPathComponent("timeline.json") }
     }
 
     func append(_ event: PlaybackDiagnosticTimeline.Event, session: PlaybackDiagnosticTimeline.Session) {
@@ -131,30 +134,26 @@ final class PlaybackDiagnosticTimelineStore: @unchecked Sendable {
         lock.unlock()
         queue.async {
             self.timeline = PlaybackDiagnosticTimeline()
-            do {
-                if let file = self.file, FileManager.default.fileExists(atPath: file.path) {
-                    try FileManager.default.removeItem(at: file)
-                }
-                self.writeFailed = false
-                completion(true)
-            } catch {
-                self.writeFailed = true
-                completion(false)
+            // Every copy is tried, so one that cannot be deleted does not keep the other on disk.
+            let failures = self.files.filter {
+                FileManager.default.fileExists(atPath: $0.path) && (try? FileManager.default.removeItem(at: $0)) == nil
             }
+            self.writeFailed = !failures.isEmpty
+            completion(failures.isEmpty)
         }
     }
 
     private func load() -> PlaybackDiagnosticTimeline {
         if let timeline { return timeline }
-        if let file,
-           let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-           size <= PlaybackDiagnosticTimeline.maximumBytes,
-           let data = try? Data(contentsOf: file),
-           let value = PlaybackDiagnosticTimeline.decode(data) {
-            timeline = value
-        } else {
-            timeline = PlaybackDiagnosticTimeline()
+        // Newest wins: a file left in a directory that stopped being writable must not hide the fallback's.
+        let saved = files.compactMap { file -> (PlaybackDiagnosticTimeline, Date)? in
+            guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+                  let size = values.fileSize, size <= PlaybackDiagnosticTimeline.maximumBytes,
+                  let data = try? Data(contentsOf: file),
+                  let value = PlaybackDiagnosticTimeline.decode(data) else { return nil }
+            return (value, values.contentModificationDate ?? .distantPast)
         }
+        timeline = saved.max { $0.1 < $1.1 }?.0 ?? PlaybackDiagnosticTimeline()
         return timeline ?? PlaybackDiagnosticTimeline()
     }
 
@@ -171,16 +170,18 @@ final class PlaybackDiagnosticTimelineStore: @unchecked Sendable {
         value.droppedPendingEvents += dropped
         for (event, session) in batch { value.append(event, session: session) }
         timeline = value
-        guard let data = value.encoded(), let file else {
+        guard let data = value.encoded() else {
             writeFailed = true
             return
         }
-        do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: file, options: .atomic)
-            writeFailed = false
-        } catch {
-            writeFailed = true
+        writeFailed = !files.contains { file in
+            do {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: file, options: .atomic)
+                return true
+            } catch {
+                return false
+            }
         }
     }
 }
