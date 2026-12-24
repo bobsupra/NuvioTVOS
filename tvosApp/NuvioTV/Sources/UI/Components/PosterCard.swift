@@ -3707,19 +3707,23 @@ actor PosterDiskCache {
     static let shared = PosterDiskCache()
 
     private let directory: URL
-    private let maximumBytes = 200 * 1024 * 1024
+    private let maximumBytes: Int
     private let fileManager = FileManager.default
     /// Walking the directory on every write would cost more than the eviction
     /// saves, so the sweep runs once per batch of new artwork.
     private var bytesWrittenSinceTrim = 0
     private let trimInterval = 20 * 1024 * 1024
+    /// The count restarts with the process, so launches that each write less
+    /// than a batch never swept: the first write of a launch sweeps too.
+    private var hasTrimmedSinceLaunch = false
     static let freshnessTTL: TimeInterval = 24 * 60 * 60
     static let volatileFreshnessTTL: TimeInterval = 15 * 60
     /// Refresh artwork cached by releases that treated generated poster bytes
     /// as immutable. Future freshness is governed by `freshnessTTL` and HTTP validators.
     private static let storageVersion = "v2"
 
-    init(directory: URL? = nil) {
+    init(directory: URL? = nil, maximumBytes: Int = 200 * 1024 * 1024) {
+        self.maximumBytes = maximumBytes
         if let directory {
             self.directory = directory
         } else {
@@ -3775,8 +3779,9 @@ actor PosterDiskCache {
         }
 
         bytesWrittenSinceTrim += data.count
-        guard bytesWrittenSinceTrim >= trimInterval else { return }
+        guard bytesWrittenSinceTrim >= trimInterval || !hasTrimmedSinceLaunch else { return }
         bytesWrittenSinceTrim = 0
+        hasTrimmedSinceLaunch = true
         trim()
     }
 
