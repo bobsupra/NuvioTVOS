@@ -6401,6 +6401,8 @@ struct TvDetailsContent: View {
             let playTarget = episodePresentation.playTarget
             let detailsPosterURL = detailsShowPoster ? posterURLString(for: meta) : nil
 
+            let isTVApp = TVAppHome.isActive(homeLayout)
+
             GeometryReader { proxy in
                 let showsDetailsPoster = detailsPosterURL != nil && proxy.size.width >= 1280
                 ZStack(alignment: .topLeading) {
@@ -6422,10 +6424,15 @@ struct TvDetailsContent: View {
 
                             VStack(alignment: .leading, spacing: 0) {
                                 HStack(alignment: .bottom, spacing: 56) {
-                                    VStack(alignment: .leading, spacing: 32) {
+                                    VStack(alignment: .leading, spacing: isTVApp ? 24 : 32) {
                                         Spacer(minLength: 0)
 
-                                        TvDetailsLogo(meta: meta)
+                                        TvDetailsLogo(
+                                            meta: meta,
+                                            width: isTVApp ? 420 : 560,
+                                            height: isTVApp ? 100 : 162,
+                                            isTVApp: isTVApp
+                                        )
 
                                         if showsActionsBelowInfo {
                                             TvDetailsSummary(
@@ -6433,10 +6440,12 @@ struct TvDetailsContent: View {
                                                 creators: DetailsCreditLine.creators(in: uiState.people),
                                                 simkl: uiState.simklRatings,
                                                 isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
-                                                isSynopsisFocused: false
+                                                isSynopsisFocused: false,
+                                                isTVApp: isTVApp
                                             )
 
                                             actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
+                                                .padding(.top, isTVApp ? 10 : 0)
                                         } else {
                                             actionRowView(meta: meta, playTarget: playTarget, episodes: episodes)
 
@@ -6445,7 +6454,8 @@ struct TvDetailsContent: View {
                                                 creators: DetailsCreditLine.creators(in: uiState.people),
                                                 simkl: uiState.simklRatings,
                                                 isBackgroundTrailerPlaying: isTrailerPlaying && isTrailerRenderReady,
-                                                isSynopsisFocused: false
+                                                isSynopsisFocused: false,
+                                                isTVApp: isTVApp
                                             )
                                         }
                                     }
@@ -6461,8 +6471,8 @@ struct TvDetailsContent: View {
                                             .offset(y: -3)
                                     }
                                 }
-                                .padding(.trailing, TVAppHome.isActive(homeLayout) ? 0 : -90)
-                                .padding(.bottom, 52)
+                                .padding(.trailing, isTVApp ? 0 : -90)
+                                .padding(.bottom, isTVApp ? 58 : 52)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .frame(height: max(proxy.size.height, 800), alignment: .bottomLeading)
 
@@ -8046,6 +8056,7 @@ private struct TvDetailsLogo: View {
     var alignment: Alignment = .leading
     var width: CGFloat = 560
     var height: CGFloat = 162
+    var isTVApp: Bool = false
 
     var body: some View {
         Group {
@@ -8059,9 +8070,9 @@ private struct TvDetailsLogo: View {
                                 image
                                     .resizable()
                                     .scaledToFit()
-                                    .frame(maxHeight: 84, alignment: alignment)
+                                    .frame(maxHeight: isTVApp ? 76 : 84, alignment: alignment)
                                 Text(nameBelow)
-                                    .font(.appFont(size: 26, weight: .semibold))
+                                    .font(.appFont(size: isTVApp ? 22 : 26, weight: .semibold))
                                     .foregroundColor(.white.opacity(0.92))
                                     .lineLimit(2)
                                     .minimumScaleFactor(0.75)
@@ -8069,7 +8080,7 @@ private struct TvDetailsLogo: View {
                                     .shadow(color: .black.opacity(0.65), radius: 10, y: 4)
                                     .multilineTextAlignment(alignment == .center ? .center : .leading)
                             }
-                            .frame(maxWidth: 560, alignment: alignment)
+                            .frame(maxWidth: width, alignment: alignment)
                         } else {
                             image
                                 .resizable()
@@ -8088,7 +8099,7 @@ private struct TvDetailsLogo: View {
 
     private var titleFallback: some View {
         Text(meta.name)
-            .font(.appFont(size: max(30, (58 * height / 162).rounded()), weight: .bold))
+            .font(.appFont(size: isTVApp ? 48 : max(30, (58 * height / 162).rounded()), weight: .bold))
             .foregroundColor(.white)
             .lineLimit(2)
             .minimumScaleFactor(0.74)
@@ -9201,6 +9212,7 @@ private struct TvDetailsSummary: View {
     var simkl: SimklTitleRatings? = nil
     var isBackgroundTrailerPlaying: Bool = false
     var isSynopsisFocused: Bool = false
+    var isTVApp: Bool = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     private var textOpacity: Double {
@@ -9211,72 +9223,73 @@ private struct TvDetailsSummary: View {
     }
 
     var body: some View {
+        let separator = isTVApp ? " · " : "  •  "
         VStack(alignment: .leading, spacing: 0) {
             if let creatorLine {
                 Text(creatorLine)
-                    .font(.appFont(size: 28, weight: .regular))
+                    .font(.appFont(size: isTVApp ? 22 : 28, weight: .regular))
                     .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.65)))
-                    .padding(.bottom, 24)
+                    .padding(.bottom, isTVApp ? 14 : 24)
             }
 
             if !externalRatingBadges.isEmpty {
-                TvDetailsRatingsRow(badges: externalRatingBadges)
-                    .padding(.bottom, 28)
+                TvDetailsRatingsRow(badges: externalRatingBadges, isTVApp: isTVApp)
+                    .padding(.bottom, isTVApp ? 16 : 28)
             }
 
             if let description = meta.description, !description.isEmpty {
                 Text(description)
-                    .font(.appFont(size: 30, weight: .regular))
-                    .foregroundColor(.white)
-                    .lineSpacing(8)
+                    .font(.appFont(size: isTVApp ? 24 : 30, weight: .regular))
+                    .foregroundColor(isTVApp ? .white.opacity(0.75) : .white)
+                    .lineSpacing(isTVApp ? 2 : 8)
                     .lineLimit(5)
-                    .frame(maxWidth: 960, alignment: .leading)
-                    .padding(.bottom, 24)
+                    .frame(maxWidth: isTVApp ? 720 : 960, alignment: .leading)
+                    .padding(.bottom, isTVApp ? 16 : 24)
             }
 
             if !primaryMetaItems.isEmpty || certificationLabel != nil || statusLabel != nil || !secondaryMetaItems.isEmpty {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: isTVApp ? 10 : 16) {
                     if !primaryMetaItems.isEmpty {
-                        Text(primaryMetaItems.joined(separator: "  •  "))
-                            .font(.appFont(size: 27, weight: .medium))
-                            .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(0.60)))
+                        Text(primaryMetaItems.joined(separator: separator))
+                            .font(.appFont(size: isTVApp ? 24 : 27, weight: .medium))
+                            .foregroundColor(.white.opacity(contrast.secondaryTextOpacity(isTVApp ? 0.92 : 0.60)))
                             .lineLimit(2)
                     }
 
                     if certificationLabel != nil || statusLabel != nil || !secondaryMetaItems.isEmpty {
-                        HStack(spacing: 14) {
+                        HStack(spacing: isTVApp ? 10 : 14) {
                             if certificationLabel != nil || statusLabel != nil {
-                                HStack(spacing: 10) {
+                                HStack(spacing: isTVApp ? 8 : 10) {
                                     if let certificationLabel {
                                         Text(certificationLabel)
-                                            .font(.appFont(size: 22, weight: .semibold))
-                                            .foregroundColor(.white.opacity(0.88))
+                                            .font(.appFont(size: isTVApp ? 16 : 22, weight: .semibold))
+                                            .foregroundColor(.white.opacity(isTVApp ? 0.95 : 0.88))
                                     }
 
                                     if certificationLabel != nil && statusLabel != nil {
                                         Rectangle()
                                             .fill(Color.white.opacity(0.35))
-                                            .frame(width: 1.5, height: 18)
+                                            .frame(width: 1.5, height: isTVApp ? 14 : 18)
                                     }
 
                                     if let statusLabel {
                                         Text(statusLabel)
-                                            .font(.appFont(size: 22, weight: .semibold))
-                                            .foregroundColor(.white.opacity(0.88))
+                                            .font(.appFont(size: isTVApp ? 16 : 22, weight: .semibold))
+                                            .foregroundColor(.white.opacity(isTVApp ? 0.95 : 0.88))
                                     }
                                 }
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 6)
+                                .padding(.horizontal, isTVApp ? 6 : 14)
+                                .padding(.vertical, isTVApp ? 2 : 6)
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .stroke(Color.white.opacity(0.45), lineWidth: 1.5)
+                                    RoundedRectangle(cornerRadius: isTVApp ? 4 : 9, style: .continuous)
+                                        .stroke(Color.white.opacity(isTVApp ? 0.8 : 0.45), lineWidth: 1.5)
                                 )
                             }
 
                             if !secondaryMetaItems.isEmpty {
-                                Text(((certificationLabel != nil || statusLabel != nil) ? "•  " : "") + secondaryMetaItems.joined(separator: "  •  "))
+                                Text(((certificationLabel != nil || statusLabel != nil) ? (isTVApp ? "· " : "•  ") : "") + secondaryMetaItems.joined(separator: separator))
                                     .font(.appFont(size: 24, weight: .medium))
-                                    .foregroundColor(.white.opacity(0.88))
+                                    .foregroundColor(.white.opacity(isTVApp ? 0.92 : 0.88))
                                     .lineLimit(1)
                             }
                         }
@@ -9359,17 +9372,18 @@ private struct TvDetailsSummary: View {
 
 private struct TvDetailsRatingsRow: View {
     let badges: [TvRatingBadge]
+    var isTVApp: Bool = false
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 26) {
+            HStack(spacing: isTVApp ? 18 : 26) {
                 ForEach(badges) { badge in
-                    HStack(spacing: 9) {
-                        TvRatingIcon(visual: badge.visual, height: 38)
+                    HStack(spacing: isTVApp ? 6 : 9) {
+                        TvRatingIcon(visual: badge.visual, height: isTVApp ? 22 : 38)
 
                         Text(badge.formattedValue)
-                            .font(.appFont(size: 28, weight: .semibold))
-                            .foregroundColor(.white.opacity(0.62))
+                            .font(.appFont(size: isTVApp ? 19 : 28, weight: .semibold))
+                            .foregroundColor(.white.opacity(isTVApp ? 0.85 : 0.62))
                     }
                 }
             }
