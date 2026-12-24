@@ -1433,7 +1433,9 @@ final class StreamsRepository: ObservableObject {
             return []
         }
         guard 200..<300 ~= http.statusCode else {
-            throw URLError(.badServerResponse)
+            throw URLError(.badServerResponse, userInfo: [
+                NSLocalizedDescriptionKey: "Stream request failed (HTTP \(http.statusCode))."
+            ])
         }
         let decoded = try JSONDecoder().decode(StreamAddonResponse.self, from: data)
         return (decoded.streams ?? []).compactMap { raw in

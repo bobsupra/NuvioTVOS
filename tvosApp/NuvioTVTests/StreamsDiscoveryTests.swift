@@ -1662,7 +1662,7 @@ final class StreamsDiscoveryTests: XCTestCase {
                 httpVersion: nil,
                 headerFields: nil
             )!
-            return (response, Data())
+            return (response, Data("private response body should not appear".utf8))
         }
 
         do {
@@ -1675,6 +1675,9 @@ final class StreamsDiscoveryTests: XCTestCase {
             XCTFail("Expected URLError to be thrown on 500 status code")
         } catch let error as URLError {
             XCTAssertEqual(error.code, .badServerResponse)
+            XCTAssertTrue(error.localizedDescription.contains("HTTP 500"))
+            XCTAssertFalse(error.localizedDescription.contains("peerflix.example"))
+            XCTAssertFalse(error.localizedDescription.contains("private response body"))
         }
     }
 
