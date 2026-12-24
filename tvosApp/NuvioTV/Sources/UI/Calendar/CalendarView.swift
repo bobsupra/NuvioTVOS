@@ -39,6 +39,7 @@ final class CalendarViewModel: ObservableObject {
     private var continueWatchingSourceSignature = ""
     private var manualFollowSourceSignature = ""
     private var sourceChangeSubscriptions = Set<AnyCancellable>()
+    private let sourceChanges = CalendarSourceChanges()
     private var sourceRefreshTask: Task<Void, Never>?
     private var sourceChangedDuringLoad = false
     private var pendingManualFollowSignature: String?
@@ -75,6 +76,7 @@ final class CalendarViewModel: ObservableObject {
             loadAfterRestore = min(loadAfterRestore ?? maxAge, maxAge)
             return
         }
+        takeInSourceChanges()
         let inputs = currentInputs()
         // The same calendar is on its way already.
         if loadTask != nil, pending == inputs { return }
@@ -125,6 +127,7 @@ final class CalendarViewModel: ObservableObject {
             state = .notConfigured
             return
         }
+        takeInSourceChanges()
         let inputs = currentInputs()
         // Same profile and settings: the calendar stays on screen while the
         // new one loads (a new day, a refresh).
@@ -480,57 +483,45 @@ final class CalendarViewModel: ObservableObject {
     }
 
     private func observeSourceChanges() {
-        observe(ContinueWatchingStore.changedNotification, watched: false, continueWatching: true)
-        observe(WatchProgressLedger.changedNotification, watched: false, continueWatching: true)
-        observe(ContinueWatchingBuilder.itemsChangedNotification, watched: false, continueWatching: true)
-        observe(TraktSettingsStore.continueWatchingChangedNotification, watched: false, continueWatching: true)
-        observe(
-            TraktSettingsStore.continueWatchingSourceInvalidatedNotification,
-            watched: false,
-            continueWatching: true,
-            forceContinueWatchingRefresh: true
-        )
-        observe(TraktProgressService.continueWatchingSnapshotChangedNotification, watched: false, continueWatching: true)
-        observe(WatchedStore.changedNotification, watched: true, continueWatching: false)
-        observe(ProfileSettings.settingsChangedNotification, watched: true, continueWatching: true)
-        observe(CalendarManualFollowStore.changedNotification, watched: false, continueWatching: false, manualFollows: true)
+        observe(ContinueWatchingStore.changedNotification, .continueWatching)
+        observe(WatchProgressLedger.changedNotification, .continueWatching)
+        observe(ContinueWatchingBuilder.itemsChangedNotification, .continueWatching)
+        observe(TraktSettingsStore.continueWatchingChangedNotification, .continueWatching)
+        observe(TraktSettingsStore.continueWatchingSourceInvalidatedNotification, [.continueWatching, .refresh])
+        observe(TraktProgressService.continueWatchingSnapshotChangedNotification, .continueWatching)
+        observe(WatchedStore.changedNotification, .watched)
+        observe(ProfileSettings.settingsChangedNotification, [.watched, .continueWatching])
+        observe(CalendarManualFollowStore.changedNotification, .manualFollows)
+        sourceChanges.onDue = { [weak self] in self?.takeInSourceChanges() }
     }
 
-    private func observe(
-        _ notification: Notification.Name,
-        watched: Bool,
-        continueWatching: Bool,
-        manualFollows: Bool = false,
-        forceContinueWatchingRefresh: Bool = false
-    ) {
+    private func observe(_ notification: Notification.Name, _ kinds: CalendarSourceChanges.Kinds) {
         NotificationCenter.default.publisher(for: notification)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.sourceDidChange(
-                        watched: watched,
-                        continueWatching: continueWatching,
-                        manualFollows: manualFollows,
-                        forceContinueWatchingRefresh: forceContinueWatchingRefresh
-                    )
+                    guard let self else { return }
+                    self.sourceChanges.add(kinds)
+                    // The viewer sees followed titles come and go.
+                    if kinds.contains(.manualFollows) { self.takeInSourceChanges() }
                 }
             }
             .store(in: &sourceChangeSubscriptions)
     }
 
-    private func sourceDidChange(
-        watched: Bool,
-        continueWatching: Bool,
-        manualFollows: Bool,
-        forceContinueWatchingRefresh: Bool
-    ) {
+    /// Loads the calendar again when what changed since the last time gives it other shows.
+    private func takeInSourceChanges() {
+        let changes = sourceChanges.take()
+        guard !changes.isEmpty else { return }
+        let manualFollows = changes.contains(.manualFollows)
+        let forcesRefresh = manualFollows || changes.contains(.refresh)
         var sourceItemsChanged = false
-        if watched {
+        if changes.contains(.watched) {
             let next = Self.currentWatchedSourceSignature()
             sourceItemsChanged = sourceItemsChanged || next != watchedSourceSignature
             watchedSourceSignature = next
         }
-        if continueWatching {
+        if changes.contains(.continueWatching) {
             let next = Self.currentContinueWatchingSourceSignature()
             sourceItemsChanged = sourceItemsChanged || next != continueWatchingSourceSignature
             continueWatchingSourceSignature = next
@@ -547,7 +538,7 @@ final class CalendarViewModel: ObservableObject {
         let inputChanged = loaded.map { $0.settings != settings || $0.sourceItems != sourceItemsSignature }
             ?? pending.map { $0.settings != settings || $0.sourceItems != sourceItemsSignature }
             ?? false
-        guard sourceItemsChanged || inputChanged || settingsChanged || forceContinueWatchingRefresh else { return }
+        guard sourceItemsChanged || inputChanged || settingsChanged || changes.contains(.refresh) else { return }
         if case .idle = state { return }
         if manualFollows && sourceItemsChanged {
             // What was taken out goes at once; what was added comes with the
@@ -563,12 +554,10 @@ final class CalendarViewModel: ObservableObject {
         }
         if loadTask != nil {
             sourceChangedDuringLoad = true
-            forceSourceRefreshAfterDebounce = forceSourceRefreshAfterDebounce
-                || manualFollows
-                || forceContinueWatchingRefresh
+            forceSourceRefreshAfterDebounce = forceSourceRefreshAfterDebounce || forcesRefresh
             return
         }
-        scheduleSourceRefresh(force: manualFollows || forceContinueWatchingRefresh)
+        scheduleSourceRefresh(force: forcesRefresh)
     }
 
     private func scheduleSourceRefresh(force: Bool) {
